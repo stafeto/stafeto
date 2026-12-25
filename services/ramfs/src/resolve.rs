@@ -79,6 +79,9 @@ pub struct Resolve {
     /// link and a `..` end it with a redirect that routes by the path (`bounce_layered`), so the
     /// merged view decides what they lead to.
     bounce: bool,
+    /// The walk is for the new name of `link`, which is made or refused with EEXIST; the same role
+    /// of `rename` replaces what it finds.
+    link_destination: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -196,6 +199,7 @@ impl Resolve {
             guard: false,
             guard_metadata: false,
             bounce: false,
+            link_destination: false,
         })
     }
     /// A resolver that only carries bytes of 0 to 511: the contents of a new
@@ -249,6 +253,7 @@ impl Resolve {
             guard: false,
             guard_metadata: false,
             bounce: false,
+            link_destination: false,
         })
     }
     /// Whether the walk is in the chain of a name.
@@ -558,6 +563,10 @@ impl Resolve {
         self.guard = true;
         self.guard_metadata = metadata_writes;
     }
+    /// The walk of the new name of `link` (`link_destination`).
+    pub fn for_link(&mut self) {
+        self.link_destination = true;
+    }
 
     /// Makes this walk of a POSIX session of a layered image end with a redirect that routes by
     /// the path where it would expand a link or go to the parent: the layer service owns the names
@@ -703,7 +712,9 @@ impl Resolve {
             | Intent::SymbolicLinkCreate
             | Intent::Namespace { .. } => true,
         };
-        if !writes {
+        if !writes || (!missing && self.only_creates()) {
+            // A call that only creates a name finds it there: it answers EEXIST itself and
+            // writes nothing (POSIX: EEXIST before EROFS).
             return Ok(());
         }
         let dir = if missing {
@@ -725,6 +736,21 @@ impl Resolve {
         match storage.below_root(dir) {
             Some(top) if storage.is_pass_through(top) => Ok(()),
             _ => Err(proto_fs::READ_ONLY_FILESYSTEM),
+        }
+    }
+
+    /// Whether the walk is of a call that writes by making a new name and no other way.
+    fn only_creates(&self) -> bool {
+        match self.intent {
+            Intent::DirectoryCreate | Intent::FifoCreate | Intent::SymbolicLinkCreate => true,
+            Intent::Open { flags } => {
+                flags & (proto_fs::CREATE | proto_fs::EXCLUSIVE)
+                    == proto_fs::CREATE | proto_fs::EXCLUSIVE
+            }
+            Intent::Namespace {
+                path: NamespacePath::Destination,
+            } => self.link_destination,
+            _ => false,
         }
     }
 

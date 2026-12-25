@@ -30,6 +30,7 @@ use crate::thread::{self, THREADS, Thread};
 use crate::{cleanup, syscall};
 use abi::{Error, Policy};
 use core::ptr::NonNull;
+use kcore::gic::{LPI_WINDOW_US, LpiGate};
 use kcore::sched::{Armed, Decision, Scheduler, Timer};
 use kcore::time::Clock;
 use kcore::token::Table;
@@ -60,6 +61,13 @@ pub(crate) struct Sched {
     irq_latency: u64,
     /// The window of the poll in the idle loop (idle.rs).
     poll: kcore::idlepoll::Poll,
+    /// The limit on the rate of the LPIs of this CPU (spec 9).
+    gate: LpiGate,
+    /// The LPIs this CPU took, those with no binding too.
+    #[cfg(feature = "ktest")]
+    lpis: u64,
+    #[cfg(feature = "ktest")]
+    lpi_closes: u64,
 }
 
 impl Sched {
@@ -74,6 +82,11 @@ impl Sched {
             idle_latency: 0,
             irq_latency: 0,
             poll: kcore::idlepoll::Poll::new(),
+            gate: LpiGate::new(),
+            #[cfg(feature = "ktest")]
+            lpis: 0,
+            #[cfg(feature = "ktest")]
+            lpi_closes: 0,
         }
     }
 }
@@ -173,8 +186,7 @@ pub fn set_entry_timing(timing: (u64, u64)) {
 static TOKENS: crate::obj::Guarded<Tokens> = crate::obj::Guarded::new(Table::new());
 
 /// The thread on number `n` of the table of thread numbers, None for a free number or one
-/// past the table (the build with `stamps`, object_info STAMPS). Under OBJ, O(1).
-#[cfg(feature = "stamps")]
+/// past the table (object_info STAMPS, a debug session). Under OBJ, O(1).
 pub fn thread_on(n: usize) -> Option<NonNull<Thread>> {
     crate::obj::assert_held();
     TOKENS.lock().thread(u16::try_from(n).ok()?)
@@ -212,6 +224,62 @@ pub fn forget_deadline() {
     let mut g = local().sched.lock();
     VirtualTimer.disarm();
     g.armed = Armed::new();
+    // A timer's interrupt a boot test handled, which no decision followed.
+    g.fired = (0, false);
+    drop(g);
+    // A gate a test left closed, and a window it changed.
+    set_lpi_window(timer::clock().ns_to_ticks(LPI_WINDOW_US * 1000));
+    gate_restart(0, 0);
+}
+
+/// Sets the gate of LPIs of this CPU to `taken` LPIs of a batch counted from
+/// `since`, open (kernel tests). A GICv2 has no LPIs and no system register
+/// of the mask.
+#[cfg(feature = "ktest")]
+pub fn gate_restart(taken: u32, since: u64) {
+    local().sched.lock().gate.restart(taken, since);
+    crate::timer::release_held();
+    if gic::version() == kboot::bootinfo::GicVersion::V3 {
+        gic::lpis(true);
+    }
+}
+
+/// The end of the window of this CPU's closed gate (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn gate_closed_until() -> Option<u64> {
+    local().sched.lock().gate.closed_until()
+}
+
+/// The window of the gates in ticks (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_window() -> u64 {
+    LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the window of the gates to `ticks` (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn set_lpi_window(ticks: u64) {
+    LPI_WINDOW.store(ticks, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts an LPI this CPU took, and whether it closed the gate (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_counted(closed: bool) {
+    let mut g = local().sched.lock();
+    g.lpis += 1;
+    g.lpi_closes += u64::from(closed);
+}
+
+/// The LPIs of this CPU that closed its gate (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_closes() -> u64 {
+    local().sched.lock().lpi_closes
+}
+
+/// The LPIs this CPU took (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpis_taken() -> u64 {
+    local().sched.lock().lpis
 }
 
 /// The EL1 virtual timer as the scheduler writes it.
@@ -233,9 +301,60 @@ impl Timer for VirtualTimer {
 pub fn init(clock: Clock) {
     let quantum = clock.ns_to_ticks(abi::RR_QUANTUM_NS);
     QUANTUM.store(quantum, core::sync::atomic::Ordering::Relaxed);
+    let window = clock.ns_to_ticks(LPI_WINDOW_US * 1000);
+    LPI_WINDOW.store(window, core::sync::atomic::Ordering::Relaxed);
     let mut g = local().sched.lock();
     g.s.set_quantum(quantum);
     g.poll.scale(clock.hz());
+}
+
+/// The window of the gate of LPIs in ticks, which every CPU's gate takes.
+static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Whether each CPU takes one LPI a window (`lpi_batch_one`).
+#[cfg(feature = "lpi-batch-one")]
+static LPI_BATCH_ONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The limit of a measurement image: one LPI a window on every CPU from now on.
+/// Runs once, after the boot check of the ITS, whose LPIs the product's limit
+/// takes.
+#[cfg(feature = "lpi-batch-one")]
+pub fn lpi_batch_one() {
+    let us = if cfg!(feature = "lpi-window-1ms") {
+        1000
+    } else {
+        LPI_WINDOW_US
+    };
+    LPI_WINDOW.store(
+        timer::clock().ns_to_ticks(us * 1000),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    LPI_BATCH_ONE.store(true, core::sync::atomic::Ordering::Relaxed);
+    log_line!("its: one LPI a window of {us} us, a private measurement image");
+}
+
+/// An LPI came to this CPU (spec 9): true when it closes the gate, which the
+/// caller does (gic::lpis). The end of the window joins the deadlines of the
+/// CPU's timers (timer::hold), so that every way to EL0 or to sleep arms the
+/// timer for it at no cost of its own; `timer_fired` opens the gate, and
+/// `timer::expire`, with the same `now`, lets the deadline go. O(1).
+#[inline(never)]
+pub fn lpi_arrived() -> bool {
+    let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "lpi-batch-one"))]
+    let end = local().sched.lock().gate.arrive(window, timer::now);
+    #[cfg(feature = "lpi-batch-one")]
+    let end = {
+        let mut g = local().sched.lock();
+        if LPI_BATCH_ONE.load(core::sync::atomic::Ordering::Relaxed) {
+            g.gate.fill();
+        }
+        g.gate.arrive(window, timer::now)
+    };
+    if let Some(end) = end {
+        crate::timer::hold(end);
+    }
+    end.is_some()
 }
 
 /// The quantum in ticks, which every CPU's scheduler takes (`init_cpu`).
@@ -339,6 +458,40 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
     }
 }
 
+/// `wake_units` of the sections of 32 units: the stage Replies and the
+/// continuation of a process.
+pub const CROWD_UNITS: [usize; 3] = [1, 2, 11];
+
+/// The units of the wake of `t` in a section that wakes several threads under
+/// one hold of OBJ (spec 7.7, #1325): `[plain, budget, inserts]` are those of
+/// a thread with no budget or of another CPU, whose wake is a command, of one
+/// with a budget, and of one whose wake puts an event into the heap
+/// (`Server::wake_inserts`).
+///
+/// # Safety
+/// `t` is alive and waits or is parked; OBJ is held.
+#[inline(always)]
+pub unsafe fn wake_units(t: NonNull<Thread>, [plain, budget, inserts]: [usize; 3]) -> usize {
+    // SAFETY: the caller's promise; a budget is bound and let go under OBJ,
+    // and lives while its thread has it.
+    let Some(server) = unsafe { t.as_ref() }.sched.server() else {
+        return plain;
+    };
+    if !is_local(t) {
+        return plain;
+    }
+    // SAFETY: as above; the thread is of this CPU, whose budget no other CPU
+    // changes.
+    if !unsafe { server.as_ref() }.wake_inserts(timer::now()) {
+        return budget;
+    }
+    if cfg!(feature = "break-wake-weight") {
+        plain
+    } else {
+        inserts
+    }
+}
+
 /// The thread `t`, parked and out of its process's list, continues: on its
 /// CPU, by a command when that is another one (cmd::UNPARK).
 ///
@@ -365,6 +518,8 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
     if is_local(t) {
         // SAFETY: the caller's promise.
         unsafe { k.s.boost(t, level, ceiling, true) };
+        #[cfg(feature = "break-debug-raise-lets-go")]
+        let_go(k, t);
         return true;
     }
     // The owner let the thread go (`exit`) and its end is on its way: the
@@ -406,6 +561,20 @@ pub unsafe fn boost_in_place(
     );
     // SAFETY: the caller's promise.
     unsafe { k.s.boost(t, level, ceiling, client) };
+    #[cfg(feature = "break-debug-raise-lets-go")]
+    let_go(k, t);
+}
+
+/// The deliberate break: a raise of its level lets a stopped thread go.
+#[cfg(feature = "break-debug-raise-lets-go")]
+fn let_go(k: &mut Locked<'_>, t: NonNull<Thread>) {
+    // SAFETY: the caller's boost holds the thread, which its process lists.
+    unsafe {
+        if t.as_ref().sched.is_parked_listed() {
+            crate::process::unlist_parked(t, k);
+            unpark(k, t);
+        }
+    }
 }
 
 /// thread_bind_budget (spec 8): `t`, whose CPU is the budget's, gets the
@@ -455,7 +624,7 @@ pub fn unbind_budget(
         // alive.
         unsafe {
             let (server, lent) = k.s.unbind_budget(t, free, now)?;
-            channel::pay_loan(k, t, lent, now);
+            channel::pay_loan(k, t, lent);
             // A rebind is one section: the level is computed again for the new
             // budget before anyone can see the one at `free`.
             if let Some(new) = new {
@@ -602,7 +771,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         let ended = unsafe { k.s.exit(t, now) };
         if let Some((_, lent)) = ended {
             // SAFETY: the thread is alive, with no stint open.
-            unsafe { channel::pay_loan(k, t, lent, now) };
+            unsafe { channel::pay_loan(k, t, lent) };
         }
         if thread::current() == Some(t) {
             arch::user::clear_current();
@@ -682,7 +851,7 @@ pub unsafe fn exit(t: NonNull<Thread>, cause: u8) {
             let ended = unsafe { k.s.exit(t, now) };
             if let Some((server, lent)) = ended {
                 // SAFETY: the thread is alive, with no stint open.
-                unsafe { channel::pay_loan(k, t, lent, now) };
+                unsafe { channel::pay_loan(k, t, lent) };
                 budget = Some(server);
             }
         }
@@ -849,6 +1018,8 @@ pub fn set_priority(
         });
     }
     let waits = locked(|k| {
+        // A level another CPU asked for before this call must not land after it.
+        crate::cmd::drop_level(t);
         // SAFETY: the caller holds a reference to `t`; the scheduler's
         // threads are alive, and so is the channel a thread waits in.
         unsafe {
@@ -928,6 +1099,10 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
+    // The break: the fast path forgets the deadlines it was given, the end
+    // of a closed gate among them.
+    #[cfg(feature = "break-lpi-gate-hand-off")]
+    let next_timer = next_timer.filter(|_| false);
     let deadline =
         crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);
@@ -998,6 +1173,9 @@ pub fn timer_fired() {
         g.armed = Armed::new();
         // SAFETY: the scheduler's threads are alive.
         unsafe { g.s.tick(now) };
+        if g.gate.due(now) {
+            gic::lpis(true);
+        }
     }
     crate::timer::expire(now);
 }
@@ -1007,6 +1185,13 @@ pub fn timer_fired() {
 /// depends on how deep the caller was. The caller's stack holds nothing
 /// with a `Drop`: it is abandoned.
 pub fn resume() -> ! {
+    resume_inline()
+}
+
+/// The body of `resume`, in the caller's code: the way out of a call from
+/// EL0 takes it with no call and no frame of its own (null and S5 guards).
+#[inline(always)]
+pub fn resume_inline() -> ! {
     crate::obj::end_test_scope();
     // A section on the stack would stay open for good.
     crate::obj::assert_not_held();
@@ -1014,7 +1199,7 @@ pub fn resume() -> ! {
     // exit of the kernel passes this point, a call that never returns
     // (thread_exit, process_exit, the end of a process by a fault) included.
     crate::thread::flush_copy();
-    arch::on_empty_stack(exit_loop)
+    arch::on_empty_stack!(exit_loop)
 }
 
 /// `resume` for a call that holds a section: the section ends here, before
@@ -1062,11 +1247,8 @@ extern "C" fn exit_loop() -> ! {
                 // end of a wait for every CPU to be in the kernel once (qsbr).
                 // What this CPU retired and whose period passed goes in a
                 // turn of its own, before the thread runs.
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 thread::run(t)
             }
@@ -1080,22 +1262,16 @@ extern "C" fn exit_loop() -> ! {
                 // this CPU retired and whose period passed goes in a turn of
                 // its own, before the portion (qsbr). The way to EL0 is one
                 // too, for the objects another CPU retires (stage 4).
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 cleanup::portion();
                 crate::cmd::flush_posted();
             }
             Some(Decision::Idle) => {
                 // Nothing runs: what this CPU retired goes before it sleeps.
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 sleep()
             }
@@ -1172,6 +1348,8 @@ fn sleep() {
     crate::mm::aspace::leave();
     crate::testpoint::idle();
     let slept = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::resumed(slept);
     #[cfg(feature = "measure")]
     crate::obj::stretch_ends(slept);
     local().place.idles(slept);
@@ -1195,6 +1373,8 @@ fn sleep() {
     };
     crate::qsbr::awake();
     let woke = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::entered(woke);
     #[cfg(feature = "smp-measure")]
     crate::smpm::polled(window, hit, woke.saturating_sub(began));
     #[cfg(feature = "smp-measure")]

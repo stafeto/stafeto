@@ -1851,8 +1851,11 @@ fn atomic_retry(ops: &[&super::Insn]) -> bool {
     if retry.mnemonic != "cbnz" || reg(store) != reg(retry) {
         return false;
     }
+    // The address of the word, as the compiler wrote it, or as the linker
+    // relaxed it for a datum within 1 MiB.
     let ops = match ops {
         [page, add, rest @ ..] if page.mnemonic == "adrp" && add.mnemonic == "add" => rest,
+        [nop, adr, rest @ ..] if nop.mnemonic == "nop" && adr.mnemonic == "adr" => rest,
         _ => ops,
     };
     let [load, middle @ .., _, _] = ops else {
@@ -3101,7 +3104,7 @@ mod tests {
         );
         assert_eq!(
             declared("kernel/src/timer.rs", "FIRE_PORTION"),
-            "kcore::timer::FIRE_PORTION - cfg!(feature = \"stamps\") as usize"
+            "kcore::timer::FIRE_PORTION"
         );
         let mut missing = Vec::new();
         for row in &ann.loops {
@@ -3122,6 +3125,7 @@ mod tests {
                     limit - u64::from(literal.starts_with("guard:"))
                 }
                 "CHUNK" => kcore::handles::CHUNK as u64,
+                "DRAIN_BATCH" => kernel("cmd", "DRAIN_BATCH"),
                 "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
                 "MAX_THREADS" => u64::from(abi::MAX_THREADS),
                 "MAX_CPUS" => cpus,
@@ -3222,11 +3226,11 @@ mod tests {
             "the page count is the portion the caller passes (PORTION in kernel/src/process/maps.rs)",
         ),
         (
-            "kernel::syscall::mem::commit_portions 2899f59cc5690533670d4498f5431ce0",
+            "kernel::syscall::mem::commit_portions 3821416a9cdaadb0929768d462bb3afa",
             "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
         ),
         (
-            "kernel::syscall::mem::commit_portions caac338d63a953c1f38bb763c49fce39",
+            "kernel::syscall::mem::commit_portions 0f8963e40f7777ca2ffb61bd66ee57ce",
             "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
         ),
     ];
@@ -3542,6 +3546,19 @@ ffffffffc000004c:      \tret
         let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
         assert!(atomic_retry(&ops[..4]));
         assert!(!atomic_retry(&ops));
+        // The address by `adrp` and `add`, and relaxed to `nop` and `adr`.
+        for address in [
+            ["adrp\tx8, 0x1000", "add\tx8, x8, #0x10"],
+            ["nop", "adr\tx8, 0x1010"],
+        ] {
+            let image = Image::parse(&format!(
+                "100 <outer>:\n100:\t{}\n104:\t{}\n108:\tldxr\tx9, [x8]\n10c:\tadd\tx9, x9, #1\n110:\tstxr\tw10, x9, [x8]\n114:\tcbnz\tw10, 0x100\n",
+                address[0], address[1]
+            ))
+            .unwrap();
+            let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
+            assert!(atomic_retry(&ops), "{address:?}");
+        }
     }
 
     #[test]

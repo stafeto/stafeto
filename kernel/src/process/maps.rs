@@ -109,6 +109,22 @@ impl Change {
     }
 }
 
+/// The first mapping of `process`, which the caller holds, that ends past
+/// `address`: its first address, pages, access and object. Under OBJ.
+pub fn next_mapping(
+    process: NonNull<Process>,
+    address: u64,
+) -> Option<(u64, u64, abi::Access, NonNull<Memory>)> {
+    crate::obj::assert_held();
+    // SAFETY: the caller's promise; OBJ guards the table.
+    let table = unsafe { table(process) }?;
+    table
+        .iter()
+        .filter(|m| m.start + (u64::from(m.pages) << kcore::PAGE_SHIFT) > address)
+        .min_by_key(|m| m.start)
+        .map(|m| (m.start, u64::from(m.pages), m.access(), m.object))
+}
+
 /// The mapping table of `process`, if it has one.
 ///
 /// # Safety
@@ -210,7 +226,7 @@ fn make_table(target: NonNull<Process>) -> Result<bool, Error> {
 pub fn in_mapping(process: NonNull<Process>, va: usize) -> bool {
     // SAFETY: the caller holds a reference to the process; only the table
     // is read.
-    unsafe { table(process) }.is_some_and(|t| t.check_free(va as u64, 1).is_err())
+    unsafe { table(process) }.is_some_and(|t| t.holds_page(va as u64))
 }
 
 /// The entry of mem_map, steps (5) and (6), `mapping`: INVALID_ARGS when its

@@ -8,15 +8,36 @@ succeed, and on full runs the names of the areas. Drafts keep the host check
 unless `full-ci` is selected.
 
 The shares are packed by the times of `tests/ci/job-times.tsv`, the longest
-unit first, and at most 43 shares. The size of a share is what a run of 14
+unit first, and at most 46 shares. The size of a share is what a run of 14
 minutes leaves after the job `build` and the start of a share; a run that needs
-more than 43 such shares makes them larger. A unit with no row
+more than 46 such shares makes them larger. A unit with no row
 takes a large default; a unit longer than the limit has a share of its own. `pkg-ci` is two units, `pkg-ci index` and
 `dist-licenses`: together they are `cargo xtask pkg-ci`.
 Probes run in the lanes of a group, two at a time; budget probes have shares of
 their own and run one at a time. Host tests hold every job of
 `tests/ci/full-run.txt` in exactly one share. The local pool runs the same
 probes once.
+
+Every command of `cargo xtask` and every `break-*` feature runs in a request
+or has a line with its reason in `tests/ci/unrun.txt`. The host test `ci_reach`
+of `xtask` reads the sources, walks from the jobs of `boot_jobs`, the steps of
+`ci` and the commands of the workflow, and fails for a name that the walk and
+the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
+--nocapture` prints every name with where it runs. A new probe needs a job in
+`boot_jobs` (with its seconds in `tests/ci/job-times.tsv`) or a step of `ci`.
+
+A full run (a merge batch, the merge queue, the label `full-ci`, a release
+branch) also has the three jobs of `deep`: the deliberate breaks of
+`lib/datafs` in two halves, and those of the drivers and of the other crates
+(`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
+crate-breaks`, one host test and the words of its failure for each). The host
+tests of `lib/datafs` are dealt to the two halves: the first runs the one heavy
+test that walks a whole disk, the second every other. All are host tests, so
+they run beside the job `build`, and the job `ci` fails when one of them does.
+
+The two clippy steps are not in the shares: the job `lint` runs them on every
+run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need
+nothing from the job `build` and start with it.
 
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test

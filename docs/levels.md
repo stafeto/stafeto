@@ -53,7 +53,7 @@ The columns:
 | `layerd-changes` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `cwrelay` | 1 | 2 | - | 20000 | 1000000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
+| `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 2000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
@@ -79,6 +79,12 @@ waits for it. The measurement of the speed on the hardware replaces the estimate
 
 The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service that keeps its CPU for good stops the feed, and the board resets. Real-time threads above 45 belong on CPUs 2 and 3. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
 
+### The CloudWatch reporter (`cwrelay`, level 32)
+
+The reporter of an EC2 instance stands at 32, just above every program (1 to 31), so that its report goes up while programs keep every CPU busy (#1301). Its budget is 500 us of each 25 ms on CPU 0, and once that is spent it works at level 1 until the budget comes back: a long-run share of 2 % of CPU 0 at most. It delays nothing above level 33, so no driver, no network switch and no service above 33. At 33 (the loop of the layer service `layerd`) it can delay only while it holds a lock of the layer, within its portion. No real-time thread above 45 on CPUs 2 and 3 is touched. It does delay the programs' threads on CPU 0, a SCHED_FIFO thread of a program as well (the shell stands at 30, so 30 is the highest level its children reach), by 1 ms at most in a short window (two portions in a row). Work with a deadline gets a level above 32 from its record in the tables of init, and the reporter does not preempt it. Programs have no guaranteed share of a CPU: the budgets of the records above level 32 take at most 75 % of a CPU with the reserve, which protects the levels at 33 and above, and the budgets of the records at levels 2 to 32 at most 3 % (the reporter 2 %, the exporter `traced` 1 %). The services that have spent their budgets work at 32 with no limit. While it holds a lock of the layer the reporter stands at its ceiling, 33, for no longer than its portion, so the response analysis counts it as interference for level 33 too. Threads of the reporter without a budget (the resolver of libcurl) stand at 30 at most, the `free` of the record. The process service gives the same `free` to its children of fork and spawn (up to their ceilings) and to its images after exec, so the kernel holds the share whatever the program does (`cargo xtask posix-procs free`); an endless SCHED_FIFO thread at 30 stops the resolution of a name, and a report that needs a new connection does not go. The reporter is in the AWS images alone and ends at once without the opt-in block, so no other machine pays for it.
+
+The slowest named machine for it is an EC2 t4g (Neoverse N1). The first request to an endpoint parses the root certificates, about 27 ms of CPU time there by an estimate from instruction counts, which at 2 % takes 1.35 s; the connect timeout of the endpoints is 4 s and the whole request has 6 s. A report that does not fit in one portion goes on in the next period.
+
 ## Conditional response times
 
 <!-- claim:response-analysis -->
@@ -103,7 +109,9 @@ Unused capacity can cross a period boundary. In `kcore/src/budget.rs`, `Server::
 
 Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q starting at zero in the level-i busy period. Start each solve at `B + (q+1) C_i` and iterate `w' = B + (q+1) C_i + sum_j ceil((w + J_j) / T_j) C_j` to equality for the other servers. Record `R(q) = w + E_i - q T_i`. Stop at the first `R(q) <= T_i`; the next job begins outside this busy period. Use `R_i = max_q R(q)` even with no deadline or `D_i > T_i`. Slack is `D_i - R_i` only where D is specified. Overflow or failure to converge gives an error.
 
-For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, interrupts, context switches and cache refill.
+For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, the interrupts of lines and timers, context switches and cache refill.
+
+The last column adds the message interrupts of each CPU at the kernel's limit of 16 in a window of W = 250 us (`docs/smp.md`): I_lpi(w) = (ceil(w / W) + 1) * (16 * C_lpi + C_gate) on every CPU and for every level. C_lpi is the cost of one LPI from the entry of the kernel to EL0 with no switch of threads, and C_gate the cost of closing and opening the gate; both are estimates (2 us and 1 us, `xtask/src/rta.rs`) until they are measured on a Neoverse N1. A role with no fixed point shows `unbounded`. The column bounds the count of LPIs and their own cost alone: on two CPUs it leaves out the waits of LPIs for `OBJ` (one hold of the other CPU for each), the switches of the drivers they wake and the delay of an LPI the gate holds (up to 250 us, more beside a flooding neighbour). The deadline of `netd-switch` is missed without any LPI (its burst bound below), and a measured C_lpi does not change that. The threshold for C_lpi asks that the switch still gets its budget with the LPIs at the limit: L(C) <= T, where L(C) is the time the switch (the top level of CPU 0, C = 400 us, T = 1 ms) needs to run its whole budget, blocking and LPIs included. Without that its burst has no bound at all. L(C) is 955,560 ns at the estimate of 2 us, 995,560 ns at 2.5 us and 999,960 ns at 2.555 us; at 2.556 us a sixth batch falls into the window and there is no bound (C_gate = 1 us in all four). So a measured 99.9th percentile times 1.5 has to stay at or under 2.5 us, about 1.7 us measured. A limit of 32 a window would break even at 1.277 us. With the estimates the last column gives the switch 1,988,560 ns, which is 165,000 ns above its burst bound without LPIs.
 
 CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
 
@@ -112,32 +120,32 @@ CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 =
 <!-- rta:start -->
 Maximum conditional response across image sets, B = 390560 ns.
 
-| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
-|---|---:|---:|---:|---:|---|---:|---:|---|
-| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
-| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
-| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
-| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
-| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
-| `netd-switch` | 0 | 1663560 | 1000000 | -663560 | miss | 273000 (mean) | 127000 | exhausts, R is conditional on B, a measured mean |
-| `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured |
-| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
-| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
-| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
-| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
-| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
-| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
+| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
+|---|---:|---:|---:|---:|---|---:|---:|---|---:|
+| `cwrelay` | 0 | 9565560 | - | - | no deadline | 0 | - | - | 27195560 |
+| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - | 20404560 |
+| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - | 50905560 |
+| `layerd` | 0 | 9515560 | - | - | no deadline | 0 | - | - | 32288560 |
+| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - | 80216560 |
+| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
+| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
+| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
+| `netd-switch` | 0 | 1823560 | 1000000 | -823560 | miss | 273000 (mean) | 127000 | exhausts, R is conditional on B, a measured mean | 1988560 miss |
+| `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
+| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
+| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - | 15211560 |
+| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - | 11366560 |
+| `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
+| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
+| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
+| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - | 1321560 |
+| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - | 8345560 |
 
-The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
+The R of `netd-switch` is a burst bound and rests on five assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. Fifth, its level holds no other budget and no more timers than the analysis counts, so the event of its replenishment waits for the counted portions of firing alone. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
@@ -152,15 +160,15 @@ The mean demand has no part in the condition: the switch at 22 % of the CPU (220
 
 What the merge costs the server is wait, and the report gives that wait its own bound. The `ceil` response of a periodic task holds only while the demand fits the budget, so for a row whose burst can exhaust it (`2B > C`) the column R is the **burst bound**: the longest time from the moment a unit of work is ready to its end.
 
-`R = E + T + L(B)`, where `L(v)` is the least `w = Bk + v + sum_j ceil((w + J_j) / T_j) C_j` over the servers at the level of the server and above, and `Bk` is the blocking of the kernel. It holds for `B <= C` and `L(C) <= T`.
+`R = E + T + n P + L(B)`, where `L(v)` is the least `w = Bk + v + sum_j ceil((w + J_j) / T_j) C_j` over the servers at the level of the server and above, and `Bk` is the blocking of the kernel. The term `n P` is the lateness of the replenishment event: the kernel serves the timers of a level in portions, `P` = 80 us is the longest portion (the limit of 5,000 instructions of the row `fire`, at 16 ns each), and `n` is the number of portions up to the one that holds the replenishment. A portion holds `FIRE_PORTION` units, a plain timer takes one and a replenishment `LIFT_WEIGHT` (`kcore/src/timer.rs`), so `n = floor((k + LIFT_WEIGHT - 1) / FIRE_PORTION) + 1` for `k` plain timers due at the level. It holds for `B <= C` and `L(C) <= T`.
 
 Why. The server's rules in `kcore/src/budget.rs` give two facts. First, no replenishment in the queue is ever later than T from now: a new one is the time of the head (not after now) plus T, a full queue takes the later of two such times, and every other move goes to an earlier time or by time already run. Second, a thread that does not block while it has ready work splits no chunk, and a running thread's check moves only what was used. So take the start x of a busy interval, the moment the thread gets ready work after having none. All the budget it has not used since x is due by x + T. Work of W <= C therefore meets no exhaustion after x + T: all its waiting for replenishments lies in the first T, and after that it needs at most L(W) at its own level. The thread may be demoted to `low` while it waits; what it runs there only helps, and the bound counts none of it, since any program above `low` can take it away.
 
-Later arrivals of the same busy interval wait no longer. Unit n arrives at `x + (ceil(n / B) - 1) T` at the earliest. Each ns of budget comes back T after its own time, so the h-th exhaustion ends by x + hT with at least (h - 1) C done, and work of `W = (m - 1) C + r` ends by `x + max_h (hT + L(W - (h - 1) C))`. With `L(C) <= T` the maximum is at h = m, and a unit waits at most `T + L(B)`. The queue limit of the budget (1 to 4) has no part in it.
+Later arrivals of the same busy interval wait no longer. Unit n arrives at `x + (ceil(n / B) - 1) T` at the earliest. Each ns of budget comes back T after its own time, so the h-th exhaustion ends by x + hT (each event up to n P late, which the sum keeps once, since the times of replenishments are counted from the head) with at least (h - 1) C done, and work of `W = (m - 1) C + r` ends by `x + max_h (hT + L(W - (h - 1) C))`. With `L(C) <= T` the maximum is at h = m, and a unit waits at most `T + L(B)`. The queue limit of the budget (1 to 4) has no part in it.
 
 **Where there is no bound** the report says `no bound` and prints no R: with `B > C` more work arrives in each T than the server is promised at its level, and the background gives no guarantee; with `L(C) > T` the levels above keep the server from its budget.
 
-For the switch: `R = 1000 + 390.56 + 273 = 1663.56 us` against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum (the measurement is #1259). Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
+For the switch: `R = 1000 + 2 * 80 + 390.56 + 273 = 1823.56 us` (two plain timers at level 58, the alarm of its thread and the sweep of its tables, so n = 2: with `FIRE_PORTION` 4 and `LIFT_WEIGHT` 3 the two of them and the replenishment take five units, two portions) against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum (the measurement is #1259). Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
 
 The assumptions of the burst bound:
 
@@ -168,6 +176,7 @@ The assumptions of the burst bound:
 2. The thread does not block while it has ready work. The switch ends a run only when a step has no more work.
 3. The timer that ends the budget is on time. An overrun of d ns moves the next replenishment by d and takes d from it; the bound then needs `B <= C - d` and grows by d.
 4. The thread owes no time of a loan.
+5. Its level holds no other budget and no more sorting work than the timers counted in `xtask/src/rta.rs`, so the replenishment event waits at most n portions.
 
 R starts when the work is released, E before it is ready; with E = 0, as in every contract today, that is the moment it becomes ready. The switch has three waits of its own before work is ready, and they are no part of E or R:
 
@@ -177,11 +186,11 @@ R starts when the work is released, E before it is ready; with E = 0, as in ever
 
 No bound for a frame is claimed.
 
-The switch of the frame probe (150 us of each 1 ms) has no bound here. It wakes many times in a period and its demand in a window is not measured. If its whole budget came in pieces, `2B > C` and the burst bound would be `1000 + 390.56 + 150 = 1540.56 us`, past its deadline.
+The switch of the frame probe (150 us of each 1 ms) has no bound here. It wakes many times in a period and its demand in a window is not measured. If its whole budget came in pieces, `2B > C` and the burst bound would be `1000 + 2 * 80 + 390.56 + 150 = 1700.56 us`, past its deadline.
 
 The interference on the levels below is the periodic bound `ceil((w + J) / T) * C` in every case. Merging moves a replenishment later, the amounts always add up to C, and a chunk that was used returns at least T after its activation, so a full queue never brings more work into a window. J is unchanged: the merge lengthens the wait of the server, and the lag of the work it does stays as it was. The test `full_queue_interference_stays_periodic` checks this on the kernel's own `Server` for bursts of 150 to 400 us.
 
-Tests of the burst bound (`xtask/src/rta.rs`, on the kernel's own `Server` in steps of one tick, with nothing to run on at `low` in the worst case): `burst_bounds_by_hand` and `no_bound_where_the_model_has_none`; `every_small_arrival_pattern_stays_within_the_burst_bound` tries every arrival pattern of several small servers with queue limits 1, 2 and 4; `random_arrivals_and_levels_above_stay_within_the_burst_bound` adds levels above, blocking and background time; both also check that no replenishment stands more than T ahead. The longest observed waits reach 0.91 (patterns) and 0.98 (random runs) of the bound, one tick short of it, in cases with a queue limit of 1. With the switch's numbers and its limit of 4, `a_full_queue_of_four_makes_a_burst_wait_past_a_periodic_server` waits 1008 us against the bound of 1273 us without blocking. `demand_like_969_held_to_the_declared_burst_illustrates_the_bound` is an illustration on demand like that of #969. The deliberate break `cargo test -p xtask --features break-rta-exhaust-bound rta::` waits T - C for the replenishment, as for a budget that was used just before, and the comparisons catch it. `half_the_budget_is_enough_from_a_queue_limit_of_three` and `half_the_budget_is_not_enough_below_a_queue_limit_of_three` hold the claim on `2B <= C` and its counterexamples.
+Tests of the burst bound (`xtask/src/rta.rs`, on the kernel's own `Server` in steps of one tick, with nothing to run on at `low` in the worst case): `burst_bounds_by_hand` and `no_bound_where_the_model_has_none`; `every_small_arrival_pattern_stays_within_the_burst_bound` tries every arrival pattern of several small servers with queue limits 1, 2 and 4; `random_arrivals_and_levels_above_stay_within_the_burst_bound` adds levels above, blocking and background time; both also check that no replenishment stands more than T ahead. The longest observed waits reach 0.91 (patterns) and 0.98 (random runs) of the bound, one tick short of it, in cases with a queue limit of 1. With the switch's numbers and its limit of 4, `a_full_queue_of_four_makes_a_burst_wait_past_a_periodic_server` waits 1008 us against the bound of 1273 us without blocking. `demand_like_969_held_to_the_declared_burst_illustrates_the_bound` is an illustration on demand like that of #969. The deliberate break `cargo test -p xtask --features break-rta-exhaust-bound rta::` waits T - C for the replenishment, as for a budget that was used just before, and the comparisons catch it. `a_late_replenishment_event_stays_within_the_lagged_bound` serves the events of the kernel's server late and finds waits past the bound of an event on time, all within the bound with the lag; `portions_count_what_the_kernel_packs_before_the_replenishment` holds the count of portions. The break `break-rta-late-event` leaves `n P` out and fails `burst_bounds_by_hand` and the page check. `half_the_budget_is_enough_from_a_queue_limit_of_three` and `half_the_budget_is_not_enough_below_a_queue_limit_of_three` hold the claim on `2B <= C` and its counterexamples.
 
 Tests of the exhaustion itself: `switch_969_mean_below_budget_still_exhausts` (mean demand 22 %, the kernel server exhausts in more than a tenth of the periods, the contract predicts it), `the_kernel_never_exhausts_when_twice_the_burst_fits`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`. The deliberate break `cargo test -p xtask --features break-rta-no-merge rta::` makes the analysis ignore the merge (`held = 0`) and fails `supply_formula`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`, `switch_969_mean_below_budget_still_exhausts`, `no_bound_where_the_model_has_none` and the page check.
 
@@ -204,9 +213,9 @@ The reason is the order the deadlines ask for: the switch has a period of 1 ms a
 
 <!-- claim:switch-response -->
 
-All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the computed bound of 1.58 ms for the switch's response (budgets of all the services above it spent at once, two CPUs) was neither confirmed nor refuted by them.
+All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the bound computed for the switch's response on 2026-12-04, 1.58 ms from other terms (budgets of all the services above it spent at once, two CPUs), was neither confirmed nor refuted by them. The current figure is the burst bound of 1,823,560 ns, which misses the deadline of 1 ms ([Conditional response times](#conditional-response-times)).
 
-One CPU under `-icount` (deterministic: the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
+One CPU under `-icount` (the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
 
 | phase | before | after |
 |---|---|---|
@@ -216,6 +225,8 @@ One CPU under `-icount` (deterministic: the guest's clock counts its instruction
 | control (rest again) | 308, 273, 308 | 181, 181, 206 |
 
 The longest response of any period in a run was 950, 820 and 773 us before and 483, 549 and 573 us after; no period was late, and the budget of the switch never ran out in a rest phase. A budget spent once in a phase of load happened in some runs on both sides and was told, without a late period.
+
+The runs of 25 December 2026 (the same probe, QEMU 11.1.2) give figures that depend on the host. On the Apple M4 Pro at commit b0704974e the longest response of a period in the quiet and load phases was 273 to 479 us in seven runs, with no late period. The budget of the switch ran out in the rest phases of one of the seven runs (4 times in the quiet phase, 3 in the control). The three runs with the full phase `aligned` gave 380 to 783 us there. On an arm64 Linux runner of GitHub at commit 57b6f0eaa three runs had rest responses up to 794 us, the budget ran out 15 to 22 times in each rest phase, and the phase `aligned` gave 761 to 904 us, with no late period. The same commit on the Mac had no spend in a rest phase in one run. The gate of the mode `one` refuses a spend in a rest phase, so the probe fails on that runner (#1310). The cause of the difference between the hosts is unknown.
 
 One CPU cannot show the worst case the computation describes: the clients stand at 30 and 31, below the switch, and call the services synchronously, so no service has more than one request in its queue and the switch finds its turn after the request in progress. The phase `aligned` of the probe builds the coincidence on purpose (100 repetitions of 60 threads released together 23 us before a deadline of the switch's timer, the budgets of the RAM file, pipe, terminal and data file services and of the console driver spent in every repetition) and the longest response was 540 to 602 us.
 

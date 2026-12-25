@@ -60,6 +60,18 @@ impl Fake {
             .insert((at, BAR0 + 4 * index + 4), (!(size - 1) >> 32) as u32);
     }
 
+    /// The MSI-X capability of the function, the only one of its list: `vectors` entries, the
+    /// table at `table` and the pending bit array at `pba`, each as (BAR, offset).
+    pub fn msix(&mut self, at: Address, vectors: u16, table: (u8, u32), pba: (u8, u32)) {
+        const CAP: usize = 0x40;
+        self.words.insert((at, CAPABILITIES), CAP as u32);
+        let head = u32::from(vectors - 1) << 16 | MSIX_CAPABILITY;
+        self.words.insert((at, CAP), head);
+        self.words
+            .insert((at, CAP + 4), table.1 | u32::from(table.0));
+        self.words.insert((at, CAP + 8), pba.1 | u32::from(pba.0));
+    }
+
     pub fn io(&mut self, at: Address, index: usize, base: u32, size: u32) {
         self.words.insert((at, BAR0 + 4 * index), base | 1);
         self.masks.insert((at, BAR0 + 4 * index), !(size - 1) & !3);
@@ -103,6 +115,19 @@ pub fn c6g() -> Fake {
     f
 }
 
+/// The functions of a c6gn.xlarge (the console of 2026-12-25): BAR 0 of the ENA holds
+/// 8 KiB and its MSI-X table lies in BAR 1. The sizes of BAR 1 and BAR 2 were not
+/// measured there; they are taken as 8 KiB and 1 MiB.
+pub fn c6gn() -> Fake {
+    let mut f = t4g();
+    f.mem32(ENA, 0, 0x8008_a000, 0x2000);
+    f.mem32(ENA, 1, 0x8008_8000, 0x2000);
+    f.mem32_prefetchable(ENA, 2, 0x8000_0000, 0x10_0000);
+    // The console shows the BAR of the table; the array is taken in the same BAR.
+    f.msix(ENA, 8, (1, 0), (1, 0x1f00));
+    f
+}
+
 /// The functions of a t4g.small (`fixtures/graviton-t4g/pci.txt`).
 pub fn t4g() -> Fake {
     let mut f = Fake::default();
@@ -113,6 +138,7 @@ pub fn t4g() -> Fake {
     f.mem32(Address::new(0, 4, 0), 0, 0x8000_8000, 0x4000);
     f.function(ENA, 0x1d0f, 0xec20, 0x020000, false);
     f.mem32(ENA, 0, 0x8000_4000, 0x4000);
+    f.msix(ENA, 9, (0, 0x2000), (0, 0x3000));
     f.function(Address::new(0, 0x1f, 0), 0x1d0f, 0x8061, 0x010802, false);
     f.mem32(Address::new(0, 0x1f, 0), 0, 0x8000_0000, 0x4000);
     f

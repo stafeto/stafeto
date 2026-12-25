@@ -204,6 +204,14 @@ pub(crate) const SOURCE_PIECES: usize = 2;
 /// The buffers of the windows of a process: eight windows of three buffers.
 pub(crate) const WINDOW_PIECES: usize = 24;
 
+/// `heap` for a caller that must not wait for the lock: None while another
+/// thread holds it.
+pub(crate) fn try_heap<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let _guard = HEAP_LOCK.try_lock()?;
+    // SAFETY: the lock gives this borrow alone.
+    Some(f(unsafe { &mut *HEAP.0.get() }))
+}
+
 /// Runs `f` on the heap and the map under the heap's lock.
 pub(crate) fn heap<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let _guard = HEAP_LOCK.lock();

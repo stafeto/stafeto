@@ -18,8 +18,8 @@
 //! of the program and panics (spec 5.4); `raw` returns it as it is.
 
 use crate::handle::{
-    Budget, Channel, Handle, Incoming, Interrupt, Memory, MsiDevice, Outgoing, Process, Resource,
-    Thread, Timer,
+    Budget, Channel, DebugSession, Handle, Incoming, Interrupt, Memory, MsiDevice, Outgoing,
+    Process, Resource, Thread, Timer,
 };
 use crate::msgbuf;
 use abi::{
@@ -227,7 +227,7 @@ impl Shares {
 /// pages, counted from milestone 1.3), room for `handle_limit` handles and
 /// priority ceiling `ceiling`. Entry 0 of its table is a stub, so
 /// abi::START_CHANNEL is bad there for good. The handle carries
-/// DUPLICATE, TRANSFER and MANAGE.
+/// abi::PROCESS_RIGHTS.
 pub fn process_create(
     quota: u64,
     handle_limit: u32,
@@ -250,6 +250,9 @@ pub fn process_create(
 /// with NOTIFY and a priority (1-63, no higher than the caller's
 /// ceiling), hears of the child's end once the child gave its quota back:
 /// a notification of that priority, bit 0, with the label of the handle.
+/// To have the child's quota back at once, wait for that notification and
+/// close the handle of the child last; memory of the child that a third
+/// process still holds comes back when that process lets go.
 /// `start`, a channel handle with TRANSFER, moves into the child's entry 0
 /// (abi::START_CHANNEL) with its rights, label and all; when the call
 /// fails it stays the caller's and comes back with the error. `shares` are
@@ -266,7 +269,7 @@ pub fn process_create_with(
     exit: Option<(&Handle<Channel>, u8)>,
     start: Option<Handle<Channel>>,
     shares: Shares,
-    cpus: u8,
+    cpus: u64,
     free: u8,
 ) -> Result<Handle<Process>, (Error, Option<Handle<Channel>>)> {
     let (x3, x4) = exit.map_or((0, 0), |(c, priority)| (c.raw().0, priority.into()));
@@ -280,7 +283,7 @@ pub fn process_create_with(
         x5,
         shares.threads.into(),
         shares.timers.into(),
-        cpus.into(),
+        cpus,
     ];
     match call::<{ Call::ProcessCreate.number() }>(&args) {
         Ok(x) => {
@@ -1016,7 +1019,7 @@ pub fn irq_info(irq: &Handle<Interrupt>) -> Result<IrqInfo, Error> {
     let args = [irq.raw().0, abi::INFO_IRQ, 0];
     let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
     Ok(IrqInfo::from_words([
-        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8],
+        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
     ]))
 }
 
@@ -1123,6 +1126,82 @@ pub fn msi_create(
 ) -> Result<Handle<MsiDevice>, Error> {
     let x = call::<{ Call::MsiCreate.number() }>(&[resource.raw().0, rid.into(), events.into()])?;
     Ok(returned(&x))
+}
+
+/// debug_attach through a process handle with DEBUG: a debug session on the
+/// process, with its notification on `channel` (NOTIFY) at `priority`. The
+/// process goes on running until `debug_stop`.
+pub fn debug_attach(
+    process: &Handle<Process>,
+    channel: &Handle<Channel>,
+    priority: u8,
+) -> Result<Handle<DebugSession>, Error> {
+    let args = [process.raw().0, channel.raw().0, priority.into(), 0, 0];
+    let x = call::<{ Call::DebugAttach.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
+fn debug_control(
+    session: &Handle<DebugSession>,
+    action: u64,
+    thread: u64,
+    flags: u64,
+) -> Result<(), Error> {
+    let args = [session.raw().0, action, thread, flags];
+    call::<{ Call::DebugControl.number() }>(&args).map(drop)
+}
+
+/// Stops the process: returns once no thread of it runs in EL0.
+pub fn debug_stop(session: &Handle<DebugSession>) -> Result<(), Error> {
+    debug_control(session, abi::DEBUG_STOP, 0, 0)
+}
+
+/// Lets the process run on. `flags` are abi::DEBUG_ONLY or abi::DEBUG_PASS
+/// for thread `thread`, 0 and 0 for all threads.
+pub fn debug_resume(session: &Handle<DebugSession>, thread: u64, flags: u64) -> Result<(), Error> {
+    debug_control(session, abi::DEBUG_RESUME, thread, flags)
+}
+
+/// object_info(DEBUG_EVENT): the event that waits, and where the process
+/// stands.
+pub fn debug_event(session: &Handle<DebugSession>) -> Result<abi::DebugEvent, Error> {
+    let args = [session.raw().0, abi::INFO_DEBUG_EVENT, 0];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(abi::DebugEvent::from_words([
+        x[1], x[2], x[3], x[4], x[5], x[6],
+    ]))
+}
+
+/// object_info(DEBUG_THREAD): the thread of the process with the smallest
+/// number past `after`, if any.
+pub fn debug_thread(
+    session: &Handle<DebugSession>,
+    after: u64,
+) -> Result<Option<abi::DebugThread>, Error> {
+    let args = [session.raw().0, abi::INFO_DEBUG_THREAD, after];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok((x[1] != 0).then(|| abi::DebugThread {
+        number: x[1],
+        state: abi::ThreadState::from_code(x[2]),
+        priority: x[3],
+        cpu: x[4],
+    }))
+}
+
+/// object_info(DEBUG_MAPPING): the first mapping of the process that ends
+/// past `address`, if any.
+pub fn debug_mapping(
+    session: &Handle<DebugSession>,
+    address: u64,
+) -> Result<Option<abi::DebugMapping>, Error> {
+    let args = [session.raw().0, abi::INFO_DEBUG_MAPPING, address];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok((x[2] != 0).then(|| abi::DebugMapping {
+        start: x[1],
+        pages: x[2],
+        access: x[3],
+        kind: x[4],
+    }))
 }
 
 /// object_info(MSI) through the system resource with DEVICE: whether the

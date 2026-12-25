@@ -2682,6 +2682,6 @@ status codes: 1000 2xx, 0 3xx, 0 4xx, 0 5xx
             std::fs::read_to_string(crate::root().join(".github/workflows/ci.yml")).unwrap();
         assert!(workflow.contains("run: cargo xtask ci --share "));
         assert!(workflow.contains("if: failure() || (always() && matrix.logs)"));
-        assert!(workflow.contains("needs: [build, share]"));
+        assert!(workflow.contains("needs: [build, share, deep, lint]"));
     }
 }

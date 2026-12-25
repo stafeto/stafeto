@@ -11,13 +11,45 @@ use std::fmt::Write;
 
 const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
+/// The longest portion of the firing of a level of timers, with interrupts masked: the limit of
+/// the row `fire` of the timer portions (`wake_rows`).
+const FIRE_NS: u64 = crate::wake_rows::TIMER_FIRE_MAX * TICK_NS;
 /// The queue of a budget that `init` makes: `budget_create` with no limit gets the most.
 const QUEUE_LIMIT: u8 = kcore::budget::MAX_REPLENISHMENTS as u8;
+
+/// The window of the kernel's limit on LPIs (kcore::gic::LpiGate).
+const LPI_WINDOW_NS: u64 = kcore::gic::LPI_WINDOW_US * 1_000;
+/// The cost of one LPI, from the entry of the kernel to EL0 with no switch of
+/// threads. An estimate, to be measured on a Neoverse N1 (c6g.medium, image
+/// with stamps, the 99.9th percentile of 100 000 LPIs and half of it on top).
+/// Up to 2.5 us `netd-switch` still gets its budget within its period with the
+/// LPIs at the limit (docs/levels.md).
+const C_LPI_NS: u64 = 2_000;
+/// The cost of closing and opening the gate once. An estimate, measured as
+/// C_LPI_NS is to be.
+const C_GATE_NS: u64 = 1_000;
+
+/// The time the LPIs of one CPU take in a window of `w` ns at the limit of the
+/// kernel: (ceil(w / W) + 1) * (N * C_lpi + C_gate).
+fn lpi_interference(w: u64) -> Option<u64> {
+    lpi_interference_at(w, C_LPI_NS)
+}
+
+/// The same with `c_lpi` ns for each LPI.
+fn lpi_interference_at(w: u64, c_lpi: u64) -> Option<u64> {
+    let batch = u64::from(kcore::gic::LPI_BATCH)
+        .checked_mul(c_lpi)?
+        .checked_add(C_GATE_NS)?;
+    w.div_ceil(LPI_WINDOW_NS).checked_add(1)?.checked_mul(batch)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Task {
     name: &'static str,
     cpu: u8,
     level: u8,
+    /// The highest level the thread interferes with.
+    reach: u8,
     cost: u64,
     budget: u64,
     period: u64,
@@ -28,6 +60,8 @@ struct Task {
     evidence: Evidence,
     /// The most replenishments the server's queue holds.
     limit: u8,
+    /// The timers without a budget that stand at the level of the server.
+    timers: u64,
 }
 
 /// What stands behind the burst of a contract.
@@ -88,10 +122,23 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     } else {
         row.level
     };
+    // `cwrelay` is a POSIX program with the layer's locks: while it holds one it stands at its
+    // ceiling, so it interferes with the levels up to there.
+    let reach = if row.name == levels::CWRELAY.name {
+        row.ceiling
+    } else {
+        level
+    };
+    let timers = plain_timers(name);
+    if burst > 0 && timers.is_none() {
+        return Err(format!("{name}: the timers of its level are not counted"));
+    }
     Ok(Task {
+        timers: timers.unwrap_or(0),
         name,
         cpu: b.cpu,
         level,
+        reach,
         cost,
         budget: b.c_ns,
         period: b.t_ns,
@@ -102,6 +149,22 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         evidence,
         limit: QUEUE_LIMIT,
     })
+}
+
+/// The most timers without a budget at the level of a server, counted in its code, for the rows
+/// that declare a burst: the switch of `netd` has the alarm of its thread
+/// (`services/netd/src/ena_switch.rs`, `gem_switch.rs`) and the sweep of its tables
+/// (`make_switch_tables`).
+fn plain_timers(name: &str) -> Option<u64> {
+    matches!(name, "netd-switch" | "netd-switch-frame").then_some(2)
+}
+
+/// The most portions of firing until the replenishment of a server is served, with `timers`
+/// plain timers due at its level before it and no other budget at the level. A portion holds
+/// `FIRE_PORTION` units, a plain timer takes one of them and a replenishment `LIFT_WEIGHT`,
+/// which is not split.
+fn portions(timers: u64) -> u64 {
+    (timers + kcore::timer::LIFT_WEIGHT as u64 - 1) / kcore::timer::FIRE_PORTION as u64 + 1
 }
 
 fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
@@ -169,14 +232,18 @@ fn interference(j: &Task, w: u64) -> Option<u64> {
 }
 
 /// The least `w` with `w = base + interference of the servers at the level of `i` and above`,
-/// from `start`, which is not above the answer.
-fn settle(i: Task, tasks: &[Task], base: u64, start: u64) -> Result<u64, String> {
+/// from `start`, which is not above the answer. `lpi` adds the LPIs of the CPU at the limit.
+fn settle(i: Task, tasks: &[Task], base: u64, start: u64, lpi: bool) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     let mut w = start;
     for _ in 0..10_000 {
         let mut next = base;
+        if lpi {
+            let taken = lpi_interference(w).ok_or_else(overflow)?;
+            next = next.checked_add(taken).ok_or_else(overflow)?;
+        }
         for j in tasks {
-            if j.cpu != i.cpu || j.level < i.level || j.name == i.name {
+            if j.cpu != i.cpu || j.reach < i.level || j.name == i.name {
                 continue;
             }
             let work = interference(j, w).ok_or_else(overflow)?;
@@ -190,8 +257,24 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64) -> Result<u64, String>
     Err(format!("{}: no fixed point in 10000 iterations", i.name))
 }
 
+/// How late the replenishment event of `i` can be served: the portions of firing at its level up
+/// to its own, each at most `FIRE_NS`. The portions are counted for one budget at the level.
+fn event_lag(i: Task, tasks: &[Task]) -> Result<u64, String> {
+    if tasks
+        .iter()
+        .any(|j| j.cpu == i.cpu && j.level == i.level && j.name != i.name)
+    {
+        return Err(format!("{}: another budget stands at its level", i.name));
+    }
+    // The break: the event is served the moment it is due.
+    if cfg!(feature = "break-rta-late-event") {
+        return Ok(0);
+    }
+    Ok(portions(i.timers) * FIRE_NS)
+}
+
 /// The response of a unit of work of a server whose burst can exhaust its budget, from the
-/// moment the work is ready: E + T + L(B), where L(v) is the time the levels at and above the
+/// moment the work is ready: E + T + n * P + L(B), where n * P is `event_lag` and L(v) is the time the levels at and above the
 /// server need to let it run v ns, blocking included.
 ///
 /// `kcore::budget::Server` never holds a replenishment later than T from now. A thread that does
@@ -201,7 +284,18 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64) -> Result<u64, String>
 /// of the busy interval wait no longer when L(C) <= T. There is no bound (None) for B > C,
 /// since the thread is promised C in each T only, nor for a server that L(C) > T keeps from its
 /// budget. The derivation is the section on bursts in docs/levels.md.
-fn burst_bound(i: Task, tasks: &[Task], blocking: u64) -> Result<Option<u64>, String> {
+fn burst_bound(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<Option<u64>, String> {
+    lagged_bound(i, tasks, blocking, event_lag(i, tasks)?, lpi)
+}
+
+/// `burst_bound` with a replenishment event served up to `lag` late.
+fn lagged_bound(
+    i: Task,
+    tasks: &[Task],
+    blocking: u64,
+    lag: u64,
+    lpi: bool,
+) -> Result<Option<u64>, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     if i.burst > i.budget {
         return Ok(None);
@@ -209,7 +303,7 @@ fn burst_bound(i: Task, tasks: &[Task], blocking: u64) -> Result<Option<u64>, St
     let run = |v: u64| {
         let base = blocking.checked_add(v).ok_or_else(overflow)?;
         // A busy period that never closes is a server with no bound.
-        settle(i, tasks, base, base)
+        settle(i, tasks, base, base, lpi)
     };
     if run(i.budget)? > i.period {
         return Ok(None);
@@ -224,6 +318,7 @@ fn burst_bound(i: Task, tasks: &[Task], blocking: u64) -> Result<Option<u64>, St
     let response = i
         .release
         .checked_add(wait)
+        .and_then(|r| r.checked_add(lag))
         .and_then(|r| r.checked_add(run(i.burst).ok()?))
         .ok_or_else(overflow)?;
     Ok(Some(response))
@@ -231,11 +326,17 @@ fn burst_bound(i: Task, tasks: &[Task], blocking: u64) -> Result<Option<u64>, St
 
 /// The response the report gives a server: the periodic one while its demand fits its budget,
 /// else the bound of its burst, or none.
-fn reported(i: Task, tasks: &[Task], periodic: u64, blocking: u64) -> Result<Option<u64>, String> {
+fn reported(
+    i: Task,
+    tasks: &[Task],
+    periodic: u64,
+    blocking: u64,
+    lpi: bool,
+) -> Result<Option<u64>, String> {
     if i.evidence == Evidence::Unmeasured {
         Ok(None)
     } else if i.burst > 0 && supply(i.budget, i.burst, i.limit).exhausts {
-        burst_bound(i, tasks, blocking)
+        burst_bound(i, tasks, blocking, lpi)
     } else {
         Ok(Some(periodic))
     }
@@ -243,7 +344,7 @@ fn reported(i: Task, tasks: &[Task], periodic: u64, blocking: u64) -> Result<Opt
 
 // Tindell, Burns and Wellings: finish successive jobs until the next
 // release falls outside the busy period. Charge blocking once per busy period.
-fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
+fn response(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
     let mut offset = 0u64;
@@ -251,7 +352,7 @@ fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
     let mut w = base;
     // Each job of the busy period has its own solve.
     for _ in 0..10_000 {
-        w = settle(i, tasks, base, w)?;
+        w = settle(i, tasks, base, w, lpi)?;
         let completion = w.checked_add(i.release).ok_or_else(overflow)?;
         let delay = completion.checked_sub(offset).ok_or_else(overflow)?;
         worst = worst.max(delay);
@@ -271,7 +372,7 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
     for _ in 0..10_000 {
         let times = tasks
             .iter()
-            .map(|&i| response(i, tasks, blocking))
+            .map(|&i| response(i, tasks, blocking, false))
             .collect::<Result<Vec<_>, _>>()?;
         let mut stable = true;
         for (i, &r) in tasks.iter_mut().zip(&times) {
@@ -284,6 +385,68 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
         }
     }
     Err("server jitter did not converge".into())
+}
+
+/// The responses with the LPIs of each CPU at the limit of the kernel, None
+/// where there is no fixed point: a server without one leaves every server it
+/// delays without one too.
+fn solve_lpi(mut tasks: Vec<Task>, blocking: u64, rounds: u32) -> Vec<Option<u64>> {
+    let mut unbounded = vec![false; tasks.len()];
+    let mut settled = false;
+    for _ in 0..rounds {
+        let times: Vec<_> = tasks
+            .iter()
+            .map(|&i| response(i, &tasks, blocking, true).ok())
+            .collect();
+        let mut stable = true;
+        for (n, &r) in times.iter().enumerate() {
+            match r {
+                Some(r) => {
+                    let jitter = r - tasks[n].cost;
+                    stable &= jitter == tasks[n].jitter;
+                    tasks[n].jitter = jitter;
+                }
+                None => {
+                    stable &= unbounded[n];
+                    unbounded[n] = true;
+                }
+            }
+        }
+        if stable {
+            settled = true;
+            break;
+        }
+    }
+    // Jitters that still grow prove no response.
+    if !settled {
+        return vec![None; tasks.len()];
+    }
+    tasks
+        .iter()
+        .map(|&i| {
+            let delayed = tasks
+                .iter()
+                .enumerate()
+                .any(|(n, j)| unbounded[n] && j.cpu == i.cpu && j.level >= i.level);
+            if delayed {
+                return None;
+            }
+            let periodic = response(i, &tasks, blocking, true).ok()?;
+            reported(i, &tasks, periodic, blocking, true).ok()?
+        })
+        .collect()
+}
+
+/// The cell of a response at the limit of LPIs, with the verdict against `d`.
+fn lpi_cell(i: &Task, r: Option<u64>) -> String {
+    if i.evidence == Evidence::Unmeasured {
+        return "-".into();
+    }
+    match (r, i.deadline) {
+        (None, _) => "unbounded".into(),
+        (Some(r), Some(d)) if r > d => format!("{r} miss"),
+        (Some(r), _) => r.to_string(),
+    }
 }
 
 /// The burst cell, the foreground cell and the result.
@@ -391,10 +554,12 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans, IRQ or cache costs.\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R leaves every interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
     );
     // The largest over the image sets; None once one set has no bound.
     let mut worst = BTreeMap::<_, Option<u64>>::new();
+    // None: no bound in some image set.
+    let mut worst_lpi = BTreeMap::<&str, Option<u64>>::new();
     for (names, images) in sets {
         writeln!(out, "\nImages: {}", images.join(", ")).unwrap();
         if names.is_empty() {
@@ -403,6 +568,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         }
         let mut tasks: Vec<_> = names.iter().map(|n| contracts[n]).collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
+        let flooded = solve_lpi(tasks.clone(), BLOCK_NS, 10_000);
         let times = solve(&mut tasks, BLOCK_NS)?;
         if let Some(stack) = tasks.iter().find(|t| t.name == levels::NETD_STACK0.name) {
             let utilization: f64 = tasks
@@ -417,9 +583,13 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             )
             .unwrap();
         }
-        out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result (ns)\n");
-        for (i, r) in tasks.iter().zip(times) {
-            let r = reported(*i, &tasks, r, BLOCK_NS)?;
+        out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result, then R with LPIs at the limit (ns)\n");
+        for ((i, r), lpi) in tasks.iter().zip(times).zip(flooded) {
+            let r = reported(*i, &tasks, r, BLOCK_NS, false)?;
+            worst_lpi
+                .entry(i.name)
+                .and_modify(|w| *w = w.zip(lpi).map(|(a, b)| a.max(b)))
+                .or_insert(lpi);
             worst
                 .entry(i.name)
                 .and_modify(|m| *m = m.zip(r).map(|(a, b)| a.max(b)))
@@ -432,8 +602,14 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             let (bursts, foreground, burst) = burst_result(i, r);
             writeln!(
                 out,
-                "{} {} {} {} {} {} {cell} {d} {slack} {status} | {bursts} {foreground} {burst}",
-                i.cpu, i.level, i.name, i.cost, i.period, i.jitter
+                "{} {} {} {} {} {} {cell} {d} {slack} {status} | {bursts} {foreground} {burst} | {}",
+                i.cpu,
+                i.level,
+                i.name,
+                i.cost,
+                i.period,
+                i.jitter,
+                lpi_cell(i, lpi)
             )
             .unwrap();
         }
@@ -466,7 +642,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     )
     .unwrap();
     out.push_str(
-        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |\n|---|---:|---:|---:|---:|---|---:|---:|---|\n",
+        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
         let r = worst
@@ -476,8 +652,9 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         let (bursts, foreground, burst) = burst_result(task, *r);
         writeln!(
             out,
-            "| `{name}` | {} | {r_cell} | {d} | {slack} | {result} | {bursts} | {foreground} | {burst} |",
-            task.cpu
+            "| `{name}` | {} | {r_cell} | {d} | {slack} | {result} | {bursts} | {foreground} | {burst} | {} |",
+            task.cpu,
+            lpi_cell(task, worst_lpi[name])
         )
         .unwrap();
     }
@@ -487,7 +664,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     {
         writeln!(
             out,
-            "\nThe R of `{switch}` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
+            "\nThe R of `{switch}` is a burst bound and rests on five assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. Fifth, its level holds no other budget and no more timers than the analysis counts, so the event of its replenishment waits for the counted portions of firing alone. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
         )
         .unwrap();
     }
@@ -510,6 +687,7 @@ mod tests {
         Task {
             name,
             level,
+            reach: level,
             cost,
             budget: cost,
             period,
@@ -520,6 +698,7 @@ mod tests {
             burst: 0,
             evidence: Evidence::Declared,
             limit: QUEUE_LIMIT,
+            timers: 0,
         }
     }
 
@@ -537,7 +716,7 @@ mod tests {
                 [1, 3, 8],
             ),
         ] {
-            assert_eq!(set.map(|i| response(i, &set, 0).unwrap()), expected);
+            assert_eq!(set.map(|i| response(i, &set, 0, false).unwrap()), expected);
         }
     }
 
@@ -550,10 +729,10 @@ mod tests {
             cpu: 1,
             ..task("remote", 3, 9, 10)
         };
-        assert_eq!(response(target, &[hp, target, other], 1), Ok(7));
+        assert_eq!(response(target, &[hp, target, other], 1, false), Ok(7));
         hp.jitter = 1;
-        assert_eq!(response(target, &[hp, target, other], 1), Ok(8));
-        assert!(response(target, &[], u64::MAX).is_err());
+        assert_eq!(response(target, &[hp, target, other], 1, false), Ok(8));
+        assert!(response(target, &[], u64::MAX, false).is_err());
     }
 
     #[test]
@@ -582,6 +761,60 @@ mod tests {
             contract(&levels::NETD_STACK0, &long).unwrap().deadline,
             Some(2_000_000)
         );
+    }
+
+    #[test]
+    fn lpis_at_the_limit_add_their_batches() {
+        let batch = 16 * C_LPI_NS + C_GATE_NS;
+        assert_eq!(lpi_interference(1), Some(2 * batch));
+        assert_eq!(lpi_interference(LPI_WINDOW_NS), Some(2 * batch));
+        assert_eq!(lpi_interference(LPI_WINDOW_NS + 1), Some(3 * batch));
+        // 33 us of LPIs in 250 us leave a server of 10 us in 100 ms a bound,
+        // and one of 300 ms of work in 320 ms none.
+        let light = task("light", 1, 10_000, 100_000_000);
+        let heavy = task("heavy", 1, 300_000_000, 320_000_000);
+        assert!(solve_lpi(vec![light], 0, 100)[0].is_some_and(|r| r > 10_000));
+        assert_eq!(solve_lpi(vec![heavy], 0, 100), [None]);
+    }
+
+    /// The threshold for C_lpi (docs/levels.md): the switch gets its budget within
+    /// its period with the LPIs at the limit, without which its burst has no bound.
+    #[test]
+    fn the_switch_gets_its_budget_with_lpis_at_the_limit() {
+        let text = include_str!("../../docs/contracts.toml");
+        let out = report(text).unwrap();
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("| `netd-switch` |"))
+            .unwrap();
+        assert!(row.ends_with("| 1988560 miss |"), "{row}");
+
+        let switch = contracts(text).unwrap()[levels::NETD_SWITCH.name];
+        // L(C) with nothing above the switch on its CPU, up to just past T.
+        let needs = |c_lpi| {
+            let base = BLOCK_NS + switch.budget;
+            let mut w = base;
+            while w <= switch.period {
+                let next = base + lpi_interference_at(w, c_lpi).unwrap();
+                if next == w {
+                    break;
+                }
+                w = next;
+            }
+            w
+        };
+        assert_eq!(needs(C_LPI_NS), 955_560);
+        assert_eq!(needs(2_500), 995_560);
+        assert_eq!(needs(2_555), 999_960);
+        assert!(needs(2_556) > switch.period);
+    }
+
+    #[test]
+    fn jitter_that_has_not_settled_bounds_no_response() {
+        // The first round moves the jitter from 0, so one round settles nothing.
+        let one = task("one", 1, 10_000, 100_000_000);
+        assert_eq!(solve_lpi(vec![one], 0, 1), [None]);
+        assert!(solve_lpi(vec![one], 0, 2)[0].is_some());
     }
 
     #[test]
@@ -861,7 +1094,8 @@ mod tests {
     }
 
     fn bound(c: u64, t: u64, burst: u64, above: &[Task], blocking: u64) -> Option<u64> {
-        burst_bound(bursty(c, t, burst), above, blocking).unwrap()
+        // The event is on time: the servers of these tests count ticks of their own.
+        lagged_bound(bursty(c, t, burst), above, blocking, 0, false).unwrap()
     }
 
     #[test]
@@ -879,13 +1113,72 @@ mod tests {
             release: 7,
             ..bursty(4, 10, 3)
         };
-        assert_eq!(burst_bound(late, &above, 0), Ok(Some(21)));
+        assert_eq!(lagged_bound(late, &above, 0, 0, false), Ok(Some(21)));
         // The switch of #969: T + B_kernel + 273 us, past its deadline of 1 ms.
         assert_eq!(
             bound(400_000, 1_000_000, 273_000, &[], BLOCK_NS),
             Some(1_000_000 + BLOCK_NS + 273_000)
         );
         assert_eq!(BLOCK_NS, 390_560);
+        // The event of its replenishment waits for the portions of firing of its level.
+        let switch = Task {
+            timers: 2,
+            ..bursty(400_000, 1_000_000, 273_000)
+        };
+        let lag = portions(2) * FIRE_NS;
+        assert_eq!(FIRE_NS, 80_000);
+        assert_eq!(
+            burst_bound(switch, &[], BLOCK_NS, false),
+            Ok(Some(1_000_000 + lag + BLOCK_NS + 273_000))
+        );
+    }
+
+    /// The portions the rule of `kcore::timer::Firing` makes of entries of these weights.
+    fn packed(weights: &[usize]) -> u64 {
+        let (mut portions, mut left) = (1, kcore::timer::FIRE_PORTION);
+        for &w in weights {
+            if w > left {
+                portions += 1;
+                left = kcore::timer::FIRE_PORTION;
+            }
+            left -= w;
+        }
+        portions
+    }
+
+    #[test]
+    fn portions_count_what_the_kernel_packs_before_the_replenishment() {
+        for timers in 0..40usize {
+            let mut order = vec![1; timers];
+            order.push(kcore::timer::LIFT_WEIGHT);
+            assert_eq!(packed(&order), portions(timers as u64), "{timers}");
+        }
+    }
+
+    /// A replenishment event served late makes a unit of work wait longer than the bound of
+    /// an event on time, and no longer than the bound with the lag.
+    #[test]
+    fn a_late_replenishment_event_stays_within_the_lagged_bound() {
+        const LAG: u64 = 3;
+        let mut past = 0u64;
+        for (c, t, burst, len) in [(2, 4, 2, 18), (3, 5, 2, 18), (3, 5, 3, 16), (4, 6, 3, 17)] {
+            let on_time = bound(c, t, burst, &[], 0).unwrap();
+            let lagged = lagged_bound(bursty(c, t, burst), &[], 0, LAG, false)
+                .unwrap()
+                .unwrap();
+            for max in [1, 2, 4] {
+                patterns(t as usize, burst, len, &mut |a| {
+                    let (worst, _, _) =
+                        observe_late((c, t, max), a, &[], (u64::MAX, 0), false, LAG);
+                    assert!(
+                        worst <= lagged,
+                        "C {c} T {t} B {burst} max {max} arrivals {a:?}: {worst} > {lagged}"
+                    );
+                    past += u64::from(worst > on_time);
+                });
+            }
+        }
+        assert!(past > 0);
     }
 
     #[test]
@@ -919,6 +1212,18 @@ mod tests {
         stall: (u64, u64),
         idle: bool,
     ) -> (u64, kcore::budget::Server, u64) {
+        observe_late((c, t, max), arrivals, above, stall, idle, 0)
+    }
+
+    /// `observe` with each event of the budget served `lag` ticks after its time.
+    fn observe_late(
+        (c, t, max): (u64, u64, u8),
+        arrivals: &[u64],
+        above: &[(u64, u64, u64)],
+        stall: (u64, u64),
+        idle: bool,
+        lag: u64,
+    ) -> (u64, kcore::budget::Server, u64) {
         let mut s = kcore::budget::Server::new(c, t, 1, 0);
         s.set_max(max);
         let mut waiting = std::collections::VecDeque::new();
@@ -937,7 +1242,7 @@ mod tests {
                 "the backlog does not drain"
             );
             change(&mut s, &mut heap);
-            if heap.is_some_and(|at| at <= now) {
+            if heap.is_some_and(|at| at + lag <= now) {
                 heap = None;
                 s.replenish(now);
                 change(&mut s, &mut heap);

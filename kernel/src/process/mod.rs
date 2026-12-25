@@ -37,6 +37,7 @@
 use crate::budget::Budget;
 use crate::channel::{Channel, Owner, Source};
 use crate::cleanup::{self, Item};
+use crate::debug::Session as Debugger;
 use crate::irq::Irq;
 use crate::memory::Memory;
 use crate::mm::aspace::{AddressSpace, SpaceRelease};
@@ -67,8 +68,12 @@ mod teardown;
 
 #[cfg(feature = "ktest")]
 pub(crate) use control::UNPARK_PORTION;
+pub(crate) use control::parked_rose;
 pub(crate) use control::unlist as unlist_parked;
-pub use control::{control, gated_thread, park_if_suspended, park_selected};
+pub use control::{
+    close_debug_gate, control, debug_gate_closed, gated_thread, open_debug_gate, park_if_suspended,
+    park_selected, unpark_passing,
+};
 pub use maps::BUFFERS_NOW;
 #[cfg(feature = "icount")]
 pub use maps::EXEC_PORTION;
@@ -77,7 +82,7 @@ pub use maps::PORTION;
 pub use maps::{
     Change, Frames, abandon_change, begin_protect, begin_unmap, check_buffers, device_windows,
     exec_frames, finish_change, frames_of, in_mapping, lazy_fault, map_placed, map_whole,
-    reserve_mapping, step_change, threads,
+    next_mapping, reserve_mapping, step_change, threads,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;
@@ -160,7 +165,7 @@ pub struct Process {
     share_payer: Option<NonNull<Process>>,
     /// The CPUs its threads run on (`process_create` x8), a subset of its
     /// creator's, unchanged for life (spec 8).
-    cpus: u8,
+    cpus: u64,
     /// The pages of `pools` and the list pages that name them, each
     /// charged to `quota`: they go back at the stage Shell (spec 7.8).
     pages: PageLog,
@@ -205,6 +210,13 @@ pub struct Process {
     parked: ParkedList<Thread>,
     /// Nonzero while a continuation owns the cleanup item and a reference.
     resume_level: u8,
+    /// The debug session that holds the process (crate::debug), None for
+    /// none; the session holds the process's shell.
+    debug: Option<NonNull<Debugger>>,
+    /// The highest level a thread of `parked` was at since the list was
+    /// last empty: the continuation runs no lower, or a thread it continued
+    /// could run while a higher one is still parked.
+    parked_top: u8,
     /// The process that made it (process_create, `create_child`), whose
     /// shell it holds until its own shell goes (`shell_refs`) and which its
     /// quota came from; None for init and the other processes `create`
@@ -286,6 +298,8 @@ pub struct Pools {
     msis: Pool<Msi>,
     /// The time budgets it made (spec 8).
     budgets: Pool<Budget>,
+    /// The debug sessions it made (`debug_attach`).
+    debuggers: Pool<Debugger>,
 }
 
 /// Neighbours in the list of a parent's children.
@@ -382,12 +396,12 @@ struct Grant {
     threads: u32,
     timers: u32,
     payer: Option<NonNull<Process>>,
-    cpus: u8,
+    cpus: u64,
 }
 
 /// The mask of the CPUs that are up.
-fn all_cpus() -> u8 {
-    ((1u32 << crate::smp::cpus()) - 1) as u8
+fn all_cpus() -> u64 {
+    abi::first_cpus(crate::smp::cpus())
 }
 
 /// The grant of a root: every thread number and every timer place of the
@@ -449,6 +463,7 @@ fn create(
             irqs: Pool::new(),
             msis: Pool::new(),
             budgets: Pool::new(),
+            debuggers: Pool::new(),
         },
         ceiling,
         free: ceiling,
@@ -461,6 +476,8 @@ fn create(
         stop_epoch: 0,
         parked: ParkedList::new(),
         resume_level: 0,
+        debug: None,
+        parked_top: 0,
         parent: None,
         children: None,
         child_siblings: None,
@@ -559,6 +576,12 @@ impl Paid for Msi {
     }
 }
 
+impl Paid for Debugger {
+    fn pool(pools: &mut Pools) -> &mut Pool<Debugger> {
+        &mut pools.debuggers
+    }
+}
+
 impl Paid for Budget {
     fn pool(pools: &mut Pools) -> &mut Pool<Budget> {
         &mut pools.budgets
@@ -644,7 +667,7 @@ pub fn create_child_with(
     handle_limit: u32,
     ceiling: u8,
     shares: (u32, u32),
-    cpus: u8,
+    cpus: u64,
 ) -> Result<NonNull<Process>, Error> {
     let cpus = if cpus == 0 { self::cpus(parent) } else { cpus };
     assert!(
@@ -761,7 +784,7 @@ pub fn shares(process: NonNull<Process>) -> abi::ProcessShares {
 
 /// The CPUs the threads of `process` run on (spec 8): unchanged for life,
 /// read without a lock.
-pub fn cpus(process: NonNull<Process>) -> u8 {
+pub fn cpus(process: NonNull<Process>) -> u64 {
     // SAFETY: the caller holds a reference to the process; the field never
     // changes.
     unsafe { (*process.as_ptr()).cpus }
@@ -1106,6 +1129,8 @@ unsafe fn stop(process: NonNull<Process>, cause: u8) {
     // core selects it before the stage Threads takes it off.
     // SAFETY: the caller's reference keeps the process alive.
     unsafe { control::mark_ending(process) };
+    // A debugger hears of the end.
+    crate::debug::process_ended(process, cause);
     // SAFETY: the caller's reference keeps the process alive; the running
     // thread is alive and holds its process.
     unsafe {
@@ -1166,6 +1191,13 @@ fn init_ended(state: ProcessState) -> ! {
 pub fn set_init(process: NonNull<Process>) {
     // SAFETY: the caller holds a reference to the process.
     unsafe { (*process.as_ptr()).init = true };
+}
+
+/// Takes the mark of init back (the kernel tests).
+#[cfg(feature = "ktest")]
+pub fn clear_init(process: NonNull<Process>) {
+    // SAFETY: the caller holds a reference to the process.
+    unsafe { (*process.as_ptr()).init = false };
 }
 
 /// Whether `process` is init.
@@ -1235,6 +1267,45 @@ pub unsafe fn remove_thread(process: NonNull<Process>, t: NonNull<Thread>) {
             sibling(n).prev = prev;
         }
     }
+}
+
+/// The debug session of `process`, if one holds it.
+pub fn debug_session(process: NonNull<Process>) -> Option<NonNull<Debugger>> {
+    // SAFETY: the caller holds the process; only the field is read.
+    unsafe { (*process.as_ptr()).debug }
+}
+
+/// Links or unlinks the debug session of `process`, under OBJ.
+pub fn set_debug_session(process: NonNull<Process>, session: Option<NonNull<Debugger>>) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only the field is written.
+    unsafe { (*process.as_ptr()).debug = session };
+}
+
+/// The thread of `process` with thread number `n` (abi: from 1) that has not
+/// ended, if any. Under OBJ, O(1).
+pub fn thread_numbered(process: NonNull<Process>, n: u64) -> Option<NonNull<Thread>> {
+    let t = sched::thread_on(usize::try_from(n.checked_sub(1)?).ok()?)?;
+    // SAFETY: the table of numbers holds live threads.
+    (unsafe { t.as_ref() }.process() == process).then_some(t)
+}
+
+/// The thread of `process` with the smallest number past `after`, with that
+/// number. Walks the list of threads, at most abi::MAX_THREADS.
+pub fn next_thread(process: NonNull<Process>, after: u64) -> Option<(u64, NonNull<Thread>)> {
+    let mut found: Option<(u64, NonNull<Thread>)> = None;
+    // SAFETY: the caller holds the process; only the list of threads is read.
+    unsafe {
+        let mut next = (*process.as_ptr()).threads;
+        while let Some(t) = next {
+            let n = u64::from(thread::number(t));
+            if n > after && found.is_none_or(|(best, _)| n < best) {
+                found = Some((n, t));
+            }
+            next = (*t.as_ptr()).siblings.and_then(|s| s.next);
+        }
+    }
+    found
 }
 
 /// LIMIT_REACHED when `process` pays for abi::MAX_TIMERS timers (spec 10):

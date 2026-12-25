@@ -597,6 +597,24 @@ fn target_pin_window(id: u64) {
 /// went. The senders of `with_target` pin their place instead.
 static TABLE_LOCK: posix_sync::LayerLock = posix_sync::LayerLock::raising();
 
+/// Runs `run` holding TABLE_LOCK, which the routing of a signal takes, for
+/// the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_hold_table(run: impl FnOnce()) {
+    let _guard = TABLE_LOCK.lock();
+    run();
+}
+/// The threads that wait by address for TABLE_LOCK, and the bucket they
+/// wait in.
+#[cfg(feature = "thread-probe")]
+pub fn probe_table_waiters() -> usize {
+    posix_sync::bucket_waiters(TABLE_LOCK.word()) as usize
+}
+#[cfg(feature = "thread-probe")]
+pub fn probe_table_bucket() -> usize {
+    posix_sync::bucket_of(TABLE_LOCK.word())
+}
+
 /// The longest time `each_block` held TABLE_LOCK, in counter ticks (the benchmark and the probes).
 #[cfg(any(feature = "thread-probe", feature = "rtbench"))]
 static WALK_HOLD_MAX: AtomicU64 = AtomicU64::new(0);
@@ -1719,7 +1737,9 @@ pub fn cancel(id: u64) -> i32 {
             let _ = sys::notify(&borrowed::<Channel>(channel), posix_sync::bit::CANCEL);
         }
         let at_point = block.cancel_point.load(Ordering::SeqCst) != 0;
-        if at_point || flags & flag::CANCEL_ASYNCHRONOUS != 0 {
+        let asynchronous =
+            flags & flag::CANCEL_ASYNCHRONOUS != 0 && !cfg!(feature = "break-async-cancel");
+        if at_point || asynchronous {
             if flags & flag::SIGNALS_READY != 0 {
                 let _ = sys::thread_upcall_request(native);
             }

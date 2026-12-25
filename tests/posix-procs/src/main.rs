@@ -92,6 +92,23 @@ mod names_fork;
 extern "C" fn arm_exec_signal(site: u32) {
     posix_abi::signals::arm_exec_signal(site);
 }
+/// The hooks of the role forkstop (procs.c).
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_block() -> usize {
+    posix_abi::signals::probe_block()
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_stop_window(block: usize, hook: extern "C" fn()) {
+    posix_abi::signals::arm_stop_window(block, hook);
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_hold_actions(held: &core::sync::atomic::AtomicU32, us: u64) {
+    posix_abi::signals::probe_hold_actions_for(held, us.saturating_mul(1000));
+}
+
 #[cfg(feature = "names-probe")]
 #[unsafe(no_mangle)]
 extern "C" fn exec_watermark() -> u64 {
@@ -193,6 +210,18 @@ extern "C" fn stafeto_procs_lent() -> i32 {
         return -1;
     };
     rt::sys::thread_info(&me).map_or(-1, |info| i32::from(info.priority) - i32::from(info.base))
+}
+
+/// The base level of the calling thread in bits 8..16 and the level it works
+/// at in bits 0..8, -1 when they cannot be read (`free.c`).
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_level() -> i32 {
+    let Ok(me) = rt::sys::self_thread() else {
+        return -1;
+    };
+    rt::sys::thread_info(&me).map_or(-1, |info| {
+        (i32::from(info.base) << 8) | i32::from(info.priority)
+    })
 }
 
 /// The level of the calling thread, for the priority probe of the steps

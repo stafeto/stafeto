@@ -36,7 +36,7 @@ const _: () = assert!(MINSIGSTKSZ >= rt::upcall::FRAME_SIZE as u64 + 8192);
 /// What a delivery on the alternate stack leaves below it at the least: a
 /// handler that starts closer to the bottom than this, and every call it
 /// makes, would run out of the stack over the frames of the callers (a nested
-/// level costs about 13 KiB, spec 11); the process ends by SIGSEGV instead.
+/// level costs about 8 KiB, spec 11); the process ends by SIGSEGV.
 pub const RESERVE: u64 = 4096;
 
 /// The alternate stack of one thread place.
@@ -297,9 +297,18 @@ pub(crate) fn place(on_stack: bool, frame: u64, sp: u64) -> Place {
         crate::signals::sys_exit_signal(SIGSEGV)
     }
     let here = on_alternate();
+    // The frames of this delivery went below the range: the entry's frame is
+    // on the stack and the caller no longer is.
+    if !cfg!(feature = "break-altstack-unchecked")
+        && frame != 0
+        && (low..=high).contains(&frame)
+        && stack_pointer() < low
+    {
+        crate::signals::sys_exit_signal(SIGSEGV)
+    }
     if on_stack {
         if here {
-            Place::Here
+            stay(low)
         } else {
             // Under the live frames while a handler off the stack runs.
             let _ = high;
@@ -312,9 +321,22 @@ pub(crate) fn place(on_stack: bool, frame: u64, sp: u64) -> Place {
             sp: sp & !15,
             frame,
         }
+    } else if here {
+        stay(low)
     } else {
         Place::Here
     }
+}
+
+/// The place of a handler that stays on the alternate stack, below its
+/// caller: what is left there is at least `RESERVE`, or the process ends.
+/// The check is made while the caller is known to be on the stack; the frames
+/// that run the handler may end below the range.
+fn stay(low: u64) -> Place {
+    if !cfg!(feature = "break-altstack-unchecked") && stack_pointer() - low < RESERVE {
+        crate::signals::sys_exit_signal(SIGSEGV)
+    }
+    Place::Here
 }
 
 /// Runs `body` at `place`.

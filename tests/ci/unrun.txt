@@ -1,0 +1,296 @@
+# The commands of xtask and the break features that no job of a request runs, each with the
+# reason (issue 1341). `cargo xtask` checks this file: the test `ci_reach` of `xtask` fails for
+# a command or a feature that no job runs and this file leaves out, and for a line here that
+# a job runs or that names nothing. A section `[as ITEM..]` says that the jobs do the work of
+# the command by those items, and the test holds them to run.
+
+[tool] it builds the reference or the Linux guest that a measurement or a comparison starts from
+command deqp-reference
+command linux-guest check ARGS
+command linux-guest run ARGS
+command mesa-reference
+
+[tool] it builds, shows, signs or edits something and judges nothing
+command ash-shell
+command build-kit
+command checked-lld
+command ci-weights
+command core
+command data-image
+command data-save
+command desk
+command doom
+command efi-fixtures
+command evidence
+command frame-image
+command gdb
+command image-listing
+command kernel-size
+command keys certify
+command keys revoke
+command keys show
+command lvgl
+command net
+command net-trace otlp
+command net-trace perfetto
+command net-trace run
+command net-trace show
+command net-trace tail
+command packages
+command pc-capture
+command probe
+command probe-ca
+command profile
+command test
+command trace-tail
+command trace-timeline
+command uart-mirror
+
+[measurement] it takes numbers that a person reads
+command doom-measure
+command focus-probe top
+command frame-loads
+command gles-probe load
+command gles-probe load ARGS
+command layer-reads
+command layer-time
+command net-bench kill-watch
+command nginx-bench
+command rta
+command rtbench
+command rtbench-check
+command smp-measure
+command sporadic-probe
+command switch-response aligned-gate
+command switch-response all ARGS
+command switch-response break
+command switch-response one
+command switch-response one-flood
+command switch-response one-stream
+command switch-response show ARGS
+command switch-response stamps
+command switch-response stamps-short
+command switch-response two
+command wake-latency
+command wgd-flood
+
+[hardware] it needs HVF, VZ or a Raspberry Pi, which no runner of a request has
+command clock-vz
+command console-early-exit-vz
+command console-restart-vz
+command efi-vz
+command entropy-vz
+command hvf
+command net-vz
+command pci-walk-vz
+command pi5
+command posix-threads-hvf
+command smp-asid-vz
+command smp-hvf
+command smp-vz
+command vz
+
+[aws] it needs an AWS account
+command aws bench
+command aws boot
+command aws boot-time
+command aws check
+command aws clean
+command aws dump
+command aws image
+command aws neighbour
+command aws outbound-check
+command aws pair
+command aws sweep
+command aws-layered-check
+command net-ec2-key-imds
+command vpn-boot-data-imds
+
+[release] a command of the preparation of a release
+command pkg-repro
+command release-pack --packages-only
+
+[as ::posix_abi_boots ::posix_orphans] its jobs call the functions of the command
+command posix-abi
+
+[as ::posix_procs_probe] its jobs call the functions of the command
+command posix-procs
+
+[as ::posix_procs_probe ::posix_map_on ::posix_interrupt_on] its jobs call the functions of the command
+command posix-el2
+
+[as ::smp_boot] its jobs call the functions of the command
+command smp-boot
+
+[as blk_probe::probe blk_probe::faults] its jobs call the functions of the command
+command blk-probe
+
+[as budget_hog::PARTS] its jobs call the functions of the command
+command budget-breaks
+
+[as cwrelay_guest::part] its jobs call the functions of the command
+command net-cwrelay
+
+[as deqp::smoke] its jobs call the functions of the command
+command deqp
+
+[as fast_layer::probe] its jobs call the functions of the command
+command fast-probe layer
+
+[as host_breaks::datafs_deep] the jobs `deep datafs-N` run every break and every test of the command, dealt to two runners
+command datafs-breaks
+
+[as fast_nginx::probe] its jobs call the functions of the command
+command fast-probe nginx
+
+[as fast_scale::stages fast_scale::limit] its jobs call the functions of the command
+command fast-probe scale
+
+[as fast_switch::probe] its jobs call the functions of the command
+command fast-probe switch
+
+[as layer_posix::walking_on layer_posix::walking_breaks] the jobs `layer-steps walk` and `layer-steps walk break NAME` boot the same programs on the same volume
+command layer-posix walking ARGS
+
+[as layer_posix::walking_breaks] its jobs call the functions of the command
+command layer-steps walk ARGS
+
+[as image_variants::check] its jobs call the functions of the command
+command image-variants
+
+[as net_ec2_key::probe] its jobs call the functions of the command
+command net-ec2-key
+
+[as net_ntp::first net_ntp::far net_ntp::rest net_ntp::breaks] its jobs call the functions of the command
+command net-ntp
+
+[as watchdog_probe::init_breaks watchdog_probe::kernel_breaks] its jobs call the functions of the command
+command watchdog breaks
+
+[as net_probe::probe] its jobs call the functions of the command
+command net-probe
+
+[as openposix::run_part] its jobs call the functions of the command
+command open-posix
+
+[as ostest::plan] its jobs call the functions of the command
+command os-test
+command os-test ARGS
+
+[as otel_live::probe] its jobs call the functions of the command
+command otel-live
+
+[as users::probe] its jobs call the functions of the command
+command users
+
+[nightly] it runs in the nightly run alone, which is switched off (finding of issue 1341)
+command fuzz
+command kani
+command layer-load breaks ARGS
+feature datafsd/break-datafs-worker-at-programs
+feature dynlink/break-relocate-readonly
+feature gdbproto/break-gdb-page
+feature kboot/break-fdt-value-bounds
+feature layerd/break-layerd-freeze-waits-seal
+feature layerd/break-layerd-hasher-below-programs
+feature layerd/break-layerd-lend-off
+feature pkgfmt/break-index-repeats
+feature pkgfmt/break-package-meta-size
+feature pkgfmt/break-revoked-repeats
+feature pkgfmt/break-time-month-days
+feature pkgfmt/break-verify-no-digest
+
+[unrun] a check of data, a boundary or a promise of docs/evidence.md that no job runs yet (issue 1341)
+command data-probe fill ARGS
+command efi-tpm
+command smp-probe
+feature efi-loader/break-identity-label
+feature kcore/break-kani-adjacent
+feature kcore/break-kani-empty
+feature kcore/break-kani-fifo
+feature kcore/break-kani-merge
+feature kcore/break-kani-refund
+feature kcore/break-kani-retire
+feature kcore/break-kani-reuse
+feature kcore/break-kani-transfer
+feature wdog/break-hang
+feature xtask/break-rta-late-event
+feature xtask/break-rta-no-merge
+
+[unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
+feature efi-loader/break-clean
+
+[unrun] no job runs it, and it waits for 1.0.0 (issue 1341)
+command busybox-tests
+command detail-breaks
+command disk-delay
+command disk-delay ARGS
+command event-suites
+command gles-window
+command kit-probe break-tls-gap
+command layer-steps nocopy ARGS
+command libc-test
+command loader-abort
+command loader-abort-steps
+command loader-info
+command posix-files ARGS
+command ramfs-gc
+command relibc-threads break-create-waits-child
+command rust-overflow
+command smp-check
+command wgd-probe
+command window-poll ARGS
+command window-so ARGS
+feature compositor/break-wake-no-free
+feature gem/break-early-enable
+feature gem/break-link-unchecked
+feature gem/break-msix-not-opened
+feature gem/break-no-barrier
+feature gem/break-no-clean
+feature gem/break-no-invalidate-after
+feature gem/break-no-invalidate-before
+feature gem/break-speed-kept
+feature gem/break-window-early
+feature kernel/break-detail-copy-live-index
+feature kernel/break-detail-last-run
+feature kernel/break-detail-obj-inside
+feature kernel/break-detail-slow-writer
+feature kernel/break-detail-sys-out
+feature kernel/break-detail-tick
+feature layer-posix-probe/break-gone-since
+feature layer-posix-probe/break-session-swept-once
+feature pc-capture/break-tail-short
+feature pc-capture/break-timeline-tail
+feature posix-abi/break-create-waits-child
+feature posix-abi/break-fast-room
+feature posix-abi/break-gone-since
+feature posix-abi/break-session-swept-once
+feature posix-abi/break-windows-edge-sticky
+feature posix-abi/break-windows-fd-kept-on-fork
+feature posix-abi/break-windows-hint-always
+feature posix-abi/break-windows-look-before-wake
+feature posix-abi/break-windows-owner-kept
+feature posix-abi/break-windows-sent-kept
+feature posix-crt/break-fast-room
+feature posix-crt/break-gone-since
+feature posix-crt/break-sendfile-copy
+feature posix-crt/break-sendfile-pin
+feature posix-crt/break-session-swept-once
+feature posix-crt/break-windows-edge-sticky
+feature posix-crt/break-windows-fd-kept-on-fork
+feature posix-crt/break-windows-hint-always
+feature posix-crt/break-windows-look-before-wake
+feature posix-crt/break-windows-owner-kept
+feature posix-crt/break-windows-sent-kept
+feature relibc-threads/break-create-waits-child
+feature rp1/break-ready-always
+feature rp1/break-rp1-live
+feature rp1/break-ungated
+feature wake-latency/break-low-measure
+feature xtask/break-rta-exhaust-bound
+feature xtask/break-stamps-split
+feature xtask/break-tail-budget
+feature xtask/break-tail-open
+feature xtask/break-tail-short
+feature xtask/break-tail-switch
+feature xtask/break-tail-timer

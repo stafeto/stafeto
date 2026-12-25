@@ -575,6 +575,8 @@ pub fn wait(timeout_ns: u64) -> Result<u32, i32> {
     }
     let until = crate::wait::now().saturating_add(timeout_ns);
     let block = threads::own_block();
+    // Read once: a handler that runs from here on ends the wait.
+    let handled = block.handled.load(Ordering::SeqCst);
     // The notifications of other labels (a refused try's CLIENT_GONE, a
     // timer that fired late) are taken off the channel and dropped; those
     // of the active try land in the bank.
@@ -598,8 +600,7 @@ pub fn wait(timeout_ns: u64) -> Result<u32, i32> {
         if crate::wait::now() >= until {
             return Err(ETIMEDOUT);
         }
-        let handled = block.handled.load(Ordering::SeqCst);
-        if crate::signals::pending_unblocked() {
+        if block.handled.load(Ordering::SeqCst) != handled || crate::signals::pending_unblocked() {
             crate::signals::deliver_now();
             return Err(EINTR);
         }

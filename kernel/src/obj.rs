@@ -46,9 +46,9 @@ use core::ops::{Deref, DerefMut};
 #[cfg(feature = "measure")]
 use core::sync::atomic::{AtomicU32, AtomicU64};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use kcore::sync::Ticket;
+use kcore::sync::TicketApart;
 
-static OBJ: Ticket = Ticket::new();
+static OBJ: TicketApart = TicketApart::new();
 
 /// The block of the CPU that holds `OBJ`, 0 for none.
 static OWNER: AtomicUsize = AtomicUsize::new(0);
@@ -88,7 +88,7 @@ pub const CLEAN_PROCESS: u64 = 53;
 /// The turn of the loop of the way out of the kernel that frees retired
 /// objects (qsbr::reclaim).
 pub const ENTRY_RECLAIM: u64 = 54;
-/// The service of the commands other CPUs posted (cmd::serve_batch).
+/// The service of the commands other CPUs posted (cmd::serve_section).
 pub const ENTRY_DRAIN: u64 = 55;
 /// The cleanup of an MSI device (cleanup.rs).
 pub const CLEAN_MSI: u64 = 56;
@@ -109,6 +109,12 @@ pub const CALL_MEM_COMMIT: u64 = 61;
 /// change a compare of every take of `OBJ` and with it the keys of the
 /// loops in tools/wcet/bounds.toml.
 pub const CALL_WATCHDOG: u64 = 29;
+/// The calls debug_attach and debug_control, whose numbers (45 and 46) the
+/// entries took for kinds of their own, and the cleanup of a debug session.
+/// They share the kind of the retired call 35: a stamp holds 64 kinds, and a
+/// kind more would change a compare of every take of `OBJ` and with it the
+/// keys of the loops in tools/wcet/bounds.toml.
+pub const KIND_DEBUG: u64 = 35;
 
 /// The kind of the section of the call `number`: the number below 40, and
 /// for the calls whose numbers the entries took, the kind of their own.
@@ -119,6 +125,9 @@ pub const fn call_kind(number: u16) -> u64 {
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
         44 => CALL_WATCHDOG,
+        // 47 and 48 are the calls of the registers and the memory of a
+        // debugged process, which would take the kinds of two cleanups.
+        45..=48 => KIND_DEBUG,
         n => n as u64,
     }
 }
@@ -223,6 +232,8 @@ fn release() {
         if held > BY_KIND[kind].load(Relaxed) {
             BY_KIND[kind].store(held, Relaxed);
         }
+        #[cfg(feature = "smp-measure")]
+        crate::smpm::held(kind, held);
         named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);
@@ -455,6 +466,13 @@ pub fn reset_holds() {
     for held in &BY_KIND {
         held.store(0, Relaxed);
     }
+}
+
+/// Sets the longest hold of `kind` to `ticks` and gives what it was: the
+/// kernel tests measure one stretch of holds with it and put the maximum back.
+#[cfg(all(feature = "measure", feature = "ktest"))]
+pub fn swap_hold(kind: u64, ticks: u64) -> u64 {
+    BY_KIND[kind as usize].swap(ticks, Relaxed)
 }
 
 /// The longest hold of each kind of section (`KINDS`).

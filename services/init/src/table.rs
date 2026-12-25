@@ -37,22 +37,31 @@ pub const MAX_DMA: usize = 8;
 /// The names of the start data of an instance at most, besides `process`
 /// and `thread`: those of rt::startup (NAMES_MAX), which the worker's giver
 /// holds (worker.rs). Ten since the network service on EC2 gets `llq` and `msi` besides the
-/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18).
-pub const START_DATA_MAX: usize = 10;
+/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18), and
+/// twelve since the windows of an MSI-X table and its pending array outside BAR 0 (`msix`,
+/// `msixpba`).
+pub const START_DATA_MAX: usize = 12;
 /// The name of the copy of the MSI device of the record's function, with MANAGE and
 /// TRANSFER, which init gives in the start data of a record with a write-combined window:
 /// the service pins the memory of its clients to the device (`dma_pin`) under it.
 pub const MSI: &str = "msi";
 
-/// Whether init makes a window of `r` for the start data and not for the reply to REGISTER.
+/// The window over the pages of a function's MSI-X table, where no other window of the record
+/// holds them (`At::MsixTable`).
+pub const MSIX_WINDOW: &str = "msix";
+/// The same for its pending bit array (`At::MsixPba`).
+pub const MSIX_PBA_WINDOW: &str = "msixpba";
+
+/// Whether init makes this window for the start data, so that it takes no room in the reply to
+/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine
+    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
 }
 
-/// Whether init gives `r` its MSI device in the start data, with its window: a record that
-/// holds a write-combined window.
+/// Whether init gives `r` its MSI device in the start data: a record that holds a
+/// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(is_start_window)
+    r.windows.iter().any(|w| w.write_combine)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -392,9 +401,30 @@ pub enum At {
         index: u8,
         bar: u8,
     },
+    /// As `Bar`, and the window runs from `base` to the end of the BAR as the
+    /// walk measures it; `len` is the least the record wants. For a BAR whose
+    /// size depends on the instance type.
+    BarWhole {
+        id: u32,
+        index: u8,
+        bar: u8,
+    },
     /// The page of the function's configuration in ECAM; `base` is 0 and
     /// `len` one page.
     Config {
+        id: u32,
+        index: u8,
+    },
+    /// The whole pages of the MSI-X table of the function, in the BAR its capability names
+    /// (`resolve`); `base` is 0 and `len` one page. The record has no such window where the
+    /// function has no capability, where another window of the record holds the pages, or
+    /// where the capability names no range that a window may cover.
+    MsixTable {
+        id: u32,
+        index: u8,
+    },
+    /// The same for the pending bit array.
+    MsixPba {
         id: u32,
         index: u8,
     },
@@ -541,15 +571,21 @@ pub struct Gate {
     pub bits: u32,
 }
 
-/// The shares a time budget may take of a CPU together, in parts per million:
-/// the sum of C/T of the budgets of the table on a CPU is at most this
-/// (spec 8). The rest is for the levels below the budgets and for the trusted
-/// work that has none (the kernel, the interrupts, the drivers, init), which
-/// the layout takes at 5 %. The three general services work at level 32 once
-/// their budget is spent (`ramfs::SERVICE_LOW`), so the levels of the POSIX
-/// processes do not get this rest from them (it is the share of the levels at 33 and
-/// above that the budgets protect).
+/// The share of a CPU the budgets of the records above `levels::SERVICE_LOW` may take together,
+/// in parts per million: the sum of their C/T on a CPU, with the reserve of that CPU, is at most
+/// this (spec 8). It protects the levels at 33 and above, the ones with work that has deadlines:
+/// the three general services work at level 32 once their budget is spent (`ramfs::SERVICE_LOW`),
+/// so this cap promises the programs' levels nothing. A budget of a record at level 32 or below
+/// takes no time from the levels at 33 and above and counts against `LOW_BUDGET_SHARE_MAX_PPM`.
+/// The line stands at 32 for that reason. To make a table fit, a budget is cut or moved; a cap
+/// changes only by a decision with a response analysis.
 pub const BUDGET_SHARE_MAX_PPM: u64 = 750_000;
+
+/// The share of a CPU the budgets of the records at levels 2 to `levels::SERVICE_LOW` may take
+/// together (`cwrelay` 2 % and `traced` 1 % in the tables of the network service): such a budget
+/// runs above programs, and without a cap of its own a table could take their CPU whole. Level 1
+/// is below every program and is not counted.
+pub const LOW_BUDGET_SHARE_MAX_PPM: u64 = 30_000;
 
 /// What the budgets of CPU 0 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
 /// does not have yet: the process service and the package service (3 %). The sum of the
@@ -595,7 +631,7 @@ impl Budget {
     }
 
     /// Whether the budget takes a share of its CPU from the levels below it. A record at level 1
-    /// (`cwrelay`) has no level below it: its budget accounts and demotes it from a level a
+    /// (`cwrelay` in the break `break-cwrelay-floor`) has no level below it: its budget accounts and demotes it from a level a
     /// request lent it to 1, and the share check leaves it out. At any other level a budget
     /// whose `low` is the record's level would never demote and would take what it likes, so the
     /// table check refuses it (`check_budgets`).
@@ -648,25 +684,25 @@ pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 /// The CPUs of the services and the drivers (SMP decision): the first two.
 /// The programs of the shell have every CPU (`ALL_CPUS`). A record of a task
 /// of realtime that needs a CPU of its own names it.
-pub const GENERAL_CPUS: u8 = 0b0011;
+pub const GENERAL_CPUS: u64 = 0b0011;
 /// The CPUs of the network service: those of the services (`GENERAL_CPUS`), CPUs 0 and 1. It
 /// runs one stack instance on each CPU of its mask; the thread of the line's interrupts and
 /// the first instance stand on the boot CPU, where every shared interrupt line is delivered; the
 /// service has no thread on CPUs 2 and up.
-pub const NETD_CPUS: u8 = GENERAL_CPUS;
+pub const NETD_CPUS: u64 = GENERAL_CPUS;
 /// The CPUs of the shell, its processes and the network service in the image of
 /// the measurement of stage P7 (`bench::BENCH_VZ_TABLE`): all four, as the
 /// Linux guest it is measured against has them. No table but `bench.rs` names
 /// this constant.
-pub const BENCH_CPUS: u8 = 0b1111;
+pub const BENCH_CPUS: u64 = 0b1111;
 /// The CPUs of the shell's processes in the pinned variant of that image
 /// (`bench::BENCH_PINNED_VZ_TABLE`): CPUs 1 to 3, so that no worker of nginx
 /// shares the CPU of the network service.
-pub const BENCH_PINNED_CPUS: u8 = 0b1110;
+pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// Every CPU that is up: a record with it is cut to the CPUs the machine
 /// has (the process service has them all, to give its processes the CPUs
 /// they may use).
-pub const ALL_CPUS: u8 = 0xff;
+pub const ALL_CPUS: u64 = u64::MAX;
 
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -727,7 +763,7 @@ pub struct Record {
     /// The CPUs its threads run on (process_create x8): init cuts it to
     /// the CPUs that are up (`on_cpus`); the POSIX processes of a record
     /// inherit it through the process service.
-    pub cpus: u8,
+    pub cpus: u64,
     /// The services whose READY the record waits for before it starts
     /// (spec 5, section 4; `waits.rs`): at most `WAITS_MAX` (3), each a service
     /// of the table with no waits of its own.
@@ -803,7 +839,7 @@ pub const WAIT_MAX_MS: u32 = 60_000;
 
 /// `cpus` cut to the CPUs that are up (the mask `up`): a record whose mask
 /// names none of them gets all that are up, and `false` says that was so.
-pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
+pub fn on_cpus(cpus: u64, up: u64) -> (u64, bool) {
     match cpus & up {
         0 => (up, false),
         mask => (mask, true),
@@ -816,7 +852,7 @@ pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
 /// has it, and every other instance, or one whose mask lacks CPU 1, is asked
 /// for none, so that the kernel puts it on the CPU of the caller or the
 /// lowest of the mask. An explicit CPU outside the mask is ACCESS_DENIED.
-pub fn first_cpu(log: bool, mask: u8) -> u8 {
+pub fn first_cpu(log: bool, mask: u64) -> u8 {
     if log && mask & 0b0010 != 0 { 2 } else { 0 }
 }
 
@@ -826,7 +862,7 @@ pub fn first_cpu(log: bool, mask: u8) -> u8 {
 /// to a thread of its own CPU (thread_bind_budget answers INVALID_ARGS otherwise), so its budget
 /// is made where the thread is: CPU 1 when `first_cpu` asks for it, else the lowest CPU of the
 /// mask, where the loader leaves a thread it was asked nothing for.
-pub fn budget_cpu(log: bool, mask: u8, table_cpu: u8) -> u8 {
+pub fn budget_cpu(log: bool, mask: u64, table_cpu: u8) -> u8 {
     if !log {
         return table_cpu;
     }
@@ -1067,6 +1103,12 @@ pub enum TableError<'a> {
         cpu: u8,
         ppm: u64,
     },
+    /// The budgets of the records at levels 2 to 32 take more than LOW_BUDGET_SHARE_MAX_PPM of a
+    /// CPU together.
+    LowBudgetShare {
+        cpu: u8,
+        ppm: u64,
+    },
     /// A `free` above the record's ceiling, a `free` that is set on a record without
     /// budgets, or, for a record with budgets, a `free` that is set and not below the
     /// record's priority (it would hold no thread down).
@@ -1214,6 +1256,10 @@ impl fmt::Display for TableError<'_> {
                 f,
                 "the budgets on CPU {cpu} take {ppm} parts per million of it (CPU 0 with its reserve of {CPU0_RESERVE_PPM}, CPU 1 with {CPU1_RESERVE_PPM}), at most {BUDGET_SHARE_MAX_PPM}"
             ),
+            TableError::LowBudgetShare { cpu, ppm } => write!(
+                f,
+                "the budgets of the records at levels 2 to 32 on CPU {cpu} take {ppm} parts per million of it, at most {LOW_BUDGET_SHARE_MAX_PPM}"
+            ),
             TableError::Free { record } => write!(
                 f,
                 "{record} has a `free` above its ceiling, or one that is set with budgets and not below its priority"
@@ -1347,10 +1393,12 @@ fn check_layers(table: &[Record]) -> Result<(), TableError<'static>> {
 
 /// The time budgets of `table` (spec 8): each within the rules of the call
 /// that makes it, its name its own among the record's objects, and the shares
-/// of the budgets on a CPU at most BUDGET_SHARE_MAX_PPM of it together, so
+/// of the budgets on a CPU within the two caps (`BUDGET_SHARE_MAX_PPM` for the
+/// records above level 32, `LOW_BUDGET_SHARE_MAX_PPM` for those at 2 to 32), so
 /// that the levels below the budgets keep the rest.
 fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
     let mut ppm = [0u64; 8];
+    let mut low_ppm = [0u64; 8];
     for r in table {
         for (i, b) in r.budgets.iter().enumerate() {
             let own = Name::new(b.name.as_bytes()).is_ok()
@@ -1375,7 +1423,12 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                 });
             }
             if b.takes_share(r.priority) {
-                ppm[usize::from(b.cpu)] += b.share_ppm();
+                let sums = if r.priority > levels::SERVICE_LOW {
+                    &mut ppm
+                } else {
+                    &mut low_ppm
+                };
+                sums[usize::from(b.cpu)] += b.share_ppm();
             }
         }
     }
@@ -1394,6 +1447,20 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
         ))) && sum > BUDGET_SHARE_MAX_PPM
         {
             return Err(TableError::BudgetShare {
+                cpu: cpu as u8,
+                ppm: sum,
+            });
+        }
+    }
+    for (cpu, &sum) in low_ppm.iter().enumerate() {
+        // The break: the levels at 2 to 32 have no cap of their own.
+        if cfg!(not(any(
+            feature = "break-budget-share",
+            feature = "break-low-budget-share",
+            feature = "vpn-one-cpu"
+        ))) && sum > LOW_BUDGET_SHARE_MAX_PPM
+        {
+            return Err(TableError::LowBudgetShare {
                 cpu: cpu as u8,
                 ppm: sum,
             });
@@ -1632,8 +1699,8 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     for w in r.windows {
         // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
         // from a prefetchable BAR alone), and it travels to no one else.
-        let combined_ok =
-            !w.write_combine || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::Fixed));
+        let combined_ok = !w.write_combine
+            || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::BarWhole { .. } | At::Fixed));
         if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
         {
             return Err(TableError::Window {
@@ -2783,7 +2850,7 @@ mod tests {
 
     /// The CPU a thread is left on when the loader is asked nothing for it, and the CPU asked for the
     /// driver of the console, written out apart from `budget_cpu`.
-    fn thread_cpu(log: bool, mask: u8) -> u8 {
+    fn thread_cpu(log: bool, mask: u64) -> u8 {
         if log && mask & 0b0010 != 0 {
             1
         } else {
@@ -2837,13 +2904,14 @@ mod tests {
                 };
                 served += 1;
                 // A record at level 1 has no level below it: its `free` is the ceiling (0), and
-                // it runs at the floor whether or not it holds its budget (`cwrelay`).
+                // it runs at the floor whether or not it holds its budget (`cwrelay` in the
+                // break `break-cwrelay-floor`).
                 assert!(
                     (r.free > 0 && r.free < r.priority) || (r.priority == 1 && r.free == 0),
                     "{}",
                     r.name
                 );
-                for up in [0b0001u8, 0b0011, 0b0111, 0b1111] {
+                for up in [0b0001u64, 0b0011, 0b0111, 0b1111] {
                     let (mask, _) = on_cpus(r.cpus, up);
                     let cpu = budget_cpu(r.log, mask, serve.cpu);
                     assert_eq!(cpu, thread_cpu(r.log, mask), "{} with CPUs {up:#b}", r.name);
@@ -4224,7 +4292,7 @@ mod tests {
             ..service("driver", 40, 40)
         };
         assert_eq!(start_data_names(&record(7, false)), 8, "console and 7");
-        // The room is START_DATA_MAX (10): `console`, the DMA objects and the
+        // The room is START_DATA_MAX (12): `console`, the DMA objects and the
         // budgets share it.
         assert!(with(7, false, 0).is_ok());
         assert!(with(6, false, 1).is_ok());
@@ -4232,15 +4300,16 @@ mod tests {
         assert!(with(7, true, 0).is_ok());
         assert!(with(6, false, 2).is_ok());
         assert!(with(5, true, 3).is_ok());
+        assert!(with(7, true, 3).is_ok());
         let over = |count| {
             Err(TableError::StartNames {
                 record: "driver",
                 count,
             })
         };
-        assert_eq!(with(7, true, 2), over(11));
-        assert_eq!(with(6, false, 4), over(11));
-        assert_eq!(with(5, true, 4), over(11));
+        assert_eq!(with(7, true, 4), over(13));
+        assert_eq!(with(8, false, 4), over(13));
+        assert_eq!(with(8, true, 3), over(13));
     }
 
     #[test]
@@ -5944,6 +6013,37 @@ mod tests {
     }
 
     #[test]
+    fn the_low_levels_have_a_cap_of_their_own() {
+        static THREE: [Budget; 1] = [budget("three", 0, 30_000, 1_000_000)];
+        static MORE: [Budget; 1] = [budget("more", 0, 31_000, 1_000_000)];
+        static HIGH: [Budget; 1] = [budget("high", 0, 720_000, 1_000_000)];
+        let at = |name, budgets, level| {
+            let mut r = budgeted(name, budgets);
+            r.priority = level;
+            r.ceiling = level;
+            r
+        };
+        // 3 % at level 32 passes beside a CPU the levels above 32 fill to their cap.
+        let full = [at("a", &HIGH, 33), at("b", &THREE, 32)];
+        assert!(check(&full).is_ok(), "{:?}", check(&full));
+        assert_eq!(
+            check(&[at("b", &MORE, 32)]),
+            Err(TableError::LowBudgetShare {
+                cpu: 0,
+                ppm: 31_000
+            })
+        );
+        // Level 33 counts against the first cap.
+        assert_eq!(
+            check(&[at("a", &HIGH, 33), at("b", &MORE, 33)]),
+            Err(TableError::BudgetShare {
+                cpu: 0,
+                ppm: 781_000
+            })
+        );
+    }
+
+    #[test]
     fn the_budgets_of_a_cpu_take_three_quarters_of_it_at_most() {
         static HALF: [Budget; 1] = [budget("half", 0, 500_000, 1_000_000)];
         static QUARTER: [Budget; 1] = [budget("quarter", 0, 1_100_000, 5_000_000)];
@@ -6035,6 +6135,16 @@ mod tests {
                 "{bad:?}"
             );
         }
+        // A POSIX record keeps the same rule: the process service passes its `free` on.
+        let posix = |free| Record {
+            connects: &[PROCESS_SERVICE],
+            ..with(free, &ONE)
+        };
+        assert!(check_free(&[posix(31)]).is_ok());
+        assert_eq!(
+            check_free(&[posix(41)]),
+            Err(TableError::Free { record: "svc" })
+        );
     }
 
     #[test]
@@ -6230,14 +6340,14 @@ mod tests {
         assert!(check_one(floor).is_ok());
         assert!(!FLOOR[0].takes_share(1));
         assert!(FLOOR[0].takes_share(2));
-        // A record at level 2 with the same budget is over the share.
+        // A record at level 2 with the same budget is over the share of the low levels.
         let two = Record {
             budgets: &FLOOR,
             ..service("two", 2, 3)
         };
         assert!(matches!(
             check_one(two),
-            Err(TableError::BudgetShare { .. })
+            Err(TableError::LowBudgetShare { .. })
         ));
     }
 

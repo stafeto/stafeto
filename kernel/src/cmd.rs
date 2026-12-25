@@ -6,11 +6,15 @@
 //! only that CPU changes it. Another CPU that needs a change posts a command
 //! for the thread: a flag in the thread (`WAKE`, `START`, `UNPARK`, `LEVEL`,
 //! `BOOST`, `EXIT`), the arguments in the thread's own words, and the thread
-//! in the queue "CPU i to CPU j" of the sender, then an SGI. A queue has one
-//! writer and one reader and never waits: a thread stands in the queues once
-//! at most (the reader clears the flags when it takes the thread, and the
-//! first command after that puts the thread in a queue again), so THREADS
-//! places are enough and a full queue cannot happen.
+//! in the queue of commands to the CPU of the thread, then an SGI. Each CPU
+//! has one queue: every other CPU writes it and only its owner reads it. A
+//! writer takes a place and fills it, the reader takes the places in the
+//! order they were taken and stops at a place not yet filled, so no sender
+//! comes before another by its number. No writer and no reader waits: a
+//! thread stands in the queues once at most (the reader clears the flags when
+//! it takes the thread, and the first command after that puts the thread in a
+//! queue again), so THREADS places are enough and a full queue cannot
+//! happen.
 //!
 //! A section posts into the CPU's outbox (`post`): the flag goes into the
 //! thread inside the section, under OBJ, so that the owner's own end of the
@@ -21,12 +25,13 @@
 //! section under OBJ ended: the thread goes into the queue and the SGI is no
 //! part of its hold. The owner takes the commands where it handles the SGI
 //! (`drain`), on an empty kernel stack, and serves each thread's flags in a
-//! fixed order, up to DRAIN_BATCH threads in one section; a thread that
+//! fixed order, as many of them in one section as the units of DRAIN_BATCH hold; a thread that
 //! ended meanwhile is skipped, and a woken thread waits for the copy of its
 //! message first (`drain`).
 
 use crate::arch::cpu::{self, MAX_CPUS};
 use crate::arch::gic;
+use crate::channel::Wait;
 use crate::local::local;
 use crate::thread::{self, THREADS, Thread};
 use core::ptr::NonNull;
@@ -115,6 +120,21 @@ pub fn take_level(t: NonNull<Thread>) -> (u16, u16) {
     (level, boost)
 }
 
+/// Drops a level asked of `t` and not yet served: the CPU of `t` is giving it
+/// a newer one, and the last call stands. The command's flag stays
+/// (`serve_level` sets no level for a word of 0), and so does a boost asked.
+/// Under OBJ, as every access to the word. A level is asked only with the
+/// flag `LEVEL` posted, and a thread with a flag on its way holds its number,
+/// so a call with no such flag costs one load.
+pub fn drop_level(t: NonNull<Thread>) {
+    #[cfg(not(feature = "break-level-ask-stands"))]
+    if thread_cmds(t).load(Ordering::Relaxed) & LEVEL != 0 {
+        put(t, LEVEL_SHIFT, 0);
+    }
+    #[cfg(feature = "break-level-ask-stands")]
+    let _ = t;
+}
+
 /// What was asked of `t` as its end: 0 when nothing was.
 pub fn take_exit(t: NonNull<Thread>) -> u16 {
     let word = peek(t, EXIT_SHIFT);
@@ -125,62 +145,115 @@ pub fn take_exit(t: NonNull<Thread>) -> u16 {
 /// Places in a queue: every thread of the system, once.
 const RING: usize = 1024;
 const _: () = ::core::assert!(THREADS <= RING);
+// The positions are `u32` that wrap: a place stays `position % RING` only for
+// a power of two.
+const _: () = ::core::assert!(RING.is_power_of_two());
 
-#[repr(align(64))]
+/// 128 bytes, as `idle::Word`: cores prefetch a pair of 64-byte lines.
+#[repr(align(128))]
 struct Line(AtomicU32);
 
-/// The queue from one CPU to another.
-struct Ring {
-    /// Next place the writer fills, and next the reader takes: on lines of
-    /// their own.
+/// The queue of commands to one CPU: many writers, one reader. A place holds
+/// a thread's address, or 0 while it is free: taken by no writer, or taken
+/// and not yet filled.
+struct Queue {
+    /// The places the writers took so far, and the places the reader took so
+    /// far: on lines of their own.
     tail: Line,
     head: Line,
     slots: [AtomicUsize; RING],
 }
 
-impl Ring {
-    const fn new() -> Ring {
-        Ring {
+impl Queue {
+    const fn new() -> Queue {
+        Queue {
             tail: Line(AtomicU32::new(0)),
             head: Line(AtomicU32::new(0)),
             slots: [const { AtomicUsize::new(0) }; RING],
         }
     }
 
-    /// The writer's: `value` is a thread's address. A thread stands in the
-    /// queues once at most, so a queue of THREADS places is never full, and
-    /// the writer never waits (the dying timers go by a chain under OBJ,
-    /// timer::reap).
-    fn push(&self, value: usize) {
-        let tail = self.tail.0.load(Ordering::Relaxed);
+    /// A writer's: takes the next position, which no other writer gets.
+    fn claim(&self) -> u32 {
+        // AcqRel: the read-modify-writes of `tail` form one chain, so a
+        // writer has seen all that the writers before it saw, the reader's
+        // `head` among it. With the release of the flags of a thread that the
+        // reader took (`serve_section`), this keeps the check of `fill` true
+        // whenever the queue holds each thread once.
+        self.tail.0.fetch_add(1, Ordering::AcqRel)
+    }
+
+    /// The writer's that took position `at`: fills its place with `value`, a
+    /// thread's address. A thread stands in the queues once at most, so a
+    /// queue of THREADS places is never full, and the writer never waits (the
+    /// dying timers go by a chain under OBJ, timer::reap).
+    fn fill(&self, at: u32, value: usize) {
+        // Acquire: a `head` past position `at - RING` was stored after the
+        // reader emptied the place, so the store below comes after that
+        // emptying and the reader's zero never replaces it.
         assert!(
-            tail.wrapping_sub(self.head.0.load(Ordering::Acquire)) < RING as u32,
+            at.wrapping_sub(self.head.0.load(Ordering::Acquire)) < RING as u32,
             "a queue of commands is full: a thread stands in it twice"
         );
-        self.slots[tail as usize % RING].store(value, Ordering::Relaxed);
-        self.tail.0.store(tail.wrapping_add(1), Ordering::Release);
+        // Release: what this CPU wrote before the command, the thread's words
+        // among it, is there when the reader sees the address.
+        self.slots[at as usize % RING].store(value, Ordering::Release);
     }
 
-    /// Whether the reader has nothing to take.
+    /// A writer's: a position and its value. The caller rings the owner
+    /// after this returns (`flush`), so a place filled late is not lost: the
+    /// reader that stopped at it comes again.
+    fn push(&self, value: usize) {
+        let at = self.claim();
+        self.fill(at, value);
+    }
+
+    /// Whether the reader has nothing it can take now: the queue is empty, or
+    /// the oldest position is not yet filled.
     fn is_empty(&self) -> bool {
-        self.head.0.load(Ordering::Relaxed) == self.tail.0.load(Ordering::Acquire)
+        // Relaxed: the answer only decides whether the owner sends itself an
+        // SGI, and each writer rings after it filled its place.
+        let head = self.head.0.load(Ordering::Relaxed);
+        self.slots[head as usize % RING].load(Ordering::Relaxed) == 0
     }
 
-    /// The reader's.
+    /// The reader's: the value of the oldest position, or None when that
+    /// position is free or not yet filled. It never steps over a position.
     fn pop(&self) -> Option<usize> {
+        // Relaxed: only the reader writes `head`.
         let head = self.head.0.load(Ordering::Relaxed);
-        if head == self.tail.0.load(Ordering::Acquire) {
+        let slot = &self.slots[head as usize % RING];
+        // Acquire: pairs with the release in `fill`.
+        let value = slot.load(Ordering::Acquire);
+        if value == 0 {
+            // The break: the reader steps over a position that a writer took
+            // and did not fill.
+            if cfg!(feature = "break-cmd-skip") && self.tail.0.load(Ordering::Relaxed) != head {
+                self.head.0.fetch_add(1, Ordering::Release);
+            }
             return None;
         }
-        let value = self.slots[head as usize % RING].load(Ordering::Relaxed);
+        // Relaxed: the release of `head` below publishes the empty place.
+        slot.store(0, Ordering::Relaxed);
+        // Release: the writer that reuses the place reads `head` with
+        // acquire and fills it after the zero above.
         self.head.0.store(head.wrapping_add(1), Ordering::Release);
         Some(value)
     }
+
+    /// The reader's: the value of position `i` from the oldest, or None when
+    /// it is free or not yet filled. Takes nothing.
+    fn peek(&self, i: usize) -> Option<usize> {
+        // Relaxed: only the reader writes `head`.
+        let at = self.head.0.load(Ordering::Relaxed).wrapping_add(i as u32);
+        // Acquire: pairs with the release in `fill`.
+        let value = self.slots[at as usize % RING].load(Ordering::Acquire);
+        (value != 0).then_some(value)
+    }
 }
 
-/// `RINGS[to][from]`.
-static RINGS: [[Ring; MAX_CPUS]; MAX_CPUS] =
-    [const { [const { Ring::new() }; MAX_CPUS] }; MAX_CPUS];
+/// The queues of commands, by the CPU that reads them.
+static QUEUES: [Queue; MAX_CPUS] = [const { Queue::new() }; MAX_CPUS];
 
 /// Commands a section posts, until `flush`: the most that one call, one
 /// portion of cleanup or one interrupt makes (the stage Threads takes up to
@@ -220,10 +293,12 @@ pub fn pending(t: NonNull<Thread>) -> bool {
 pub fn post(t: NonNull<Thread>, flag: u8) {
     crate::obj::assert_held();
     // Release: what the section wrote for the owner (the arguments, the
-    // delivered message) is there when the owner takes the flag.
+    // delivered message) is there when the owner takes the flag. Acquire: a
+    // flag that finds 0 comes after the owner's swap, so the push of this
+    // command comes after the owner freed the thread's place (`Queue::fill`).
     #[cfg(feature = "window-probe")]
     crate::window::posted(t, flag);
-    let before = thread_cmds(t).fetch_or(flag, Ordering::Release);
+    let before = thread_cmds(t).fetch_or(flag, Ordering::AcqRel);
     if before != 0 {
         return;
     }
@@ -269,7 +344,6 @@ pub fn flush() {
     local()
         .deferred
         .fetch_and(!crate::local::OUTBOX, Ordering::Relaxed);
-    let me = cpu::this().index();
     let mut mask = 0u32;
     {
         let mut o = local().outbox.lock();
@@ -287,7 +361,7 @@ pub fn flush() {
             #[cfg(feature = "window-probe")]
             crate::window::open(t, flag & !PUSH);
             let to = thread::cpu_of(t);
-            RINGS[to][me].push(t.as_ptr() as usize);
+            QUEUES[to].push(t.as_ptr() as usize);
             mask |= 1 << to;
         }
         o.n = 0;
@@ -303,16 +377,53 @@ pub fn flags_of(t: NonNull<Thread>) -> u8 {
     thread_cmds(t).load(Ordering::Relaxed)
 }
 
-/// The threads that stand in the queues of commands to CPU `to`, with no lock: the writers' tails
-/// and the reader's head, each read once (object_info THREAD_PLACE).
+/// The threads that stand in the queue of commands to CPU `to`, with no lock:
+/// the writers' tail and the reader's head, each read once (object_info
+/// THREAD_PLACE).
 pub fn queued_to(to: usize) -> u64 {
-    RINGS[to]
-        .iter()
-        .map(|r| {
-            let head = r.head.0.load(Ordering::Relaxed);
-            u64::from(r.tail.0.load(Ordering::Relaxed).wrapping_sub(head))
-        })
-        .sum()
+    let q = &QUEUES[to];
+    // A count of the moment. Acquire on `head`: the tail read after it is at
+    // least the head, so the difference never goes below zero. Relaxed on
+    // `tail`: nothing else is read after it.
+    let head = q.head.0.load(Ordering::Acquire);
+    u64::from(q.tail.0.load(Ordering::Relaxed).wrapping_sub(head))
+}
+
+/// The order of the reader on the queue of the CPU that runs this, to which
+/// no other CPU posts while the test runs (ktest): a position taken and not
+/// yet filled holds back the ones after it, the positions come out in the
+/// order they were taken, and they wrap round the queue.
+#[cfg(feature = "ktest")]
+pub fn reader_order() -> Result<(), &'static str> {
+    let me = cpu::this().index();
+    let queue = &QUEUES[me];
+    // Values that stand for threads: nothing but this function reads them.
+    let first = queue.claim();
+    queue.push(2);
+    let early = queue.pop();
+    let held = queued_to(me);
+    if held != 2 {
+        while queue.pop().is_some() {}
+        return Err("the reader went past a position that was not filled");
+    }
+    queue.fill(first, 1);
+    let order = [queue.pop(), queue.pop(), queue.pop()];
+    while queue.pop().is_some() {}
+    let mut wrapped = true;
+    for n in 1..=2 * RING {
+        queue.push(n);
+        wrapped &= queue.pop() == Some(n);
+    }
+    if early.is_some() {
+        return Err("a position came out before an older one was filled");
+    }
+    if order != [Some(1), Some(2), None] {
+        return Err("the positions did not come out in the order they were taken");
+    }
+    if !wrapped || !queue.is_empty() || queued_to(me) != 0 {
+        return Err("the queue did not wrap round");
+    }
+    Ok(())
 }
 
 fn thread_cmds<'a>(t: NonNull<Thread>) -> &'a AtomicU8 {
@@ -320,92 +431,152 @@ fn thread_cmds<'a>(t: NonNull<Thread>) -> &'a AtomicU8 {
     unsafe { &(*t.as_ptr()).numbers.cmds }
 }
 
-/// The threads one SGI serves, in one section under OBJ, with the dying
-/// timers that fill the rest of the places: one take of OBJ between two
-/// polls for an interrupt (decision 3 of the SMP design).
+/// The units of one section of `drain`, under one take of OBJ between two
+/// polls for an interrupt (decision 3 of the SMP design). A thread
+/// weighs at least one, so a section serves at most this many threads; the dying timers fill the units that are left.
 pub const DRAIN_BATCH: usize = 8;
 
-/// The owner's, where it handles the SGI: takes up to DRAIN_BATCH threads
-/// from the queues to this CPU, one from each queue in turn (`take_batch`),
-/// and serves each thread's flags in one section, after the copies of the
-/// messages of the woken ones (`serve_batch`). What is left waits for the
-/// SGI this CPU sends itself, which the next poll for an interrupt takes. On
-/// the empty kernel stack, no lock held.
+// The table of weights (`units`) of a thread, in the units of DRAIN_BATCH:
+//
+// | flags | weight |
+// | --- | --- |
+// | EXIT | with a held event HEAVY_UNITS, else 1; the other flags of an ended thread do nothing |
+// | START, UNPARK, WAKE | channel::CLOSE_UNITS by sched::wake_units: 1, with a budget 1, a wake that arms an event 3 |
+// | LEVEL, BOOST | moves a held event and lifts a chain: WHOLE_UNITS; one of the two: HEAVY_UNITS; else 1 |
+//
+// The wake and the level of one thread add up, DRAIN_BATCH at most. A portion
+// of firings has its own lift weight (kcore::timer::LIFT_WEIGHT, 3 of
+// FIRE_PORTION = 4), since one timer stands beside its lift. A lift of a
+// section of `drain` leaves room for three plain threads.
+
+/// A thread whose command walks a chain of holders or takes a held event out
+/// of its heap.
+const HEAVY_UNITS: usize = 5;
+
+/// A thread whose command does both: the whole section.
+const WHOLE_UNITS: usize = DRAIN_BATCH;
+
+/// The flags that make a thread ready.
+const WAKES: u8 = START | UNPARK | WAKE;
+
+/// The weight of the thread `t` with the flags `flags`, read just before they
+/// are served.
+///
+/// # Safety
+/// `t` is alive and of this CPU; under OBJ.
+unsafe fn units(t: NonNull<Thread>, flags: u8) -> usize {
+    // SAFETY: the caller's promise; a budget lives while its thread has it,
+    // and only this CPU arms its event.
+    let held = unsafe {
+        t.as_ref()
+            .sched
+            .server()
+            .is_some_and(|s| s.as_ref().holds_event())
+    };
+    if flags & EXIT != 0 {
+        return if held { HEAVY_UNITS } else { 1 };
+    }
+    let wake = if flags & WAKES != 0 {
+        // SAFETY: the caller's promise.
+        unsafe { crate::sched::wake_units(t, crate::channel::CLOSE_UNITS) }
+    } else {
+        0
+    };
+    if flags & (LEVEL | BOOST) == 0 {
+        return wake.max(1);
+    }
+    // The break: a level weighs as a plain command.
+    if cfg!(feature = "break-drain-lift-weight") {
+        return wake + 1;
+    }
+    // A wake that arms an event leaves one for the new level to move.
+    let moves = flags & LEVEL != 0 && (held || wake == crate::channel::CLOSE_UNITS[2]);
+    // A woken thread waits for nothing, so it lifts no chain.
+    // SAFETY: the caller's promise; only the field is read.
+    let lifts = wake == 0
+        && matches!(
+            unsafe { (*t.as_ptr()).waits },
+            Some(Wait::Send(_) | Wait::Reply(_))
+        );
+    let level = match (moves, lifts) {
+        (true, true) => WHOLE_UNITS,
+        (false, false) => 1,
+        _ => HEAVY_UNITS,
+    };
+    (wake + level).clamp(1, DRAIN_BATCH)
+}
+
+/// The owner's, where it handles the SGI: serves the queue to this CPU,
+/// oldest first, for one section (`serve_section`), after the copies of the
+/// messages of the woken threads at its head. What is left waits for the SGI
+/// this CPU sends itself, which the next poll for an interrupt takes. On the
+/// empty kernel stack, no lock held.
 pub fn drain() {
     local().place.drains(crate::arch::timer::now_unordered());
-    let (batch, n) = take_batch();
-    serve_batch(&batch[..n]);
-}
-
-/// The threads one SGI serves, with the flags they carried: up to
-/// DRAIN_BATCH of the queues to this CPU, one from each queue in turn. Reads
-/// the rings and the flags of the threads, takes no lock.
-fn take_batch() -> ([(NonNull<Thread>, u8); DRAIN_BATCH], usize) {
     let me = cpu::this().index();
-    let cpus = crate::smp::cpus();
-    let mut batch = [(NonNull::<Thread>::dangling(), 0u8); DRAIN_BATCH];
-    let mut n = 0;
-    'take: loop {
-        let before = n;
-        for from in (0..cpus).filter(|&f| f != me) {
-            if n == DRAIN_BATCH {
-                break 'take;
-            }
-            if let Some(value) = RINGS[me][from].pop() {
-                // SAFETY: a thread of the queue is alive: the kernel's
-                // reference keeps it until its commands are served.
-                let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
-                let flags = thread_cmds(t).swap(0, Ordering::Acquire);
-                #[cfg(feature = "window-probe")]
-                crate::window::taken(t, flags);
-                batch[n] = (t, flags);
-                n += 1;
-            }
-        }
-        if n == before {
-            break;
-        }
-    }
-    (batch, n)
-}
-
-/// Serves the flags of the threads of `batch` in one section, with the
-/// dying timers that fill the rest of its places: one take of OBJ between
-/// two polls for an interrupt (decision 3 of the SMP design). Reads no ring:
-/// the kernel tests hand it a full batch of their own.
-pub fn serve_batch(batch: &[(NonNull<Thread>, u8)]) {
-    let me = cpu::this().index();
-    let cpus = crate::smp::cpus();
-    let n = batch.len();
-    if n == 0 && !crate::timer::reaps_waiting() {
+    let queue = &QUEUES[me];
+    if queue.is_empty() && !crate::timer::reaps_waiting() {
         return;
     }
     // A woken thread reads its message: the copy of the CPU that woke it
     // comes after the flag, takes the time of 960 bytes and needs no OBJ.
-    for &(t, flags) in batch {
+    for i in 0..DRAIN_BATCH {
+        let Some(value) = queue.peek(i) else { break };
+        // SAFETY: a thread of the queue is alive: the kernel's reference
+        // keeps it until its commands are served.
+        let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+        let flags = thread_cmds(t).load(Ordering::Relaxed);
         if flags & WAKE != 0 {
             thread::wait_copies(t);
         }
+        #[cfg(feature = "window-probe")]
+        crate::window::taken(t, flags);
     }
-    let timers_left = serve_all(batch);
-    // A batch that was not full left the queues empty, and each later push
-    // comes with a ring of its own.
-    if timers_left || n == DRAIN_BATCH && (0..cpus).any(|f| f != me && !RINGS[me][f].is_empty()) {
+    if serve_section() {
         gic::send_sgi(me, SGI_CMD);
     }
 }
 
-/// The section of `serve_batch`: the flags of every thread of `batch`, and
-/// the dying timers that fill the rest of the places. True when timers are
-/// left.
+/// The section of `drain`: takes threads from the head of the queue to this
+/// CPU while their weights fit DRAIN_BATCH units (the first whatever it
+/// weighs), serves the flags of each, and reaps timers with the units left. A
+/// woken thread whose message is not yet copied ends the section and stays at
+/// the head. True when threads or timers are left and the CPU rings itself.
 #[inline(never)]
-fn serve_all(batch: &[(NonNull<Thread>, u8)]) -> bool {
-    crate::obj::serving(crate::obj::ENTRY_DRAIN);
-    let _section = crate::obj::lock();
-    for &(t, flags) in batch {
-        serve(t, flags);
-    }
-    crate::timer::reap(DRAIN_BATCH - batch.len())
+pub fn serve_section() -> bool {
+    let queue = &QUEUES[cpu::this().index()];
+    let timers_left = {
+        crate::obj::serving(crate::obj::ENTRY_DRAIN);
+        let _section = crate::obj::lock();
+        let mut left = DRAIN_BATCH;
+        while left > 0 {
+            let Some(value) = queue.peek(0) else { break };
+            // SAFETY: as in `drain`.
+            let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+            // Acquire: what the posters wrote before their flags is there.
+            // The flags change only under OBJ, which this section holds.
+            let pending = thread_cmds(t).load(Ordering::Acquire);
+            if pending & WAKE != 0 && thread::copy_pending(t) {
+                break;
+            }
+            // SAFETY: a queued thread is of this CPU; under OBJ.
+            let weight = unsafe { units(t, pending) };
+            if left < DRAIN_BATCH && weight > left {
+                break;
+            }
+            left -= weight.min(left);
+            queue.pop();
+            // Release: the poster that finds 0 here comes after the free
+            // place (`post`).
+            let flags = thread_cmds(t).swap(0, Ordering::AcqRel);
+            serve(t, flags);
+        }
+        crate::timer::reap(left)
+    };
+    // The break: the CPU rings itself only for timers, and the threads left
+    // wait for the next ring of another CPU. A position that is taken and not
+    // yet filled needs no ring: its writer rings.
+    timers_left || !cfg!(feature = "break-drain-ring") && !queue.is_empty()
 }
 
 /// The flags of `t` in the order that keeps a thread consistent: start,

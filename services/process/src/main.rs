@@ -42,11 +42,11 @@ use posix_process_service::timers::{self, Timers};
 use posix_process_service::waits::{WAITS_OF_RECORD, Wait, Waits};
 use posix_process_service::walk::{self, Step, Target, Walk};
 use proto_process::{
-    CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID, Label, LoaderOf,
-    LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS, SI_KERNEL,
-    SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP, SIGTERM,
-    SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT, WSTOPPED,
-    WaitResult, WaitStart,
+    CLD_DUMPED, CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID,
+    Label, LoaderOf, LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS,
+    SI_KERNEL, SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP,
+    SIGTERM, SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT,
+    WSTOPPED, WaitResult, WaitStart,
 };
 use proto_wire::{Status, Writer, long};
 use rt::{
@@ -928,7 +928,7 @@ impl Processes {
         };
         // A mask of 0 is the service's own: every CPU it may use.
         let cpus = if create.cpus == 0 {
-            sys::cpu_info(0).map_or(1, |info| info.allowed as u8)
+            sys::cpu_info(0).map_or(1, |info| info.allowed)
         } else {
             create.cpus
         };
@@ -950,7 +950,7 @@ impl Processes {
                     Some(start),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             });
@@ -981,6 +981,7 @@ impl Processes {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
             record.quota = create.quota;
+            record.free = create.free;
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
             record.limits = proto_process::ResourceLimits::initial(create.quota);
@@ -3591,6 +3592,7 @@ impl Processes {
         let (code, status) = match end {
             End::Exited(code) => (CLD_EXITED, i32::from(code)),
             End::Signaled(n) => (CLD_KILLED, i32::from(n)),
+            End::Dumped(n) => (CLD_DUMPED, i32::from(n)),
         };
         let flags = self
             .pages
@@ -3611,6 +3613,19 @@ impl Processes {
         self.signal(parent, SIGCHLD, info);
     }
 }
+
+/// The `free` of a process the service makes out of a record that has `free`,
+/// for one of the ceiling `ceiling`.
+fn inherited_free(free: u8, ceiling: u8) -> u8 {
+    // Deliberate breakage (`cargo xtask posix-procs free`): the children of a
+    // record and its new images run up to the ceiling.
+    if cfg!(feature = "break-child-free") {
+        0
+    } else {
+        free.min(ceiling)
+    }
+}
+
 /// The status of a failed call of the kernel.
 fn kernel(e: abi::Error) -> Answer {
     Answer::Status(Status::Kernel(e))
@@ -3789,6 +3804,10 @@ impl Processes {
             cpus: parent.cpus,
             ticket: 0,
             name: [0; proto_process::NAME_LEN],
+            // The level of the parent for its threads with no budget; a
+            // child with a lower ceiling has that at most (the kernel refuses
+            // more).
+            free: inherited_free(parent.free, ceiling),
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
@@ -3847,7 +3866,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     create.cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             },
@@ -3882,6 +3901,7 @@ impl Processes {
             {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
+            record.free = create.free;
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4027,10 +4047,7 @@ impl Processes {
         let page = self.pages.page(child).map_or(0, |page| {
             page.cpus.load(core::sync::atomic::Ordering::Acquire)
         });
-        let record = self
-            .records
-            .get(child)
-            .map_or(0, |record| u64::from(record.cpus));
+        let record = self.records.get(child).map_or(0, |record| record.cpus);
         let allowed = placing::allowed_cpus(page, record);
         let now = Self::timer_now();
         if self.window_at == 0 || now.saturating_sub(self.window_at) >= LOAD_WINDOW_NS {
@@ -4239,7 +4256,7 @@ impl Processes {
                                 self.pages.page(i).map_or(0, |page| {
                                     page.cpus.load(core::sync::atomic::Ordering::Acquire)
                                 }),
-                                u64::from(record.cpus),
+                                record.cpus,
                             ),
                             nice: i32::from(record.nice),
                             ticks: record
@@ -4350,6 +4367,7 @@ impl Processes {
             return kernel(abi::Error::NoMemory);
         }
         let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
+        let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);
         // The number goes to this attempt whatever comes of it.
         {
@@ -4375,7 +4393,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    free,
                 )
                 .map_err(|(e, _)| e)
             });
@@ -4876,6 +4894,8 @@ impl Processes {
         }
         let record = self.records.get(child).expect("a ready record");
         let (label, credentials, image) = (record.label, record.credentials, record.image);
+        // Whether the start maps the room of a core dump.
+        let cores = u32::from(record.limits.values[proto_process::CORE].soft > 0);
         let work = record.label.raw_at(record.image);
         let made = (|| {
             let session = sys::handle_label(
@@ -4904,7 +4924,10 @@ impl Processes {
             Err(e) => return kernel(e),
         };
         let w = r.reply();
-        if w.u32(0).is_err() || credentials.words().iter().any(|&id| w.u32(id).is_err()) {
+        if w.u32(0).is_err()
+            || credentials.words().iter().any(|&id| w.u32(id).is_err())
+            || w.u32(cores).is_err()
+        {
             return Answer::Status(Status::BadSize);
         }
         #[cfg(feature = "image-probe")]

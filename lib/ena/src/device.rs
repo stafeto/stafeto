@@ -26,6 +26,18 @@ use core::fmt;
 pub trait Platform {
     fn read32(&self, offset: u32) -> u32;
     fn write32(&self, offset: u32, value: u32);
+    /// The bytes of the window over BAR 0 that `read32` and `write32` reach.
+    /// A word of the MSI-X table, at its offset in the window that holds it (`set_data_path`):
+    /// the window over BAR 0, unless the platform says another.
+    fn table_read32(&self, offset: u32) -> u32 {
+        self.read32(offset)
+    }
+    fn table_write32(&self, offset: u32, value: u32) {
+        self.write32(offset, value);
+    }
+    fn window_len(&self) -> u64 {
+        u64::MAX
+    }
     fn now_ns(&self) -> u64;
     /// `dmb oshst`: the stores to the rings come before the write that follows.
     fn wmb(&self) {}
@@ -149,6 +161,8 @@ pub enum Failure {
     Admin { opcode: u8, status: u8 },
     /// Three failures in a row inside a minute.
     TooManyResets,
+    /// A doorbell the device named for the pair lies outside the window of BAR 0.
+    Doorbell { offset: u32 },
     /// The owner of the pair did not confirm that it left the rings within `QUIET_LIMIT_NS`.
     NotQuiet,
 }
@@ -389,7 +403,7 @@ pub struct Ena<P: Platform> {
     bdf: u16,
     cpus: u16,
     /// The buffers of the pair, when the data path is wanted, and the offset
-    /// in BAR 0 of the MSI-X table.
+    /// of the MSI-X table in the window that holds it.
     bufs: Option<Buffers>,
     msix_table: Option<u32>,
     /// What the creation of the queues told, and the indices of the
@@ -536,7 +550,8 @@ impl<P: Platform> Ena<P> {
     /// Asks for the data path: after the features the driver makes one queue
     /// pair over the buffers `bufs` (the memory of the region from `io::IO_AT`
     /// holds its queues) and, when the owner has MSI-X vectors (`Platform::msi`),
-    /// fills the table at `msix_table` in BAR 0. Before the first `poll`.
+    /// fills the table at `msix_table` of the window that holds it (`Platform::table_write32`).
+    /// Before the first `poll`.
     pub fn set_data_path(&mut self, bufs: Buffers, msix_table: Option<u32>) -> Result<(), Failure> {
         if self.region.len < io::IO_END || !bufs.va.is_multiple_of(8) || !bufs.pa.is_multiple_of(8)
         {
@@ -1638,6 +1653,13 @@ impl<P: Platform> Ena<P> {
                 self.io_info.tx_cq_head_db,
                 self.io_info.rx_cq_head_db
             ));
+            if let Some((name, offset)) = self.doorbell_outside() {
+                let len = self.p.window_len();
+                self.p.log(format_args!(
+                    "ena: the doorbell {name} at {offset:#x} lies outside the window of BAR 0 ({len:#x} bytes): no network"
+                ));
+                return self.fail(Failure::Doorbell { offset });
+            }
             if self.msix_table.is_some() && self.p.msi(0).is_some() {
                 Stage::Msix { at: 0 }
             } else {
@@ -1645,6 +1667,25 @@ impl<P: Platform> Ena<P> {
             }
         };
         Event::Progress
+    }
+
+    /// The first doorbell of the pair that the window of BAR 0 does not hold whole, or that
+    /// is no offset of a 32-bit register. A head doorbell of 0 is one the device has not.
+    fn doorbell_outside(&self) -> Option<(&'static str, u32)> {
+        if cfg!(feature = "break-doorbell-window") {
+            return None;
+        }
+        let io = &self.io_info;
+        let len = self.p.window_len();
+        [
+            ("tx db", io.tx_db),
+            ("rx db", io.rx_db),
+            ("rx unmask", io.rx_unmask),
+            ("tx cq head", io.tx_cq_head_db),
+            ("rx cq head", io.rx_cq_head_db),
+        ]
+        .into_iter()
+        .find(|&(_, at)| !at.is_multiple_of(4) || u64::from(at) + 4 > len)
     }
 
     /// The MSI-X table with the sequence of a driver that leaves nothing to the device's
@@ -1683,14 +1724,14 @@ impl<P: Platform> Ena<P> {
             };
             match k {
                 0 if !cfg!(feature = "break-msix-order") => {
-                    self.p.write32(entry(v, 3), adm::MSIX_MASKED)
+                    self.p.table_write32(entry(v, 3), adm::MSIX_MASKED)
                 }
                 0 => {}
-                1 => self.p.write32(entry(v, 0), addr as u32),
-                2 => self.p.write32(entry(v, 1), (addr >> 32) as u32),
-                3 => self.p.write32(entry(v, 2), data),
+                1 => self.p.table_write32(entry(v, 0), addr as u32),
+                2 => self.p.table_write32(entry(v, 1), (addr >> 32) as u32),
+                3 => self.p.table_write32(entry(v, 2), data),
                 _ => {
-                    let back = self.p.read32(entry(v, 2));
+                    let back = self.p.table_read32(entry(v, 2));
                     if back != data {
                         self.p.log(format_args!(
                             "ena: msix vector {v} data reads back {back:#x}, wrote {data:#x}"
@@ -1704,7 +1745,7 @@ impl<P: Platform> Ena<P> {
         if at < clear_at {
             let v = at - unmask_from;
             if self.p.msi(v as u16).is_some() {
-                self.p.write32(entry(v, 3), 0);
+                self.p.table_write32(entry(v, 3), 0);
             }
             self.stage = Stage::Msix { at: at + 1 };
             return Event::Progress;

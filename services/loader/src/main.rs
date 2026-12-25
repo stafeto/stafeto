@@ -294,6 +294,36 @@ fn boot(session: &Handle<Channel>, start: &Handle<Channel>, level: u8) -> Result
     })
 }
 
+/// What `load` gives: the entry, the image session, the memory map, the
+/// library of a dynamic program and who may read the file.
+type Program = (u64, Handle<Channel>, Maps, Option<Dynamic>, FileMode);
+
+/// The owner and the permissions of a program's file.
+#[derive(Clone, Copy)]
+struct FileMode {
+    uid: u32,
+    gid: u32,
+    permissions: u32,
+}
+
+impl FileMode {
+    /// Whether a process of `c` may read the file by the bits of the mode.
+    /// The supplementary groups do not count: a file they alone may read
+    /// counts as unreadable.
+    fn readable_by(&self, c: &proto_process::Credentials) -> bool {
+        let bit = if c.euid == 0 {
+            return true;
+        } else if c.euid == self.uid {
+            0o400
+        } else if c.egid == self.gid {
+            0o040
+        } else {
+            0o004
+        };
+        self.permissions & bit != 0
+    }
+}
+
 /// What the parent's requests left: the copy of the block, the program's
 /// entry, the image session, the memory map and the sessions Handles gave.
 struct Loaded {
@@ -304,6 +334,8 @@ struct Loaded {
     /// libc.so and the vector of a dynamic program.
     dynamic: Option<Dynamic>,
     given: [Option<Handle<Channel>>; SLOTS],
+    /// Who may read the program's file.
+    file: FileMode,
     /// The roots of the services of `VERIFIED`, for the slots the start
     /// gave and whose service registered a root: `finish` verifies the
     /// sessions with them when the program is set-ID. A session of the
@@ -462,7 +494,7 @@ mod auth_probe;
 fn serve(session: &Handle<Channel>, start: &Handle<Channel>, own: &Own) -> Option<Done> {
     let mut block_len = None;
     let mut exec_source: Option<(Handle<Channel>, rt::fs::PreparedOpen)> = None;
-    let mut loaded: Option<(u64, Handle<Channel>, Maps, Option<Dynamic>)> = None;
+    let mut loaded: Option<Program> = None;
     let mut fork: Option<(Fork, &'static mut Scratch)> = None;
     let mut copied = false;
     // The sessions the block's descriptors need (Block::needs).
@@ -480,13 +512,14 @@ fn serve(session: &Handle<Channel>, start: &Handle<Channel>, own: &Own) -> Optio
         if ready && (!completed || (0..SLOTS).any(|i| needed[i] && given[i].is_none())) {
             return None;
         }
-        if ready && let Some((entry, image, maps, dynamic)) = loaded.take() {
+        if ready && let Some((entry, image, maps, dynamic, file)) = loaded.take() {
             return Some(Done::Loaded(Loaded {
                 block_len: block_len?,
                 entry,
                 image,
                 maps,
                 dynamic,
+                file,
                 given,
                 roots: core::mem::take(&mut roots),
             }));
@@ -1858,7 +1891,7 @@ fn load(
     own: &Own,
     block: &Block<'_>,
     source: Option<(Handle<Channel>, rt::fs::PreparedOpen)>,
-) -> Result<(u64, Handle<Channel>, Maps, Option<Dynamic>), u32> {
+) -> Result<Program, u32> {
     // The path the loader opened, for the table of images (K5): kept
     // short, and used only when the file is the system's own (below).
     let mut opened = [0u8; proto_process::IMAGE_PATH_MAX];
@@ -1981,7 +2014,12 @@ fn load(
         Access::ReadWrite,
         false,
     )?;
-    Ok((layout.entry, image, maps, dynamic))
+    let file = FileMode {
+        uid: info.uid,
+        gid: info.gid,
+        permissions: info.permissions,
+    };
+    Ok((layout.entry, image, maps, dynamic, file))
 }
 
 /// The segments of a file, the code and the read-only data of one object
@@ -2537,6 +2575,8 @@ struct Taken {
     posix: Handle<Channel>,
     identity: Handle<Channel>,
     console: Option<Handle<Resource>>,
+    /// The soft RLIMIT_CORE of the record is above 0.
+    cores: bool,
 }
 
 /// Take, once the record is ready.
@@ -2552,7 +2592,9 @@ fn take(session: &Handle<Channel>) -> Result<Taken, Error> {
     for w in &mut words {
         *w = r.u32().map_err(|_| Error::BadState)?;
     }
+    let cores = r.u32().map_err(|_| Error::BadState)? != 0;
     Ok(Taken {
+        cores,
         credentials: proto_process::Credentials::from_words(words),
         posix: reply.handles.take(0)?,
         identity: reply.handles.take(1)?,
@@ -2615,6 +2657,7 @@ fn finish(
         mut maps,
         dynamic,
         mut given,
+        file,
         roots,
     } = loaded;
     let Ok(block) = Block::read(staged(block_len)) else {
@@ -2667,8 +2710,14 @@ fn finish(
     // AT_RANDOM: 16 bytes of one SEED of the program's Entropy session, the
     // service's own for a set-ID program (verified above).
     let random = given[Slot::Entropy as usize].as_ref().and_then(at_random);
-    let flags =
-        if secure { pl::SECURE } else { 0 } | if dynamic.is_some() { pl::DYNAMIC } else { 0 };
+    let flags = if secure { pl::SECURE } else { 0 }
+        | if dynamic.is_some() { pl::DYNAMIC } else { 0 }
+        | if file.readable_by(&c) {
+            0
+        } else {
+            pl::UNREADABLE
+        }
+        | if taken.cores { pl::CORE_DUMPS } else { 0 };
     let process = own.process.raw().0;
     let mut handles = [0; SLOTS];
     handles[Slot::Process as usize] = keep(own.process);

@@ -1161,6 +1161,41 @@ mod data {
         );
     }
 
+    /// The window of BAR 0 of each instance type recorded (16 KiB on t4g and c6g, 8 KiB on
+    /// c6gn) holds the doorbells the model names.
+    #[test]
+    fn the_pair_comes_up_in_the_window_of_each_instance_type() {
+        for len in [0x4000, 0x2000, u64::from(crate::model::UNMASK_RX) + 4] {
+            let mut r = rig();
+            r.model.set_window_len(len);
+            let _io = r.up();
+        }
+    }
+
+    /// Fails under `break-doorbell-window`.
+    #[test]
+    fn a_doorbell_outside_the_window_is_refused_with_a_line() {
+        let mut r = rig();
+        r.model.set_window_len(u64::from(crate::model::UNMASK_RX));
+        run(&r.model, &mut r.ena, 2 * S);
+        assert!(
+            !r.ena.is_up(),
+            "the pair came up with a doorbell outside the window: {:?}",
+            r.model.log_lines()
+        );
+        assert!(r.ena.io_info().is_none());
+        assert_eq!(
+            r.ena.failure(),
+            Some(Failure::Doorbell {
+                offset: crate::model::UNMASK_RX
+            })
+        );
+        assert!(has_line(
+            &r.model,
+            "the doorbell rx unmask at 0x1010 lies outside the window of BAR 0 (0x1010 bytes)"
+        ));
+    }
+
     #[test]
     fn the_table_holds_the_address_and_data_of_each_vector_and_msix_is_on() {
         let mut r = rig();
@@ -1241,6 +1276,40 @@ mod data {
         io.unmask_rx();
         r.model.inject(&frame(4, 64));
         assert_eq!(pair(&r).len(), 2);
+    }
+
+    /// The table in a window of its own (c6gn.xlarge: BAR 1) is written and read there, and no
+    /// word of BAR 0 is touched for it: the vector fires as with the table in BAR 0.
+    #[test]
+    fn a_table_in_a_window_of_its_own_is_programmed_there() {
+        let mem = region(io::IO_END, 0x4_3000_0000);
+        let model = Model::new(mem, 0, Scenario::default());
+        let buffers = region(512 * BUFFER_LEN, BUF_PA);
+        model.add_region(buffers);
+        model.set_vectors(MSI);
+        model.set_table_apart();
+        let bufs = Buffers {
+            va: buffers.va,
+            pa: buffers.pa,
+            count: 512,
+        };
+        // SAFETY: the region is the model's heap block, which lives on.
+        let mut ena = unsafe { Ena::open(model.platform(), mem, 0) }.unwrap();
+        ena.set_data_path(bufs, Some(0)).unwrap();
+        let mut r = Rig {
+            model,
+            ena,
+            bufs,
+            mem,
+        };
+        let mut io = r.up();
+        io.rx_give(0);
+        io.rx_bell();
+        io.unmask_rx();
+        r.model.inject(&frame(1, 64));
+        assert_eq!(pair(&r), [(0x0801_0040, 6)]);
+        assert_eq!(r.model.table_strays(), 0);
+        assert!(!has_line(&r.model, "data reads back"));
     }
 
     #[test]

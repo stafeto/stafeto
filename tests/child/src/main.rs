@@ -257,6 +257,7 @@ fn run(s: &Start) -> u64 {
         }
         Role::Churn => churn(s, a[0]),
         Role::SmpSpin => smp_spin(s, a[0] as usize, a[1] as u8),
+        Role::Debuggee => debuggee(s, a[0] as usize, a[1] as u8),
         Role::SmpTimers => smp_timers(),
         Role::SmpSpawners => smp_spawners(),
         Role::Greedy => greedy(s, a[0], a[1], a[2], a[3] as usize),
@@ -564,6 +565,15 @@ extern "C" fn buffer_then_exit(_: u64) -> ! {
 
 /// Role::SmpSpin.
 fn smp_spin(s: &Start, cpus: usize, priority: u8) -> u64 {
+    if !spinners(s, cpus, priority) {
+        return FAILED;
+    }
+    // The first thread ends; the process lives while the others do.
+    sys::thread_exit()
+}
+
+/// A spinning thread of the child on each CPU from 1 to `cpus` minus one.
+fn spinners(s: &Start, cpus: usize, priority: u8) -> bool {
     let own = Handle::<Process>::borrowed(s.handles[0]);
     for cpu in 1..cpus.min(8) {
         let mut x = [0; 10];
@@ -577,16 +587,56 @@ fn smp_spin(s: &Start, cpus: usize, priority: u8) -> u64 {
         // SAFETY: each thread has a stack of its own, which nothing else uses.
         let after = unsafe { sys::raw::<{ Call::ThreadCreate.number() }>(x) };
         if Error::from_code(after[0]).is_some() {
-            return FAILED;
+            return false;
         }
         let t = Handle::<Thread>::from_raw(abi::Handle(after[1]));
         if sys::thread_start(&t).is_err() {
-            return FAILED;
+            return false;
         }
         core::mem::forget(t);
     }
-    // The first thread ends; the process lives while the others do.
-    sys::thread_exit()
+    true
+}
+
+/// The handler of the entry of Role::Debuggee: counts, and steps over the
+/// instruction that faulted.
+unsafe fn step_over(context: *mut rt::upcall::Context) {
+    mark(HELPER).fetch_add(1, Relaxed);
+    // SAFETY: the context is the live frame of the entry.
+    unsafe { (*context).pc += 4 };
+}
+
+rt::upcall_entry!(step_over_entry, step_over, context);
+
+/// Role::Debuggee.
+fn debuggee(s: &Start, cpus: usize, priority: u8) -> u64 {
+    // SAFETY: the handler touches the marks and its context alone.
+    let bound = unsafe {
+        rt::upcall::bind(step_over_entry).is_ok()
+            && rt::upcall::faults(true).is_ok()
+            && rt::upcall::enable().is_ok()
+    };
+    if !bound || !spinners(s, cpus, priority) {
+        return FAILED;
+    }
+    loop {
+        mark(0).fetch_add(1, Relaxed);
+        match mark(GO).swap(0, Relaxed) {
+            // SAFETY: the `brk` is the fault the command asks for, and the
+            // handler of the entry steps over it.
+            1 => unsafe {
+                core::arch::asm!(
+                    "adr {at}, 2f",
+                    "str {at}, [{slot}]",
+                    "2: brk #1",
+                    at = out(reg) _,
+                    slot = in(reg) mark(FAULT_AT).as_ptr(),
+                )
+            },
+            2 => return 0,
+            _ => {}
+        }
+    }
 }
 
 /// Role::SmpSpawners.

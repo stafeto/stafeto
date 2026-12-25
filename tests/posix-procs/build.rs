@@ -15,6 +15,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=procs.c");
+    println!("cargo:rerun-if-changed=free.c");
     println!("cargo:rerun-if-changed=math.c");
     println!("cargo:rerun-if-changed=fifo.c");
     println!("cargo:rerun-if-changed=park.c");
@@ -42,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cleanup.c");
     println!("cargo:rerun-if-changed=jobs.c");
     println!("cargo:rerun-if-changed=faults.c");
+    println!("cargo:rerun-if-changed=fork-stop.c");
     println!("cargo:rerun-if-changed=timers.c");
     println!("cargo:rerun-if-changed=libc.c");
     println!("cargo:rerun-if-changed=accounts.c");

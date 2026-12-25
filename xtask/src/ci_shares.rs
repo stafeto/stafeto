@@ -38,8 +38,10 @@ const OVERHEAD_SECONDS: u32 = 120;
 /// Where the run needs more than `MAX_SHARES` shares of this size, the size grows.
 const SHARE_SECONDS: u32 = WALL_SECONDS - BUILD_SECONDS - OVERHEAD_SECONDS;
 
-/// The most shares of a run. With more than that the shares grow: a run stays within 45 jobs.
-pub const MAX_SHARES: usize = 43;
+/// The most shares of a run. With more than that the shares grow. A run holds them, `build`, `ci`
+/// and the parts of `deep`, and the rest of the 60 jobs of the organisation stays free for the
+/// short checks of other requests.
+pub const MAX_SHARES: usize = 46;
 
 /// The guests at a time in a share (`CI_JOBS` of the workflow).
 const WIDTH: u32 = 2;
@@ -58,6 +60,12 @@ const COMMANDS: [(&str, &str, &[&str]); 6] = [
     ("pkg", "pkg-probe", &["pkg-probe"]),
     ("pkg", "pkg-probe memory", &["pkg-probe", "memory"]),
 ];
+
+/// The words after `cargo xtask` of each command that has a share of its own.
+#[cfg(test)]
+pub(crate) fn command_words() -> Vec<String> {
+    COMMANDS.iter().map(|c| c.2.join(" ")).collect()
+}
 
 /// The second runs of `Timing` probes a whole run may take: `MAX_RETRIES` for each group of the
 /// run that boots probes, the sum those groups could take as jobs of their own.
@@ -84,6 +92,11 @@ pub fn seed() -> Result<(), String> {
 }
 
 /// The steps that the lists of probes of a share stand for.
+/// A step that the job `lint` of the workflow runs, outside the shares.
+pub(crate) fn is_lint_job(group: &str, name: &str) -> bool {
+    group == "host" && super::LINT_PARTS.iter().any(|(_, step)| *step == name)
+}
+
 fn is_probe_step(name: &str) -> bool {
     matches!(
         name,
@@ -209,6 +222,7 @@ pub fn units(inputs: &Inputs) -> Vec<Unit> {
             && s.group != "smoke"
             && s.name != "measures"
             && !is_probe_step(&s.name)
+            && !is_lint_job(&s.group, &s.name)
         {
             let id = format!("{}: {}", s.group, s.name);
             units.push(Unit::new(id, &s.group, What::Step));
@@ -488,9 +502,9 @@ mod tests {
     const BY_SEED: &str = "keys probe-ca";
     /// The job that reads one of these makes it: it is a work directory, an image or a report of
     /// that job (or of a command that no share runs).
-    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host \
+    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
-        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw \
+        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw image-variants \
         efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
@@ -563,7 +577,10 @@ mod tests {
                 return None;
             }
             let (_, name) = l.split_once(": ")?;
-            (name != "measures" && !builds.contains(&name)).then_some(name)
+            let lint = super::super::LINT_PARTS
+                .iter()
+                .any(|(_, step)| *step == name);
+            (name != "measures" && !lint && !builds.contains(&name)).then_some(name)
         }));
         let all = shares(&full());
         let held = count(

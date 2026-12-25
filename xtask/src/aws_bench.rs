@@ -65,6 +65,7 @@ fn linux_server_script(
     minutes: u64,
     mtu: Option<u32>,
     cores: Option<u32>,
+    connections: u32,
 ) -> String {
     // With `--cores` the number of workers and their CPUs are said outright: one for each core,
     // each on its own.
@@ -86,7 +87,7 @@ cat > /etc/nginx/nginx.conf <<'CONF'
 user nginx;
 @WORKERS@
 pid /run/nginx.pid;
-events { use epoll; worker_connections 512; accept_mutex off; multi_accept off; }
+events { use epoll; worker_connections @WCONN@; accept_mutex off; multi_accept off; }
 http {
   include /etc/nginx/mime.types;
   default_type application/octet-stream;
@@ -108,6 +109,25 @@ echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
 sleep 7200
 "##
     .replace("@WORKERS@", &workers)
+    // A worker counts its listening sockets among its connections, and a service starts with a
+    // limit of 1024 open files: the settings of the runs at 64 stay as they were, and a load of
+    // many connections gets room for both.
+    .replace(
+        "@WCONN@",
+        if connections <= 256 {
+            "512"
+        } else {
+            "2048"
+        },
+    )
+    .replace(
+        "pid /run/nginx.pid;",
+        if connections <= 256 {
+            "pid /run/nginx.pid;"
+        } else {
+            "pid /run/nginx.pid;\nworker_rlimit_nofile 4096;"
+        },
+    )
     .replace("@STAFETO@", stafeto)
     .replace("@SPORT@", &port.to_string())
     .replace("@PATH@", path)
@@ -278,6 +298,10 @@ ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/n
 hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; fi; }
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
+TCP_COUNTERS='TcpRetransSegs TcpExtTCPTimeouts TcpExtTCPLossProbes'
+tcp_keys() { awk '$1 !~ /^#/ && NF >= 2 {print $1 "=" $2}'; }
+tcp_local() { nstat -az $TCP_COUNTERS 2> /dev/null | tcp_keys; }
+tcp_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" "nstat -az $TCP_COUNTERS" 2> /dev/null | tcp_keys; }
 delta() { awk -F= 'NR == FNR {a[$1] = $2; next} {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
 url() { if [ "$1" = "$STAF" ]; then echo "http://$1:$SPORT$P"; else echo "http://$1$P"; fi; }
 IRQAWK='/(eth|ens|Tx-Rx|ena)/ && !/mgmnt/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+$/) s += $i} END {print s + 0}'
@@ -335,6 +359,7 @@ measure() {
   grep -E '^(finished|requests|status codes|time for request|traffic)' /tmp/ceil.out > /tmp/ceil.keep
   ena_local > /tmp/ena.l0; ena_remote $host > /tmp/ena.r0
   eth_local > /tmp/eth.l0; eth_remote $host > /tmp/eth.r0
+  tcp_local > /tmp/tcp.l0; tcp_remote $host > /tmp/tcp.r0
   local q0 q1 w0 w1; q0=$(irq_local); w0=$(irq_remote $host)
   procs_of $host > /tmp/procs.0
   local s0 s1; s0=$(stat_of $host | busy_of)
@@ -346,6 +371,7 @@ measure() {
   procs_of $host > /tmp/procs.1
   ena_local > /tmp/ena.l1; ena_remote $host > /tmp/ena.r1
   eth_local > /tmp/eth.l1; eth_remote $host > /tmp/eth.r1
+  tcp_local > /tmp/tcp.l1; tcp_remote $host > /tmp/tcp.r1
   q1=$(irq_local); w1=$(irq_remote $host)
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
   echo "placement=$(placed_of $host)"
@@ -359,6 +385,8 @@ measure() {
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
   if [ -s /tmp/ena.r0 ]; then delta /tmp/ena.r0 /tmp/ena.r1 | sed 's/^/ena_server./'; fi
+  delta /tmp/tcp.l0 /tmp/tcp.l1 | sed 's/^/tcp_client./'
+  if [ -s /tmp/tcp.r0 ]; then delta /tmp/tcp.r0 /tmp/tcp.r1 | sed 's/^/tcp_server./'; fi
   changed /tmp/eth.l0 /tmp/eth.l1 | sed 's/^/eth_client./'
   if [ -s /tmp/eth.r0 ]; then changed /tmp/eth.r0 /tmp/eth.r1 | sed 's/^/eth_server./'; fi
   if [ -s /tmp/procs.0 ]; then awk -F'[=,]' 'NR == FNR {u[$1] = $2; s[$1] = $3; next} {du = $2 - u[$1]; ds = $3 - s[$1]; if (du + ds > 0) print "proc." $1 "=" du "," ds}' /tmp/procs.0 /tmp/procs.1; fi
@@ -535,7 +563,9 @@ struct Run {
     /// What the wire carried in the run, from the counters of the NIC and of the interrupts the
     /// client read: `eth_client.<name>` and `eth_server.<name>` (the `ethtool -S` counters that
     /// changed; the stafeto server has none), `irq_client` and `irq_server` (the interrupts of the
-    /// NIC from `/proc/interrupts`), `mtu_client` and `mtu_server`.
+    /// NIC from `/proc/interrupts`), `mtu_client` and `mtu_server`, and `tcp_client.<name>` and
+    /// `tcp_server.<name>` (the change of the TCP counters of `nstat` in the open-loop run; the
+    /// stack of the stafeto server counts none).
     wire: BTreeMap<String, f64>,
     /// The longest step of the switch thread of the stafeto server in the session, in
     /// microseconds, from its console; unknown for Linux and without a console.
@@ -743,6 +773,7 @@ fn parse_run(text: &str) -> Result<Run, String> {
                     || k.starts_with("eth_server.")
                     || k.starts_with("irq_")
                     || k.starts_with("mtu_")
+                    || k.starts_with("tcp_")
             })
             .filter_map(|(k, v)| Some((k.clone(), v.parse().ok()?)))
             .collect(),
@@ -785,6 +816,24 @@ impl Run {
     fn ceiling_cpu_us_per_answer(&self) -> Option<f64> {
         let (ticks, hz, n) = (self.ceiling_busy_ticks?, self.hz?, self.ceiling_requests?);
         (n > 0.0 && ticks >= 0.0).then(|| ticks / hz * 1e6 / n)
+    }
+
+    /// The segments a side sent again, its retransmission timeouts and its tail loss probes in
+    /// the open-loop run, as `r/t/p`; `-` when the side has no counters.
+    fn tcp_recovery(&self, side: &str) -> String {
+        let get = |name: &str| {
+            let v = self.wire.get(&format!("tcp_{side}.{name}"));
+            v.map_or_else(|| "-".into(), |v| format!("{v:.0}"))
+        };
+        let cells = [
+            get("TcpRetransSegs"),
+            get("TcpExtTCPTimeouts"),
+            get("TcpExtTCPLossProbes"),
+        ];
+        if cells.iter().all(|c| c == "-") {
+            return "-".into();
+        }
+        cells.join("/")
     }
 
     /// The interrupts of a side's NIC for one answer (`client` or `server`).
@@ -980,16 +1029,16 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | client TCP r/t/p | server TCP r/t/p | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
     );
     let _ = writeln!(
         o,
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
@@ -999,6 +1048,8 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             ms(r.p99_us),
             ms(r.p999_us),
             ms(r.max_us),
+            r.tcp_recovery("client"),
+            r.tcp_recovery("server"),
             ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
@@ -1158,7 +1209,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -1710,13 +1761,25 @@ fn run_pair(
                 lifetime * 60,
                 setup.linux_mtu,
                 setup.cores,
+                setup.connections,
             ),
         )
         .map_err(|e| e.to_string())?;
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
-            &if diag {
+            &if let Some(file) = flag(args, "--client-script-file") {
+                // A measurement of its own, with the key of the session, run as a diagnostic:
+                // the stafeto server and the client alone.
+                if !diag {
+                    return Err("--client-script-file goes with --diag".into());
+                }
+                std::fs::read_to_string(&file)
+                    .map_err(|e| format!("{file}: {e}"))?
+                    .replace("@STAFETO@", &stafeto_ip)
+                    .replace("@MINUTES@", &(lifetime * 60).to_string())
+                    .replace("@KEY@", &base64(&key_text).replace('\n', ""))
+            } else if diag {
                 diag_script(&stafeto_ip, &path, lifetime * 60)
             } else {
                 client_script(
@@ -2289,6 +2352,23 @@ mod tests {
     }
 
     #[test]
+    fn the_tcp_counters_of_a_run_stand_beside_its_longest_request() {
+        let record = "system=linux\nround=1\nrate=4000\nseconds=30\nceiling=9000\ncount=1\n\
+            bad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=245000\nraw_p99_us=1\n\
+            lag_max_us=0\nmax_gap_us=0\ntcp_client.TcpRetransSegs=1\n\
+            tcp_client.TcpExtTCPTimeouts=0\ntcp_client.TcpExtTCPLossProbes=2\n\
+            tcp_server.TcpRetransSegs=3\n";
+        let run = parse_run(record).unwrap();
+        assert_eq!(run.tcp_recovery("client"), "1/0/2");
+        assert_eq!(run.tcp_recovery("server"), "3/-/-");
+        let (meta, mut runs) = fixture();
+        assert_eq!(runs[0].tcp_recovery("server"), "-");
+        runs[0] = run;
+        assert!(report_md(&meta, &runs).contains("| 245.00 | 1/0/2 | 3/-/- |"));
+        assert!(report_json(&meta, &runs).contains("\"tcp_client.TcpExtTCPLossProbes\": 2"));
+    }
+
+    #[test]
     fn the_cost_is_the_machines_the_addresses_and_the_volumes_by_the_hour() {
         // Three machines at 0.0388, two addresses at 0.005 and 20 GiB of gp3.
         let session_cost = |hours| session_cost(BENCH_TYPE, BENCH_TYPE, hours);
@@ -2319,7 +2399,7 @@ mod tests {
                 } else {
                     "root /etc/nginx/bench;"
                 }));
-                let linux = linux_server_script("server", 8080, &run.path, 180, None, None);
+                let linux = linux_server_script("server", 8080, &run.path, 180, None, None, 64);
                 assert!(linux.contains(&format!("http://server:8080/{kib}k.bin")));
                 let script = client_script(
                     "192.168.100.201",
@@ -2364,9 +2444,9 @@ mod tests {
 
     #[test]
     fn a_run_on_cores_places_both_servers_and_keeps_the_busy_time_of_each_cpu() {
-        let linux = linux_server_script("server", 8080, "/index.html", 180, None, Some(4));
+        let linux = linux_server_script("server", 8080, "/index.html", 180, None, Some(4), 64);
         assert!(linux.contains("worker_processes 4;\nworker_cpu_affinity auto;"));
-        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None);
+        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None, 64);
         assert!(auto.contains("worker_processes auto;"));
         let client = client_script(
             "a",
@@ -2413,9 +2493,15 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux = linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500), None);
+        let linux =
+            linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500), None, 64);
+        let many = linux_server_script("10.0.0.201", 80, "/index.html", 180, None, None, 1024);
+        assert!(many.contains("worker_connections 2048;"));
+        assert!(many.contains("\nworker_rlimit_nofile 4096;\n"));
+        assert!(linux.contains("worker_connections 512;"));
         assert!(linux.contains("http://10.0.0.201:8080/index.html"));
         assert!(!linux.contains('@'));
+        let counters = "TCP_COUNTERS='TcpRetransSegs TcpExtTCPTimeouts TcpExtTCPLossProbes'";
         let client = client_script(
             "10.0.0.201",
             "10.0.0.202",
@@ -2437,6 +2523,7 @@ mod tests {
                 cores: None,
             },
         );
+        assert!(client.contains(counters) && client.contains("tcp_server."));
         assert!(
             !client.contains("@STAFETO@")
                 && !client.contains("@KEY@")

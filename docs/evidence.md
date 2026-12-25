@@ -23,7 +23,7 @@ How to read it:
 | [service-budgets](#service-budgets) | probe and break |
 | [budget-journal](#budget-journal) | probe and break |
 | [response-analysis](#response-analysis) | probe and break |
-| [switch-response](#switch-response) | probe and break |
+| [switch-response](#switch-response) | **the probe fails** |
 | [switch-frame-wait](#switch-frame-wait) | **no evidence yet** |
 | [service-steps](#service-steps) | probe, no break |
 | [data-step](#data-step) | probe and break |
@@ -55,17 +55,17 @@ The longest stretch the kernel runs without taking an interrupt is measured, and
 
 ## kernel-hold
 
-On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000. A batch of commands from other CPUs that lifts chains of priority passes both bounds at present (#1302).
+On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000.
 
 - Claimed in: [docs/non-preemptible-paths.md](non-preemptible-paths.md), "The lock OBJ (SMP stage 3)"; [docs/smp.md](smp.md), "Limits".
 - Probe (CI): `cargo xtask kernel-test 512M icount`. Under -icount, fails B_4 above B4_MAX and a hold of OBJ above OBJ_HOLD_MAX.
 - Break: `break-map-lazy-portion` (`cargo xtask map-hold`). The longest hold passes OBJ_HOLD_MAX and the run fails.
-- Limits: Computed from single-CPU path lengths. Eight commands from other CPUs, each lifting a chain of 8 holders, hold OBJ for 15,226 instructions in one section, which gives a B_4 of 53,395 (#1302). The wait for a message copy is not measured (docs/smp.md).
+- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
 | B_4, 512 MB | 19,717 ticks; bound 32,000 | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
-| longest hold of OBJ, 512 MB | 3,923 ticks (ThreadCreate); bound 4,000 | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
+| longest hold of OBJ, 512 MB | 3,860 ticks (the commands of other CPUs); bound 4,000 | 2026-12-25 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
 
 ## kernel-portions
 
@@ -155,7 +155,7 @@ The levels of the services form one map with a response-time analysis; the netwo
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| network switch | R (ns) 1663560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch | R (ns) 1823560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 | network switch of the frame probe image | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) unmeasured: burst not measured | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 
 ## switch-response
@@ -163,12 +163,15 @@ The levels of the services form one map with a response-time analysis; the netwo
 The periodic thread of the network switch above the services answers within its period under the load of programs, as measured in QEMU.
 
 - Claimed in: [docs/levels.md](levels.md), "What was measured in QEMU".
-- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; a measurement with no gate.
+- **The probe fails at present**: [#1310](https://github.com/stafeto/stafeto/issues/1310).
+- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
-- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. These runs do not remove the miss that the analysis shows (response-analysis).
+- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
+| longest response of a period in the quiet and load phases, one CPU, Mac | 273 to 479 us in seven runs; the switch's budget ran out at rest in one of them | 2026-12-25 | QEMU 11.1.2 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
+| spends of the switch's budget in a rest phase, one CPU, Linux host | 15 to 22 in each rest phase of three runs, responses up to 794 us; **the gate fails** | 2026-12-25 | QEMU 11.1.2 with -icount, GitHub arm64 Linux runner (emulator) | [docs/levels.md](levels.md) |
 | longest response of a period, one CPU | 483, 549 and 573 us in three runs; period 1 ms | 2026-12-04 | QEMU 11.1 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
 | longest response, budgets spent together, one CPU | 540 to 602 us | 2026-12-04 | QEMU 11.1 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
 | late periods under a barrier of clients, two CPUs | 3.5 percent mean, **late periods remain** | 2026-12-04 | QEMU 11.1 MTTCG, Apple M4 Pro, shared host (emulator) | [docs/levels.md](levels.md) |
@@ -235,9 +238,9 @@ Handing work to a thread on another CPU is guarded by a limit on the median of S
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| S5x, target in WFI, GICv3 / GICv2 | 246 / 310 ticks of 41.67 ns | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
-| S5x, target behind a lower thread | 94 / 199 ticks | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
-| call to a service on another CPU | 347 / 493 ticks | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target in WFI, GICv3 / GICv2 | 306 / 440 ticks of 41.67 ns | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target behind a lower thread | 131 / 224 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| call to a service on another CPU | 217 / 492 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
 
 ## smp-analysis
 

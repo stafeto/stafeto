@@ -59,11 +59,7 @@ pub fn mirror_reader(process: &Handle<Process>) -> Result<(), Error> {
         return Err(Error::BadState);
     }
     let page = Handle::<Memory>::borrowed(abi::Handle(raw));
-    let access = if cfg!(feature = "break-mirror-write") {
-        Access::ReadWrite
-    } else {
-        Access::Read
-    };
+    let access = init::mirror::reader_access();
     loader::map_narrowed(process, &page, 0, SIZE, AT, access)?;
     // SAFETY: validate the access ceiling before the reader can execute.
     if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
@@ -693,9 +689,9 @@ fn boot_probe_after() {
 /// The CPU mask of an instance of `record` (process_create x8, kernel spec
 /// 13.4): the mask of the record cut to the CPUs that are up. A record none
 /// of whose CPUs is up gets all that are, and a line says so.
-pub fn cpus_of(record: &Record) -> u8 {
-    let up = sys::cpu_info(0).map_or(1, |info| (1u32 << info.cpus.clamp(1, 8)) - 1);
-    let (mask, kept) = init::table::on_cpus(record.cpus, up as u8);
+pub fn cpus_of(record: &Record) -> u64 {
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    let (mask, kept) = init::table::on_cpus(record.cpus, up);
     if !kept {
         rt::println!(
             "init: {} names no CPU that is up: it runs on all of them",
@@ -1099,7 +1095,7 @@ fn vpn_config(giver: &mut Giver) -> Result<(), Error> {
 /// handles to the DMA objects.
 fn start_data(
     record: &Record,
-    cpus: u8,
+    cpus: u64,
     instance: u32,
     spawned: &mut Spawned,
 ) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
@@ -1193,6 +1189,7 @@ fn start_data(
         kept[i] = Some(object);
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
+    msix_windows(record, &mut spawned.giver, &resource);
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
     // The process service has the line of the roots its table registers (`table::roots_mask`).
     let mut roots = [0; proto_init::ROOTS_LINE_MAX];
@@ -1247,7 +1244,7 @@ fn write_combined(
     let Some(device) = made? else {
         return Ok(None);
     };
-    for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
+    for w in record.windows.iter().filter(|w| w.write_combine) {
         let window = sys::device_window_create(resource, w.base, w.len, abi::WINDOW_WRITE_COMBINE)?;
         let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
         let only = sys::handle_duplicate(&window, rights)?;
@@ -1262,6 +1259,26 @@ fn write_combined(
     )?;
     let _ = giver.give(table::MSI, copy.erase());
     Ok(Some(device))
+}
+
+/// The windows of `record` over an MSI-X table and its pending bit array, made with `resource`
+/// from the places the walk at the start kept, and given under their names. A window the kernel
+/// refuses costs one line: the service finds no window over the table and polls.
+fn msix_windows(record: &Record, giver: &mut Giver, resource: &Handle<Resource>) {
+    for w in record.windows {
+        if w.write_combine || !table::is_start_window(w) {
+            continue;
+        }
+        let made = sys::device_window_create(resource, w.base, w.len, 0).and_then(|window| {
+            let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
+            let only = sys::handle_duplicate(&window, rights)?;
+            let _ = giver.give(w.name, only.erase());
+            Ok(())
+        });
+        if let Err(e) = made {
+            rt::println!("init: {} {}: no window: {e:?}", record.name, w.name);
+        }
+    }
 }
 
 /// The MSI device of the function `rid` of `record`, for the events the record binds there. None
@@ -1290,7 +1307,7 @@ const MSI_TRIES: u32 = 1_000;
 /// thread of its own; a budget it never binds does nothing, and ends with it.
 fn budgets(
     record: &Record,
-    cpus: u8,
+    cpus: u64,
     giver: &mut Giver,
     resource: &Handle<Resource>,
 ) -> Result<(), Error> {

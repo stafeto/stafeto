@@ -128,6 +128,11 @@ pub struct Record<P> {
     ready: bool,
     /// The ceiling of its process.
     pub ceiling: u8,
+    /// The level a thread of its process with no budget works at most
+    /// (process_create x2), 0 for the ceiling: that of its Create, and that
+    /// of its parent up to its own ceiling for a child of fork or spawn.
+    /// Exec keeps it.
+    pub free: u8,
     /// The base level of its process: the priority of its first thread at
     /// the start (the ceiling until the service sets it). The service kills
     /// the process at this level (process_kill_at) and the reaper closes the
@@ -202,7 +207,7 @@ pub struct Record<P> {
     /// the record of init's table for a process init knows, and the
     /// parent's for a child of fork or spawn; exec keeps it. Every process
     /// the service makes gets it explicitly, so that it stays inside it.
-    pub cpus: u8,
+    pub cpus: u64,
     /// The index of its parent's record while the parent lives.
     pub parent_index: Option<u16>,
     /// Whether it counts in `Numbers::links` of its group: its parent is
@@ -630,6 +635,7 @@ impl<P> Records<P> {
             ready_next: None,
             ready: false,
             ceiling,
+            free: 0,
             level: ceiling,
             quota: 0,
             handle_limit: 0,
@@ -1673,6 +1679,7 @@ mod tests {
                 cpus: 0,
                 ticket: 0,
                 name: [0; proto_process::NAME_LEN],
+                free: 0,
             };
             let place = exit_place(label, &create, loop_level);
             assert_eq!(place.label, label.exit());

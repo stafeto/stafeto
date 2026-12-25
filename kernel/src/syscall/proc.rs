@@ -13,19 +13,19 @@ use crate::object::Object;
 use crate::process::{self, Process};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, channel, cleanup, sched};
-use abi::{Call, Error, Handle, OWNER_RIGHTS, ProcessState, Rights};
+use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
-    check_buffer, check_start, child_free, cpu_mask_arg, free_arg, handle_limit_arg,
-    notify_priority_arg, policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg,
-    under_ceilings,
+    check_buffer, check_start, child_free, free_arg, handle_limit_arg, notify_priority_arg,
+    policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg, under_ceilings,
 };
 
 /// process_create(x0 memory quota, x1 handle limit, x2 priority ceiling and
 /// free level, x3 exit channel, x4 notification priority, x5 start channel,
 /// x6 thread numbers, x7 timer places, x8 CPU mask): a new
 /// process with an empty address space and handle table; x1 returns a
-/// handle to it with DUPLICATE, TRANSFER and MANAGE (abi::OWNER_RIGHTS),
+/// handle to it with DUPLICATE, TRANSFER, MANAGE and DEBUG
+/// (abi::PROCESS_RIGHTS),
 /// the first two for milestone 1.3, so that the set never changes. The
 /// quota is whole pages, at least one; the limit 1-16384; the ceiling 1-63
 /// and no higher than the caller's (ACCESS_DENIED). x6 and x7 are both 0,
@@ -33,8 +33,8 @@ use kcore::args::{
 /// its creator's payer, or they are 1 up to the system's thread numbers and
 /// timer places, taken off that payer for the child's own shares (spec
 /// 7.5; INVALID_ARGS for one alone or a value above). x8, the CPUs of the
-/// child's threads, is 0 for the caller's own, or bits 0-7 (INVALID_ARGS
-/// above) that are a subset of the caller's (ACCESS_DENIED). x2 holds the
+/// child's threads, is 0 for the caller's own, else a subset of the caller's
+/// set (`abi::first_cpus`), ACCESS_DENIED for any other bit. x2 holds the
 /// ceiling in bits 0-7 and in bits 8-15 the level a thread of the child works
 /// at most while it has no time budget (spec 8): 0 for the child's ceiling,
 /// or a priority 1-63 no higher than it (INVALID_ARGS); either is cut to the
@@ -130,7 +130,8 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
         crate::thread::THREADS as u32,
         abi::MAX_SYSTEM_TIMERS,
     )?;
-    let mask = cpu_mask_arg(a[8])?;
+    // The CPUs of the child (spec 8, 11), 0 for the caller's own.
+    let mask = a[8];
     let exit = match a[3] {
         0 => None,
         h => Some(notify_channel(thread, h)?),
@@ -213,7 +214,7 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
 /// threads of the caller took the room of its table.
 fn link_child(thread: NonNull<Thread>, child: NonNull<Process>, a: &Args) -> Result<Values, Error> {
     let made = look_again(thread, child, a).and_then(|()| {
-        process::insert_handle(caller(thread), Object::Process(child), OWNER_RIGHTS)
+        process::insert_handle(caller(thread), Object::Process(child), PROCESS_RIGHTS)
     });
     match made {
         Ok(h) => {
@@ -334,6 +335,12 @@ pub(super) fn process_kill(
 /// process_exit(x0 code): the caller's process ends with `code`. Never
 /// returns.
 pub(super) fn process_exit(thread: NonNull<Thread>, a: &Args, section: Section) -> ! {
+    // A debugger holds the process here: the thread stands on its `svc` and
+    // makes the call again once the holder passes it, or goes.
+    if crate::debug::holds_exit(thread, a[0]) {
+        restart(thread);
+        sched::resume_from(section)
+    }
     let exited = ProcessState::Exited { code: a[0] };
     // SAFETY: the calling thread holds its process until the end takes
     // its own reference.

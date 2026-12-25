@@ -334,6 +334,11 @@ impl fmt::Display for End {
                     write!(f, "signal {n} ({})", proto_process::signal_name(n))
                 }
                 proto_process::End::Exited(code) => write!(f, "exit code {code}"),
+                proto_process::End::Dumped(n) => write!(
+                    f,
+                    "signal {n} ({}), core dumped",
+                    proto_process::signal_name(n)
+                ),
             },
             Ok(ProcessState::Exited { code }) => write!(f, "exit code {code}"),
             Ok(ProcessState::Killed) => write!(f, "killed"),
@@ -376,10 +381,9 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
 /// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
 /// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
 /// that is up.
-fn slept_ns(cpus: u8) -> Option<u64> {
+fn slept_ns(cpus: u64) -> Option<u64> {
     let (sleep, up, _) = read_cpus();
-    let up_mask = u8::try_from((1u32 << up.clamp(1, 8)) - 1).unwrap_or(u8::MAX);
-    let (mask, _) = table::on_cpus(cpus, up_mask);
+    let (mask, _) = table::on_cpus(cpus, abi::first_cpus(up.max(1)));
     let mut read = false;
     let mut idle_us = 0u64;
     for (n, cpu) in sleep[..up].iter().enumerate() {
@@ -411,6 +415,26 @@ fn counts() -> &'static mut Overruns {
     // SAFETY: the flag above lets this reference out once, and `Init`, which
     // keeps it, runs on the main thread alone.
     unsafe { &mut *COUNTS.0.get() }
+}
+
+/// The room of the stamps of the boot timeline, which live as long as init: four of each
+/// record are about 1.2 KiB, which the stack of the main thread cannot spare in `Init`.
+struct Room(core::cell::UnsafeCell<Stamps>);
+
+// SAFETY: `stamps_room` hands it out once, to init's main thread.
+unsafe impl Sync for Room {}
+
+static STAMPS: Room = Room(core::cell::UnsafeCell::new(Stamps::new()));
+static STAMPS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The stamps, for the one `Init`.
+fn stamps_room() -> &'static mut Stamps {
+    assert!(
+        !STAMPS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
+        "one init"
+    );
+    // SAFETY: as for `counts`.
+    unsafe { &mut *STAMPS.0.get() }
 }
 
 /// Init as the service of its channel.
@@ -449,7 +473,7 @@ pub struct Init {
     #[cfg(feature = "cost")]
     cost: Option<Cost>,
     /// The stamps of the boot timeline, in the images of EC2 (`stamp`).
-    stamps: Stamps,
+    stamps: &'static mut Stamps,
     /// The boot data exchange of the VPN image: the schedule of its poll jobs and its timer.
     #[cfg(feature = "vpn-boot-data")]
     boot: Option<Boot>,
@@ -537,7 +561,7 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
-            stamps: Stamps::new(),
+            stamps: stamps_room(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
             feed: None,
@@ -1027,7 +1051,7 @@ impl Init {
                 }
             }
         }
-        for cpu in 0..8 {
+        for cpu in 0..u64::from(u64::BITS) {
             let Ok(info) = sys::cpu_info(cpu) else {
                 break;
             };
@@ -1784,8 +1808,9 @@ impl Init {
             root: record.root,
             cpus: crate::worker::cpus_of(record),
             program: Name::new(record.program.as_bytes()).expect("a checked table has names"),
+            free: table::free_of(record),
         };
-        // The reply has room for the 48 bytes of an adoption.
+        // The reply has room for the 64 bytes of an adoption.
         let _ = adoption.write(w);
         self.entries[place].ticket = ticket;
         self.entries[place].witness = witness;

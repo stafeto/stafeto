@@ -25,6 +25,7 @@ mod budget;
 mod channel;
 mod cleanup;
 mod cmd;
+mod debug;
 mod idle;
 mod init;
 mod interrupt;
@@ -82,7 +83,7 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     // RAM in the GiBs the boot page tables map; the kernel tables are built
     // from that RAM, and the rest of RAM joins the allocator once they are live.
     let rest = mm::phys::init(boot);
-    mm::kmap::switch_to_kernel_tables(boot);
+    let stacks = mm::kmap::switch_to_kernel_tables(boot);
     #[cfg(feature = "early-marks")]
     arch::marks::mark(b'F');
     console::set_port(&boot.info);
@@ -103,7 +104,7 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     arch::marks::mark(b'J');
     sched::init(clock);
     idle::init();
-    smp::start(boot);
+    smp::start(boot, stacks);
     #[cfg(feature = "early-marks")]
     arch::marks::mark(b'K');
     #[cfg(feature = "stamps")]
@@ -115,6 +116,8 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     smp::console_probe();
     smp::qsbr_probe();
     arch::its::selftest();
+    #[cfg(feature = "lpi-batch-one")]
+    sched::lpi_batch_one();
     #[cfg(feature = "fault-probe")]
     {
         // A window over the console's page leaves a record nobody showed:
@@ -230,6 +233,10 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
         mm::phys::free_frames()
     };
     kprintln!("frames     {} MiB free", (free * PAGE_SIZE) >> 20);
-    #[cfg(feature = "cpu1-check-probe")]
+    #[cfg(any(
+        feature = "cpu1-check-probe",
+        feature = "cpu1-overflow-probe",
+        feature = "cpu1-guard-probe"
+    ))]
     smp::boot_report_done();
 }

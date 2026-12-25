@@ -89,12 +89,33 @@ impl<const N: usize> Grace<N> {
             .iter()
             .all(|s| s.load(Ordering::SeqCst) >= epoch)
     }
+
+    /// Whether every CPU of the set `mask`, one bit for a CPU, was
+    /// quiescent after the retirement at `epoch`.
+    pub fn passed_in(&self, epoch: u64, mask: u32) -> bool {
+        let mut left = mask;
+        while left != 0 {
+            let cpu = left.trailing_zeros() as usize;
+            if !self.cpu_passed(cpu, epoch) {
+                return false;
+            }
+            left &= left - 1;
+        }
+        true
+    }
 }
 
 impl<const N: usize> Default for Grace<N> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The CPUs of the set `cpus` but `me`, as the masks of this module name
+/// them: one bit for a CPU, of the 32 that `u32` holds. The set of a process
+/// names CPUs that are up, which all lie below that.
+pub fn others(cpus: u64, me: usize) -> u32 {
+    (cpus & !(1 << me)) as u32
 }
 
 #[cfg(test)]
@@ -157,6 +178,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_wait_for_a_set_of_cpus_looks_at_those_alone() {
+        let g = Grace::<4>::new();
+        for cpu in 0..4 {
+            g.quiesce(cpu);
+        }
+        let e = g.retire();
+        assert!(g.passed_in(e, 0), "an empty set has nothing to wait for");
+        g.quiesce(1);
+        assert!(!g.passed_in(e, 0b1010), "CPU 3 has not passed a point");
+        g.quiesce(3);
+        assert!(g.passed_in(e, 0b1010), "CPUs 0 and 2 are outside the set");
+        assert!(!g.passed(e, 4));
+    }
+
     /// Reader threads hold a pointer between two quiescent points; a writer
     /// retires a box and frees it once the period passed: no reader sees a
     /// freed value.
@@ -200,5 +236,12 @@ mod tests {
         });
         // SAFETY: the readers are done.
         drop(unsafe { Box::from_raw(cell.load(Ordering::Relaxed)) });
+    }
+
+    #[test]
+    fn the_others_of_a_set_keep_the_cpus_above_eight() {
+        assert_eq!(others(1 << 9 | 1 << 31 | 1, 0), 1 << 9 | 1 << 31);
+        assert_eq!(others(1 << 9 | 1 << 31, 9), 1 << 31);
+        assert_eq!(others(0, 3), 0);
     }
 }

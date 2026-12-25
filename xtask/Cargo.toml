@@ -26,6 +26,8 @@ break-tail-switch = []
 break-rta-no-merge = []
 # The bound of an exhausting burst waits T - C for the replenishment (rta.rs).
 break-rta-exhaust-bound = []
+# The burst bound takes the replenishment event as served the moment it is due.
+break-rta-late-event = []
 
 [dependencies]
 # The device trees of `device-tree` (device_tree.rs).
@@ -41,6 +43,8 @@ console-line = { path = "../lib/console-line" }
 datafs = { path = "../lib/datafs", features = ["model"] }
 rawframe = { path = "../lib/rawframe" }
 bootimg = { path = "../lib/bootimg", features = ["write"] }
+# The core files of `core` and `core-probe` (core_dump.rs).
+elfcore = { path = "../lib/elfcore" }
 # The records of the network service, whose quota `netd-quota` checks.
 init = { path = "../services/init" }
 # The constants of its bands, which comp-probe and focus-probe report the measured costs against.
@@ -82,6 +86,10 @@ levels = { path = "../lib/levels" }
 virtio-pci = { path = "../lib/virtio-pci" }
 
 [dev-dependencies]
+# The reading of the sources of xtask by the check that every probe and break runs (ci_reach.rs).
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "visit-mut"] }
 entries = { path = "../lib/entries" }
 posix-types = { path = "../lib/posix-types" }
 proto-comp = { path = "../proto/comp" }

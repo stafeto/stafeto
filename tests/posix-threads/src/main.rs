@@ -48,6 +48,9 @@ mod entry_calls;
 #[cfg(not(feature = "cancel-input"))]
 mod futex;
 #[cfg(not(feature = "cancel-input"))]
+#[path = "gap.rs"]
+mod gap;
+#[cfg(not(feature = "cancel-input"))]
 mod guard;
 #[cfg(not(feature = "cancel-input"))]
 mod heap_lock;
@@ -73,6 +76,9 @@ mod once;
 mod one_thread;
 #[cfg(not(feature = "cancel-input"))]
 mod reentry;
+#[cfg(not(feature = "cancel-input"))]
+#[path = "relink.rs"]
+mod relink;
 #[cfg(not(feature = "cancel-input"))]
 mod router;
 #[cfg(not(feature = "cancel-input"))]
@@ -616,6 +622,8 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
 
     if !tcb::run()
         || !futex::run()
+        || !relink::run()
+        || !gap::run()
         || !blocks::run()
         || !heap_lock::run()
         || !long::run(parent)

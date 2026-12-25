@@ -19,7 +19,7 @@ on five kinds of machine:
 - a Raspberry Pi 5 on its four CPUs, experimental, with Ethernet and SSH
   (`docs/pi5-boot.md`).
 
-**Kernel.** 42 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 44 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 237,573 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 245,784 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -243,8 +243,12 @@ One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The <!--
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
-layouts and limits of musl 1.2.5 that series 0.10 takes. Rust std links statically
-(#1080).
+layouts and limits of musl 1.2.5 that series 0.10 takes. The kit links Rust
+programs statically. A dynamic program may have thread-local variables of its own:
+the guest probe `posix-so` runs Rust std linked dynamically with `thread_local!`
+(`so-tls-rs`, alignment 64) and C programs with templates aligned to 64 and to 4096
+bytes (`so-tls`, `so-tbss`), in the main thread, in other threads and in the child of
+`fork`.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback

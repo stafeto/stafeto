@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod low_lpi;
 #[macro_use]
 mod out;
 mod pi5;
@@ -71,18 +72,24 @@ mod busybox_tests;
 mod carry;
 mod checked_lld;
 mod ci;
+#[cfg(test)]
+mod ci_reach;
 mod ci_scope;
 mod clock_probe;
 mod comp_probe;
 mod console_flood;
 mod console_lines;
+mod core_dump;
 mod cpus_dialog;
+mod crate_breaks;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_breaks;
+mod debug_target;
 mod deqp;
 mod desk;
 mod desk_scenario;
@@ -112,9 +119,11 @@ mod gles_probe;
 mod gles_window;
 mod gpu_probe;
 mod guards;
+mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -143,6 +152,7 @@ mod limits_doc;
 mod linux_guest;
 mod local_relibc;
 mod log_quiet;
+mod lpi_gate;
 mod lvgl;
 mod lvgl_image;
 #[cfg(test)]
@@ -211,6 +221,7 @@ mod scan_replay;
 mod script_exec;
 mod service_budget;
 mod smp_check;
+mod smp_stacks;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -226,6 +237,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod wake_rows;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -235,6 +247,9 @@ mod window_so;
 mod wl_pair;
 mod workflows;
 
+pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, nvme_breaks};
+#[cfg(test)]
+use host_breaks::{DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs, datafs_test_runs};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
@@ -614,6 +629,36 @@ const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
     posix_thread_spread_break(&["break-threads-stay"]);
 const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
     posix_thread_spread_break(&["break-realtime-turns"]);
+/// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
+/// blocked, and the case that must say so.
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+    (
+        posix_thread_break_programs(&["break-suspend-late-handled"]),
+        "break-suspend-late-handled",
+        "sigsuspend",
+    ),
+    (
+        posix_thread_break_programs(&["break-sleep-late-handled"]),
+        "break-sleep-late-handled",
+        "a sleep",
+    ),
+    (
+        posix_thread_break_programs(&["break-timerfd-late-restart"]),
+        "break-timerfd-late-restart",
+        "a read of a timerfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-signalfd-late-restart"]),
+        "break-signalfd-late-restart",
+        "a read of a signalfd",
+    ),
+];
+/// The programs of the stats break with other features of the probe.
+const fn posix_thread_break_programs(features: &'static [&'static str]) -> [ImageProgram; 9] {
+    let mut programs = POSIX_THREAD_STAT_BREAK_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -1054,6 +1099,25 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-child-kept"];
     programs
 };
+/// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
+/// process service that passes no `free` to what it makes (`break-child-free`).
+const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[3].3 = &["break-child-free"];
+    programs
+};
+/// `posix-procs fork-stop-break`: the stop of a fork reads a thread before it asks for the
+/// thread's entry.
+const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -1159,6 +1223,80 @@ const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
 const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
+    programs
+};
+/// The image of the core file probe (tests/core-probe): the services of the
+/// probe of POSIX processes and the loader, for `fork`, with the probe under
+/// the name of its program.
+const CORE_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-procs"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-procs", "core-probe", POSIX_STACK_SIZE, &[]),
+    ("loader", "loader", 0, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
+/// The same with a core of the thread that died alone (`core-probe breaks`).
+const CORE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-one-thread"];
+    programs
+};
+/// The same with a core of a process that changed its user.
+const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-credentials"];
+    programs
+};
+/// A dumper with no channel and timer that does not wait for the others.
+const CORE_NO_WAIT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-no-wait"];
+    programs
+};
+/// An exec that looks for a dump before its scan of the threads.
+const CORE_STOP_SCAN_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-scan"];
+    programs
+};
+/// A dumper that asks for the stop of the process once.
+const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-retry"];
+    programs
+};
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
+    programs
+};
+/// The probe with /data: the image of the data file service.
+const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
+    let mut programs = data_posix::PROGRAMS;
+    programs[8].1 = "core-probe";
+    programs[8].3 = &["data"];
     programs
 };
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
@@ -1588,6 +1726,49 @@ pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Fails unless the boot image at `path` names the build `name` in `uname`: at least one of its
+/// programs holds `uname`, and each one that does says `name`.
+pub(crate) fn image_has_build_name(path: &Path, name: &str) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut found = 0;
+    for (at, _) in bytes
+        .windows(BUILD_MARK.len())
+        .enumerate()
+        .filter(|(_, w)| *w == BUILD_MARK)
+    {
+        let rest = &bytes[at + BUILD_MARK.len()..];
+        let said = rest.split(|&b| b == 0).next().unwrap_or(rest);
+        if said != name.as_bytes() {
+            return Err(format!(
+                "{}: a program of the image says build {:?} in uname, the release is {name:?} \
+                 (STAFETO_COMMIT was not set when it was built)",
+                path.display(),
+                String::from_utf8_lossy(&said[..said.len().min(64)])
+            ));
+        }
+        found += 1;
+    }
+    if found == 0 {
+        return Err(format!(
+            "{}: no program of the image names its build for uname",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// What stands before the build name of `uname` in a program (lib/posix-platform/src/files.rs).
+const BUILD_MARK: &[u8] = b"stafeto-build=";
+
+/// `cargo xtask aws-layered-check --stage-disks`: the disks of the release of EC2. The commit is
+/// set before the first build, since libc.so and the programs take the build name of `uname`
+/// from it.
+fn aws_release_disks() -> Result<(), String> {
+    pkg::export_commit()?;
+    aws_layered_check()?;
+    aws::stage_disks()
+}
+
 /// `cargo xtask aws-layered-check`: the check of `aws_boot_image`, which the release runs.
 fn aws_layered_check() -> Result<(), String> {
     release_programs_check(aws_programs())?;
@@ -1789,9 +1970,11 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 24] = [
+const ICOUNT_TESTS: [&str; 26] = [
+    "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
+    "wake_sections_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
@@ -1862,11 +2045,13 @@ const WINDOW_ROWS: [&str; 7] = [
 const UPCALL_ROWS: [&str; 5] = ["interrupt", "bind", "control", "request", "return"];
 /// The rows of the line of `teardown_portions_are_measured`, in its order
 /// (spec 15.3): the term B of the out-of-tree measurement is the longest of them.
-const TEARDOWN_ROWS: [&str; 10] = [
+const TEARDOWN_ROWS: [&str; 12] = [
     "buffers",
     "shell",
     "end_call",
     "threads_ready",
+    "threads_budget",
+    "threads_event",
     "teardown_threads",
     "child_threads",
     "session_buffers",
@@ -2042,7 +2227,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 280;
+const INIT_TESTS: u32 = 283;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2122,6 +2307,9 @@ enum Variant {
     Baseline,
     Trace,
     TraceNormal,
+    /// The kernel tests with the break of the debug session of this place in
+    /// DEBUG_BREAKS (`cargo xtask debug-breaks`).
+    TestDebug(u8),
     /// The kernel tests with those that need QEMU's `-icount` (qemu::ICOUNT).
     TestIcount,
     /// The second image of each kind of test build: the EL0 tests alone
@@ -2166,6 +2354,17 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    /// The reader of the queue of commands steps over a position not yet
+    /// filled (`cmd_queue_break`).
+    TestCmdSkip,
+    /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
+    /// CPU 3; the guard page of the other CPUs' stacks is mapped
+    /// (`smp_stacks`).
+    CpuOverflowProbe,
+    CpuGuardProbe,
+    CpuGuardName,
+    CpuStackRefused,
+    TestCpuGuard,
     /// Every CPU writes lines at once, with and without a window over the console's
     /// port (`smp_console`), and the same with no lock on the port.
     ConsoleProbe,
@@ -2253,6 +2452,14 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests, and the boot, with the limit on the rate of LPIs
+    /// broken (`cargo xtask lpi-gate`).
+    TestLpiGateOpen,
+    TestLpiGateOpenEl0,
+    TestLpiGateBoundOnly,
+    TestLpiGateBoundOnlyEl0,
+    TestLpiGateHandOffEl0,
+    LpiGatePriority,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2288,6 +2495,12 @@ enum Variant {
     /// each fails its test (`cargo xtask quota-refund`).
     TestRefundAfterQuota,
     TestRefundTwice,
+    /// The kernel tests with a suspension that forgets the reference of a
+    /// continuation whose portion runs (`cargo xtask suspend-continuation`).
+    TestSuspendContinuation,
+    /// The kernel tests with the shell of an ended process queued at the level
+    /// of its last reference alone (`cargo xtask shell-level`).
+    TestShellLevel,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2331,6 +2544,8 @@ enum Variant {
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
     AckReads,
+    LpiBatchOne,
+    LpiBatchOneWide,
     TestIcountItsSlowEl0,
     TestIcountItsLoopEl0,
     /// The self-test of the ITS (kernel feature `its-int`, `cargo xtask
@@ -2492,10 +2707,34 @@ enum Variant {
     /// (`cargo xtask lent-breaks`, and `budget-breaks`).
     LentLevelTest,
     LentNoticeTest,
+    /// A stage Threads of a teardown that weighs a budget as nothing
+    /// (`break-threads-budget-weight`): the row `threads_budget` must catch it.
+    ThreadsBudgetWeightTest,
+    /// One that weighs an event of a budget in a heap as nothing
+    /// (`break-threads-event-weight`): the row `threads_event` must catch it.
+    ThreadsEventWeightTest,
+    /// Wakes that put an event into a heap weighed as plain ones
+    /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
+    WakeWeightTest,
+    /// A new level or a boost of a drain weighed as a plain command
+    /// (`break-drain-lift-weight`), and a drain that rings itself for timers
+    /// alone (`break-drain-ring`): the test of the drain sections catches
+    /// them.
+    DrainLiftWeightTest,
+    DrainRingTest,
+    /// A wake that takes the due entry of a budget out of the heap
+    /// (`break-budget-wake-removes`): the columns `armed` must catch it.
+    WakeRemovesTest,
+    /// A continuation queued without the top level of its parked threads
+    /// (`break-parked-top`): the test of its level must catch it.
+    ParkedTopTest,
+    /// A level asked by another CPU that stands over the thread's own newer
+    /// one (`break-level-ask-stands`): the test of the two must catch it.
+    LevelAskStandsTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 154] = [
+    const ALL: [Variant; 189] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2521,6 +2760,12 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::TestCmdSkip,
+        Variant::CpuOverflowProbe,
+        Variant::CpuGuardProbe,
+        Variant::CpuGuardName,
+        Variant::CpuStackRefused,
+        Variant::TestCpuGuard,
         Variant::ConsoleProbe,
         Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
@@ -2555,6 +2800,12 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestLpiGateOpen,
+        Variant::TestLpiGateOpenEl0,
+        Variant::TestLpiGateBoundOnly,
+        Variant::TestLpiGateBoundOnlyEl0,
+        Variant::TestLpiGateHandOffEl0,
+        Variant::LpiGatePriority,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -2580,6 +2831,8 @@ impl Variant {
         Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
+        Variant::TestSuspendContinuation,
+        Variant::TestShellLevel,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -2593,11 +2846,24 @@ impl Variant {
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
+        Variant::TestDebug(0),
+        Variant::TestDebug(1),
+        Variant::TestDebug(2),
+        Variant::TestDebug(3),
+        Variant::TestDebug(4),
+        Variant::TestDebug(5),
+        Variant::TestDebug(6),
+        Variant::TestDebug(7),
+        Variant::TestDebug(8),
+        Variant::TestDebug(9),
+        Variant::TestDebug(10),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
         Variant::TestMapLateBuffers,
         Variant::AckReads,
+        Variant::LpiBatchOne,
+        Variant::LpiBatchOneWide,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
         Variant::ItsInt,
@@ -2650,6 +2916,14 @@ impl Variant {
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
         Variant::LentNoticeTest,
+        Variant::ThreadsBudgetWeightTest,
+        Variant::ThreadsEventWeightTest,
+        Variant::WakeWeightTest,
+        Variant::DrainLiftWeightTest,
+        Variant::DrainRingTest,
+        Variant::WakeRemovesTest,
+        Variant::ParkedTopTest,
+        Variant::LevelAskStandsTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2683,6 +2957,12 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
+            Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
+            Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
+            Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
+            Variant::CpuStackRefused => Some("cpu-stack-refused"),
+            Variant::TestCpuGuard => Some("ktest,break-cpu-guard"),
             Variant::ConsoleProbe => Some("console-probe"),
             Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
@@ -2717,6 +2997,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestLpiGateOpen => Some("ktest,break-lpi-gate-open"),
+            Variant::TestLpiGateOpenEl0 => Some("ktest,el0-half,break-lpi-gate-open"),
+            Variant::TestLpiGateBoundOnly => Some("ktest,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
+            Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -2746,7 +3032,10 @@ impl Variant {
             }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
+            Variant::TestSuspendContinuation => Some("ktest,break-suspend-continuation"),
+            Variant::TestShellLevel => Some("ktest,break-shell-level"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
+            Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
@@ -2764,6 +3053,8 @@ impl Variant {
             Variant::TestIcountMapLazyPortionEl0 => Some("icount,break-map-lazy-portion,el0-half"),
             Variant::TestMapLateBuffers => Some("ktest,break-map-late-buffers"),
             Variant::AckReads => Some("break-its-mapped-reads"),
+            Variant::LpiBatchOne => Some("lpi-batch-one"),
+            Variant::LpiBatchOneWide => Some("lpi-window-1ms"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
             Variant::ItsInt => Some("its-int"),
@@ -2818,6 +3109,14 @@ impl Variant {
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
+            Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
+            Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
+            Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::DrainLiftWeightTest => Some("icount,break-drain-lift-weight"),
+            Variant::DrainRingTest => Some("icount,break-drain-ring"),
+            Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
+            Variant::ParkedTopTest => Some("ktest,break-parked-top"),
+            Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
         }
     }
 
@@ -2871,6 +3170,12 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
+            Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
+            Variant::CpuGuardProbe => "stafeto-cpu-guard",
+            Variant::CpuGuardName => "stafeto-cpu-guard-name",
+            Variant::CpuStackRefused => "stafeto-cpu-stack",
+            Variant::TestCpuGuard => "stafeto-ktest-cpu-guard",
             Variant::ConsoleProbe => "stafeto-console",
             Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
@@ -2905,6 +3210,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestLpiGateOpen => "stafeto-ktest-lpi-gate-open",
+            Variant::TestLpiGateOpenEl0 => "stafeto-ktest-lpi-gate-open-el0",
+            Variant::TestLpiGateBoundOnly => "stafeto-ktest-lpi-gate-bound-only",
+            Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
+            Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
+            Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -2930,8 +3241,11 @@ impl Variant {
             Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
+            Variant::TestSuspendContinuation => "stafeto-ktest-suspend-continuation",
+            Variant::TestShellLevel => "stafeto-ktest-shell-level",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
+            Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
@@ -2948,6 +3262,8 @@ impl Variant {
             Variant::TestIcountMapLazyPortionEl0 => "stafeto-ktest-icount-map-lazy-portion-el0",
             Variant::TestMapLateBuffers => "stafeto-ktest-map-late-buffers",
             Variant::AckReads => "stafeto-ack-reads",
+            Variant::LpiBatchOne => "stafeto-lpi-batch-one",
+            Variant::LpiBatchOneWide => "stafeto-lpi-batch-one-1ms",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
             Variant::ItsInt => "stafeto-its-int",
@@ -2999,6 +3315,14 @@ impl Variant {
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
+            Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
+            Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
+            Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::DrainLiftWeightTest => "stafeto-ktest-drain-lift-weight",
+            Variant::DrainRingTest => "stafeto-ktest-drain-ring",
+            Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
+            Variant::ParkedTopTest => "stafeto-ktest-parked-top",
+            Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -3023,6 +3347,9 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
+  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  ci-lint PART  one part of the job lint of ci (programs, kernel)
+  crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
             (6 by default; --group NAME runs one group, --list-run names every check of a full run)
@@ -3058,6 +3385,7 @@ commands:
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
   posix-threads-spread-breaks the probe of the threads on 2 CPUs with a placement broken on purpose: both must fail
+  posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
   posix-threads-hvf run the pthread probe on the host's processor (Hypervisor framework)
@@ -3123,6 +3451,10 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  core FILE [--exe ELF] [--pid N] [--batch]
+            open the core file of a crashed program, or the dump in a log of the
+            console, in lldb or gdb with its symbols (docs/crash-core.md)
+  core-probe [breaks]  crash C programs and open their cores on the host
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3149,6 +3481,11 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs free         the `free` level of a record at its children of fork and spawn
+                           and at its new images, and the break that passes none
+  posix-procs fork-stop-break
+                           the probe on a layer whose stop of a fork reads a thread
+                           before it asks for the entry
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -3171,6 +3508,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -3592,6 +3930,11 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
+  smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
+            kernel leaves out a CPU whose stack finds no memory, and the kernel
+            tests with the guard page mapped fail the test of the stacks
+  cmd-queue-break  run the kernel tests with a reader of the queue of commands
+            that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
@@ -3599,10 +3942,14 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
+  suspend-continuation  the kernel tests with a suspension that forgets the reference of a continuation whose portion runs: the kernel stops at its own check
+  shell-level  the kernel tests with the shell of an ended process queued at the level of its last reference alone: the test of that level fails
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
@@ -3729,6 +4076,8 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
+        Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -3736,6 +4085,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
@@ -3744,6 +4094,9 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
+        Some("debug-breaks") => debug_breaks::run(),
+        Some("suspend-continuation") => suspend_continuation(),
+        Some("shell-level") => shell_level(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -3810,6 +4163,9 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-deep") => ci::deep(&args[1..]),
+        Some("ci-lint") => ci::lint_part(&args[1..]),
+        Some("crate-breaks") => crate_breaks::run(&args[1..]),
         Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("ci-weights") => ci::weights::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
@@ -3993,6 +4349,12 @@ fn main() {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
+                if args[1..] == ["fork-stop-break"] {
+                    return posix_procs_fork_stop_break(machine);
+                }
+                if args[1..] == ["free"] {
+                    return posix_procs_free(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -4046,6 +4408,12 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("core") => core_dump::command(&root(), &args[1..]),
+        Some("core-probe") => match args.get(1).map(String::as_str) {
+            None => core_probe(),
+            Some("breaks") => core_probe_breaks(),
+            Some(_) => Err("core-probe [breaks]".to_owned()),
+        },
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
             Err(why) => {
@@ -4059,6 +4427,7 @@ fn main() {
         Some("posix-threads-vz") => posix_thread_probe(true),
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
         Some("posix-threads-spread-breaks") => posix_thread_spread_breaks(),
+        Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -4073,12 +4442,14 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
-        Some("aws-layered-check") => aws_layered_check().and_then(|()| {
+        Some("image-variants") => image_variants::command(&args[1..]),
+        Some("aws-layered-check") => {
             if args[1..] == ["--stage-disks"] {
-                aws::stage_disks()?;
+                aws_release_disks()
+            } else {
+                aws_layered_check()
             }
-            Ok(())
-        }),
+        }
         Some("release-build") => release::build_command(&args[1..]),
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
@@ -4440,9 +4811,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("debug", &["gdb_session"]),
 ];
 
-/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -4456,11 +4828,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
         "vpn_userdata" => 17 << 10,
+        "gdb_session" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4471,13 +4844,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
+    ("break-gdb-page", "gdb_session"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -4719,263 +5093,6 @@ type BootImageKey = (&'static str, &'static [ImageProgram], Profile);
 /// The boot images of this run of xtask, one per name and program list.
 static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new());
 
-/// The kernel image of `variant` and the boot image of the normal build,
-/// each built once in a run of xtask, whatever number of checks takes
-/// them.
-/// The deliberate breaks of the PCI library, the ENA driver and the places of
-/// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
-/// does one wrong thing, and the host tests of the crate pass without it and
-/// fail with it.
-const ENA_BREAKS: [(&str, &str); 60] = [
-    ("pci", "break-measure-console"),
-    ("pci", "break-restore-command"),
-    ("pci", "break-multifunction"),
-    ("pci", "break-cap-limit"),
-    ("init", "break-bar-size"),
-    ("init", "break-bar-offset"),
-    ("init", "break-table-wc-any-bar"),
-    ("ena", "break-llq-no-wmb"),
-    ("netd", "break-zc-header-from-cell"),
-    ("netd", "break-zc-cell-unchecked"),
-    ("netd", "break-zc-free-before-completion"),
-    ("netd", "break-zc-unpin-in-flight"),
-    ("netd", "break-zc-copies-body"),
-    ("netd", "break-sum-uses-frame-len"),
-    ("netd", "break-sum-big-refused"),
-    ("netd", "break-drop-tx-sum"),
-    ("netd", "break-drop-done-sum"),
-    ("virtio-net", "break-port-sum-one-entry"),
-    ("netd", "break-stack-sum-ignored"),
-    ("netd", "break-zc-complete-any"),
-    ("netd", "break-zc-reset-early"),
-    ("netd", "break-zc-checks-twice"),
-    ("netd", "break-zc-fly-small"),
-    ("ena", "break-llq-no-reserve"),
-    ("ena", "break-llq-no-partial"),
-    ("ena", "break-llq-burst"),
-    ("ena", "break-acq-phase"),
-    ("ena", "break-aenq-head"),
-    ("ena", "break-reset-wait"),
-    ("ena", "break-dma-width"),
-    ("ena", "break-resp-rewrite"),
-    ("ena", "break-zero-early"),
-    ("ena", "break-reset-reason"),
-    ("ena", "break-read-hint"),
-    ("ena", "break-read-retry"),
-    ("ena", "break-ask-lost"),
-    ("ena", "break-eni-gate"),
-    ("ena", "break-ask-kept"),
-    ("ena", "break-tried-kept"),
-    ("init", "break-measure-twice"),
-    ("init", "break-no-enable"),
-    ("init", "break-no-start"),
-    ("init", "break-keep-master"),
-    ("init", "break-master-left"),
-    ("ena", "break-rx-phase"),
-    ("ena", "break-tx-phase"),
-    ("ena", "break-cq-phase"),
-    ("ena", "break-cq-head"),
-    ("ena", "break-no-unmask"),
-    ("ena", "break-msix-data"),
-    ("ena", "break-head-zero"),
-    ("ena", "break-msix-order"),
-    ("ena", "break-rx-continuation"),
-    ("netd", "break-would-block"),
-    ("netd", "break-msix-offset"),
-    ("netd", "break-no-txwd"),
-    ("netd", "break-epoch-unconfirmed"),
-    ("netd", "break-net-bytes-consumer"),
-    ("wgd", "break-count-before-mac1"),
-    ("firmware-tree", "break-smmu-ignore"),
-];
-
-fn ena_breaks() -> Result<(), String> {
-    for package in [
-        "pci",
-        "ena",
-        "init",
-        "netd",
-        "virtio-net",
-        "firmware-tree",
-        "wgd",
-    ] {
-        let mut ok = cargo();
-        ok.args(["test", "--package", package, "--lib"]);
-        run_cmd(&mut ok)?;
-    }
-    for (package, feature) in ENA_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", package, "--lib", "--features", feature]);
-        let reason = match feature {
-            "break-drop-tx-sum" => Some("TX_SUM lost"),
-            "break-drop-done-sum" => Some("DONE_SUM_OK mismatch"),
-            _ => None,
-        };
-        if reason.is_some() {
-            broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
-        }
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        if let Some(reason) = reason
-            && !String::from_utf8_lossy(&out.stdout).contains(reason)
-        {
-            return Err(format!("{feature} failed without {reason}"));
-        }
-        println!("ena-breaks: {feature} is caught by the host tests of {package}");
-    }
-    Ok(())
-}
-
-/// The deliberate breaks of the NVMe driver (`cargo xtask nvme-breaks`): each
-/// is a feature of `lib/nvme` that does one wrong thing, and its host tests
-/// pass without it and fail with it.
-const NVME_BREAKS: [&str; 10] = [
-    "break-nvme-cq-phase",
-    "break-nvme-prp2",
-    "break-nvme-dstrd",
-    "break-nvme-flush-early",
-    "break-nvme-partition",
-    "break-nvme-cq-head",
-    "break-nvme-wmb",
-    "break-nvme-reset-wait",
-    "break-nvme-sq-head",
-    "break-nvme-abort-early",
-];
-
-/// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
-/// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
-/// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 42] = [
-    "break-datafs-sync",
-    "break-datafs-consistent",
-    "break-datafs-busy",
-    "break-datafs-gpt-order",
-    "break-datafs-relocate-order",
-    "break-datafs-ctz-hints",
-    "break-datafs-trust-prog",
-    "break-datafs-lease-hold",
-    "break-datafs-lease-place",
-    "break-datafs-lease-reader",
-    "break-datafs-lease-renew",
-    "break-datafs-lease-deref",
-    "break-datafs-lease-walk",
-    "break-datafs-lease-allowance",
-    "break-datafs-watch-jobs",
-    "break-datafs-lease-progress",
-    "break-datafs-lease-turns",
-    "break-datafs-lease-queued",
-    "break-datafs-walk-leased-tail",
-    "break-datafs-append-end",
-    "break-datafs-layers-visible",
-    "break-datafs-tail-whole",
-    "break-datafs-numbered-any",
-    "break-datafs-writers-any",
-    "break-datafs-cache-stale",
-    "break-datafs-data-cache-stale",
-    "break-datafs-pred-reset",
-    "break-datafs-pred-insert",
-    "break-datafs-pred-error",
-    "break-datafs-pred-tail",
-    "break-datafs-step-uncapped",
-    "break-datafs-walk-whole-tree",
-    "break-datafs-statfs-walks",
-    "break-datafs-window-clean-kept",
-    "break-datafs-walking-unanswered",
-    "break-datafs-window-ignored",
-    "break-datafs-alloc-unmarked",
-    "break-datafs-walk-wait-never-holds",
-    "break-datafs-walk-no-second-look",
-    "break-datafs-short-pick",
-    "break-datafs-work-skip",
-    "break-datafs-copy-tail",
-];
-
-/// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
-/// them), so that a probe of a few fits the time limit of one job.
-fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
-    if named.is_empty() {
-        return Ok(DATAFS_BREAKS.to_vec());
-    }
-    named
-        .iter()
-        .map(|n| {
-            DATAFS_BREAKS
-                .iter()
-                .copied()
-                .find(|f| f == n)
-                .ok_or_else(|| format!("datafs-breaks: {n} is not a break of lib/datafs"))
-        })
-        .collect()
-}
-
-/// The host tests of `lib/datafs` that cut the power at every sector of a long operation: the
-/// slowest of the crate (6 to 79 s each). They leaked a `Storage` for every volume they attached, a
-/// test of 5,000 to 23,000 attaches, and so held 2 to 10 GB; two at once, or one on a runner of
-/// 16 GB, took the machine down (the nightly runs 47279099209 and 47290201751). The tests now
-/// give the `Storage`s back (`lib/datafs/src/tests_storage.rs`) and none holds more than 0.4 GB;
-/// the runs below still put them last and one at a time, so that their time is not shared with
-/// the others. The names are the start of the path of a test inside the crate.
-const DATAFS_HEAVY_TESTS: [&str; 4] = [
-    "tests_scale::with_wear_levelling_the_table_leaves_the_disk_of_the_walk",
-    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_trust_prog",
-    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_wayposts",
-    "tests_tail::a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new",
-];
-
-/// The threads of the tests that are not heavy: the cores of a runner.
-const DATAFS_TEST_THREADS: &str = "4";
-
-/// The two runs of the host tests of `lib/datafs` with the features `features`: every test but the
-/// heavy ones with `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
-fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
-    let mut base: Vec<String> = ["test", "--package", "datafs", "--lib"]
-        .map(String::from)
-        .to_vec();
-    for feature in features {
-        base.extend(["--features".to_owned(), (*feature).to_owned()]);
-    }
-    base.push("--".to_owned());
-    let mut rest = base.clone();
-    rest.extend(["--test-threads".to_owned(), DATAFS_TEST_THREADS.to_owned()]);
-    for heavy in DATAFS_HEAVY_TESTS {
-        rest.extend(["--skip".to_owned(), heavy.to_owned()]);
-    }
-    let mut heavy_runs = base;
-    heavy_runs.extend(["--test-threads".to_owned(), "1".to_owned()]);
-    heavy_runs.extend(DATAFS_HEAVY_TESTS.map(String::from));
-    [rest, heavy_runs]
-}
-
-/// Whether the host tests of `lib/datafs` with `features` pass: the first run that fails ends it.
-fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
-    for words in datafs_test_runs(features) {
-        let mut run = cargo();
-        run.args(&words);
-        if features.is_empty() {
-            run_cmd(&mut run)?;
-        } else {
-            let out = run.output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                caught::host_tests(&out, &features.join(","))?;
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
-pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
-    let chosen = datafs_breaks_chosen(named)?;
-    datafs_tests_pass(&[])?;
-    for feature in chosen {
-        if datafs_tests_pass(&[feature])? {
-            return Err(format!("{feature} passed the host tests of datafs"));
-        }
-        println!("datafs-breaks: {feature} is caught by the host tests of datafs");
-    }
-    Ok(())
-}
-
 const GENERATION_BREAKS: &[(&str, &str, &str)] = &[
     ("proto-data", "break-cache-before-copy", "stale before copy"),
     ("proto-data", "break-cache-after-copy", "during copy"),
@@ -5051,20 +5168,6 @@ fn cache_generation_breaks() -> Result<(), String> {
     Ok(())
 }
 
-fn nvme_breaks() -> Result<(), String> {
-    let mut ok = cargo();
-    ok.args(["test", "--package", "nvme", "--lib"]);
-    run_cmd(&mut ok)?;
-    for feature in NVME_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
-    }
-    Ok(())
-}
-
 /// `cargo xtask uart-breaks`: the host tests of the driver pass, and fail
 /// under the feature `break-uart-poll`, which leaves a 16550 console with
 /// no poll.
@@ -5072,17 +5175,11 @@ fn uart_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "uart", "--lib"]);
     run_cmd(&mut ok)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "uart",
-        "--lib",
-        "--features",
-        "break-uart-poll",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-uart-poll")?;
+    caught::host_break(
+        &["-p", "uart", "--lib", "--features", "break-uart-poll"],
+        "view16550::tests::a_16550_console_is_polled",
+        "assertion failed: polls(KIND_16550)",
+    )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
     Ok(())
 }
@@ -5096,14 +5193,12 @@ fn uart_breaks() -> Result<(), String> {
 /// (`break-its-wait-no-poll`) the test of that wait fails.
 fn its_slow() -> Result<(), String> {
     kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsSlow)?;
-    match kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop) {
-        Err(why) => {
-            println!("its-slow: the teardown that waits in one portion is caught: {why}");
-        }
-        Ok(_) => {
-            return Err("the teardown that waits in one portion passed the kernel tests".into());
-        }
-    }
+    let why = caught::probe(
+        kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop).map(drop),
+        "the teardown that waits in one portion",
+        "waits_for_the_its_are_one_segment_and_portions_do_not_wait",
+    )?;
+    println!("its-slow: the teardown that waits in one portion is caught: {why}");
     // The wait that does not end at a pending interrupt fails its own test.
     match kernel_tests(&qemu::VIRT_ITS, Variant::TestItsWaitNoPoll) {
         Err(why) if why.contains("its_wait_ends_at_a_pending_interrupt") => {
@@ -5178,6 +5273,35 @@ fn quota_refund() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `cargo xtask suspend-continuation`: with a suspension that forgets the
+/// reference of a continuation whose portion runs, the kernel stops in the
+/// portion, in the test that suspends the process at that point.
+fn suspend_continuation() -> Result<(), String> {
+    const CAUGHT: &str = "a continuation has no reference";
+    match kernel_tests(&qemu::VIRT, Variant::TestSuspendContinuation) {
+        Err(why) if why.contains(CAUGHT) => {
+            println!("suspend-continuation: the break is caught: {CAUGHT}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err(format!("the break passed the kernel tests ({CAUGHT})")),
+    }
+}
+
+/// `cargo xtask shell-level`: with the shell of an ended process queued at the
+/// level of its last reference alone, the test of the shell's level fails.
+fn shell_level() -> Result<(), String> {
+    const CAUGHT: &str = "a_shell_is_queued_no_lower_than_the_teardown";
+    match kernel_tests(&qemu::VIRT, Variant::TestShellLevel) {
+        Err(why) if why.contains(CAUGHT) => {
+            println!("shell-level: the break is caught: {CAUGHT}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err(format!("the break passed the kernel tests ({CAUGHT})")),
+    }
 }
 
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
@@ -5389,49 +5513,56 @@ fn seed_breaks() -> Result<(), String> {
     let mut heap = cargo();
     heap.args(["test", "--package", "firmware-tree", "--test", "seed_heap"]);
     run_cmd(&mut heap)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-seed-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-seed-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-seed-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_seed_after_the_loaders_steps",
+        "a copy of the seed stays in the heap",
+    )?;
     println!("seed-breaks: break-seed-in-heap is caught");
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-identity-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-identity-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-identity-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_identity_seed_after_the_loaders_steps",
+        "a copy of the identity seed stays in the heap",
+    )?;
     println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
     ok.args(["test", "--package", "entropy", "--lib"]);
     run_cmd(&mut ok)?;
-    for feature in ["break-page-wipe", "break-page-keep", "break-seed-constant"] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "entropy",
-            "--lib",
-            "--features",
-            feature,
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+    for (feature, test, words) in [
+        (
+            "break-page-wipe",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "the page keeps the seed",
+        ),
+        (
+            "break-page-keep",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-seed-constant",
+            "tests::a_boot_seed_that_is_short_long_or_constant_seeds_nothing",
+            "assertion failed: !s.seed_from(&bytes)",
+        ),
+    ] {
+        let args = ["-p", "entropy", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("seed-breaks: {feature} is caught");
     }
     Ok(())
@@ -5443,30 +5574,60 @@ fn its_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "kcore", "--lib", "its::"]);
     run_cmd(&mut ok)?;
-    for feature in [
-        "break-its-counter-32",
-        "break-its-ring-position",
-        "break-its-keep",
-        "break-its-step-resend",
-        "break-its-step-early",
-        "break-its-stall-clock",
-        "break-its-align-4k",
-        "break-its-readback-mask",
-        "break-its-print-pa",
-        "break-its-rwp-ignore",
+    for (feature, test, words) in [
+        (
+            "break-its-counter-32",
+            "its::tests::a_target_is_reached_at_any_distance",
+            "assertion failed: reached(big + 4, creadr_of(big), big)",
+        ),
+        (
+            "break-its-ring-position",
+            "its::tests::a_ring_wide_gap_between_the_target_and_the_reader_is_still_ahead",
+            "assertion failed: reached(sent, creadr_of(sent - 3), sent - 100)",
+        ),
+        (
+            "break-its-keep",
+            "its::tests::room_keeps_the_slots_of_a_section",
+            "assertion failed: !room(0, 0, 127 - QUEUE_KEEP + 1, QUEUE_KEEP)",
+        ),
+        (
+            "break-its-step-resend",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-step-early",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-stall-clock",
+            "its::tests::the_stall_clock_counts_the_its_not_the_portion",
+            "assertion failed: !stalled(5000, 4990, 10, limit)",
+        ),
+        (
+            "break-its-align-4k",
+            "its::tests::the_queue_and_the_property_table_lie_where_a_64k_reader_looks",
+            "commands are read elsewhere",
+        ),
+        (
+            "break-its-readback-mask",
+            "its::tests::a_baser_that_drops_bits_15_to_12_of_a_64k_table_reads_back_wrong",
+            "assertion failed: verify(\"GITS_BASER0\", wrote, read",
+        ),
+        (
+            "break-its-print-pa",
+            "its::tests::the_tables_line_shows_physical_addresses",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-rwp-ignore",
+            "its::tests::a_register_write_still_pending_leaves_the_its_off",
+            "the tables would be written with RWP set",
+        ),
     ] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "kcore",
-            "--lib",
-            "--features",
-            feature,
-            "its::",
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+        let args = ["-p", "kcore", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("its-breaks: {feature} is caught");
     }
     Ok(())
@@ -5671,7 +5832,14 @@ fn its_lpis() -> Result<(), String> {
             }
             (false, Err(e)) => return Err(e),
             (true, Ok(())) => return Err("the break (bit kept) passed".into()),
-            (true, Err(_)) => println!("its-lpis: the break that keeps the bit is caught"),
+            (true, verdict) => {
+                caught::probe(
+                    verdict,
+                    "the break that keeps the bit",
+                    "EnableLPIs was cleared on 0 of",
+                )?;
+                println!("its-lpis: the break that keeps the bit is caught");
+            }
         }
     }
     Ok(())
@@ -5686,6 +5854,12 @@ fn build(variant: Variant) -> Result<Artifacts, String> {
         Variant::Normal if its => Variant::ItsProbe,
         Variant::KeepPieces if its => Variant::ItsProbeKeepPieces,
         other => other,
+    };
+    // STAFETO_LPI_BATCH_ONE takes the plain kernel of an image to the one of the measurement.
+    let variant = match (variant, low_lpi::window()?) {
+        (Variant::Normal, Some(250)) => Variant::LpiBatchOne,
+        (Variant::Normal, Some(_)) => Variant::LpiBatchOneWide,
+        (other, _) => other,
     };
     once(&BUILDS, variant, || build_kernel(variant))
 }
@@ -7245,6 +7419,37 @@ fn posix_thread_spread_breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// Each break of `POSIX_THREAD_HANDLER_BREAKS` must fail its own case of the probe.
+fn posix_thread_handler_breaks() -> Result<(), String> {
+    for (programs, name, case) in &POSIX_THREAD_HANDLER_BREAKS {
+        let image = build_boot_image(
+            "boot-posix-threads-handler-break.img",
+            programs,
+            BOOT_PROFILE,
+        )?;
+        let (cmd, kernel) = probe_command(&image, false)?;
+        let output = run_until(
+            cmd,
+            boot_timeout(),
+            Some("init: posix-abi-probe ended"),
+            &kernel.elf,
+        )?;
+        let said = format!("a handler before the block of {case} was forgotten");
+        if !output.lines.iter().any(|l| l.contains(&said))
+            || output
+                .lines
+                .iter()
+                .any(|l| l.contains("posix-thread-probe: ok"))
+        {
+            return Err(format!(
+                "posix-threads-handler-breaks: {name} was not caught by the case of {case}"
+            ));
+        }
+        println!("posix-threads-handler-breaks: {name} is caught: {said}");
+    }
+    Ok(())
+}
+
 fn stock_thread_probe(vz: bool) -> Result<(), String> {
     let image = if vz {
         build_boot_image(
@@ -8029,7 +8234,10 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 /// The scripts of the packages `wanted` accepts, as above.
 /// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
 /// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
+/// The programs are compiled against the sysroot of relibc, so relibc comes first here: a
+/// sysroot left from before a change of relibc then fails no build of a package.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
+    relibc()?;
     for package in packages::buildable(packages::load()?, wanted) {
         package_script(&package)?;
     }
@@ -9893,18 +10101,11 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
     if part + 1 != POSIX_RESOURCES_BREAK_PARTS {
         return Ok(());
     }
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(root())
-        .args([
-            "test",
-            "-p",
-            "posix-path",
-            "--features",
-            "break-long-dotdot",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    caught::host_tests(&out, "break-long-dotdot")?;
+    caught::host_break(
+        &["-p", "posix-path", "--features", "break-long-dotdot"],
+        "shorten_tests::dot_dot_after_a_link_is_the_physical_parent",
+        "assertion `left == right` failed",
+    )?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -10053,7 +10254,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N | kept-break]".into()),
+        _ => Err("usage: posix-procs [--repeat N | kept-break | fork-stop-break]".into()),
     }
 }
 
@@ -10080,6 +10281,96 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
+/// asks for the waiter's entry leaves the child of the fork on a held lock of the layer; the role
+/// forkstop finds it (`break-fork-late-ask`, #1289).
+fn posix_procs_fork_stop_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_FORK_STOP_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-fork-stop.img",
+        &POSIX_FORK_STOP_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    qemu::on_cpus(2, || {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let failed = run.expect_line(
+            "the child of the fork to stand on a held lock",
+            |line| line == "posix-procs: fork stop: the child stands on a held lock",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        failed.map(|_| println!("posix-procs fork-stop-break: break-fork-late-ask is caught"))
+    })
+}
+
+/// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
+/// children of fork and of spawn, and of the images after exec; a process service that passes no
+/// `free` on is caught.
+fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
+    const WANT: [&str; 6] = [
+        "record base 32 priority 30",
+        "spawn base 32 priority 30",
+        "fork base 32 priority 30",
+        "fork-exec base 32 priority 30",
+        "lowered base 20 priority 20",
+        "exec base 32 priority 30",
+    ];
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    for (name, programs, broken) in [
+        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+        (
+            "boot-posix-procs-free-break.img",
+            &POSIX_FREE_BREAK_PROGRAMS,
+            true,
+        ),
+    ] {
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let done = run.expect_line(
+            "the image after the exec of the record",
+            |line| line == "posix-procs: free: done",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        done?;
+        let got: Vec<&str> = outcome
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("posix-procs: free: "))
+            .filter(|l| *l != "done")
+            .collect();
+        if !broken {
+            if got != WANT {
+                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            }
+            println!("posix-procs free: {got:?}: ok");
+        } else {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
+                return Err(format!("posix-procs free: the break is missed: {got:?}"));
+            }
+            println!("posix-procs free: break-child-free is caught: {got:?}");
+        }
+    }
+    Ok(())
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -10503,6 +10794,16 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// instructions a thread for the 12 of the portion. The path of a thread
 /// that is ready stays one take of `OBJ`. The reviewer of the kernel decides
 /// whether it stays.
+/// `THREADS_READY_MAX` 3 200 -> `THREADS_MAX` 3 500 (#1321): the limit no longer follows the
+/// measure. A portion of the stage Threads is one section under `OBJ`, which the rule for the
+/// size of a portion holds to 3 500 instructions (spec 7.7); a row is that section and about
+/// 200 instructions outside it, so a row under 3 500 keeps the section under 3 500, below
+/// `CLEANUP_HOLD_MAX` 3 800 and `OBJ_HOLD_MAX` 4 000. It holds three rows: threads with no
+/// budget, with budgets with no event, and with budgets whose events are in a full heap. The
+/// stage weighs a thread by what its end does (kernel/src/process/teardown.rs, `exit_units`).
+/// The rules 2 and 4 below leave these rows out: the measured values stand in `THREADS_ROWS`,
+/// and a change that adds more than 48 instructions (4 a thread) to one of them says why in a
+/// line here, with the new value. xtask prints the difference and does not fail on it.
 /// `NULL_MAX` 266 -> 271 (SMP stage 1): the gate of a process, the atomic
 /// reads of the scheduler's decision and the upcall state under the
 /// scheduler lock moved the null call from 263 to 267 instructions (the
@@ -10518,14 +10819,25 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// bit); the paths that start a stint call out of line. 277 measured, 2 over, which are those two
 /// instructions. The change is of the path, so the reviewer of the kernel decides whether it stays.
 ///
+/// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
+/// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
+/// that is down), and its instructions in `dispatch` are the same. The one instruction over is a
+/// branch in `sched::exit_loop`, whose quiescent point took a second test there
+/// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
+///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
 ///    the constant in the same commit, with a line here: the new number,
 ///    the commit, the reason.
 /// 2. When the source of the path did not change (the compiler moved the
-///    code) and the excess is at most `NULL_SLACK` for `null`,
-///    `THREADS_READY_SLACK` for `threads_ready` (one instruction a thread)
+///    code) and the excess is at most `NULL_SLACK` for `null`
 ///    the author raises it with that line; a larger excess or a changed
 ///    path needs the decision of the reviewer of the kernel (for the S5
 ///    rows, which stand 10 % above the measure, of the realtime reviewer:
@@ -10537,7 +10849,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    room the guard keeps (4, and 16 for S5; it does not fail), and
 ///    the next commit lowers the constant, so that a shorter path does not
 ///    turn into room for later growth.
-const NULL_MAX: u64 = 277;
+const NULL_MAX: u64 = 278;
 /// The longest hold of the lock OBJ (kernel/src/obj.rs) in instructions
 /// under -icount, over every kernel test and EL0 test of both images: the
 /// term of each other CPU's wait for it (B_N = B + (N-1) * OBJ_HOLD_MAX +
@@ -10560,7 +10872,13 @@ const B4_TAKES_ENFORCED: bool = true;
 /// limit keeps above the measure.
 const OBJ_HOLD_SLACK: u64 = 500;
 const OBJ_HOLD_KEEP: u64 = 250;
-const THREADS_READY_MAX: u64 = 3_200;
+const THREADS_MAX: u64 = 3_500;
+/// The rows of `teardown portions` that `THREADS_MAX` holds, each with its measured value.
+const THREADS_ROWS: [(&str, u64); 3] = [
+    ("threads_ready", 3_208),
+    ("threads_budget", 2_422),
+    ("threads_event", 3_170),
+];
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
 /// thread on another CPU, with the target waiting in WFI and with a lower thread on its CPU, in
@@ -10799,9 +11117,7 @@ const S4_ICOUNT_MAX: u64 = 3_478;
 const NULL_SLACK: u64 = 16;
 /// The room each guard keeps above its measure when it is set or lowered.
 const NULL_KEEP: u64 = 4;
-const THREADS_READY_KEEP: u64 = 4;
 const S5_ICOUNT_KEEP: u64 = 279;
-const THREADS_READY_SLACK: u64 = 128;
 const S5_ICOUNT_SLACK: u64 = 300;
 
 /// The most one step of a service may take (one READ_INTO of up to
@@ -11720,7 +12036,18 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
 /// with `process-steps 4` (582 passes with six, fails with five) and
 /// `process-steps 7`: six pages over the 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
+/// With the core dumper (#1001) the first process of the names workload, which
+/// pays for the code of the static `posix-procs`, holds 11 pages more of it:
+/// code 229 to 236, read-only data 54 to 58 (measured on d681677b8 and the
+/// branch, where the base parent is 577 pages). 588 are twelve pages over the
+/// 576. With the follow-ups of the core files (#1333: the frame of a handler with
+/// `SA_SIGINFO` and the wait for the stop of the other threads) it holds one page
+/// more, 589, measured in the full run of batch 104 against 588 on its base.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 13;
+/// The most pages of a process of the names workload whose program's code is
+/// there already: every process after the first. A core dumper maps nothing
+/// in a process with no dumps on.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -11732,6 +12059,20 @@ fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
             || line.starts_with("posix-procs: names capacity memory:");
         names_workload |= line.starts_with("posix-procs: names workload memory:");
         names_capacity |= capacity;
+        if let Some(tail) = line.strip_prefix("posix-procs: names worker memory: process ") {
+            let mut words = tail.split([' ', ',']).filter(|w| !w.is_empty());
+            let process = words.next().and_then(|w| w.parse::<u64>().ok());
+            let pages = words.next().and_then(|w| w.parse::<u64>().ok());
+            let (Some(process), Some(pages)) = (process, pages) else {
+                return Err(format!("malformed process memory snapshot: {line}"));
+            };
+            if process > 0 && pages > SNAPSHOT_SHARED_CODE_PAGES {
+                return Err(format!(
+                    "process memory snapshot exceeds its checked budget: {line}"
+                ));
+            }
+            continue;
+        }
         let (used, quota) = if line.starts_with("posix-procs: names quota:") {
             let number = |tag| qemu::number_after(std::slice::from_ref(line), tag);
             let (Some(quota), Some(used), Some(remaining), Some(refused), Some(ordinary)) = (
@@ -12286,6 +12627,333 @@ fn sporadic_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
+/// usual one) and returns its lines and the program its children run.
+fn core_run(
+    programs: &'static [ImageProgram],
+    image: &'static str,
+    cpus: usize,
+) -> Result<(qemu::Outcome, PathBuf), String> {
+    libc_so()?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let output = core_boot(&kernel, &image, cpus, &[], "init: posix-procs ended")?;
+    let exe = root()
+        .join("target/aarch64-unknown-none")
+        .join(BOOT_PROFILE.dir())
+        .join("core-probe");
+    Ok((output, exe))
+}
+
+fn core_boot(
+    kernel: &Artifacts,
+    image: &Path,
+    cpus: usize,
+    more: &[String],
+    end: &str,
+) -> Result<qemu::Outcome, String> {
+    let run = || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(image));
+        cmd.args(qemu::HEADLESS).args(more);
+        run_until(cmd, Duration::from_secs(240), Some(end), &kernel.elf)
+    };
+    if cpus > 0 {
+        qemu::on_cpus(cpus, run)
+    } else {
+        run()
+    }
+}
+
+/// The dumps the console of a run holds, each written for its owner alone:
+/// (PID, file, core).
+type Dumps = Vec<(u32, PathBuf, Vec<u8>)>;
+
+fn core_dumps(output: &qemu::Outcome) -> Result<Dumps, String> {
+    core_dump::from_log(&output.lines.join("\n"))
+        .into_iter()
+        .map(|(pid, dump)| {
+            let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
+            let path = root().join(format!("target/core/probe.{pid}"));
+            core_dump::write(&path, &core)?;
+            Ok((pid, path, core))
+        })
+        .collect()
+}
+
+/// One dump as the check reads it: the backtraces a debugger shows, the
+/// number of threads and how many of them stand without registers.
+struct Seen {
+    text: String,
+    threads: usize,
+    blank: usize,
+}
+
+fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<Seen>, String> {
+    let mut seen = Vec::new();
+    for (pid, path, core) in core_dumps(output)? {
+        let process = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
+        // The program of a dynamic process lies with those of libc.so.
+        let (exe, library) = if process.base == 0 {
+            (exe.to_path_buf(), None)
+        } else {
+            let library = root().join(debug_target::LIBRARY);
+            let elf = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+            if debug_target::code_of(&elf) != process.library_code {
+                return Err("core-probe: the dump names another build of libc.so".to_owned());
+            }
+            let first = debug_target::first_address(&elf).ok_or("core-probe: libc.so")?;
+            (
+                root().join("target/libc-so/probes/core-so"),
+                Some((library, process.base - first)),
+            )
+        };
+        if !debug_target::same_code(&exe, process.program_code) {
+            return Err(format!(
+                "core-probe: the dump of {pid} names another build than {}",
+                exe.display()
+            ));
+        }
+        let library = library.as_ref().map(|(p, slide)| (p.as_path(), *slide));
+        let out = core_dump::open(&path, &exe, library, true)?
+            .output()
+            .map_err(|e| format!("core-probe: the debugger: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        println!(
+            "core-probe: process {pid}: {} bytes, {} threads\n{text}",
+            core.len(),
+            process.threads.len()
+        );
+        seen.push(Seen {
+            text,
+            threads: process.threads.len(),
+            blank: process.threads.iter().filter(|t| t.pc == 0).count(),
+        });
+    }
+    Ok(seen)
+}
+
+/// The dumps of the probe, in the order its cases run: the functions each
+/// backtrace names, the threads and those without registers.
+const CORE_EXPECTED: [(&str, &[&str], usize, usize); 5] = [
+    (
+        "three threads",
+        &[
+            "probe_crash",
+            "probe_outer",
+            "with_threads",
+            "probe_waiter",
+            "probe_spinner",
+        ],
+        3,
+        0,
+    ),
+    ("abort", &["abort", "probe_abort", "by_abort", "main"], 1, 0),
+    ("stack overflow", &["probe_overflow"], 1, 0),
+    (
+        "held critical section",
+        &["probe_crash", "probe_outer"],
+        2,
+        1,
+    ),
+    ("libc.so", &["abort", "so_abort", "main"], 1, 0),
+];
+
+fn core_check(dumps: &[Seen]) -> Result<(), String> {
+    if dumps.len() != CORE_EXPECTED.len() {
+        return Err(format!(
+            "core-probe: {} dumps of {}",
+            dumps.len(),
+            CORE_EXPECTED.len()
+        ));
+    }
+    for (seen, (dump, names, threads, blank)) in dumps.iter().zip(CORE_EXPECTED) {
+        for name in names {
+            if !seen.text.contains(name) {
+                return Err(format!(
+                    "core-probe: {dump}: no frame of {name} in a backtrace"
+                ));
+            }
+        }
+        if (seen.threads, seen.blank) != (threads, blank) {
+            return Err(format!(
+                "core-probe: {dump}: {} threads with {} without registers, of {threads} and {blank}",
+                seen.threads, seen.blank
+            ));
+        }
+    }
+    Ok(())
+}
+
+const CORE_MARKERS: [&str; 23] = [
+    "core-probe: no core by default ok",
+    "core-probe: core file of 3 threads ok",
+    "core-probe: a core within RLIMIT_CORE ok",
+    "core-probe: a limit inherited through exec ok",
+    "core-probe: core of a process with no memory left ok",
+    "core-probe: a limit inherited through fork and posix_spawn ok",
+    "core-probe: no core after setuid ok",
+    "core-probe: core of a user's own program ok",
+    "core-probe: no core of a program its caller cannot read ok",
+    "core-probe: no core of a set-ID program ok",
+    "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
+    "core-probe: no core into a pipe ok",
+    "core-probe: two crashes at once ok",
+    "core-probe: core on the console ok",
+    "core-probe: core of abort ok",
+    "core-probe: core of a stack overflow ok",
+    "core-probe: core past a held critical section ok",
+    "core-probe: core of a program with libc.so ok",
+    "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
+    "core-probe: core of a crash beside the end of a fork ok",
+    "core-probe: ok",
+];
+
+fn core_passed(output: &qemu::Outcome) -> Result<(), String> {
+    qemu::expect_marker(
+        output,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    for marker in CORE_MARKERS {
+        qemu::expect_marker(output, marker)?;
+    }
+    Ok(())
+}
+
+/// The case of /data: a core goes there by default.
+fn core_probe_data() -> Result<(), String> {
+    libc_so()?;
+    let image = write_boot_image_files(
+        "boot-core-data.img",
+        &CORE_DATA_PROGRAMS,
+        BOOT_PROFILE,
+        &[],
+        Vec::new(),
+    )?;
+    let kernel = probe_kernel(&CORE_DATA_PROGRAMS)?;
+    let disk = std::env::temp_dir().join(format!("stafeto-core-{}.img", unique_id()));
+    data_image::make_posix_volume(&disk, 64 << 20)?;
+    let output = core_boot(
+        &kernel,
+        &image,
+        0,
+        &qemu::store(&disk, None),
+        "init: posix-data ended: ",
+    );
+    let _ = std::fs::remove_file(&disk);
+    let output = output?;
+    for marker in [
+        "core-probe: core under /data ok",
+        "init: posix-data ended: exit code 0",
+    ] {
+        qemu::expect_marker(&output, marker)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask core-probe`: children of a C program crash. Who leaves a
+/// core and who none, the status the parent gets, where the core goes, and
+/// the dumps on the console in the host's debugger with every thread's
+/// backtrace; then the same on several CPUs, and with /data.
+fn core_probe() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img", 0)?;
+    core_passed(&output)?;
+    core_check(&core_backtraces(&output, &exe)?)?;
+    let (output, _) = core_run(&CORE_PROGRAMS, "boot-core.img", SMP_CPUS)?;
+    core_passed(&output)?;
+    core_probe_data()?;
+    println!("core-probe: ok");
+    Ok(())
+}
+
+/// The layer that leaves the other threads out of a core, and the one that
+/// dumps a process which changed its user, must each fail the probe.
+fn core_probe_breaks() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    match core_check(&core_backtraces(&output, &exe)?) {
+        Err(why) if why.contains("probe_waiter") => {
+            println!("core-probe breaks: break-core-one-thread fails ({why}), as it must");
+        }
+        other => {
+            return Err(format!(
+                "core-probe breaks: break-core-one-thread was not caught: {other:?}"
+            ));
+        }
+    }
+    let (output, _) = core_run(&CORE_CREDENTIALS_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: a core within RLIMIT_CORE ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: no core after setuid ok")
+    {
+        return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
+    }
+    println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
+    let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: core of a program with libc.so ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: core of a process with no memory left ok")
+    {
+        return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
+    }
+    println!(
+        "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
+    );
+    for (programs, name, before, words, case) in [
+        (
+            &CORE_STOP_SCAN_BREAK_PROGRAMS,
+            "break-core-stop-scan",
+            "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
+            "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
+        ),
+        (
+            &CORE_STOP_RETRY_BREAK_PROGRAMS,
+            "break-core-stop-retry",
+            "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
+            "core-probe: core of a crash beside the end of a fork ok",
+        ),
+    ] {
+        let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
+        let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+        if !passed(before) || !passed(words) || passed(case) {
+            return Err(format!("core-probe breaks: {name} was not caught"));
+        }
+        println!("core-probe breaks: {name} fails its case, as it must");
+    }
+    Ok(())
+}
+
 /// What the probe prints when each of its stages held.
 const SPORADIC_MARKERS: [&str; 5] = [
     "sporadic: the options, SS_REPL_MAX and the range of SCHED_SPORADIC ok",
@@ -12334,7 +13002,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
-/// its stack lazy): the row of the break fails (a line `check failed` and no `ok` line of the row),
+/// its stack lazy), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
     relibc()?;
@@ -12353,6 +13022,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-realtime-lazy",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+        (
+            "break-async-cancel",
+            "relibc-threads: a spin lock held below its waiter is waited for",
+            "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
@@ -12419,6 +13093,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: robust mutexes: owner death, consistent, not recoverable ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
     )?;
     qemu::expect_marker(
         &output,
@@ -14248,6 +14926,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-threads", || posix_thread_probe(false)),
         job("posix-threads-stat-break", posix_thread_stat_break),
         job("posix-threads-spread-breaks", posix_thread_spread_breaks),
+        job("posix-threads-handler-breaks", posix_thread_handler_breaks),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
@@ -14256,6 +14935,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("core-probe", core_probe),
+        job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
@@ -14269,6 +14950,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
+        }),
+        job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs fork-stop-break", || {
+            posix_procs_fork_stop_break(&qemu::VIRT)
         }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
@@ -14315,6 +15000,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The probe of the time budgets on one CPU and on four: the breaks below
         // judge a broken kernel alone.
         job("budget-hog", || budget_hog::run(&[])),
+        // The lines of init's journal for a budget that overruns in every period, under -icount:
+        // the passing probe, whose breaks are `budget-breaks journal`.
+        job("budget-journal", || budget_journal::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
@@ -14326,6 +15014,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
+        job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14414,6 +15103,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("cmd queue break", smp_stacks::cmd_queue_break),
+        job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
         job("console strip break", console_strip_break),
@@ -14422,11 +15113,17 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("lpi gate", lpi_gate::run),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
+        job("debug breaks", debug_breaks::run),
+        job("suspend continuation", suspend_continuation),
+        job("shell level", shell_level),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
+        // Two faults of the test init that its tests must fail (`smp-test-breaks`).
+        job("smp 4 test breaks", smp_test_breaks),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
         // (the other stages of SMP, 5 and 6, bring the rest of ci to four).
@@ -14515,7 +15212,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
         job("watchdog probe", watchdog_probe::probes),
-        job("watchdog breaks", watchdog_probe::breaks),
+        job("watchdog breaks", watchdog_probe::init_breaks),
+        job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -14719,6 +15417,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-atomic", || {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
+        job("data-posix atomic-break", || {
+            let all = data_posix::BREAKS.map(|b| b.0).join(",");
+            data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix crash", || {
+            data_posix::command(&["crash".to_owned()], &qemu::VIRT)
+        }),
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
@@ -14768,6 +15473,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // rename of a lower name.
         job("layer-posix copy race", || {
             layer_posix::copy_race(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull", || {
+            layer_posix::copy_place(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull breaks", || {
+            layer_posix::copy_place_breaks(&qemu::VIRT)
         }),
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
@@ -15014,7 +15725,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
         // server alone, steps the first time and slews after it with no reading that goes
         // back, and absolute waits keep to the calendar. Also in the group `net`.
-        job("net-ntp", net_ntp::probe),
+        job("net-ntp", net_ntp::first),
+        job("net-ntp far", net_ntp::far),
+        job("net-ntp rest", net_ntp::rest),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -15032,6 +15745,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
+        job("net-cwrelay traced", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
+        }),
+        job("net-cwrelay first", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[5])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -15290,6 +16009,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
+        "tools/test_buildlog.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15326,6 +16046,8 @@ fn host_tests() -> Result<(), String> {
         "otlp",
         "--package",
         "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "traced",
         "--package",
@@ -15366,6 +16088,8 @@ fn host_tests() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -16825,6 +17549,12 @@ fn measured_tests(
             println!("{what} ticks on {}: {}", m.name, rows_of(rows, &ticks));
             measured.push((what, rows, ticks));
         }
+        let (_, _, ticks) = measured
+            .iter()
+            .find(|(what, ..)| *what == "teardown portions")
+            .ok_or("no teardown portions measured")?;
+        check_threads_rows(m.name, ticks)?;
+        wake_rows::check(m.name, &lines)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -16842,7 +17572,7 @@ fn measured_tests(
         let limit = if matches!(variant, Variant::TestDetail) {
             baseline.ready + 44 + 12
         } else {
-            THREADS_READY_MAX
+            THREADS_MAX
         };
         let room = guard_margin("teardown portions", rows, ticks, "threads_ready", limit)?;
         if matches!(variant, Variant::TestIcountStamps) {
@@ -16862,16 +17592,6 @@ fn measured_tests(
                 }
             }
         }
-        println!("threads_ready margin on {}: {room} of {limit}", m.name);
-        if let Some(hint) = guard_lower_hint(
-            "THREADS_READY_MAX",
-            room,
-            THREADS_READY_SLACK,
-            THREADS_READY_MAX,
-            THREADS_READY_KEEP,
-        ) {
-            println!("{hint}");
-        }
     }
     match variant {
         Variant::Baseline => measure::record_as(m, &lines, "baseline "),
@@ -16886,6 +17606,12 @@ fn measured_tests(
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
         | Variant::TestItsMappedTrustsSent
+        | Variant::TestLpiGateOpen
+        | Variant::TestLpiGateOpenEl0
+        | Variant::TestLpiGateBoundOnly
+        | Variant::TestLpiGateBoundOnlyEl0
+        | Variant::TestLpiGateHandOffEl0
+        | Variant::LpiGatePriority
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
@@ -16901,6 +17627,9 @@ fn measured_tests(
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
+        | Variant::TestDebug(_)
+        | Variant::TestSuspendContinuation
+        | Variant::TestShellLevel
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -16967,6 +17696,8 @@ fn obj_kind_name(kind: usize) -> String {
         // The call watchdog has the kind of the retired call 29
         // (obj::CALL_WATCHDOG).
         29 => "watchdog".to_owned(),
+        // The retired call 35 lends its kind to the debug sessions.
+        35 => "debug".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -16977,9 +17708,11 @@ fn obj_kind_name(kind: usize) -> String {
 
 /// The kinds of section of the entries other than a call and of the
 /// cleanup and the turn of the loop of the way out that frees retired objects
-/// (kernel/src/obj.rs, 41 to 55): each of their sections holds OBJ for at
-/// most `CLEANUP_HOLD_MAX`.
-const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=55;
+/// (kernel/src/obj.rs, 41 to 54): each of their sections holds OBJ for at
+/// most `CLEANUP_HOLD_MAX`. Kind 55, the commands of other CPUs, is left out:
+/// its longest section is one indivisible thread (`cmd::serve_level`), judged
+/// by `OBJ_HOLD_MAX` as a call is.
+const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=54;
 /// The most takes of OBJ in a stretch of any kind of section, the code of a
 /// test (kind 0) included: the portions of cleanup and of the long calls are
 /// "outside, one section, outside", and a call takes it once (spec 8.1).
@@ -17052,7 +17785,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
     let most = CLEANUP_KINDS.map(|kind| holds[kind]).max().unwrap_or(0);
     let k = takes.iter().copied().max().unwrap_or(0);
     println!(
-        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-55 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
+        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-54 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
     );
     if problems.is_empty() {
         Ok(())
@@ -17263,10 +17996,38 @@ fn guard_margin(
         .ok_or_else(|| format!("{what} {row}={n} is {} past its guard {max}", n - max))
 }
 
+/// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
+pub(crate) fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::ICOUNT);
+    Ok(qemu::run_until(cmd, Duration::from_secs(300), None)?.lines)
+}
+
+/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
+/// `kernel_tests` judges them: for the breaks of their weights.
+pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+    let ticks = ticks_of(&icount_lines(a)?, "teardown portions", &TEARDOWN_ROWS)?;
+    check_threads_rows(qemu::VIRT.name, &ticks)
+}
+
+/// The rows `THREADS_ROWS` of `teardown portions` against `THREADS_MAX`: prints the room of
+/// each and how far it stands from its recorded value.
+fn check_threads_rows(name: &str, ticks: &[u64]) -> Result<(), String> {
+    for (row, recorded) in THREADS_ROWS {
+        let room = guard_margin("teardown portions", &TEARDOWN_ROWS, ticks, row, THREADS_MAX)?;
+        let now = THREADS_MAX - room;
+        println!(
+            "{row} margin on {name}: {room} of {THREADS_MAX}, {:+} from the recorded {recorded}",
+            now as i64 - recorded as i64
+        );
+    }
+    Ok(())
+}
+
 /// The line that asks to lower the guard `name` when its `room` under `max`
 /// is larger than `slack`: the new number is the measure plus `keep` ticks,
-/// the room the rule of that guard keeps (`NULL_KEEP` and `THREADS_READY_KEEP`
-/// 4, `S5_ICOUNT_KEEP` 279, 10 % of the measure).
+/// the room the rule of that guard keeps (`NULL_KEEP` 4, `S5_ICOUNT_KEEP` 279, 10 % of the measure).
 fn guard_lower_hint(name: &str, room: u64, slack: u64, max: u64, keep: u64) -> Option<String> {
     (room > slack).then(|| format!("lower {name} to {}", max - room + keep))
 }
@@ -17391,7 +18152,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17412,6 +18174,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 
@@ -18477,15 +19240,13 @@ fn power_button(m: &qemu::Machine) -> Result<(), String> {
 /// (`break-log-seen`): the end of the system prints again what the driver showed, and the probe
 /// must reject it.
 fn power_button_seen_break() -> Result<(), String> {
-    match power_button_on(&qemu::VIRT, Variant::LogSeenBreak) {
-        Err(e) => {
-            println!("power button seen break: caught by the probe ({e})");
-            Ok(())
-        }
-        Ok(()) => {
-            Err("the kernel that leaves the seen cursor passed the power button probe".into())
-        }
-    }
+    let e = caught::probe(
+        power_button_on(&qemu::VIRT, Variant::LogSeenBreak),
+        "the kernel that leaves the seen cursor",
+        "comes again before",
+    )?;
+    println!("power button seen break: caught by the probe ({e})");
+    Ok(())
 }
 
 fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
@@ -18536,6 +19297,10 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
         ],
     )
     .map_err(|e| format!("power button on {}: {e}", m.name))?;
+    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
+    // kernel must not print again what it showed.
+    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
+        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     let buttons = outcome
         .lines
         .iter()
@@ -18547,10 +19312,6 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
             m.name
         ));
     }
-    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
-    // kernel must not print again what it showed.
-    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
-        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     println!(
         "power button on {}: one press, the stop in order, one line off, no panic, powered off",
         m.name
@@ -19002,6 +19763,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-abi/break-fork-late-ask",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -19154,8 +19916,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-join-answers-early",
 ];
 
-/// The lints of `ci`: clippy over the host crates, the programs and the
-/// kernel. All of them run and the error names those that failed.
+/// The lints of `ci` of the host crates and the programs. All of them run and the error names
+/// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
@@ -19164,6 +19926,8 @@ fn ci_lints() -> Result<(), String> {
         "otlp",
         "--package",
         "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "pbw",
         "--package",
@@ -19202,6 +19966,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -19489,6 +20255,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relay-probe",
         "--package",
+        "core-probe",
+        "--package",
         "relibc-threads",
         "--package",
         "cxx-probe",
@@ -19631,7 +20399,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -19650,6 +20418,13 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.finish()
+}
+
+/// The lints of `ci` of the kernel: one build a variant, and the builds of two features that no
+/// variant holds.
+fn ci_kernel_lints() -> Result<(), String> {
+    let mut failed = ci::Lints::default();
     for variant in Variant::ALL {
         let mut cmd = cargo();
         cmd.args([
@@ -19671,6 +20446,18 @@ fn ci_lints() -> Result<(), String> {
             "clippy::undocumented_unsafe_blocks",
         ]));
     }
+    // The deliberate break of the debugger's protocol builds.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbproto",
+        "--all-targets",
+        "--features",
+        "break-gdb-page",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The diagnosis feature of the teardown (STAFETO_TEARDOWN_TRACE) builds.
     failed.lint(cargo().args([
         "clippy",
@@ -19691,3007 +20478,7 @@ fn ci_lints() -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn posix_ipc_counts_instructions_on_one_cpu_or_in_the_steps_run() {
-        assert!(ipc_under_icount(false, 1));
-        assert!(ipc_under_icount(true, 1));
-        assert!(ipc_under_icount(true, 2));
-        assert!(!ipc_under_icount(false, 2));
-        assert!(!ipc_under_icount(false, 4));
-    }
-
-    const HZ: u64 = 24_000_000;
-
-    fn run(idle: u64, lower: u64) -> S5xRun {
-        S5xRun {
-            idle,
-            lower,
-            hz: HZ,
-        }
-    }
-
-    /// The ticks of the counter the guest names become nanoseconds: 41.67 ns a tick at 24 MHz.
-    #[test]
-    fn the_s5x_ticks_are_nanoseconds_of_the_counter_the_guest_names() {
-        assert_eq!(
-            counter_hz(
-                "smp measure: S5x: median 53 ticks, p99 1, longest 2 of 100 (counter 24000000 Hz)"
-            ),
-            Some(HZ)
-        );
-        assert_eq!(ticks_ns(24, HZ), 1_000);
-        assert!(run(199, 55).passes((9_150, 2_550)));
-        assert!(!run(199, 62).passes((9_150, 2_550)));
-        // The same ticks of a 62.5 MHz counter are 16 ns each.
-        let slow = S5xRun {
-            idle: 199,
-            lower: 62,
-            hz: 62_500_000,
-        };
-        assert!(slow.passes((9_150, 2_550)));
-    }
-
-    const LIMITS: Option<(u64, u64)> = Some((9_150, 2_550));
-    fn quiet() -> Option<f64> {
-        Some(1.0)
-    }
-
-    /// The lowest median of the runs is judged: a slow first run and a fast second pass.
-    #[test]
-    fn the_s5x_step_judges_the_lowest_of_three_runs() {
-        let mut more = vec![run(199, 53)].into_iter();
-        let out = s5x_step(
-            LIMITS,
-            run(480, 126),
-            || Ok(more.next().unwrap()),
-            quiet,
-            || {},
-        )
-        .unwrap();
-        assert_eq!(out, S5xOutcome::Passed(vec![run(480, 126), run(199, 53)]));
-        // Three slow runs are past.
-        let mut slow = vec![run(480, 126), run(480, 113)].into_iter();
-        let out = s5x_step(
-            LIMITS,
-            run(480, 120),
-            || Ok(slow.next().unwrap()),
-            quiet,
-            || {},
-        )
-        .unwrap();
-        assert!(matches!(out, S5xOutcome::Past(r) if r.len() == 3));
-        // The lowest of each row counts, from different runs.
-        let mut mixed = vec![run(199, 126)].into_iter();
-        let out = s5x_step(
-            LIMITS,
-            run(480, 53),
-            || Ok(mixed.next().unwrap()),
-            quiet,
-            || {},
-        )
-        .unwrap();
-        assert!(matches!(out, S5xOutcome::Passed(r) if r.len() == 2));
-    }
-
-    /// The runs stop at the first that passes.
-    #[test]
-    fn the_s5x_step_stops_at_the_first_run_that_passes() {
-        let out = s5x_step(
-            LIMITS,
-            run(199, 53),
-            || panic!("a run after a pass"),
-            quiet,
-            || {},
-        )
-        .unwrap();
-        assert_eq!(out, S5xOutcome::Passed(vec![run(199, 53)]));
-    }
-
-    /// A load of 4 or more is waited for; when it stays the result is unjudged (a failure of the
-    /// run), when it falls the first run is dropped and the step measures again.
-    #[test]
-    fn the_s5x_step_is_unjudged_on_a_load_that_stays() {
-        let mut waits = 0;
-        let out = s5x_step(
-            LIMITS,
-            run(199, 53),
-            || panic!("measured on a loaded host"),
-            || Some(4.5),
-            || waits += 1,
-        )
-        .unwrap();
-        assert_eq!(out, S5xOutcome::Unjudged);
-        assert_eq!(waits, S5X_WAIT_STEPS);
-        let mut loads = vec![Some(5.0), Some(3.0)].into_iter();
-        let mut fresh = vec![run(190, 52)].into_iter();
-        let out = s5x_step(
-            LIMITS,
-            run(199, 53),
-            || Ok(fresh.next().unwrap()),
-            || loads.next().unwrap_or(Some(3.0)),
-            || {},
-        )
-        .unwrap();
-        assert_eq!(out, S5xOutcome::Passed(vec![run(190, 52)]));
-    }
-
-    /// A machine without a limit (GICv2) prints its run and measures no more.
-    #[test]
-    fn the_s5x_step_prints_a_machine_without_a_limit() {
-        let out = s5x_step(
-            None,
-            run(900, 500),
-            || panic!("a second run"),
-            || Some(9.0),
-            || {},
-        )
-        .unwrap();
-        assert_eq!(out, S5xOutcome::PrintOnly(vec![run(900, 500)]));
-        assert_eq!(S5X_HVF_NS[1], ("HVF GICv2", None));
-    }
-
-    #[test]
-    fn image_layering_wants_layerd_and_an_init_with_the_mark() {
-        let mark: &[u8] = b"..stafeto-layered-root..";
-        let make = |init: &[u8], layerd: bool| {
-            let mut files: Vec<(&str, &[u8])> = vec![("init", init)];
-            if layerd {
-                files.push(("layerd", b"x"));
-            }
-            bootimg::write::image(&files).unwrap()
-        };
-        let layered = make(mark, true);
-        let plain = make(b"init without the mark", false);
-        assert!(super::layering_of(&layered, "i", true).is_ok());
-        assert!(super::layering_of(&plain, "i", false).is_ok());
-        for (image, layered_wanted) in [(&plain, true), (&layered, false)] {
-            assert!(
-                super::layering_of(image, "i", layered_wanted)
-                    .unwrap_err()
-                    .contains("STAFETO_LAYERED_ROOT=0")
-            );
-        }
-        // Half of the pair is no layered image: init with the mark and no layerd, and the reverse.
-        for half in [make(mark, false), make(b"no mark", true)] {
-            assert!(super::layering_of(&half, "i", true).is_err());
-            assert!(super::layering_of(&half, "i", false).is_err());
-        }
-    }
-
-    #[test]
-    fn the_layered_image_of_ec2_has_the_layer_service_its_table_and_the_measurement() {
-        let plain = super::aws_program_list(false, false);
-        assert!(plain.iter().all(|p| p.0 != "layerd" && p.0 != "layer-time"));
-        // The console feed of `cwrelay` is on in every image of EC2.
-        assert_eq!(plain[0].3, ["table-aws", "uart-mirror"]);
-        let layered = super::aws_program_list(true, true);
-        // Init is built with the table of EC2 and the layered root, which picks the table with the
-        // layer service after the data file service (`init::table::aws::TABLE_LAYERED`).
-        assert_eq!(layered[0].0, "init");
-        assert_eq!(layered[0].3, ["table-aws", "layered-root", "uart-mirror"]);
-        let at = |n: &str| layered.iter().position(|p| p.0 == n);
-        let (datafs, layerd, datakey) = (at("datafsd"), at("layerd"), at("datakey"));
-        assert!(
-            datafs < layerd && layerd < datakey,
-            "{datafs:?} {layerd:?} {datakey:?}"
-        );
-        assert!(at("layer-time").is_some());
-        // The files of the measurement name programs the list has, and the boot script runs the
-        // script that starts the program.
-        let files = super::rootfs::layer_time_files();
-        for f in &files {
-            if let Some(super::rootfs::Source::Elf(program)) = f.source {
-                assert!(at(program).is_some(), "{} names {program}", f.path);
-            }
-        }
-        for path in [
-            "/bin/layer-time",
-            "/etc/rc.d/layer-time",
-            "/usr/share/layer-time/small",
-            "/usr/share/layer-time/medium",
-            "/usr/share/layer-time/big",
-            "/usr/share/layer-time/trunc",
-        ] {
-            assert!(files.iter().any(|f| f.path == path), "{path}");
-        }
-        let rc = include_str!("../../tools/rc/rc");
-        let list = rc.lines().find(|l| l.starts_with("for name in ")).unwrap();
-        assert!(
-            list.split_whitespace()
-                .any(|w| w.trim_end_matches(';') == "layer-time")
-        );
-        let script = include_str!("../../tools/rc/layer-time");
-        assert!(script.contains("/bin/layer-time"));
-        assert!(at("layer-names").is_some());
-        let layerd = layered.iter().find(|p| p.0 == "layerd").unwrap();
-        assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
-        // The layer service of the EC2 table has a program to start.
-        assert!(
-            layered
-                .iter()
-                .any(|p| p.0 == "layerd" && p.1 == "layerd" && p.2 == super::LAYERD_STACK_SIZE)
-        );
-    }
-
-    /// The probe that kills instances of the layer service in a row (`probe-die-first-request`)
-    /// lives in one module of the service behind its feature, and the file `/.probe/die-count` it
-    /// reads and writes is named nowhere else: a shipped image has neither the code nor the file.
-    #[test]
-    fn the_probe_that_kills_instances_in_a_row_stays_out_of_shipped_images() {
-        let root = super::root();
-        let lib = std::fs::read_to_string(root.join("services/layerd/src/lib.rs")).unwrap();
-        assert!(
-            lib.contains("#[cfg(any(feature = \"probe-die-first-request\", feature = \"probe-poison\"))]\npub mod probedie;"),
-            "the module is not behind its feature"
-        );
-        let mut named_in = Vec::new();
-        for entry in std::fs::read_dir(root.join("services/layerd/src")).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs")
-                && std::fs::read_to_string(&path)
-                    .unwrap()
-                    .contains(".probe/die-count")
-            {
-                named_in.push(path.file_name().unwrap().to_string_lossy().into_owned());
-            }
-        }
-        assert_eq!(named_in, ["probedie.rs"]);
-        // The uses in the service are behind the feature too.
-        let main = std::fs::read_to_string(root.join("services/layerd/src/main.rs")).unwrap();
-        for (use_site, feature) in [
-            ("probedie::arm", "probe-die-first-request"),
-            ("probedie::names_trigger", "probe-die-first-request"),
-            ("probedie::names_poison", "probe-poison"),
-        ] {
-            let at = main.find(use_site).unwrap();
-            assert!(
-                main[..at]
-                    .lines()
-                    .rev()
-                    .take(8)
-                    .any(|l| l.contains(feature)),
-                "{use_site} is not behind the feature"
-            );
-        }
-    }
-
-    /// The filter of the stalls in the test of the poll: the line of the probe kernel gives the
-    /// windows judged and stalled, the stall line of a window that did not count is no late window,
-    /// and more than 5 percent of stalls (or no window) fails the run.
-    #[test]
-    fn the_stalled_windows_are_filtered_and_their_share_is_guarded() {
-        let lines: Vec<String> = [
-            "idle poll  an interrupt was pending at the end of the window",
-            "idle poll  a stall of 20000 ticks lay before the look: not counted",
-            "idle poll  a stall of 90000 ticks lay before the look: not counted",
-            "idle poll  windows judged 3000, stalled 120",
-        ]
-        .map(String::from)
-        .to_vec();
-        // Only the line of a window with no stall counts against the kernel.
-        assert_eq!(super::late_windows(&lines), 1);
-        assert_eq!(super::window_counts(&lines), Some((3000, 120)));
-        assert_eq!(super::window_counts(&lines[..3]), None);
-        // 5 percent is the limit: 150 of 3000 passes, 151 fails, and no window fails.
-        assert!(super::check_stalls(3000, 150).is_ok());
-        let over = super::check_stalls(3000, 151).unwrap_err();
-        assert!(
-            over.contains("151 of 3000") && over.starts_with(super::ci::TIMING_MARK),
-            "{over}"
-        );
-        assert!(super::check_stalls(0, 0).is_err());
-        // A quiet host judges few windows: two stalls among 23 pass, three fail (13 percent).
-        assert!(super::check_stalls(23, 2).is_ok());
-        assert!(super::check_stalls(23, 3).is_err());
-        // A kernel that lengthens every window shows as all stalls.
-        assert!(super::check_stalls(3000, 3000).is_err());
-    }
-
-    /// The features `probe-restart` and `hold-lines` of the layer service and the program
-    /// `layer-names` are in the image of the measurement alone: the shipped image (layered by
-    /// default), the plain one and the images of the try-out and of the probes have none of them.
-    #[test]
-    fn the_features_and_the_program_of_the_measurement_stay_out_of_other_images() {
-        let check = |programs: &[super::ImageProgram], which: &str| {
-            assert!(
-                programs.iter().all(|p| p.0 != "layer-names"),
-                "{which}: layer-names"
-            );
-            for p in programs
-                .iter()
-                .filter(|p| p.1 == "layerd" || p.1 == "datafsd")
-            {
-                assert!(p.3.is_empty(), "{which}: {} has {:?}", p.1, p.3);
-            }
-            assert!(
-                programs.iter().all(|p| {
-                    !p.3.contains(&"hold-lines")
-                        && !p.3.contains(&"probe-restart")
-                        && !p.3.contains(&"probe-die-first-request")
-                        && !p.3.contains(&"probe-die-slow")
-                        && !p.3.contains(&"probe-poison")
-                }),
-                "{which}: a feature of the measurement"
-            );
-            // The image of the CPU time of a request (`aws image --cost`) alone has these.
-            assert!(
-                programs
-                    .iter()
-                    .all(|p| !p.3.contains(&"cost") && !p.3.contains(&"profile")),
-                "{which}: the features of the cost measurement"
-            );
-        };
-        check(&super::aws_program_list(false, false), "plain");
-        check(&super::aws_program_list(true, false), "shipped");
-        check(&super::aws_qemu_program_list(false, false), "plain try-out");
-        check(
-            &super::aws_qemu_program_list(true, false),
-            "layered try-out",
-        );
-        // The timed list has them, and the QEMU twin of it too.
-        for list in [
-            super::aws_program_list(true, true),
-            super::aws_qemu_program_list(true, true),
-        ] {
-            assert!(list.iter().any(|p| p.0 == "layer-names"));
-            let layerd = list.iter().find(|p| p.1 == "layerd").unwrap();
-            assert_eq!(layerd.3, ["probe-restart", "hold-lines"]);
-            let datafs = list.iter().find(|p| p.1 == "datafsd").unwrap();
-            assert_eq!(datafs.3, ["wake-stats", "probe-restart"]);
-        }
-        // The large volume, its file to copy up and the marker of the script come with the variable of
-        // the large volume alone.
-        assert!(
-            !super::rootfs::layer_time_files()
-                .iter()
-                .any(|f| f.path == "/usr/share/layer-time/copy-me")
-        );
-        let rootfs = include_str!("rootfs.rs");
-        assert!(rootfs.contains("if crate::layer_big() {\n        files.push(data("));
-        assert!(rootfs.contains("if crate::layer_big() {\n                        files.push(of(\n                            \"/etc/layer-time-big\""));
-        let aws = include_str!("aws.rs");
-        assert!(aws.contains("if crate::layer_big() {"));
-        // The image gets the program's file from `layer_time_files` alone, which only the
-        // measurement's variable (`layer_time`) adds.
-        assert!(
-            super::rootfs::layer_time_files()
-                .iter()
-                .any(|f| f.path == "/bin/layer-names")
-        );
-        let rootfs = include_str!("rootfs.rs");
-        assert!(rootfs.contains(
-            "if crate::layer_time() {\n                    files.extend(layer_time_files());"
-        ));
-    }
-
-    /// A build script of programs sees a fixed `SOURCE_DATE_EPOCH` (also
-    /// over a value the caller has set) and `PYTHONHASHSEED=0`; the
-    /// environment of xtask is not touched.
-    #[test]
-    fn a_build_script_gets_the_fixed_epoch_and_hash_seed() {
-        let cmd = super::build_script("tools/build-x.py");
-        let envs: std::collections::BTreeMap<_, _> = cmd
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(envs["SOURCE_DATE_EPOCH"].as_deref(), Some("1767225600"));
-        assert_eq!(envs["PYTHONHASHSEED"].as_deref(), Some("0"));
-        assert_eq!(cmd.get_program(), "python3");
-        // 2026-01-01 00:00:00 UTC.
-        assert_eq!(
-            super::PROGRAM_EPOCH.parse::<u64>().unwrap(),
-            56 * 365 * 86_400 + 14 * 86_400
-        );
-    }
-    #[test]
-    fn the_heavy_tests_of_datafs_run_alone_and_the_others_skip_them() {
-        let [rest, heavy] = datafs_test_runs(&["break-datafs-sync"]);
-        assert!(
-            rest.windows(2)
-                .any(|w| w == ["--features", "break-datafs-sync"])
-        );
-        assert!(heavy.windows(2).any(|w| w == ["--test-threads", "1"]));
-        for name in DATAFS_HEAVY_TESTS {
-            assert!(rest.windows(2).any(|w| w[0] == "--skip" && w[1] == name));
-            assert!(heavy.iter().any(|a| a == name));
-            assert!(!rest.iter().any(|a| a == name) || rest.contains(&"--skip".to_owned()));
-        }
-        assert!(!heavy.iter().any(|a| a == "--skip"));
-        // Each name is a test of the crate: the module's file has the function.
-        for name in DATAFS_HEAVY_TESTS {
-            let (module, test) = name.split_once("::").unwrap();
-            let text =
-                std::fs::read_to_string(root().join("lib/datafs/src").join(format!("{module}.rs")))
-                    .unwrap();
-            assert!(text.contains(&format!("fn {test}(")), "{name}");
-        }
-    }
-
-    #[test]
-    fn datafs_breaks_runs_every_break_or_the_ones_named() {
-        assert_eq!(
-            datafs_breaks_chosen(&[]).unwrap().len(),
-            DATAFS_BREAKS.len()
-        );
-        let two = [
-            "break-datafs-sync".to_owned(),
-            "break-datafs-trust-prog".to_owned(),
-        ];
-        assert_eq!(
-            datafs_breaks_chosen(&two).unwrap(),
-            ["break-datafs-sync", "break-datafs-trust-prog"]
-        );
-        let wrong = ["break-datafs-none".to_owned()];
-        assert!(
-            datafs_breaks_chosen(&wrong)
-                .unwrap_err()
-                .contains("break-datafs-none")
-        );
-    }
-
-    /// No source file of xtask starts a `tools/build-*.py` (or the script of
-    /// a package) without `build_script`: the environment would be missing.
-    #[test]
-    fn every_build_script_is_started_through_build_script() {
-        let needle = format!("Command::new(\"{}\")", "python3");
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            for (at, _) in text.match_indices(&needle) {
-                seen += 1;
-                let rest = &text[at..];
-                let statement = &rest[..rest.find(';').unwrap_or(rest.len())];
-                assert!(
-                    !statement.contains("tools/build-") && !statement.contains("package.build"),
-                    "{}: a build script is started without build_script: {statement}",
-                    path.display()
-                );
-            }
-        }
-        assert!(seen > 5, "the scan found {seen} starts of python3");
-    }
-
-    /// The table of the static package programs and PACKAGE_PROGRAMS agree: a
-    /// program without the feature `dynamic` is in the table, with a stack,
-    /// and the table names no other.
-    #[test]
-    fn the_static_programs_are_those_without_the_dynamic_feature() {
-        let statics: Vec<&str> = super::PACKAGE_PROGRAMS
-            .iter()
-            .filter(|p| !super::is_dynamic(p.3))
-            .map(|p| p.0)
-            .collect();
-        let listed: Vec<&str> = super::STATIC_PROGRAMS.iter().map(|p| p.0).collect();
-        assert_eq!(statics, listed);
-        assert!(super::STATIC_PROGRAMS.iter().all(|p| p.1 >= 64 * 1024));
-        assert_eq!(super::static_stack("lvgl-demo"), Some(262_144));
-        assert_eq!(super::static_stack("curl"), None);
-    }
-
-    /// An ELF file of the program headers `types` (type, memory size).
-    fn elf_with(types: &[(u32, u64)]) -> Vec<u8> {
-        let mut bytes = vec![0u8; 64 + 56 * types.len()];
-        bytes[..4].copy_from_slice(b"\x7fELF");
-        bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
-        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
-        bytes[56..58].copy_from_slice(&(types.len() as u16).to_le_bytes());
-        for (i, (kind, memsz)) in types.iter().enumerate() {
-            let at = 64 + 56 * i;
-            bytes[at..at + 4].copy_from_slice(&kind.to_le_bytes());
-            bytes[at + 40..at + 48].copy_from_slice(&memsz.to_le_bytes());
-        }
-        bytes
-    }
-
-    /// The checks of a static program's headers: no interpreter, no dynamic
-    /// section, and the stack segment the build script asked for.
-    #[test]
-    fn a_static_program_has_no_dynamic_section_and_its_stack() {
-        const LOAD: u32 = 1;
-        const DYNAMIC: u32 = 2;
-        const INTERP: u32 = 3;
-        const STACK: u32 = 0x6474_e551;
-        let good = elf_with(&[(LOAD, 0), (STACK, 262_144)]);
-        assert!(super::static_headers(&good, 262_144).is_ok());
-        let error = super::static_headers(&elf_with(&[(INTERP, 0), (STACK, 262_144)]), 262_144)
-            .unwrap_err();
-        assert!(error.contains("PT_INTERP"), "{error}");
-        let error = super::static_headers(&elf_with(&[(DYNAMIC, 0), (STACK, 262_144)]), 262_144)
-            .unwrap_err();
-        assert!(error.contains("DT_NEEDED"), "{error}");
-        let error =
-            super::static_headers(&elf_with(&[(LOAD, 0), (STACK, 65_536)]), 262_144).unwrap_err();
-        assert!(error.contains("65536 bytes, 262144 expected"), "{error}");
-        let error = super::static_headers(&elf_with(&[(LOAD, 0)]), 262_144).unwrap_err();
-        assert!(error.contains("no stack segment"), "{error}");
-        assert!(super::static_headers(b"not an elf", 1).is_err());
-    }
-
-    /// A file that holds the build directory's path is refused, one that does
-    /// not is passed.
-    #[test]
-    fn a_program_that_holds_the_build_directory_is_refused() {
-        let dir = std::env::temp_dir().join(format!("xtask-build-path-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let root = dir.canonicalize().unwrap();
-        let clean = dir.join("clean");
-        let dirty = dir.join("dirty");
-        std::fs::write(&clean, b"\x7fELF no path here").unwrap();
-        std::fs::write(&dirty, format!("a {}/src/x.c b", root.display())).unwrap();
-        assert!(no_build_path(&clean, &root).is_ok());
-        let error = no_build_path(&dirty, &root).unwrap_err();
-        assert!(
-            error.contains("holds the build directory's path"),
-            "{error}"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn release_refuses_private_capture_programs() {
-        for features in [&[][..], &["timeline"][..]] {
-            assert!(
-                release_programs_check(&[("capture", "pc-capture", SVC_STACK_SIZE, features)])
-                    .is_err()
-            );
-        }
-        release_programs_check(aws_programs()).unwrap();
-    }
-
-    /// The command `logburst` is for the probes: no release image list has
-    /// a program built with the feature `log-burst`.
-    #[test]
-    fn no_release_image_has_the_log_burst_shell() {
-        let lists: [(&str, &[super::ImageProgram]); 4] = [
-            (
-                "boot-base.img",
-                super::base_image::programs(super::base_image::BASE_IMAGE),
-            ),
-            (
-                "boot-full.img",
-                super::base_image::programs(super::base_image::FULL_IMAGE),
-            ),
-            ("boot-aws.img", super::aws_programs()),
-            ("SHELL_SERVICES", &super::SHELL_SERVICES),
-        ];
-        for (name, list) in lists {
-            for program in list {
-                assert!(
-                    !program.3.contains(&"log-burst"),
-                    "{name} holds {} built with log-burst",
-                    program.0
-                );
-            }
-        }
-        // The images that carry the probes' shell are the ones that say so.
-        assert!(
-            super::BOOT_PROGRAMS
-                .iter()
-                .any(|p| p.3.contains(&"log-burst"))
-        );
-    }
-
-    /// The check of the burst of the console probes: whole and in order
-    /// passes; a missing line, a swapped pair and a mark of lost records
-    /// fail.
-    #[test]
-    fn the_burst_check_wants_every_line_in_order_and_no_mark() {
-        let all: Vec<String> = (0..super::LOG_BURST).map(super::burst_line).collect();
-        assert!(burst_whole(&all).is_ok());
-        let mut with_noise = all.clone();
-        with_noise.insert(7, "uart: something else".into());
-        assert!(burst_whole(&with_noise).is_ok());
-        let mut gap = all.clone();
-        gap.remove(40);
-        assert!(burst_whole(&gap).unwrap_err().contains("missing [40]"));
-        let mut swapped = all.clone();
-        swapped.swap(3, 4);
-        assert!(burst_whole(&swapped).is_err());
-        let mut marked = all;
-        marked.insert(10, "[kernel log: 3 records lost]".into());
-        assert!(burst_whole(&marked).unwrap_err().contains("lost records"));
-    }
-
-    #[test]
-    fn the_release_cases_of_the_page_probe_need_their_markers_and_read_their_steps() {
-        let set = (9u64 << 48 | 64 << 8).to_string();
-        let close = (10u64 << 48 | 1954 << 16 | 1890).to_string();
-        let marker = |text: &str| text.to_owned();
-        let lines = vec![
-            marker(
-                "posix-procs: fragmented lock pages unlock of the whole file: begin, 64 paid pages, 64 records of a live PID=7",
-            ),
-            format!("service step: 2 kind 50 17000 ticks detail {set} preempts 1"),
-            marker(
-                "posix-procs: fragmented lock pages unlock of the whole file: end, all 64 pages released",
-            ),
-            marker(
-                "posix-procs: fragmented lock pages close of the descriptor: begin, 64 paid pages, 64 records of a live PID=8",
-            ),
-            format!("service step: 2 kind 49 16000 ticks detail {close}"),
-            marker(
-                "posix-procs: fragmented lock pages close of the descriptor: end, all 64 pages released",
-            ),
-            marker(
-                "posix-procs: fragmented lock pages ready: 64 paid pages, 64 records, PID=9 root=1:1",
-            ),
-        ];
-        assert_eq!(fragment_release_report(&lines), Ok(()));
-        // A case that did not end is an error.
-        let missing: Vec<String> = lines
-            .iter()
-            .filter(|l| !l.contains("close of the descriptor: end"))
-            .cloned()
-            .collect();
-        assert!(
-            fragment_release_report(&missing)
-                .unwrap_err()
-                .contains("close of the descriptor")
-        );
-        assert_eq!(lock_set_detail(9 << 48 | 64 << 8), Some((64, 0)));
-        assert_eq!(
-            lock_close_detail(10 << 48 | 1954 << 16 | 1890),
-            Some((1954, 1890))
-        );
-        assert_eq!(lock_set_detail(10 << 48), None);
-    }
-
-    #[test]
-    fn a_ram_step_past_the_bound_fails_and_one_past_the_margin_only_warns() {
-        let bound = super::net_probe::STEP_MAX;
-        let margin = super::net_probe::STEP_MARGIN;
-        assert_eq!((margin, bound), (16_500, 18_369));
-        let at_bound = [(65, bound, 3), (50, bound, 0)];
-        assert!(super::ram_step_verdict("pages", &at_bound).is_ok());
-        let past = [(65, bound + 1, 3), (50, 9_000, 0)];
-        let error = super::ram_step_verdict("pages", &past).unwrap_err();
-        assert!(
-            error.contains("kind 65") && error.contains("18369"),
-            "{error}"
-        );
-        // The lock request passes with a warning above the margin and fails above the bound.
-        let request = [(65, 100, 0), (50, margin + 1, 0)];
-        assert!(super::ram_step_verdict("pages", &request).is_ok());
-        let request = [(65, 100, 0), (50, bound + 1, 0)];
-        let error = super::ram_step_verdict("pages", &request).unwrap_err();
-        assert!(
-            error.contains("kind 50") && error.contains("18369"),
-            "{error}"
-        );
-        let lines = super::net_probe::margin_lines("pages", &[(65, 100, 0), (50, margin + 1, 0)]);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("warning:") && l.contains("kind 50"))
-        );
-        let warned =
-            super::net_probe::margin_lines("pages", &[(65, margin + 1, 3), (50, margin, 0)]);
-        assert_eq!(
-            warned.iter().filter(|l| l.starts_with("warning:")).count(),
-            1
-        );
-        assert!(warned[1].contains("kind 65"));
-    }
-
-    #[test]
-    fn lock_budget_requires_actual_measurements() {
-        let measured = [(50, 16_500, 0), (65, 18_336, 0)];
-        assert!(super::check_lock_steps("pages", &measured, &[50, 65]).is_ok());
-        assert!(super::check_lock_steps("pages", &[], &[50, 65]).is_err());
-        assert!(super::check_lock_steps("pages", &measured[..1], &[50, 65]).is_err());
-        let zero = [(50, 0, 0), (65, 15_419, 0)];
-        assert!(super::check_lock_steps("pages", &zero, &[50, 65]).is_err());
-        let over = [(50, super::RAM_STEP_MAX + 1, 0), (65, 15_419, 0)];
-        assert!(super::check_lock_steps("pages", &over, &[50, 65]).is_err());
-    }
-
-    /// The starvation line of the probe: the figures of three repeats, and the least of them in the
-    /// words before "; repeats:".
-    fn starvation_text(
-        took: [u64; 3],
-        alone: [u64; 3],
-        restarts: [u32; 3],
-        finished: [&str; 3],
-        requests: [u32; 3],
-        alone_requests: [u32; 3],
-    ) -> String {
-        let join = |v: &[String]| v.join(" ");
-        let nums = |v: &[u64]| join(&v.iter().map(u64::to_string).collect::<Vec<_>>());
-        let small = |v: &[u32]| join(&v.iter().map(u32::to_string).collect::<Vec<_>>());
-        format!(
-            "posix-procs: names starvation: rmdir in a table of 382 names against a loop of utimensat: \
-             {} restarts, finished within 10 s: {}, took {} ticks, alone {} ticks, requests {}, alone \
-             requests {}; repeats: restarts {}; finished {}; took {}; alone {}; requests {}; alone \
-             requests {}",
-            restarts.iter().max().unwrap(),
-            if finished.iter().all(|w| *w == "yes") {
-                "yes"
-            } else {
-                "no"
-            },
-            took.iter().min().unwrap(),
-            alone.iter().min().unwrap(),
-            requests[0],
-            alone_requests[0],
-            small(&restarts),
-            finished.join(" "),
-            nums(&took),
-            nums(&alone),
-            small(&requests),
-            small(&alone_requests),
-        )
-    }
-
-    #[test]
-    fn the_starvation_gate_reads_the_least_of_three_and_checks_every_repeat() {
-        let ok = |t, a| {
-            super::starvation_line(&starvation_text(t, a, [0; 3], ["yes"; 3], [10; 3], [10; 3]))
-        };
-        // The present case: all three well inside 2.5 times.
-        assert!(ok([218_444, 230_000, 260_000], [110_180, 112_000, 120_000]).is_ok());
-        // One slow repeat among three passes when the least holds (a wave of heartbeats in it).
-        assert!(ok([359_762, 271_784, 276_662], [135_663, 140_000, 150_000]).is_ok());
-        // The boundary: 2.5 times the least alone passes, one tick more fails.
-        assert!(ok([275_450, 400_000, 400_000], [110_180, 111_000, 112_000]).is_ok());
-        assert!(ok([275_451, 400_000, 400_000], [110_180, 111_000, 112_000]).is_err());
-        // All three slow fails.
-        assert!(ok([359_762, 360_000, 370_000], [135_663, 136_000, 137_000]).is_err());
-        // A slow figure alone does not pass by a slow least: the least alone is the divisor.
-        assert!(ok([300_000, 310_000, 320_000], [100_000, 150_000, 160_000]).is_err());
-        // Every repeat is checked for restarts, for the verdict and for the request count.
-        let with = |r: [u32; 3], fin: [&str; 3], req: [u32; 3], alone: [u32; 3]| {
-            super::starvation_line(&starvation_text(
-                [218_444, 230_000, 260_000],
-                [110_180, 112_000, 120_000],
-                r,
-                fin,
-                req,
-                alone,
-            ))
-        };
-        assert!(with([0; 3], ["yes"; 3], [10; 3], [10; 3]).is_ok());
-        assert!(
-            with([0, 1, 0], ["yes"; 3], [10; 3], [10; 3]).is_err(),
-            "a repeat with a restart"
-        );
-        assert!(with([0; 3], ["yes", "yes", "no"], [10; 3], [10; 3]).is_err());
-        assert!(
-            with([0; 3], ["yes"; 3], [10, 11, 10], [10; 3]).is_err(),
-            "unequal requests"
-        );
-        assert!(with([0; 3], ["yes"; 3], [10; 3], [10, 10, 9]).is_err());
-        assert!(
-            with([0; 3], ["yes"; 3], [0; 3], [0; 3]).is_err(),
-            "no requests"
-        );
-        assert!(with([0; 3], ["yes"; 3], [11; 3], [10; 3]).is_err());
-        // A line without the repeats, or with two figures, is refused; so is a least that is not one.
-        let good = starvation_text(
-            [218_444, 230_000, 260_000],
-            [110_180, 112_000, 120_000],
-            [0; 3],
-            ["yes"; 3],
-            [10; 3],
-            [10; 3],
-        );
-        assert!(super::starvation_line(good.split("; repeats:").next().unwrap()).is_err());
-        assert!(
-            super::starvation_line(
-                &good.replace("took 218444 230000 260000", "took 218444 230000")
-            )
-            .is_err()
-        );
-        assert!(
-            super::starvation_line(&good.replace("took 218444 ticks", "took 300000 ticks"))
-                .is_err()
-        );
-    }
-
-    fn names_log(repeats: &str) -> Vec<String> {
-        [
-            "posix-procs: names time a missing component: 73 requests, 617628 ticks",
-            "posix-procs: names time unlink /tmp/a: 27 requests, 250823 ticks",
-            "posix-procs: names time rmdir: 96 requests, 853412 ticks",
-            "posix-procs: names time chdir to depth 64: 130 requests, 900000 ticks",
-            "posix-procs: names time getcwd at depth 64: 0 requests, 1971 ticks",
-            "posix-procs: names time a path of 32 links: 672 requests, 5704952 ticks",
-            "posix-procs: names time rename of a directory under a chain 64 deep: 1559 requests, 15679606 ticks",
-            "posix-procs: names time rmdir with a full table: 96 requests, 855238 ticks",
-            "posix-procs: names thread cost: 28672 bytes (7 pages) for the first thread, 28672 bytes the last, 86016 bytes for 3, stack 20480 bytes",
-            &starvation_text([218_444, 230_000, 260_000], [110_180, 112_000, 120_000], [0; 3], ["yes"; 3], [10; 3], [10; 3]),
-            "posix-procs: names interference G2: a path of 32 links against a name made and removed in another directory: 0 restarts, finished within 10 s: yes, result 0, took 1356992 ticks, alone 629874 ticks",
-            "posix-procs: names interference G2b: a rename against a colliding name in another directory: 0 restarts, finished within 10 s: yes, result 0, took 2900000 ticks, alone 1300000 ticks",
-            "posix-procs: names interference G3: the rename of a directory under a chain 64 deep against chmod of a file: 0 restarts, finished within 10 s: yes, result 0, took 2895999 ticks, alone 1308386 ticks",
-            "posix-procs: names interference G4: a rename over a name that is made and removed in the same directory: 3042 restarts, finished within 10 s: no, result 0, took 624667089 ticks, alone 145549 ticks",
-            "posix-procs: names interference G5: the canonical path of a directory 64 deep against directories that move: 1602 restarts, finished within 10 s: no, result 0, took 625555306 ticks, alone 1172516 ticks",
-            repeats,
-            "posix-procs: names admission: 24 held renames, JOBS_FULL twice, released one, retry renamed",
-            "posix-procs: names volley in directories: 16 processes of 7 threads, 112 renames, all done, the most repeats of JOBS_FULL of one thread 12, the most restarts of one rename 2, the longest rename 25107135 ticks, 177424279 ticks",
-            "posix-procs: names volley ok",
-            "posix-procs: names gone ok",
-            "posix-procs: names bounds commit after 500 rival names: 0 restarts, commit 14000 ticks, baseline 13900 ticks",
-            "posix-procs: names bounds reclaim: 1 nodes with pages, backlog 1 -> 2, pages 2 -> 2, commit 12369 ticks, 0 restarts",
-            "posix-procs: names bounds reclaim: 32 nodes with pages, backlog 32 -> 33, pages 33 -> 32, commit 12488 ticks, 0 restarts",
-            "posix-procs: names bounds ok",
-        ]
-        .iter()
-        .map(|line| (*line).to_owned())
-        .collect()
-    }
-
-    #[test]
-    fn process_memory_requires_measured_ten_percent_reserve() {
-        let workload = |used, quota| {
-            format!("posix-procs: names workload memory: {used} pages, quota {quota} pages")
-        };
-        let boundary = |used, quota| {
-            format!("posix-procs: names capacity memory: {used} pages, quota {quota} pages")
-        };
-        assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
-        // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
-        assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
-        assert!(check_process_memory_reserve(&[]).is_err());
-        assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
-        assert!(
-            check_process_memory_reserve(&[
-                "posix-procs: slow malloc memory: 577 pages, quota 704 pages".into(),
-                boundary(99, 100)
-            ])
-            .is_err()
-        );
-        assert!(check_process_memory_reserve(&[workload(90, 100), boundary(99, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(90, 100), boundary(101, 100)]).is_err());
-        let quota = "posix-procs: names quota: process 3, quota 100 pages, used 95 pages, remaining 5 pages, refused stack 24576 bytes, eighth ordinary stack 65536 bytes";
-        assert!(check_process_memory_reserve(&[workload(90, 100), quota.into()]).is_ok());
-        assert!(
-            check_process_memory_reserve(&[workload(90, 100), quota.replace("24576", "2097152")])
-                .is_err()
-        );
-        assert!(
-            check_process_memory_reserve(&[
-                workload(90, 100),
-                quota.replace("remaining 5", "remaining 6")
-            ])
-            .is_err()
-        );
-        assert!(
-            check_process_memory_reserve(&[
-                "posix-procs: slow malloc memory: 577 pages, quota 704 pages".into()
-            ])
-            .is_ok()
-        );
-        assert!(
-            check_process_memory_reserve(&["posix-procs: slow malloc memory: 577 pages".into()])
-                .is_err()
-        );
-    }
-
-    /// The lines of the names volley are all there, the volley ended in 112
-    /// renames and the separate held-job case exercised refused Start.
-    #[test]
-    fn the_names_volley_lines_are_read_strictly() {
-        let good = "posix-procs: names volley: 16 processes of 7 threads, 112 renames, all done, the most repeats of JOBS_FULL of one thread 13, the most restarts of one rename 4, the longest rename 99000000 ticks, 6879297680 ticks";
-        assert!(super::names_lines(&names_log(good)).is_ok());
-        let none = good.replace("thread 13", "thread 0");
-        assert!(super::names_lines(&names_log(&none)).is_ok());
-        let mut missing_refusal = names_log(&none);
-        missing_refusal.retain(|line| !line.contains("names admission:"));
-        assert!(super::names_lines(&missing_refusal).is_err());
-        let slow_publish: Vec<String> = names_log(good)
-            .iter()
-            .map(|line| line.replace("commit 14000 ticks", "commit 15401 ticks"))
-            .collect();
-        assert!(super::names_lines(&slow_publish).is_err());
-        let missing_publish_ticks: Vec<String> = names_log(good)
-            .iter()
-            .map(|line| line.replace(", commit 14000 ticks", ""))
-            .collect();
-        assert!(super::names_lines(&missing_publish_ticks).is_err());
-        // G6: no thread repeats its Start more than 64 times.
-        let many = good.replace("thread 13", "thread 65");
-        assert!(super::names_lines(&names_log(&many)).is_err());
-        let limit = good.replace("thread 13", "thread 64");
-        assert!(super::names_lines(&names_log(&limit)).is_ok());
-        // A change of the verdict of the starvation line is a change of the
-        // expectation: the line that says "no" is refused until the
-        // constant says so.
-        let mut turned = names_log(good);
-        for line in &mut turned {
-            if line.contains("names starvation") {
-                *line = line.replace("finished within 10 s: yes", "finished within 10 s: no");
-            }
-        }
-        assert!(super::names_lines(&turned).is_err());
-        // G2 and G3 end with no restart; G4 and G5 only have to be printed.
-        for tag in ["G2", "G2b", "G3"] {
-            let mut bad = names_log(good);
-            for line in &mut bad {
-                if line.contains(&format!("interference {tag}")) {
-                    *line = line.replace(": 0 restarts", ": 1 restarts");
-                }
-            }
-            assert!(super::names_lines(&bad).is_err(), "{tag}");
-        }
-        for tag in ["G4", "G5"] {
-            let mut without = names_log(good);
-            without.retain(|line| !line.contains(&format!("interference {tag}")));
-            assert!(super::names_lines(&without).is_err(), "{tag}");
-        }
-        for prefix in [
-            "bounds reclaim: 1 nodes",
-            "bounds reclaim: 32 nodes",
-            "bounds commit after 500",
-        ] {
-            let mut missing = names_log(good);
-            missing.retain(|line| !line.contains(prefix));
-            assert!(super::names_lines(&missing).is_err());
-        }
-        let extra_page: Vec<String> = names_log(good)
-            .iter()
-            .map(|line| line.replace("pages 2 -> 2", "pages 2 -> 1"))
-            .collect();
-        assert!(super::names_lines(&extra_page).is_err());
-        let lost_page: Vec<String> = names_log(good)
-            .iter()
-            .map(|line| line.replace("pages 33 -> 32", "pages 33 -> 33"))
-            .collect();
-        assert!(super::names_lines(&lost_page).is_err());
-        let mut without_bounds = names_log(good);
-        without_bounds.retain(|line| !line.contains("names bounds ok"));
-        assert!(super::names_lines(&without_bounds).is_err());
-        let no_restarts = good.replace("the most restarts of one rename 4, ", "");
-        assert!(super::names_lines(&names_log(&no_restarts)).is_err());
-        let no_longest = good.replace("the longest rename 99000000 ticks, ", "");
-        assert!(super::names_lines(&names_log(&no_longest)).is_err());
-        let fewer = good.replace("112 renames, all done", "97 renames");
-        assert!(super::names_lines(&names_log(&fewer)).is_err());
-        let mut without_row = names_log(good);
-        without_row.remove(2);
-        assert!(super::names_lines(&without_row).is_err());
-        let mut without_volley = names_log(good);
-        without_volley.retain(|line| !line.contains("names volley:"));
-        assert!(super::names_lines(&without_volley).is_err());
-        let mut without_directories = names_log(good);
-        without_directories.retain(|line| !line.contains("in directories"));
-        assert!(super::names_lines(&without_directories).is_err());
-        let mut without_gone = names_log(good);
-        without_gone.retain(|line| !line.contains("names gone ok"));
-        assert!(super::names_lines(&without_gone).is_err());
-        let mut short_directories = names_log(good);
-        for line in &mut short_directories {
-            if line.contains("in directories") {
-                *line = line.replace("112 renames, all done", "97 renames");
-            }
-        }
-        assert!(super::names_lines(&short_directories).is_err());
-    }
-
-    /// The lines of the ash script are checked exactly, in order, after
-    /// `shell-ready`.
-    #[test]
-    fn the_output_of_the_ash_names_script_is_exact() {
-        let log = |lines: &[&str]| -> Vec<String> {
-            ["boot", "shell-ready"]
-                .iter()
-                .chain(lines)
-                .map(|line| (*line).to_owned())
-                .collect()
-        };
-        assert!(super::expect_ash_names(&log(&super::ASH_NAMES_OUTPUT)).is_ok());
-        // A line missing (a `mv` that did not run), another text, another order.
-        let mut without = super::ASH_NAMES_OUTPUT.to_vec();
-        without.remove(1);
-        assert!(super::expect_ash_names(&log(&without)).is_err());
-        let mut other = super::ASH_NAMES_OUTPUT.to_vec();
-        other[7] = "mode -rw-r--r--";
-        assert!(super::expect_ash_names(&log(&other)).is_err());
-        let mut swapped = super::ASH_NAMES_OUTPUT.to_vec();
-        swapped.swap(0, 1);
-        assert!(super::expect_ash_names(&log(&swapped)).is_err());
-        assert!(super::expect_ash_names(&["boot".to_owned()]).is_err());
-    }
-
-    #[test]
-    fn only_names_image_enables_service_signal_pause() {
-        use super::*;
-        assert_eq!(POSIX_NAMES_PROGRAMS[1].3, &["signal-probe"]);
-        for programs in [
-            &POSIX_PROCS_PROGRAMS[..],
-            &POSIX_LIFETIMES_PROGRAMS[..],
-            &POSIX_LOCK_RING_PROGRAMS[..],
-            &POSIX_NATIVE_SCOPE_PROGRAMS[..],
-            &POSIX_VZ_NATIVE_SCOPE_PROGRAMS[..],
-            &POSIX_STEPS_PROGRAMS[..],
-        ] {
-            assert!(
-                programs
-                    .iter()
-                    .all(|program| !program.3.contains(&"signal-probe"))
-            );
-        }
-    }
-
-    fn loader_lines(text: &str) -> Vec<String> {
-        text.lines().map(str::to_owned).collect()
-    }
-
-    /// A report of a loader that copied a small program, and one of the
-    /// full-map fork with the request `Regions` of `ticks` at 116 regions.
-    fn loaders(ticks: u64) -> Vec<String> {
-        let mut lines = loader_lines(
-            "boot\nloader step: kind 1 900 ticks detail 4096\nloader step: kind 4 5000 ticks detail 4096\nloader step: kind 9 70000 ticks detail 7",
-        );
-        lines.push("loader step: kind 1 950 ticks detail 4096".into());
-        lines.push("loader step: kind 4 5200 ticks detail 4096".into());
-        lines.push(format!("loader step: kind 8 {ticks} ticks detail 116"));
-        lines.push("loader step: kind 9 91000 ticks detail 116".into());
-        lines.push("posix-procs: steps: fork with 112 one page mappings".into());
-        lines
-    }
-
-    #[test]
-    fn the_loader_reports_split_where_the_kinds_stop_rising() {
-        let reports = loader_reports(&loaders(5000));
-        assert_eq!(reports.len(), 2);
-        assert_eq!(reports[0], [(1, 900, 4096), (4, 5000, 4096), (9, 70000, 7)]);
-        assert_eq!(reports[1].len(), 4);
-        assert_eq!(reports[1][2], (8, 5000, 116));
-    }
-
-    #[test]
-    fn regions_of_the_full_map_stay_under_nine_tenths_of_b() {
-        check_loader_steps(&loaders(5000)).unwrap();
-        check_loader_steps(&loaders(TERM_B * 9 / 10)).unwrap();
-        let error = check_loader_steps(&loaders(TERM_B * 9 / 10 + 1)).unwrap_err();
-        assert!(error.contains("step Regions took 18370 ticks"), "{error}");
-        // The report of a fork with the map not full does not stand for it.
-        let mut few = loaders(5000);
-        few.retain(|l| !l.contains("kind 8"));
-        assert!(
-            check_loader_steps(&few)
-                .unwrap_err()
-                .contains("did not copy")
-        );
-        let mut short = loaders(5000);
-        short.retain(|l| !l.contains("fork with"));
-        assert!(
-            check_loader_steps(&short)
-                .unwrap_err()
-                .contains("did not run")
-        );
-        // The longest request of a full copy may come before the last
-        // regions: a report with fewer held stands, under the limit.
-        let mut shorter = loaders(5000);
-        for l in &mut shorter {
-            *l = l.replace(
-                "kind 8 5000 ticks detail 116",
-                "kind 8 5000 ticks detail 92",
-            );
-        }
-        check_loader_steps(&shorter).unwrap();
-        // A map that was not full does not stand for the copy.
-        let mut partial = loaders(5000);
-        for l in &mut partial {
-            *l = l.replace(
-                "fork with 112 one page mappings",
-                "fork with 60 one page mappings",
-            );
-        }
-        assert!(
-            check_loader_steps(&partial)
-                .unwrap_err()
-                .contains("full map had 60")
-        );
-    }
-
-    #[test]
-    fn lifetime_probe_has_its_own_process_and_program_features() {
-        let manifest = include_str!("../../tests/posix-procs/Cargo.toml");
-        let mut close_features: Vec<_> = manifest
-            .lines()
-            .filter(|line| line.contains("posix-abi/close-probe"))
-            .map(|line| line.split_once(" = ").unwrap().0)
-            .collect();
-        close_features.sort_unstable();
-        assert_eq!(close_features, ["lifetime-probe"]);
-        assert_eq!(POSIX_LIFETIMES_PROGRAMS[1].3, &["lifetime-probe", "steps"]);
-        assert_eq!(POSIX_LIFETIMES_PROGRAMS[3].3, &["lifetime-probe"]);
-        assert_eq!(POSIX_LIFETIMES_PROGRAMS[5].3, &["lifetime-probe"]);
-        assert_eq!(
-            &POSIX_LOCK_RING_PROGRAMS[1..],
-            &POSIX_LIFETIMES_PROGRAMS[1..]
-        );
-        assert_eq!(POSIX_LOCK_RING_PROGRAMS[0].3, &["table-posix-lock-ring"]);
-        for programs in [
-            &POSIX_PROCS_PROGRAMS[..],
-            &POSIX_NAMES_PROGRAMS[..],
-            &POSIX_NATIVE_SCOPE_PROGRAMS[..],
-            &POSIX_VZ_NATIVE_SCOPE_PROGRAMS[..],
-            &POSIX_STEPS_PROGRAMS[..],
-            &POSIX_FILES_PROGRAMS[..],
-        ] {
-            assert!(
-                programs
-                    .iter()
-                    .all(|program| !program.3.contains(&"lifetime-probe"))
-            );
-        }
-    }
-
-    #[test]
-    fn native_images_keep_the_loader_pool_and_both_platforms() {
-        use super::*;
-        assert_eq!(POSIX_NATIVE_SCOPE_PROGRAMS.len(), 11);
-        assert_eq!(POSIX_VZ_NATIVE_SCOPE_PROGRAMS.len(), 12);
-        for (index, expected) in POSIX_PROCS_PROGRAMS.iter().enumerate() {
-            if index != 5 {
-                assert_eq!(POSIX_NATIVE_SCOPE_PROGRAMS[index], *expected);
-            }
-        }
-        assert_eq!(
-            POSIX_NATIVE_SCOPE_PROGRAMS[5].3,
-            &["pending-open", "native-scopes-launcher"]
-        );
-        assert_eq!(
-            POSIX_VZ_NATIVE_SCOPE_PROGRAMS[0].3,
-            &["table-posix-native-vz"]
-        );
-        assert_eq!(
-            &POSIX_VZ_NATIVE_SCOPE_PROGRAMS[1..11],
-            &POSIX_NATIVE_SCOPE_PROGRAMS[1..]
-        );
-        assert_eq!(
-            POSIX_VZ_NATIVE_SCOPE_PROGRAMS[11],
-            ("virtio-console", "virtio-console", UART_STACK_SIZE, &[][..])
-        );
-        for name in [
-            "boot-posix-native-scopes.img",
-            "boot-posix-native-scopes-vz.img",
-        ] {
-            let files = rootfs::files_of(name);
-            let native = files
-                .iter()
-                .find(|file| file.path == "/bin/native-scopes")
-                .unwrap();
-            assert_eq!(native.mode, 0o755);
-            assert_eq!(
-                native.source.as_ref().and_then(rootfs::Source::program),
-                Some("posix-thread-probe")
-            );
-        }
-    }
-
-    #[test]
-    fn widest_gap_reads_its_lines_only() {
-        let lines: Vec<String> = [
-            "service gap: 1 kind 26 900 ticks of 4000",
-            "service gap: 2 kind 46 11309 ticks of 16043",
-            "service gap: 1 kind 26 35104 ticks of 40304",
-            "service wait: 2 kind 25 90000 ticks of 170000",
-            "service gap: 1 kind x 99999 ticks of 100000",
-        ]
-        .iter()
-        .map(|l| (*l).to_string())
-        .collect();
-        assert_eq!(
-            widest_gap(&lines),
-            Some(("1".to_string(), 26, 35104, 40304))
-        );
-        assert_eq!(widest_gap(&[]), None);
-    }
-
-    #[test]
-    fn longest_waits_reads_its_lines_only() {
-        let lines: Vec<String> = [
-            "service step: 2 kind 25 8000 ticks detail 0",
-            "service wait: 2 kind 25 9000 ticks of 17000",
-            "service wait: 4 kind 64 5000 ticks of 6000",
-            "service wait: 2 kind 25 12246 ticks of 18306",
-            "service wait: 2 kind 65 100 ticks of 200",
-            "service wait: 2 kind x 100 ticks of 200",
-            "service wait: 2 kind 7 100 ticks 200",
-        ]
-        .map(String::from)
-        .into();
-        // The last line of a kind is its longest; W is the wait and A the step.
-        assert_eq!(
-            longest_waits(&lines, "2"),
-            vec![(25, 12_246, 18_306), (65, 100, 200)]
-        );
-        assert_eq!(longest_waits(&lines, "4"), vec![(64, 5_000, 6_000)]);
-        assert!(longest_waits(&lines, "5").is_empty());
-        assert_eq!(wait_of(&longest_waits(&lines, "2"), 25), 12_246);
-        assert_eq!(wait_of(&longest_waits(&lines, "2"), 1), 0);
-    }
-
-    // A client waits for the step running and then for its own: both are no
-    // longer than B; the limit stands 10 % above the sum; a portion has room
-    // for the noise inside B.
-    const _: () = assert!((2 * TERM_B + 2_034) * 11 <= CALL_WAIT_MAX * 10);
-    const _: () = assert!(CALL_WAIT_MAX == 48_000);
-    const _: () = assert!(PORTION_MAX + 1_200 < TERM_B);
-
-    #[test]
-    fn a_wait_past_the_limit_fails() {
-        // A call and the heartbeat have CALL_WAIT_MAX, and a cut line fails.
-        // (the tag 10 is a service without a budget)
-        let call = |w: u64| vec![format!("service wait: 10 kind 25 {w} ticks of {w}")];
-        assert!(check_waits(&call(CALL_WAIT_MAX), &["10"], "t").is_ok());
-        assert!(check_waits(&call(CALL_WAIT_MAX + 1), &["10"], "t").is_err());
-        let cut = vec!["service wait cut: 2 kind 25 9000 ticks of 8000".to_owned()];
-        assert!(check_waits(&cut, &["5"], "t").is_err());
-        let lost = vec!["service step cpu lost: 4 kind 14".to_owned()];
-        assert!(check_waits(&lost, &["4"], "t").is_err());
-        assert!(check_waits(&lost, &["10"], "t").is_err());
-        let ok = vec![format!(
-            "service wait: 10 kind 25 {CALL_WAIT_MAX} ticks of 600000"
-        )];
-        assert!(check_waits(&ok, &["10"], "t").is_ok());
-        let bad = vec![format!(
-            "service wait: 10 kind 25 {} ticks of 600000",
-            CALL_WAIT_MAX + 1
-        )];
-        assert!(check_waits(&bad, &["10"], "t").is_err());
-        assert!(check_waits(&bad, &["5"], "t").is_ok());
-        // The preemption after init's answer has no limit.
-        let preempted = vec!["service preempt: 4 kind 64 900000 ticks of 950000".to_owned()];
-        assert!(check_waits(&preempted, &["4"], "t").is_ok());
-    }
-
-    #[test]
-    fn a_service_with_a_budget_may_wait_t_minus_c_more_in_its_own_calls() {
-        let on = |tag: &str| match tag {
-            "2" => init::table::ramfs::RAM_BUDGET_ON,
-            _ => true,
-        };
-        // The terminal and pipe services: (5 ms - 75 us) / 16 ns = 307 812 ticks more.
-        // Every request of the terminal service may wait behind the walk of a TtySignal.
-        assert_eq!(call_wait_max("5", 21), 355_812);
-        assert_eq!(call_wait_max("5", 28), 355_812);
-        assert_eq!(call_wait_max("5", 10), 355_812);
-        let seen = vec!["service wait: 5 kind 21 86546 ticks of 92072".to_owned()];
-        assert!(check_waits(&seen, &["5"], "t").is_ok());
-        for tag in ["4", "5"] {
-            assert_eq!(call_wait_max(tag, 65), 355_812);
-            assert_eq!(call_wait_max(tag, 64), 355_812);
-            assert_eq!(call_wait_max(tag, 66), 355_812);
-            // The other kinds: the C of the three budgets, 400 us = 25 000 ticks.
-            let all = if init::table::ramfs::RAM_BUDGET_ON {
-                25_000
-            } else {
-                9_375
-            };
-            if tag == "4" {
-                assert_eq!(call_wait_max(tag, 63), CALL_WAIT_MAX + all);
-                assert_eq!(call_wait_max(tag, 10), CALL_WAIT_MAX + all);
-            }
-        }
-        // The RAM service: (5 ms - 250 us) / 16 ns = 296 875 ticks more.
-        let ram = if on("2") { 344_875 } else { CALL_WAIT_MAX };
-        assert_eq!(call_wait_max("2", 65), ram);
-        assert_eq!(
-            call_wait_max("2", 25),
-            CALL_WAIT_MAX + if on("2") { 25_000 } else { 9_375 }
-        );
-        // A service without a budget keeps the bound.
-        assert_eq!(call_wait_max("10", 65), CALL_WAIT_MAX);
-        let line = |w: u64| vec![format!("service wait: 5 kind 65 {w} ticks of 400000")];
-        assert!(check_waits(&line(355_812), &["5"], "t").is_ok());
-        assert!(check_waits(&line(355_813), &["5"], "t").is_err());
-    }
-
-    /// The lines of a run for `getlimit_bound`: five services above the
-    /// client with a step of kind 64 of 10,000 and a wait of 4,000, init with
-    /// a notice of 8,000 and a heartbeat of 3,000.
-    fn getlimit_lines(wait: u64) -> Vec<String> {
-        let mut lines = vec![format!(
-            "posix-procs: getlimit wait max {wait} ticks in 110 asks"
-        )];
-        for tag in GETLIMIT_ABOVE {
-            lines.push(format!("service step: {tag} kind 64 10000 ticks detail 0"));
-            lines.push(format!("service wait: {tag} kind 64 4000 ticks of 14000"));
-        }
-        lines.push("service step: 6 kind 64 8000 ticks detail 0".to_owned());
-        lines.push("service step: 6 kind 4 3000 ticks detail 0".to_owned());
-        lines
-    }
-
-    /// The GetLimit ask is held against CALL_WAIT_MAX and the steps of the
-    /// services above the client in the same run: 48,000 + 5 * 14,000 +
-    /// 8,000 + 5 * 3,000 = 141,000.
-    #[test]
-    fn getlimit_is_judged_by_blocking_plus_interference() {
-        assert_eq!(
-            getlimit_bound(&getlimit_lines(1)),
-            Ok((CALL_WAIT_MAX, 5 * 14_000 + 8_000 + 5 * 3_000))
-        );
-        assert!(check_getlimit_wait(&getlimit_lines(141_000)).is_ok());
-        assert!(check_getlimit_wait(&getlimit_lines(141_001)).is_err());
-        // A service that printed no step of kind 64 or an init with no
-        // heartbeat step: the bound is not made.
-        let mut lines = getlimit_lines(1);
-        lines.retain(|l| !l.starts_with("service step: 10 "));
-        assert!(getlimit_bound(&lines).unwrap_err().contains("tag 10"));
-        let mut lines = getlimit_lines(1);
-        lines.retain(|l| !l.starts_with("service step: 6 kind 4 "));
-        assert!(getlimit_bound(&lines).is_err());
-    }
-
-    fn beats(wait: u64, preempt: u64) -> Vec<String> {
-        let mut lines = Vec::new();
-        for tag in ["1", "2", "4", "10", "11"] {
-            lines.push(format!("service step: {tag} kind 64 3000 ticks detail 0"));
-            lines.push(format!(
-                "service wait: {tag} kind 64 {wait} ticks of 900000"
-            ));
-            lines.push(format!(
-                "service preempt: {tag} kind 64 {preempt} ticks of 900000"
-            ));
-            lines.push(format!("service beats: {tag} 128"));
-        }
-        lines
-    }
-
-    /// The heartbeat of every service has a wait under CALL_WAIT_MAX; the
-    /// preemption after init's answer is printed and has no limit.
-    #[test]
-    fn heartbeats_are_judged_by_the_wait_until_the_answer() {
-        assert!(check_heartbeats(&beats(4_000, 800_000)).is_ok());
-        // A quiet run has no preemption and still divides: not a failure.
-        assert!(check_heartbeats(&beats(4_000, 0)).is_ok());
-        // No reply divided in a service: the division is gone.
-        let mut undivided = beats(4_000, 100);
-        undivided.retain(|l| !l.starts_with("service beats: 4 "));
-        assert!(
-            check_heartbeats(&undivided)
-                .unwrap_err()
-                .contains("divided no wait")
-        );
-        // The whole heartbeat past what the watchdog leaves.
-        assert!(
-            check_heartbeats(&beats(4_000, WATCH_LEFT_TICKS))
-                .unwrap_err()
-                .contains("watchdog")
-        );
-        assert!(check_waits(&beats(4_000, 800_000), &["1", "2", "4", "10", "11"], "t").is_ok());
-        // A wait of 60,000 ticks before init's answer (init spins before it
-        // replies) fails the run.
-        let spinning = beats(60_000, 100);
-        assert!(check_heartbeats(&spinning).is_ok());
-        assert!(check_waits(&spinning, &["1", "2", "4", "10", "11"], "t").is_err());
-        // A service whose heartbeat was not counted fails.
-        let mut missing = beats(4_000, 100);
-        missing.retain(|l| !l.starts_with("service wait: 10 "));
-        assert!(
-            check_heartbeats(&missing)
-                .unwrap_err()
-                .contains("service of tag 10")
-        );
-        assert_eq!(
-            longest_preempts(&beats(1, 77), "2"),
-            vec![(64, 77, 900_000)]
-        );
-        assert_eq!(longest_waits(&beats(1, 77), "2"), vec![(64, 1, 900_000)]);
-    }
-
-    /// The steps of init are measured and none passes B.
-    #[test]
-    fn init_steps_are_measured_and_under_b() {
-        let steps = |ticks: u64| -> Vec<String> {
-            [1, 2, 3, 4]
-                .iter()
-                .map(|k| format!("service step: 6 kind {k} {ticks} ticks detail 0"))
-                .collect()
-        };
-        assert!(check_init_steps(&steps(TERM_B)).is_ok());
-        assert!(check_init_steps(&steps(TERM_B + 1)).is_err());
-        let mut few = steps(100);
-        few.pop();
-        assert!(check_init_steps(&few).unwrap_err().contains("kind 4"));
-        assert!(check_init_steps(&[]).is_err());
-    }
-
-    /// The echo of INTR and the kernel's line about SIGINT come in either order.
-    #[test]
-    fn the_echo_of_intr_and_the_sigint_line_are_taken_in_either_order() {
-        let script = |first: &str, second: &str| {
-            let mut cmd = std::process::Command::new("sh");
-            cmd.arg("-c").arg(format!(
-                "echo 'tty-probe: canonical read waits'; echo '{first}'; echo '{second}'; exec cat"
-            ));
-            qemu::Run::start(cmd, qemu::Input::Pipe).unwrap()
-        };
-        let line = "tty: SIGINT, no foreground process group";
-        for (first, second) in [("^C", line), (line, "^C")] {
-            let mut run = script(first, second);
-            run.expect("canonical read waits", Duration::from_secs(5))
-                .unwrap();
-            expect_interrupt_echo(&mut run).unwrap();
-            run.stop();
-        }
-    }
-
-    /// The steps of the console driver are measured and none passes 0.9 of B, the busy tick of
-    /// the log included.
-    #[test]
-    fn console_driver_steps_are_measured_and_under_nine_tenths_of_b() {
-        let steps = |tick: u64| -> Vec<String> {
-            vec![
-                "service step: 18 kind 11 8490 ticks detail 0".to_owned(),
-                format!("service step: 18 kind 64 {tick} ticks detail 112"),
-                "service step: 18 kind 65 1851 ticks detail 0".to_owned(),
-            ]
-        };
-        assert!(check_console_driver_steps(&steps(TERM_B * 9 / 10)).is_ok());
-        // The calls on a loan stay under B_K, 9,375 ticks: 8,490 was measured.
-        assert_eq!(CONSOLE_LOAN_STEP_MAX, 9_375);
-        let mut loan = steps(13_000);
-        loan[0] = "service step: 18 kind 11 9375 ticks detail 0".to_owned();
-        assert!(check_console_driver_steps(&loan).is_ok());
-        loan[0] = "service step: 18 kind 11 9376 ticks detail 0".to_owned();
-        assert!(
-            check_console_driver_steps(&loan)
-                .unwrap_err()
-                .contains("on a loan")
-        );
-        loan[0] = "service step: 18 kind 12 12000 ticks detail 0".to_owned();
-        loan.insert(0, "service step: 18 kind 11 8490 ticks detail 0".to_owned());
-        assert!(check_console_driver_steps(&loan).is_err());
-        // Other kinds are held to 0.9 B only.
-        loan[1] = "service step: 18 kind 13 12000 ticks detail 0".to_owned();
-        assert!(check_console_driver_steps(&loan).is_ok());
-        assert!(
-            check_console_driver_steps(&steps(20_410))
-                .unwrap_err()
-                .contains("detail 112")
-        );
-        // The tick of 24 records of run 44468779564 (23,092 ticks, detail 124) is over the bound;
-        // the tick of 12 records, about 13,000, is 71 % of it.
-        let mut two = steps(13_000);
-        two[1] = "service step: 18 kind 64 23092 ticks detail 124".to_owned();
-        assert!(
-            check_console_driver_steps(&two)
-                .unwrap_err()
-                .contains("23092")
-        );
-        // The table of the service stands for lines lost in the burst.
-        let mut table = steps(13_000);
-        table[1] = "service table: 18 kind 64 13000 ticks detail 112 preempts 0".to_owned();
-        assert!(check_console_driver_steps(&table).is_ok());
-        // Without a step of the calls, or of the log tick, the table was not printed.
-        assert!(check_console_driver_steps(&steps(100)[..1]).is_err());
-        assert!(check_console_driver_steps(&[]).is_err());
-        let calls_only = &steps(100)[..1];
-        assert!(
-            check_console_driver_steps(calls_only)
-                .unwrap_err()
-                .contains("log tick")
-        );
-    }
-
-    #[test]
-    fn the_console_dialog_requires_the_mark_of_the_drivers_budget() {
-        let lines = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert!(require_driver_budget_mark(&lines(&["uart: serve runs under its budget"])).is_ok());
-        assert!(
-            require_driver_budget_mark(&lines(&["virtio-console: serve runs under its budget"]))
-                .is_ok()
-        );
-        assert!(
-            require_driver_budget_mark(&lines(&["uart: serve has no budget", "tty: ready"]))
-                .unwrap_err()
-                .contains("unbudgeted")
-        );
-        assert!(require_driver_budget_mark(&[]).is_err());
-    }
-
-    #[test]
-    fn full_watch_case_survives_a_longer_single_item_maximum() {
-        let mut lines = Vec::new();
-        // The pipe service's full Watch has 32 elements, the terminal's 16.
-        for (tag, methods, full) in [(4, [14, 15, 16], 32), (5, [25, 26, 27], 16)] {
-            for method in methods {
-                lines.push(format!(
-                    "service step: {tag} kind {method} 15000 ticks detail 1"
-                ));
-                lines.push(format!(
-                    "service case: {tag} kind {method} 14000 ticks detail {full}"
-                ));
-            }
-            for kind in [64, 65] {
-                lines.push(format!(
-                    "service step: {tag} kind {kind} 1000 ticks detail 0"
-                ));
-            }
-        }
-        assert!(super::check_watch_steps(&lines).is_ok());
-        let mut missing = lines.clone();
-        missing.retain(|line| !line.starts_with("service case: 5 kind 26 "));
-        assert!(super::check_watch_steps(&missing).is_err());
-        // A Watch of the terminal past B, past 18 000 under B, or with
-        // more than 16 elements fails.
-        for bad in [
-            "service case: 5 kind 26 20539 ticks detail 16",
-            "service case: 5 kind 25 18500 ticks detail 16",
-            "service step: 5 kind 25 15000 ticks detail 32",
-        ] {
-            let mut worse = lines.clone();
-            worse.push(bad.into());
-            assert!(super::check_watch_steps(&worse).is_err(), "{bad}");
-        }
-    }
-
-    /// Each step of the pipe and terminal services but the signal of life
-    /// (kind 64) is held to 0.9 of term B.
-    #[test]
-    fn watch_steps_are_held_to_nine_tenths_of_b() {
-        let mut lines = Vec::new();
-        for (tag, methods, full) in [(4, [14, 15, 16], 32), (5, [25, 26, 27], 16)] {
-            for method in methods {
-                lines.push(format!(
-                    "service case: {tag} kind {method} 14000 ticks detail {full}"
-                ));
-            }
-            for kind in [64, 65] {
-                lines.push(format!(
-                    "service step: {tag} kind {kind} 1000 ticks detail 0"
-                ));
-            }
-        }
-        assert!(super::check_watch_steps(&lines).is_ok());
-        let limit = WATCH_STEP_MAX;
-        assert_eq!(limit, TERM_B * 9 / 10);
-        for (bad, ok) in [
-            // WatchStart of the pipe service is held to nine tenths of B.
-            (
-                "service step: 4 kind 14 18888 ticks detail 32".to_string(),
-                false,
-            ),
-            (
-                format!("service step: 4 kind 14 {limit} ticks detail 32"),
-                true,
-            ),
-            (
-                format!("service step: 4 kind 14 {} ticks detail 32", limit + 1),
-                false,
-            ),
-            (
-                format!("service case: 4 kind 14 {} ticks detail 32", limit + 1),
-                false,
-            ),
-            // Every other step is held to nine tenths of B.
-            (
-                "service step: 4 kind 15 18888 ticks detail 32".to_string(),
-                false,
-            ),
-            (
-                format!("service step: 4 kind 15 {limit} ticks detail 32"),
-                true,
-            ),
-            (
-                "service case: 4 kind 16 18888 ticks detail 32".to_string(),
-                false,
-            ),
-            (
-                "service step: 5 kind 14 18888 ticks detail 0".to_string(),
-                false,
-            ),
-            (
-                format!("service step: 5 kind 26 {} ticks detail 16", limit + 1),
-                false,
-            ),
-            (
-                format!("service step: 4 kind 65 {} ticks detail 0", limit + 1),
-                false,
-            ),
-            (
-                format!("service step: 4 kind 64 {} ticks detail 0", limit + 1),
-                true,
-            ),
-        ] {
-            let mut probe = lines.clone();
-            probe.push(bad.clone());
-            assert_eq!(super::check_watch_steps(&probe).is_ok(), ok, "{bad}");
-        }
-    }
-    use super::*;
-
-    /// The check of the layer's names takes every global defined symbol
-    /// that is no Rust symbol, and lets through only the platform's names.
-    #[test]
-    fn layer_names_are_found() {
-        let listing = "\n/x/libposix_abi.rlib(posix_abi-1.o):\n\
-                       0000000000000000 T strlen\n\
-                       0000000000000010 T _RNvCs123_9posix_abi4open\n\
-                       0000000000000020 T _ZN9posix_abi4read17h0E\n\
-                       0000000000000030 T stafeto_read\n\
-                       0000000000000040 T __rt_main\n\
-                       0000000000000050 D STAFETO_PLATFORM_ABI\n\
-                       0000000000000060 T memset\n\
-                                        U strcmp\n";
-        let names = c_symbols(listing);
-        assert_eq!(
-            names,
-            [
-                "strlen",
-                "stafeto_read",
-                "__rt_main",
-                "STAFETO_PLATFORM_ABI",
-                "memset"
-            ]
-        );
-        let refused: Vec<_> = names.iter().filter(|n| !layer_symbol_allowed(n)).collect();
-        assert_eq!(refused, ["strlen", "memset"]);
-    }
-
-    /// The libraries of the layer come from cargo's messages.
-    #[test]
-    fn layer_libraries_come_from_cargo() {
-        let messages = "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"posix_abi\"},\"filenames\":[\"/t/libposix_abi-1.rlib\",\"/t/libposix_abi-1.rmeta\"]}\n\
-                        {\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"rt\"},\"filenames\":[\"/t/librt-2.rlib\"]}\n";
-        assert_eq!(
-            layer_libraries(messages),
-            [PathBuf::from("/t/libposix_abi-1.rlib")]
-        );
-    }
-
-    /// The layer's data counts the data and bss symbols of its crates.
-    #[test]
-    fn layer_data_counts_its_crates() {
-        let listing = "0000000000001000 0000000000000800 b posix_sync::TABLE\n\
-                       0000000000002000 0000000000000100 d rt::time::SCALE\n\
-                       0000000000003000 0000000000000388 b relibc::ALLOCATOR\n\
-                       0000000000004000 0000000000000040 t posix_abi::read\n\
-                       0000000000005000 0000000000000010 D posix_abi::relibc::TABLE\n";
-        assert_eq!(layer_data_of(listing), 0x800 + 0x100 + 0x10);
-    }
-
-    #[test]
-    fn kill_itself_is_what_an_assembler_makes() {
-        // movz x0, #0x1; movk x0, #0x1, lsl #16; svc #13; ldr x0, [x0]
-        assert_eq!(
-            KILL_ITSELF,
-            [0xD280_0020, 0xF2A0_0020, 0xD400_01A1, 0xF940_0000]
-        );
-    }
-
-    #[test]
-    fn variants_have_their_own_artifacts_and_features() {
-        let all = Variant::ALL;
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert_ne!(a.stem(), b.stem());
-                assert_ne!(a.feature(), b.feature());
-            }
-        }
-        assert_eq!(Variant::Normal.feature(), None);
-    }
-
-    /// Every kind of test build has a second image with the EL0 tests alone,
-    /// and no other build has one.
-    #[test]
-    fn each_kind_of_test_build_has_an_el0_image() {
-        for (whole, half) in [
-            (Variant::Test, Variant::TestEl0),
-            (Variant::Baseline, Variant::BaselineEl0),
-            (Variant::Trace, Variant::TraceEl0),
-            (Variant::TestIcount, Variant::TestIcountEl0),
-            (Variant::TestIcountStamps, Variant::TestIcountStampsEl0),
-            (Variant::TestDetail, Variant::TestDetailEl0),
-            (Variant::TestIcountStampsPc, Variant::TestIcountStampsPcEl0),
-            (Variant::TestStampsPc, Variant::TestStampsPcEl0),
-        ] {
-            assert_eq!(whole.el0_half(), Some(half));
-            assert_eq!(
-                half.feature(),
-                Some(format!("{},el0-half", whole.feature().unwrap()).as_str())
-            );
-            assert_eq!(half.el0_half(), None);
-        }
-        for other in [Variant::Normal, Variant::TraceNormal, Variant::FaultProbe] {
-            assert_eq!(other.el0_half(), None);
-        }
-    }
-
-    /// The text of every file under `dirs` of the workspace that reads as
-    /// UTF-8, with its path from the workspace's root.
-    fn texts(dirs: &[&str]) -> Vec<(String, String)> {
-        let mut found = Vec::new();
-        let mut paths: Vec<_> = dirs.iter().map(|dir| root().join(dir)).collect();
-        while let Some(path) = paths.pop() {
-            if path.is_dir() {
-                let entries = std::fs::read_dir(&path).expect("a readable directory");
-                paths.extend(entries.map(|e| e.expect("a directory entry").path()));
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let name = path.strip_prefix(root()).expect("a path in the workspace");
-            found.push((name.to_string_lossy().into_owned(), text));
-        }
-        found
-    }
-
-    /// The kernel keeps the FP and SIMD registers for programs and saves
-    /// them only when threads switch (spec 8), so FP or SIMD anywhere else
-    /// in the kernel would change a program's registers without a word.
-    /// Only the thread switch and the EL0 test programs may assemble them.
-    /// Every crate linked into the kernel is searched: the kernel itself,
-    /// karch, kboot, kcore, abi and bootimg.
-    #[test]
-    fn only_the_thread_switch_uses_fp() {
-        let mut found: Vec<_> = texts(&[
-            "kernel",
-            "karch",
-            "kboot",
-            "kcore",
-            "lib/abi",
-            "lib/bootimg",
-        ])
-        .into_iter()
-        .filter(|(_, text)| {
-            text.lines().any(|l| {
-                (l.contains(".arch_extension") && (l.contains("fp") || l.contains("simd")))
-                    || ((l.contains("target_feature") || l.contains("target-feature"))
-                        && (l.contains("neon") || l.contains("fp-armv8")))
-            })
-        })
-        .map(|(name, _)| name)
-        .collect();
-        found.sort();
-        assert_eq!(found, ["karch/src/fpsimd.S", "kernel/src/ktest/el0.S"]);
-    }
-
-    /// The kernel variants with features build in `target/kernel-variants`: cargo locks a target
-    /// directory for a whole build, and in the directory of the programs the builds of variants
-    /// made every build of programs wait. The normal kernel stays in `target`.
-    #[test]
-    fn kernel_variants_build_in_a_directory_of_their_own() {
-        assert_eq!(
-            kernel_variants_dir(),
-            target_dir().join("kernel-variants"),
-            "the directory of the kernel variants"
-        );
-        assert_ne!(kernel_variants_dir(), target_dir());
-        let source = include_str!("main.rs");
-        assert!(
-            source.contains("(kernel_variants_dir(), &VARIANT_LOCK)"),
-            "build_kernel picks the directory and the lock of the variants"
-        );
-    }
-    /// Cargo writes under CARGO_TARGET_DIR when it is set, which cargo
-    /// takes from the directory it runs in, the workspace's root for
-    /// xtask's builds, and under target/ of the workspace otherwise; the
-    /// kernel's ELF and the programs are taken from there.
-    #[test]
-    fn artifacts_come_from_cargo_target_dir() {
-        let root = Path::new("/w");
-        assert_eq!(target_dir_of(None, root), Path::new("/w/target"));
-        assert_eq!(target_dir_of(Some("/t".into()), root), Path::new("/t"));
-        assert_eq!(target_dir_of(Some("out".into()), root), Path::new("/w/out"));
-        assert_eq!(
-            cargo_output(
-                &target_dir_of(Some("/t".into()), root),
-                KERNEL_TARGET,
-                Profile::Release,
-                "kernel"
-            ),
-            Path::new("/t/aarch64-unknown-none-softfloat/release/kernel")
-        );
-    }
-
-    /// The lines of the section `[profile.NAME]` of the workspace's
-    /// Cargo.toml, up to the next section.
-    fn profile_section(name: &str) -> Vec<String> {
-        let toml = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
-        let head = format!("[profile.{name}]");
-        toml.lines()
-            .skip_while(|l| *l != head)
-            .skip(1)
-            .take_while(|l| !l.starts_with('['))
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// Spec 5.4, 15.2: the programs of the test images build with the
-    /// profile `checked`, release with debug assertions, where rt is
-    /// strict; cargo writes them under checked/.
-    #[test]
-    fn test_images_build_with_the_checked_profile() {
-        assert_eq!(TEST_PROFILE.args(), ["--profile", "checked"]);
-        assert_eq!(
-            cargo_output(Path::new("/t"), PROGRAM_TARGET, TEST_PROFILE, "test-init"),
-            Path::new("/t/aarch64-unknown-none/checked/test-init")
-        );
-        let checked = profile_section("checked");
-        for line in ["inherits = \"release\"", "debug-assertions = true"] {
-            assert!(
-                checked.iter().any(|l| l == line),
-                "[profile.checked] has no line {line}"
-            );
-        }
-    }
-
-    /// The profile `light`: release with thin link-time optimization and with more code generation
-    /// units. Only the runs of the deliberate breaks whose verdict is a line of the probe take it
-    /// (a count of ticks, a size or the image that ships never does), and these files name it
-    /// (main.rs for the poll probe, ci.rs for the build ahead of the probes).
-    #[test]
-    fn light_profile_is_for_the_breaks_that_name_it() {
-        assert_eq!(Profile::Light.args(), ["--profile", "light"]);
-        assert_eq!(
-            cargo_output(Path::new("/t"), PROGRAM_TARGET, Profile::Light, "probe"),
-            Path::new("/t/aarch64-unknown-none/light/probe")
-        );
-        let light = profile_section("light");
-        for line in [
-            "inherits = \"release\"",
-            "lto = \"thin\"",
-            "codegen-units = 16",
-        ] {
-            assert!(
-                light.iter().any(|l| l == line),
-                "[profile.light] has no line {line}"
-            );
-        }
-        let mut users: Vec<_> = texts(&["xtask/src"])
-            .into_iter()
-            .filter(|(name, text)| !name.ends_with("main.rs") && text.contains("Profile::Light"))
-            .map(|(name, _)| name)
-            .collect();
-        users.sort();
-        assert_eq!(
-            users,
-            [
-                "xtask/src/ci.rs",
-                "xtask/src/layer_posix.rs",
-                "xtask/src/posix_fdx.rs",
-                "xtask/src/wl_pair.rs"
-            ]
-        );
-    }
-
-    /// Spec 5.4: the boot image that ships builds with `--release`, whose
-    /// profile keeps debug assertions off; that its programs carry no
-    /// panic on BAD_HANDLE, the step strict_panic_only_in_checked_programs
-    /// checks on the ELF files.
-    #[test]
-    fn normal_image_builds_without_checks() {
-        assert_eq!(BOOT_PROFILE.args(), ["--release"]);
-        assert!(
-            !profile_section("release")
-                .iter()
-                .any(|l| l.starts_with("debug-assertions")),
-            "[profile.release] sets debug-assertions"
-        );
-    }
-
-    /// The private copies of the ELF files of an image sit in a directory beside the private
-    /// image, under the names of the programs.
-    #[test]
-    fn private_elf_is_beside_the_private_image() {
-        assert_eq!(
-            private_elf(Path::new("/t/private-images/boot-x-1-2.img"), "probe"),
-            Path::new("/t/private-images/boot-x-1-2/probe")
-        );
-    }
-
-    /// `u128_division` finds the symbols of a 128-bit division in the
-    /// lines `llvm-nm -C --defined-only` prints, and nothing in others.
-    #[test]
-    fn u128_division_is_found_by_its_symbols() {
-        let nm = "ffffffffc001d3b8 t __udivti3\n0000000000201000 T _start\n";
-        assert_eq!(u128_division(nm), ["__udivti3"]);
-        assert!(u128_division("0000000000201000 T __umodti3_like\n").is_empty());
-        let both = "1 T __umodti3\n2 t __udivti3\n";
-        assert_eq!(u128_division(both), ["__udivti3", "__umodti3"]);
-        let signed = "1 T __modti3\n2 t __divti3\n";
-        assert_eq!(u128_division(signed), ["__divti3", "__modti3"]);
-    }
-
-    /// `once` calls `make` at most once for a key: a second call with the
-    /// same key returns the cached value with no further call, a call with
-    /// another key builds its own, and a `make` that fails is not cached.
-    #[test]
-    fn once_builds_a_key_only_once() {
-        let made: Mutex<Vec<(&str, u32)>> = Mutex::new(Vec::new());
-        let calls = Mutex::new(0u32);
-        let make = |calls: &Mutex<u32>| {
-            *calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            Ok(*calls.lock().unwrap_or_else(PoisonError::into_inner))
-        };
-        assert_eq!(once(&made, "a", || make(&calls)), Ok(1));
-        assert_eq!(once(&made, "a", || make(&calls)), Ok(1));
-        assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 1);
-        assert_eq!(once(&made, "b", || make(&calls)), Ok(2));
-        assert_eq!(*calls.lock().unwrap_or_else(PoisonError::into_inner), 2);
-
-        let failing: Mutex<Vec<(&str, u32)>> = Mutex::new(Vec::new());
-        assert_eq!(
-            once(&failing, "x", || Err::<u32, _>("no".into())),
-            Err("no".into())
-        );
-        assert_eq!(once(&failing, "x", || Ok(1)), Ok(1));
-    }
-
-    /// The boot report passes with each of its lines whole, and fails
-    /// without any one of them or with one that tells of another machine;
-    /// the RAM and the PSCI conduit come from the machine.
-    #[test]
-    fn boot_smoke_needs_every_report_line() {
-        assert_eq!(
-            (qemu::VIRT.ram(), qemu::VIRT_2G.ram()),
-            (512 << 20, 2 << 30)
-        );
-        assert_eq!(
-            (qemu::VIRT.psci(), qemu::VIRT_EL2_V3.psci()),
-            ("Hvc", "Smc")
-        );
-        let report = [
-            "stafeto 0.1.0 booting",
-            "memory     0x40000000..0x60000000",
-            "boot image 0x48000000..0x48005000",
-            GIC_V2_LINE,
-            "psci       Hvc",
-            "timer      62500000 Hz",
-            "boot complete",
-        ]
-        .map(String::from);
-        let check = |lines: &[String], m, gic| boot_report(lines, m, 0x5000, gic);
-        assert_eq!(check(&report, &qemu::VIRT, GIC_V2_LINE), Ok(62_500_000));
-        for i in 0..report.len() {
-            let mut cut = report.to_vec();
-            cut.remove(i);
-            let cut = check(&cut, &qemu::VIRT, GIC_V2_LINE);
-            assert!(cut.is_err(), "without {:?}", report[i]);
-        }
-        assert!(check(&report, &qemu::VIRT, GIC_V3_LINE).is_err());
-        assert!(check(&report, &qemu::VIRT_2G, GIC_V2_LINE).is_err());
-        assert!(check(&report, &qemu::VIRT_EL2, GIC_V2_LINE).is_err());
-        for (i, other) in [
-            (2, "boot image 0x48000000..0x48006000"),
-            (5, "timer      0 Hz"),
-        ] {
-            let mut changed = report.clone();
-            changed[i] = other.to_string();
-            let changed = check(&changed, &qemu::VIRT, GIC_V2_LINE);
-            assert!(changed.is_err(), "with {other:?}");
-        }
-        let mut el2 = report.clone();
-        el2[4] = "psci       Smc".to_string();
-        el2[5] = "timer      24000000 Hz".to_string();
-        assert_eq!(check(&el2, &qemu::VIRT_EL2, GIC_V2_LINE), Ok(24_000_000));
-        // The early line after the report's memory, or twice, is out of its
-        // order.
-        let mut late = report.to_vec();
-        late.swap(0, 1);
-        assert!(check(&late, &qemu::VIRT, GIC_V2_LINE).is_err());
-        let mut twice = report.to_vec();
-        twice.push("stafeto 0.2.0 booting".into());
-        assert!(check(&twice, &qemu::VIRT, GIC_V2_LINE).is_err());
-    }
-
-    /// The SMP boot wants every CPU's line, with EL1 and a timer that
-    /// fired, its Aff0 as its number, and the SGI probe after them.
-    #[test]
-    fn smp_report_needs_every_cpu_and_the_probe() {
-        let mut good: Vec<String> = (0..4)
-            .map(|n| format!("cpu {n}      MPIDR {:#x} EL1 timer ok", 0x8000_0000u64 + n))
-            .collect();
-        good.push("sgi        4 CPUs, all 12 pairs: ping and pong ok".into());
-        good.push("obj        4 CPUs, 8000 sections: exclusion ok, longest wait 312 ticks".into());
-        good.push("qsbr       4 CPUs: a period ended after 912 ticks".into());
-        assert_eq!(smp_report(&good, 4), Ok(()));
-        let mut cut = good.clone();
-        cut.remove(2);
-        assert!(smp_report(&cut, 4).unwrap_err().contains("CPU 2"));
-        let mut el2 = good.clone();
-        el2[1] = "cpu 1      MPIDR 0x80000001 EL2 timer ok".into();
-        assert!(smp_report(&el2, 4).unwrap_err().contains("EL1"));
-        let mut late = good.clone();
-        late[3] = "cpu 3      MPIDR 0x80000003 EL1 timer late".into();
-        assert!(smp_report(&late, 4).is_err());
-        let mut wrong = good.clone();
-        wrong[2] = "cpu 2      MPIDR 0x80000003 EL1 timer ok".into();
-        assert!(smp_report(&wrong, 4).unwrap_err().contains("0x80000003"));
-        let mut no_probe = good.clone();
-        no_probe.remove(4);
-        assert!(smp_report(&no_probe, 4).unwrap_err().contains("sgi"));
-        let mut no_period = good.clone();
-        no_period.pop();
-        assert!(smp_report(&no_period, 4).unwrap_err().contains("qsbr"));
-        let mut no_lock = good.clone();
-        no_lock.remove(5);
-        assert!(smp_report(&no_lock, 4).unwrap_err().contains("obj"));
-        let mut early = good.clone();
-        early.rotate_right(1);
-        assert!(smp_report(&early, 4).unwrap_err().contains("before"));
-    }
-
-    /// `run --store` attaches the disk file of its image, named for the
-    /// image without its `.img`.
-    #[test]
-    fn the_disk_file_of_run_is_named_for_the_image() {
-        let file = store_path(Path::new("/x/boot-blk-probe.img"));
-        assert_eq!(file.file_name().unwrap(), "store-boot-blk-probe.img");
-        assert_eq!(file.parent().unwrap(), target_dir());
-        assert_eq!(STORE_BYTES, 536_870_912);
-    }
-
-    /// `cargo xtask run` boots VIRT; with `--hvf` it boots HVF_V3 only
-    /// where HVF runs and names the reason otherwise; other arguments are
-    /// refused.
-    #[test]
-    fn run_takes_hvf_only_where_it_runs() {
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let here = || Ok(());
-        let elsewhere = || Err("this is linux on x86_64".to_string());
-        let name = |m: Result<&qemu::Machine, String>| m.map(|m| m.name);
-        assert_eq!(name(run_machine(&args(&[]), here)), Ok(qemu::VIRT.name));
-        assert_eq!(
-            name(run_machine(&args(&[]), elsewhere)),
-            Ok(qemu::VIRT.name)
-        );
-        assert_eq!(
-            name(run_machine(&args(&["--hvf"]), here)),
-            Ok(qemu::HVF_V3.name)
-        );
-        let why = run_machine(&args(&["--hvf"]), elsewhere).map(drop);
-        assert!(why.is_err_and(|e| e.contains("this is linux on x86_64")));
-        for other in [&["--hfv"][..], &["--hvf", "--hvf"], &["-nographic"]] {
-            assert!(run_machine(&args(other), here).is_err(), "{other:?}");
-        }
-    }
-
-    /// The lines of a `crash uart` as a run of the normal build shows them:
-    /// a record the dead instance did not show before the fault line.
-    fn crash_run(decision: &str) -> Vec<String> {
-        [
-            "stafeto> crash uart",
-            CRASHING,
-            "init: services started",
-            "process fault: data abort from EL0 (EC 0x24) ESR=0x92000006 FAR=0x0 ELR=0x202a34",
-            &format!("init: uart ended: fault ESR=0x92000006 FAR=0x0 ELR=0x202a34; {decision}"),
-            UART_LINE,
-            RECONNECTED,
-        ]
-        .map(String::from)
-        .to_vec()
-    }
-
-    /// A driver that died with text in its ring (the console dialog's crash
-    /// right after a burst, before `settled`): its notice is cut and glued to
-    /// the kernel's line of the fault, and the shell's line of the crash never
-    /// came out. The judging names the missing line and does not pass it.
-    #[test]
-    fn a_crash_with_text_in_the_ring_is_not_passed() {
-        let run: Vec<String> = [
-            "stafeto> ",
-            "uart: log backlog peak 40 recoprocess fault: data abort from EL0 (EC 0x24) ESR=0x92000006 FAR=0x0 ELR=0x204630",
-            "init: uart ended: fault ESR=0x92000006 FAR=0x0 ELR=0x204630; restarts in 100 ms",
-            UART_LINE,
-            RECONNECTED,
-        ]
-        .map(String::from)
-        .to_vec();
-        let e = crash_lines(&run, "restarts in 100 ms").unwrap_err();
-        assert!(e.contains("0 lines of the shell's crashing"), "{e}");
-    }
-
-    /// Spec 13.6, 16.2: a `crash uart` passes with the kernel's line of the
-    /// fault and init's line with its decision, each once, and the lines
-    /// in their order; it fails with either line missing or twice, with
-    /// another decision or reason, or out of order.
-    #[test]
-    fn a_crash_shows_the_fault_and_the_restart_once() {
-        let run = crash_run("restarts in 200 ms");
-        assert_eq!(crash_lines(&run, "restarts in 200 ms"), Ok(()));
-        assert!(crash_lines(&run, "restarts in 100 ms").is_err());
-        for i in 1..run.len() {
-            let mut cut = run.clone();
-            cut.remove(i);
-            if i != 2 {
-                assert!(
-                    crash_lines(&cut, "restarts in 200 ms").is_err(),
-                    "without {i}"
-                );
-            }
-            let mut twice = run.clone();
-            twice.insert(i, run[i].clone());
-            if i != 2 && i != run.len() - 1 {
-                assert!(
-                    crash_lines(&twice, "restarts in 200 ms").is_err(),
-                    "{i} twice"
-                );
-            }
-        }
-        let mut swapped = run.clone();
-        swapped.swap(3, 4);
-        assert!(crash_lines(&swapped, "restarts in 200 ms").is_err());
-        let mut late = run.clone();
-        late.swap(5, 6);
-        assert!(crash_lines(&late, "restarts in 200 ms").is_err());
-        let mut exited = run.clone();
-        exited[4] = "init: uart ended: exit code 5; restarts in 200 ms".into();
-        assert!(crash_lines(&exited, "restarts in 200 ms").is_err());
-        let mut elsewhere = run.clone();
-        elsewhere[3] = elsewhere[3].replace("FAR=0x0", "FAR=0x8");
-        assert!(crash_lines(&elsewhere, "restarts in 200 ms").is_err());
-    }
-
-    /// Spec 13.4, 16.3: the fifth crash passes with the shell's lines, then
-    /// the fault and init's line with the mark of a broken service, each
-    /// once and in this order; it fails with either of the last missing or
-    /// before BROKEN, or with a new driver after it.
-    #[test]
-    fn a_broken_driver_shows_its_end_after_the_shell() {
-        let end = format!(
-            "init: uart ended: fault ESR=0x92000006 FAR=0x0 ELR=0x202a34; {}",
-            CRASH_DECISIONS[4]
-        );
-        let run: Vec<String> = [
-            "stafeto> crash uart",
-            CRASHING,
-            BROKEN,
-            "process fault: data abort from EL0 (EC 0x24) ESR=0x92000006 FAR=0x0 ELR=0x202a34",
-            &end,
-        ]
-        .map(String::from)
-        .to_vec();
-        assert_eq!(broken_lines(&run), Ok(()));
-        for i in 1..run.len() {
-            let mut cut = run.clone();
-            cut.remove(i);
-            assert!(broken_lines(&cut).is_err(), "without {i}");
-        }
-        let mut early = run.clone();
-        early.swap(2, 3);
-        assert!(broken_lines(&early).is_err());
-        let mut restarted = run.clone();
-        restarted.push(UART_LINE.into());
-        assert!(broken_lines(&restarted).is_err());
-    }
-
-    /// The drivers reach registers through arch::mmio and rt::mmio only
-    /// (spec 9): one `ldr` or `str` with the address in a register, which a
-    /// hypervisor emulates from the syndrome [G34]. `read_volatile` and
-    /// `write_volatile` may compile to a pair or a writeback, which stops
-    /// QEMU under HVF. Every file of the services and the programs is
-    /// checked, a new driver with them; the kernel's drivers and those of
-    /// the tests are listed.
-    #[test]
-    fn device_registers_go_through_mmio() {
-        let listed = [
-            "karch/src/gic.rs",
-            "kernel/src/console.rs",
-            "tests/init/src/devices.rs",
-            "tests/svc/src/device.rs",
-        ];
-        let mut files: Vec<PathBuf> = listed.iter().map(|f| root().join(f)).collect();
-        for dir in ["services", "apps"] {
-            rust_files(&root().join(dir), &mut files);
-        }
-        assert!(
-            files
-                .iter()
-                .any(|f| f.ends_with("services/uart/src/irq.rs")),
-            "the walk missed the UART driver"
-        );
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("a device file");
-            assert!(
-                !text.contains("read_volatile") && !text.contains("write_volatile"),
-                "{} reaches a register without mmio",
-                file.display()
-            );
-        }
-    }
-
-    /// The `.rs` files under `dir`, at any depth, into `files`; none for a
-    /// directory that is not there.
-    fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                rust_files(&path, files);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                files.push(path);
-            }
-        }
-    }
-
-    #[test]
-    fn probe_scratch_names_use_the_job_sequence() {
-        let src = root().join("xtask/src");
-        let mut files = Vec::new();
-        rust_files(&src, &mut files);
-        assert!(!files.is_empty());
-        let mut found = Vec::new();
-        for path in files {
-            let name = path.strip_prefix(&src).unwrap();
-            let text = std::fs::read_to_string(&path).unwrap();
-            let mut test_only = false;
-            let mut previous = "";
-            let mut function = "";
-            for (index, line) in text.lines().enumerate() {
-                // Tagged host fixtures in top-level test modules have their own names.
-                if previous == "#[cfg(test)]" && line.contains("mod ") && line.ends_with('{') {
-                    test_only = true;
-                } else if line == "}" {
-                    test_only = false;
-                    function = "";
-                }
-                previous = line;
-                if let Some((_, rest)) = line.split_once("fn ") {
-                    function = rest.split('(').next().unwrap();
-                }
-                if !test_only
-                    && line
-                        .split_whitespace()
-                        .collect::<String>()
-                        .contains(concat!("process::", "id("))
-                    && !matches!(
-                        (name.to_str().unwrap(), function),
-                        ("main.rs", "unique_id")
-                            | ("keys.rs", "temp_beside")
-                            | ("otel_live.rs", "run_name")
-                    )
-                {
-                    found.push(format!("{}:{} {function}", name.display(), index + 1));
-                }
-            }
-        }
-        assert!(found.is_empty(), "use crate::unique_id(): {found:?}");
-    }
-
-    /// Each access of arch::mmio and rt::mmio is one plain `ldr` or `str`
-    /// (or a byte of it) with the address in a register, with no writeback
-    /// and no pair, or the `dmb oshst` of `wmb` [G34]: a hypervisor
-    /// emulates only such an access from the syndrome.
-    #[test]
-    fn mmio_is_one_plain_load_or_store() {
-        let allowed = [
-            "ldr {v:w}, [{a}]",
-            "str {v:w}, [{a}]",
-            "ldrb {v:w}, [{a}]",
-            "strb {v:w}, [{a}]",
-            "ldrh {v:w}, [{a}]",
-            "strh {v:w}, [{a}]",
-            "ldr {v}, [{a}]",
-            "str {v}, [{a}]",
-            "dmb oshst",
-        ];
-        for file in ["karch/src/mmio.rs", "lib/rt/src/mmio.rs"] {
-            let text = std::fs::read_to_string(root().join(file)).expect("an mmio file");
-            let mut accesses = 0;
-            for line in text.lines().filter(|line| line.contains("asm!(")) {
-                // The template, and no second template after it.
-                let template = line
-                    .split_once("asm!(\"")
-                    .and_then(|(_, rest)| rest.split_once('"'))
-                    .filter(|(_, rest)| !rest.starts_with(", \""))
-                    .map(|(template, _)| template);
-                assert!(
-                    template.is_some_and(|t| allowed.contains(&t)),
-                    "{file}: {line}"
-                );
-                accesses += 1;
-            }
-            assert!(accesses > 0, "{file} has no access");
-        }
-    }
-
-    /// The LPI's line shares the prefix of the line's path and is passed
-    /// over; the ITS line passes below its bound and fails above it.
-    #[test]
-    fn the_lpi_and_its_lines_are_read_apart() {
-        let lines = [
-            "interrupt path ticks: lpi=900",
-            "interrupt path ticks: driver=1 bind=2 ack=3 portion=4",
-            "its command ticks: max=1200 long=0 commands=9",
-        ]
-        .map(String::from);
-        let ticks = ticks_of(&lines, "interrupt path", &INTERRUPT_PATH_ROWS);
-        assert_eq!(ticks, Ok(vec![1, 2, 3, 4]));
-        assert_eq!(check_its_segment("m", &lines), Ok(()));
-        assert_eq!(check_its_segment("m", &lines[..2]), Ok(()));
-        let long = [format!(
-            "its command ticks: max={} long=5 commands=9",
-            ITS_SEGMENT_MAX + 1
-        )];
-        assert!(check_its_segment("m", &long).is_err());
-    }
-
-    /// The round trip's line gives its six rows in order, and nothing else
-    /// passes for it.
-    #[test]
-    fn round_trip_line_gives_six_rows() {
-        let what = "ipc round trip";
-        let line = "ipc round trip ticks: null=1 switch=2 fast=3 slow=4 buffer=5 handles=6";
-        let lines = ["TEST fast_path_is_taken ok", line].map(String::from);
-        let ticks = ticks_of(&lines, what, &ROUND_TRIP_ROWS);
-        assert_eq!(ticks, Ok(vec![1, 2, 3, 4, 5, 6]));
-        for bad in [
-            "ipc round trip ticks: null=1 switch=2 fast=3 slow=4 buffer=5",
-            "ipc round trip ticks: null=1 switch=2 fast=3 slow=4 handles=5 buffer=6",
-            "ipc round trip ticks: null=x switch=2 fast=3 slow=4 buffer=5 handles=6",
-            "ipc round trip ticks: null=1 switch=2 fast=3 slow=4 buffer=5 handles=6 more=7",
-        ] {
-            let lines = [bad.to_string()];
-            assert!(ticks_of(&lines, what, &ROUND_TRIP_ROWS).is_err(), "{bad}");
-        }
-        assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
-    }
-
-    /// The line of the portions of memory objects gives its eighteen rows in
-    /// order, and the round trip's does not pass for it.
-    #[test]
-    fn memory_portions_line_gives_eighteen_rows() {
-        let what = "memory portions";
-        let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
-                    protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
-                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17 lazy_commit_worst=18";
-        let lines = [line.to_string()];
-        let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=18).collect()));
-        for bad in [
-            "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
-            "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",
-            "ipc round trip ticks: null=1 switch=2 fast=3 slow=4 buffer=5 handles=6",
-        ] {
-            let lines = [bad.to_string()];
-            assert!(
-                ticks_of(&lines, what, &MEMORY_PORTION_ROWS).is_err(),
-                "{bad}"
-            );
-        }
-    }
-
-    /// The guards of the paths of epoch 2 name the row and the excess.
-    #[test]
-    fn a_path_past_its_guard_fails_with_the_row_named() {
-        let null = |n| {
-            guard_margin(
-                "normal build",
-                &NORMAL_BUILD_ROWS,
-                &[n, 1, 1, 1, 1],
-                "null",
-                NULL_MAX,
-            )
-        };
-        assert_eq!(null(NULL_MAX), Ok(0));
-        assert_eq!(null(NULL_MAX - 4), Ok(4));
-        let error = null(NULL_MAX + 1).unwrap_err();
-        assert!(
-            error.contains(&format!("null={}", NULL_MAX + 1)) && error.contains("1 past"),
-            "{error}"
-        );
-        let mut teardown = [0; 10];
-        teardown[TEARDOWN_ROWS
-            .iter()
-            .position(|r| *r == "threads_ready")
-            .unwrap()] = THREADS_READY_MAX + 8;
-        let error = guard_margin(
-            "teardown portions",
-            &TEARDOWN_ROWS,
-            &teardown,
-            "threads_ready",
-            THREADS_READY_MAX,
-        )
-        .unwrap_err();
-        assert!(
-            error.contains(&format!("threads_ready={}", THREADS_READY_MAX + 8)),
-            "{error}"
-        );
-        assert!(guard_margin("x", &NORMAL_BUILD_ROWS, &[0; 5], "none", 1).is_err());
-    }
-
-    /// A guard with more room than its slack asks to be lowered; at the slack
-    /// it stays quiet.
-    #[test]
-    fn a_guard_with_much_room_asks_to_be_lowered() {
-        assert_eq!(
-            guard_lower_hint("NULL_MAX", 4, NULL_SLACK, NULL_MAX, NULL_KEEP),
-            None
-        );
-        assert_eq!(
-            guard_lower_hint("NULL_MAX", NULL_SLACK, NULL_SLACK, NULL_MAX, NULL_KEEP),
-            None
-        );
-        assert_eq!(
-            guard_lower_hint("NULL_MAX", 17, NULL_SLACK, NULL_MAX, NULL_KEEP),
-            Some(format!("lower NULL_MAX to {}", NULL_MAX - 13))
-        );
-        assert_eq!(
-            guard_lower_hint(
-                "THREADS_READY_MAX",
-                129,
-                THREADS_READY_SLACK,
-                THREADS_READY_MAX,
-                THREADS_READY_KEEP
-            ),
-            Some(format!(
-                "lower THREADS_READY_MAX to {}",
-                THREADS_READY_MAX - 129 + THREADS_READY_KEEP
-            ))
-        );
-        // S5 keeps 10 % above its measure: a measure 301 under the number
-        // (room 301) asks for the measure plus 279, which leaves room 279.
-        assert_eq!(
-            guard_lower_hint(
-                "S5_ICOUNT_MAX",
-                301,
-                S5_ICOUNT_SLACK,
-                S5_ICOUNT_MAX,
-                S5_ICOUNT_KEEP
-            ),
-            Some("lower S5_ICOUNT_MAX to 3041".to_owned())
-        );
-        assert_eq!(
-            guard_lower_hint(
-                "S5_ICOUNT_MAX",
-                300,
-                S5_ICOUNT_SLACK,
-                S5_ICOUNT_MAX,
-                S5_ICOUNT_KEEP
-            ),
-            None
-        );
-    }
-
-    /// B is the longest row of any line of portions or short calls, never
-    /// the count of threads and never a row of the round trip, which spans
-    /// two calls.
-    #[test]
-    fn a_suspension_number_past_the_kernel_bound_fails_the_parse_of_the_log() {
-        let log = |n: u64| {
-            vec![format!(
-                "suspension scopes ticks: control_stop_no_queue=33 control_stop_cancel=99 \
-                 pick_park_selected=80 control_continue=94 resume_portion=3731 longest_portion={n}"
-            )]
-        };
-        let margin = |n| {
-            let ticks = ticks_of(&log(n), "suspension scopes", &SUSPENSION_ROWS)?;
-            b_margin(
-                "t",
-                &[("suspension scopes", &SUSPENSION_ROWS[..], ticks)],
-                &["obj takes ticks: 1=100".to_owned()],
-            )
-        };
-        assert_eq!(margin(KERNEL_B_MAX), Ok((0, TERM_B - KERNEL_B_MAX)));
-        assert!(
-            margin(KERNEL_B_MAX + 1)
-                .unwrap_err()
-                .contains("past KERNEL_B_MAX")
-        );
-    }
-
-    /// Each take of OBJ in a stretch counts (N-1) holds: a short stretch
-    /// with two takes may pass B4_MAX where B with one does not, and a log
-    /// with no line of takes fails.
-    #[test]
-    fn b_4_counts_every_take_of_obj_in_a_stretch() {
-        let rows = |n: u64| {
-            let log = vec![format!(
-                "suspension scopes ticks: control_stop_no_queue=33 control_stop_cancel=99 \
-                 pick_park_selected=80 control_continue=94 resume_portion=3731 longest_portion={n}"
-            )];
-            ticks_of(&log, "suspension scopes", &SUSPENSION_ROWS).unwrap()
-        };
-        let margin = |takes: &[&str]| {
-            let lines: Vec<String> = takes.iter().map(|l| (*l).to_owned()).collect();
-            b_margin(
-                "t",
-                &[("suspension scopes", &SUSPENSION_ROWS[..], rows(10_000))],
-                &lines,
-            )
-        };
-        let fits = B4_MAX - 2 * 3 * OBJ_HOLD_MAX;
-        assert!(margin(&[&format!("obj takes ticks: 2={fits}")]).is_ok());
-        let over = margin(&[
-            "obj takes ticks: 0=5",
-            &format!("obj takes ticks: 2={}", fits + 1),
-        ]);
-        if B4_TAKES_ENFORCED {
-            assert!(over.unwrap_err().contains("2 * 3 * OBJ_HOLD_MAX"));
-        } else {
-            assert!(over.is_ok());
-        }
-        assert!(margin(&[]).unwrap_err().contains("no obj takes"));
-        assert_eq!(b_n(4, 7, &[(0, 9), (3, 1)]), (1 + 9 * OBJ_HOLD_MAX, 3, 1));
-    }
-
-    /// A stretch of any section (a call, the cleanup, the code of a test) that
-    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 55) that
-    /// holds it past CLEANUP_HOLD_MAX, fails and names the kind; the hold of
-    /// a call is OBJ_HOLD_MAX's business.
-    #[test]
-    fn a_stretch_takes_obj_once_and_a_portion_of_cleanup_holds_it_briefly() {
-        let check = |lines: &[&str]| {
-            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
-            check_cleanup_sections("t", &lines)
-        };
-        assert!(
-            check(&[
-                "obj takes of kind: 53 k=1 ticks=12138",
-                "obj takes of kind: 9 k=1 ticks=7936",
-                "obj hold kind ticks: 53=3800",
-                "obj hold kind ticks: 9=3900",
-            ])
-            .is_ok()
-        );
-        let err = check(&["obj takes of kind: 53 k=2 ticks=6232"]).unwrap_err();
-        assert!(
-            err.contains("teardown stage") && err.contains("kind 53"),
-            "{err}"
-        );
-        let err = check(&["obj takes of kind: 10 k=2 ticks=3106"]).unwrap_err();
-        assert!(
-            err.contains("MemUnmap") && err.contains("kind 10") && err.contains("2 times"),
-            "{err}"
-        );
-        let err = check(&["obj takes of kind: 0 k=3 ticks=3860"]).unwrap_err();
-        assert!(err.contains("the code of a test"), "{err}");
-        let err = check(&["obj hold kind ticks: 52=3801"]).unwrap_err();
-        assert!(
-            err.contains("clean memory") && err.contains("3801"),
-            "{err}"
-        );
-        assert!(check(&["obj hold kind ticks: 9=4000"]).is_ok());
-        assert!(check(&["obj takes of kind: x k=1 ticks=1"]).is_err());
-    }
-
-    #[test]
-    fn blocking_time_is_the_longest_row_but_threads() {
-        let line =
-            |what, rows: &'static [&'static str], ticks: &[u64]| (what, rows, ticks.to_vec());
-        let memory = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-        let timers = [1, 2, 3, 4];
-        let teardown = [5, 15, 1, 24, 42, 30, 20, 21, 7, 128];
-        let mut measured = vec![
-            line("ipc round trip", &ROUND_TRIP_ROWS, &[1, 2, 3, 4, 5, 99_999]),
-            line("memory portions", &MEMORY_PORTION_ROWS, &memory),
-            line("timer portions", &TIMER_PORTION_ROWS, &timers),
-            line("interrupt path", &INTERRUPT_PATH_ROWS, &[1, 2, 3, 4]),
-            line("device window", &WINDOW_ROWS, &[1, 2, 3, 0, 0, 0, 0]),
-            line("upcall", &UPCALL_ROWS, &[1, 2, 3, 4, 5]),
-            line("teardown portions", &TEARDOWN_ROWS, &teardown),
-        ];
-        assert_eq!(
-            blocking_time(&measured),
-            ("teardown portions", "teardown_threads", 42)
-        );
-        measured[6].2 = vec![5, 15, 1, 24, 18, 30, 20, 21, 7, 50_000];
-        assert_eq!(
-            blocking_time(&measured),
-            ("teardown portions", "child_threads", 30)
-        );
-        // The longest portion of any teardown is B as well.
-        measured[6].2[8] = 31;
-        assert_eq!(
-            blocking_time(&measured),
-            ("teardown portions", "teardown_any", 31)
-        );
-        measured[6].2[8] = 7;
-        // A memory portion above every teardown row is B.
-        measured[1].2[8] = 31;
-        assert_eq!(
-            blocking_time(&measured),
-            ("memory portions", "first_map", 31)
-        );
-        // So is the timer queue's, and a device window's.
-        measured[2].2[1] = 32;
-        assert_eq!(blocking_time(&measured), ("timer portions", "fire", 32));
-        measured[4].2[1] = 33;
-        assert_eq!(blocking_time(&measured), ("device window", "map", 33));
-        // An upcall call is a stretch of its own as well.
-        measured[5].2[4] = 34;
-        assert_eq!(blocking_time(&measured), ("upcall", "return", 34));
-    }
-
-    /// A child's panic is its place and its message on two whole lines, and
-    /// nothing else passes for it.
-    #[test]
-    fn child_panic_is_two_whole_lines() {
-        let place = format!("{CHILD_PANIC_AT}42:5:");
-        let good = [place.clone(), CHILD_PANIC.to_string()];
-        assert_eq!(child_panic_comes_whole(&good), Ok(()));
-        for bad in [
-            [place.clone(), format!("{CHILD_PANIC} more")],
-            [format!("{CHILD_PANIC_AT}42:"), CHILD_PANIC.to_string()],
-            [format!("{CHILD_PANIC_AT}42:5"), CHILD_PANIC.to_string()],
-            [CHILD_PANIC.to_string(), place.clone()],
-        ] {
-            assert!(child_panic_comes_whole(&bad).is_err(), "{bad:?}");
-        }
-    }
-
-    /// Runs end with PSCI SYSTEM_OFF on every machine (spec 14): the exit
-    /// through `hlt #0xf000`, an undefined instruction under HVF, is gone
-    /// from the kernel, the programs, xtask and the documents. The word is
-    /// built here so that this test finds neither its text nor its name.
-    #[test]
-    fn no_semihosting_left() {
-        let word = ["semi", "hosting"].concat();
-        let own_name = format!("fn no_{word}_left() {{");
-        let mut found: Vec<_> = texts(&[
-            "kernel",
-            "karch",
-            "kboot",
-            "kcore",
-            "lib",
-            "services",
-            "tests",
-            "xtask",
-            "docs",
-            "README.md",
-        ])
-        .into_iter()
-        .filter(|(_, text)| {
-            text.lines()
-                .any(|l| l.to_lowercase().contains(&word) && l.trim() != own_name)
-        })
-        .map(|(name, _)| name)
-        .collect();
-        found.sort();
-        assert!(found.is_empty(), "{word} in {found:?}");
-    }
-
-    /// The state of a thread's entry is its own: the CPU that runs the thread
-    /// changes it, with no lock (a request from another CPU reaches it by a
-    /// command that the owner executes, SMP stage 4). So no call that
-    /// changes it outside the kernel tests has `locked(` on its line or in
-    /// the six lines before it; `request`, which another thread makes,
-    /// runs under the lock of the objects.
-    #[test]
-    fn upcall_state_changes_of_a_thread_run_without_a_lock() {
-        let calls = [
-            ".bind(",
-            ".control(",
-            ".control_basic(",
-            ".take(",
-            ".fault(",
-            ".prepare(",
-            ".returned(",
-        ];
-        let mut locked = Vec::new();
-        let mut seen = 0;
-        let mut requests = 0;
-        for (name, text) in texts(&["kernel/src"]) {
-            if name.starts_with("kernel/src/ktest") {
-                continue;
-            }
-            let lines: Vec<_> = text.lines().collect();
-            for (n, line) in lines.iter().enumerate() {
-                let is_upcall = line.contains("upcall")
-                    || (n > 0 && lines[n - 1].trim_end().ends_with(".upcall"));
-                if !is_upcall {
-                    continue;
-                }
-                if line.contains(".request(") {
-                    requests += 1;
-                    let from = n.saturating_sub(12);
-                    assert!(
-                        lines[from..=n]
-                            .iter()
-                            .any(|l| l.contains("interrupt_if") || l.contains("locked(")),
-                        "a request of an entry outside the lock: {name}:{}",
-                        n + 1
-                    );
-                }
-                if !calls.iter().any(|c| line.contains(c)) {
-                    continue;
-                }
-                seen += 1;
-                let from = n.saturating_sub(6);
-                if lines[from..=n].iter().any(|l| l.contains("locked(")) {
-                    locked.push(format!("{name}:{}", n + 1));
-                }
-            }
-        }
-        assert!(
-            seen >= 7,
-            "the scan found {seen} calls, expected at least 7"
-        );
-        assert_eq!(requests, 1, "the scan found {requests} requests");
-        assert!(
-            locked.is_empty(),
-            "upcall state of a thread changed under a lock: {locked:?}"
-        );
-    }
-
-    /// The order of locks is in kernel/src/obj.rs: `OBJ`, then the ticket of
-    /// each CPU's cleanup queue, are the locks the CPUs share, and what a CPU
-    /// alone owns takes none. So outside the kernel tests no
-    /// `kcore::sync::Lock` guards kernel data, a ticket is only in obj.rs and
-    /// in `Local::queue_spin`, `Own` cells live only in `Local` (local.rs), and the
-    /// data `OBJ` guards are the five that the order names: a new lock or
-    /// datum has to change this list, and so decide its place in the order.
-    /// A timing line of a service inside a long line of posix-procs goes
-    /// out of it, and the rest of the line joins it again.
-    #[test]
-    fn a_service_line_inside_a_split_line_goes_back_out() {
-        let lines: Vec<String> = [
-            "posix-procs: names quota: process 1, quota 552 pages, used 513 pservice wait: 10 kind 64 29846 ticks of 31452",
-            "ages, remaining 39",
-            "posix-procs: steps done",
-        ]
-        .iter()
-        .map(|l| (*l).to_owned())
-        .collect();
-        assert_eq!(
-            qemu::rejoin_lines(&lines),
-            [
-                "service wait: 10 kind 64 29846 ticks of 31452",
-                "posix-procs: names quota: process 1, quota 552 pages, used 513 pages, remaining 39",
-                "posix-procs: steps done",
-            ]
-        );
-    }
-
-    /// A table line of a service inside the line of the reclamation commit of the names probe
-    /// (ci run of 19 November): the line goes back out, the probe's line is whole again, and the
-    /// check of the names lines reads it.
-    #[test]
-    fn a_table_line_inside_the_reclamation_line_goes_back_out() {
-        let whole = "posix-procs: names bounds reclaim: 32 nodes with pages, backlog 32 -> 33, pages 33 -> 32, commit 12488 ticks, 0 restarts";
-        let (head, tail) =
-            whole.split_at("posix-procs: names bounds reclaim: 32 nodes with pages, bac".len());
-        let table = "service table: 1 kind 28 9834 ticks detail 0 preempts 0";
-        let split: Vec<String> = [format!("{head}{table}"), tail.to_owned()].into();
-        assert_eq!(
-            qemu::rejoin_lines(&split),
-            [table.to_owned(), whole.to_owned()]
-        );
-        // The same with a line of the heartbeat.
-        let note =
-            "service heartbeat: a stale expiry, armed again (period 250000000 ns, priority 50)";
-        let split: Vec<String> = [format!("{head}{note}"), tail.to_owned()].into();
-        assert_eq!(
-            qemu::rejoin_lines(&split),
-            [note.to_owned(), whole.to_owned()]
-        );
-        // The names check reads the log with the line split.
-        let mut log = names_log(
-            "posix-procs: names volley: 16 processes of 7 threads, 112 renames, all done, the most repeats of JOBS_FULL of one thread 13, the most restarts of one rename 3, the longest rename 40000 ticks",
-        );
-        let at = log.iter().position(|l| l == whole).unwrap();
-        log.splice(at..=at, [format!("{head}{table}"), tail.to_owned()]);
-        let log = qemu::rejoin_lines(&log);
-        assert!(names_lines(&log).is_ok(), "{:?}", names_lines(&log));
-    }
-
-    /// The audit line of ramfs inside a long line of posix-procs goes out
-    /// of it as well (ci run 41463516603).
-    #[test]
-    fn an_audit_line_of_ramfs_inside_a_split_line_goes_back_out() {
-        let lines: Vec<String> = [
-            "posix-procs: names quota: process 8, quota 576 pages, used 294 pramfs: audit round 67",
-            "ages, remaining 282 pages, refused stack 1159168 bytes, eighth ordinary stack 65536 bytes",
-        ]
-        .iter()
-        .map(|l| (*l).to_owned())
-        .collect();
-        assert_eq!(
-            qemu::rejoin_lines(&lines),
-            [
-                "ramfs: audit round 67",
-                "posix-procs: names quota: process 8, quota 576 pages, used 294 pages, remaining 282 pages, refused stack 1159168 bytes, eighth ordinary stack 65536 bytes",
-            ]
-        );
-    }
-
-    /// The same for the long lines of the close tests of the lifetime probe.
-    #[test]
-    fn an_audit_line_of_ramfs_inside_a_line_of_the_close_tests_goes_back_out() {
-        let lines: Vec<String> = [
-            "RAM close event: exact replay, stale body, physical I/O andramfs: audit round 39",
-            " 32-reference birth cleanup ok, ticks=12",
-            "posix-procs: pending WAIT of a dead process leaves nothing in the service ok",
-        ]
-        .iter()
-        .map(|l| (*l).to_owned())
-        .collect();
-        assert_eq!(
-            qemu::rejoin_lines(&lines),
-            [
-                "ramfs: audit round 39",
-                "RAM close event: exact replay, stale body, physical I/O and 32-reference birth cleanup ok, ticks=12",
-                "posix-procs: pending WAIT of a dead process leaves nothing in the service ok",
-            ]
-        );
-    }
-
-    #[test]
-    fn locks_of_the_kernel_are_the_ones_the_order_names() {
-        // DEVICES and LPI_MAP: the MSI devices by DeviceID and the free LPIs
-        // (msi.rs, irq.rs).
-        const GUARDED: [&str; 7] = [
-            "FRAMES", "METADATA", "ROOTS", "ASIDS", "TOKENS", "DEVICES", "LPI_MAP",
-        ];
-        let mut found = Vec::new();
-        let mut guarded = Vec::new();
-        for (name, text) in texts(&["kernel/src"]) {
-            if name.starts_with("kernel/src/ktest") {
-                continue;
-            }
-            for (n, line) in text.lines().enumerate() {
-                let at = format!("{name}:{}", n + 1);
-                if line.contains("kcore::sync::Lock") || line.contains("Lock<") {
-                    found.push(format!("{at}: a kcore Lock"));
-                }
-                // The second lock of the order: the ticket of a CPU's cleanup
-                // queue (obj.rs).
-                let queue_lock = name == "kernel/src/local.rs" && line.contains("queue_spin");
-                // The third: ITS_LOCK of the ITS command queue, never taken
-                // with OBJ (arch/its.rs, obj.rs).
-                let its_lock = name == "kernel/src/arch/its.rs";
-                if name != "kernel/src/obj.rs"
-                    && line.contains("Ticket")
-                    && !queue_lock
-                    && !its_lock
-                {
-                    found.push(format!("{at}: a ticket outside obj.rs"));
-                }
-                if name != "kernel/src/local.rs" && line.contains("Own<") {
-                    found.push(format!("{at}: an Own cell outside local.rs"));
-                }
-                if line.starts_with("static ") && line.contains("Guarded<")
-                    || line.starts_with("pub static ") && line.contains("Guarded<")
-                {
-                    let datum = line
-                        .split("static ")
-                        .nth(1)
-                        .and_then(|rest| rest.split(':').next())
-                        .unwrap_or("")
-                        .trim()
-                        .to_owned();
-                    guarded.push(datum);
-                }
-            }
-        }
-        assert!(found.is_empty(), "locks the order does not name: {found:?}");
-        guarded.sort();
-        let mut expected: Vec<String> = GUARDED.iter().map(|s| (*s).to_owned()).collect();
-        expected.sort();
-        assert_eq!(guarded, expected, "data under OBJ are not the named ones");
-        let obj =
-            std::fs::read_to_string(workspace_root().unwrap().join("kernel/src/obj.rs")).unwrap();
-        assert!(
-            obj.contains("The order of locks is this module's"),
-            "the order of locks is not written in obj.rs"
-        );
-    }
-
-    /// The gate before EL0 is one atomic byte: the hot path reads it as a
-    /// hint and `park_selected` decides under the scheduler's lock, and each
-    /// change (suspend, continue, end) writes it with Release.
-    #[test]
-    fn process_gate_is_read_relaxed_and_written_release() {
-        let text = std::fs::read_to_string(root().join("kernel/src/process/control.rs"))
-            .expect("the file of process control");
-        let hot = text
-            .split("pub fn park_if_suspended")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .expect("park_if_suspended");
-        assert!(
-            hot.contains("gated(") && hot.contains("park_selected"),
-            "the hot read does not hand over to park_selected"
-        );
-        for write in [
-            "fetch_or(SUSPENDED, Ordering::Release)",
-            "fetch_and(!SUSPENDED, Ordering::Release)",
-            "fetch_or(ENDING, Ordering::Release)",
-        ] {
-            assert!(text.contains(write), "no {write}");
-        }
-        assert!(!text.contains("suspended: bool"));
-    }
-
-    /// The count of timers of the system checks its bound and counts in one
-    /// step (kcore::sync::Budget), and nothing reads it apart.
-    #[test]
-    fn system_timers_are_counted_in_one_step() {
-        let text = std::fs::read_to_string(root().join("kernel/src/timer.rs"))
-            .expect("the file of timers");
-        assert!(text.contains("CREATED.take(MAX_SYSTEM_TIMERS)"));
-        assert!(!text.contains("CREATED.load") && !text.contains("CREATED.count"));
-    }
-
-    /// The kernel tests wake their threads through timers of programs
-    /// (spec 10): the test builds keep no deadline of their own for the
-    /// kernel's timer to serve besides the programs' timers.
-    /// Two jobs of one probe family (a probe and its breaks write one image name) get different
-    /// files with the same content, and one lock serves one name only.
-    #[test]
-    fn two_jobs_of_one_image_name_boot_different_files() {
-        let shared = std::env::temp_dir().join(format!("stafeto-private-test-{}.img", unique_id()));
-        std::fs::write(&shared, b"image").unwrap();
-        let first = private_image("boot-family.img", &shared).unwrap();
-        let second = private_image("boot-family.img", &shared).unwrap();
-        assert_ne!(first, second);
-        assert_ne!(first, shared);
-        assert_eq!(std::fs::read(&first).unwrap(), b"image");
-        std::fs::write(&shared, b"other").unwrap();
-        assert_eq!(std::fs::read(&second).unwrap(), b"image");
-        assert!(Arc::ptr_eq(
-            &image_lock("boot-family.img"),
-            &image_lock("boot-family.img")
-        ));
-        assert!(!Arc::ptr_eq(
-            &image_lock("boot-family.img"),
-            &image_lock("boot-other.img")
-        ));
-        for f in [first, second, shared] {
-            let _ = std::fs::remove_file(f);
-        }
-    }
-
-    /// A job's private image and its directory of ELF files are removed when the job ends; those
-    /// of the cache stay until the run ends; a failed job keeps its own when asked to.
-    #[test]
-    fn private_images_go_when_their_job_ends() {
-        let dir = std::env::temp_dir().join(format!("stafeto-release-test-{}", unique_id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let make = |stem: &str| {
-            let image = dir.join(format!("{stem}.img"));
-            std::fs::write(&image, b"image").unwrap();
-            std::fs::create_dir_all(image.with_extension("")).unwrap();
-            std::fs::write(image.with_extension("").join("probe"), b"elf").unwrap();
-            image
-        };
-        let (own, cached) = (make("own"), make("cached"));
-        keep_for_release(&own);
-        cached_write(|| keep_for_release(&cached));
-        release_private_images(false);
-        assert!(!own.exists() && !own.with_extension("").exists());
-        assert!(cached.exists() && cached.with_extension("").join("probe").exists());
-        release_cached_private_images(false);
-        assert!(!cached.exists() && !cached.with_extension("").exists());
-        // Another thread's list is its own.
-        let other = make("other");
-        std::thread::scope(|s| {
-            s.spawn(|| keep_for_release(&other));
-        });
-        release_private_images(false);
-        assert!(other.exists());
-        std::thread::scope(|s| {
-            s.spawn(|| release_private_images(false));
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn kernel_tests_keep_no_deadline_of_their_own() {
-        let found: Vec<_> = texts(&["kernel/src"])
-            .into_iter()
-            .filter(|(name, text)| {
-                text.contains("el0::deadline")
-                    || (name.starts_with("kernel/src/ktest") && text.contains("fn deadline("))
-            })
-            .map(|(name, _)| name)
-            .collect();
-        assert!(found.is_empty(), "a test deadline in {found:?}");
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod process_repeat_tests {
@@ -22814,624 +20601,7 @@ mod workspace_root_tests {
 }
 
 #[cfg(test)]
-mod entropy_in_images_tests {
-    use super::*;
-
-    /// The program tables of the images, by name.
-    fn image_program_tables() -> Vec<(&'static str, &'static [ImageProgram])> {
-        let tables: &[(&str, &[ImageProgram])] = &[
-            ("blk_probe::PROGRAMS", &crate::blk_probe::PROGRAMS),
-            ("data_probe::PROGRAMS", &crate::data_probe::PROGRAMS),
-            ("display_probe::PROGRAMS", &crate::display_probe::PROGRAMS),
-            ("entropy::PROGRAMS", &crate::entropy::PROGRAMS),
-            ("entropy::SEED_PROGRAMS", &crate::entropy::SEED_PROGRAMS),
-            (
-                "entropy::SEED_BREAK_PROGRAMS",
-                &crate::entropy::SEED_BREAK_PROGRAMS,
-            ),
-            ("entropy::VZ_PROGRAMS", &crate::entropy::VZ_PROGRAMS),
-            ("comp_probe::PROGRAMS", &crate::comp_probe::PROGRAMS),
-            ("focus_probe::PROGRAMS", &crate::focus_probe::PROGRAMS),
-            ("focus_probe::WM_PROGRAMS", &crate::focus_probe::WM_PROGRAMS),
-            (
-                "focus_probe::WM_STEPS_PROGRAMS",
-                &crate::focus_probe::WM_STEPS_PROGRAMS,
-            ),
-            (
-                "focus_probe::STEPS_PROGRAMS",
-                &crate::focus_probe::STEPS_PROGRAMS,
-            ),
-            (
-                "comp_probe::STEPS_PROGRAMS",
-                &crate::comp_probe::STEPS_PROGRAMS,
-            ),
-            ("gpu_probe::PROGRAMS", &crate::gpu_probe::PROGRAMS),
-            (
-                "gpu_probe::STEPS_PROGRAMS",
-                &crate::gpu_probe::STEPS_PROGRAMS,
-            ),
-            ("input_probe::PROGRAMS", &crate::input_probe::PROGRAMS),
-            (
-                "input_probe::STEPS_PROGRAMS",
-                &crate::input_probe::STEPS_PROGRAMS,
-            ),
-            ("main::BOOT_PROGRAMS", &BOOT_PROGRAMS),
-            ("main::VZ_PROGRAMS", &VZ_PROGRAMS),
-            ("main::RTBENCH_PROGRAMS", &RTBENCH_PROGRAMS),
-            ("main::RTBENCH_POSIX_PROGRAMS", &RTBENCH_POSIX_PROGRAMS),
-            (
-                "main::RTBENCH_POSIX_VZ_PROGRAMS",
-                &RTBENCH_POSIX_VZ_PROGRAMS,
-            ),
-            ("main::EXT4RO_PROGRAMS", &EXT4RO_PROGRAMS),
-            ("main::RAMFS_PROGRAMS", &RAMFS_PROGRAMS),
-            ("main::SERVICE_BUDGET_PROGRAMS", &SERVICE_BUDGET_PROGRAMS),
-            (
-                "main::SERVICE_BUDGET_RAMFS_UNBOUND",
-                &SERVICE_BUDGET_RAMFS_UNBOUND,
-            ),
-            (
-                "main::SERVICE_BUDGET_PIPE_UNBOUND",
-                &SERVICE_BUDGET_PIPE_UNBOUND,
-            ),
-            (
-                "main::SERVICE_BUDGET_TTY_UNBOUND",
-                &SERVICE_BUDGET_TTY_UNBOUND,
-            ),
-            ("main::POSIX_FILES_PROGRAMS", &POSIX_FILES_PROGRAMS),
-            ("main::LOADER_ABORT_PROGRAMS", &LOADER_ABORT_PROGRAMS),
-            ("main::IMAGE_GATES_PROGRAMS", &IMAGE_GATES_PROGRAMS),
-            ("main::RAMFS_GC_PROGRAMS", &RAMFS_GC_PROGRAMS),
-            ("main::RAMFS_CLEANUP_PROGRAMS", &RAMFS_CLEANUP_PROGRAMS),
-            ("main::POSIX_ABI_PROGRAMS", &POSIX_ABI_PROGRAMS),
-            ("main::POSIX_ORPHAN_PROGRAMS", &POSIX_ORPHAN_PROGRAMS),
-            ("main::POSIX_THREAD_PROGRAMS", &POSIX_THREAD_PROGRAMS),
-            (
-                "main::POSIX_CANCEL_INPUT_PROGRAMS",
-                &POSIX_CANCEL_INPUT_PROGRAMS,
-            ),
-            ("main::VZ_WATCH_PROGRAMS", &VZ_WATCH_PROGRAMS),
-            ("main::VZ_EARLY_PROGRAMS", &VZ_EARLY_PROGRAMS),
-            ("main::RTBENCH_VZ_PROGRAMS", &RTBENCH_VZ_PROGRAMS),
-            (
-                "main::POSIX_VZ_CANCEL_INPUT_PROGRAMS",
-                &POSIX_VZ_CANCEL_INPUT_PROGRAMS,
-            ),
-            ("main::POSIX_SHARED_PROGRAMS", &POSIX_SHARED_PROGRAMS),
-            ("main::POSIX_TLS_PROGRAMS", &POSIX_TLS_PROGRAMS),
-            ("main::POSIX_INPUT_PROGRAMS", &POSIX_INPUT_PROGRAMS),
-            ("main::POSIX_VZ_INPUT_PROGRAMS", &POSIX_VZ_INPUT_PROGRAMS),
-            ("main::POSIX_TTY_PROGRAMS", &POSIX_TTY_PROGRAMS),
-            ("main::POSIX_TTY_STEPS_PROGRAMS", &POSIX_TTY_STEPS_PROGRAMS),
-            (
-                "main::POSIX_TTY_CONTROL_PROGRAMS",
-                &POSIX_TTY_CONTROL_PROGRAMS,
-            ),
-            ("main::POSIX_TTY_VZ_PROGRAMS", &POSIX_TTY_VZ_PROGRAMS),
-            ("main::POSIX_INTERRUPT_PROGRAMS", &POSIX_INTERRUPT_PROGRAMS),
-            (
-                "main::POSIX_VZ_INTERRUPT_PROGRAMS",
-                &POSIX_VZ_INTERRUPT_PROGRAMS,
-            ),
-            ("main::POSIX_VZ_THREAD_PROGRAMS", &POSIX_VZ_THREAD_PROGRAMS),
-            ("main::RELIBC_PROGRAMS", &RELIBC_PROGRAMS),
-            ("main::POSIX_PROCS_PROGRAMS", &POSIX_PROCS_PROGRAMS),
-            ("main::POSIX_LIFETIMES_PROGRAMS", &POSIX_LIFETIMES_PROGRAMS),
-            (
-                "main::POSIX_LOCK_LIFECYCLE_PROGRAMS",
-                &POSIX_LOCK_LIFECYCLE_PROGRAMS,
-            ),
-            ("main::POSIX_LOCK_CORE_PROGRAMS", &POSIX_LOCK_CORE_PROGRAMS),
-            ("main::POSIX_LOCK_PAGE_PROGRAMS", &POSIX_LOCK_PAGE_PROGRAMS),
-            ("main::POSIX_LOCK_FIFO_PROGRAMS", &POSIX_LOCK_FIFO_PROGRAMS),
-            ("main::POSIX_LOCK_RING_PROGRAMS", &POSIX_LOCK_RING_PROGRAMS),
-            ("main::POSIX_SHARES_PROGRAMS", &POSIX_SHARES_PROGRAMS),
-            (
-                "main::POSIX_SPAWN_CHURN_PROGRAMS",
-                &POSIX_SPAWN_CHURN_PROGRAMS,
-            ),
-            ("main::POSIX_MATH_PROGRAMS", &POSIX_MATH_PROGRAMS),
-            ("main::POSIX_PARK_PROGRAMS", &POSIX_PARK_PROGRAMS),
-            ("main::POSIX_FIFO_PROGRAMS", &POSIX_FIFO_PROGRAMS),
-            (
-                "main::POSIX_FIFO_STEPS_PROGRAMS",
-                &POSIX_FIFO_STEPS_PROGRAMS,
-            ),
-            ("main::POSIX_SYNC_PROGRAMS", &POSIX_SYNC_PROGRAMS),
-            ("main::POSIX_RESOURCES_PROGRAMS", &POSIX_RESOURCES_PROGRAMS),
-            ("main::POSIX_MAP_PROGRAMS", &POSIX_MAP_PROGRAMS),
-            ("main::POSIX_MAP_BIG_PROGRAMS", &POSIX_MAP_BIG_PROGRAMS),
-            ("main::POSIX_SO_PROGRAMS", &POSIX_SO_PROGRAMS),
-            ("main::POSIX_SO_STEPS_PROGRAMS", &POSIX_SO_STEPS_PROGRAMS),
-            ("main::POSIX_NAMES_PROGRAMS", &POSIX_NAMES_PROGRAMS),
-            (
-                "main::POSIX_NATIVE_SCOPE_PROGRAMS",
-                &POSIX_NATIVE_SCOPE_PROGRAMS,
-            ),
-            (
-                "main::POSIX_VZ_NATIVE_SCOPE_PROGRAMS",
-                &POSIX_VZ_NATIVE_SCOPE_PROGRAMS,
-            ),
-            ("main::POSIX_STEPS_PROGRAMS", &POSIX_STEPS_PROGRAMS),
-            (
-                "main::POSIX_STEPS_GRID_PROGRAMS",
-                &POSIX_STEPS_GRID_PROGRAMS,
-            ),
-            ("main::RELIBC_THREADS_PROGRAMS", &RELIBC_THREADS_PROGRAMS),
-            ("main::BUSYBOX_PROGRAMS", &BUSYBOX_PROGRAMS),
-            ("main::ASH_PROGRAMS", &ASH_PROGRAMS),
-            ("main::SHELL_SERVICES", &SHELL_SERVICES),
-            ("main::SHELL_SERVICES_LAST", &SHELL_SERVICES_LAST),
-            ("main::TTY_PROGRAMS", &TTY_PROGRAMS),
-            ("main::TTY_STEPS_PROGRAMS", &TTY_STEPS_PROGRAMS),
-            ("main::TTY_VZ_PROGRAMS", &TTY_VZ_PROGRAMS),
-            ("main::LS_PROGRAMS", &LS_PROGRAMS),
-            ("main::TEST_PROGRAMS", &TEST_PROGRAMS),
-            ("main::TEST_PLACE_LATE_PROGRAMS", &TEST_PLACE_LATE_PROGRAMS),
-            ("main::TEST_TIMER_LOW_PROGRAMS", &TEST_TIMER_LOW_PROGRAMS),
-            ("main::SVC_PROGRAMS", &SVC_PROGRAMS),
-            ("main::CYCLE_PROGRAMS", &CYCLE_PROGRAMS),
-            ("main::CEILING_PROGRAMS", &CEILING_PROGRAMS),
-            ("main::END_OFF_PROGRAMS", &END_OFF_PROGRAMS),
-            ("main::END_RESET_PROGRAMS", &END_RESET_PROGRAMS),
-            ("main::POWER_BUTTON_PROGRAMS", &POWER_BUTTON_PROGRAMS),
-            ("posix_fdx::PROGRAMS", &crate::posix_fdx::PROGRAMS),
-            ("wl_pair::PROGRAMS", &crate::wl_pair::PROGRAMS),
-            ("wl_pair::PROGRAMS_FILE", &crate::wl_pair::PROGRAMS_FILE),
-            (
-                "posix_fdx::PROGRAMS_STEPS",
-                &crate::posix_fdx::PROGRAMS_STEPS,
-            ),
-            ("main::SOCK_PROGRAMS", &SOCK_PROGRAMS),
-            ("main::SOCK_PROGRAMS_STEPS", &SOCK_PROGRAMS_STEPS),
-            ("main::IPC_PROGRAMS", &IPC_PROGRAMS),
-            ("main::IPC_PROGRAMS_STEPS", &IPC_PROGRAMS_STEPS),
-            ("net_probe::PROGRAMS", &crate::net_probe::PROGRAMS),
-            ("net_probe::ITS_PROGRAMS", &crate::net_probe::ITS_PROGRAMS),
-            ("net_probe::TWO_PROGRAMS", &crate::net_probe::TWO_PROGRAMS),
-            (
-                "net_probe::TWO_STEPS_PROGRAMS",
-                &crate::net_probe::TWO_STEPS_PROGRAMS,
-            ),
-            (
-                "net_probe::STEPS_PROGRAMS",
-                &crate::net_probe::STEPS_PROGRAMS,
-            ),
-            ("pkg_slot::PROGRAMS", &crate::pkg_slot::PROGRAMS),
-            ("pkg_slot::BREAK_PROGRAMS", &crate::pkg_slot::BREAK_PROGRAMS),
-            ("posix_display::PROGRAMS", &crate::posix_display::PROGRAMS),
-            ("data_posix::PROGRAMS", &crate::data_posix::PROGRAMS),
-            (
-                "layer_names::programs",
-                Box::leak(crate::layer_names::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_load::programs",
-                Box::leak(crate::layer_load::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_restart::programs",
-                Box::leak(crate::layer_restart::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_steps::programs",
-                Box::leak(crate::layer_steps::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_posix::programs",
-                Box::leak(crate::layer_posix::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_posix::ash_programs",
-                Box::leak(crate::layer_posix::plain_ash_programs().into_boxed_slice()),
-            ),
-            ("posix_window::PROGRAMS", &crate::posix_window::PROGRAMS),
-            ("window_so::PROGRAMS", &crate::window_so::PROGRAMS),
-            ("window_so::POLL_PROGRAMS", &crate::window_so::POLL_PROGRAMS),
-            ("desk::PROGRAMS", &crate::desk::PROGRAMS),
-            ("cxx_probe::PROGRAMS", &crate::cxx_probe::PROGRAMS),
-            ("gles_pbuffer::PROGRAMS", &crate::gles_pbuffer::PROGRAMS),
-            ("deqp::PROGRAMS", &crate::deqp::PROGRAMS),
-            ("deqp::PROGRAMS_GLES2", &crate::deqp::PROGRAMS_GLES2),
-            ("deqp::PROGRAMS_GLES3", &crate::deqp::PROGRAMS_GLES3),
-            ("deqp::PROGRAMS_GLES31", &crate::deqp::PROGRAMS_GLES31),
-            ("gles_window::PROGRAMS", &crate::gles_window::PROGRAMS),
-            ("gles_probe::PROGRAMS", &crate::gles_probe::PROGRAMS),
-            (
-                "gles_probe::STEPS_PROGRAMS",
-                &crate::gles_probe::STEPS_PROGRAMS,
-            ),
-            ("wfd::PROGRAMS", &crate::wfd::PROGRAMS),
-            ("wfd::STEPS_PROGRAMS", &crate::wfd::STEPS_PROGRAMS),
-            ("store_probe::PROGRAMS", &crate::store_probe::PROGRAMS),
-            // The images whose lists are built at run time, EC2's among them.
-            ("main::shell_programs", shell_programs()),
-            ("main::aws_programs", aws_programs()),
-            ("net::programs", crate::net::programs()),
-            ("net::its_programs", crate::net::its_programs()),
-            ("net::vz_programs(one)", crate::net::vz_programs(false)),
-            ("net::vz_programs(two)", crate::net::vz_programs(true)),
-            (
-                "net::vz_steps_programs(one)",
-                crate::net::vz_steps_programs(false),
-            ),
-            (
-                "net::vz_steps_programs(two)",
-                crate::net::vz_steps_programs(true),
-            ),
-            ("doom::programs", crate::doom::programs()),
-            ("doom::steps_programs", crate::doom::steps_programs()),
-            (
-                "nginx_probe::steps_programs",
-                crate::nginx_probe::steps_programs(),
-            ),
-        ];
-        tables.to_vec()
-    }
-
-    /// "Posix means entropy": an image that starts a program on relibc has the
-    /// entropy service, since the start of such a program takes its stack
-    /// canary from it and ends without one.
-    #[test]
-    fn an_image_with_a_program_on_relibc_has_the_entropy_service() {
-        let tables = image_program_tables();
-        let root = root();
-        assert!(
-            relibc_packages(&root).unwrap().len() > 10,
-            "the packages on relibc were not found"
-        );
-        let lacking: Vec<String> = tables
-            .iter()
-            .filter_map(|(name, programs)| {
-                without_entropy(&root, programs)
-                    .unwrap()
-                    .map(|p| format!("{name}: {p}"))
-            })
-            .collect();
-        assert!(lacking.is_empty(), "no entropy service: {lacking:#?}");
-    }
-
-    /// A POSIX process of an init table takes its stack canary from AT_RANDOM,
-    /// or, where the loader gave none, from a blocking `getrandom`, and ends if
-    /// it has neither: when the program of the record links relibc (it depends
-    /// on posix-crt, or its build script names relibc) the record connects to
-    /// the entropy service. The program's package comes from the program tables
-    /// of the images; a program that no table names is taken to be on relibc.
-    #[test]
-    fn a_posix_process_connects_to_the_entropy_service() {
-        use init::table::{ALL_TABLES, aws, pkg};
-        let root = root();
-        let relibc = relibc_packages(&root).unwrap();
-        assert!(relibc.len() > 10, "the packages on relibc were not found");
-        let images = image_program_tables();
-        let package_of = |program: &str| {
-            images
-                .iter()
-                .flat_map(|(_, programs)| programs.iter())
-                .find(|p| p.0 == program)
-                .map(|p| p.1)
-        };
-        let mut lacking = Vec::new();
-        let tables = ALL_TABLES.iter().copied().chain([
-            aws::TABLE,
-            pkg::PKG_SLOT_TABLE,
-            pkg::STORE_PROBE_TABLE,
-            pkg::INIT_WAIT_TABLE,
-        ]);
-        for (index, table) in tables.enumerate() {
-            for r in table.iter().filter(|r| r.connects.contains(&"posix")) {
-                let on_relibc = package_of(r.program)
-                    .map(|package| relibc.iter().any(|name| name == package))
-                    .unwrap_or(true);
-                if on_relibc && !r.connects.contains(&"entropy") {
-                    lacking.push(format!("table {index}: {} ({})", r.name, r.program));
-                }
-            }
-        }
-        assert!(lacking.is_empty(), "no entropy service: {lacking:#?}");
-    }
-
-    /// The features of the first `nvme-blk` of a list that has any: the disk service of the data
-    /// volume ships with none. `crash` gives a client the method that ends the service, and each
-    /// `break-*` feature is a fault built in on purpose for a probe (`break-nvme-identity` makes
-    /// the check of the volume's identity always pass).
-    fn nvme_blk_features(programs: &[ImageProgram]) -> Option<&'static [&'static str]> {
-        programs
-            .iter()
-            .find(|p| p.1 == "nvme-blk" && !p.3.is_empty())
-            .map(|p| p.3)
-    }
-
-    #[test]
-    fn no_shipped_image_builds_nvme_blk_with_a_crash_or_a_break_feature() {
-        let shipped: [(&str, &[ImageProgram]); 4] = [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("shell_programs", shell_programs()),
-            ("doom::programs", crate::doom::programs()),
-        ];
-        for (name, programs) in shipped {
-            assert_eq!(nvme_blk_features(programs), None, "{name}");
-        }
-        for (name, programs) in [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-        ] {
-            for program in ["nvme-blk", "datafsd", "datakey", "power"] {
-                assert!(
-                    programs.iter().any(|p| p.1 == program),
-                    "{name} has no {program}"
-                );
-            }
-        }
-        // The check sees a build with a fault.
-        let crashing = [("nvme-blk", "nvme-blk", 0, &["crash"][..])];
-        assert_eq!(nvme_blk_features(&crashing), Some(&["crash"][..]));
-        let broken = [("nvme-blk", "nvme-blk", 0, &["break-nvme-identity"][..])];
-        assert!(nvme_blk_features(&broken).is_some());
-    }
-
-    /// Whether a feature of a program of a shipped image is built for a probe: `probe-*` hooks (the
-    /// service ends or changes behaviour on a name), `break-*` faults, `crash` and the `phase-*`
-    /// roles of a probe.
-    fn is_probe_feature(feature: &str) -> bool {
-        feature.starts_with("probe-")
-            || feature.starts_with("break-")
-            || feature.starts_with("phase-")
-            || feature == "crash"
-    }
-
-    /// The probe features of the programs of a list, as `program feature`.
-    fn probe_features(programs: &[ImageProgram]) -> Vec<String> {
-        programs
-            .iter()
-            .flat_map(|p| {
-                p.3.iter()
-                    .filter(|f| is_probe_feature(f))
-                    .map(move |f| format!("{} {f}", p.0))
-            })
-            .collect()
-    }
-
-    /// `probe-restart` of the layer service and the data file service lets any program end the
-    /// service by making a name that ends in `.die-after`, and `break-resend-all` of the C library
-    /// is a fault: no shipped image has a probe, break or crash feature in any program, and
-    /// `libc.so` (the features of `tools/layer-features.txt`) has none either.
-    #[test]
-    fn no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature() {
-        let shipped: [(&str, Vec<ImageProgram>); 8] = [
-            ("aws_programs", aws_programs().to_vec()),
-            ("aws_qemu_programs", aws_qemu_programs().to_vec()),
-            ("shell_programs", shell_programs().to_vec()),
-            ("doom::programs", crate::doom::programs().to_vec()),
-            ("aws_program_list layered", aws_program_list(true, false)),
-            ("aws_program_list plain", aws_program_list(false, false)),
-            (
-                "aws_qemu_program_list layered",
-                aws_qemu_program_list(true, false),
-            ),
-            (
-                "aws_qemu_program_list plain",
-                aws_qemu_program_list(false, false),
-            ),
-        ];
-        for (name, programs) in &shipped {
-            assert_eq!(probe_features(programs), Vec::<String>::new(), "{name}");
-        }
-        let libc = std::fs::read_to_string(root().join("tools/layer-features.txt")).unwrap();
-        let libc: Vec<&str> = libc.trim().split(',').collect();
-        assert!(libc.contains(&"layer"));
-        assert!(
-            !libc.iter().any(|f| is_probe_feature(f)),
-            "libc.so features: {libc:?}"
-        );
-        // The check sees each kind of feature, for the two services that end on a name and for the
-        // C library.
-        for (program, feature) in [
-            ("layerd", "probe-restart"),
-            ("datafsd", "probe-restart"),
-            ("datafsd", "probe-pred-check"),
-            ("layerd", "break-layerd-epoch"),
-            ("layer", "break-layer-check-exit"),
-            ("nvme-blk", "crash"),
-            ("layer-posix", "phase-restart"),
-            ("layer-posix", "break-resend-all"),
-            ("layer-posix", "break-restart-eintr"),
-            ("layer-posix", "break-restart-no-firm"),
-            ("layer-posix", "break-session-description-look"),
-        ] {
-            let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-            let list = [("x", program, 0, features)];
-            assert_eq!(probe_features(&list).len(), 1, "{program} {feature}");
-        }
-    }
-
-    /// The features of init in a list of programs.
-    fn init_features(programs: &[ImageProgram]) -> &'static [&'static str] {
-        programs
-            .iter()
-            .find(|p| p.1 == "init")
-            .map_or(&[][..], |p| p.3)
-    }
-
-    /// Every image that ships, or that the release has, arms the watchdog: those of the lists
-    /// below, without a line of their own.
-    #[test]
-    fn every_image_that_ships_arms_the_watchdog() {
-        let shipped: [(&str, &[ImageProgram]); 7] = [
-            ("BOOT_PROGRAMS", &BOOT_PROGRAMS),
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("aws_vpn::PROGRAMS", &crate::aws::vpn_image::PROGRAMS),
-            (
-                "base_image::programs",
-                crate::base_image::programs(crate::base_image::BASE_IMAGE),
-            ),
-            (
-                "base_image::memory_programs",
-                crate::base_image::memory_programs(),
-            ),
-            ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
-        ];
-        for (name, programs) in shipped {
-            assert!(
-                crate::armed::is_armed(&crate::armed::arm(programs)),
-                "{name}: {:?}",
-                init_features(programs)
-            );
-        }
-        // The probes of the kernel's end and of the tables arm nothing.
-        for features in [
-            &["end-panic"][..],
-            &["wdog-arm-hang"],
-            &["table-never-policy", "never-policy-probe"],
-            &["table-svc"],
-            &["table-busybox-dialog"],
-        ] {
-            assert!(!crate::armed::ships(features), "{features:?}");
-        }
-    }
-
-    /// The features of init that belong to probes alone: the short silence before a reset, the
-    /// tables of the probes of the watchdog and each `break-*`.
-    fn is_probe_feature_of_init(feature: &str) -> bool {
-        feature == "never-policy-probe"
-            || feature == "table-never-policy"
-            || feature == "table-late-connect"
-            || feature.starts_with("break-")
-    }
-
-    #[test]
-    fn no_shipped_image_builds_init_with_a_probe_feature() {
-        let shipped: [(&str, &[ImageProgram]); 4] = [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("shell_programs", shell_programs()),
-            ("doom::programs", crate::doom::programs()),
-        ];
-        for (name, programs) in shipped {
-            let found: Vec<&&str> = init_features(programs)
-                .iter()
-                .filter(|f| is_probe_feature_of_init(f))
-                .collect();
-            assert!(found.is_empty(), "{name}: {found:?}");
-        }
-        // The check sees the probe features.
-        let probe = [(
-            "init",
-            "init",
-            0,
-            &["table-never-policy", "never-policy-probe"][..],
-        )];
-        assert_eq!(
-            init_features(&probe)
-                .iter()
-                .filter(|f| is_probe_feature_of_init(f))
-                .count(),
-            2
-        );
-        assert!(is_probe_feature_of_init("break-watch-through-connect"));
-        assert!(!is_probe_feature_of_init("table-aws"));
-    }
-
-    /// A failing `cargo tree` gives an error.
-    #[test]
-    fn the_packages_on_relibc_fail_loudly_when_cargo_tree_does() {
-        assert!(relibc_packages(Path::new("/nonexistent-workspace")).is_err());
-        let dir = std::env::temp_dir();
-        assert!(without_entropy(&dir, &[("hello", "relibc-hello", 0, &[][..])]).is_err());
-    }
-
-    #[test]
-    fn an_image_without_the_entropy_service_is_refused() {
-        let root = root();
-        let with = [
-            ("init", "init", 0, &[][..]),
-            ("hello", "relibc-hello", 0, &[][..]),
-            ("entropy", "entropy", 0, &[][..]),
-        ];
-        assert_eq!(without_entropy(&root, &with), Ok(None));
-        let without = &with[..2];
-        assert_eq!(without_entropy(&root, without), Ok(Some("relibc-hello")));
-        // A program of Rust alone needs none.
-        assert_eq!(without_entropy(&root, &with[..1]), Ok(None));
-    }
-
-    #[test]
-    fn another_screen_is_for_the_commands_made_to_follow_it() {
-        use proto_gpu::Mode;
-        // The default mode runs every command; another mode only the commands of
-        // `SCREEN_AWARE`, which a probe that has 640 by 400 in its lines must not be given.
-        for command in [
-            "doom-probe",
-            "desk-probe",
-            "gles-probe",
-            "",
-            "gpu-probe",
-            "comp-probe",
-        ] {
-            assert_eq!(screen_allowed(command, Mode::DEFAULT), Ok(()), "{command}");
-        }
-        for command in SCREEN_AWARE {
-            assert_eq!(
-                screen_allowed(command, Mode::new(1024, 768)),
-                Ok(()),
-                "{command}"
-            );
-        }
-        let refused = screen_allowed("desk-probe", Mode::new(1024, 768)).unwrap_err();
-        assert!(
-            refused.contains("default screen of 640x400 only"),
-            "{refused}"
-        );
-        for command in SCREEN_AWARE {
-            assert!(refused.contains(command), "{refused}");
-        }
-        // `--screen` is taken out of the arguments wherever it stands and its value is checked.
-        let mut args: Vec<String> = ["frame-probe", "--screen"].map(String::from).to_vec();
-        assert!(
-            take_screen_option(&mut args)
-                .unwrap_err()
-                .contains("takes WIDTHxHEIGHT")
-        );
-    }
-
-    #[test]
-    fn the_image_of_a_large_screen_has_the_init_with_the_large_buffers_and_the_files_of_its_image()
-    {
-        const PROGRAMS: &[ImageProgram] = &[
-            ("init", "init", 0, &["table-gpu"]),
-            ("virtio-gpu", "virtio-gpu", 0, &[]),
-        ];
-        let (name, programs) = large_image("boot-gpu.img", PROGRAMS);
-        assert_eq!(name, "boot-gpu-large.img");
-        assert_eq!(programs[0].3, ["table-gpu", "screen-large"]);
-        assert_eq!(programs[1], PROGRAMS[1]);
-        // Once for a name.
-        assert!(std::ptr::eq(
-            large_image("boot-gpu.img", PROGRAMS).1,
-            programs
-        ));
-        // The files and the packages are those of the image it is made from.
-        assert_eq!(rootfs::twin(name), "boot-gpu.img");
-        assert_eq!(rootfs::twin("boot-gpu.img"), "boot-gpu.img");
-        assert_eq!(
-            rootfs::large_name("boot-display.img"),
-            "boot-display-large.img"
-        );
-        // Only a screen above 256 pages asks for it.
-        assert_eq!(qemu::SHIPPED_SCREEN_PAGES, 256);
-        assert!(proto_gpu::Mode::DEFAULT.pages() <= qemu::SHIPPED_SCREEN_PAGES);
-        assert!(qemu::with_screen(
-            proto_gpu::Mode::new(800, 600),
-            qemu::needs_large_buffers
-        ));
-        assert!(!qemu::with_screen(
-            proto_gpu::Mode::new(480, 480),
-            qemu::needs_large_buffers
-        ));
-    }
-}
+mod entropy_in_images_tests;
 
 #[cfg(test)]
 mod lint_tests {

@@ -39,7 +39,7 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// it off the CPU while it was ready in x7.
 /// CHANNEL takes a channel's handle, a labelled copy too, and returns
 /// abi::ChannelInfo in x1-x4; IRQ an interrupt binding's and returns
-/// abi::IrqInfo in x1-x8; MSI_DEVICE an MSI device's and returns
+/// abi::IrqInfo in x1-x9; MSI_DEVICE an MSI device's and returns
 /// abi::MsiInfo in x1-x3; BUDGET a time budget's and returns
 /// abi::BudgetInfo in x1-x8 (any right, none needed).
 ///
@@ -93,12 +93,59 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_DMA_PAGES => dma_pages(thread, a),
         abi::INFO_MEMORY_PRESENT => memory_present(thread, a),
         abi::INFO_MSI => msi_machine(thread, a),
+        abi::INFO_DEBUG_EVENT => debug_event(thread, a),
+        abi::INFO_DEBUG_THREAD => debug_thread(thread, a),
+        abi::INFO_DEBUG_MAPPING => debug_mapping(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_PROCESS_SERIAL => process_serial(thread, a),
         _ => Err(Error::InvalidArgs),
     }
+}
+
+/// DEBUG_EVENT: x2 reserved; the session's event and state.
+fn debug_event(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    reserved_arg(a[2])?;
+    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    Ok(Values::new(&crate::debug::event(s).to_words()))
+}
+
+/// DEBUG_THREAD: the thread of the debugged process with the smallest number
+/// past x2. O(1): the list of threads has at most abi::MAX_THREADS.
+fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    let target = crate::debug::target(s);
+    let Some((n, t)) = process::next_thread(target, a[2]) else {
+        return Ok(Values::new(&[0; 6]));
+    };
+    let (info, ..) = thread::info(t);
+    Ok(Values::new(&[
+        n,
+        info.state.code(),
+        info.priority.into(),
+        thread::cpu_of(t) as u64,
+        0,
+        0,
+    ]))
+}
+
+/// DEBUG_MAPPING: the first mapping of the debugged process that ends past
+/// x2. O(1): the table has abi::MAX_MAPPINGS entries.
+fn debug_mapping(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    let found = process::next_mapping(crate::debug::target(s), a[2]);
+    let words = found.map_or([0; 6], |(start, pages, access, object)| {
+        let kind = if memory::is_window(object) || memory::is_write_combined(object) {
+            abi::DEBUG_DEVICE
+        } else if memory::is_lazy(object) {
+            abi::DEBUG_LAZY
+        } else {
+            abi::DEBUG_MEMORY
+        };
+        [start, pages, access as u64, kind, 0, 0]
+    });
+    Ok(Values::new(&words))
 }
 
 /// PROCESS_STATE: x2 reserved; the process's state words.
@@ -466,7 +513,7 @@ fn cpu_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         idle,
         system,
         crate::arch::cpu::this().index() as u64,
-        u64::from(process::cpus(super::caller(thread))),
+        process::cpus(super::caller(thread)),
     ]))
 }
 

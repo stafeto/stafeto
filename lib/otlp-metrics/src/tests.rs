@@ -167,7 +167,7 @@ fn now(mono: u64) -> Now {
 }
 
 fn run(state: &mut State, at: u64, s: &Snapshot) -> Vec<u8> {
-    let mut out = [0; 16384];
+    let mut out = [0; 32 * 1024];
     let own = core::array::from_fn(|i| i as u64);
     let n = encode(&mut out, RESOURCE, state, now(at), s, &own).unwrap();
     out[..n].to_vec()
@@ -311,14 +311,14 @@ fn starts_hold_and_counters_never_go_back() {
 #[test]
 fn the_largest_request_fits_and_a_small_buffer_changes_nothing() {
     let body = run(&mut State::default(), 100 * SECOND, &snapshot(CPUS));
-    assert!(body.len() <= 16384, "{}", body.len());
+    assert!(body.len() <= 32 * 1024, "{}", body.len());
     std::println!(
-        "bodies: {} bytes with 2 CPUs, {} with 8",
+        "bodies: {} bytes with 2 CPUs, {} with {CPUS}",
         run(&mut State::default(), 100 * SECOND, &snapshot(2)).len(),
         body.len()
     );
     let mut state = State::default();
-    let mut out = [0; 16384];
+    let mut out = [0; 32 * 1024];
     let own = [0; names::OWN.len()];
     let s = snapshot(CPUS);
     assert_eq!(

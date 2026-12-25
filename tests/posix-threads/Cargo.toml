@@ -19,6 +19,12 @@ break-stat-limit-retry = ["posix-abi/break-stat-limit-retry"]
 # Deliberate breaks of the placement of threads (`cargo xtask posix-threads-spread-breaks`).
 break-threads-stay = ["posix-abi/break-threads-stay"]
 break-realtime-turns = ["posix-abi/break-realtime-turns"]
+# Deliberate breaks (`cargo xtask posix-threads-handler-breaks`): a wait forgets a handler that ran
+# before it blocked.
+break-suspend-late-handled = ["posix-abi/break-suspend-late-handled"]
+break-sleep-late-handled = ["posix-abi/break-sleep-late-handled"]
+break-timerfd-late-restart = ["posix-abi/break-timerfd-late-restart"]
+break-signalfd-late-restart = ["posix-abi/break-signalfd-late-restart"]
 
 [dependencies]
 posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
