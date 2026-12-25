@@ -23,7 +23,7 @@ How to read it:
 | [service-budgets](#service-budgets) | probe and break |
 | [budget-journal](#budget-journal) | probe and break |
 | [response-analysis](#response-analysis) | probe and break |
-| [switch-response](#switch-response) | probe and break |
+| [switch-response](#switch-response) | **the probe fails** |
 | [switch-frame-wait](#switch-frame-wait) | **no evidence yet** |
 | [service-steps](#service-steps) | probe, no break |
 | [data-step](#data-step) | probe and break |
@@ -164,12 +164,15 @@ The levels of the services form one map with a response-time analysis; the netwo
 The periodic thread of the network switch above the services answers within its period under the load of programs, as measured in QEMU.
 
 - Claimed in: [docs/levels.md](levels.md), "What was measured in QEMU".
-- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; a measurement with no gate.
+- **The probe fails at present**: [#1310](https://github.com/stafeto/stafeto/issues/1310).
+- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
-- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. These runs do not remove the miss that the analysis shows (response-analysis).
+- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
+| longest response of a period in the quiet and load phases, one CPU, Mac | 273 to 479 us in seven runs; the switch's budget ran out at rest in one of them | 2026-12-25 | QEMU 11.1.2 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
+| spends of the switch's budget in a rest phase, one CPU, Linux host | 15 to 22 in each rest phase of three runs, responses up to 794 us; **the gate fails** | 2026-12-25 | QEMU 11.1.2 with -icount, GitHub arm64 Linux runner (emulator) | [docs/levels.md](levels.md) |
 | longest response of a period, one CPU | 483, 549 and 573 us in three runs; period 1 ms | 2026-12-04 | QEMU 11.1 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
 | longest response, budgets spent together, one CPU | 540 to 602 us | 2026-12-04 | QEMU 11.1 with -icount, Apple M4 Pro (emulator) | [docs/levels.md](levels.md) |
 | late periods under a barrier of clients, two CPUs | 3.5 percent mean, **late periods remain** | 2026-12-04 | QEMU 11.1 MTTCG, Apple M4 Pro, shared host (emulator) | [docs/levels.md](levels.md) |
