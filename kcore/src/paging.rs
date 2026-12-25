@@ -272,13 +272,14 @@ fn is_table_or_page(d: u64) -> bool {
 
 /// Where a stepwise release of a table tree stands: the path from the
 /// root to the table being read, as (table, next entry) for levels 0-2,
-/// and how many tables went. Only its `Release` holds it.
+/// and how many tables went. Only its `Release` holds it, inside the
+/// object of the process, so its counts are narrow.
 #[derive(Debug)]
 struct Cursor {
     path: [(u64, u16); 3],
     /// Tables on the path; 0 before the first step and after the last.
-    depth: usize,
-    freed: usize,
+    depth: u8,
+    freed: u32,
     done: bool,
 }
 
@@ -542,7 +543,7 @@ impl Release {
             cursor.path[0] = (self.root, 0);
             cursor.depth = 1;
         }
-        let level = cursor.depth - 1;
+        let level = usize::from(cursor.depth - 1);
         let (table, from) = cursor.path[level];
         for i in u64::from(from)..512 {
             let d = mem.read(table + i * 8);
@@ -568,7 +569,7 @@ impl Release {
 
     /// Tables freed so far.
     pub fn freed(&self) -> usize {
-        self.cursor.freed
+        self.cursor.freed as usize
     }
 }
 

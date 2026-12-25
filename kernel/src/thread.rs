@@ -218,6 +218,13 @@ pub enum Long {
         /// per portion: 0 when none waits for another mapping.
         pending: u32,
     },
+    /// debug_memory PATCH between its two sections: the copy object, whose
+    /// reference the call holds, and the frame whose instructions are
+    /// coherent by now.
+    DebugPatch { copy: NonNull<Memory>, frame: u64 },
+    /// debug_memory WRITE of a lazy page between its two sections: the index
+    /// of the mapping in the table of the debugged process.
+    DebugWrite { place: u32 },
 }
 
 impl Long {
@@ -232,6 +239,7 @@ impl Long {
             Long::Pass { .. } => unreachable!("a pass is no call"),
             Long::DebugStop { .. } => Call::DebugControl,
             Long::Commit { .. } => Call::MemCommit,
+            Long::DebugPatch { .. } | Long::DebugWrite { .. } => Call::DebugMemory,
         }
     }
 }
@@ -746,6 +754,25 @@ pub fn buffer_page(t: NonNull<Thread>) -> Option<usize> {
     unsafe { (*t.as_ptr()).buffer.as_ref() }.map(|b| b.va)
 }
 
+/// The message buffer of `t`, which the caller holds, in the linear map.
+pub fn buffer_bytes(t: NonNull<Thread>) -> Option<*mut u8> {
+    // SAFETY: the caller holds the thread; only the field is read.
+    let buffer = unsafe { (*t.as_ptr()).buffer.as_ref() }?;
+    Some(phys::linear(buffer.frame.pa()))
+}
+
+/// Reads `words` from byte `offset` of the message buffer of `t`, which
+/// has one, as `write_words` writes them.
+pub fn read_words(t: NonNull<Thread>, offset: usize, words: &mut [u64]) {
+    // SAFETY: the caller holds the thread; only the field is borrowed.
+    let Some(buffer) = (unsafe { &(*t.as_ptr()).buffer }) else {
+        unreachable!("a thread that makes calls has its buffer");
+    };
+    for (i, word) in words.iter_mut().enumerate() {
+        *word = buffer.frame.word(offset + 8 * i);
+    }
+}
+
 /// Restore only the current EL0 context from a retained, fixed buffer area.
 /// All context validation precedes changes; split fields avoid aliasing the buffer.
 pub fn restore_upcall(mut thread: NonNull<Thread>) -> Result<(), Error> {
@@ -1110,7 +1137,9 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
         }
         Some(Long::Quiet { .. }) => crate::qsbr::end_wait(),
         // The reply was made, and the receive goes with the thread's end.
-        Some(Long::Receive(_) | Long::Pass { .. }) => {}
+        Some(Long::Receive(_) | Long::Pass { .. } | Long::DebugWrite { .. }) => {}
+        // SAFETY: the call held the object's reference, which goes.
+        Some(Long::DebugPatch { copy, .. }) => unsafe { memory::release(copy, cause) },
         Some(Long::DebugStop { session, .. }) => {
             crate::qsbr::end_wait_in();
             // SAFETY: the call held a reference to the session, which goes.

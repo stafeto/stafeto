@@ -367,6 +367,7 @@ fn is_probe_feature(feature: &str) -> bool {
         || feature.starts_with("break-")
         || feature.starts_with("phase-")
         || feature == "crash"
+        || feature == "demand-record"
 }
 
 /// The probe features of the programs of a list, as `program feature`.

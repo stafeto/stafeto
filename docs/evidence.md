@@ -146,16 +146,16 @@ The RAM file, pipe and terminal services each take at most C of each T from leve
 
 ## response-analysis
 
-The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms.
+The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms. Meeting that deadline is not shown.
 
 - Claimed in: [README.md](../README.md), "What works today"; [docs/levels.md](levels.md), "Conditional response times".
 - Probe (CI): `cargo xtask rta`. Response times of the budgeted servers from the level table and docs/contracts.toml; a host test holds the block of docs/levels.md to it.
 - Break: `break-rta-no-merge` (`cargo test -p xtask --features break-rta-no-merge rta::`). The tests against the kernel's own budget server fail.
-- Limits: Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.
+- Limits: Conditional on the declared demand; nothing caps the demand of the wire, so the switch has no bound (#1259); the levels below stay protected by its budget. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| network switch | R (ns) 1823560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) uncapped: nothing caps the demand of the wire | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 | network switch of the frame probe image | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) unmeasured: burst not measured | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 
 ## switch-response
@@ -166,7 +166,7 @@ The periodic thread of the network switch above the services answers within its 
 - **The probe fails at present**: [#1310](https://github.com/stafeto/stafeto/issues/1310).
 - Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
-- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).
+- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. The analysis has no bound for the switch, and these runs give none (response-analysis).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|

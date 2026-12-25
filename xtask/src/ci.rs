@@ -211,9 +211,9 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
 }
 
 /// The parts of the job `deep` of the workflow, one runner each: the breaks of `lib/datafs` in
-/// two halves, and the breaks of the drivers and of the other crates. All are host tests, and
+/// three jobs, and the breaks of the drivers and of the other crates. All are host tests, and
 /// they run wherever every group runs.
-pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
+pub const DEEP_PARTS: [&str; 4] = ["datafs-1", "datafs-2", "datafs-3", "crates"];
 
 /// The parts of the job `lint` of the workflow, one runner each, with the step of `ci` that each
 /// runs. They need nothing from `build`, so they start with it, and the shares leave these steps
@@ -238,8 +238,9 @@ pub fn lint_part(args: &[String]) -> Result<(), String> {
 /// `cargo xtask ci-deep PART`: one part of the job `deep`.
 pub fn deep(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("datafs-1") => super::datafs_deep(0, &datafs_part(0, NIGHTLY_DATAFS_PARTS)),
-        Some("datafs-2") => super::datafs_deep(1, &datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-1") => super::datafs_deep(0),
+        Some("datafs-2") => super::datafs_deep(1),
+        Some("datafs-3") => super::datafs_deep(2),
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
@@ -421,7 +422,10 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 23] = [
+const NET_NAMED: [&str; 26] = [
+    "debug-probe ends",
+    "debug-probe refusals",
+    "debug-probe session",
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
@@ -454,7 +458,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("ramfs", 13),
     ("posix-abi", 62),
     ("posix-orphans", 30),
-    ("posix-threads", 106),
+    ("posix-threads", 95),
+    ("posix-threads rest", 35),
     ("posix-threads-stat-break", 55),
     ("posix-threads-handler-breaks", 200),
     ("posix-cancel-input", 31),
@@ -544,6 +549,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("smp 4 EL2 GICv2", 1),
     ("smp 4 EL2 GICv3", 1),
     ("smp 4 CPU_ON refused", 7),
+    ("smp 10 CPUs", 7),
     ("smp 4 window", 343),
     ("posix-threads smp 4", 57),
     ("posix-procs smp 4", 117),
@@ -787,6 +793,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fstack-device", 235),
     ("random restart breaks", 140),
     ("net-ssh", 53),
+    ("debug-probe refusals", 40),
+    ("debug-probe session", 40),
+    ("debug-probe ends", 110),
+    ("debug rule breaks", 60),
     ("fast-switch-kill", 66),
     ("fast-nginx", 61),
     ("posix-net", 71),
@@ -824,7 +834,6 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
     ("net-cwrelay traced", 220),
-    ("net-cwrelay first", 120),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -1974,19 +1983,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[RELIBC, BASE, ADDONS],
         super::net_build,
     ));
-    steps.push(step("build", KERNELS, &[], || {
-        for variant in [
-            Variant::Normal,
-            Variant::KeepPieces,
-            Variant::Test,
-            Variant::TestEl0,
-            Variant::TestIcount,
-            Variant::TestIcountEl0,
-        ] {
-            super::build(variant)?;
-        }
-        Ok(())
-    }));
+    steps.push(step("build", KERNELS, &[], super::build_kernels));
     steps.push(step("build", IMAGES, &[], || {
         super::build_boot_image("boot-test.img", &super::TEST_PROGRAMS, super::TEST_PROFILE)?;
         super::build_boot_image("boot-svc.img", &super::SVC_PROGRAMS, super::TEST_PROFILE)?;
@@ -2033,6 +2030,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // The quota of the network service's records covers what the service
     // charges to it (netd_quota.rs).
     steps.push(step("host", "netd quota", &[], super::netd_quota::check));
+    // Each rule of who may debug whom has a host test that its break fails.
+    steps.push(step(
+        "host",
+        "debug rule breaks",
+        &[],
+        super::host_breaks::debug_rule_breaks,
+    ));
     // The largest restart of a record of the base table fits the pages init
     // keeps free (init_reserve.rs).
     steps.push(step(
@@ -3178,6 +3182,9 @@ mod tests {
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
+                "debug-probe refusals",
+                "debug-probe session",
+                "debug-probe ends",
                 "net-wget",
                 "net-ntp",
                 "net-ntp far",
@@ -3189,7 +3196,6 @@ mod tests {
                 "net-cwrelay slow",
                 "net-cwrelay restart",
                 "net-cwrelay traced",
-                "net-cwrelay first",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",

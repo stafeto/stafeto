@@ -63,6 +63,13 @@ pub fn tables_written() {
     unsafe { asm!("dsb ishst", options(nostack, preserves_flags)) };
 }
 
+/// The entries written into the live tree are used from here on: `dsb ishst`
+/// for the table walker, `isb` for this CPU ([G14]).
+pub fn tables_live() {
+    // SAFETY: barriers have no other effect.
+    unsafe { asm!("dsb ishst", "isb", options(nostack, preserves_flags)) };
+}
+
 /// Drops the TLB entry of one page of a program with `tlbi vale1is` and no
 /// barrier: a batch of them stands between `tables_written` and
 /// `user_pages_invalidated` ([G13]); `operand` comes from

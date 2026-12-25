@@ -167,6 +167,17 @@ pub fn switch_probe_file() -> RootFile {
     file("/bin/switch-probe", 0o755, ROOT, "switch-probe")
 }
 
+/// `/etc/cwrelay.conf` with no block: the reporter `cwrelay` reads it, asks no metadata service
+/// and ends.
+pub fn cwrelay_off_file() -> RootFile {
+    of(
+        "/etc/cwrelay.conf",
+        0o644,
+        ROOT,
+        Source::Bytes("cwrelay-off.conf", b""),
+    )
+}
+
 /// The program that makes the network service say its totals (`posix-net stat`), which the images of
 /// the try-out do not hold: the measurement of the switch's response asks for its report with it.
 pub fn posix_net_file() -> RootFile {
@@ -391,7 +402,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 120] = [
+const SYSTEM_PATHS: [&str; 121] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -468,6 +479,7 @@ const SYSTEM_PATHS: [&str; 120] = [
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
+    "/etc/cwrelay.conf",
     "/etc/rc.d/ssh-key-lib",
     "/etc/rc.d/ec2-key",
     "/etc/rc.d/boot-key",
@@ -978,6 +990,10 @@ pub fn is_aws_image(name: &str) -> bool {
 /// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`); the
 /// images of `otel-live` are the image of the shell with the network and `traced`.
 pub fn twin(name: &str) -> &str {
+    // The debug image is the image of the SSH server with `gdbstub`.
+    if name == crate::debug_image::IMAGE {
+        return crate::net_ssh::IMAGE;
+    }
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
@@ -985,6 +1001,10 @@ pub fn twin(name: &str) -> &str {
     // The parts of the breaks of `posix-resources` boot the image of the probe under their own names.
     if crate::POSIX_RESOURCES_BREAK_IMAGES.contains(&name) {
         return "boot-posix-resources.img";
+    }
+    // The images of `netd-demand` are the image of `fast-probe switch` with another netd.
+    if crate::netd_demand::is_image(name) {
+        return crate::fast_nginx::SWITCH_IMAGE;
     }
     // The break of net-curl is the image of the shell with the network and another netd.
     if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
@@ -1083,7 +1103,10 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let mut system = Vec::new();
     // The images of `switch-response` have the packages of their twin and files of their own (the
     // servers of the try-out off); the other twins take the list of the image they stand for.
-    let list = if crate::switch_response::is_image(image) || image == crate::pi5::GEM_IMAGE {
+    let list = if crate::switch_response::is_image(image)
+        || image == crate::pi5::GEM_IMAGE
+        || image == crate::debug_image::IMAGE
+    {
         image
     } else {
         name
@@ -2470,6 +2493,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
     "boot-posix-procs-fork-stop.img",
+    "boot-posix-procs-fork-lock.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3359,6 +3383,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
         | "boot-posix-procs-fork-stop.img"
+        | "boot-posix-procs-fork-lock.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -3864,8 +3889,35 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
     }
+    if image == crate::debug_image::IMAGE {
+        files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
+        files.push(file("/bin/debug-target", 0o755, ROOT, "debug-target"));
+        keep_alive(&mut files);
+    }
     files
 }
+
+/// The SSH server of the debug image asks a silent client for an answer and
+/// closes the connection when none comes, so that the debugger of a lost
+/// network ends and its program runs on.
+fn keep_alive(files: &mut [RootFile]) {
+    static SCRIPT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let script = SCRIPT.get_or_init(|| {
+        let script = include_str!("../../tools/rc/dropbear");
+        let options = "args=\"-F -s -j -k -w";
+        assert!(script.contains(options), "the options of rc/dropbear");
+        script
+            .replacen(options, &format!("{options} -K {DEBUG_KEEP_ALIVE}"), 1)
+            .into_bytes()
+    });
+    for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
+        f.source = Some(Source::Bytes("dropbear-debug", script));
+    }
+}
+
+/// The seconds between two of the server's questions; Dropbear ends a
+/// connection that left three in a row without an answer.
+pub const DEBUG_KEEP_ALIVE: u32 = 15;
 
 /// The sources of the image files the table needs, each once, in the
 /// order of their first use.
@@ -4753,6 +4805,7 @@ mod tests {
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-stop.img" => &crate::POSIX_FORK_STOP_BREAK_PROGRAMS,
+                "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }

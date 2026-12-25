@@ -109,6 +109,18 @@ extern "C" fn stafeto_probe_hold_actions(held: &core::sync::atomic::AtomicU32, u
     posix_abi::signals::probe_hold_actions_for(held, us.saturating_mul(1000));
 }
 
+/// The hooks of the role forklock (procs.c).
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_late_reply() {
+    posix_abi::probe_late_reply();
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_take_late_reply() {
+    posix_abi::probe_take_late_reply();
+}
+
 #[cfg(feature = "names-probe")]
 #[unsafe(no_mangle)]
 extern "C" fn exec_watermark() -> u64 {

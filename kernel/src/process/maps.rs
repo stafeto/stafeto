@@ -391,6 +391,20 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
     if !on.is_executable() {
         check_alive(on.target)?;
     }
+    // A change of pages that show a copy of the debugger gives them back
+    // first, one in a section of its own (crate::debug).
+    if !matches!(on.op, Op::Map { .. })
+        && let Some(s) = super::debug_session(on.target)
+    {
+        // SAFETY: the process lives, and the entry is the call's.
+        let m = unsafe { entry(on) };
+        let from = page_address(&m, on.done);
+        let pages = PORTION.min(m.pages - on.done);
+        let to = from + (u64::from(pages) << kcore::PAGE_SHIFT);
+        if crate::debug::give_back_in(s, from, to) {
+            return Ok(false);
+        }
+    }
     // The tables the range may take are paid for by the first portion of a
     // mem_map, after the poll that follows its checks.
     // SAFETY: the process lives, and the entry is the call's.
@@ -483,6 +497,174 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
         crate::testpoint::code_mapped(frames);
     }
     Ok(on.done == m.pages)
+}
+
+/// What `debug_page` found at an address.
+pub enum DebugPage {
+    /// The frame of the page.
+    Frame(u64),
+    /// A page of a lazy object that has no frame and reads as zeros.
+    Zero,
+    /// A page of a lazy object that a write is to give its frame, in the
+    /// mapping at this index of the table.
+    Absent(u32),
+}
+
+/// The byte `va` of `process`, which lives, for debug_memory: the address of
+/// its page's frame, None for a lazy page that has no frame and is read.
+/// INVALID_ARGS for an address nothing maps; ACCESS_DENIED for a mapping
+/// with no access, for a device window and uncached memory and for a write
+/// outside a ReadWrite mapping or into a message buffer; NO_MEMORY for a
+/// write of a lazy page whose frame the process cannot pay for; BAD_STATE
+/// for a page a long call has not mapped yet. Under OBJ, O(1): the scan of
+/// the table and the list of threads.
+///
+/// The frame of a lazy page is taken in two sections. The first, with `place`
+/// None, finds the mapping and answers `Absent`; the second, with its index
+/// in `place`, takes the frame with no walk of the table (BAD_STATE when
+/// the mapping there holds `va` no more).
+pub fn debug_page(
+    process: NonNull<Process>,
+    va: u64,
+    write: bool,
+    place: Option<u32>,
+) -> Result<DebugPage, Error> {
+    crate::obj::assert_held();
+    let page = va & !(PAGE_SIZE - 1);
+    let present = || super::translate(process, page as usize).map(|(pa, _)| pa & !(PAGE_SIZE - 1));
+    // SAFETY: the caller holds the process; only the table is read.
+    let found = unsafe { table(process) }.and_then(|t| {
+        let i = match place {
+            Some(i) => Some(i as usize)
+                .filter(|&i| cfg!(feature = "break-debug-place-trusted") || t.holds_at(i, va)),
+            None => t.holding(va),
+        }?;
+        Some((i, *t.get(i)))
+    });
+    let Some((index, m)) = found else {
+        if place.is_some() {
+            return Err(Error::BadState);
+        }
+        if check_buffers(process, page, 1).is_ok() {
+            return Err(Error::InvalidArgs);
+        }
+        return match present() {
+            _ if write => Err(Error::AccessDenied),
+            Some(pa) => Ok(DebugPage::Frame(pa)),
+            None => Err(Error::InvalidArgs),
+        };
+    };
+    // A mem_protect records the new access at its end, and the frames of
+    // its portions are made coherent before that.
+    if write && m.is_busy() && !cfg!(feature = "break-debug-write-busy") {
+        return Err(Error::BadState);
+    }
+    if m.access() == Access::None
+        || (!memory::is_plain(m.object) && !cfg!(feature = "break-debug-device"))
+        || (write && m.access() != Access::ReadWrite)
+    {
+        return Err(Error::AccessDenied);
+    }
+    if let Some(pa) = present() {
+        return Ok(DebugPage::Frame(pa));
+    }
+    if !memory::is_lazy(m.object) {
+        return Err(Error::BadState);
+    }
+    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
+    let frame = memory::lazy_frame(m.object, i);
+    if frame != 0 {
+        return Ok(DebugPage::Frame(frame));
+    }
+    if !write && !cfg!(feature = "break-debug-read-commits") {
+        return Ok(DebugPage::Zero);
+    }
+    if place.is_none() {
+        return Ok(DebugPage::Absent(index as u32));
+    }
+    if !lazy_fault_in(process, m, va) {
+        if cfg!(feature = "break-debug-nomemory") {
+            return Ok(DebugPage::Zero);
+        }
+        return Err(Error::NoMemory);
+    }
+    present().map(DebugPage::Frame).ok_or(Error::NoMemory)
+}
+
+/// Whether the page `va` of `process`, which lives, may show a copy of the
+/// debugger: a page of a ReadExec mapping of plain memory that no long call
+/// works on and that is mapped. Under OBJ.
+pub fn patchable(process: NonNull<Process>, va: u64) -> Result<(), Error> {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only the table is read.
+    let m = unsafe { table(process) }
+        .and_then(|t| t.holding(va).map(|i| *t.get(i)))
+        .ok_or(Error::InvalidArgs)?;
+    if m.is_busy() {
+        return Err(Error::BadState);
+    }
+    if !memory::is_plain(m.object) || m.access() != Access::ReadExec {
+        return Err(Error::AccessDenied);
+    }
+    super::translate(process, va as usize)
+        .map(drop)
+        .ok_or(Error::BadState)
+}
+
+/// The mapped page `va` of `process`, which lives, shows `frame` from now on,
+/// with the access of its mapping: the descriptor breaks, its TLB entry
+/// goes, and the new one follows ([G14]). The tables are there. Under OBJ.
+pub fn show_page(process: NonNull<Process>, va: u64, frame: u64) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process, which lives; the page lies in a
+    // mapping of its table.
+    let m = unsafe { table(process) }
+        .and_then(|t| t.holding(va).map(|i| *t.get(i)))
+        .must("a mapping holds a shown page");
+    super::unmap_page(process, va as usize).must("a shown page is mapped");
+    super::map_page(
+        process,
+        va as usize,
+        frame,
+        memory::attrs(m.object, m.access()),
+    )
+    .unwrap_or_else(|_| kcore::fail_here!("the tables of a shown page are there"));
+}
+
+/// The page `va` of `process` shows the frame of its mapping's object again.
+/// Under OBJ.
+pub fn show_own_page(process: NonNull<Process>, va: u64) {
+    // SAFETY: the caller holds the process, which lives; the page lies in a
+    // mapping of its table.
+    let m = unsafe { table(process) }
+        .and_then(|t| t.holding(va).map(|i| *t.get(i)))
+        .must("a mapping holds a shown page");
+    show_page(process, va, own_frame(&m, va));
+}
+
+/// The frame that the object of `m` holds for its page `va`, 0 for a lazy
+/// page with none.
+fn own_frame(m: &Mapping<NonNull<Memory>>, va: u64) -> u64 {
+    let i = ((va - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
+    if memory::is_lazy(m.object) {
+        memory::lazy_frame(m.object, i)
+    } else {
+        memory::frame(m.object, i)
+    }
+}
+
+/// The word at `va` in the page of the object mapped there, whatever the page shows now. Under OBJ.
+pub fn own_word_at(process: NonNull<Process>, va: u64) -> Option<u32> {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only the table is read.
+    let m = unsafe { table(process) }.and_then(|t| t.holding(va).map(|i| *t.get(i)))?;
+    let frame = own_frame(&m, va & !(PAGE_SIZE - 1));
+    if frame == 0 {
+        return None;
+    }
+    let at = crate::mm::phys::linear(frame + (va & (PAGE_SIZE - 1) & !3)).cast::<u32>();
+    // SAFETY: the frame belongs to the object, which the mapping holds.
+    Some(unsafe { at.read_volatile() })
 }
 
 /// How many pages the next portion of `on` takes, and whether they become
@@ -701,6 +883,12 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         return false;
     };
     let m = *table.get(index);
+    lazy_fault_in(process, m, va)
+}
+
+/// `lazy_fault` for the mapping `m` of the living `process`, which holds
+/// `va`. Under OBJ, with no walk of the table of mappings.
+fn lazy_fault_in(process: NonNull<Process>, m: Mapping<NonNull<Memory>>, va: u64) -> bool {
     if m.is_busy() && !m.is_protecting() && !cfg!(feature = "break-lazy-no-busy") {
         crate::testpoint::lazy_refused(true);
         return false;
@@ -833,6 +1021,8 @@ pub const MAPPINGS_PORTION: usize = 16;
 pub(super) unsafe fn release_all(process: NonNull<Process>, level: u8) -> bool {
     let p = process.as_ptr();
     crate::obj::assert_held();
+    // The copies of the debugger: no table maps them after the stage Space.
+    super::drop_debug_copy(process, level);
     // SAFETY: the caller's promise; only the table and its references are
     // touched, and each entry's reference goes with the entry.
     unsafe {

@@ -600,7 +600,8 @@ pub struct Net {
         feature = "profile",
         feature = "probe",
         feature = "trace",
-        feature = "switch-response"
+        feature = "switch-response",
+        feature = "demand-record"
     ))]
     pub profile_due: bool,
     /// A request is being handled (builds with the feature `probe`: the step of
@@ -670,7 +671,8 @@ impl Net {
                 feature = "profile",
                 feature = "probe",
                 feature = "trace",
-                feature = "switch-response"
+                feature = "switch-response",
+                feature = "demand-record"
             ))]
             addr_of_mut!((*at).profile_due).write(false);
             addr_of_mut!((*at).channel).write(Handle::borrowed(channel.raw()));

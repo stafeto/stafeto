@@ -148,8 +148,11 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // diff adds or edits run beside the smoke (`probes_of`); the batch runs the rest.
     ("xtask/", TOOLING),
     ("tools/", TOOLING),
-    // No program links it yet: the host tests judge it.
-    ("lib/gdbproto/", TOOLING),
+    // The debugger: `apps/gdbstub` alone links the protocol, and the probe of the group `net`
+    // runs them over SSH.
+    ("lib/gdbproto/", NET),
+    ("apps/gdbstub/", NET),
+    ("tests/debug-target/", NET),
     // Documents: the host tests read them (the figures, the links, the commands).
     ("docs/", DOCS),
     ("notes/", DOCS),
