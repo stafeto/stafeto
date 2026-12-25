@@ -228,6 +228,8 @@ break-drain-lift-weight = []
 # A drain rings itself only for timers: the kernel test of the queue must find threads left without a ring (`cargo xtask budget-breaks`).
 break-drain-ring = []
 break-parked-top = []
+# The thread's own priority change leaves an older ask of another CPU to land after it: the kernel test of the two must find the old level (`cargo xtask budget-breaks`).
+break-level-ask-stands = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]

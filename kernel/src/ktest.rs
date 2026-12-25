@@ -728,6 +728,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::drain_serves_a_full_batch_in_one_section,
     ),
     (
+        "a_local_level_cancels_an_older_ask",
+        calls::a_local_level_cancels_an_older_ask,
+    ),
+    (
         "process_create_polls_between_its_portions",
         calls::process_create_polls_between_its_portions,
     ),
