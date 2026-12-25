@@ -37,22 +37,31 @@ pub const MAX_DMA: usize = 8;
 /// The names of the start data of an instance at most, besides `process`
 /// and `thread`: those of rt::startup (NAMES_MAX), which the worker's giver
 /// holds (worker.rs). Ten since the network service on EC2 gets `llq` and `msi` besides the
-/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18).
-pub const START_DATA_MAX: usize = 10;
+/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18), and
+/// twelve since the windows of an MSI-X table and its pending array outside BAR 0 (`msix`,
+/// `msixpba`).
+pub const START_DATA_MAX: usize = 12;
 /// The name of the copy of the MSI device of the record's function, with MANAGE and
 /// TRANSFER, which init gives in the start data of a record with a write-combined window:
 /// the service pins the memory of its clients to the device (`dma_pin`) under it.
 pub const MSI: &str = "msi";
 
-/// Whether init makes a window of `r` for the start data and not for the reply to REGISTER.
+/// The window over the pages of a function's MSI-X table, where no other window of the record
+/// holds them (`At::MsixTable`).
+pub const MSIX_WINDOW: &str = "msix";
+/// The same for its pending bit array (`At::MsixPba`).
+pub const MSIX_PBA_WINDOW: &str = "msixpba";
+
+/// Whether init makes this window for the start data, so that it takes no room in the reply to
+/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine
+    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
 }
 
-/// Whether init gives `r` its MSI device in the start data, with its window: a record that
-/// holds a write-combined window.
+/// Whether init gives `r` its MSI device in the start data: a record that holds a
+/// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(is_start_window)
+    r.windows.iter().any(|w| w.write_combine)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -403,6 +412,19 @@ pub enum At {
     /// The page of the function's configuration in ECAM; `base` is 0 and
     /// `len` one page.
     Config {
+        id: u32,
+        index: u8,
+    },
+    /// The whole pages of the MSI-X table of the function, in the BAR its capability names
+    /// (`resolve`); `base` is 0 and `len` one page. The record has no such window where the
+    /// function has no capability, where another window of the record holds the pages, or
+    /// where the capability names no range that a window may cover.
+    MsixTable {
+        id: u32,
+        index: u8,
+    },
+    /// The same for the pending bit array.
+    MsixPba {
         id: u32,
         index: u8,
     },
@@ -4273,7 +4295,7 @@ mod tests {
             ..service("driver", 40, 40)
         };
         assert_eq!(start_data_names(&record(7, false)), 8, "console and 7");
-        // The room is START_DATA_MAX (10): `console`, the DMA objects and the
+        // The room is START_DATA_MAX (12): `console`, the DMA objects and the
         // budgets share it.
         assert!(with(7, false, 0).is_ok());
         assert!(with(6, false, 1).is_ok());
@@ -4281,15 +4303,16 @@ mod tests {
         assert!(with(7, true, 0).is_ok());
         assert!(with(6, false, 2).is_ok());
         assert!(with(5, true, 3).is_ok());
+        assert!(with(7, true, 3).is_ok());
         let over = |count| {
             Err(TableError::StartNames {
                 record: "driver",
                 count,
             })
         };
-        assert_eq!(with(7, true, 2), over(11));
-        assert_eq!(with(6, false, 4), over(11));
-        assert_eq!(with(5, true, 4), over(11));
+        assert_eq!(with(7, true, 4), over(13));
+        assert_eq!(with(8, false, 4), over(13));
+        assert_eq!(with(8, true, 3), over(13));
     }
 
     #[test]

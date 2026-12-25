@@ -11,7 +11,8 @@
 //!
 //! The thread the signal ends takes the dump. It asks every other thread
 //! for its entry; each publishes the context the entry saved and sleeps for
-//! good. A thread inside a critical section of the layer does so as it
+//! good. A thread parked for an exec or a fork takes no entry: it publishes
+//! its context as it parks and withdraws it as it goes on. A thread inside a critical section of the layer does so as it
 //! leaves the section, so once all have published the layer's locks are
 //! free. The dumper runs at the usual level from then on.
 //!
@@ -58,8 +59,9 @@ const POLLOUT: i16 = 4;
 const OVERFLOW_REACH: u64 = 64 * 1024;
 
 /// The place of each thread's published context (`rt::upcall::Context`): 0
-/// until the thread stands. The context lies on the thread's stack and lives
-/// as long as the process, since the thread never goes on.
+/// until the thread stands or parks. The context lies on the thread's stack and
+/// lives as long as the process for a thread that stands, since it never goes
+/// on, and as long as the park for a parked one (`parked`).
 static CONTEXTS: [AtomicUsize; THREADS] = [const { AtomicUsize::new(0) }; THREADS];
 /// The block of the thread that dumps, 0 while none does.
 static DUMPER: AtomicUsize = AtomicUsize::new(0);
@@ -107,6 +109,60 @@ pub fn configure(
             slot.store(byte, Ordering::Relaxed);
         }
         VALUE_LEN.store(value.len() + 1, Ordering::Relaxed);
+    }
+}
+
+/// Runs `wait`, the park of the calling thread for a stop, with the thread's
+/// context published for a core that is taken meanwhile. `native` is the
+/// frame of the entry that brought the park, or null. A process with no room
+/// for a dump takes no core and pays one load here.
+#[inline(always)]
+pub(crate) fn parked(me: &Block, native: *const upcall::Context, wait: impl FnOnce()) {
+    if ROOM.load(Ordering::Relaxed) == 0 || cfg!(feature = "break-core-park-unpublished") {
+        return wait();
+    }
+    if native.is_null() {
+        parked_here(me, wait);
+    } else {
+        publish(me, native);
+        wait();
+        withdraw(me, native);
+    }
+}
+
+/// `parked` for a park with no entry: the context is taken here, in a frame of
+/// its own, so that a park with dumps off holds no room for it.
+#[inline(never)]
+fn parked_here(me: &Block, wait: impl FnOnce()) {
+    let context = here();
+    publish(me, &raw const context);
+    wait();
+    withdraw(me, core::ptr::null());
+}
+
+fn publish(me: &Block, context: *const upcall::Context) {
+    if let Some(slot) = CONTEXTS.get((me.thread_id as usize).wrapping_sub(1)) {
+        slot.store(context as usize, Ordering::SeqCst);
+    }
+}
+
+/// Takes the context of a thread that goes on out of its place. A dump that
+/// began meanwhile may hold it already: the thread then stands, deeper in the
+/// same frames. The store comes first, so a dumper that reads the place later
+/// finds it empty.
+fn withdraw(me: &Block, native: *const upcall::Context) {
+    publish(me, core::ptr::null());
+    if active() {
+        // SAFETY: the frame of this entry, or null.
+        unsafe { stand(native) };
+    }
+}
+
+/// In a forked child only the calling thread exists: no context of the
+/// parent's threads stays.
+pub(crate) fn after_fork() {
+    for slot in &CONTEXTS {
+        slot.store(0, Ordering::Relaxed);
     }
 }
 
@@ -338,9 +394,7 @@ pub(crate) unsafe fn stand(native: *const upcall::Context) -> ! {
     };
     let block = crate::threads::own_block();
     let _ = upcall::mask();
-    if let Some(slot) = CONTEXTS.get((block.thread_id as usize).wrapping_sub(1)) {
-        slot.store(context as usize, Ordering::SeqCst);
-    }
+    publish(block, context);
     let raw = block.channel.load(Ordering::Relaxed);
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
     loop {

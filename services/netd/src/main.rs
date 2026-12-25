@@ -85,6 +85,7 @@ use netd::home::BUILT;
 use netd::lines::Mac;
 use netd::profile::{self, Counter};
 use netd::published;
+pub(crate) use netd::switchlogic::switch_level;
 use netd::switchlogic::tables::MAX_INSTANCES;
 
 /// The points of the packet path (lib/trace, the feature `trace`): without the feature `netd`
@@ -279,18 +280,6 @@ impl core::fmt::Write for Line {
         self.bytes[self.len..end].copy_from_slice(s.as_bytes());
         self.len = end;
         Ok(())
-    }
-}
-
-/// The level of the switch thread, its channel and its timer: the one `lib/levels` gives it, above
-/// every service that has no deadline of its own. The build `break-switch-below-stack` puts it one
-/// below the stack's, whose level is `level` (the deliberate fault the probe `switch-response`
-/// must see).
-pub(crate) fn switch_level(level: u8) -> u8 {
-    if cfg!(feature = "break-switch-below-stack") {
-        level - 1
-    } else {
-        levels::NETD_SWITCH.level
     }
 }
 
