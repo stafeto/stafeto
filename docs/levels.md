@@ -53,7 +53,7 @@ The columns:
 | `layerd-changes` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `cwrelay` | 1 | 2 | - | 20000 | 1000000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
+| `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 2000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
@@ -78,6 +78,12 @@ waits for it. The measurement of the speed on the hardware replaces the estimate
 ### The power service (`power`, level 45)
 
 The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service that keeps its CPU for good stops the feed, and the board resets. Real-time threads above 45 belong on CPUs 2 and 3. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
+
+### The CloudWatch reporter (`cwrelay`, level 32)
+
+The reporter of an EC2 instance stands at 32, just above every program (1 to 31), so that its report goes up while programs keep every CPU busy (#1301). Its budget is 500 us of each 25 ms on CPU 0, and once that is spent it works at level 1 until the budget comes back: a long-run share of 2 % of CPU 0 at most. It delays nothing above level 33, so no driver, no network switch and no service above 33. At 33 (the loop of the layer service `layerd`) it can delay only while it holds a lock of the layer, within its portion. No real-time thread above 45 on CPUs 2 and 3 is touched. It does delay the programs' threads on CPU 0, a SCHED_FIFO thread of a program as well (the shell stands at 30, so 30 is the highest level its children reach), by 1 ms at most in a short window (two portions in a row). Work with a deadline gets a level above 32 from its record in the tables of init, and the reporter does not preempt it. Programs have no guaranteed share of a CPU: the budgets of the records above level 32 take at most 75 % of a CPU with the reserve, which protects the levels at 33 and above, and the budgets of the records at levels 2 to 32 at most 3 % (the reporter 2 %, the exporter `traced` 1 %). The services that have spent their budgets work at 32 with no limit. While it holds a lock of the layer the reporter stands at its ceiling, 33, for no longer than its portion, so the response analysis counts it as interference for level 33 too. Threads of the reporter without a budget (the resolver of libcurl) stand at 30 at most, the `free` of the record. The process service gives the same `free` to its children of fork and spawn (up to their ceilings) and to its images after exec, so the kernel holds the share whatever the program does (`cargo xtask posix-procs free`); an endless SCHED_FIFO thread at 30 stops the resolution of a name, and a report that needs a new connection does not go. The reporter is in the AWS images alone and ends at once without the opt-in block, so no other machine pays for it.
+
+The slowest named machine for it is an EC2 t4g (Neoverse N1). The first request to an endpoint parses the root certificates, about 27 ms of CPU time there by an estimate from instruction counts, which at 2 % takes 1.35 s; the connect timeout of the endpoints is 4 s and the whole request has 6 s. A report that does not fit in one portion goes on in the next period.
 
 ## Conditional response times
 
@@ -114,10 +120,10 @@ Maximum conditional response across image sets, B = 390560 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
 |---|---:|---:|---:|---:|---|---:|---:|---|
-| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
+| `cwrelay` | 0 | 9565560 | - | - | no deadline | 0 | - | - |
 | `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
 | `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
+| `layerd` | 0 | 9515560 | - | - | no deadline | 0 | - | - |
 | `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
@@ -131,7 +137,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
 | `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
 | `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
-| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
+| `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
 | `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
