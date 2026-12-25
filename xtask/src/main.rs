@@ -20781,6 +20781,18 @@ fn ci_kernel_lints() -> Result<(), String> {
     failed.lint(cargo().args([
         "clippy",
         "--package",
+        "uart",
+        "--lib",
+        "--tests",
+        "--features",
+        "break-uart-stream-repeats",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
         "gdbstub",
         "--lib",
         "--tests",

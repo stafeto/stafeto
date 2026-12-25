@@ -223,7 +223,7 @@ impl Service<0> for Stub {
                 Some(m @ (Method::ReadStart | Method::ReadTake | Method::ReadCancel)) => {
                     self.read(r, m)
                 }
-                Some(Method::WriteSome) => {
+                Some(Method::WriteSome | Method::WriteStream) => {
                     let Ok(request) = WriteRequest::read(r.body()) else {
                         return Answer::Status(Status::BadSize);
                     };
@@ -232,7 +232,7 @@ impl Service<0> for Stub {
                     let n = if self.hold {
                         0
                     } else {
-                        writes.write_some(output, part)
+                        writes.write_some(output, part, false)
                     };
                     for _ in 0..TX_PASS {
                         if output.next_byte().is_none() {

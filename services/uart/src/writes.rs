@@ -92,13 +92,18 @@ impl<T> Writes<T> {
 
     /// WRITE_SOME of `bytes`: as many as `output` has room for go into it,
     /// none while a write waits, which goes first; their count.
-    pub fn write_some(&self, output: &mut Output, bytes: &[u8]) -> usize {
+    /// `stream` is WRITE_STREAM, whose bytes go out once.
+    pub fn write_some(&self, output: &mut Output, bytes: &[u8], stream: bool) -> usize {
         if !self.is_empty() {
             return 0;
         }
         let n = bytes.len().min(WRITE_MAX).min(output.room());
         // `n` fits the room.
-        let _ = output.put_raw(&bytes[..n]);
+        let _ = if stream {
+            output.put_stream(&bytes[..n])
+        } else {
+            output.put_raw(&bytes[..n])
+        };
         n
     }
 
@@ -586,23 +591,23 @@ mod tests {
     fn write_some_takes_the_part_that_fits() {
         let mut o = full_but(10);
         let mut w: Writes<char> = Writes::new();
-        assert_eq!(w.write_some(&mut o, b"twenty bytes of text"), 10);
+        assert_eq!(w.write_some(&mut o, b"twenty bytes of text", false), 10);
         assert_eq!(o.room(), 0);
-        assert_eq!(w.write_some(&mut o, b"more"), 0);
+        assert_eq!(w.write_some(&mut o, b"more", false), 0);
         assert_eq!(w.write(&mut o, 1, b"waits", 'b'), Taken::Waits);
         drain(&mut o);
         assert_eq!(
-            w.write_some(&mut o, b"late"),
+            w.write_some(&mut o, b"late", false),
             0,
             "behind the write that waits"
         );
         assert!(!w.roomy(&o));
         w.flush(&mut o, |_, _| {});
         assert!(w.roomy(&o));
-        assert_eq!(w.write_some(&mut o, b"late"), 4);
+        assert_eq!(w.write_some(&mut o, b"late", false), 4);
         assert_eq!(&drain(&mut o)[..], b"waitslate");
         // Its bytes go out as they are: the terminal made them.
-        assert_eq!(w.write_some(&mut o, b"\nbare\n"), 6);
+        assert_eq!(w.write_some(&mut o, b"\nbare\n", false), 6);
         assert_eq!(&drain(&mut o)[..], b"\nbare\n");
     }
 
