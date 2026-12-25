@@ -318,19 +318,24 @@ pub fn begin(thread: &Handle<rt::handle::Thread>) -> Result<(), abi::Error> {
 /// of 16 KiB or a flush takes milliseconds; ten seconds is a service that is gone.
 const DISK_WAIT_NS: u64 = 10_000_000_000;
 
-/// The point the build for the crash tests stops at (`STAFETO_DATAFS_CRASH_AT`), 0 for none.
+/// The point the build for the crash tests stops at, 0 for none: the host writes the number after
+/// the mark in the boot image of each run, so that the runs share one build.
 #[cfg(feature = "crash")]
-const CRASH_AT: u64 = match option_env!("STAFETO_DATAFS_CRASH_AT") {
-    Some(text) => {
-        let (bytes, mut n, mut i) = (text.as_bytes(), 0u64, 0);
-        while i < bytes.len() {
-            n = n * 10 + (bytes[i] - b'0') as u64;
-            i += 1;
+static CRASH_AT_CELL: [u8; 40] = *b"STAFETO-DATAFS-CRASH-AT=0000000000000000";
+
+#[cfg(feature = "crash")]
+fn crash_at() -> u64 {
+    let mut n = 0u64;
+    // The host changes the bytes in the image: `black_box` keeps the compiler from using the ones
+    // it wrote.
+    for &byte in &core::hint::black_box(&CRASH_AT_CELL)[24..] {
+        if !byte.is_ascii_digit() {
+            break;
         }
-        n
+        n = n * 10 + u64::from(byte - b'0');
     }
-    None => 0,
-};
+    n
+}
 
 /// The sectors written since the volume came up (the crash build counts them).
 #[cfg(feature = "crash")]
@@ -598,10 +603,11 @@ fn crash_budget(count: &mut u32) -> bool {
     let before = WRITTEN.load(Acquire);
     let after = before + u64::from(*count);
     WRITTEN.store(after, Release);
-    if CRASH_AT == 0 || after < CRASH_AT {
+    let at = crash_at();
+    if at == 0 || after < at {
         return false;
     }
-    *count = CRASH_AT.saturating_sub(before) as u32;
+    *count = at.saturating_sub(before) as u32;
     true
 }
 
@@ -609,7 +615,7 @@ fn crash_budget(count: &mut u32) -> bool {
 /// kills the machine on the line and starts it again on the same disk.
 #[cfg(feature = "crash")]
 fn crash_now() -> ! {
-    rt::println!("datafs: crash point {}", CRASH_AT);
+    rt::println!("datafs: crash point {}", crash_at());
     let held = sys::channel_create(level());
     loop {
         if let Ok(channel) = &held {

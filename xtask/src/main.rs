@@ -6325,6 +6325,44 @@ thread_local! {
 /// ends (`release_cached_private_images`).
 static CACHED_IMAGES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Writes `value`, filled with NUL to `width` bytes, after `mark` in every place of the boot image
+/// `image` that holds the mark: a number or a word that a test program reads at run time, so that
+/// boots which differ in it share one build.
+pub(crate) fn write_mark(
+    image: &Path,
+    mark: &str,
+    value: &str,
+    width: usize,
+) -> Result<(), String> {
+    let mut bytes = std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?;
+    set_mark(&mut bytes, mark.as_bytes(), value.as_bytes(), width)
+        .map_err(|e| format!("{}: {e}", image.display()))?;
+    std::fs::write(image, bytes).map_err(|e| format!("{}: {e}", image.display()))
+}
+
+fn set_mark(bytes: &mut [u8], mark: &[u8], value: &[u8], width: usize) -> Result<(), String> {
+    let name = String::from_utf8_lossy(mark);
+    if value.len() > width {
+        return Err(format!("the value of {name} is longer than {width} bytes"));
+    }
+    let places: Vec<usize> = bytes
+        .windows(mark.len())
+        .enumerate()
+        .filter_map(|(at, w)| (w == mark).then_some(at + mark.len()))
+        .collect();
+    if places.is_empty() {
+        return Err(format!("no program of the image holds the mark {name}"));
+    }
+    for at in places {
+        let cell = bytes
+            .get_mut(at..at + width)
+            .ok_or_else(|| format!("the mark {name} ends the image"))?;
+        cell.fill(0);
+        cell[..value.len()].copy_from_slice(value);
+    }
+    Ok(())
+}
+
 /// `write` with the images it makes marked as the cache's.
 fn cached_write<T>(write: impl FnOnce() -> T) -> T {
     CACHED_WRITE.with(|c| c.set(true));

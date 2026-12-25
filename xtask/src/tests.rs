@@ -3057,3 +3057,14 @@ fn kernel_tests_keep_no_deadline_of_their_own() {
         .collect();
     assert!(found.is_empty(), "a test deadline in {found:?}");
 }
+
+/// A mark of a boot image takes its value in every place that holds it, filled with NUL.
+#[test]
+fn a_value_is_written_after_every_mark_of_an_image() {
+    let mut bytes = b"..K=....|K=....".to_vec();
+    super::set_mark(&mut bytes, b"K=", b"12", 4).expect("two marks");
+    assert_eq!(bytes, b"..K=12\0\0|K=12\0\0");
+    assert!(super::set_mark(&mut bytes, b"M=", b"1", 4).is_err());
+    assert!(super::set_mark(&mut bytes, b"K=", b"12345", 4).is_err());
+    assert!(super::set_mark(&mut b"K=..".to_vec(), b"K=", b"1", 4).is_err());
+}
