@@ -1886,8 +1886,14 @@ const WALKING_PROBE: &[&str] = &["phase-walking"];
 const WALKING_LAYERD: &[&str] = &["steps"];
 /// The longest step of the loop through the walk, wall time, at most (us).
 const WALK_STEP_MAX_US: u64 = 50_000;
-/// The steps of the loop in a second of the walk, at most.
-const WALK_STEPS_PER_SECOND: u64 = 200;
+/// The steps of change jobs among the steps of the walk, at most, in percent. A loop that asks a
+/// held job again at each notice makes 92 to 99.7 % of its steps for it, on a slow host and on a
+/// fast one; a good walk makes 13 to 44 %. A rate of steps does not tell them apart: the budget of
+/// the loop and the speed of the host set it.
+const WALK_JOB_STEPS_PERCENT: u64 = 70;
+/// The steps of the walk that are no step of a change job, at most: a good walk has under 200
+/// (heartbeats and answers), a loop that asks itself for a step at every step has thousands.
+const WALK_OTHER_STEPS_MAX: u64 = 1000;
 /// The data file service ends on the name `.die` (`probe-restart`).
 const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
 const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1973,9 +1979,10 @@ pub(crate) fn walking_on(
 /// The window of the walk in the steps of the loop, from the line `layerd: walk window: N steps, the
 /// longest A us of wall time, the longest gap between two steps G us, heartbeat period H us, over T us`: the
 /// steps, the longest step, the longest gap and the period. The longest step is at most
-/// `WALK_STEP_MAX_US`, and a step came in each period of the heartbeat.
+/// `WALK_STEP_MAX_US`, a step came in each period of the heartbeat, and the loop did not spin
+/// (`WALK_JOB_STEPS_PERCENT`, `WALK_OTHER_STEPS_MAX`).
 pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
-    let mut best: Option<(u64, u64, u64, u64, u64)> = None;
+    let mut best: Option<[u64; 6]> = None;
     for l in lines {
         let Some(rest) = l.split_once("layerd: walk window: ").map(|p| p.1) else {
             continue;
@@ -1984,13 +1991,13 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
             .split(|c: char| !c.is_ascii_digit())
             .filter_map(|w| w.parse().ok())
             .collect();
-        if let [steps, longest, gap, period, over, _jobs] = nums[..]
-            && best.is_none_or(|b| steps > b.0)
+        if let Ok(window) = <[u64; 6]>::try_from(nums)
+            && best.is_none_or(|b| window[0] > b[0])
         {
-            best = Some((steps, longest, gap, period, over));
+            best = Some(window);
         }
     }
-    let (steps, longest, gap, period, over) =
+    let [steps, longest, gap, period, over, jobs] =
         best.ok_or("layer-posix walking: the layer service told no window of the walk")?;
     if steps == 0 {
         return Err("layer-posix walking: no step of the loop in the walk".into());
@@ -2005,11 +2012,15 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
             "layer-posix walking: the loop made no step for {gap} us in the walk, over the heartbeat period of {period} us"
         ));
     }
-    // A loop that spins in the walk (a job asked again at each notice) takes thousands of steps a
-    // second; the heartbeat and the answers take a few tens.
-    if over > 0 && steps.saturating_mul(1_000_000) / over > WALK_STEPS_PER_SECOND {
+    if jobs.saturating_mul(100) > steps.saturating_mul(WALK_JOB_STEPS_PERCENT) {
         return Err(format!(
-            "layer-posix walking: the loop took {steps} steps in {over} us of the walk, over {WALK_STEPS_PER_SECOND} steps a second"
+            "layer-posix walking: {jobs} of the {steps} steps of the loop in {over} us of the walk are steps of change jobs, over {WALK_JOB_STEPS_PERCENT} %"
+        ));
+    }
+    let others = steps.saturating_sub(jobs);
+    if others > WALK_OTHER_STEPS_MAX {
+        return Err(format!(
+            "layer-posix walking: the loop took {others} steps in {over} us of the walk that are no step of a change job, over {WALK_OTHER_STEPS_MAX}"
         ));
     }
     Ok((steps, longest, gap, period))
@@ -2138,8 +2149,10 @@ pub fn walking_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(),
         )?;
         match walk_window(&output.lines) {
             // The loop that asks for a step at every step starves the walk, which then never ends in
-            // the time of the row: no window is told, or the window has the steps a second.
-            Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => {
+            // the time of the row: no window is told, or the window has thousands of steps of its own.
+            Err(e)
+                if e.contains("no step of a change job") || e.contains("no window of the walk") =>
+            {
                 println!(
                     "layer-posix walking breaks: break-layerd-walk-chatter is caught: {e} (in {seconds} s)"
                 )
@@ -2167,7 +2180,10 @@ pub fn walking_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(),
             ENDS,
         )?;
         match walk_window(&output.lines) {
-            Err(e) if e.contains("steps a second") || e.contains("no window of the walk") => {
+            Err(e)
+                if e.contains("are steps of change jobs")
+                    || e.contains("no window of the walk") =>
+            {
                 println!(
                     "layer-posix walking breaks: break-layerd-walk-spin is caught: {e} (in {seconds} s)"
                 );
@@ -4391,5 +4407,33 @@ mod tests {
             init::table::pkg::LAYERD.broken_after,
             Some((layerd::buildwatch::STALL_EXIT_CODE, 3, 120_000_000_000))
         );
+    }
+}
+
+#[cfg(test)]
+mod walk_window_tests {
+    use super::walk_window;
+
+    fn judged(steps: u64, over: u64, jobs: u64) -> Result<(), String> {
+        walk_window(&[format!(
+            "layerd: walk window: {steps} steps, the longest 2402 us of wall time, the longest gap between two steps 323388 us, heartbeat period 1000000 us, over {over} us, {jobs} steps of change jobs"
+        )])
+        .map(drop)
+    }
+
+    /// The figures of real runs: good walks of 13 s and of 28 s, and a loop that spins on a held
+    /// job on a fast host and on a slow one. The last row is made up: a loop that asks itself for
+    /// steps, at the rate of a slow host.
+    #[test]
+    fn a_spin_is_told_from_a_good_walk_at_any_speed() {
+        for (steps, over, jobs) in [(224, 28_193_177, 62), (164, 13_367_510, 70)] {
+            judged(steps, over, jobs).unwrap();
+        }
+        for (steps, over, jobs) in [(38_318, 17_772_750, 38_204), (2_195, 31_378_570, 2_024)] {
+            let why = judged(steps, over, jobs).unwrap_err();
+            assert!(why.contains("are steps of change jobs"), "{why}");
+        }
+        let why = judged(2_100, 30_000_000, 60).unwrap_err();
+        assert!(why.contains("no step of a change job"), "{why}");
     }
 }

@@ -16,9 +16,8 @@ use crate::{arch, channel, cleanup, sched};
 use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
-    check_buffer, check_start, child_free, cpu_mask_arg, free_arg, handle_limit_arg,
-    notify_priority_arg, policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg,
-    under_ceilings,
+    check_buffer, check_start, child_free, free_arg, handle_limit_arg, notify_priority_arg,
+    policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg, under_ceilings,
 };
 
 /// process_create(x0 memory quota, x1 handle limit, x2 priority ceiling and
@@ -34,8 +33,8 @@ use kcore::args::{
 /// its creator's payer, or they are 1 up to the system's thread numbers and
 /// timer places, taken off that payer for the child's own shares (spec
 /// 7.5; INVALID_ARGS for one alone or a value above). x8, the CPUs of the
-/// child's threads, is 0 for the caller's own, or bits 0-7 (INVALID_ARGS
-/// above) that are a subset of the caller's (ACCESS_DENIED). x2 holds the
+/// child's threads, is 0 for the caller's own, else a subset of the caller's
+/// set (`abi::first_cpus`), ACCESS_DENIED for any other bit. x2 holds the
 /// ceiling in bits 0-7 and in bits 8-15 the level a thread of the child works
 /// at most while it has no time budget (spec 8): 0 for the child's ceiling,
 /// or a priority 1-63 no higher than it (INVALID_ARGS); either is cut to the
@@ -131,7 +130,8 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
         crate::thread::THREADS as u32,
         abi::MAX_SYSTEM_TIMERS,
     )?;
-    let mask = cpu_mask_arg(a[8])?;
+    // The CPUs of the child (spec 8, 11), 0 for the caller's own.
+    let mask = a[8];
     let exit = match a[3] {
         0 => None,
         h => Some(notify_channel(thread, h)?),

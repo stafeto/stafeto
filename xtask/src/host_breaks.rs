@@ -758,6 +758,35 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     for words in datafs_test_runs() {
         run_cmd(cargo().args(&words))?;
     }
+    datafs_caught(chosen)
+}
+
+/// The host tests of one of the two jobs `deep datafs-N` (`part` 0 or 1): together they are the
+/// two runs of `datafs_test_runs`. The first has the heavy test that walks a whole disk, which
+/// takes more than the others of the crate together; the second has every other test.
+pub(crate) fn datafs_deep_runs(part: usize) -> Vec<Vec<String>> {
+    let [rest, mut heavy] = datafs_test_runs();
+    let walk = DATAFS_HEAVY_TESTS[0];
+    if part == 0 {
+        heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
+        vec![heavy]
+    } else {
+        heavy.retain(|a| a != walk);
+        vec![rest, heavy]
+    }
+}
+
+/// One job of `deep`: its host tests of `lib/datafs` pass with no break, then each break named
+/// fails its test.
+pub(crate) fn datafs_deep(part: usize, named: &[String]) -> Result<(), String> {
+    let chosen = datafs_breaks_chosen(named)?;
+    for words in datafs_deep_runs(part) {
+        run_cmd(cargo().args(&words))?;
+    }
+    datafs_caught(chosen)
+}
+
+fn datafs_caught(chosen: Vec<HostBreak>) -> Result<(), String> {
     for (feature, test, words) in chosen {
         let args = ["-p", "datafs", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;

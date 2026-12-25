@@ -136,7 +136,8 @@ pub fn control(process: NonNull<Process>, suspend: bool, cause: u8) -> Result<()
             }
             // A continuation whose portion runs (`cancel` left it) reads the
             // parked list and the gate in its next section: it needs no
-            // second item.
+            // second item, and it queues itself again at the level of this
+            // cause when that is higher.
             queue_continuation(process, cause);
             Ok(false)
         }
@@ -160,13 +161,18 @@ unsafe fn queue_continuation(process: NonNull<Process>, cause: u8) {
     // SAFETY: the caller's promise.
     unsafe {
         let p = process.as_ptr();
-        if (*p).parked.first().is_some() && (*p).resume_level == 0 {
-            // The break: the queue forgets the top level of the parked.
-            let top = if cfg!(feature = "break-parked-top") {
-                0
-            } else {
-                (*p).parked_top
-            };
+        // The break: the queue forgets the top level of the parked.
+        let top = if cfg!(feature = "break-parked-top") {
+            0
+        } else {
+            (*p).parked_top
+        };
+        if (*p).resume_level != 0 {
+            // A continuation whose portion runs needs no second item: it
+            // only queues itself again at the level of this cause when
+            // that is higher.
+            (*p).resume_level = (*p).resume_level.max(cause).max((*p).level).max(top);
+        } else if (*p).parked.first().is_some() {
             (*p).resume_level = cause.max((*p).level).max(top);
             retain(process);
             let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
@@ -266,6 +272,9 @@ pub(super) enum Continuation {
 /// Cancel a continuation of the process. Teardown reuses the reference
 /// and the cleanup item of a queued one (`Cancelled`); of one whose
 /// portion runs (`Running`) the portion hands both over (`portion`).
+/// `resume_level` is nonzero exactly while a continuation holds its
+/// reference, queued or in its portion: it goes to 0 here only with a
+/// queued item, and otherwise in the portion that ends the continuation.
 ///
 /// # Safety
 /// The process is alive and `OBJ` is held; a portion of the continuation
@@ -277,8 +286,11 @@ pub(super) unsafe fn cancel(process: NonNull<Process>) -> Continuation {
         if (*p).resume_level == 0 {
             return Continuation::None;
         }
-        (*p).resume_level = 0;
+        if cfg!(feature = "break-suspend-continuation") {
+            (*p).resume_level = 0;
+        }
         if cleanup::remove(NonNull::new_unchecked(&raw mut (*p).cleanup)) {
+            (*p).resume_level = 0;
             Continuation::Cancelled
         } else {
             Continuation::Running
@@ -416,6 +428,7 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             if (*p).stage != Stage::Whole {
                 // The teardown began while this portion ran and left
                 // the item and the reference to it.
+                (*p).resume_level = 0;
                 return Step::Ended;
             }
             assert!((*p).resume_level != 0, "a continuation has no reference");
@@ -444,6 +457,7 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             // The last look and the queue are one section: a kill after it
             // cancels the item.
+            // A resume since the portion began may have raised the level.
             let at = level.max((*p).resume_level);
             cleanup::requeue(item, Object::Process(process), at);
             Step::Left

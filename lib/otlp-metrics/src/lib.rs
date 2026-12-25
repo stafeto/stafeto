@@ -18,8 +18,8 @@ mod reason;
 
 pub use reason::{Said, reason};
 
-/// The CPUs a snapshot holds (the kernel's most).
-pub const CPUS: usize = 8;
+/// The CPUs a snapshot holds.
+pub const CPUS: usize = 32;
 
 /// The time of one CPU since it started, nanoseconds, and how long ago it started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
