@@ -87,6 +87,7 @@ command pi5
 command posix-threads-hvf
 command smp-asid-vz
 command smp-hvf
+command smp-speedup-hvf
 command smp-vz
 command vz
 

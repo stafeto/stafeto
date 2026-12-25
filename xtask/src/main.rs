@@ -220,6 +220,7 @@ mod scan_replay;
 mod script_exec;
 mod service_budget;
 mod smp_check;
+mod smp_speedup;
 mod smp_stacks;
 mod smpmeasure;
 mod store_probe;
@@ -3329,6 +3330,8 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
+  smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
+  smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
@@ -4269,6 +4272,8 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
+        Some("smp-speedup") => smp_speedup::command(args.iter().any(|a| a == "--gate")),
+        Some("smp-speedup-hvf") => smp_speedup::on_hvf(args.iter().any(|a| a == "--gate")),
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
@@ -14752,6 +14757,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("htop-dialog", htop_dialog::htop_dialog),
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
         job("cpus-dialog smp 4", || cpus_dialog::cpus_dialog(SMP_CPUS)),
+        job("smp-speedup", || smp_speedup::command(false)),
         job("script-exec", || script_exec::script_exec(false)),
         job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
@@ -19952,6 +19958,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-platform",
         "--package",
         "relibc-hello",
+        "--package",
+        "smp-speedup",
         "--package",
         "relay-probe",
         "--package",

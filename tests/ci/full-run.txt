@@ -164,6 +164,7 @@ lane 2: nano-dialog
 lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
+lane 0: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
