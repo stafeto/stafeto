@@ -33,7 +33,9 @@ break-metrics-sum = ["otlp-metrics/break-metrics-sum"]
 break-busy = []
 
 [dependencies]
+proto-data = { path = "../../proto/data" }
 proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
 otlp-metrics = { path = "../../lib/otlp-metrics" }
 posix-abi = { path = "../../lib/posix-abi" }
 proto-process = { path = "../../proto/process" }

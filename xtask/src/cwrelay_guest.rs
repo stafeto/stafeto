@@ -105,6 +105,8 @@ pub enum Kind {
     /// `Restart` with init counting no restart on its status page (a deliberate break of the
     /// check of that page).
     BreakSilent,
+    /// The console feed on, the data volume on a Virtio disk and its file service.
+    Data,
 }
 
 impl Kind {
@@ -120,6 +122,7 @@ impl Kind {
             Kind::BreakSum => "boot-cwrelay-sum.img",
             Kind::Restart => "boot-cwrelay-restart.img",
             Kind::BreakSilent => "boot-cwrelay-silent.img",
+            Kind::Data => "boot-cwrelay-data.img",
             Kind::BreakFloor => "boot-cwrelay-floor.img",
             Kind::BreakHog => "boot-cwrelay-hog.img",
         }
@@ -127,7 +130,7 @@ impl Kind {
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 12]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 13]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -142,6 +145,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakHog,
             Kind::Restart,
             Kind::BreakSilent,
+            Kind::Data,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {
@@ -162,6 +166,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::BreakSilent => &["table-net-relay", "net-rc", "break-restart-silent"],
                 Kind::BreakFloor => &["table-net-relay", "net-rc", "break-cwrelay-floor"],
                 Kind::BreakHog => &["table-net-relay", "net-rc", "break-cwrelay-hog"],
+                Kind::Data => &["table-net-relay-data", "net-rc"],
             };
             let relay: &'static [&'static str] = match kind {
                 Kind::BreakRing => &["test-routes", "break-small-ring"],
@@ -174,6 +179,15 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
             if kind != Kind::Traced {
                 programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
+            }
+            if kind == Kind::Data {
+                programs.push((
+                    "virtio-blk",
+                    "virtio-blk",
+                    crate::blk_probe::BLK_STACK_SIZE,
+                    &[],
+                ));
+                programs.push(("datafsd", "datafsd", DATAFS_STACK_SIZE, &[]));
             }
             if !matches!(kind, Kind::Plain | Kind::Early) {
                 crate::console_feed(&mut programs);
@@ -338,6 +352,17 @@ fn boot(
     image: &Path,
     fake: &Fake,
 ) -> Result<qemu::Run, String> {
+    boot_with(machine, kernel, image, fake, &[])
+}
+
+/// `boot` with the arguments `more` of QEMU.
+fn boot_with(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    image: &Path,
+    fake: &Fake,
+    more: &[String],
+) -> Result<qemu::Run, String> {
     let mut cmd = qemu::command(machine, kernel, Some(image));
     cmd.args(qemu::HEADLESS);
     let mut net_args = qemu::net(&[]);
@@ -348,6 +373,7 @@ fn boot(
     }
     net_args[1] = fake.netdev()?;
     cmd.args(net_args);
+    cmd.args(more);
     qemu::Run::start(cmd, qemu::Input::Pipe)
 }
 
@@ -506,7 +532,7 @@ fn run(
         on(machine, k, e, &mirror()?)?;
     }
     if wanted("metrics") {
-        system_figures(machine, k, e, &mirror()?)?;
+        system_figures(machine, k, e, &of(Kind::Data)?)?;
     }
     if wanted("slow") {
         slow_start(machine, k, e, &mirror()?, "slow")?;
@@ -1142,6 +1168,10 @@ fn traced_run(
     finish(run, elf, &fake, result, "traced")
 }
 
+/// The size of the disk of the data volume in the boot of the figures.
+const DATA_DISK_BYTES: u64 = 64 << 20;
+const DATAFS_STACK_SIZE: u32 = 32 * 1024;
+
 /// The figures of the system in the metrics: a boot of its own, so that no one boot of a run
 /// holds all the waits for reports.
 fn system_figures(
@@ -1152,7 +1182,12 @@ fn system_figures(
 ) -> Result<(), String> {
     let at = |what: &str| println!("net-cwrelay: {what} ok");
     let fake = Fake::start("metrics", Some(USER_DATA_ON.as_bytes()))?;
-    let mut run = boot(machine, kernel, image, &fake)?;
+    // A disk of zeros: the service writes its table and formats the volume.
+    let disk = fake.dir.join("data.img");
+    std::fs::File::create(&disk)
+        .and_then(|f| f.set_len(DATA_DISK_BYTES))
+        .map_err(|e| format!("{}: {e}", disk.display()))?;
+    let mut run = boot_with(machine, kernel, image, &fake, &qemu::store(&disk, None))?;
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_seen(

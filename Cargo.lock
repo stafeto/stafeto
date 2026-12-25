@@ -325,8 +325,10 @@ dependencies = [
  "otlp-metrics",
  "posix-abi",
  "posix-crt",
+ "proto-data",
  "proto-init",
  "proto-process",
+ "proto-wire",
  "rt",
  "trace",
 ]

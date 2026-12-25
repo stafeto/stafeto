@@ -10,6 +10,7 @@
 #![no_main]
 
 mod system;
+mod volume;
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char, c_int, c_uint};

@@ -721,7 +721,7 @@ const TABLE_PLAIN: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
     POWER,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 const DATAKEY_LAYERED: Record = Record {
@@ -751,7 +751,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
     POWER,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The table of the VPN image on EC2 (feature `table-aws-vpn`, `cargo xtask aws image --kind vpn`):
@@ -798,7 +798,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The table above with the layer service after the data file service.
@@ -819,7 +819,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The pages of RAM of a t4g.small: 2 GiB.
@@ -1072,10 +1072,14 @@ mod tests {
             assert!(r.quiesce.is_empty() && r.start.is_empty() && r.release.is_empty());
             assert_eq!(r.budgets.len(), 1);
             assert_eq!(r.budgets[0].name, "serve");
+            // `datafs` for STATS alone: the session has no mark of the volume's superuser.
             assert_eq!(
                 r.connects,
-                ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
+                [
+                    "ramfs", "tty", "pipe", "clock", "posix", "entropy", "net", "datafs"
+                ]
             );
+            assert_eq!(crate::table::data_mark(r, b"datafs"), None);
             assert_eq!((r.priority, r.ceiling), (32, 33));
             assert_eq!(r.quota, 2048 * PAGE);
             assert_eq!(r.restart, Restart::Never);
@@ -1551,14 +1555,14 @@ mod tests {
     }
 
     #[test]
-    fn only_datakey_connects_to_datafs_on_both_tables() {
+    fn only_datakey_and_the_reporter_connect_to_datafs_on_both_tables() {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let clients: Vec<&str> = table
                 .iter()
                 .filter(|r| r.connects.contains(&"datafs"))
                 .map(|r| r.name)
                 .collect();
-            assert!(clients.is_empty() || clients == ["datakey"], "{clients:?}");
+            assert_eq!(clients, ["datakey", "cwrelay"]);
             // The launcher is the POSIX launcher: it only waits for the key service.
             let launcher = table.iter().find(|r| r.name == "busybox-probe").unwrap();
             assert!(!launcher.connects.contains(&"datafs"));
