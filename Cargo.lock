@@ -2978,6 +2978,7 @@ dependencies = [
  "firmware-tree",
  "frame-load",
  "fscommon",
+ "gdbproto",
  "init",
  "kboot",
  "kcore",

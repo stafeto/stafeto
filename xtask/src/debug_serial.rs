@@ -4,12 +4,15 @@
 //! `cargo xtask debug-serial`: the debug image in QEMU and gdb on the serial
 //! line of the console, with `gdbstub --serial`. The probe types at the
 //! shell of the console; once `gdbstub` has attached it passes the bytes of
-//! the line to a gdb that connects to a port of the host. A loop of the shell
-//! writes lines of the log with the characters of the protocol to the same
-//! console all the while. It checks:
+//! the line to a gdb that connects to a port of the host, through the filter
+//! of `gdbproto::filter`. A loop of the shell writes to the same console all
+//! the while: the characters of the protocol and a whole false packet. It
+//! checks:
 //!
-//! - a session by value: breakpoint, stack trace, memory, step and detach,
-//!   with the lines of the log between the packets;
+//! - a session by value through the filter: breakpoint, stack trace, memory
+//!   written and read back, a pause, a step with the PC compared, Ctrl-C and
+//!   detach, with the text of the line still given to the person;
+//! - a short session with gdb on the bare line while it is quiet;
 //! - Ctrl-C before the first packet gives the line up, and SIGTERM ends
 //!   `gdbstub`;
 //! - no limit while the program runs, and after the line is cut the limit
@@ -19,9 +22,12 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use gdbproto::filter::{Filter, Out};
 
 use crate::debug_image::{IMAGE, programs};
 use crate::debug_probe::{
@@ -31,13 +37,25 @@ use crate::net_ssh::{Client, run_key};
 use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, BOOT_TIMEOUT, build_boot_image};
 
-/// The loop that writes to the console: what a log line can hold that a
-/// packet or an acknowledgement is made of.
-const NOISE: &str = "while :; do for i in 1 2 3 4 5; do echo 'noise + - $ # % line'; done; \
-                     sleep 1; done & NOISE=$!";
+/// A line of output that holds what a packet and an acknowledgement are made
+/// of, and a false packet.
+const NOISY_LINE: &str = "noise + - $ # % line $OK#00";
 
 /// The idle limit of the parts that wait for it, in seconds.
 const IDLE: u64 = 5;
+
+/// Bytes on their way through the filter.
+enum From {
+    Debugger(Vec<u8>),
+    Device(Vec<u8>),
+}
+
+/// Where the bytes of the guest go during a session.
+enum Line {
+    /// Straight to gdb.
+    Bare(TcpStream),
+    Filtered(Sender<From>),
+}
 
 /// The console of the guest: QEMU's serial line on its standard streams.
 struct Console {
@@ -45,10 +63,53 @@ struct Console {
     input: Arc<Mutex<ChildStdin>>,
     /// Every byte the guest wrote.
     said: Arc<Mutex<Vec<u8>>>,
-    /// Where the bytes of the guest go as well, during a session.
-    bridge: Arc<Mutex<Option<TcpStream>>>,
+    /// The text of the line the filter gave to the person.
+    text_out: Arc<Mutex<Vec<u8>>>,
+    line: Arc<Mutex<Option<Line>>>,
     /// The end of what a wait has found.
     seen: usize,
+}
+
+/// Writes to QEMU's standard input.
+fn type_bytes(input: &Mutex<ChildStdin>, bytes: &[u8]) -> std::io::Result<()> {
+    let mut input = input.lock().unwrap();
+    input.write_all(bytes).and_then(|()| input.flush())
+}
+
+/// The filter between gdb and the console, on a thread of its own.
+fn filter(
+    mut debugger: TcpStream,
+    input: Arc<Mutex<ChildStdin>>,
+    text: Arc<Mutex<Vec<u8>>>,
+    from: mpsc::Receiver<From>,
+) {
+    let mut filter = Box::new(Filter::new());
+    let start = Instant::now();
+    loop {
+        let came = from.recv_timeout(Duration::from_millis(100));
+        let now = start.elapsed().as_millis() as u64;
+        let mut out = |out: Out| {
+            let _ = match out {
+                Out::Device(bytes) => type_bytes(&input, bytes),
+                Out::Debugger(bytes) => debugger.write_all(bytes),
+                Out::Text(bytes) => {
+                    text.lock().unwrap().extend_from_slice(bytes);
+                    Ok(())
+                }
+            };
+        };
+        match came {
+            Ok(From::Debugger(bytes)) => filter.from_debugger(&bytes, now, &mut out),
+            Ok(From::Device(bytes)) => filter.from_device(&bytes, now, &mut out),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if filter.tick(now, &mut out).is_err() {
+            println!("debug-serial: the filter had no answer to a command");
+            let _ = debugger.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+    }
 }
 
 impl Console {
@@ -62,17 +123,19 @@ impl Console {
         let input = child.stdin.take().ok_or("qemu: no stdin")?;
         let mut output = child.stdout.take().ok_or("qemu: no stdout")?;
         let said = Arc::new(Mutex::new(Vec::new()));
-        let bridge: Arc<Mutex<Option<TcpStream>>> = Arc::default();
-        let (all, to) = (said.clone(), bridge.clone());
+        let line: Arc<Mutex<Option<Line>>> = Arc::default();
+        let (all, to) = (said.clone(), line.clone());
         std::thread::spawn(move || {
             let mut bytes = [0; 4096];
             while let Ok(n @ 1..) = output.read(&mut bytes) {
                 all.lock().unwrap().extend_from_slice(&bytes[..n]);
                 let mut to = to.lock().unwrap();
-                if to
-                    .as_mut()
-                    .is_some_and(|to| to.write_all(&bytes[..n]).is_err())
-                {
+                let gone = match to.as_mut() {
+                    Some(Line::Bare(to)) => to.write_all(&bytes[..n]).is_err(),
+                    Some(Line::Filtered(to)) => to.send(From::Device(bytes[..n].to_vec())).is_err(),
+                    None => false,
+                };
+                if gone {
                     *to = None;
                 }
             }
@@ -81,17 +144,14 @@ impl Console {
             child,
             input: Arc::new(Mutex::new(input)),
             said,
-            bridge,
+            text_out: Arc::default(),
+            line,
             seen: 0,
         })
     }
 
     fn send(&self, bytes: &[u8]) -> Result<(), String> {
-        let mut input = self.input.lock().unwrap();
-        input
-            .write_all(bytes)
-            .and_then(|()| input.flush())
-            .map_err(|e| format!("the console: {e}"))
+        type_bytes(&self.input, bytes).map_err(|e| format!("the console: {e}"))
     }
 
     /// Types a line at the shell.
@@ -175,36 +235,48 @@ impl Console {
         Ok(())
     }
 
-    /// A port of the host whose first connection gets the line, and the gdb
-    /// that makes it.
+    /// A port of the host whose first connection gets the line, through the
+    /// filter or bare, and the gdb that makes it.
     fn connect(
         &self,
         gdb: &Path,
         dir: &Path,
         name: &str,
         file: &Path,
+        filtered: bool,
         commands: &str,
     ) -> Result<Gdb, String> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a port: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let (input, bridge) = (self.input.clone(), self.bridge.clone());
+        let (input, line, text) = (self.input.clone(), self.line.clone(), self.text_out.clone());
         std::thread::spawn(move || {
             let Ok((mut from, _)) = listener.accept() else {
                 return;
             };
-            *bridge.lock().unwrap() = from.try_clone().ok();
+            let Ok(to) = from.try_clone() else {
+                return;
+            };
+            let through = if filtered {
+                let (send, receive) = mpsc::channel();
+                let (input, text) = (input.clone(), text.clone());
+                std::thread::spawn(move || filter(to, input, text, receive));
+                *line.lock().unwrap() = Some(Line::Filtered(send.clone()));
+                Some(send)
+            } else {
+                *line.lock().unwrap() = Some(Line::Bare(to));
+                None
+            };
             let mut bytes = [0; 4096];
             while let Ok(n @ 1..) = from.read(&mut bytes) {
-                let mut input = input.lock().unwrap();
-                if input
-                    .write_all(&bytes[..n])
-                    .and_then(|()| input.flush())
-                    .is_err()
-                {
+                let passed = match &through {
+                    Some(to) => to.send(From::Debugger(bytes[..n].to_vec())).is_ok(),
+                    None => type_bytes(&input, &bytes[..n]).is_ok(),
+                };
+                if !passed {
                     break;
                 }
             }
-            *bridge.lock().unwrap() = None;
+            *line.lock().unwrap() = None;
         });
         let script = format!(
             "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
@@ -223,27 +295,13 @@ impl Drop for Console {
     }
 }
 
-/// A breakpoint, the stack, memory, a step and detach on the program of five
-/// threads, while the lines of the log go by.
-fn session(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Result<(), String> {
-    let mode = console.mode()?;
-    let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
-    let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
-    console.gdbstub("", pid)?;
-    let from = console.said.lock().unwrap().len();
-    let mark = client.dir.join("standing");
-    let logged = client.dir.join("logged");
-    let commands = format!(
-        "break spin_a\ncontinue\nbt\nshell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
-         set var *(long *)&SHORT_COUNT = 0x5afe5afe\n\
-         printf \"memory %lx\\n\", *(long *)&SHORT_COUNT\n\
-         set $i = 0\nwhile $i < 8\n  continue\n  set $i = $i + 1\nend\n\
-         printf \"count %ld\\n\", *(long *)&A_COUNT\n\
-         printf \"before %lx\\n\", $pc\nstepi\nprintf \"after %lx\\n\", $pc\ndelete\ndetach\n",
-        mark.display(),
-        logged.display()
-    );
-    let mut session = console.connect(gdb, &client.dir, "serial", &program, &commands)?;
+/// The program of five threads.
+fn target() -> std::path::PathBuf {
+    crate::target_dir().join("aarch64-unknown-none/release/debug-target")
+}
+
+/// Waits until `session` has made the file `mark`.
+fn reached(session: &mut Gdb, mark: &Path) -> Result<(), String> {
     let until = Instant::now() + SESSION_WITHIN;
     while !mark.exists() {
         if Instant::now() >= until || session.child.try_wait().is_ok_and(|s| s.is_some()) {
@@ -251,9 +309,46 @@ fn session(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Re
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    // A login, whose lines the server logs to the same console.
+    Ok(())
+}
+
+/// Through the filter, with the noise on the line: breakpoint, stack, memory,
+/// a pause, a step, Ctrl-C and detach on the program of five threads.
+fn session(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Result<(), String> {
+    let mode = console.mode()?;
+    let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
+    console.gdbstub("", pid)?;
+    let mark = client.dir.join("standing");
+    let logged = client.dir.join("logged");
+    let running = client.dir.join("running");
+    let commands = format!(
+        "break spin_a\ncontinue\nbt\nshell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
+         set var *(long *)&SHORT_COUNT = 0x5afe5afe\n\
+         printf \"memory %lx\\n\", *(long *)&SHORT_COUNT\n\
+         set $a = *(long *)&A_COUNT\nset $i = 0\nwhile $i < 8\n  continue\n  set $i = $i + 1\nend\n\
+         printf \"grew %d\\n\", *(long *)&A_COUNT > $a\n\
+         shell sleep 10\n\
+         printf \"before %lx\\n\", $pc\nstepi\nprintf \"after %lx\\n\", $pc\ndelete\n\
+         shell touch '{}'\ncontinue\nbt 1\ndetach\n",
+        mark.display(),
+        logged.display(),
+        running.display()
+    );
+    let mut session = console.connect(gdb, &client.dir, "serial", &target(), true, &commands)?;
+    reached(&mut session, &mark)?;
+    // A login, whose lines the server writes to the same console.
     said(client, key, "true")?;
     std::fs::write(&logged, "").map_err(|e| e.to_string())?;
+    reached(&mut session, &running)?;
+    // The script is at `continue`; the program runs once gdb has sent it.
+    std::thread::sleep(Duration::from_secs(3));
+    let sent = Command::new("kill")
+        .args(["-INT", &session.child.id().to_string()])
+        .status()
+        .map_err(|e| format!("kill: {e}"))?;
+    if !sent.success() {
+        return Err(format!("kill ended with {sent}"));
+    }
     let text = session.end()?;
     in_order(
         &text,
@@ -262,7 +357,9 @@ fn session(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Re
             "spin_a",
             "worker_a",
             "memory 5afe5afe",
-            "count 8",
+            "grew 1",
+            "SIGINT",
+            "#0",
             "detached]",
         ],
     )?;
@@ -275,14 +372,37 @@ fn session(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Re
         return Err(format!("stepi left the program where it was: {text}"));
     }
     console.ended(None, 0, &mode)?;
-    let during = String::from_utf8_lossy(&console.said.lock().unwrap()[from..]).into_owned();
-    for line in ["noise + - $ # % line", "Pubkey auth succeeded"] {
-        if !during.contains(line) {
-            return Err(format!("no line {line:?} came during the session"));
+    let person = String::from_utf8_lossy(&console.text_out.lock().unwrap()).into_owned();
+    for line in [NOISY_LINE, "Pubkey auth succeeded"] {
+        if !person.contains(line) {
+            return Err(format!(
+                "the filter did not give {line:?} as text: {person}"
+            ));
         }
     }
     console.line(&format!("kill {pid}"))?;
-    println!("debug-serial: a session by value with the log on the same line");
+    println!("debug-serial: a session by value through the filter, among noise");
+    Ok(())
+}
+
+/// gdb on the bare line while nothing else writes to it.
+fn bare(console: &mut Console, gdb: &Path, client: &Client) -> Result<(), String> {
+    let mode = console.mode()?;
+    let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
+    console.gdbstub("", pid)?;
+    let session = console.connect(
+        gdb,
+        &client.dir,
+        "bare",
+        &target(),
+        false,
+        "break spin_a\ncontinue\nbt\ndelete\ndetach\n",
+    )?;
+    let text = session.end()?;
+    in_order(&text, &["Breakpoint 1, ", "worker_a", "detached]"])?;
+    console.ended(None, 0, &mode)?;
+    console.line(&format!("kill {pid}"))?;
+    println!("debug-serial: a session of gdb on the quiet line");
     Ok(())
 }
 
@@ -296,7 +416,8 @@ fn given_up(console: &mut Console, client: &Client, key: &Path) -> Result<(), St
     console.ended(Some("given up before a debugger spoke"), 1, &mode)?;
     println!("debug-serial: Ctrl-C gives up a line with no debugger");
     console.gdbstub("", pid)?;
-    said(client, key, "doas killall -TERM gdbstub")?;
+    let end = "doas kill -TERM $(ps -o pid,args | awk '$2 == \"gdbstub\" { print $1 }')";
+    said(client, key, end)?;
     console.ended(None, 1, &mode)?;
     console.line(&format!("kill {pid}"))?;
     println!("debug-serial: SIGTERM ends gdbstub and the terminal has its mode");
@@ -318,6 +439,7 @@ fn silent(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Res
         &client.dir,
         "silent",
         &program,
+        true,
         "break echocmd\ncontinue\n",
     )?;
     session.says(" in ")?;
@@ -331,7 +453,7 @@ fn silent(console: &mut Console, gdb: &Path, client: &Client, key: &Path) -> Res
         ));
     }
     // The line is cut: the debugger is gone and nothing says so.
-    *console.bridge.lock().unwrap() = None;
+    *console.line.lock().unwrap() = None;
     let _ = session.child.kill();
     let _ = session.child.wait();
     said(client, key, "touch /tmp/go")?;
@@ -386,11 +508,14 @@ pub fn command() -> Result<(), String> {
         console.expect("net: lease ", BOOT_TIMEOUT + LOGIN_WITHIN)?;
         console.expect("ssh: host key SHA256:", LOGIN_WITHIN)?;
         listening(&client, &key)?;
-        console.line(NOISE)?;
+        console.line(&format!(
+            "while :; do for i in 1 2 3 4 5; do echo '{NOISY_LINE}'; done; sleep 1; done & NOISE=$!"
+        ))?;
         given_up(&mut console, &client, &key)?;
         session(&mut console, &gdb, &client, &key)?;
         silent(&mut console, &gdb, &client, &key)?;
-        console.line("kill $NOISE")
+        console.line("kill $NOISE")?;
+        bare(&mut console, &gdb, &client)
     })();
     if talked.is_err() {
         println!("{}", console.text());
