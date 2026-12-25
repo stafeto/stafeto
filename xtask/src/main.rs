@@ -618,6 +618,36 @@ const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
+/// blocked, and the case that must say so.
+const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
+    (
+        posix_thread_break_programs(&["break-suspend-late-handled"]),
+        "break-suspend-late-handled",
+        "sigsuspend",
+    ),
+    (
+        posix_thread_break_programs(&["break-sleep-late-handled"]),
+        "break-sleep-late-handled",
+        "a sleep",
+    ),
+    (
+        posix_thread_break_programs(&["break-timerfd-late-restart"]),
+        "break-timerfd-late-restart",
+        "a read of a timerfd",
+    ),
+    (
+        posix_thread_break_programs(&["break-signalfd-late-restart"]),
+        "break-signalfd-late-restart",
+        "a read of a signalfd",
+    ),
+];
+/// The programs of the stats break with other features of the probe.
+const fn posix_thread_break_programs(features: &'static [&'static str]) -> [ImageProgram; 9] {
+    let mut programs = POSIX_THREAD_STAT_BREAK_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -3265,6 +3295,7 @@ commands:
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
+  posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
   posix-threads-hvf run the pthread probe on the host's processor (Hypervisor framework)
@@ -4294,6 +4325,7 @@ fn main() {
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
+        Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -7211,6 +7243,37 @@ fn posix_thread_stat_break() -> Result<(), String> {
         ));
     }
     println!("posix-threads-stat-break: break-stat-limit-retry is caught: {storm}");
+    Ok(())
+}
+
+/// Each break of `POSIX_THREAD_HANDLER_BREAKS` must fail its own case of the probe.
+fn posix_thread_handler_breaks() -> Result<(), String> {
+    for (programs, name, case) in &POSIX_THREAD_HANDLER_BREAKS {
+        let image = build_boot_image(
+            "boot-posix-threads-handler-break.img",
+            programs,
+            BOOT_PROFILE,
+        )?;
+        let (cmd, kernel) = probe_command(&image, false)?;
+        let output = run_until(
+            cmd,
+            boot_timeout(),
+            Some("init: posix-abi-probe ended"),
+            &kernel.elf,
+        )?;
+        let said = format!("a handler before the block of {case} was forgotten");
+        if !output.lines.iter().any(|l| l.contains(&said))
+            || output
+                .lines
+                .iter()
+                .any(|l| l.contains("posix-thread-probe: ok"))
+        {
+            return Err(format!(
+                "posix-threads-handler-breaks: {name} was not caught by the case of {case}"
+            ));
+        }
+        println!("posix-threads-handler-breaks: {name} is caught: {said}");
+    }
     Ok(())
 }
 
@@ -14638,6 +14701,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_probe(false)),
         job("posix-threads-stat-break", posix_thread_stat_break),
+        job("posix-threads-handler-breaks", posix_thread_handler_breaks),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
@@ -20099,7 +20163,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart",
         "--target",
         PROGRAM_TARGET,
         "--",

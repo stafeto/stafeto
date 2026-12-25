@@ -341,9 +341,17 @@ fn wait(id: u32) -> Result<u64, i32> {
         if crate::long::ending(&block.flags, true) {
             break Err(EINTR);
         }
+        #[cfg(feature = "thread-probe")]
+        crate::signals::probe_gap();
         let Ok(guard) = rt::upcall::defer_entries() else {
             break Err(EIO);
         };
+        // A handler that ran since the look above left no entry behind.
+        if !cfg!(feature = "break-timerfd-late-restart") && crate::long::ending(&block.flags, true)
+        {
+            drop(guard);
+            break Err(EINTR);
+        }
         if let Some(deadline) = deadline {
             let _ = sys::timer_set(&timer(), deadline);
         }

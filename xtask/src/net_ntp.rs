@@ -411,9 +411,18 @@ fn ahead(run: &mut qemu::Run) -> Result<i64, String> {
     Ok(guest - host.as_secs() as i64)
 }
 
+/// The shell waits for a job that ends at once, again and again: the job's
+/// SIGCHLD lands anywhere in the shell's `sigsuspend`, on two CPUs.
+fn waits(run: &mut qemu::Run) -> Result<(), String> {
+    run.send("i=0; while [ $i -lt 200 ]; do /bin/busybox true & wait $!; i=$((i+1)); done; echo waits-$i")?;
+    run.expect("waits-200", Duration::from_secs(90))?;
+    run.expect("# ", DIALOG_STEP)
+}
+
 /// The first setting after a boot: it needs more than half of the servers that
 /// answered. Leaves the clock 100 s ahead of the host's.
 fn majority(run: &mut qemu::Run) -> Result<(), String> {
+    waits(run)?;
     let [a, b, liar] = [Server::start()?, Server::start()?, Server::start()?];
     a.give(100.0);
     b.give(100.0);
