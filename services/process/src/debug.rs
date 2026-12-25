@@ -10,6 +10,9 @@ use proto_process::RECORDS;
 
 /// The sessions the service pays for at once, one for each caller.
 pub const SESSIONS_MAX: usize = 4;
+/// What the service keeps out of the pool of the children's quotas for them:
+/// the sessions, their notices and what is left of targets that ended.
+pub const RESERVE: u64 = SESSIONS_MAX as u64 * 8 * 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -187,6 +190,19 @@ mod tests {
         // An exec keeps the record's identity, and so the refusal.
         t.get_mut(service).unwrap().image += 1;
         assert_eq!(ask(&t, stub, service), Err(Refusal::Permission));
+        t.get_mut(child).unwrap().image += 1;
+        assert_eq!(ask(&t, stub, child), Ok(child));
+    }
+
+    /// The request of an old image reaches no record, so that the rights a
+    /// set-ID exec gives are asked by the new image alone.
+    #[test]
+    fn a_request_of_an_old_image_names_no_caller() {
+        let (mut t, [_, _, stub, _]) = tree();
+        let old = t.session_label(stub).unwrap();
+        assert_eq!(t.find(old), Some(stub));
+        t.get_mut(stub).unwrap().image += 1;
+        assert_eq!(t.find(old), None);
     }
 
     #[test]

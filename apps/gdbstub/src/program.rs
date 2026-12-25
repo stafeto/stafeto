@@ -5,9 +5,9 @@
 
 use crate::open;
 
+use crate::open::Opened;
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
-use gdbstub::kernel::Calls;
 use gdbstub::line;
 use gdbstub::session::Session;
 use gdbstub::target::Stub;
@@ -72,9 +72,12 @@ unsafe fn pid(argc: isize, argv: *mut *mut c_char) -> Option<u32> {
     text.to_str().ok()?.parse().ok()
 }
 
-fn serve(calls: Calls, channel: &Handle<Channel>) -> Result<(), &'static str> {
-    let mut session =
-        Session::attach(Stub::new(calls, b"")).map_err(|_| "the program cannot be stopped")?;
+fn serve(opened: Opened, channel: &Handle<Channel>) -> Result<(), &'static str> {
+    let mut name = [0; proto_process::NAME_LEN];
+    let len = opened.name().len();
+    name[..len].copy_from_slice(opened.name());
+    let mut session = Session::attach(Stub::new(opened.calls, &name[..len]))
+        .map_err(|_| "the program cannot be stopped")?;
     let mut thread = 0;
     let raw = channel.raw().0 as usize as *mut c_void;
     // SAFETY: the start routine and its argument live as long as the process.
@@ -124,8 +127,8 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
     let done = sys::channel_create(LEVEL)
         .map_err(|_| "no channel")
         .and_then(|channel| {
-            let calls = open::open(pid, &channel)?;
-            serve(calls, &channel)
+            let opened = open::open(pid, &channel)?;
+            serve(opened, &channel)
         });
     match done {
         Ok(()) => 0,
