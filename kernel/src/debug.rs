@@ -11,14 +11,25 @@
 //! shell of that process and of the debugged one, and holds neither memory
 //! nor quota of the debugged process. Closing its handle lets the process
 //! go. State is reached under OBJ.
+//!
+//! Breakpoints in code that several processes share: the debugger makes a
+//! copy of the page in its own memory object, writes BRK into it and makes the
+//! page of the debugged process alone show the copy (`patch`). The
+//! session keeps which address each page of the object shows at; the
+//! process keeps the object until its tables are gone (`debug_copy`). A page
+//! goes back by `unpatch`, by the unmap or protect of its range and, when
+//! the session closes, one in each portion of the cleanup before the gate
+//! lifts (`clean`).
 
 use crate::channel::{self, Channel, Owner, Source};
 use crate::cleanup::{self, Item};
+use crate::memory::{self, Memory};
 use crate::object::{Live, Object, Refs};
 use crate::process::{self, Process};
 use crate::thread::{self, Thread};
-use abi::{DebugEvent, Error};
+use abi::{DEBUG_COPIES, DebugEvent, Error};
 use core::ptr::NonNull;
+use kcore::PAGE_SIZE;
 use kcore::debug::Wait;
 use kcore::must::Must;
 
@@ -51,6 +62,14 @@ pub struct Session {
     /// Set by no kernel but the one with the deliberate break
     /// `break-debug-pass-sticky`.
     sticky: bool,
+    /// The object of the page copies, if the debugger gave one.
+    copy: Option<NonNull<Memory>>,
+    /// For each page of `copy`, the address of the process it shows at, 0
+    /// for none.
+    shown: [u64; DEBUG_COPIES],
+    /// The handle is gone and pages still go back: `clean` gives one back in
+    /// each portion, and the gate lifts after the last.
+    closing: bool,
     cleanup: Item,
 }
 
@@ -93,6 +112,7 @@ pub fn create(
     c: NonNull<Channel>,
     label: u64,
     priority: u8,
+    copy: Option<NonNull<Memory>>,
 ) -> Result<NonNull<Session>, Error> {
     channel::reserve_source(c)?;
     let session = Session {
@@ -108,11 +128,19 @@ pub fn create(
         alone: 0,
         exit_pass: 0,
         sticky: false,
+        copy: None,
+        shown: [0; DEBUG_COPIES],
+        closing: false,
         cleanup: Item::new(),
     };
     let s = process::paid_alloc(payer, session).inspect_err(|_| channel::remove_source(c))?;
     // SAFETY: the session was just made, and nothing else refers to it.
     unsafe { fields(s).source.attach(Owner::Debug(s), priority, label) };
+    if let Some(c) = copy {
+        memory::retain(c);
+        // SAFETY: as above.
+        unsafe { fields(s) }.copy = Some(c);
+    }
     process::retain_shell(payer);
     process::retain_shell(target);
     LIVE.made();
@@ -181,11 +209,183 @@ unsafe fn detach(s: NonNull<Session>, cause: u8) {
     // SAFETY: as above.
     unsafe {
         clear_alone(s);
-        process::set_debug_session(target, None);
+        let f = fields(s);
+        if process::check_alive(target).is_ok()
+            && f.shown.iter().any(|&va| va != 0)
+            && !cfg!(feature = "break-debug-close-keeps")
+        {
+            // The pages go back first, then the gate lifts (`clean`): a
+            // thread that met a BRK with no debugger would end its process.
+            f.closing = true;
+            f.refs.take();
+            let item = NonNull::new_unchecked(&raw mut (*s.as_ptr()).cleanup);
+            cleanup::enqueue(item, Object::Debug(s), cause);
+            if cfg!(feature = "break-debug-gate-first") {
+                process::open_debug_gate(target, cause);
+            }
+            return;
+        }
+        finish(s, cause);
     }
+}
+
+/// The session leaves its process, whose pages are its own again: the copy
+/// object goes and the gate lifts.
+///
+/// # Safety
+/// `s` is alive; OBJ is held.
+unsafe fn finish(s: NonNull<Session>, cause: u8) {
+    // SAFETY: the caller's promise.
+    let target = unsafe { fields(s) }.target;
+    if process::check_alive(target).is_ok() {
+        process::drop_debug_copy(target, cause);
+    }
+    process::set_debug_session(target, None);
     if !cfg!(feature = "break-debug-keep-gate") {
         process::open_debug_gate(target, cause);
     }
+}
+
+/// The page of `s` that shows at `va` of its process, if one does.
+fn shows(s: NonNull<Session>, va: u64) -> Option<usize> {
+    // SAFETY: the caller holds the session; OBJ is held.
+    unsafe { fields(s) }.shown.iter().position(|&at| at == va)
+}
+
+/// The page shown by entry `i` goes back: the process sees the page of its
+/// mapping's object again. The entry goes.
+///
+/// # Safety
+/// `s` is the session of a live process; OBJ is held.
+unsafe fn give_back(s: NonNull<Session>, i: usize) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let va = core::mem::take(&mut fields(s).shown[i]);
+        if va != 0 {
+            process::show_own_page(fields(s).target, va);
+        }
+    }
+}
+
+/// The first page shown in `[from, to)` of the process of `s` goes back, for
+/// a change of the mappings there (process::maps), which drops it from the
+/// tables itself for mem_unmap: true when one did. One page a section.
+pub fn give_back_in(s: NonNull<Session>, from: u64, to: u64) -> bool {
+    if cfg!(feature = "break-debug-patch-unmap") {
+        return false;
+    }
+    // SAFETY: the process links the session; OBJ is held.
+    let at = unsafe { fields(s) }
+        .shown
+        .iter()
+        .position(|&va| va >= from && va < to && va != 0);
+    let Some(i) = at else {
+        return false;
+    };
+    // SAFETY: as above; the change holds the process alive.
+    unsafe { give_back(s, i) };
+    true
+}
+
+/// The copy page `page` of `s`'s object may show at `va` of its stopped
+/// process: its frame. Under OBJ.
+pub fn patch_frame(s: NonNull<Session>, va: u64, page: u64) -> Result<u64, Error> {
+    // SAFETY: the caller's handle holds the session; OBJ is held.
+    let f = unsafe { fields(s) };
+    let target = f.target;
+    process::check_alive(target)?;
+    if f.state != abi::DEBUG_STOPPED {
+        return Err(Error::BadState);
+    }
+    if !va.is_multiple_of(PAGE_SIZE) || va >= kcore::layout::USER_END as u64 {
+        return Err(Error::InvalidArgs);
+    }
+    let copy = f.copy.ok_or(Error::BadState)?;
+    let page = usize::try_from(page).map_err(|_| Error::InvalidArgs)?;
+    if page >= memory::pages(copy).min(DEBUG_COPIES) {
+        return Err(Error::InvalidArgs);
+    }
+    if (f.shown[page] != 0 && f.shown[page] != va) || shows(s, va).is_some_and(|i| i != page) {
+        return Err(Error::BadState);
+    }
+    process::patchable(target, va)?;
+    Ok(memory::frame(copy, page))
+}
+
+/// PATCH: page `page` of the copy object, whose frame `frame` the
+/// instruction cache is coherent with, shows at `va` (`patch_frame` checked
+/// in this section). Under OBJ.
+pub fn patch(s: NonNull<Session>, va: u64, page: u64, frame: u64) {
+    // SAFETY: as in `patch_frame`.
+    let f = unsafe { fields(s) };
+    let (target, copy) = (
+        f.target,
+        f.copy.must("a session that patches has an object"),
+    );
+    f.shown[page as usize] = va;
+    if cfg!(feature = "break-debug-shared-page") {
+        // The break writes the copy into the page of the object, which every
+        // process that maps it runs.
+        process::write_through(target, va, frame);
+        return;
+    }
+    process::keep_debug_copy(target, copy);
+    process::show_page(target, va, frame);
+}
+
+/// UNPATCH of the copy shown at `va`. BAD_STATE when the process does not
+/// stand, INVALID_ARGS when nothing shows there. Under OBJ.
+pub fn unpatch(s: NonNull<Session>, va: u64) -> Result<(), Error> {
+    // SAFETY: the caller's handle holds the session; OBJ is held.
+    let f = unsafe { fields(s) };
+    process::check_alive(f.target)?;
+    if f.state != abi::DEBUG_STOPPED {
+        return Err(Error::BadState);
+    }
+    let i = shows(s, va).filter(|_| va != 0).ok_or(Error::InvalidArgs)?;
+    // SAFETY: as above.
+    unsafe { give_back(s, i) };
+    Ok(())
+}
+
+/// Whether the debugger may write the registers and memory of the process of
+/// `s`: it stands. BAD_STATE otherwise, and for a process that ended.
+pub fn stands(s: NonNull<Session>) -> Result<NonNull<Process>, Error> {
+    // SAFETY: the caller's handle holds the session; OBJ is held.
+    let f = unsafe { fields(s) };
+    process::check_alive(f.target)?;
+    if f.state != abi::DEBUG_STOPPED && !cfg!(feature = "break-debug-regs-running") {
+        return Err(Error::BadState);
+    }
+    Ok(f.target)
+}
+
+/// Whether the fault at `pc` with `syndrome` came from a page that has
+/// changed since: a BRK of a copy that went back, or a translation fault
+/// at an address that a page maps now (a page is changed with a break of
+/// its descriptor in between). The thread runs the instruction again.
+/// Of a process that never showed a copy, never. Under OBJ.
+pub fn stale(t: NonNull<Thread>, syndrome: u64, pc: u64, far: u64) -> bool {
+    // SAFETY: the running thread is alive and holds its process.
+    let p = unsafe { t.as_ref() }.process();
+    if !process::was_patched(p) || cfg!(feature = "break-debug-stale-delivered") {
+        return false;
+    }
+    match kcore::esr::ec(syndrome) {
+        kcore::esr::EC_BRK64 => process::word_at(p, pc).is_some_and(|w| !is_brk(w)),
+        kcore::esr::EC_DABT_LOWER | kcore::esr::EC_IABT_LOWER
+            if kcore::esr::is_translation_fault(syndrome) =>
+        {
+            // For an instruction abort FAR is the PC.
+            process::translate(p, (far & !(PAGE_SIZE - 1)) as usize).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Whether the instruction `word` is a BRK.
+fn is_brk(word: u32) -> bool {
+    word & 0xFFE0_001F == 0xD420_0000
 }
 
 /// The slot of `s` went into the channel's queue and holds it.
@@ -217,12 +417,44 @@ pub unsafe fn clean(s: NonNull<Session>, level: u8) {
     // SAFETY: the caller's promise; the payer's pool is there, since the
     // session holds its shell, which goes last.
     unsafe {
+        if fields(s).closing {
+            return give_back_portion(s, level);
+        }
         let (payer, target) = (fields(s).payer, fields(s).target);
         fields(s).source.detach(level);
+        if let Some(c) = fields(s).copy {
+            memory::release(c, level);
+        }
         process::paid_free(payer, s);
         LIVE.gone(s);
         process::release_shell(target, level);
         process::release_shell(payer, level);
+    }
+}
+
+/// A portion of a session that closes: one page goes back, or the last has
+/// gone and the process goes on. A process that ended takes its copies with
+/// its tables.
+///
+/// # Safety
+/// `s` is closing and in no queue; OBJ is held.
+unsafe fn give_back_portion(s: NonNull<Session>, level: u8) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let target = fields(s).target;
+        if process::check_alive(target).is_ok() {
+            if let Some(i) = fields(s).shown.iter().position(|&va| va != 0) {
+                give_back(s, i);
+            }
+            if fields(s).shown.iter().any(|&va| va != 0) {
+                let item = NonNull::new_unchecked(&raw mut (*s.as_ptr()).cleanup);
+                cleanup::requeue(item, Object::Debug(s), level);
+                return;
+            }
+        }
+        fields(s).closing = false;
+        finish(s, level);
+        unref(s, level);
     }
 }
 
@@ -430,7 +662,12 @@ pub fn fault(t: NonNull<Thread>, syndrome: u64, far: u64, pc: u64) -> bool {
     unsafe {
         let f = fields(s);
         let class = kcore::esr::ec(syndrome);
-        if f.sticky || passed == Some((pc, class as u8, f.stamp)) {
+        // A BRK of a copy is the debugger's: a PASS never gives it to the
+        // program, which would end by it.
+        let of_copy = class == kcore::esr::EC_BRK64
+            && shows(s, pc & !(PAGE_SIZE - 1)).is_some()
+            && !cfg!(feature = "break-debug-pass-copy");
+        if f.sticky || (passed == Some((pc, class as u8, f.stamp)) && !of_copy) {
             return false;
         }
         if f.event.kind != abi::DEBUG_EVENT_NONE {

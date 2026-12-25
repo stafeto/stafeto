@@ -741,6 +741,25 @@ pub fn buffer_page(t: NonNull<Thread>) -> Option<usize> {
     unsafe { (*t.as_ptr()).buffer.as_ref() }.map(|b| b.va)
 }
 
+/// The message buffer of `t`, which the caller holds, in the linear map.
+pub fn buffer_bytes(t: NonNull<Thread>) -> Option<*mut u8> {
+    // SAFETY: the caller holds the thread; only the field is read.
+    let buffer = unsafe { (*t.as_ptr()).buffer.as_ref() }?;
+    Some(phys::linear(buffer.frame.pa()))
+}
+
+/// Reads `words` from byte `offset` of the message buffer of `t`, which
+/// has one, as `write_words` writes them.
+pub fn read_words(t: NonNull<Thread>, offset: usize, words: &mut [u64]) {
+    // SAFETY: the caller holds the thread; only the field is borrowed.
+    let Some(buffer) = (unsafe { &(*t.as_ptr()).buffer }) else {
+        unreachable!("a thread that makes calls has its buffer");
+    };
+    for (i, word) in words.iter_mut().enumerate() {
+        *word = buffer.frame.word(offset + 8 * i);
+    }
+}
+
 /// Restore only the current EL0 context from a retained, fixed buffer area.
 /// All context validation precedes changes; split fields avoid aliasing the buffer.
 pub fn restore_upcall(mut thread: NonNull<Thread>) -> Result<(), Error> {

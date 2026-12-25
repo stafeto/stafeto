@@ -199,6 +199,9 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     if lazy_touch(thread, syndrome, far) {
         return;
     }
+    if runs_again(thread, syndrome, far) {
+        return;
+    }
     if debugger_takes(thread, syndrome, far) {
         return;
     }
@@ -251,6 +254,22 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     // SAFETY: the thread's reference keeps the process until the end takes
     // its own; the thread is not used afterwards.
     unsafe { process::end(p, reason, cause) };
+}
+
+/// Whether the fault came from a page that changed since, so that the
+/// instruction runs again (crate::debug::stale): a BRK whose page holds no
+/// BRK any more, or a translation fault where a page maps now.
+#[inline(never)]
+fn runs_again(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
+    let class = esr::ec(syndrome);
+    let abort = class == esr::EC_DABT_LOWER || class == esr::EC_IABT_LOWER;
+    if !(class == esr::EC_BRK64 || abort && esr::is_translation_fault(syndrome)) {
+        return false;
+    }
+    // SAFETY: the running thread is alive.
+    let pc = unsafe { thread.as_ref() }.regs.elr;
+    let _section = crate::obj::lock();
+    crate::debug::stale(thread, syndrome, pc, esr::fault_address(syndrome, far))
 }
 
 /// Whether a debug session takes the fault (crate::debug::fault). The look

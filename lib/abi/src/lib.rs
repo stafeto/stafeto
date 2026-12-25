@@ -603,14 +603,18 @@ pub enum Call {
     Watchdog = 44,
     /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
     /// priority of the session's notification, from 1 to the caller's
-    /// ceiling, x3 flags (none is built yet, DEBUG_LAST is reserved) and x4
-    /// reserved, both 0. Returns in x1 the handle of a debug session with
+    /// ceiling, x3 flags (none is built yet, DEBUG_LAST is reserved, so 0)
+    /// and x4 a memory object for the copies of pages that hold breakpoints,
+    /// with MAP_EXEC, or 0. The object is plain cached memory of at most
+    /// DEBUG_COPIES pages, neither lazy nor a device window (INVALID_ARGS);
+    /// its creator pays for it. Returns in x1 the handle of a debug session with
     /// SESSION_RIGHTS; the process goes on running. A
     /// process has one session at a time (BAD_STATE for a second one, and
     /// for a process that has ended); ACCESS_DENIED for the caller's own
     /// process and for init. The caller's quota pays for the session and its
-    /// notification. Closing the handle lets the process go: a stopped
-    /// process runs on.
+    /// notification. Closing the handle lets the process go: the pages shown
+    /// from the copy object go back to the process's own pages, one in each
+    /// section of the cleanup, and then a stopped process runs on.
     DebugAttach = 45,
     /// x0 a session with MANAGE, x1 the action, x2 a thread of the process
     /// by its number (`INFO_DEBUG_THREAD`) or 0, x3 flags, x4 reserved
@@ -635,11 +639,52 @@ pub enum Call {
     /// flag with x2 = 0 and for x2 without a flag; BAD_STATE for x2 that
     /// names no thread the call can act on.
     DebugControl = 46,
+    /// x0 a session with MANAGE, x1 a thread of the process by its number,
+    /// x2 DEBUG_REGS_GET or DEBUG_REGS_SET. The registers lie in the data of
+    /// the caller's message buffer from byte 0, UPCALL_CONTEXT_SIZE bytes in
+    /// the layout of the upcall context: x0-x30, SP, PC, PSTATE, TPIDR_EL0,
+    /// TPIDRRO_EL0, v0-v31, FPCR, FPSR. Returns in x1 flags:
+    /// DEBUG_REGS_FP says that the FP and SIMD registers are the thread's
+    /// (GET) or took the given values (SET); without it they are zero in a
+    /// GET and unchanged by a SET, because another CPU still holds them.
+    /// BAD_STATE for a process that does not stand, for a thread number that
+    /// names no thread, and for a SET of a thread that waits in IPC or stands
+    /// inside a long call. INVALID_ARGS for a SET with a PC, SP or PSTATE
+    /// that no program may have, and for a TPIDRRO_EL0 other than the
+    /// thread's. BAD_STATE too for a caller with no message buffer.
+    DebugRegisters = 47,
+    /// x0 a session with MANAGE, x1 the action, x2 an address of the process,
+    /// x3 a length or a page number.
+    ///
+    /// DEBUG_MEM_READ and DEBUG_MEM_WRITE move x3 bytes, 1 to
+    /// DEBUG_MEMORY_MAX, inside one page at x2 between the process and the
+    /// data of the caller's message buffer from byte 0. A read of a lazy page
+    /// with no frame gives zeros and takes no frame; a write takes it at the
+    /// cost of the process (NO_MEMORY). ACCESS_DENIED for a mapping with no
+    /// access, for a device window and uncached memory, and for a write
+    /// outside a ReadWrite mapping; INVALID_ARGS for an address that nothing
+    /// maps; a message buffer of a thread reads and refuses a write. A write
+    /// needs a process that stands (BAD_STATE).
+    ///
+    /// DEBUG_MEM_PATCH makes the page at x2 show page x3 of the session's copy
+    /// object, of a ReadExec mapping of a standing process: the
+    /// instructions written into the copy run there, and no other process
+    /// sees them. PATCH of the same page again makes the CPUs see what was
+    /// written into the copy since. DEBUG_MEM_UNPATCH (x3 0) gives the page
+    /// back. The copy also goes when the process unmaps or protects its page,
+    /// and when the session closes. BAD_STATE for a process that does not
+    /// stand, a session with no copy object, a mapping a long call works on,
+    /// a page with no frame, and a copy page shown at another address or an
+    /// address that shows another copy page; ACCESS_DENIED for a mapping that
+    /// is not ReadExec or is a device window; INVALID_ARGS for a page number
+    /// past the object, for an address that nothing maps and for one that is
+    /// not a page.
+    DebugMemory = 48,
 }
 
 impl Call {
     /// Every call, in the order of its number.
-    pub const ALL: [Call; 44] = [
+    pub const ALL: [Call; 46] = [
         Call::HandleClose,
         Call::HandleDuplicate,
         Call::CreateChannel,
@@ -684,6 +729,8 @@ impl Call {
         Call::Watchdog,
         Call::DebugAttach,
         Call::DebugControl,
+        Call::DebugRegisters,
+        Call::DebugMemory,
     ];
 
     pub const fn number(self) -> u16 {
@@ -696,18 +743,18 @@ impl Call {
         match number {
             1..=28 => Some(Self::ALL[number as usize - 1]),
             30..=34 => Some(Self::ALL[number as usize - 2]),
-            36..=46 => Some(Self::ALL[number as usize - 3]),
+            36..=48 => Some(Self::ALL[number as usize - 3]),
             _ => None,
         }
     }
 
     /// The highest number of a call.
-    pub const HIGHEST: u16 = Call::DebugControl.number();
+    pub const HIGHEST: u16 = Call::DebugMemory.number();
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
 /// console_poll, and 35, request_identity. Number 44 belongs to the watchdog
-/// of services, which comes apart; the next new call after that takes 47.
+/// of services, which comes apart; the next new call after that takes 49.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -855,7 +902,7 @@ impl ObjectKind {
 ///
 /// | Bytes | Name | Owner |
 /// |---|---|---|
-/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 376 bytes) here, from offset 0 |
+/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 392 bytes) here, from offset 0 |
 /// | 1024-1055 | `HANDLES` | the handle values of a message |
 /// | 1056-1087 | `INFO` | an info word for each handle that came |
 /// | 1088-1119 | | unused |
@@ -1345,6 +1392,25 @@ pub const INFO_DEBUG_THREAD: u64 = 26;
 /// DEBUG_LAZY, and kinds that come later, which a reader must take); x5 and
 /// x6 are reserved and 0.
 pub const INFO_DEBUG_MAPPING: u64 = 27;
+/// `debug_registers` x2: read the registers of a thread.
+pub const DEBUG_REGS_GET: u64 = 0;
+/// `debug_registers` x2: write the registers of a thread.
+pub const DEBUG_REGS_SET: u64 = 1;
+/// `debug_registers` x1 of the result: the FP and SIMD registers moved.
+pub const DEBUG_REGS_FP: u64 = 1;
+/// `debug_memory` x1: read bytes of the process.
+pub const DEBUG_MEM_READ: u64 = 0;
+/// `debug_memory` x1: write bytes of the process.
+pub const DEBUG_MEM_WRITE: u64 = 1;
+/// `debug_memory` x1: make a page of code show a copy page.
+pub const DEBUG_MEM_PATCH: u64 = 2;
+/// `debug_memory` x1: give the page of code back.
+pub const DEBUG_MEM_UNPATCH: u64 = 3;
+/// The most bytes one `debug_memory` moves.
+pub const DEBUG_MEMORY_MAX: usize = 1024;
+/// The most pages of the copy object of a session, and so the most pages of
+/// one process that show a copy.
+pub const DEBUG_COPIES: usize = 32;
 /// `debug_control` x1: stop the process.
 pub const DEBUG_STOP: u64 = 1;
 /// `debug_control` x1: let the process run on.
@@ -2638,7 +2704,7 @@ mod tests {
         assert_eq!((INFO_PROCESS_TIME, POLICY_TAIL), (14, 256));
         assert_eq!(INFO_LABEL, 11);
         assert_eq!(Call::ObjectInfo.number(), 27);
-        assert_eq!(Call::ALL.len(), 44);
+        assert_eq!(Call::ALL.len(), 46);
     }
 
     #[test]
@@ -2704,7 +2770,7 @@ mod tests {
 
     #[test]
     fn call_numbers_are_dense_from_one_but_the_retired() {
-        assert_eq!(Call::ALL.len(), 44);
+        assert_eq!(Call::ALL.len(), 46);
         let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n));
         for (call, n) in Call::ALL.iter().zip(numbers) {
             assert_eq!(call.number(), n);
@@ -2715,20 +2781,22 @@ mod tests {
             0,
             29,
             35,
-            47,
+            49,
             0xFEFF,
             *TEST_CALLS.start(),
             *TEST_CALLS.end(),
         ] {
             assert_eq!(Call::from_number(n), None);
         }
-        assert_eq!(KERNEL_CALL_SLOTS, 47);
+        assert_eq!(KERNEL_CALL_SLOTS, 49);
     }
 
     #[test]
     fn a_debug_session_has_its_numbers() {
         assert_eq!(Call::DebugAttach.number(), 45);
         assert_eq!(Call::DebugControl.number(), 46);
+        assert_eq!(Call::DebugRegisters.number(), 47);
+        assert_eq!(Call::DebugMemory.number(), 48);
         assert_eq!((DEBUG_STOP, DEBUG_RESUME), (1, 2));
         assert_eq!((DEBUG_ONLY, DEBUG_PASS), (1, 2));
         assert_eq!((DEBUG_BIT_STOPPED, DEBUG_BIT_ENDED), (1, 2));

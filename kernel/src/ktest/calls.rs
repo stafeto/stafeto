@@ -6149,6 +6149,20 @@ pub fn code_synced(frames: &[u64]) {
     }
 }
 
+/// Starts or ends the watch of the coherence of code.
+pub fn code_watch(on: bool) {
+    let mut w = CODE.lock();
+    w.on = on;
+    w.count = 0;
+    w.calls = 0;
+}
+
+/// Whether the watch saw `frame` made coherent.
+pub fn code_synced_has(frame: u64) -> bool {
+    let w = CODE.lock();
+    w.synced[..w.count].contains(&frame)
+}
+
 /// Descriptors that let a program execute `frames` were written
 /// (testpoint::code_mapped): each frame counts as mapped after its
 /// coherence or before it.

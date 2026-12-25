@@ -52,7 +52,7 @@ mod time;
 mod upcall;
 
 use budget::{budget_create, thread_bind_budget};
-use debug::{debug_attach, debug_control};
+use debug::{debug_attach, debug_control, debug_memory, debug_registers};
 use devices::{device_window_create, dma_pin, dma_unpin, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
@@ -284,6 +284,8 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ProcessControl) => return process_control_waited(thread, &args),
         Some(Call::DebugAttach) => objects(|| debug_attach(thread, &args)),
         Some(Call::DebugControl) => return debug_control(thread, &args),
+        Some(Call::DebugRegisters) => objects(|| debug_registers(thread, &args)),
+        Some(Call::DebugMemory) => debug_memory(thread, &args),
         Some(Call::ProcessExit) => process_exit(thread, &args, crate::obj::lock()),
         Some(Call::ThreadCreate) => objects(|| thread_create(thread, &args)),
         Some(Call::ThreadStart) => objects(|| thread_start(thread, &args)),

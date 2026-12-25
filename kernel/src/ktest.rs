@@ -89,6 +89,34 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_stop_waits_for_the_mask_alone,
     ),
     (
+        "debug_memory_follows_the_table",
+        calls::debug_memory_follows_the_table,
+    ),
+    (
+        "debug_memory_writes_a_lazy_page_at_the_cost_of_the_program",
+        calls::debug_memory_writes_a_lazy_page_at_the_cost_of_the_program,
+    ),
+    (
+        "debug_patch_shows_a_copy_to_one_process",
+        calls::debug_patch_shows_a_copy_to_one_process,
+    ),
+    (
+        "debug_close_gives_the_pages_back_before_the_gate",
+        calls::debug_close_gives_the_pages_back_before_the_gate,
+    ),
+    (
+        "debug_copies_go_with_a_process_that_ends",
+        calls::debug_copies_go_with_a_process_that_ends,
+    ),
+    (
+        "debug_registers_of_a_thread",
+        calls::debug_registers_of_a_thread,
+    ),
+    (
+        "debug_registers_of_a_waiting_thread",
+        calls::debug_registers_of_a_waiting_thread,
+    ),
+    (
         "debug_gate_stops_and_lets_one_thread_run",
         calls::debug_gate_stops_and_lets_one_thread_run,
     ),

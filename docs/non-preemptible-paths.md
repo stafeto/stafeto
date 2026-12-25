@@ -607,7 +607,9 @@ entry, syscall or exit-loop interval requires its own measurement boundaries.
 
 `debug_attach` (call 45) and `debug_control` (call 46) use the gate of process
 suspension with a bit of their own, the continuation portion above and the
-quiescent points of the CPUs. Each call takes `OBJ` once a section, and no
+quiescent points of the CPUs. `debug_registers`
+(call 47) and `debug_memory` (call 48) read and change a process that the
+session holds. Each call takes `OBJ` once a section, and no
 path walks more than the threads or the mappings of one process.
 
 | Path | What it does | Bound | Instructions under -icount |
@@ -618,6 +620,13 @@ path walks more than the threads or the mappings of one process.
 | a fault of a debugged process (`debug::fault`) | one section: the pass of the thread, else the event, the gate bit and one notification of the session | constant | not measured |
 | `process_exit` of a debugged process (`debug::holds_exit`) | in the section of the call: the event and the gate bit, and the thread starts its call over | constant | not measured |
 | `object_info` `DEBUG_EVENT`, `DEBUG_THREAD`, `DEBUG_MAPPING` | the event; a walk of the threads of the process to the first number past x2; a walk of the table of mappings | at most `abi::MAX_THREADS` threads and `abi::MAX_MAPPINGS` = 128 entries | not measured |
+| `debug_registers` | one thread found by its number, 102 words between its saved state and the caller's buffer | at most `abi::MAX_THREADS` threads | not measured |
+| `debug_memory` READ, WRITE | the mapping of one address, one walk of the tables, at most `abi::DEBUG_MEMORY_MAX` = 1024 bytes; a WRITE of a lazy page takes its frame as a fault does | constant | not measured |
+| `debug_memory` PATCH | one section of checks, the coherence of one page with `OBJ` free, one section that changes one descriptor with a TLBI | constant | not measured |
+| `debug_memory` UNPATCH | one descriptor and one TLBI | constant | not measured |
+| a change of mappings over shown pages (`process::step_change`) | before a portion, one shown page of its range goes back in a section of its own | at most `abi::DEBUG_COPIES` = 32 extra sections | not measured |
+| the end of a session with shown pages (`debug::clean`) | one page goes back in each portion of the cleanup; the gate opens after the last | at most 32 portions | not measured |
+| a fault of a page that was changed (`debug::stale`) | one section: one walk of the tables and one word | constant | not measured |
 | the end of a session (last handle, `debug::detach`) | clears the thread that runs alone, unlinks the process and opens its gate, which queues the continuation; the object goes with its last reference in a cleanup chunk | constant | not measured |
 
 The way to EL0 is unchanged for a process with no session: it reads the gate

@@ -2487,7 +2487,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 165] = [
+    const ALL: [Variant; 175] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2596,6 +2596,16 @@ impl Variant {
         Variant::TestDebug(8),
         Variant::TestDebug(9),
         Variant::TestDebug(10),
+        Variant::TestDebug(11),
+        Variant::TestDebug(12),
+        Variant::TestDebug(13),
+        Variant::TestDebug(14),
+        Variant::TestDebug(15),
+        Variant::TestDebug(16),
+        Variant::TestDebug(17),
+        Variant::TestDebug(18),
+        Variant::TestDebug(19),
+        Variant::TestDebug(20),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -5186,7 +5196,7 @@ fn quota_refund() -> Result<(), String> {
 
 /// The breaks of the debug session: the features of the build, the name of
 /// the build, the kernel test that fails and the CPUs it needs.
-const DEBUG_BREAKS: [(&str, &str, &str, usize); 11] = [
+const DEBUG_BREAKS: [(&str, &str, &str, usize); 21] = [
     (
         "ktest,break-debug-no-right",
         "stafeto-ktest-debug-no-right",
@@ -5251,6 +5261,66 @@ const DEBUG_BREAKS: [(&str, &str, &str, usize); 11] = [
         "ktest,break-debug-raise-lets-go",
         "stafeto-ktest-debug-raise-lets-go",
         "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
+        1,
+    ),
+    (
+        "ktest,break-debug-regs-running",
+        "stafeto-ktest-debug-regs-running",
+        "debug_registers_of_a_thread",
+        1,
+    ),
+    (
+        "ktest,break-debug-regs-waiting",
+        "stafeto-ktest-debug-regs-waiting",
+        "debug_registers_of_a_waiting_thread",
+        1,
+    ),
+    (
+        "ktest,break-debug-close-keeps",
+        "stafeto-ktest-debug-close-keeps",
+        "debug_close_gives_the_pages_back_before_the_gate",
+        1,
+    ),
+    (
+        "ktest,break-debug-gate-first",
+        "stafeto-ktest-debug-gate-first",
+        "debug_close_gives_the_pages_back_before_the_gate",
+        1,
+    ),
+    (
+        "ktest,break-debug-stale-delivered",
+        "stafeto-ktest-debug-stale-delivered",
+        "debug_close_gives_the_pages_back_before_the_gate",
+        1,
+    ),
+    (
+        "ktest,break-debug-patch-unmap",
+        "stafeto-ktest-debug-patch-unmap",
+        "debug_patch_shows_a_copy_to_one_process",
+        1,
+    ),
+    (
+        "ktest,break-debug-shared-page",
+        "stafeto-ktest-debug-shared-page",
+        "debug_patch_shows_a_copy_to_one_process",
+        1,
+    ),
+    (
+        "ktest,break-debug-pass-copy",
+        "stafeto-ktest-debug-pass-copy",
+        "debug_patch_shows_a_copy_to_one_process",
+        1,
+    ),
+    (
+        "ktest,break-debug-no-icache",
+        "stafeto-ktest-debug-no-icache",
+        "debug_patch_shows_a_copy_to_one_process",
+        1,
+    ),
+    (
+        "ktest,break-debug-read-commits",
+        "stafeto-ktest-debug-read-commits",
+        "debug_memory_writes_a_lazy_page_at_the_cost_of_the_program",
         1,
     ),
 ];
