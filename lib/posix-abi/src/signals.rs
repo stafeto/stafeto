@@ -2697,7 +2697,8 @@ struct Delivery {
 ///
 /// # Safety
 /// As for `deliver_signal`; `native` is the live frame of this entry.
-#[inline(never)]
+#[cfg_attr(not(feature = "break-siginfo-inline"), inline(never))]
+#[cfg_attr(feature = "break-siginfo-inline", inline(always))]
 #[cfg_attr(target_os = "none", unsafe(link_section = ".text.stafeto_signal_hot"))]
 unsafe fn with_context(
     delivery: Delivery,

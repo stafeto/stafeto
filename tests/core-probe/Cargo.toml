@@ -25,6 +25,8 @@ rt = { path = "../../lib/rt" }
 break-core-no-wait = ["posix-abi/break-core-no-wait"]
 break-core-stop-scan = ["posix-abi/break-core-stop-scan"]
 break-core-stop-retry = ["posix-abi/break-core-stop-retry"]
+break-siginfo-inline = ["posix-abi/break-siginfo-inline"]
+break-altstack-unchecked = ["posix-abi/break-altstack-unchecked"]
 # The data file service at /data, as libc.so has it (tools/layer-features.txt).
 data = ["posix-crt/data", "posix-crt/layer"]
 # A core holds the thread that died alone: the probe must see the other
