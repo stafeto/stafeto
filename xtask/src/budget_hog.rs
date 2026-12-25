@@ -785,6 +785,10 @@ fn host_breaks_rest() -> Result<(), String> {
     for (feature, what) in [
         ("break-budget-share", "budgets that take all of a CPU pass"),
         (
+            "break-low-budget-share",
+            "budgets of the low levels that take the CPU of the programs pass",
+        ),
+        (
             "break-calls-at-ignored",
             "the rule 6.6 compares with the ceiling and ignores calls_at",
         ),

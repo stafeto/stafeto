@@ -498,32 +498,32 @@ pub(crate) const CLAIMS: &[Claim] = &[
         records: &[
             Record {
                 what: "S5x, target in WFI, GICv3 / GICv2",
-                value: "246 / 310 ticks of 41.67 ns",
-                date: None,
+                value: "306 / 440 ticks of 41.67 ns",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| S5x, target in WFI | 246 ticks | 310 ticks |",
+                    "| S5x, target in WFI | 306 ticks | 440 ticks |",
                 ),
             },
             Record {
                 what: "S5x, target behind a lower thread",
-                value: "94 / 199 ticks",
-                date: None,
+                value: "131 / 224 ticks",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| S5x, target behind a lower thread | 94 ticks | 199 ticks |",
+                    "| S5x, target behind a lower thread | 131 ticks | 224 ticks |",
                 ),
             },
             Record {
                 what: "call to a service on another CPU",
-                value: "347 / 493 ticks",
-                date: None,
+                value: "217 / 492 ticks",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| call to a service on another CPU | 347 ticks | 493 ticks |",
+                    "| call to a service on another CPU | 217 ticks | 492 ticks |",
                 ),
             },
         ],

@@ -792,11 +792,20 @@ pub const TRACED: Record = Record {
     ..NET_LAUNCHER
 };
 
+/// The level the threads of `cwrelay` without a budget work at, at most: that of the programs, so
+/// the kernel holds the share of the reporter whatever its helper threads do.
+const CWRELAY_FREE: u8 = 30;
+#[cfg(not(feature = "break-cwrelay-hog"))]
+const CWRELAY_BUDGETS: &[Budget] = &[Budget::of("serve", levels::CWRELAY.budget())];
+#[cfg(feature = "break-cwrelay-hog")]
+const CWRELAY_BUDGETS: &[Budget] = &[];
+
 /// The CloudWatch reporter (#1012, services/cwrelay): a POSIX program that init starts at each
 /// boot and that ends at once unless the user data of the instance carries the opt-in block
-/// (`#stafeto-cloudwatch`) and the instance has a role. It is the lowest thing the system runs:
-/// level 1 under a provisional budget of 20 ms of each second whose `low` is 1 as well (it
-/// accounts and never demotes), and 8 MiB of memory (decision 0091). It has a session with the
+/// (`#stafeto-cloudwatch`) and the instance has a role. It runs at level 32, above the programs,
+/// under a budget of 500 us of each 25 ms on CPU 0 that drops it to level 1 once spent
+/// (`levels::CWRELAY`), with 8 MiB of memory (decision 0091). Its threads without a budget (the
+/// resolver of libcurl) stand at 30 at most (`free`), among the programs. It has a session with the
 /// network service for its HTTPS requests and the pipe service for the resolver of libcurl. It
 /// has no kernel counters and no page of any other program but the buffer `traced` hands its span
 /// batches in (init maps it read-only, `worker::relay_receiver`).
@@ -814,12 +823,29 @@ pub const CWRELAY: Record = Record {
         NET_SERVICE,
     ],
     quota: 2048 * PAGE,
-    priority: levels::CWRELAY.level,
-    ceiling: levels::CWRELAY.ceiling,
+    // `break-cwrelay-floor` puts the reporter back at level 1 with no share of a busy CPU;
+    // `break-cwrelay-hog` leaves it at level 32 with no budget (xtask net-cwrelay).
+    priority: if cfg!(feature = "break-cwrelay-floor") {
+        1
+    } else {
+        levels::CWRELAY.level
+    },
+    ceiling: if cfg!(feature = "break-cwrelay-floor") {
+        2
+    } else {
+        levels::CWRELAY.ceiling
+    },
     console: true,
     trace: false,
-    budgets: &[Budget::of("serve", levels::CWRELAY.budget())],
-    free: 0,
+    budgets: CWRELAY_BUDGETS,
+    free: if cfg!(any(
+        feature = "break-cwrelay-floor",
+        feature = "break-cwrelay-hog"
+    )) {
+        0
+    } else {
+        CWRELAY_FREE
+    },
     cpus: 0b0001,
     root: false,
     restart: Restart::Never,

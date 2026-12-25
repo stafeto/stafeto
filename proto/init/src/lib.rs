@@ -114,7 +114,8 @@
 //! and init holds the request until there is one; init never asks the
 //! service anything. ADOPT: the header alone; the reply (`Adoption`) its
 //! status (8 bytes, proto_wire::reply), the ticket of the instance, the
-//! record's quota, room for handles, ceiling, priority, root and program,
+//! record's quota, room for handles, ceiling, priority, root, program and
+//! `free`,
 //! and two handles: the instance's start channel (a copy of init's channel
 //! with SEND, TRANSFER and the ticket as its label), which the process
 //! gets as its entry 0, and its witness (a copy with TRANSFER alone and a
@@ -253,6 +254,7 @@ impl Method {
 /// | 30 | root: 0 or 1 |
 /// | 31 | CPU mask of the record |
 /// | 32..48 | the program's name in the boot image |
+/// | 48..56 | the level `free` of the record (process_create x2), 0 for the ceiling |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adoption {
     pub ticket: u64,
@@ -265,6 +267,9 @@ pub struct Adoption {
     /// the table to the CPUs that are up.
     pub cpus: u8,
     pub program: Name,
+    /// The level a thread of the process with no budget works at most (the
+    /// record's `free`), 0 for the ceiling.
+    pub free: u8,
 }
 
 impl Adoption {
@@ -274,11 +279,13 @@ impl Adoption {
         w.u64(self.quota)?;
         w.u32(self.handle_limit)?;
         w.bytes(&[self.ceiling, self.priority, u8::from(self.root), self.cpus])?;
-        w.name(Some(self.program))
+        w.name(Some(self.program))?;
+        w.u64(u64::from(self.free))
     }
 
     /// BAD_SIZE unless `bytes` hold status 0 and the fields in their
-    /// layout, with a root byte of 0 or 1 and a name.
+    /// layout, with a root byte of 0 or 1, a name and a `free` up to the
+    /// ceiling.
     pub fn read(bytes: &[u8]) -> Result<Adoption, Status> {
         let mut r = Reader::new(bytes);
         if r.u32()? != 0 || r.u32()? != 0 {
@@ -290,7 +297,11 @@ impl Adoption {
             return Err(Status::BadSize);
         }
         let program = r.name()?.ok_or(Status::BadSize)?;
+        let free = r.u64()?;
         r.finish()?;
+        if free > u64::from(b[0]) {
+            return Err(Status::BadSize);
+        }
         Ok(Adoption {
             ticket,
             quota,
@@ -300,6 +311,7 @@ impl Adoption {
             root: b[2] == 1,
             cpus: b[3],
             program,
+            free: free as u8,
         })
     }
 }
@@ -1464,10 +1476,11 @@ mod tests {
             root: true,
             cpus: 0b0011,
             program: name("posix-abi-probe").unwrap(),
+            free: 30,
         };
         let mut w = Writer::new();
         adoption.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 48);
+        assert_eq!(w.as_bytes().len(), 56);
         assert_eq!(Adoption::read(w.as_bytes()), Ok(adoption));
         let mut bad = w.as_bytes().to_vec();
         bad[30] = 2;
@@ -1475,7 +1488,10 @@ mod tests {
         let mut refusal = w.as_bytes().to_vec();
         refusal[0] = 1;
         assert_eq!(Adoption::read(&refusal), Err(Status::BadSize));
-        assert_eq!(Adoption::read(&w.as_bytes()[..47]), Err(Status::BadSize));
+        assert_eq!(Adoption::read(&w.as_bytes()[..55]), Err(Status::BadSize));
+        let mut above = w.as_bytes().to_vec();
+        above[48] = 32;
+        assert_eq!(Adoption::read(&above), Err(Status::BadSize));
     }
 
     #[test]
