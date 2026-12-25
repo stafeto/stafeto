@@ -2594,6 +2594,12 @@ enum Variant {
     /// Wakes that put an event into a heap weighed as plain ones
     /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
     WakeWeightTest,
+    /// A new level or a boost of a drain weighed as a plain command
+    /// (`break-drain-lift-weight`), and a drain that rings itself for timers
+    /// alone (`break-drain-ring`): the test of the drain sections catches
+    /// them.
+    DrainLiftWeightTest,
+    DrainRingTest,
     /// A wake that takes the due entry of a budget out of the heap
     /// (`break-budget-wake-removes`): the columns `armed` must catch it.
     WakeRemovesTest,
@@ -2603,7 +2609,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 182] = [
+    const ALL: [Variant; 184] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2784,6 +2790,8 @@ impl Variant {
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
+        Variant::DrainLiftWeightTest,
+        Variant::DrainRingTest,
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
     ];
@@ -2970,6 +2978,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::DrainLiftWeightTest => Some("icount,break-drain-lift-weight"),
+            Variant::DrainRingTest => Some("icount,break-drain-ring"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
@@ -3169,6 +3179,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::DrainLiftWeightTest => "stafeto-ktest-drain-lift-weight",
+            Variant::DrainRingTest => "stafeto-ktest-drain-ring",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
@@ -17600,7 +17612,7 @@ fn guard_margin(
 }
 
 /// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
-fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
+pub(crate) fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
