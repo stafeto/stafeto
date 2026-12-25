@@ -455,11 +455,11 @@ impl<T: HeapNode> Levels<T> {
     }
 
     /// Holds `deadline` in the nearest deadline, beside the levels', until
-    /// `expired` finds that it came: O(1). Of two held deadlines the nearer
-    /// stays, so that `held` is never farther than `nearest` says.
+    /// `expired` finds that it came: O(1). One deadline at a time: the
+    /// last one has to be let go before the next.
     pub fn hold(&mut self, deadline: u64) {
-        // The greater word is the nearer deadline.
-        self.held = self.held.max(!deadline);
+        debug_assert!(self.held == NO_DEADLINE);
+        self.held = !deadline;
         let near = self.nearest().map_or(deadline, |n| n.min(deadline));
         self.set_nearest(Some(near));
     }
@@ -596,7 +596,7 @@ impl<T: HeapNode> Levels<T> {
             }
         }
         let held = deadline_of(self.held).is_some_and(|d| d <= now);
-        if held {
+        if held && cfg!(not(feature = "break-levels-keep-held")) {
             self.held = NO_DEADLINE;
         }
         if due != 0 || held {
@@ -933,13 +933,22 @@ mod tests {
         // Each level's (deadline, id), sorted, and the pending levels.
         let mut model: Vec<Vec<(u64, usize)>> = vec![Vec::new(); LEVELS + 1];
         let mut pending = [false; LEVELS + 1];
+        let mut held: Option<u64> = None;
         let mut rng = Rng(0x1e7e_15c0_ffee_0042);
         for step in 0..100_000 {
             let id = rng.below(TIMERS as u64) as usize;
             let level = level_of(id);
             let lv = usize::from(level);
             let armed = model[lv].iter().position(|&(_, i)| i == id);
-            match rng.below(5) {
+            match rng.below(6) {
+                // A deadline held beside the levels, one at a time.
+                5 => {
+                    if held.is_none() {
+                        let d = rng.below(1000);
+                        l.hold(d);
+                        held = Some(d);
+                    }
+                }
                 // Armed, or set again.
                 0 | 1 => {
                     if let Some(k) = armed {
@@ -972,6 +981,7 @@ mod tests {
                         assert_eq!(due & 1 << k != 0, expect, "step {step}, level {k}");
                         pending[k] |= expect;
                     }
+                    held = held.filter(|&d| d > now);
                 }
                 // A portion of a pending level, the first from a random
                 // one on, at a random time.
@@ -997,6 +1007,7 @@ mod tests {
             let nearest = (1..=LEVELS)
                 .filter(|&k| !pending[k])
                 .filter_map(|k| model[k].first().map(|e| e.0))
+                .chain(held)
                 .min();
             assert_eq!(l.nearest(), nearest, "step {step}");
             for k in 1..=LEVELS {
@@ -1030,7 +1041,6 @@ mod tests {
         let (_ts, ps) = timers(2);
         let mut l = Levels::new();
         l.hold(500);
-        l.hold(800);
         assert_eq!(l.nearest(), Some(500));
         // SAFETY: the timers are alive and in the heaps their removal names.
         unsafe {
