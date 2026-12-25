@@ -128,19 +128,11 @@ pub fn breaks() -> Result<(), String> {
         "a service that is never restarted was killed",
     )?;
     println!("never-policy-breaks: break-never-policy is caught by the probe ({e})");
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(crate::root())
-        .args([
-            "test",
-            "-p",
-            "init",
-            "--lib",
-            "--features",
-            "break-never-policy",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&out, "break-never-policy")?;
+    crate::caught::host_break(
+        &["-p", "init", "--lib", "--features", "break-never-policy"],
+        "watch::tests::the_aws_image_resets_after_a_long_silence",
+        "assertion failed: matches!(w.silence(Image::Aws, true, t0)",
+    )?;
     println!("never-policy-breaks: break-never-policy fails the host tests of init");
     Ok(())
 }

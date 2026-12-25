@@ -589,8 +589,8 @@ pub fn fixtures(args: &[String]) -> Result<(), String> {
 /// of `firmware-tree` and the run of the loader under QEMU.
 struct Break {
     feature: &'static str,
-    /// The host tests of firmware-tree with the feature must fail.
-    host_fails: bool,
+    /// The host test of firmware-tree that must fail with the feature, and words of its failure.
+    host: Option<(&'static str, &'static str)>,
     /// The loader's own run: Some(what it must show).
     run: Option<Expect>,
 }
@@ -613,47 +613,45 @@ enum Expect {
 const BREAKS: [Break; 5] = [
     Break {
         feature: "break-merge",
-        host_fails: true,
+        host: Some((
+            "efimap::tests::neighbours_join_and_the_firmware_s_pieces_are_withheld",
+            "assertion `left == right` failed",
+        )),
         run: Some(Expect::Refused("more regions")),
     },
     Break {
         feature: "break-spcr",
-        host_fails: true,
+        host: Some((
+            "tests::qemu_shaped_tables_give_a_tree_the_kernel_reads_as_it_reads_qemus",
+            "assertion `left == right` failed",
+        )),
         run: Some(Expect::NoPl011),
     },
     Break {
         feature: "break-iort-count",
-        host_fails: true,
+        host: Some((
+            "tests::qemu_shaped_tables_give_a_tree_the_kernel_reads_as_it_reads_qemus",
+            "rid 0xffff",
+        )),
         run: None,
     },
     Break {
         feature: "break-dtb-gib",
-        host_fails: true,
+        host: Some((
+            "tests::the_tree_check_catches_what_would_panic_the_kernel",
+            "assertion failed: matches!(check(&blob, &at), Err(Error::Check(m)) if",
+        )),
         run: Some(Expect::KernelPanic("crosses a GiB boundary")),
     },
     Break {
         feature: "break-no-seed",
-        host_fails: true,
+        host: Some((
+            "tests::the_seed_goes_into_the_trees_chosen_node_and_the_kernel_finds_it",
+            "the kernel finds no rng-seed in the tree",
+        )),
         run: Some(Expect::NoSeed),
     },
 ];
-
-fn host_tests_fail(feature: &str) -> Result<bool, String> {
-    let status = crate::cargo()
-        .args([
-            "test",
-            "--package",
-            "firmware-tree",
-            "--features",
-            feature,
-            "--quiet",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
-    Ok(!status.success())
-}
 
 /// A boot of `m` from a disk with the loader built with `features`: the
 /// outcome of a run that stops on the shell or after `limit`.
@@ -707,10 +705,11 @@ pub fn breaks() -> Result<(), String> {
     firmware()?;
     let a = build(Variant::Normal)?;
     for b in &BREAKS {
-        if b.host_fails && !host_tests_fail(b.feature)? {
-            return Err(format!("{}: the host tests still pass", b.feature));
+        if let Some((test, words)) = b.host {
+            let args = ["-p", "firmware-tree", "--features", b.feature];
+            crate::caught::host_break(&args, test, words)?;
+            println!("{}: the host test {test} fails", b.feature);
         }
-        println!("{}: the host tests fail", b.feature);
         let Some(expect) = &b.run else { continue };
         if let Expect::KernelPanic(text) = expect {
             ring_panic(&a, b.feature, text)?;
