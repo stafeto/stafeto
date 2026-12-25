@@ -15,20 +15,33 @@ while [ $n -lt 4 ]; do
     n=$((n + 1))
 done
 
-pids=
-n=0
-while [ $n -lt 12 ]; do
-    while :; do echo $n > /c5/w$n; done &
-    pids="$pids $!"
-    n=$((n + 1))
+for N in 2 4 8 12; do
+    echo "layer-load: writers $N begin"
+    pids=
+    n=0
+    while [ $n -lt $N ]; do
+        while :; do echo $n > /c5/w$n; done &
+        pids="$pids $!"
+        n=$((n + 1))
+    done
+    sleep 5
+    layer-names freeze sealed-$N &
+    f=$!
+    t=0
+    while [ $t -lt 9 ] && kill -0 $f 2>/dev/null; do
+        sleep 10
+        layer-names status
+        t=$((t + 1))
+    done
+    if kill -0 $f 2>/dev/null; then
+        echo "layer-load: writers $N, freeze still waits after the samples"
+    else
+        echo "layer-load: writers $N, freeze ended beside the writers"
+    fi
+    kill $pids
+    wait $pids 2>/dev/null
+    wait $f
+    echo "layer-load: writers $N stopped, freeze over"
+    layer-names status wait
 done
-sleep 5
-# The service answers BUSY while a write of its own is under way: the freeze is asked again.
-n=0
-until layer-names freeze sealed-1 || [ $n -ge 20 ]; do
-    sleep 1
-    n=$((n + 1))
-done
-kill $pids
-wait $pids 2>/dev/null
 echo "layer-load: sealed done"
