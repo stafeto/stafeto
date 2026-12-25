@@ -15365,6 +15365,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
         }),
+        job("net-cwrelay first", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
