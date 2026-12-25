@@ -34,7 +34,7 @@
 use abi::{Error, Policy, Source};
 use core::ptr;
 use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering, fence,
 };
 use posix_thread::{Block, flag};
 use rt::handle::{Channel, Handle, Thread, Timer};
@@ -85,6 +85,63 @@ pub fn solo() -> bool {
 /// so that the change of its level waits for the section's end (`posix_abi::sched`).
 pub fn at_ceiling(block: &Block) -> bool {
     raising::at_ceiling(in_section(block), solo())
+}
+
+/// The changes of a thread's level from outside, counted for all threads
+/// (`raising::Levels::changes`): such changes are rare.
+static LEVEL_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+/// One side of a change of a level (`raising::Levels`) over the block of a thread.
+struct Sides<'a, F: FnMut(u8)> {
+    block: &'a Block,
+    /// Sets the level of the block's thread.
+    set: F,
+}
+
+impl<F: FnMut(u8)> raising::Levels for Sides<'_, F> {
+    fn fence(&mut self) {
+        fence(Ordering::SeqCst);
+    }
+
+    fn inside(&mut self) -> bool {
+        CEILING.load(Ordering::Relaxed) != 0 && at_ceiling(self.block)
+    }
+
+    fn own(&mut self) -> u8 {
+        posix_thread::effective_level(self.block)
+    }
+
+    fn changes(&mut self) -> u32 {
+        LEVEL_CHANGES.load(Ordering::Acquire)
+    }
+
+    fn changed(&mut self) {
+        LEVEL_CHANGES.fetch_add(1, Ordering::Release);
+    }
+
+    fn ceiling(&mut self) -> u8 {
+        CEILING.load(Ordering::Relaxed)
+    }
+
+    fn set(&mut self, level: u8) {
+        (self.set)(level);
+    }
+}
+
+/// Puts the thread of `block` at the level its block now says, once the caller has written it
+/// there; `set` sets a level of that thread. A thread in a section of the layer takes its level
+/// at the section's end.
+pub fn settle_level(block: &Block, set: impl FnMut(u8)) {
+    raising::settle(&mut Sides { block, set });
+}
+
+/// Puts the calling thread, with `block`, back at its own level after the mark of its last
+/// section went.
+fn restore_level(block: &Block) {
+    raising::leave(&mut Sides {
+        block,
+        set: |level| set_level(block, level),
+    });
 }
 
 /// Whether the thread of `block` is in a section of the layer: it holds or waits for a raising
@@ -275,7 +332,7 @@ impl Drop for Held<'_> {
             debug_assert!(before & flag::BUCKET != 0);
             // A holder of a raising lock of the layer stays at the ceiling.
             if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) && !solo() {
-                set_level(block, posix_thread::effective_level(block));
+                restore_level(block);
             }
         }
         leave();
@@ -952,7 +1009,7 @@ fn lower() {
         solo(),
         CEILING.load(Ordering::Relaxed),
     ) {
-        set_level(block, posix_thread::effective_level(block));
+        restore_level(block);
     }
 }
 
