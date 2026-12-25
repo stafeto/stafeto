@@ -37,7 +37,8 @@ kill "$loop" "$master"
 sleep 8
 taskset -c "$cpus" sh -c 'trap "" HUP; while :; do /bin/nginx-fast -c "$1"; sleep 1; done' fast "$conf" < /dev/null > /dev/console 2>&1 &
 sleep 12
-for try in 1 2 3; do
+# The least busy CPU is chosen by load, so two workers may land on one: start them again.
+for try in 1 2 3 4 5 6 7 8 9 10; do
     master=$(cat $pid)
     on=
     count=0
