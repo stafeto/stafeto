@@ -72,9 +72,26 @@ pub trait Levels {
 /// The side of the thread that leaves: it has taken the mark of its section off. The call that
 /// sets the level orders the second read of the counter after whatever the other side wrote
 /// before its own call.
+///
+/// Every unlock of the layer of a thread that was lifted comes here, so the pass with no change
+/// from outside stands in line (a fence, two loads of the counter and one branch beside the call
+/// that sets the level), and the passes after a change stand in a function of their own.
+#[inline(always)]
 pub(crate) fn leave<L: Levels>(levels: &mut L) {
     levels.fence();
-    let mut seen = levels.changes();
+    let seen = levels.changes();
+    let level = levels.own();
+    levels.set(level);
+    let again = levels.changes();
+    if again != seen {
+        look_again(levels, again);
+    }
+}
+
+/// The side that leaves, after a change from outside came between its two looks at the counter.
+#[cold]
+#[inline(never)]
+fn look_again<L: Levels>(levels: &mut L, mut seen: u32) {
     loop {
         let level = levels.own();
         levels.set(level);

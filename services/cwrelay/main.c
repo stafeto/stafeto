@@ -253,6 +253,8 @@ int main(int argc, char **argv)
         relay_say("cwrelay: the instance has no role, off");
         return 0;
     }
+    if (!relay_trust(&relay))
+        return 1;
     enabled = 1;
     uint32_t number = 0, length = 0;
     time_t metrics_at = 0;

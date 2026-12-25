@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netinet/in.h>
+#include <openssl/x509_vfy.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -53,9 +54,31 @@ static void first_limits(time_t now)
     close(silent);
 }
 
+/* A certificate with the right name that no root of the bundle signed is refused, and with no
+ * store there is no request. */
+static void trust(const char *untrusted, const char *good, time_t now)
+{
+    r.circuit = 0;
+    r.failed = 0;
+    test_tls = untrusted;
+    curl_easy_cleanup(r.upstream);
+    r.upstream = NULL;
+    assert(deliver(&r, METRICS, "x", 1, now) == RETRY);
+    assert(r.transport_error == CURLE_PEER_FAILED_VERIFICATION);
+    const char *bundle = test_ca;
+    test_ca = "/nonexistent";
+    test_tls = good;
+    X509_STORE_free(r.anchors);
+    r.anchors = NULL;
+    assert(!relay_trust(&r) && !r.anchors);
+    assert(deliver(&r, METRICS, "x", 1, now) == RETRY);
+    assert(r.transport_error == CURLE_SSL_CACERT_BADFILE);
+    test_ca = bundle;
+}
+
 int main(int argc, char **argv)
 {
-    assert(argc == 5);
+    assert(argc == 6);
     test_metadata = argv[1];
     test_tls = argv[2];
     test_ca = argv[3];
@@ -127,6 +150,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "wrong host: curl %d (%s)\n", (int)r.transport_error,
                 curl_easy_strerror(r.transport_error));
     assert(r.transport_error == CURLE_PEER_FAILED_VERIFICATION);
+    trust(argv[5], argv[2], now + 303);
     first_limits(now + 303);
     shutdown_relay(&r);
     assert(!r.role.id[0] && !r.role.secret[0] && !r.role.token[0] && !r.token[0]);

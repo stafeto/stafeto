@@ -38,7 +38,12 @@ bounded, and how to measure them.
   writer loses it to another CPU, as for the ticket of `OBJ`.
 - The boot CPU runs on a stack in the image. The stack of each other CPU is a
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
-  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
+  block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
+  and a GICv3 takes a CPU that has a redistributor frame in the window the
+  kernel maps and, unless both ends have the range selector of SGIs (RSS), an
+  Aff0 below 16. The boot log says `N CPUs left out` with the reason
+  (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
   is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
   of the block is mapped and unused. A CPU whose block cannot be
@@ -109,7 +114,8 @@ above it (`B4_TAKES_ENFORCED`, no exceptions). With `OBJ_HOLD_MAX` 4 000 a
 stretch fits `B4_MAX` with one take and C up to 20 000, or with two and C up
 to 8 000; every stretch takes it once. A turn of the loop of the way out of
 the kernel takes `OBJ` once at most (the handling of an interrupt, the
-freeing of up to `RECLAIM_BATCH` = 8 retired objects, the park of a thread
+freeing of up to `RECLAIM_BATCH` = 8 retired objects, one address space
+among them at most, the park of a thread
 (a turn that took `OBJ` for the park ends there even when the gate opened
 meanwhile), or a portion of cleanup), and polls for an interrupt before the
 next. The portions of the cleanup of memory objects and of the stage Shell,

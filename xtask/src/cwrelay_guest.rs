@@ -339,8 +339,20 @@ fn boot(
     image: &Path,
     fake: &Fake,
 ) -> Result<qemu::Run, String> {
+    boot_with(machine, kernel, image, fake, &[])
+}
+
+/// `boot` with more words for QEMU.
+fn boot_with(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    image: &Path,
+    fake: &Fake,
+    more: &[&str],
+) -> Result<qemu::Run, String> {
     let mut cmd = qemu::command(machine, kernel, Some(image));
     cmd.args(qemu::HEADLESS);
+    cmd.args(more);
     let mut net_args = qemu::net(&[]);
     if net_args.get(1).is_none_or(|n| !n.starts_with("user,id=n0")) {
         return Err(format!(

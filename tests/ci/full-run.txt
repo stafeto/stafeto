@@ -17,6 +17,7 @@ stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
+stream step: debug rule breaks
 stream step: init reserve
 stream step: init tests with layered-root
 stream step: image variants aws
@@ -79,8 +80,10 @@ lane 0: ramfs
 lane 0: posix-abi
 lane 0: posix-orphans
 lane 0: posix-threads
+lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
 lane 0: posix-threads-handler-breaks
+lane 0: posix-threads-break-lock-hook
 lane 0: posix-cancel-input
 lane 0: posix-shared
 lane 0: posix-input
@@ -103,6 +106,7 @@ lane 0: posix-procs
 lane 0: posix-procs kept-break
 lane 0: posix-procs free
 lane 0: posix-procs fork-stop-break
+lane 0: posix-procs fork-lock-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
@@ -156,6 +160,7 @@ lane 0: wl-pair-stress
 lane 0: posix-sock
 lane 0: posix-sock-steps
 lane 0: posix-ipc
+lane 0: posix-ipc-break-fork-ended
 lane 0: posix-ipc-steps
 lane 0: posix-pty
 lane 0: posix-pty-steps
@@ -166,6 +171,7 @@ lane 2: nano-dialog
 lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
+lane 0: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
@@ -194,12 +200,14 @@ lane 0: smp 4 GICv3
 lane 0: smp 4 EL2 GICv2
 lane 0: smp 4 EL2 GICv3
 lane 0: smp 4 CPU_ON refused
+lane 0: smp 10 CPUs
 lane 0: its int
 lane 0: its drop
 lane 0: its lpis
 lane 0: its breaks
 lane 0: seed breaks
 lane 0: cmd queue break
+lane 0: reclaim spaces break
 lane 0: smp 4 stacks
 lane 0: device tree
 lane 0: pi5 ssh
@@ -213,7 +221,13 @@ lane 0: lpi gate
 lane 0: llq kernel
 lane 0: lazy kernel
 lane 0: quota refund
-lane 0: debug breaks
+lane 0: debug breaks 1
+lane 0: debug breaks 2
+lane 0: debug breaks 3
+lane 0: debug breaks 4
+lane 0: debug breaks 5
+lane 0: debug breaks 6
+lane 0: debug breaks 7
 lane 0: suspend continuation
 lane 0: shell level
 lane 0: map hold
@@ -409,6 +423,12 @@ lane 0: net-curl break-udp-whole
 lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
+lane 0: debug-probe refusals
+lane 0: debug-probe session
+lane 0: debug-probe ends
+lane 0: debug-probe lldb
+lane 0: debug-probe start
+lane 0: debug-serial
 lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp far
@@ -464,6 +484,7 @@ lane 0: fast-switch-steps
 lane 2: fast-switch-saturate
 lane 2: fast-switch-share
 lane 0: switch-probe
+lane 0: switch-response break-rest-load
 lane 0: layer-steps break one-step
 lane 0: layer-steps break slots
 lane 0: layer-steps break compact-one-step

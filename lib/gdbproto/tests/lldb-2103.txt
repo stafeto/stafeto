@@ -7,7 +7,7 @@
 < $QListThreadsInStopReply#21
 > $#00
 < $qHostInfo#9b
-> $triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;endian:little;ptrsize:8;#61
+> $triple:61617263683634;endian:little;ptrsize:8;#13
 < $vCont?#49
 > $vCont;c;C;s;S#62
 < $qVAttachOrWaitSupported#38
@@ -15,7 +15,7 @@
 < $QEnableErrorStrings#8c
 > $#00
 < $qProcessInfo#dc
-> $pid:1;triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;endian:little;ptrsize:8;#44
+> $pid:1;triple:61617263683634;endian:little;ptrsize:8;#f6
 < $?#3f
 > $T05thread:1;#d7
 < $qXfer:features:read:target.xml:0,fff#7d

@@ -11,6 +11,9 @@ inputs:
   swtpm:
     description: Build swtpm and libtpms (pinned, from source, cached) for the probes that boot a software TPM (`efi identity`). Ubuntu 24.04 has swtpm 0.7.3, whose swtpm_setup has no `--profile`.
     default: "false"
+  gdb:
+    description: Install gdb-multiarch for the probe of the debugger (`debug-probe`, `debug-serial`).
+    default: "false"
 
 runs:
   using: composite
@@ -41,16 +44,31 @@ runs:
         # Left alone, apt retries until the time limit of the job and writes
         # gigabytes of warnings into the log.
         bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
-        sudo timeout 300 apt-get $bounded update
-        sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
+        # The image holds the package lists of Ubuntu, so only the list of apt.llvm.org is
+        # fetched (the lists of Ubuntu took most of 13 s on every runner). An install that the
+        # lists of the image cannot serve fetches them all and runs again; a package that is
+        # still missing fails this step by its name.
+        install() {
+          sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
           "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" "lldb-$LLVM_VERSION" make python3 git curl bubblewrap \
           ca-certificates bzip2 xz-utils patch gawk ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison libexpat1-dev \
           nghttp2-client
+        }
+        sudo timeout 300 apt-get $bounded -o Dir::Etc::sourcelist=sources.list.d/llvm.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update
+        install || { sudo timeout 300 apt-get $bounded update; install; }
         # Ubuntu denies user namespaces to a program with no AppArmor profile, and bubblewrap
         # (kit-probe) needs one. The runner is thrown away after the job.
         sudo sysctl -w -e kernel.apparmor_restrict_unprivileged_userns=0
         echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
         "/usr/lib/llvm-$LLVM_VERSION/bin/clang" --version | head -1
+
+    - name: Install gdb
+      if: inputs.gdb == 'true'
+      shell: bash
+      run: |
+        bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+        sudo timeout 300 apt-get install $bounded -y --no-install-recommends gdb-multiarch
+        gdb-multiarch --version | head -1
 
     - name: Restore QEMU
       id: qemu
@@ -89,8 +107,11 @@ runs:
       shell: bash
       run: |
         bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
-        sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
+        install() {
+          sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
           autoconf automake libtool libtool-bin libssl-dev libgmp-dev libtasn1-6-dev libjson-glib-dev libgnutls28-dev libseccomp-dev iproute2 expect socat gnutls-bin
+        }
+        install || { sudo timeout 300 apt-get $bounded update; install; }
 
     - name: Restore swtpm
       id: swtpm

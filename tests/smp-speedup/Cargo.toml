@@ -1,0 +1,17 @@
+[package]
+name = "smp-speedup"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The same compute work on one POSIX thread and on one per CPU"
+build = "build.rs"
+
+[[bin]]
+name = "smp-speedup"
+test = false
+bench = false
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }

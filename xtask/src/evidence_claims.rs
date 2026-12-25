@@ -300,7 +300,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "response-analysis",
-        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms.",
+        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms. Meeting that deadline is not shown.",
         probes: &[Probe {
             command: "cargo xtask rta",
             ci: true,
@@ -334,7 +334,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
+        note: "Conditional on the declared demand; nothing caps the demand of the wire, so the switch has no bound (#1259); the levels below stay protected by its budget. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
     },
     Claim {
         id: "switch-response",
@@ -342,19 +342,28 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask switch-response",
             ci: false,
-            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.",
+            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window), the other runs measure.",
             anchor: ("xtask/src/switch_response.rs", "pub fn command"),
         }],
-        breaks: &[Break {
-            feature: "break-switch-below-stack",
-            command: "cargo xtask switch-response break",
-            caught: "The switch runs one level below the stack.",
-            manifest: "services/netd/Cargo.toml",
-            used: (
-                "xtask/src/switch_response.rs",
-                "\"break-switch-below-stack\"",
-            ),
-        }],
+        breaks: &[
+            Break {
+                feature: "break-switch-below-stack",
+                command: "cargo xtask switch-response break",
+                caught: "The switch runs one level below the stack.",
+                manifest: "services/netd/Cargo.toml",
+                used: (
+                    "xtask/src/switch_response.rs",
+                    "\"break-switch-below-stack\"",
+                ),
+            },
+            Break {
+                feature: "break-switch-rest-load",
+                command: "cargo xtask switch-response break-rest-load",
+                caught: "A step of 450 us once a second at rest spends the budget outside a renewal's window.",
+                manifest: "services/netd/Cargo.toml",
+                used: ("xtask/src/switch_response.rs", "\"break-switch-rest-load\""),
+            },
+        ],
         records: &[
             Record {
                 what: "longest response of a period in the quiet and load phases, one CPU, Mac",
@@ -393,7 +402,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: Some(1310),
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).",
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. The analysis has no bound for the switch, and these runs give none (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",

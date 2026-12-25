@@ -134,6 +134,8 @@ fn main() {
             .arg(sysroot.join("include"))
             .arg("-isystem")
             .arg(&headers)
+            .arg("-isystem")
+            .arg(root.join("target/openssl/install/include"))
             .arg("-c")
             .arg(manifest.join(file))
             .arg("-o")

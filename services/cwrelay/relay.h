@@ -33,6 +33,8 @@ struct relay {
     CURL *metadata, *upstream;
     /* The endpoints that have answered or been waited for: their limits are the short ones. */
     unsigned char settled[3];
+    /* The CA bundle, read once; every TLS context of curl takes a reference of its own. */
+    struct x509_store_st *anchors;
     char body[BODY_MAX + 1];
     size_t used;
     uint64_t refreshes, circuits, sent, refused, partial, retries, dropped;
@@ -46,6 +48,9 @@ unsigned configure(struct config *, const char *, size_t, int user_data);
 enum outcome load_config(struct relay *, time_t, int stamps, unsigned *bad_line);
 int credentials(struct credentials *, char *);
 int valid_region(const char *);
+/* Builds the trust store when there is none yet; 0 when it cannot be built. */
+int relay_trust(struct relay *);
+void relay_say(const char *line);
 enum outcome prepare(struct relay *, time_t);
 enum outcome deliver(struct relay *, enum signal_kind, const void *, size_t, time_t);
 void shutdown_relay(struct relay *);

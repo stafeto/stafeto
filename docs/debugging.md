@@ -433,7 +433,7 @@ any assertions (line editing requires `script`, `hexdump` and devpts).
 
 - `nightly-boots`: 9 variants of `nvme-persist` that a request no longer runs (`key nodisk`, `key wrongdisk`, `key wrongdisk breaks`, `key wrongdisk blank`, `key wrongdisk blank breaks`, `key foreign`, `key image`, `key image grown` and `blk-probe`), and the probes `comp-probe 1024x768` and `frame-probe 1024x768` (`NIGHTLY_BOOTS_WHEN_PRESENT`: taken when the list of probes has them, so that no run fails on a tree without them; `frame-probe 1024x768` is a `Timing` probe and is run again once like `frame-probe`). `gpu-probe 1024x768`, `gpu-probe refuse` and `display-probe 1024x768` stay in a request. A request keeps ten variants of `nvme-persist`: the plain run, `breaks`, `steps`, `key` and `upgrade` (the main paths of the disk service, its bound of steps, the key on the volume and the volume of the 0.5.1 image), and five that guard paths a change of a request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain run never takes. The nine weigh 203 s together, 102 s of a group with two probes at a time. No moved case is a known flake, so the quarantine list is unchanged.
 - `nightly-breaks`: the deliberate breaks that no request runs, each a step reported by its name: `ena-breaks` (97 s on a Mac with 12 cores, 3.4 GB at the peak, 1.2 GB of build directory), `nvme-breaks` (12 s) and `uart-breaks` (3 s), then `layer-load breaks` (three boots of the image of the try-out under MTTCG, 1.1 GB at the peak, 3.5 GB of build directory with the images; the three faults took about 12 minutes). The breaks that boot a guest and are jobs of a request stay there (`efi breaks`, `its breaks`, `budget-breaks`, the `breaks` of the layer probes and the seven `layer-steps break ...`).
-- `nightly-datafs-1` and `nightly-datafs-2`: the breaks of `lib/datafs` (`cargo xtask datafs-breaks`; `DATAFS_BREAKS` lists them), dealt out in turn between the two parts. Every break is a build of the host tests of the crate, and one job for all of them was once over the 90 minutes of its limit. The first nightly run of `nightly-breaks` ended when the runner of 16 GB received a shutdown signal in the middle of the unbroken run of those tests: four of them build volumes in memory (`tests_scale::with_wear_levelling_...` 9.3 GB, `tests_ctz::a_cut_at_every_sector_..._trust_prog` 6.3 GB, `..._wayposts` 3.9 GB and `tests_tail::a_cut_between_the_steps_of_a_copy_...` 2.2 GB at the peak, each measured alone), and four test threads put two of them side by side. `datafs-breaks` runs the crate's tests once with no break: all tests but those four with 4 threads, then those four one at a time (`DATAFS_HEAVY_TESTS`). Each break then runs the one test that its row names.
+- `nightly-datafs-1` and `nightly-datafs-2`: the breaks of `lib/datafs` (`cargo xtask datafs-breaks`; `DATAFS_BREAKS` lists them), dealt out in turn between the two parts. Every break is a build of the host tests of the crate, and one job for all of them was once over the 90 minutes of its limit. The first nightly run of `nightly-breaks` ended when the runner of 16 GB received a shutdown signal in the middle of the unbroken run of those tests: four of them built volumes in memory (`tests_scale::with_wear_levelling_...` 9.3 GB, `tests_ctz::a_cut_at_every_sector_..._trust_prog` 6.3 GB, `..._wayposts` 3.9 GB and `tests_tail::a_cut_between_the_steps_of_a_copy_...` 2.2 GB at the peak, each measured alone), and four test threads put two of them side by side. The tests now give the memory of a volume back (`tests_storage`); the test of wear levelling runs its warm-up counts on up to four threads, about 250 MB each. `datafs-breaks` runs the crate's tests once with no break: all tests but those four with 4 threads, then those four one at a time (`DATAFS_HEAVY_TESTS`). Each break then runs the one test that its row names.
 - `nightly-stress`: one step, `stress cases`, which runs every entry of `NIGHTLY_STRESS` in `xtask/src/ci.rs` (a name and the words after `cargo xtask`) one after the other. The scheduled run and `all` include this group. It runs the [Kani proofs](kani.md), the interleaving test and the [fuzz targets of relibc](fuzzing.md) on the host and fails if any case fails.
 
 A local `cargo xtask ci` with no group never runs a nightly group: they run only when named.
@@ -511,6 +511,122 @@ While the MMU is off, code executes at physical addresses (the image is
 placed at `0x40200000`), while symbols in the ELF are recorded at virtual
 addresses (starting at `0xffffffffc0000000`). Set a breakpoint before the
 MMU is enabled at the physical address: `breakpoint set -a 0x40200000`.
+
+## A running program
+
+The debug image (`cargo xtask debug-image`, `target/boot-debug.img`) holds `gdbstub`, and its process service opens debug sessions. No released image has either. The superuser debugs one program by its PID; gdb on the host talks to `gdbstub` over SSH:
+
+```
+(gdb) set remotetimeout 60
+(gdb) file target/libc-so/programs/busybox-utils
+(gdb) add-symbol-file target/libc-so/libc.so -o 0
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub PID
+```
+
+`file` names the file with symbols of the program that runs; `add-symbol-file` adds `libc.so`, which is linked at the address it runs at. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
+
+Refused: an account that is not the superuser; `gdbstub` itself, its parents and its process group; a program that init started; a program that already has a debugger; a fifth session.
+
+A program that calls `exec` while it is debugged looks to gdb like the end of the old process: gdb reports that it was terminated with SIGKILL, the session is over, and the new image runs on under the same PID. A new session attaches to it.
+
+A program that does not stop, because a CPU does not answer, is reported on the console of gdb, and Ctrl-C asks again.
+
+Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside two spinning threads on one CPU it takes 12 to 13 s, of which the SSH login alone (`ssh GUEST true`) takes 7 to 8 s.
+
+`cargo xtask debug-probe` runs the whole scenario with a real gdb and a real lldb, in five parts that `cargo xtask debug-probe refusals`, `session`, `ends`, `lldb` and `start` run one by one.
+
+A program that stands with no packets from the debugger for 30 minutes is let go: `gdbstub` takes its breakpoints out, the program runs on and `gdbstub` ends with status 1. That includes a breakpoint at which a person thinks for 30 minutes. `--idle SECONDS` (1 to 86400) sets the limit; time in which the program runs does not count.
+
+### A program started under the debugger
+
+```
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub -- PROGRAM ARGS
+```
+
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+
+Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
+
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+
+### With lldb
+
+lldb starts no relay of its own, so give it a local port. With `ncat`:
+
+```
+ncat -l 127.0.0.1 2345 --sh-exec 'ssh ACCOUNT@GUEST doas gdbstub PID'
+```
+
+```
+(lldb) settings set plugin.process.gdb-remote.packet-timeout 60
+(lldb) target create target/libc-so/programs/busybox-utils
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) target modules load --file target/libc-so/programs/busybox-utils --slide 0
+```
+
+Without `target modules load` a breakpoint resolves and is not put into the program. The `lldb` part of the probe runs this session through a relay of its own with the lldb of Xcode on macOS (lldb-2103); ci on Ubuntu installs lldb 23. The `ncat` line was tried by hand on macOS.
+
+### With VS Code
+
+The C/C++ extension drives gdb. This `launch.json` attaches to a running program of the guest:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "stafeto: attach",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/libc-so/programs/busybox-utils",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb-multiarch",
+      "customLaunchSetupCommands": [
+        { "text": "set remotetimeout 60" },
+        { "text": "file ${workspaceFolder}/target/libc-so/programs/busybox-utils" },
+        { "text": "add-symbol-file ${workspaceFolder}/target/libc-so/libc.so -o 0" },
+        { "text": "target remote | ssh ACCOUNT@GUEST doas gdbstub ${input:pid}" }
+      ],
+      "launchCompleteCommand": "None"
+    }
+  ],
+  "inputs": [{ "id": "pid", "type": "promptString", "description": "PID in the guest" }]
+}
+```
+
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
+
+### Over a serial line
+
+At the console of the machine, start the stub in the foreground and then leave the terminal program:
+
+```
+doas gdbstub --serial PID
+```
+
+`gdbstub` passes every byte through while it runs and gives the terminal its mode back when it ends, also on SIGHUP, SIGINT and SIGTERM; after `kill -9` type `stty sane`. Ctrl-C before the first packet of a debugger gives the line up. Leave `set remote interrupt-on-connect` off in gdb. Disconnect gdb before the session ends by the limit: what a gdb that is still connected sends is typed at the shell.
+
+The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
+
+On the Raspberry Pi 5, once the Debug Probe cable is in place (these steps have yet to run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
+
+`cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
+
+### `cargo xtask debug`
+
+One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
+
+```sh
+cargo xtask debug ACCOUNT@GUEST PID                            # over SSH: ssh -T ACCOUNT@GUEST doas gdbstub PID
+cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug --serial /dev/ttyUSB0                        # after `doas gdbstub --serial PID` on the console
+cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
+```
+
+Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. `--exe ELF` names the file, which is checked the same way; a program whose file has another name than the program (an applet of BusyBox) needs it. A dynamic program gets `libc.so` added as well.
+
+gdb is `STAFETO_GDB`, or `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
 
 ## Time stamps of the kernel
 

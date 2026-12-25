@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The calls of the program: its two threads over [`gdbstub::session`].
+
+use crate::open::{self, Opened};
+use crate::start::{self, Started};
+use core::cell::Cell;
+use core::ffi::{c_char, c_int, c_void};
+use gdbstub::Kernel;
+use gdbstub::kernel::Calls;
+use gdbstub::line;
+use gdbstub::options::{self, Options, Program};
+use gdbstub::serial::{self, Idle, Line};
+use gdbstub::session::{NotAtEntry, Session, run_to_entry};
+use gdbstub::target::Stub;
+use libc_ffi as c;
+use rt::handle::{Channel, Handle, Timer};
+use rt::sys::{self, Received};
+
+#[used]
+static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
+
+/// The level of the channel the line and the notices come to.
+const LEVEL: u8 = 1;
+
+const USAGE: &str = "usage: gdbstub [--serial] [--idle SECONDS] PID\n       \
+                     gdbstub [--serial] [--idle SECONDS] [--root] -- PROGRAM [ARGS]\n";
+
+/// The time a started program has to reach its first instruction.
+const TO_ENTRY: u64 = 10 * NANOS;
+
+const NANOS: u64 = 1_000_000_000;
+
+fn errno() -> i32 {
+    c::errno()
+}
+
+fn write(fd: c_int, bytes: &[u8]) -> bool {
+    line::write_all(
+        |part| {
+            // SAFETY: the part is readable for its length.
+            let n = unsafe { c::write(fd, part.as_ptr(), part.len()) };
+            usize::try_from(n).map_err(|_| errno())
+        },
+        bytes,
+    )
+}
+
+pub fn complain(text: &str) {
+    write(2, b"gdbstub: ");
+    write(2, text.as_bytes());
+    write(2, b"\n");
+}
+
+/// The input thread: its argument is the value of the channel's handle,
+/// which the main thread holds for the program's life.
+unsafe extern "C" fn input(channel: *mut c_void) -> *mut c_void {
+    let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel as u64));
+    line::pump(
+        |piece| {
+            // SAFETY: the piece is writable for its length.
+            let n = unsafe { c::read(0, piece.as_mut_ptr(), piece.len()) };
+            usize::try_from(n).map_err(|_| errno())
+        },
+        |piece| sys::send(&channel, piece).is_ok(),
+    );
+    core::ptr::null_mut()
+}
+
+/// The command line.
+///
+/// # Safety
+/// `argv` holds `argc` NUL-terminated strings.
+unsafe fn options(argc: isize, argv: *mut *mut c_char) -> Option<Options> {
+    let count = usize::try_from(argc).ok()?;
+    options::parse((1..count).map(|i| {
+        // SAFETY: the caller's promise.
+        let word = unsafe { core::ffi::CStr::from_ptr(*argv.add(i)) };
+        word.to_str().unwrap_or("")
+    }))
+}
+
+/// The session on the program, which stands: one the stub started stands at
+/// its first instruction.
+fn begin(
+    opened: Opened,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    started: Option<&Started>,
+) -> Result<Session<Calls>, &'static str> {
+    let mut name = [0; proto_process::NAME_LEN];
+    let len = opened.name().len();
+    name[..len].copy_from_slice(opened.name());
+    let mut stub = Stub::new(opened.calls, &name[..len]);
+    if let Some(started) = started {
+        stub.started = true;
+        stub.kernel.started = Some(started.pid);
+        if let Err(why) = to_entry(&mut stub, channel, timer, started) {
+            // Before the session closes with the stub.
+            let _ = stub.kernel.kill();
+            return Err(why);
+        }
+    }
+    Session::attach(stub).map_err(|e| match e {
+        rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
+        _ => "the program cannot be stopped",
+    })
+}
+
+/// Runs the loader of a started program up to its first instruction.
+fn to_entry(
+    stub: &mut Stub<Calls>,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    started: &Started,
+) -> Result<(), &'static str> {
+    const NO: &str = "no timer";
+    let end = sys::clock_now().map_err(|_| "no clock")? + TO_ENTRY;
+    sys::timer_set(timer, end).map_err(|_| NO)?;
+    let release = || {
+        let _ = posix_abi::process::kill(started.pid, proto_process::SIGCONT.into());
+    };
+    let wait = || match sys::receive(channel) {
+        Ok(Received::Notification {
+            source: rt::abi::Source::Timer,
+            ..
+        }) => false,
+        Ok(_) => true,
+        Err(error) => error == rt::abi::Error::Interrupted,
+    };
+    let done = run_to_entry(stub, started.entry, release, wait);
+    // A failure to cancel says nothing about the program.
+    let _ = sys::timer_cancel(timer);
+    done.map_err(|why| match why {
+        NotAtEntry::Ended => "the program ended before its first instruction",
+        NotAtEntry::Faulted => "the program faulted before its first instruction",
+        NotAtEntry::Late => "the program did not reach its first instruction in time",
+        NotAtEntry::Refused(_) => "the program cannot be run to its first instruction",
+    })
+}
+
+fn serve(
+    session: &mut Session<Calls>,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    options: Options,
+) -> Result<(), &'static str> {
+    if options.serial {
+        session.keep_acks();
+        // The terminal maps no newline now.
+        write(2, b"gdbstub: attached\r\n");
+    } else {
+        complain("attached");
+    }
+    let mut idle = Idle::new(options.idle * NANOS);
+    let mut armed = None;
+    let mut thread = 0;
+    let raw = channel.raw().0 as usize as *mut c_void;
+    // SAFETY: the start routine and its argument live as long as the process.
+    if unsafe { c::pthread_create(&mut thread, core::ptr::null(), Some(input), raw) } != 0 {
+        return Err("no thread for the input");
+    }
+    let lost = Cell::new(false);
+    let mut link = |bytes: &[u8]| {
+        if !write(1, bytes) {
+            lost.set(true);
+        }
+    };
+    while !session.done() {
+        let now = sys::clock_now().map_err(|_| "no clock")?;
+        let end = idle.see(now, session.stub.running, session.packets());
+        if end.is_some_and(|end| now >= end) {
+            let why = if session.ends_with_the_line() {
+                "no packets for the idle limit, the program is ended"
+            } else {
+                "no packets for the idle limit, the program runs on"
+            };
+            session.hang_up();
+            return Err(why);
+        }
+        if end != armed {
+            match end {
+                Some(end) => sys::timer_set(timer, end),
+                None => sys::timer_cancel(timer),
+            }
+            .map_err(|_| "no timer")?;
+            armed = end;
+        }
+        let received = match sys::receive(channel) {
+            // A signal whose handler came back.
+            Err(rt::abi::Error::Interrupted) => continue,
+            received => received.map_err(|_| "the channel of the session is gone")?,
+        };
+        match received {
+            // The loop's top takes the time.
+            Received::Notification {
+                source: rt::abi::Source::Timer,
+                ..
+            } => armed = None,
+            Received::Notification { .. } => session.notified(&mut link),
+            Received::Message {
+                len, words, token, ..
+            } => {
+                let mut piece = [0; line::PIECE];
+                let len = len.min(line::PIECE);
+                if len <= rt::abi::INLINE_MAX {
+                    for (part, word) in piece.chunks_mut(8).zip(words) {
+                        part.copy_from_slice(&word.to_le_bytes());
+                    }
+                } else {
+                    rt::msgbuf::read(0, &mut piece[..len]);
+                }
+                // The input thread reads on while the piece is worked on.
+                let _ = token.reply(&[]);
+                if options.serial && serial::gives_up(&piece[..len], session.packets()) {
+                    let why = if session.ends_with_the_line() {
+                        "given up before a debugger spoke, the program is ended"
+                    } else {
+                        "given up before a debugger spoke, the program runs on"
+                    };
+                    session.hang_up();
+                    return Err(why);
+                }
+                session.piece(&piece[..len], &mut link);
+            }
+        }
+        if lost.get() {
+            session.hang_up();
+        }
+    }
+    Ok(())
+}
+
+/// The whole of one session, on a program that runs or on `started`.
+fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'static str> {
+    let ready = (|| {
+        let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
+        let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
+        // Before the session stops the program; its drop puts the mode back
+        // before the last line is written.
+        let line = options.serial.then(Line::open).transpose()?;
+        let opened = open::open(pid, &channel)?;
+        let session = begin(opened, &channel, &timer, started)?;
+        Ok::<_, &'static str>((session, line, timer, channel))
+    })();
+    let (mut session, _line, timer, channel) = match ready {
+        Ok(ready) => ready,
+        Err(why) => {
+            if let Some(started) = started {
+                let _ = posix_abi::process::kill(started.pid, proto_process::SIGKILL.into());
+            }
+            return Err(why);
+        }
+    };
+    let done = serve(&mut session, &channel, &timer, options);
+    if done.is_err() {
+        session.hang_up();
+    }
+    done
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char) -> c_int {
+    // SAFETY: the C start gives `argc` strings.
+    let Some(options) = (unsafe { options(argc, argv) }) else {
+        write(2, USAGE.as_bytes());
+        return 2;
+    };
+    // The child is made first, while the stub has one thread and no mapping
+    // of a session.
+    let started = match options.program {
+        Program::Pid(_) => Ok(None),
+        // SAFETY: the C start's list ends with a null pointer, and `at`
+        // counts words after the first.
+        Program::Start { at, root } => unsafe { start::start(argv.add(1 + at), root) }.map(Some),
+    };
+    let done = started.and_then(|started| {
+        let pid = match (options.program, &started) {
+            (Program::Pid(pid), _) => pid,
+            (_, Some(started)) => started.pid as u32,
+            _ => return Err("no program"),
+        };
+        run(pid, options, started.as_ref())
+    });
+    match done {
+        Ok(()) => 0,
+        Err(text) => {
+            complain(text);
+            1
+        }
+    }
+}

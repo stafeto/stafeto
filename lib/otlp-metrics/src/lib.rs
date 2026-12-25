@@ -60,6 +60,14 @@ pub struct Net {
     pub tx_dropped: u64,
 }
 
+/// The TCP connections of the network service now, by state, and the flows of its switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connections {
+    /// In the order of `names::CONNECTION_STATES`.
+    pub states: [u64; names::CONNECTION_STATES.len()],
+    pub flows: u64,
+}
+
 /// The figures of one report; `None` and `cpu_count` 0 for a source that did not answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -68,6 +76,7 @@ pub struct Snapshot {
     pub memory: Option<Memory>,
     pub processes: Option<Processes>,
     pub net: Option<Net>,
+    pub connections: Option<Connections>,
 }
 
 impl Snapshot {
@@ -83,6 +92,7 @@ impl Snapshot {
         memory: None,
         processes: None,
         net: None,
+        connections: None,
     };
 }
 
@@ -389,6 +399,24 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
     metric(scope, names::UPTIME, Kind::Gauge, at, |p| {
         p.point(0, Value::Seconds(now.mono_ns), &[]);
     });
+    // UpDownCounter in the conventions, a gauge for the same reason as the memory.
+    if let Some(c) = s.connections {
+        metric(scope, names::CONNECTION_COUNT, Kind::Gauge, at, |p| {
+            for (state, count) in names::CONNECTION_STATES.into_iter().zip(c.states) {
+                p.point(
+                    0,
+                    Value::Int(count),
+                    &[
+                        ("network.transport", Label::Text("tcp")),
+                        ("network.connection.state", Label::Text(state)),
+                    ],
+                );
+            }
+        });
+        metric(scope, names::FLOW_COUNT, Kind::Gauge, at, |p| {
+            p.point(0, Value::Int(c.flows), &[]);
+        });
+    }
     let Some(net) = s.net else {
         return;
     };

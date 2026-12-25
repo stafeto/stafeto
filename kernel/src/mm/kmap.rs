@@ -7,11 +7,12 @@
 
 use super::phys::{self, Frames, LinearMem};
 use crate::arch::cpu::SLOT;
-use crate::arch::{mmu, registers, symbols};
+use crate::arch::{gic, mmu, registers, symbols};
 use crate::boot::Boot;
-use kboot::bootinfo::{Gic, MAX_CPUS, MPIDR_AFFINITY, PsciConduit, Region};
+use kboot::bootinfo::{Gic, GicVersion, MAX_CPUS, MPIDR_AFFINITY, PsciConduit, Region};
 use kboot::memmap;
 use kcore::PAGE_SIZE;
+use kcore::cpus::{self, Chosen, GICV2_CPUS};
 use kcore::frames::PhysMem;
 use kcore::layout::{LINEAR_BASE, image_pa};
 use kcore::paging::{Attrs, PageTable, TableMemory};
@@ -31,10 +32,9 @@ unsafe impl TableMemory for FrameTables<'_> {
         unsafe { phys::zero(pa, 0) };
         // The zeroes reach the table walker before a parent entry links
         // this table into a live tree ([G14]); the asm block also keeps the
-        // compiler from moving the stores. The kernel tree only grows here,
-        // before it goes live through `switch_ttbr1`, so no `isb` is needed
-        // for this store to be seen; a change to a tree already live would
-        // need one ([G14]).
+        // compiler from moving the stores. The kernel tree only grows: the
+        // part that goes in after it is live (the stacks of the other CPUs)
+        // is followed by its own `dsb` and `isb` ([G14]).
         mmu::tables_written();
         Some(pa)
     }
@@ -84,17 +84,53 @@ fn pages(r: Region) -> (u64, u64) {
 const SLOT_ORDER: u8 = (SLOT / PAGE_SIZE as usize).trailing_zeros() as u8;
 const _: () = ::core::assert!(SLOT == (PAGE_SIZE as usize) << SLOT_ORDER);
 
-/// The stacks of CPUs 1 and up, for the CPUs the machine has besides the boot
-/// one: a block of SLOT bytes of RAM each, mapped at the CPU's slot but for
-/// the guard page below the stack. Returns how many CPUs got one; a CPU past
-/// that count has no stack and is not started (smp::start).
-fn map_secondary_stacks(pt: &mut PageTable, mem: &mut FrameTables<'_>, boot: &Boot) -> usize {
-    if boot.info.psci == PsciConduit::None {
-        return 0;
+/// The CPUs to start besides the boot one, and how many of them got a stack.
+pub struct Secondaries {
+    pub chosen: Chosen,
+    pub stacks: usize,
+}
+
+/// The CPUs the kernel starts besides this one (`kcore::cpus::choose`), with
+/// the GIC mapped by the kernel tables that are live: a GICv2 takes 8 CPUs,
+/// a GICv3 only those with a redistributor frame in the window and, without
+/// the range selector, an Aff0 below 16. None without a PSCI conduit.
+fn choose_cpus(boot: &Boot) -> Chosen {
+    let info = &boot.info;
+    if info.psci == PsciConduit::None {
+        return Chosen::NONE;
     }
     let own = registers::mpidr_el1() & MPIDR_AFFINITY;
-    let others = boot.info.cpus.as_slice().iter().filter(|&&m| m != own);
-    let wanted = others.count().min(MAX_CPUS - 1);
+    let listed = info.cpus.as_slice();
+    let dropped = info.cpus.dropped();
+    match info.gic {
+        Some(gic) if gic.version == GicVersion::V3 => {
+            let [dist, window] = gic.mapped();
+            // SAFETY: the kernel tables map both blocks of the GIC (`mapped`).
+            let typer = unsafe { gic::distributor_typer(LINEAR_BASE + dist.base as usize) };
+            let selector = cpus::range_selector(typer, gic::boot_icc_ctlr());
+            cpus::choose(
+                listed,
+                dropped,
+                own,
+                MAX_CPUS,
+                |m| cpus::sgi_reaches(m, selector),
+                // SAFETY: as above.
+                |m| unsafe {
+                    gic::redistributor_present(LINEAR_BASE + window.base as usize, window.size, m)
+                },
+            )
+        }
+        Some(_) => cpus::choose(listed, dropped, own, GICV2_CPUS, |_| true, |_| true),
+        // `gic::init` stops the boot.
+        None => Chosen::NONE,
+    }
+}
+
+/// The stacks of CPUs 1 and up, one for each of the `wanted` CPUs chosen: a
+/// block of SLOT bytes of RAM each, mapped at the CPU's slot but for the guard
+/// page below the stack. Returns how many CPUs got one; a CPU past that count
+/// has no stack and is not started (smp::start).
+fn map_secondary_stacks(pt: &mut PageTable, mem: &mut FrameTables<'_>, wanted: usize) -> usize {
     for cpu in 1..=wanted {
         #[cfg(feature = "cpu-stack-refused")]
         let block = (cpu != 3).then(|| mem.frames.alloc(SLOT_ORDER)).flatten();
@@ -127,8 +163,7 @@ fn map_secondary_stacks(pt: &mut PageTable, mem: &mut FrameTables<'_>, boot: &Bo
 
 /// Builds the kernel tables and switches TTBR1 to them. Returns the number of
 /// CPUs besides the boot one that have a stack.
-pub fn switch_to_kernel_tables(boot: &Boot) -> usize {
-    let stacks;
+pub fn switch_to_kernel_tables(boot: &Boot) -> Secondaries {
     let root = {
         let mut guard = phys::FRAMES.lock();
         let mut mem = FrameTables {
@@ -231,11 +266,23 @@ pub fn switch_to_kernel_tables(boot: &Boot) -> usize {
                 );
             }
         }
-        stacks = map_secondary_stacks(&mut pt, &mut mem, boot);
         pt.root()
     };
     // SAFETY: the new tables map the image at the same addresses with W^X,
     // the boot stack, all RAM and the console.
     unsafe { mmu::replace_ttbr1(root, boot.kernel_pa) };
-    stacks
+    // The stacks come after the switch: the choice reads the GIC.
+    let chosen = choose_cpus(boot);
+    let stacks = {
+        let mut guard = phys::FRAMES.lock();
+        let mut mem = FrameTables {
+            frames: guard
+                .as_mut()
+                .unwrap_or_else(|| kcore::fail_here!("frame allocator")),
+        };
+        let mut pt = PageTable::from_root(root);
+        map_secondary_stacks(&mut pt, &mut mem, chosen.as_slice().len())
+    };
+    mmu::tables_live();
+    Secondaries { chosen, stacks }
 }

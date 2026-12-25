@@ -416,6 +416,8 @@ fn regions() -> Result<Regions, i32> {
 /// through the child's loader, the window and ForkCommit; ForkAbort when
 /// anything fails after ForkStart.
 fn parent(window: Option<fn()>, sessions: Sessions) -> Result<i32, i32> {
+    #[cfg(feature = "change-probe")]
+    crate::lock_call::before_copy();
     let regions = match regions() {
         Ok(regions) => regions,
         Err(errno) => {
@@ -693,6 +695,12 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     });
     if !code {
         return Err(ENOSYS);
+    }
+    // The stacks and blocks of the threads that ended go first: the child has
+    // no record of them to free them by, and its quota would pay for their
+    // copies. Deliberate breakage: they are copied.
+    if !cfg!(feature = "break-fork-copies-ended") {
+        crate::relibc::collect();
     }
     let block = crate::threads::own_block();
     let mask = block.mask.swap(!0, Ordering::SeqCst);

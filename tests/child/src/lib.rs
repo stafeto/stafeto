@@ -104,6 +104,10 @@ pub const FAULT_AT: usize = 6;
 /// The mark a helper thread of a role adds 1 to as it runs, and what it
 /// saw (Role::LastThread, Role::BufferBack): 1 for what it looked for.
 pub const HELPER: usize = 7;
+/// The address of `debug_step`, which Role::Debuggee marks, and from
+/// STEPPED the value its call gave the thread on each CPU (eight marks).
+pub const STEP_AT: usize = 64;
+pub const STEPPED: usize = 65;
 pub const SEEN: usize = 8;
 /// The marks of Role::Server and Role::Busy: the counter in nanoseconds
 /// (rt::time) just before the service loop starts, from which its

@@ -54,16 +54,19 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 The credentials of the role live in the memory of the program: never in an argument, a file or a
 log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
 drops the credentials and opens the circuit for 5 minutes after the second one.
-A request over TLS has 4 s to connect and 6 s in total. The first one with each endpoint has 25 s
-and 30 s: it reads the CA bundle and initialises the library on a small share of one CPU. The three
-endpoints share one handle of libcurl, so the bundle is read once.
+The CA bundle is read once, at the start, into one trust store that every TLS context shares; a
+store that cannot be built is said on the console and nothing is sent. The reading is work of the
+processor on 2 % of one CPU, so the first report comes that much later: a second or two on a t4g by
+estimate, 20 to 40 s on an emulated CPU. A request over TLS has 4 s to connect and 6 s in total,
+the first one with each endpoint 25 s and 30 s.
 The credentials are asked for again 15 minutes before their end. While the metadata service still
 gives out the old ones, they stay in use, and the next ask comes a minute later.
 
 ## Tests
 
 - `python3 services/cwrelay/test.py`: the core against local servers (host, needs libcurl with
-  SigV4 and OpenSSL).
+  SigV4 built on OpenSSL; `CURL_CONFIG` names its `curl-config` and `OPENSSL_DIR` the OpenSSL, when
+  those of the system will not do).
 - `cargo test -p traced`, `cargo test -p init`: the wire of `traced` to the relay, the table.
 - `cargo xtask net-cwrelay`: two boots on QEMU with a fake metadata service and fake
   endpoints on the host (`tools/cwrelay_fake.py`): off by default; on with the block, the three

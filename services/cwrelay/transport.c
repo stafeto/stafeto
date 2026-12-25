@@ -4,6 +4,8 @@
 #include "relay.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -49,8 +51,6 @@ static void clear_headers(struct curl_slist *list)
 }
 
 #ifdef RELAY_TEST
-extern void relay_say(const char *line);
-
 static long long since_ms(const struct timespec *from, const struct timespec *to)
 {
     return (long long)(to->tv_sec - from->tv_sec) * 1000 + (to->tv_nsec - from->tv_nsec) / 1000000;
@@ -74,9 +74,55 @@ static void say_request(int tls, const struct timespec from[3], int error)
 }
 #endif
 
-/* The limits of a request over TLS. The first handshake with an endpoint also reads the CA bundle
- * and initialises the library: work of the processor that curl cannot interrupt, on a share of
- * 2 % of one CPU. An endpoint that says nothing costs one long wait, the short limits follow. */
+/* The CA bundle is read once, at the start and outside the timers of every request: parsing it is
+ * most of the processor time of a first connection, work that nothing interrupts, on a share of
+ * 2 % of one CPU (#1301). */
+int relay_trust(struct relay *r)
+{
+    if (r->anchors)
+        return 1;
+    const char *bundle = "/etc/ssl/certs/ca-certificates.crt";
+#ifdef RELAY_TEST
+    bundle = test_ca;
+    struct timespec from[3], to[2];
+    for (int i = 0; i < 3; i++)
+        clock_gettime(costs[i], &from[i]);
+#endif
+    /* The first context makes the library ready for the ones of curl. */
+    SSL_CTX *first = SSL_CTX_new(TLS_client_method());
+    X509_STORE *store = X509_STORE_new();
+    /* The flags curl sets on a store it fills itself. */
+    int built = first && store && X509_STORE_load_file(store, bundle) == 1 &&
+                X509_STORE_set_flags(store, X509_V_FLAG_TRUSTED_FIRST | X509_V_FLAG_PARTIAL_CHAIN) == 1;
+    SSL_CTX_free(first);
+    ERR_clear_error();
+    if (!built) {
+        X509_STORE_free(store);
+        relay_say("cwrelay: no trust store from the CA bundle, nothing is sent");
+        return 0;
+    }
+    r->anchors = store;
+#ifdef RELAY_TEST
+    char line[96];
+    for (int i = 0; i < 2; i++)
+        clock_gettime(costs[i], &to[i]);
+    snprintf(line, sizeof line, "cwrelay: trust store wall %lld ms cpu %lld ms",
+             since_ms(&from[0], &to[0]), since_ms(&from[1], &to[1]));
+    relay_say(line);
+#endif
+    return 1;
+}
+
+static CURLcode use_anchors(CURL *c, void *context, void *store)
+{
+    (void)c;
+    SSL_CTX_set1_cert_store(context, store);
+    return CURLE_OK;
+}
+
+/* The limits of a request over TLS. The first handshake with an endpoint takes the most processor
+ * time, on a share of 2 % of one CPU. An endpoint that says nothing costs one long wait, the short
+ * limits follow. */
 #ifdef RELAY_BREAK_FIRST_LIMIT
 /* A limit that no first handshake fits: 10 ms of processor time at the share. */
 #define FIRST_CONNECT_MS 500L
@@ -97,6 +143,10 @@ static long request(struct relay *r, CURL **handle, int endpoint, const char *ur
     wipe(r->body, sizeof r->body);
     r->used = 0;
     r->retry_after = 0;
+    if (sign && !relay_trust(r)) {
+        r->transport_error = CURLE_SSL_CACERT_BADFILE;
+        return 0;
+    }
     if (!c)
         c = *handle = curl_easy_init();
     if (!c)
@@ -126,11 +176,11 @@ static long request(struct relay *r, CURL **handle, int endpoint, const char *ur
         SET(SSL_VERIFYPEER, 1L);
         SET(SSL_VERIFYHOST, 2L);
         SET(SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
-#ifdef RELAY_TEST
-        SET(CAINFO, test_ca);
-#else
-        SET(CAINFO, "/etc/ssl/certs/ca-certificates.crt");
-#endif
+        /* curl loads nothing itself; the store of `relay_trust` is all that is trusted. */
+        SET(CAINFO, (char *)NULL);
+        SET(CAPATH, (char *)NULL);
+        SET(SSL_CTX_FUNCTION, use_anchors);
+        SET(SSL_CTX_DATA, r->anchors);
         SET(AWS_SIGV4, sign);
         SET(USERNAME, r->role.id);
         SET(PASSWORD, r->role.secret);
@@ -400,5 +450,6 @@ void shutdown_relay(struct relay *r)
 {
     curl_easy_cleanup(r->metadata);
     curl_easy_cleanup(r->upstream);
+    X509_STORE_free(r->anchors);
     wipe(r, sizeof *r);
 }
