@@ -476,6 +476,8 @@ pub fn programs(fault: Option<(&'static str, &'static str)>) -> Vec<ImageProgram
         if p.1 == "layerd" {
             // The cost of one change of the level, which the run tells (`probe-lend`).
             features.push("probe-lend");
+            // The longest run of refusals a program met (`probe-waits`, #1355).
+            features.push("probe-waits");
         }
         if let Some((package, feature)) = fault
             && p.1 == package
@@ -1037,7 +1039,7 @@ mod tests {
         let datafs = sound.iter().find(|p| p.1 == "datafsd").unwrap();
         assert_eq!(datafs.3, ["wake-stats", "probe-restart"]);
         let layerd = sound.iter().find(|p| p.1 == "layerd").unwrap();
-        assert_eq!(layerd.3, ["probe-restart", "hold-lines", "probe-lend"]);
+        assert_eq!(layerd.3, ["probe-restart", "hold-lines", "probe-lend", "probe-waits"]);
         assert!(sound.iter().all(|p| p.0 != "layer-time"));
         assert!(sound.iter().any(|p| p.0 == "layer-names"));
         for (feature, package, _) in BREAKS {

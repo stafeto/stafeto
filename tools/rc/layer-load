@@ -84,6 +84,32 @@ while [ $n -lt 3 ]; do
     n=$((n + 1))
 done
 phase load background
+
+# Programs that write beside the freezes, with the loops still running (#1355): the check reads the
+# longest run of refusals a program met and the time a commit held the lock.
+writer() {
+    while :; do
+        echo $1 > /c5/w$1 || echo "layer-load: write $1 FAILED"
+    done
+}
+echo "layer-load: writers begin"
+wpids=
+n=0
+while [ $n -lt 4 ]; do
+    writer $n &
+    wpids="$wpids $!"
+    n=$((n + 1))
+done
+sleep 2
+i=0
+while [ $i -lt 5 ]; do
+    layer freeze --no-wait || echo "layer-load: freeze beside the writers FAILED"
+    sleep 1
+    i=$((i + 1))
+done
+kill $wpids
+wait $wpids 2>/dev/null
+echo "layer-load: writers end"
 kill $pids
 wait $pids 2>/dev/null
 echo "layer-load: done"
