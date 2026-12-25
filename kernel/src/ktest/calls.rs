@@ -6192,6 +6192,7 @@ static SYNC_ACTION: core::sync::atomic::AtomicPtr<()> =
 
 /// The instruction cache was made coherent for `frames`
 /// (testpoint::code_synced).
+#[inline(never)]
 pub fn code_synced(frames: &[u64]) {
     let mut w = CODE.lock();
     if w.on {
