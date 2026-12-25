@@ -2606,7 +2606,16 @@ fn check_rollover(first: u64, second: u64) -> Result<(), &'static str> {
         "the first space misses its page",
     )?;
     aspace::use_up_asids();
+    // The slow side of an activation is the one that begins a generation.
+    #[cfg(feature = "measure")]
+    let before = crate::obj::swap_hold(crate::obj::ENTRY_ASID, 0);
     b.activate();
+    #[cfg(feature = "measure")]
+    {
+        let held = crate::obj::swap_hold(crate::obj::ENTRY_ASID, before);
+        crate::obj::swap_hold(crate::obj::ENTRY_ASID, before.max(held));
+        kprintln!("asid_rollover hold: {held}");
+    }
     check(
         aspace::asid_generation() == start + 2 && b.asid() == first_asid,
         "the second rollover did not hand out the first ASID again",
