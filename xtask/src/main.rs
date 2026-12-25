@@ -1196,6 +1196,24 @@ const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-credentials"];
     programs
 };
+/// A dumper with no channel and timer that does not wait for the others.
+const CORE_NO_WAIT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-no-wait"];
+    programs
+};
+/// An exec that looks for a dump before its scan of the threads.
+const CORE_STOP_SCAN_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-scan"];
+    programs
+};
+/// A dumper that asks for the stop of the process once.
+const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-retry"];
+    programs
+};
 /// The probe with /data: the image of the data file service.
 const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = data_posix::PROGRAMS;
@@ -13050,7 +13068,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 19] = [
+const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -13069,6 +13087,8 @@ const CORE_MARKERS: [&str; 19] = [
     "core-probe: core of a stack overflow ok",
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
+    "core-probe: core of a crash beside an exec ok",
+    "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
 
@@ -13154,6 +13174,38 @@ fn core_probe_breaks() -> Result<(), String> {
         return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
     }
     println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
+    let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: core of a program with libc.so ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: core of a process with no memory left ok")
+    {
+        return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
+    }
+    println!(
+        "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
+    );
+    for (programs, name, before, case) in [
+        (
+            &CORE_STOP_SCAN_BREAK_PROGRAMS,
+            "break-core-stop-scan",
+            "core-probe: core of a program with libc.so ok",
+            "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_STOP_RETRY_BREAK_PROGRAMS,
+            "break-core-stop-retry",
+            "core-probe: core of a crash beside an exec ok",
+            "core-probe: core of a crash beside the end of a fork ok",
+        ),
+    ] {
+        let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
+        let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+            return Err(format!("core-probe breaks: {name} was not caught"));
+        }
+        println!("core-probe breaks: {name} fails its case, as it must");
+    }
     Ok(())
 }
 
@@ -20515,7 +20567,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
         "--target",
         PROGRAM_TARGET,
         "--",
