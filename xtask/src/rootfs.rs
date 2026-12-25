@@ -402,7 +402,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 97] = [
+const SYSTEM_PATHS: [&str; 121] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -427,6 +427,30 @@ const SYSTEM_PATHS: [&str; 97] = [
     "/sys/devices/system/cpu/cpu5",
     "/sys/devices/system/cpu/cpu6",
     "/sys/devices/system/cpu/cpu7",
+    "/sys/devices/system/cpu/cpu8",
+    "/sys/devices/system/cpu/cpu9",
+    "/sys/devices/system/cpu/cpu10",
+    "/sys/devices/system/cpu/cpu11",
+    "/sys/devices/system/cpu/cpu12",
+    "/sys/devices/system/cpu/cpu13",
+    "/sys/devices/system/cpu/cpu14",
+    "/sys/devices/system/cpu/cpu15",
+    "/sys/devices/system/cpu/cpu16",
+    "/sys/devices/system/cpu/cpu17",
+    "/sys/devices/system/cpu/cpu18",
+    "/sys/devices/system/cpu/cpu19",
+    "/sys/devices/system/cpu/cpu20",
+    "/sys/devices/system/cpu/cpu21",
+    "/sys/devices/system/cpu/cpu22",
+    "/sys/devices/system/cpu/cpu23",
+    "/sys/devices/system/cpu/cpu24",
+    "/sys/devices/system/cpu/cpu25",
+    "/sys/devices/system/cpu/cpu26",
+    "/sys/devices/system/cpu/cpu27",
+    "/sys/devices/system/cpu/cpu28",
+    "/sys/devices/system/cpu/cpu29",
+    "/sys/devices/system/cpu/cpu30",
+    "/sys/devices/system/cpu/cpu31",
     "/root",
     "/var",
     "/var/log",
@@ -846,6 +870,30 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
         dir("/sys/devices/system/cpu/cpu5"),
         dir("/sys/devices/system/cpu/cpu6"),
         dir("/sys/devices/system/cpu/cpu7"),
+        dir("/sys/devices/system/cpu/cpu8"),
+        dir("/sys/devices/system/cpu/cpu9"),
+        dir("/sys/devices/system/cpu/cpu10"),
+        dir("/sys/devices/system/cpu/cpu11"),
+        dir("/sys/devices/system/cpu/cpu12"),
+        dir("/sys/devices/system/cpu/cpu13"),
+        dir("/sys/devices/system/cpu/cpu14"),
+        dir("/sys/devices/system/cpu/cpu15"),
+        dir("/sys/devices/system/cpu/cpu16"),
+        dir("/sys/devices/system/cpu/cpu17"),
+        dir("/sys/devices/system/cpu/cpu18"),
+        dir("/sys/devices/system/cpu/cpu19"),
+        dir("/sys/devices/system/cpu/cpu20"),
+        dir("/sys/devices/system/cpu/cpu21"),
+        dir("/sys/devices/system/cpu/cpu22"),
+        dir("/sys/devices/system/cpu/cpu23"),
+        dir("/sys/devices/system/cpu/cpu24"),
+        dir("/sys/devices/system/cpu/cpu25"),
+        dir("/sys/devices/system/cpu/cpu26"),
+        dir("/sys/devices/system/cpu/cpu27"),
+        dir("/sys/devices/system/cpu/cpu28"),
+        dir("/sys/devices/system/cpu/cpu29"),
+        dir("/sys/devices/system/cpu/cpu30"),
+        dir("/sys/devices/system/cpu/cpu31"),
         // The home of root (the account's directory in /etc/passwd), where
         // htop and the other programs keep their settings.
         RootFile {
@@ -2433,6 +2481,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-kept.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
+    "boot-posix-procs-fork-stop.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3321,6 +3370,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-kept.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
+        | "boot-posix-procs-fork-stop.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -4714,6 +4764,7 @@ mod tests {
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
+                "boot-posix-procs-fork-stop.img" => &crate::POSIX_FORK_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }

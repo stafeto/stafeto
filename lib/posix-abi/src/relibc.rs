@@ -1736,7 +1736,9 @@ pub fn cancel(id: u64) -> i32 {
             let _ = sys::notify(&borrowed::<Channel>(channel), posix_sync::bit::CANCEL);
         }
         let at_point = block.cancel_point.load(Ordering::SeqCst) != 0;
-        if at_point || flags & flag::CANCEL_ASYNCHRONOUS != 0 {
+        let asynchronous =
+            flags & flag::CANCEL_ASYNCHRONOUS != 0 && !cfg!(feature = "break-async-cancel");
+        if at_point || asynchronous {
             if flags & flag::SIGNALS_READY != 0 {
                 let _ = sys::thread_upcall_request(native);
             }

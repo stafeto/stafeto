@@ -1673,7 +1673,7 @@ mod tests {
         use init::table::{bench, net};
         let of = |table: &[init::table::Record]| {
             let launcher = table.iter().find(|r| r.name == net::NET_LAUNCHER.name);
-            let mask = launcher.unwrap().cpus & ((1u8 << CPUS) - 1);
+            let mask = launcher.unwrap().cpus & abi::first_cpus(CPUS);
             mask.count_ones() as usize
         };
         assert_eq!(shell_cpus(BenchImage::Profile), of(bench::BENCH_VZ_TABLE));

@@ -606,6 +606,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a continuation queued without the top level of its parked threads",
         ),
         (
+            Variant::LevelAskStandsTest,
+            "a_local_level_cancels_an_older_ask",
+            "a level asked by another CPU left to land over a newer one",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
@@ -947,6 +952,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "break-levels-stale-top",
             "timer::tests::the_kept_tops_match_the_heaps",
             "the kept top",
+        ),
+        (
+            "break-maps-page-turn",
+            "maps::tests::holds_page_matches_the_mappings",
+            "page 0x",
         ),
     ])?;
     stint_visit_host_break()?;
