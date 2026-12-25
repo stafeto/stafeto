@@ -245,12 +245,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         return;
     }
     if let Some(long) = thread::long(thread) {
-        // A PASS is no call, and any call erases it. A call from `go_on`
-        // back into this function would lengthen the entry of every call.
-        if !matches!(long, Long::Pass { .. }) {
-            return go_on(thread, long, number);
-        }
-        thread::end_long(thread);
+        return go_on(thread, long, number);
     }
     let args = args_of(thread);
     let result = match Call::from_number(number) {
@@ -453,6 +448,12 @@ fn caller_ceiling(thread: NonNull<Thread>) -> u8 {
 /// back into `dispatch` lengthens the entry of every call.
 #[inline(never)]
 pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
+    // A PASS is no call, and any call erases it. The call starts over, so
+    // that the entry of every other call is as long as with no PASS.
+    if let Long::Pass { .. } = long {
+        thread::end_long(thread);
+        return restart(thread);
+    }
     let entry = clock::now();
     if number != long.call().number() {
         // SAFETY: the running thread is alive, and nothing uses what its
@@ -475,7 +476,7 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Receive(handle) => messages::receive_second(thread, handle, entry),
         Long::Commit { .. } => mem::commit_portions(thread, long, entry),
         Long::DebugStop { session, cpus } => debug::stop_wait(thread, session, cpus),
-        Long::Pass { .. } => unreachable!("dispatch takes a pass itself"),
+        Long::Pass { .. } => unreachable!("a pass ended above"),
     }
 }
 

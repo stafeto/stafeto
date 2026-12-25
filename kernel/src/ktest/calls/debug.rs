@@ -660,11 +660,15 @@ fn fault_cases(
     f.stop()?;
     check(debug::fault(t, BRK, 0, pc), "PASS outlived a STOP")?;
     f.resume()?;
-    // A call of the thread erases it.
+    // A call of the thread erases it: the call starts over, and runs on its
+    // next entry.
     check(debug::fault(t, BRK, 0, pc), "not taken")?;
     f.control(DEBUG_RESUME, n, DEBUG_PASS)?;
-    f.target
-        .fails(Call::HandleClose.number(), &[0], Error::BadHandle)?;
+    f.target.call(Call::HandleClose.number(), &[0]);
+    check(
+        f.target.again(Call::HandleClose.number())[0] == Error::BadHandle.code(),
+        "the call that erased the PASS did not run",
+    )?;
     check(debug::fault(t, BRK, 0, pc), "PASS outlived a call")?;
     f.resume()
 }

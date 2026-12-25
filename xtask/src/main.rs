@@ -10490,6 +10490,10 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// bit); the paths that start a stint call out of line. 277 measured, 2 over, which are those two
 /// instructions. The change is of the path, so the reviewer of the kernel decides whether it stays.
 ///
+/// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
+/// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
+/// that is down), its instructions in `dispatch` are the same, and 278 is measured, 1 over.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -10509,7 +10513,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    room the guard keeps (4, and 16 for S5; it does not fail), and
 ///    the next commit lowers the constant, so that a shorter path does not
 ///    turn into room for later growth.
-const NULL_MAX: u64 = 277;
+const NULL_MAX: u64 = 278;
 /// The longest hold of the lock OBJ (kernel/src/obj.rs) in instructions
 /// under -icount, over every kernel test and EL0 test of both images: the
 /// term of each other CPU's wait for it (B_N = B + (N-1) * OBJ_HOLD_MAX +
