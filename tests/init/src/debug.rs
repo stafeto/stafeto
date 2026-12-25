@@ -161,13 +161,16 @@ fn stop_holds_every_thread() -> Outcome {
 
 fn fault_and_pass() -> Outcome {
     let d = Debuggee::new()?;
-    let first = sys::debug_thread(&d.session, 0)
-        .map_err(|_| "DEBUG_THREAD failed")?
-        .ok_or("the child has no thread")?;
     let brk = d.trap()?;
+    // The child's first thread runs on CPU 0, and each spinner on a CPU of
+    // its own past it; the numbers of threads follow the free places of the
+    // kernel's pool.
+    let faulted = sys::debug_thread(&d.session, brk.thread.saturating_sub(1))
+        .map_err(|_| "DEBUG_THREAD failed")?
+        .ok_or("the event names no thread of the child")?;
     let class = brk.syndrome >> 26;
     check(
-        brk.kind == DEBUG_EVENT_FAULT && brk.thread == first.number,
+        brk.kind == DEBUG_EVENT_FAULT && faulted.number == brk.thread && faulted.cpu == 0,
         "the event is not the fault of the first thread",
     )?;
     check(

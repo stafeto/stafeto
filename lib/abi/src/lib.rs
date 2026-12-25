@@ -1307,8 +1307,7 @@ pub const INFO_DEBUG_THREAD: u64 = 26;
 /// DEBUG_MAPPING takes a debug session and in x2 an address. It returns the
 /// first mapping of the process that ends past the address: in x1 its first
 /// address, in x2 its pages, 0 when there is none, in x3 its access
-/// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE,
-/// DEBUG_BUFFER).
+/// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE).
 pub const INFO_DEBUG_MAPPING: u64 = 27;
 /// `debug_control` x1: stop the process.
 pub const DEBUG_STOP: u64 = 1;
@@ -1343,8 +1342,6 @@ pub const DEBUG_STOPPED: u64 = 2;
 pub const DEBUG_MEMORY: u64 = 0;
 /// DEBUG_MAPPING x4: a window on a device or memory without a cache.
 pub const DEBUG_DEVICE: u64 = 1;
-/// DEBUG_MAPPING x4: the message buffer of a thread.
-pub const DEBUG_BUFFER: u64 = 2;
 /// Pages one `INFO_MEMORY_PRESENT` names at most.
 pub const PRESENT_PAGES_MAX: u64 = 64;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
