@@ -381,7 +381,7 @@ pub fn send(
                 }
                 // The request waits: the thread that holds the channel's
                 // last request works at the sender's level at least.
-                None => Ok((false, lift_holder(c, k, t))),
+                None => Ok((false, lift_servers(t, k, queue_lifts()))),
             }
         }
     });
@@ -657,8 +657,9 @@ unsafe fn settle_loan(k: &mut Locked<'_>, t: NonNull<Thread>) {
 /// it); `k` is the locked scheduler.
 pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64, now: u64) {
     // SAFETY: the caller's promise; a client whose token is taken and that
-    // waits for a reply from `t`'s process is alive, and its CPU touches
-    // nothing of its budget until its wake, which is under OBJ.
+    // waits for a reply from `t`'s process is alive, and until its wake its
+    // CPU touches its budget only when the budget's event fires, under OBJ,
+    // which this section holds.
     unsafe {
         let token = (*t.as_ptr()).boost_token;
         if token == 0 || lent == 0 {
@@ -696,8 +697,8 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64, now: u
 /// after a transition of `kind` (abi::STAMP_HOLDER_*) that took its lift away: a
 /// receive that took a notification (`STAMP_HOLDER_NOTICE`), or the reply of the
 /// first half of `reply_receive` (`STAMP_HOLDER_REPLY`). A holder whose budget is
-/// gone is lifted as a client of the request to its level, as `lift_holder`
-/// lifts it when the request queues; a holder with its budget keeps its own
+/// gone is lifted as a client of the request to its level, as `queue_holder`
+/// has it when the request queues; a holder with its budget keeps its own
 /// level, as there. The head sender of the top level pays the lift (the
 /// loan, `pay_loan`) when it has a budget and still waits in `c`; the time
 /// of the lift then has a payer, and otherwise it is bounded by one step of
@@ -762,7 +763,7 @@ fn is_notice(token: u64) -> bool {
 
 /// The thread `t` took a notification from `c` (a receive, or a post to a
 /// receiver that waited): until it receives again or sends it is the holder
-/// of `c`, which a request that queues lifts (`holder`, `lift_holder`): the
+/// of `c`, which a request that queues lifts (`holder`, `queue_holder`): the
 /// step of work the notification asks for runs at that sender's level, and
 /// the time of the lift is a loan of the sender's budget when it has one
 /// (`pay_loan`). The channel keeps this thread as the last one that took
@@ -954,24 +955,56 @@ pub unsafe fn cancel(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Via> {
     }
 }
 
-/// thread_set_priority of `t` (sched::set_priority): the slot of a thread
-/// that waits moves in its queue, a channel's or that of accepted
-/// requests, to the level of the thread's new effective priority, by the
-/// rules of the ready queue (spec 6.1, 6.3). A client that waits for a
-/// reply and rose also raises the thread that works on its request, and the
-/// threads behind it, up to LIFT_DEPTH (`lift_servers`, spec 6.6). Returns
-/// the wait, for `raise` after OBJ. O(LIFT_DEPTH).
+/// The slot of a thread that waits follows the level of `t` (thread_set_priority,
+/// a budget's replenishment, bind and unbind, a command of another CPU): in a
+/// channel's queue or that of accepted requests, by the rules of the ready
+/// queue (spec 6.1, 6.3). A client that waits for a reply and rose also raises
+/// the thread that works on its request, and a sender that waits in a channel's
+/// queue the thread that holds the channel's last request, and on along the
+/// chain, up to LIFT_DEPTH (`lift_servers`, spec 6.6). Returns the wait of
+/// `t`, for `raise` after OBJ. O(LIFT_DEPTH).
 ///
 /// # Safety
 /// As for `withdraw`.
 pub unsafe fn requeue(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Wait> {
     // SAFETY: the caller's promise.
+    unsafe { requeue_lifting(t, k, true) }
+}
+
+/// `requeue` of a thread for which a command of another CPU came (BOOST,
+/// LEVEL): the slot follows the level, and the lift goes on along the chain
+/// only when the command raised the level (`rose`, spec 6.6, docs/smp.md).
+///
+/// # Safety
+/// As for `requeue`.
+pub unsafe fn requeue_after_command(
+    t: NonNull<Thread>,
+    k: &mut Locked<'_>,
+    rose: bool,
+) -> Option<Wait> {
+    // SAFETY: the caller's promise.
+    unsafe { requeue_lifting(t, k, rose || cfg!(feature = "break-lift-no-rise")) }
+}
+
+/// # Safety
+/// As for `requeue`.
+unsafe fn requeue_lifting(t: NonNull<Thread>, k: &mut Locked<'_>, lift: bool) -> Option<Wait> {
+    // SAFETY: the caller's promise.
     let waits = unsafe { move_slot(t, k) };
-    if let Some(Wait::Reply(_)) = waits {
+    if let (true, Some(Wait::Reply(_) | Wait::Send(_))) = (lift, waits) {
+        // The break: a sender that rose in its queue leaves the holder of
+        // the channel where it was.
+        let holders = !cfg!(feature = "break-requeue-no-holder-lift") && queue_lifts();
         // SAFETY: the caller's promise.
-        unsafe { lift_servers(t, k) };
+        unsafe { lift_servers(t, k, holders) };
     }
     waits
+}
+
+/// Whether a queued sender lifts the holder of its channel at all (the break
+/// `break-budget-no-queue-lift`: it never does).
+const fn queue_lifts() -> bool {
+    !cfg!(feature = "break-budget-no-queue-lift")
 }
 
 /// How many threads a rise of priority climbs along the chain of requests:
@@ -1001,35 +1034,66 @@ unsafe fn serving(client: NonNull<Thread>, k: &Locked<'_>) -> Option<NonNull<Thr
     }
 }
 
-/// The client `client` waits for a reply at a level it has been raised to
-/// (`requeue`): the thread that works on its request works at that level
-/// at least, under its own ceiling, as at `accept`; if that thread waits
-/// for a reply in its turn, its slot follows its new level and the
-/// thread behind it is raised, up to LIFT_DEPTH threads. The ends of the
-/// chain that wait in a channel's queue have their slots moved and nothing
-/// more. O(LIFT_DEPTH).
+/// The threads that lifts have asked to raise, for the tests that bound a
+/// lift over a cycle.
+#[cfg(feature = "ktest")]
+pub static LIFT_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The thread `from` waits at a level its server has to work at: it was
+/// raised while it waited (`requeue`), or it has just queued a request
+/// (`send`). One walk goes along the chain of requests. From a client that
+/// waits for a reply the next thread is the one that works on its request
+/// (`serving`); from a sender that waits in a channel's queue it is the holder
+/// of the channel (`queue_holder`), when `holders` says so. Each thread of the
+/// chain works at the level of the one before it at least, under its own
+/// ceiling, as at `accept`, and its slot follows its new level. The walk
+/// goes on past a thread only when the lift raised its level, so that a cycle
+/// of senders ends: each step raises a thread, and there are 64 levels. It
+/// takes LIFT_DEPTH threads at most. A thread of another CPU takes the command
+/// BOOST, and its CPU goes on from it by the same rule, when the command
+/// raised the thread (`requeue_after_command`). Returns the wait the first of the
+/// chain moved in, for `raise` after OBJ. O(LIFT_DEPTH).
 ///
 /// # Safety
 /// As for `requeue`.
-unsafe fn lift_servers(client: NonNull<Thread>, k: &mut Locked<'_>) {
-    let mut from = client;
-    for _ in 0..LIFT_DEPTH {
-        // SAFETY: the caller's promise.
+unsafe fn lift_servers(
+    mut from: NonNull<Thread>,
+    k: &mut Locked<'_>,
+    holders: bool,
+) -> Option<Wait> {
+    let mut first = None;
+    for hop in 0..LIFT_DEPTH {
+        // SAFETY: the caller's promise; a thread of the chain is alive, and
+        // the channel a sender waits in is held by its wait.
         unsafe {
-            let Some(server) = serving(from, k) else {
-                return;
+            let server = match (*from.as_ptr()).waits {
+                Some(Wait::Reply(_)) => serving(from, k),
+                Some(Wait::Send(via)) if holders => queue_holder(via.channel(), k, from),
+                _ => None,
             };
+            let Some(server) = server else {
+                break;
+            };
+            #[cfg(feature = "ktest")]
+            LIFT_STEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // The level of a thread of another CPU is that CPU's to read.
+            let before = sched::is_local(server).then(|| server.as_ref().priority());
             if !sched::boost(k, server, from.as_ref().priority(), ceiling(server)) {
                 // The CPU of the server raises it, moves its slot and goes
                 // on along the chain (sched::serve_level).
-                return;
+                break;
             }
-            match move_slot(server, k) {
-                Some(Wait::Reply(_)) => from = server,
-                _ => return,
+            if before == Some(server.as_ref().priority()) && !cfg!(feature = "break-lift-no-rise") {
+                break;
             }
+            let waits = move_slot(server, k);
+            if hop == 0 {
+                first = waits;
+            }
+            from = server;
         }
     }
+    first
 }
 
 /// The thread that holds the last request of `c`, if it still does: the
@@ -1049,7 +1113,6 @@ unsafe fn lift_servers(client: NonNull<Thread>, k: &mut Locked<'_>) {
 ///
 /// # Safety
 /// `c` is alive; `k` is the locked scheduler.
-#[cfg_attr(feature = "break-budget-no-queue-lift", allow(dead_code))]
 unsafe fn holder(c: NonNull<Channel>, k: &Locked<'_>) -> Option<NonNull<Thread>> {
     // SAFETY: the caller's promise; a taken number names a live thread, and
     // the tokens, the tables and `long` are read under OBJ, which this
@@ -1073,35 +1136,31 @@ unsafe fn holder(c: NonNull<Channel>, k: &Locked<'_>) -> Option<NonNull<Thread>>
     }
 }
 
-/// The request of `t`, the running thread, waits in the queue of `c`: the
-/// thread that holds the last request of `c` (`holder`) works at the level
-/// of `t` at least, under its own ceiling. A holder of this CPU is lifted
-/// when its budget is gone and its level is lower; a server with a budget
-/// keeps the level its client gave it. A holder of another CPU takes the
-/// command BOOST with no look at its budget or level, which that CPU
-/// changes under its own lock and this CPU cannot read whole: a stale answer
-/// "not demoted" would lose the lift, so the remote path is wider than the
-/// local one; the ask is cheap, the largest ask stands, and
-/// the CPU that serves it drops an ask that comes too late (`serve_level`).
-/// A holder that has a request is a loan its client pays (`settle_loan`). A
-/// holder between the two halves of `reply_receive` holds none: its reply
-/// ended the boost, and its time until the receive, one exit from the kernel
-/// and one entry, is paid by nobody. The lift is the one `lift_servers`
-/// makes, so a holder of this CPU that waits for a reply in its turn has its
-/// slot moved and the lift goes on along its chain. Returns the wait the slot
-/// moved in, for `raise` after OBJ. O(LIFT_DEPTH).
+/// The request of `t` waits in the queue of `c`: the thread that holds the
+/// last request of `c` (`holder`) is the next of the chain, to work at the
+/// level of `t` at least. A holder of this CPU is lifted when its budget is
+/// gone and its level is lower; a server with a budget keeps the level its
+/// client gave it. A holder of another CPU takes the command BOOST with no
+/// look at its budget or level, which that CPU changes under its own lock and
+/// this CPU cannot read whole: a stale answer "not demoted" would lose the
+/// lift, so the remote path is wider than the local one; the ask is cheap, the
+/// largest ask stands, and the CPU that serves it drops an ask that comes too
+/// late (`serve_level`). A holder that has a request is a loan its client pays
+/// (`settle_loan`); the holder of a notification works for no request, and the
+/// sender that lifts it pays (`pay_loan`). A holder between the two halves of
+/// `reply_receive` holds none: its reply ended the boost, and its time until
+/// the receive, one exit from the kernel and one entry, is paid by nobody.
+/// O(1).
 ///
 /// # Safety
-/// `c` is alive and `t` runs and sends into it; `k` is the locked scheduler.
-unsafe fn lift_holder(c: NonNull<Channel>, k: &mut Locked<'_>, t: NonNull<Thread>) -> Option<Wait> {
-    #[cfg(feature = "break-budget-no-queue-lift")]
-    {
-        let _ = (c, k, t);
-        None
-    }
+/// `c` is alive and `t` waits in it; `k` is the locked scheduler.
+unsafe fn queue_holder(
+    c: NonNull<Channel>,
+    k: &Locked<'_>,
+    t: NonNull<Thread>,
+) -> Option<NonNull<Thread>> {
     // SAFETY: the caller's promise. The level and the budget of a holder of
     // this CPU are the CPU's own.
-    #[cfg(not(feature = "break-budget-no-queue-lift"))]
     unsafe {
         let level = t.as_ref().priority();
         let server = holder(c, k)?;
@@ -1111,8 +1170,6 @@ unsafe fn lift_holder(c: NonNull<Channel>, k: &mut Locked<'_>, t: NonNull<Thread
         {
             return None;
         }
-        // The holder of a notification works for no request: the sender that
-        // lifts it pays the lift (`pay_loan`).
         // The higher sender stays the payer: a lower one, whose ask the
         // command BOOST of another CPU's holder drops for the larger (the
         // remote path does not look at levels), does not take the payer over.
@@ -1125,16 +1182,7 @@ unsafe fn lift_holder(c: NonNull<Channel>, k: &mut Locked<'_>, t: NonNull<Thread
                 thread::set_payer(server, t);
             }
         }
-        if !sched::boost(k, server, level, ceiling(server)) {
-            return None;
-        }
-        match move_slot(server, k) {
-            Some(w @ Wait::Reply(_)) => {
-                lift_servers(server, k);
-                Some(w)
-            }
-            w => w,
-        }
+        Some(server)
     }
 }
 

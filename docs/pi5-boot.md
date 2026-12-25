@@ -8,6 +8,7 @@ The console is the debug UART of the board (the PL011 of the SoC bus), as the fi
 
 - A panic and the exit of init that asks to power off end in PSCI SYSTEM_RESET (kernel feature `stop-reset`, and `stafeto.panic=reset` on the command line). A SYSTEM_OFF leaves this board halted until its power button is pressed, and nothing can reset it from outside. If SYSTEM_RESET returns an error the CPU parks, and the watchdog below resets the board.
 - The firmware arms the watchdog of the power manager before it starts the kernel (`kernel_watchdog_timeout` in `tryboot.txt`, 15 s at most: the counter has 20 bits of 1/65536 s). A kernel that hangs ends in a reset.
+- The kernel's watchdog over init (`docs/debugging.md`) is armed as well. It resets a board whose init fails or stops taking what comes to its channel, after 30 to 37 s, and says so on the console. A hung init stops the feed of the hardware watchdog too (below), which comes first: the board then resets after 15 s with no line from the kernel.
 
 ## The power service
 
