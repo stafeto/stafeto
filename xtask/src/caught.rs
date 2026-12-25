@@ -19,24 +19,59 @@ pub fn probe(result: Result<(), String>, what: &str, words: &str) -> Result<Stri
     }
 }
 
-/// The host tests of a package with a break. It is caught when the tests were built and one of
-/// them failed, or their process died in a test. A test binary that cargo could not start
-/// (`never executed`) ran no test.
-pub fn host_tests(out: &Output, what: &str) -> Result<(), String> {
+/// Runs the one host test `test` of the package and features that `cargo_args` name (the
+/// arguments of `cargo test` before `--`) and judges it by `host_judge`.
+pub fn host_break(cargo_args: &[&str], test: &str, words: &str) -> Result<(), String> {
+    let out = crate::cargo()
+        .current_dir(crate::root())
+        .arg("test")
+        .args(cargo_args)
+        .args(["--", "--exact", test])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    host_judge(&out, &cargo_args.join(" "), test, words)
+}
+
+/// The verdict of one host test on a build with a break: caught when the test `test` ran and
+/// failed with `words` in what it printed. A test process that died holds its message on stderr;
+/// it ran that one test alone. A failed build, a test that passes and a name that no test has
+/// are errors.
+pub fn host_judge(out: &Output, what: &str, test: &str, words: &str) -> Result<(), String> {
     if out.status.success() {
-        return Err(format!("{what}: not caught, the host tests passed"));
+        return Err(format!(
+            "{what}: not caught, the test {test} passed or does not exist"
+        ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let started = !stderr.contains("(never executed)");
-    if stdout.lines().any(|l| l.starts_with("test result: FAILED"))
-        || started && stderr.lines().any(|l| l.starts_with("error: test failed"))
-    {
+    let head = format!("---- {test} stdout ----");
+    if let Some(at) = stdout.find(&head) {
+        let section = &stdout[at + head.len()..];
+        let end = [section.find("\n---- "), section.find("\nfailures:")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(section.len());
+        let section = &section[..end];
+        return if section.contains(words) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what}: not caught, {test} failed without {words:?}: {}",
+                section.trim()
+            ))
+        };
+    }
+    let died = stdout.lines().any(|l| l == "running 1 test")
+        && !stdout.contains("test result:")
+        && !stderr.contains("(never executed)")
+        && stderr.lines().any(|l| l.starts_with("error: test failed"));
+    if died && (stderr.contains(words) || stdout.contains(words)) {
         return Ok(());
     }
-    let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
+    let tail: Vec<&str> = stderr.lines().rev().take(8).collect();
     Err(format!(
-        "{what}: not caught, the run failed before a test did: {}",
+        "{what}: not caught, {test} did not fail with {words:?}: {}",
         tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
     ))
 }
@@ -62,41 +97,52 @@ mod tests {
     }
 
     #[test]
-    fn a_break_that_changes_nothing_is_not_caught() {
-        let e = probe(Ok(()), "a harmless break", "the victim waited").unwrap_err();
-        assert!(e.contains("not caught, the probe passed"), "{e}");
-        let e = host_tests(&output(0, "test result: ok. 3 passed", ""), "harmless").unwrap_err();
-        assert!(e.contains("not caught, the host tests passed"), "{e}");
-    }
-
-    #[test]
-    fn a_build_error_is_not_a_catch() {
-        let built = Err("\"cargo\" \"build\" failed: exit status: 101".into());
-        let e = probe(built, "a break", "the victim waited").unwrap_err();
-        assert!(e.contains("not caught"), "{e}");
-        let out = output(101, "", "error: could not compile `kcore` (lib test)\n");
-        let e = host_tests(&out, "a break").unwrap_err();
-        assert!(e.contains("before a test did"), "{e}");
-    }
-
-    #[test]
-    fn a_test_binary_that_never_ran_is_not_a_catch() {
-        let stderr = "error: test failed, to rerun pass `--lib`\n\nCaused by:\n  could not execute process `deps/kcore-1` (never executed)\n";
-        let e = host_tests(&output(101, "", stderr), "a break").unwrap_err();
-        assert!(e.contains("before a test did"), "{e}");
-    }
-
-    #[test]
     fn a_probe_that_fails_at_another_check_is_not_a_catch() {
         let other = Err("the probe did not run its hog on CPU 1".into());
         assert!(probe(other, "a break", "the victim waited").is_err());
     }
 
+    fn failed(test: &str, message: &str) -> Output {
+        let stdout = format!(
+            "running 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\npanicked at x.rs:1:1:\n{message}\n\n\nfailures:\n    {test}\n\ntest result: FAILED."
+        );
+        output(101, &stdout, "error: test failed, to rerun pass `--lib`\n")
+    }
+
     #[test]
-    fn a_failed_host_test_and_a_dead_test_process_are_catches() {
-        let failed = output(101, "test result: FAILED. 2 passed; 1 failed", "");
-        assert!(host_tests(&failed, "a break").is_ok());
-        let died = output(101, "", "error: test failed, to rerun pass `--lib`\n");
-        assert!(host_tests(&died, "a break").is_ok());
+    fn the_named_test_that_fails_for_its_reason_is_a_catch() {
+        let out = failed("a::tests::t", "the queue lost an entry");
+        assert!(host_judge(&out, "b", "a::tests::t", "lost an entry").is_ok());
+    }
+
+    #[test]
+    fn another_reason_another_test_and_a_build_error_are_refused() {
+        let out = failed("a::tests::t", "index out of bounds");
+        let e = host_judge(&out, "b", "a::tests::t", "lost an entry").unwrap_err();
+        assert!(e.contains("failed without"), "{e}");
+        let out = failed("a::tests::other", "the queue lost an entry");
+        let e = host_judge(&out, "b", "a::tests::t", "lost an entry").unwrap_err();
+        assert!(e.contains("did not fail"), "{e}");
+        let out = output(101, "", "error: could not compile `kcore` (lib test)\n");
+        let e = host_judge(&out, "b", "a::tests::t", "lost an entry").unwrap_err();
+        assert!(e.contains("did not fail"), "{e}");
+    }
+
+    #[test]
+    fn a_test_that_passes_or_is_missing_is_not_a_catch() {
+        let out = output(0, "running 0 tests\n\ntest result: ok. 0 passed", "");
+        let e = host_judge(&out, "b", "a::tests::t", "words").unwrap_err();
+        assert!(e.contains("passed or does not exist"), "{e}");
+    }
+
+    #[test]
+    fn a_test_process_that_died_with_the_reason_is_a_catch() {
+        let out = output(
+            101,
+            "running 1 test\n",
+            "panicked at x.rs:1:1:\nmisaligned pointer\nerror: test failed, to rerun pass `--lib`\n",
+        );
+        assert!(host_judge(&out, "b", "a::tests::t", "misaligned pointer").is_ok());
+        assert!(host_judge(&out, "b", "a::tests::t", "lost an entry").is_err());
     }
 }

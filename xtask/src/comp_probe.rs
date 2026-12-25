@@ -1508,49 +1508,45 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
         cmd.args(qemu::ICOUNT);
         run_until(cmd, crate::BOOT_TIMEOUT * 4, Some(stop), &kernel.elf)
     };
-    for (name, programs, what) in [
+    for (name, programs, what, words) in [
         (
             "boot-comp-break-chunk.img",
             &CHUNK_MAP_PROGRAMS[..],
             "the compositor that maps in pieces of 32 pages",
+            "ATTACH of three large buffers: Status(Kernel(LimitReached))",
         ),
         (
             "boot-comp-break-early.img",
             &UNMAP_EARLY_PROGRAMS[..],
             "the compositor that gives a place back at its first unmapping",
+            "ATTACH of three large buffers: Status(Unknown(1202))",
         ),
     ] {
         let output = run(name, programs, "comp-probe: failed")?;
-        match output
-            .lines
-            .iter()
-            .find(|l| l.starts_with("comp-probe: failed"))
-        {
-            Some(failed) => println!("comp-probe breaks: {what} was caught: {failed}"),
-            None => return Err(format!("{what}: the probe did not fail")),
+        let has = |part: &str| output.lines.iter().any(|l| l.contains(part));
+        if !has(words) || !has("comp-probe: failed") {
+            return Err(format!("{what}: not caught by the failure {words:?}"));
         }
+        println!("comp-probe breaks: {what} was caught: {words}");
     }
     let output = run("boot-comp-break-step.img", &MAP_ON_STEP_PROGRAMS, S_ENDS)?;
-    match steps_verdict(&output.lines) {
-        Err(e) => println!(
-            "comp-probe breaks: the compositor that maps a buffer in a step was caught: {e}"
-        ),
-        Ok(_) => return Err("the compositor that maps in a step passed the gates".to_owned()),
-    }
-    let status = std::process::Command::new("cargo")
-        .current_dir(crate::root())
-        .args([
-            "test",
+    let e = crate::caught::probe(
+        steps_verdict(&output.lines).map(drop),
+        "the compositor that maps a buffer in a step",
+        " kind 65: raw ",
+    )?;
+    println!("comp-probe breaks: the compositor that maps a buffer in a step was caught: {e}");
+    crate::caught::host_break(
+        &[
             "-p",
             "compositor",
             "--lib",
             "--features",
             "break-compositor-status",
-            "mapping::",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&status, "break-compositor-status")?;
+        ],
+        "mapping::tests::a_refused_mapping_has_its_own_status",
+        "assertion `left == right` failed",
+    )?;
     println!(
         "comp-probe breaks: the status that says INVALID for a full table failed the host test of attach_status"
     );
