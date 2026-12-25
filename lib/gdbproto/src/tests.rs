@@ -1019,3 +1019,11 @@ fn a_line_that_can_spoil_a_packet_keeps_its_acknowledgements() {
     // The packets with a good checksum are counted, the others are not.
     assert_eq!(s.server.packets(), 3);
 }
+
+#[test]
+fn a_refusal_while_the_program_runs_brings_no_old_reply() {
+    let mut s = Session::new();
+    s.ask("qC");
+    s.go("c");
+    assert_eq!(s.raw(b"-"), b"");
+}

@@ -293,6 +293,11 @@ impl Server {
                     }
                     if self.core.run == Run::Stopped {
                         self.core.command(self.framer.payload(), target, link);
+                        // A resume took: the answer before it is old, and a
+                        // `-` while the program runs must not bring it back.
+                        if self.core.run != Run::Stopped {
+                            self.core.out.clear();
+                        }
                     }
                 }
             }
