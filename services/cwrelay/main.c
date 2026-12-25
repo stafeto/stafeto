@@ -35,7 +35,7 @@ struct report {
     size_t length;
     uint64_t collect_us, processes, source_errors;
 };
-extern void relay_metrics(const uint64_t own[14], const char *instance, const char *region,
+extern void relay_metrics(const uint64_t own[RELAY_OWN], const char *instance, const char *region,
                           uint64_t unix_ns, struct report *);
 
 enum {
@@ -251,10 +251,12 @@ int main(int argc, char **argv)
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
             uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
-            uint64_t own[14] = {relay.sent,      relay.refused,  relay.retries, relay.dropped,
+            uint64_t own[] = {relay.sent,      relay.refused,  relay.retries, relay.dropped,
                                 relay.partial,   relay.refreshes, relay.circuits, queued,
                                 kb,              cpu,            counts[0],     counts[1],
                                 counts[2],       counts[3]};
+            _Static_assert(sizeof own / sizeof own[0] == RELAY_OWN,
+                           "one value for each name of otlp_metrics::names::OWN but the last");
             struct timespec t;
             struct report report;
             clock_gettime(CLOCK_REALTIME, &t);
