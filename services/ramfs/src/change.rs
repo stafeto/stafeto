@@ -313,6 +313,9 @@ impl ChangeJob {
                 if guarded {
                     second.guard_layered(true);
                 }
+                if self.op == ChangeOp::Link {
+                    second.for_link();
+                }
                 Ok(second)
             });
             match made {

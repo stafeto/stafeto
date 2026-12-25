@@ -39,9 +39,8 @@
 //! - `QUERY` (`Query`): the shares of the CPUs from `first`, at most `count`
 //!   (and `SHARES_MAX`) of them. The reply is the status u32, a zero u32,
 //!   `SharesHead` and `head.count` entries of `Share` (the total of POSIX
-//!   threads and what is used of it, in parts per million). The form has no
-//!   width: the kernel starts 8 CPUs at most (`kboot::bootinfo::MAX_CPUS`),
-//!   and a CPU past `head.cpus` has no entry. A CPU has a share when its
+//!   threads and what is used of it, in parts per million). The form holds up
+//!   to 64 CPUs, and a CPU past `head.cpus` has no entry. A CPU has a share when its
 //!   total is not 0; `sysconf(_SC_SPORADIC_SERVER)` reads that.
 //!
 //! Through the channel with no label, from the service's own threads:
