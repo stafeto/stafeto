@@ -99,14 +99,15 @@ impl Path {
     }
 }
 
-/// What a step of a writer answered, with STARTING asked again: the status, or None when the probe
+/// What a step of a writer answered, with STARTING and COPYING asked again: the status, or None when the probe
 /// stopped the writers.
 fn until_taken(mut step: impl FnMut() -> u32) -> Option<u32> {
     // The pause doubles from a millisecond to 32 ms, as the clients of the layered root do.
     let mut micros = 1_000;
     loop {
         let status = step();
-        if status != l::STARTING && status != l::BUILDING {
+        // COPYING: after the FREEZE a file of the frozen layer is copied up for its change.
+        if status != l::STARTING && status != l::BUILDING && status != proto_fs::COPYING {
             return Some(status);
         }
         STARTING.fetch_add(1, Relaxed);
