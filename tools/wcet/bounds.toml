@@ -1608,16 +1608,16 @@ why = "the words one pass of `LazyList::release_collect` reads (kcore/src/lazyli
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "d3c19df0d3ef9893339a8a0e6ae0ffba"
-review = "karch/src/cpu.rs:136 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:296 kernel/src/sched.rs:1018 kernel/src/channel/mod.rs:411 kernel/src/cleanup.rs:398 | add:0x1;add:0x1;add:0x1;add:0x1;add:0x18;add:0x18;add:0x486;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:4;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::remove;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kernel::channel::source::Owner>::let_go;call:kernel::object::release;call:kernel::session::release;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x2;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x4;cmp:0x4;cmp:0x60;cmp:0x8;cmp:0x8;cmp:0x8;cmp:0x8;guard:cmn:0x2;guard:tbz:0x7;init:add:0x18;init:add:0x18;sub:0x1;sub:0x2;tbz:0x0"
+key = "17335c2c4f9ca97257e03e350c30a814"
+review = "karch/src/cpu.rs:136 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:296 kernel/src/sched.rs:1051 kernel/src/channel/mod.rs:413 kernel/src/cleanup.rs:398 | add:0x1;add:0x1;add:0x1;add:0x1;add:0x18;add:0x18;add:0x486;add:0x60;add:0x60;add:0x60;add:4;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::remove;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kernel::channel::source::Owner>::let_go;call:kernel::object::release;call:kernel::session::release;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x2;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x4;cmp:0x4;cmp:0x60;cmp:0x8;cmp:0x8;cmp:0x8;cmp:0x8;guard:cmn:0x2;guard:tbz:0x7;init:add:0x18;init:add:0x18;sub:0x1;sub:0x2;tbz:0x0"
 basis = "CLOSE_PORTION + 1"
 bound = 9
 why = "the units of one portion of the stage Close of a channel (cleanup.rs): CLOSE_PORTION = 8 units and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "effcf97409cabd7090ae732217ddd15a"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1015 kernel/src/channel/mod.rs:450 kernel/src/cleanup.rs:398 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x8;guard:cmp:0x8;guard:tbz:0x7;init:mov:0x1"
+key = "58a5a21b4a0f848176d246bfbc8ba862"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1034 kernel/src/channel/mod.rs:457 kernel/src/cleanup.rs:398 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x8;guard:cmp:0x8;guard:tbz:0x7"
 basis = "MESSAGE_HANDLES"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a message, cleanup.rs)"
@@ -1625,7 +1625,7 @@ why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "9ffbe095ded98efc19bfec232926e899"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1015 kernel/src/channel/mod.rs:450 kernel/src/cleanup.rs:398 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x8;guard:cmp:0x8;guard:tbz:0x7"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1034 kernel/src/channel/mod.rs:457 kernel/src/cleanup.rs:398 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x8;guard:cmp:0x8;guard:tbz:0x7"
 basis = "MESSAGE_HANDLES"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"

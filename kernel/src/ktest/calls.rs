@@ -8203,7 +8203,8 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     for kind in [Receivers::Plain, Receivers::Idle, Receivers::Debt] {
         let before = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
         let thread = thread_transit_hold(kind)?;
-        let close = close_transit_hold(kind)?;
+        let close = close_transit_hold(kind, abi::MESSAGE_HANDLES)?;
+        let close3 = close_transit_hold(kind, 3)?;
         let dropped = dropped_message_hold(kind)?;
         let buffers = session_buffers_ticks(kind)?;
         let handles = session_handles_ticks(kind)?;
@@ -8211,7 +8212,7 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         let session = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
         crate::obj::swap_hold(crate::obj::CLEAN_SESSION, before.max(session));
         kprintln!(
-            "release holds: {kind:?} thread={thread} close={close} dropped={dropped} session={session} buffers={} handles={}",
+            "release holds: {kind:?} thread={thread} close={close} close3={close3} dropped={dropped} session={session} buffers={} handles={}",
             buffers.1,
             handles.1
         );
@@ -9493,11 +9494,12 @@ fn with_listeners<T>(
     took
 }
 
-/// Session `i` of `l` as a handle's reference on its way (`Thread::transit`).
+/// Sessions `from` to `from + count` of `l` as a handle's reference on its way each
+/// (`Thread::transit`).
 #[cfg(feature = "icount")]
-fn moving_sessions(l: &mut Listeners, from: usize) -> crate::object::Moving {
+fn moving_sessions(l: &mut Listeners, from: usize, count: usize) -> crate::object::Moving {
     let mut moving = [None; abi::MESSAGE_HANDLES];
-    for (i, m) in moving.iter_mut().enumerate() {
+    for (i, m) in moving.iter_mut().take(count).enumerate() {
         let rights = Rights::NOTIFY | Rights::TRANSFER;
         *m = Some((Object::Session(l.copy(from + i, rights)), rights));
     }
@@ -9526,7 +9528,7 @@ fn thread_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
             let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
             // SAFETY: the stopped thread is the test's and has no handles in
             // transit.
-            unsafe { thread::set_transit(t, moving_sessions(l, 0)) };
+            unsafe { thread::set_transit(t, moving_sessions(l, 0, abi::MESSAGE_HANDLES)) };
             let ((), held) = holding(crate::obj::CLEAN_THREAD, || {
                 // SAFETY: the test's reference goes.
                 unsafe { thread::release(t, CAUSE) };
@@ -9543,12 +9545,14 @@ fn thread_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
     })
 }
 
-/// The stage Close of a channel where `senders` threads wait, each with four
-/// last copies of sessions on their way.
+/// The stage Close of a channel where eight threads wait, each with `handles`
+/// last copies of sessions on their way. A portion takes one sender with four
+/// handles, or two with three, the most handles a portion can meet.
 #[cfg(feature = "icount")]
-fn close_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
+fn close_transit_hold(kind: Receivers, handles: usize) -> Result<u64, &'static str> {
     const SENDERS: usize = 8;
-    with_listeners(SENDERS * abi::MESSAGE_HANDLES, kind, |l| {
+    let per_portion = if handles == 3 { 2 * handles } else { handles };
+    with_listeners(SENDERS * handles, kind, |l| {
         let server = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no server")?;
         let clients = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no clients")?;
         let mut threads = [None; SENDERS];
@@ -9564,14 +9568,23 @@ fn close_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
                 let sent = channel::send(t, Via::Channel(ch), desc, &[]);
                 check(sent == Ok(None), "a sender did not wait in the queue")?;
                 // SAFETY: the thread waits and has no handles in transit.
-                unsafe { thread::set_transit(t, moving_sessions(l, i * abi::MESSAGE_HANDLES)) };
+                unsafe { thread::set_transit(t, moving_sessions(l, i * handles, handles)) };
             }
             // SAFETY: the test holds the process.
             unsafe { process::end(server, ProcessState::Killed, CAUSE) };
-            let ((), held) = holding(crate::obj::CLEAN_CHANNEL, cleanup::drain);
+            // The most receivers one portion wakes: those of the handles it lets go.
+            let mut most = 0;
+            let ((), held) = holding(crate::obj::CLEAN_CHANNEL, || {
+                while cleanup::len() != 0 {
+                    let before = l.woken();
+                    cleanup::portion();
+                    most = most.max(l.woken() - before);
+                }
+            });
+            check(l.woken() == SENDERS * handles, "a receiver did not wake")?;
             check(
-                l.woken() == SENDERS * abi::MESSAGE_HANDLES,
-                "a receiver did not wake",
+                most <= per_portion,
+                "a portion of the stage Close let the handles of two senders go",
             )?;
             Ok(held)
         })();

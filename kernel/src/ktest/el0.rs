@@ -3794,7 +3794,7 @@ fn closed_crowd_at(
     )?;
     check(
         f.taken == taken,
-        "the stage Close did not wake the waiters 8 of one level a portion at the level expected",
+        "the stage Close did not take the heads of one level a portion at the level expected",
     )?;
     check(
         !cleanup::take_late() && f.interrupts >= taken.0,
@@ -4840,9 +4840,10 @@ const CARRIERS: usize = 8;
 /// A portion of the stage Close counts the handles of the senders'
 /// requests as work (spec 7.7): CARRIERS threads at 10 of a process wait
 /// in send on one channel, each with four handles on their way, and the
-/// closer below them closes the last handle with RECEIVE. The stage takes 2
-/// heads in each portion, whose 2 units of five pass its 8, four portions
-/// in all, at the senders' level; the judge below the
+/// closer below them closes the last handle with RECEIVE. A head weighs its
+/// handles with it, five units of the 8 of a portion, so the stage takes one
+/// head in each portion and lets the handles of one sender go in its
+/// section, eight portions in all, at the senders' level; the judge below the
 /// closer finds every sender ended with PEER_CLOSED.
 fn start_close_handles(f: &mut Fixture) -> Result<(), &'static str> {
     let own = new_process(f, 0)?;
@@ -4870,7 +4871,7 @@ fn start_close_handles(f: &mut Fixture) -> Result<(), &'static str> {
 }
 
 fn done_close_handles(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
-    closed_crowd(f, t, (4, 2, 1 << PRIORITY))
+    closed_crowd(f, t, (8, 1, 1 << PRIORITY))
 }
 
 // The fast path of send (spec 6.4): a request of registers alone goes to a

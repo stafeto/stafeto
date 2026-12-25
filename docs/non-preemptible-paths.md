@@ -1095,7 +1095,7 @@ an event in, and the sections that wake several threads weigh it
 with the weights. A portion of the stage Replies and of the continuation
 takes 32 threads with no budget, 16 with idle or armed budgets, 2 whose wake
 puts an event in, so the continuation of 128 threads is 4, 8 or 64 sections.
-A portion of the stage Close takes 8 heads, or 2 whose wake puts an event in.
+A portion of the stage Close takes 8 heads, or 2 whose wake puts an event in; a sender weighs its handles in transit with its head, so one with four leaves room for three plain heads.
 A portion of firing takes 4 timers, or one budget event and one timer. The rows `wake ... ticks` of
 the kernel tests hold each such section with a full heap, and xtask judges
 them (`WAKE_LINES`): the continuation and the stage Close by the portion,
@@ -1117,7 +1117,7 @@ with receivers whose wakes put an event in, has a limit of its own, 5,000
 | the stage Replies | 32 units (24 with stamps): a client 1, with a budget 2, one whose wake puts an event in 11; the level of the next stage in the same section | hold: `wake replies holds` up to 3,452 |
 | the stages Space, Quota, Notify and the move to Shell | one section each | |
 | a session whose `CLIENT_GONE` waited for its receiver | one post | `release holds: ... session=` 877 |
-| the stage Close of a channel | 8 units: a head 1, one whose wake puts an event in 3, each handle of a request 1 | `wake close_send` 2,737, `wake close_receive` 2,247 |
+| the stage Close of a channel | 8 units: a head 1, one whose wake puts an event in 3, each handle in transit of a sender 1, counted with its head | `wake close_send` 2,737, `wake close_receive` 2,247 |
 | firing of timers | 4 units (a budget 3, a timer 1) | `fire` 4,421; hold: `wake fire` 3,183 |
 | the continuation of a suspended process | 32 units, as the stage Replies | `wake continuation` 3,129 |
 | freeing of retired objects (`qsbr::reclaim`) | 8 (`RECLAIM_BATCH`) | `obj hold kind ticks: 54` 289 |
