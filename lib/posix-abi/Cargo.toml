@@ -211,6 +211,9 @@ change-probe = []
 # Deliberate breakage: the stop of a fork or an exec reads a thread before it
 # asks for the thread's entry (posix-procs, the role forkstop).
 break-fork-late-ask = []
+# Deliberate breakage: a call on a file lock runs outside a section of the
+# layer (posix-procs, the role forklock).
+break-fork-lock-call = []
 # Exact reply-loss and lifecycle hooks in the dedicated lifetime image.
 close-probe = []
 lock-probe = []
