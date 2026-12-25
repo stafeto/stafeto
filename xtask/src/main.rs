@@ -15464,6 +15464,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("debug-probe refusals", || debug_part(0)),
         job("debug-probe session", || debug_part(1)),
         job("debug-probe ends", || debug_part(2)),
+        // gdb on the serial line of the console.
+        job("debug-serial", debug_serial::command),
         // The way out: BusyBox `wget` over HTTP and HTTPS to servers on the
         // host, the lookups of the resolver against name servers in the
         // guest, and the file `/etc/resolv.conf` the service writes.
@@ -20220,7 +20222,18 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbstub",
+        "--all-targets",
+        "--features",
+        "break-serial-idle",
         "--",
         "-D",
         "warnings",

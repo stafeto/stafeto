@@ -6,8 +6,9 @@
 //! output of programs. The debugger sees packets alone.
 //!
 //! The filter ends the acknowledgements on both sides: it acknowledges the
-//! debugger's packets itself and drops `+` and `-` of the line, whose
-//! direction to the device carries nothing else. It passes a packet of the
+//! debugger's packets itself and gives it no `+` or `-` of the line, whose
+//! direction to the device carries nothing else; the one `+` of the stub for
+//! a command is dropped, and every other is text. It passes a packet of the
 //! line with a good checksum while an answer is due (a command is open, or the
 //! program runs) and gives everything else as text. A `$` starts a new packet,
 //! so text with one costs nothing. A packet that the line broke is asked for
@@ -93,6 +94,8 @@ pub struct Filter {
     last: [u8; WIRE_MAX],
     last_len: usize,
     due: Due,
+    /// The stub has a command to acknowledge.
+    ack: bool,
     /// When the line's first broken packet since the last good one came.
     broken: Option<u64>,
     /// When the packet now on the line started.
@@ -107,6 +110,7 @@ impl Filter {
             last: [0; WIRE_MAX],
             last_len: 0,
             due: Due::Nothing,
+            ack: false,
             broken: None,
             started: 0,
         }
@@ -144,6 +148,7 @@ impl Filter {
                         Due::Answer(now)
                     };
                     self.broken = None;
+                    self.ack = true;
                     out(Out::Debugger(b"+"));
                     out(Out::Device(self.debugger.wire()));
                     self.debugger.len = 0;
@@ -162,8 +167,9 @@ impl Filter {
         let mut text = 0;
         for (at, &byte) in bytes.iter().enumerate() {
             if self.device.len == 0 && byte != b'$' {
-                // An acknowledgement, or text: the run of it goes out whole.
-                if byte == b'+' || byte == b'-' {
+                // Text goes out whole runs at a time, without the stub's
+                // acknowledgement.
+                if byte == b'+' && core::mem::take(&mut self.ack) {
                     give_text(bytes.get(text..at), out);
                     text = at + 1;
                 }
@@ -207,10 +213,10 @@ impl Filter {
             self.due = Due::Nothing;
             return Err(Silent);
         }
-        if self
-            .broken
-            .is_some_and(|since| now >= since.saturating_add(RESEND_MS))
-        {
+        if self.broken.is_some_and(|since| {
+            let at_once = cfg!(feature = "break-serial-resend-at-once");
+            at_once || now >= since.saturating_add(RESEND_MS)
+        }) {
             self.broken = None;
             if !matches!(self.due, Due::Nothing) {
                 out(Out::Device(b"-"));
@@ -345,6 +351,9 @@ mod tests {
         l.line(b"+", 1);
         l.line(&frame("0011"), 2);
         assert_eq!((l.got(), l.said()), (whole("0011"), String::new()));
+        // Another `+` and a `-` are text of the line.
+        l.line(b"a+b-c", 3);
+        assert_eq!((l.got(), l.said()), (String::new(), "a+b-c".into()));
         // The debugger's acknowledgement stays with the filter.
         l.filter
             .from_debugger(b"+", 3, &mut |out| panic!("{out:?}"));
@@ -357,7 +366,7 @@ mod tests {
         let mut l = Line::default();
         let noise = "noise + - $ # % line\r\nnoise + - # % line\r\n";
         l.line(noise.as_bytes(), 0);
-        assert_eq!(l.got(), "");
+        assert_eq!((l.got(), l.said()), (String::new(), noise.into()));
         l.ask("qC", 1);
         l.got();
         l.line(noise.as_bytes(), 2);

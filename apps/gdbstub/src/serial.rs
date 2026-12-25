@@ -121,7 +121,7 @@ impl Idle {
     /// Takes the state of the session at `now`, with the packets it has had,
     /// and gives the moment the limit ends; `None` while the program runs.
     pub fn see(&mut self, now: u64, running: bool, packets: u64) -> Option<u64> {
-        if running {
+        if running && !cfg!(feature = "break-serial-idle") {
             self.since = None;
         } else if self.since.is_none() || packets != self.packets {
             self.since = Some(now);

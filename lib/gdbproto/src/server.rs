@@ -252,7 +252,7 @@ impl Server {
     /// the server does not offer to leave out acknowledgements and takes no
     /// request for it.
     pub fn keep_acks(&mut self) {
-        self.core.keep_acks = true;
+        self.core.keep_acks = !cfg!(feature = "break-serial-no-acks");
     }
 
     /// The packets with a good checksum the debugger has sent.
