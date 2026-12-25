@@ -2382,6 +2382,10 @@ enum Variant {
     /// (`break-budget-forgive-loan`): the loan phase of the probe
     /// `budget-hog` must catch it.
     BudgetForgiveLoan,
+    /// A debt above two budgets moves the head in ticks alone
+    /// (`break-budget-forgive-debt`): the debt phase of the probe
+    /// `budget-hog` must catch it.
+    BudgetForgiveDebt,
     /// A request that queues behind a server whose budget is gone does not
     /// lift it (`break-budget-no-queue-lift`): the queue phase of the probe
     /// `budget-hog` must catch it, and, with the kernel tests
@@ -2484,7 +2488,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 154] = [
+    const ALL: [Variant; 155] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2609,6 +2613,7 @@ impl Variant {
         Variant::BudgetNoFree,
         Variant::BudgetChildFree,
         Variant::BudgetForgiveLoan,
+        Variant::BudgetForgiveDebt,
         Variant::BudgetNoQueueLift,
         Variant::BudgetNoQueueLiftTest,
         Variant::ReplyReceiveSplitTest,
@@ -2775,6 +2780,7 @@ impl Variant {
             Variant::BudgetNoFree => Some("ktest,break-budget-no-free"),
             Variant::BudgetChildFree => Some("ktest,break-budget-child-free"),
             Variant::BudgetForgiveLoan => Some("break-budget-forgive-loan"),
+            Variant::BudgetForgiveDebt => Some("break-budget-forgive-debt"),
             Variant::BudgetNoQueueLift => Some("break-budget-no-queue-lift"),
             Variant::BudgetNoQueueLiftTest => Some("ktest,break-budget-no-queue-lift"),
             Variant::ReplyReceiveSplitTest => Some("ktest,break-reply-receive-split"),
@@ -2959,6 +2965,7 @@ impl Variant {
             Variant::BudgetNoFree => "stafeto-budget-no-free",
             Variant::BudgetChildFree => "stafeto-budget-child-free",
             Variant::BudgetForgiveLoan => "stafeto-budget-forgive-loan",
+            Variant::BudgetForgiveDebt => "stafeto-budget-forgive-debt",
             Variant::BudgetNoQueueLift => "stafeto-budget-no-queue-lift",
             Variant::BudgetNoQueueLiftTest => "stafeto-ktest-budget-no-queue-lift",
             Variant::ReplyReceiveSplitTest => "stafeto-ktest-reply-receive-split",

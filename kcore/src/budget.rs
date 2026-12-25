@@ -374,12 +374,29 @@ impl Server {
         if self.capacity(now) > 0 {
             return;
         }
-        // The usage the passes below can take in is two budgets; what lies
-        // above is charged at once by the same shift of the head that charges
-        // an overrun (the correction of the budget amplification), so that
-        // no usage is forgiven and no loop is longer.
-        let excess = self.usage.saturating_sub(2 * self.c);
-        self.usage -= excess;
+        // The usage the passes below can take in is two budgets. What lies
+        // above goes off in whole budgets, each of which moves every
+        // replenishment a period later: C for each T, at O(1), whether the
+        // thread ran that time itself or owes it for a loan. A shift in ticks
+        // would forgive a debt, since the head's time lies before the wait in
+        // which the server ran it up.
+        let mut excess = 0;
+        if self.usage >= 2 * self.c {
+            if cfg!(feature = "break-budget-forgive-debt") {
+                excess = self.usage - 2 * self.c;
+                self.usage -= excess;
+            } else {
+                let whole = self.usage / self.c - 1;
+                self.usage -= whole * self.c;
+                let shift = whole.saturating_mul(self.t);
+                #[cfg(not(feature = "break-budget-forgive-overrun"))]
+                for r in &mut self.q[..usize::from(self.len)] {
+                    r.time = r.time.saturating_add(shift);
+                }
+                #[cfg(feature = "break-budget-forgive-overrun")]
+                let _ = shift;
+            }
+        }
         for _ in 0..2 * MAX_REPLENISHMENTS {
             if self.q[0].amount > self.usage {
                 break;
@@ -396,10 +413,7 @@ impl Server {
             }
             self.add(r);
         }
-        #[cfg(not(feature = "break-budget-forgive-overrun"))]
-        {
-            self.q[0].time += excess;
-        }
+        self.q[0].time += excess;
         if self.usage > 0 {
             // The overrun is time received early: the next chunk comes
             // later by as much.
@@ -806,8 +820,8 @@ mod tests {
         assert_eq!(s.usage(), 58);
         s.unblock(5);
         assert!(s.background());
-        assert_eq!(s.queue()[0].time, 240);
-        assert_eq!(s.event_change(), Some(Some(240)));
+        assert_eq!(s.queue()[0].time, 600);
+        assert_eq!(s.event_change(), Some(Some(600)));
         assert_eq!(s.sum(), 10);
         assert_eq!(s.overruns(), 1);
         // One charge of the sum comes to the same budget.
@@ -815,6 +829,42 @@ mod tests {
         once.owe(58, false);
         once.unblock(5);
         assert_eq!(once.queue(), s.queue());
+    }
+
+    /// A client that sends long requests to a server on loan: over a long
+    /// run its own work and the work lent to it take C / T, and one request
+    /// on top at most.
+    #[test]
+    fn a_long_loan_is_paid_at_the_rate_of_the_budget() {
+        let (c, t) = (10, 100);
+        for d in [5 * c, 50 * c, 500 * c] {
+            let mut s = Server::new(c, t, 1, 0);
+            s.run(0);
+            let (mut now, mut taken) = (0u64, 0u64);
+            while now < 2_000_000 {
+                if s.background() {
+                    now = now.max(s.queue()[0].time);
+                    s.replenish(now);
+                    s.event_change();
+                    continue;
+                }
+                s.run(now);
+                now += 1;
+                s.stop(now, true, false);
+                taken += 1;
+                if !s.background() {
+                    now += d;
+                    taken += d;
+                    s.owe(d, false);
+                    s.unblock(now);
+                }
+                s.event_change();
+            }
+            assert!(
+                taken <= now * c / t + d + 2 * c,
+                "requests of {d}: {taken} of {now}"
+            );
+        }
     }
 
     /// Xorshift: the same numbers on every run.
@@ -1526,8 +1576,8 @@ mod tests {
     #[test]
     fn a_usage_beyond_two_budgets_is_charged_whole() {
         // C 10 per T 50, and the thread ran 100 ticks before the kernel
-        // looked: the passes take 20 of them, and the 80 above shift the next
-        // replenishment as an overrun does, so nothing is forgiven.
+        // looked: ten budgets, so the next replenishment comes ten periods
+        // after the head's time, and nothing is forgiven.
         let mut s = Server::new(10, 50, 1, 0);
         s.unblock(0);
         s.run(0);
@@ -1536,12 +1586,12 @@ mod tests {
         assert_eq!(
             s.queue(),
             &[Replenishment {
-                time: 180,
+                time: 500,
                 amount: 10
             }]
         );
-        assert_eq!(s.event_change(), Some(Some(180)));
-        assert_eq!(s.capacity(179), 0);
+        assert_eq!(s.event_change(), Some(Some(500)));
+        assert_eq!(s.capacity(499), 0);
     }
 
     #[test]
