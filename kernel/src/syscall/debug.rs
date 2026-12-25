@@ -119,12 +119,24 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 /// a CPU that has not answered by `limit` stops the kernel.
 pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
     let cpus = u32::from(cpus);
-    // The pair is read in one section: another STOP writes both, and the
-    // epoch of one with the limit of another would call a CPU lost.
-    let (epoch, limit) = objects(|| debug::wait_of(session));
-    // A RESUME of another thread ends the wait (epoch 0, which every CPU
-    // passed).
-    if !qsbr::passed_in(epoch, cpus) {
+    // One section reads the pair and ends the wait: another STOP writes both
+    // fields, and the epoch of one with the limit of another would call a CPU
+    // lost.
+    let waiting = objects(|| {
+        let (epoch, limit) = debug::wait_of(session);
+        // A RESUME of another thread ends the wait (epoch 0, which every CPU
+        // passed).
+        if !qsbr::passed_in(epoch, cpus) {
+            return Some((epoch, limit));
+        }
+        qsbr::end_wait_in();
+        thread::end_long(thread);
+        debug::waited(session);
+        // SAFETY: the call held a reference to the session, which goes.
+        unsafe { debug::unref(session, cause(thread)) };
+        None
+    });
+    if let Some((epoch, limit)) = waiting {
         assert!(
             crate::arch::timer::now() < limit,
             "a CPU did not reach a quiescent point"
@@ -132,12 +144,5 @@ pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session
         qsbr::kick_in(epoch, cpus);
         return restart(thread);
     }
-    objects(|| {
-        qsbr::end_wait_in();
-        thread::end_long(thread);
-        debug::waited(session);
-        // SAFETY: the call held a reference to the session, which goes.
-        unsafe { debug::unref(session, cause(thread)) };
-    });
     set_result(thread, Ok(Values::none()));
 }

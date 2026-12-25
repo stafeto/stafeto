@@ -157,6 +157,11 @@ impl Object {
     /// The kind a message reports for a handle to the object (spec 6.2):
     /// a handle with a label names a channel, and a memory object over
     /// device registers is a device window.
+    ///
+    /// Not inlined: the compiler makes a jump table of the match, and in the
+    /// loop of a delivery it takes the table's address out of the loop, a
+    /// jump `wcet bound` cannot follow.
+    #[inline(never)]
     pub fn kind(&self) -> ObjectKind {
         match self {
             Object::Process(_) => ObjectKind::Process,
