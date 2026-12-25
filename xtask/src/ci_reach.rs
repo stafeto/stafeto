@@ -802,6 +802,8 @@ fn inventory() -> Inventory {
     request.push(("ci::shares".to_owned(), quote::quote!(seed())));
     let mut started: Vec<String> = workflow_words(&root);
     started.extend(crate::ci::shares::command_words());
+    // The job `deep` names its part by a matrix; a test of `ci` holds it to these.
+    started.extend(crate::ci::DEEP_PARTS.map(|p| format!("ci-deep {p}")));
     let mut started_late = crate::ci::nightly_stress_words();
     let start = |words: &str| -> Vec<(String, TokenStream)> {
         commands

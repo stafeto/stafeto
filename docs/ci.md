@@ -26,6 +26,12 @@ the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
 --nocapture` prints every name with where it runs. A new probe needs a job in
 `boot_jobs` (with its seconds in `tests/ci/job-times.tsv`) or a step of `ci`.
 
+A full run (a merge batch, the merge queue, the label `full-ci`, a release
+branch) also has the three jobs of `deep`: the deliberate breaks of
+`lib/datafs` in two halves and those of the drivers (`cargo xtask ci-deep
+PART`). They are host tests, so they run beside the job `build`, and the job
+`ci` fails when one of them does.
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.

@@ -210,6 +210,28 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
         .collect()
 }
 
+/// The parts of the job `deep` of the workflow, one runner each: the breaks of `lib/datafs` in
+/// two halves and the breaks of the drivers. They are host tests of data on disk and of what a
+/// device can tell a driver, and they run wherever every group runs.
+pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "drivers"];
+
+/// `cargo xtask ci-deep PART`: one part of the job `deep`.
+pub fn deep(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("datafs-1") => super::datafs_breaks(&datafs_part(0, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-2") => super::datafs_breaks(&datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("drivers") => {
+            super::ena_breaks()?;
+            super::nvme_breaks()?;
+            super::uart_breaks()
+        }
+        _ => Err(format!(
+            "usage: cargo xtask ci-deep {{{}}}",
+            DEEP_PARTS.join("|")
+        )),
+    }
+}
+
 /// Whether `name` is a boot of the nightly run.
 pub(crate) fn is_nightly(name: &str) -> bool {
     NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
@@ -3598,6 +3620,18 @@ mod tests {
                 "{name} is not listed"
             );
         }
+    }
+
+    /// The job `deep` of the workflow runs every part, and `ci` waits for it.
+    #[test]
+    fn the_workflow_runs_every_deep_part() {
+        let workflow =
+            std::fs::read_to_string(super::super::root().join(".github/workflows/ci.yml"))
+                .expect("the workflow");
+        assert!(workflow.contains(&format!("part: [{}]", DEEP_PARTS.join(", "))));
+        assert!(workflow.contains("cargo xtask ci-deep \"$PART\""));
+        assert!(workflow.contains("needs: [build, share, deep]"));
+        assert!(workflow.contains("DEEP_RESULT: ${{ needs.deep.result }}"));
     }
 
     /// The S5x rows of HVF are judged by the last step of a run, alone: no step follows it and no
