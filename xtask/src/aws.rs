@@ -54,12 +54,13 @@ const REGION: &str = "eu-central-1";
 /// firmware's tables, the c6g.medium of `bench` (a type without credits, so the result does
 /// not depend on the history of the instance), and the types of the runs on 1 to 8 cores
 /// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them.
-const ALLOWED_TYPES: [&str; 8] = [
+const ALLOWED_TYPES: [&str; 9] = [
     "t4g.small",
     "t4g.nano",
     "c6g.medium",
     "c6g.large",
     "c6g.2xlarge",
+    "c6gn.xlarge",
     "c6gn.2xlarge",
     "c6gn.4xlarge",
     "c7g.2xlarge",
@@ -68,12 +69,13 @@ const ALLOWED_TYPES: [&str; 8] = [
 /// for it (`None`: the type takes no CPU options). Prices of Linux on demand in eu-central-1 from
 /// the Pricing API, read on 2026-12-24; cores from `describe-instance-types` (ValidCores) of the
 /// same day.
-const TYPES: [(&str, f64, Option<u32>); 8] = [
+const TYPES: [(&str, f64, Option<u32>); 9] = [
     ("t4g.small", 0.0192, Some(2)),
     ("t4g.nano", 0.0048, Some(2)),
     ("c6g.medium", 0.0388, None),
     ("c6g.large", 0.0776, Some(2)),
     ("c6g.2xlarge", 0.3104, Some(8)),
+    ("c6gn.xlarge", 0.1972, Some(4)),
     ("c6gn.2xlarge", 0.3944, Some(8)),
     ("c6gn.4xlarge", 0.7888, Some(16)),
     ("c7g.2xlarge", 0.3298, Some(8)),
