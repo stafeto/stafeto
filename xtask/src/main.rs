@@ -2644,6 +2644,10 @@ enum Variant {
     /// A debtor that passes its debt on with no payer (`break-owe-no-payer`):
     /// the kernel test of the debt of such a holder must catch it.
     OweNoPayerTest,
+    /// A reply between the halves that takes the level of a thread waiting in
+    /// receive (`break-relift-receiver`): the kernel test of a service of two
+    /// threads must catch it.
+    ReliftReceiverTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2753,7 +2757,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 214] = [
+    const ALL: [Variant; 215] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2935,6 +2939,7 @@ impl Variant {
         Variant::RequeueNoHolderLiftTest,
         Variant::QueueExpectDemotedOnlyTest,
         Variant::OweNoPayerTest,
+        Variant::ReliftReceiverTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3131,6 +3136,7 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
             Variant::QueueExpectDemotedOnlyTest => Some("ktest,break-queue-expect-demoted-only"),
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
+            Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3345,6 +3351,7 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
             Variant::QueueExpectDemotedOnlyTest => "stafeto-ktest-queue-expect-demoted-only",
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
+            Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",

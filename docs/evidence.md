@@ -110,7 +110,7 @@ A thread bound to a sporadic-server budget of C for each period T does not keep 
 - Claimed in: [README.md](../README.md), "What works today".
 - Probe (CI): `cargo xtask budget-hog`. A hog with a budget beside a lower task, on one CPU and on four, under -icount.
 - Break: `break-budget-refill` (`cargo xtask budget-breaks`). The host tests of kcore fail.
-- Limits: CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore.
+- Limits: CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder that runs out in the step of a notification while a second one heads the queue above a request leaves that request waiting for the replenishment (#1433).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|

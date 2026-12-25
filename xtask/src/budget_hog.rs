@@ -634,6 +634,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a debt passed on by a thread with no payer",
         ),
         (
+            Variant::ReliftReceiverTest,
+            "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
+            "a reply between the halves that takes the level of a waiting receiver",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",

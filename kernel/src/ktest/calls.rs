@@ -16093,6 +16093,41 @@ pub fn a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder(
     })
 }
 
+/// A service of two threads: one replies in the first half of `reply_receive`
+/// while the other waits in `receive`. The queue holds a receiver, which
+/// leaves no level: the thread that replied runs out at its `low` and takes
+/// no notification's token.
+pub fn a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        give_channel(h);
+        let b = *others[0].insert(running_at(h.service, 40)?);
+        channel::receive(b, h.channel, true).map_err(|_| "the second thread did not wait")?;
+        pick(h.r)?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which is the running one.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "a holder took the level of a thread that waits in receive",
+        )?;
+        // SAFETY: the test holds the thread.
+        check(
+            unsafe { (*h.r.as_ptr()).boost_token } == 0,
+            "a waiting receiver made the holder a notification's",
+        )
+    })
+}
+
 /// The links of a chain: LIFT_DEPTH of the channel.
 #[cfg(feature = "icount")]
 const LINKS: usize = 8;

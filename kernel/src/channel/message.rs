@@ -704,11 +704,13 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64) {
 /// holder with its budget keeps its own level, and one whose budget is gone,
 /// or goes, works at the sender's. The head sender of the top level pays
 /// what `t` runs for it in the background (the loan, `pay_loan`) when it has
-/// a budget and still waits in `c`; it is bounded by one step of the holder:
-/// the record ends with its next receive or reply, which is the end of the
-/// step a notification asks for, or the one exit and entry between the halves
-/// of `reply_receive`. A top level whose head is a notification leaves
-/// nothing: a server whose budget is gone serves a notification at its `low`.
+/// a budget and still waits in `c`; it is bounded by one step of the holder.
+/// After a notification, and between the halves of `reply_receive`, the
+/// record ends with the next receive of `t`; the reply to a request ends the
+/// record of its holder. A top level whose head is a notification leaves
+/// nothing: a server whose budget is gone serves a notification at its `low`,
+/// and a request below that head is recorded once it is the head. A queue of
+/// waiting receivers leaves nothing either.
 /// The stamp (build feature `stamps`) marks a transition that raised `t`. One
 /// look at the top of the queue (a count of leading zeros), and one write.
 /// Under OBJ, on the CPU of `t`, which runs.
@@ -721,6 +723,11 @@ unsafe fn relift(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>, ki
     // it is alive.
     unsafe {
         let q = queue(c, k.s);
+        // The head of a queue of waiting receivers is a thread of the
+        // service: no sender queues there to leave its level.
+        if q.has_receivers() && !cfg!(feature = "break-relift-receiver") {
+            return;
+        }
         let Some(top) = q.top() else { return };
         let Some(slot) = q.head() else { return };
         let Owner::Thread(sender) = (*slot.as_ptr()).owner() else {
@@ -1160,8 +1167,10 @@ unsafe fn holder(c: NonNull<Channel>, k: &Locked<'_>) -> Option<NonNull<Thread>>
 /// late (`serve_level`). A holder that has a request is a loan its client pays
 /// (`settle_loan`); the holder of a notification works for no request, and the
 /// sender that lifts it pays (`pay_loan`). A holder between the two halves of
-/// `reply_receive` holds none: its reply ended the boost, and its time until
-/// the receive, one exit from the kernel and one entry, is paid by nobody.
+/// `reply_receive` carries a notification's token when a request was queued at
+/// its reply (`relift`), and the sender then pays; with an empty queue at the
+/// reply it holds none, and its time until the receive, one exit from the
+/// kernel and one entry, is paid by nobody.
 /// O(1).
 ///
 /// # Safety
