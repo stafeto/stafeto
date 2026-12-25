@@ -71,6 +71,8 @@ mod busybox_tests;
 mod carry;
 mod checked_lld;
 mod ci;
+#[cfg(test)]
+mod ci_reach;
 mod ci_scope;
 mod clock_probe;
 mod comp_probe;
@@ -14649,6 +14651,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The probe of the time budgets on one CPU and on four: the breaks below
         // judge a broken kernel alone.
         job("budget-hog", || budget_hog::run(&[])),
+        // The lines of init's journal for a budget that overruns in every period, under -icount:
+        // the passing probe, whose breaks are `budget-breaks journal`.
+        job("budget-journal", || budget_journal::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
@@ -14765,6 +14770,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("debug breaks", debug_breaks::run),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
+        // Two faults of the test init that its tests must fail (`smp-test-breaks`).
+        job("smp 4 test breaks", smp_test_breaks),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
         // (the other stages of SMP, 5 and 6, bring the rest of ci to four).

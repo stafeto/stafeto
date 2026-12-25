@@ -33,7 +33,9 @@
 
 use abi::{Error, Policy, Source};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
+};
 use posix_thread::{Block, flag};
 use rt::handle::{Channel, Handle, Thread, Timer};
 use rt::sys;
@@ -159,7 +161,8 @@ pub fn after_fork() {
         bucket.head.store(ptr::null_mut(), Ordering::Relaxed);
         bucket.tail.store(ptr::null_mut(), Ordering::Relaxed);
         bucket.waiters.store(0, Ordering::Relaxed);
-        bucket.lock.store(0, Ordering::Release);
+        bucket.next.store(0, Ordering::Relaxed);
+        bucket.serving.store(0, Ordering::Release);
     }
 }
 
@@ -174,7 +177,10 @@ pub fn hold_bucket(address: usize, run: impl FnOnce()) {
 #[repr(C, align(32))]
 struct Bucket {
     waiters: AtomicU32,
-    lock: AtomicU32,
+    /// The lock of the bucket, a ticket lock: the ticket the next taker
+    /// gets, and the ticket that holds the lock now.
+    next: AtomicU16,
+    serving: AtomicU16,
     head: AtomicPtr<Block>,
     tail: AtomicPtr<Block>,
 }
@@ -183,7 +189,8 @@ const BUCKETS: usize = 64;
 static TABLE: [Bucket; BUCKETS] = [const {
     Bucket {
         waiters: AtomicU32::new(0),
-        lock: AtomicU32::new(0),
+        next: AtomicU16::new(0),
+        serving: AtomicU16::new(0),
         head: AtomicPtr::new(ptr::null_mut()),
         tail: AtomicPtr::new(ptr::null_mut()),
     }
@@ -223,54 +230,49 @@ fn set_level(block: &Block, level: u8) {
     }
 }
 
+/// The looks at a bucket's lock between two yields.
+const LOOKS: u32 = 16;
+
 fn lock(bucket: &'static Bucket) -> Held<'static> {
     enter();
     let block = current();
     if let Some(block) = block {
-        debug_assert!(
-            block.flags.fetch_or(flag::BUCKET, Ordering::Relaxed) & flag::BUCKET == 0,
-            "one lock of a bucket at a time"
-        );
+        let before = block.flags.fetch_or(flag::BUCKET, Ordering::Relaxed);
+        debug_assert!(before & flag::BUCKET == 0, "one lock of a bucket at a time");
         let ceiling = CEILING.load(Ordering::Relaxed);
         if ceiling != 0 && !raised(block) && !solo() {
             set_level(block, ceiling);
         }
     }
-    // One processor (spec 2, 3.4; until SMP): the holder runs at the ceiling and
-    // holds no second lock of a bucket, so only a holder preempted before
-    // its raise can make this loop turn, and yielding runs it. The step of
-    // rule 3 of the ABI for several processors (16 tries, then the node on
-    // the stack, a bit and a look again) comes with SMP; a build for more
-    // than one processor must not take this loop as it is: a debug build
-    // stops when the loop turns more than a holder preempted before its
-    // raise can make it.
-    let mut turns = 0u32;
-    while bucket
-        .lock
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        if cfg!(debug_assertions) {
-            turns += 1;
-            assert!(
-                turns < 64,
-                "the lock of a bucket yields for one processor only, until SMP"
-            );
+    // Takers are served in the order of their tickets. The holder runs at
+    // the ceiling (rule 3 of the ABI): a waiter on another CPU looks
+    // LOOKS times, then yields, which runs a holder preempted on its own
+    // CPU. A waiter never blocks here: its channel carries the wakes,
+    // timers and requests of cancellation a receive would take.
+    let ticket = bucket.next.fetch_add(1, Ordering::Relaxed);
+    let mut looks = 0u32;
+    while bucket.serving.load(Ordering::Acquire) != ticket {
+        looks += 1;
+        if looks < LOOKS {
+            core::hint::spin_loop();
+        } else {
+            looks = 0;
+            let _ = sys::yield_now();
         }
-        // The holder is a thread of this process at the ceiling, preempted:
-        // yielding gives it the processor.
-        let _ = sys::yield_now();
     }
     Held { bucket, block }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.bucket.lock.store(0, Ordering::Release);
+        // Only the holder writes `serving`.
+        let serving = self.bucket.serving.load(Ordering::Relaxed);
+        self.bucket
+            .serving
+            .store(serving.wrapping_add(1), Ordering::Release);
         if let Some(block) = self.block {
-            debug_assert!(
-                block.flags.fetch_and(!flag::BUCKET, Ordering::Relaxed) & flag::BUCKET != 0
-            );
+            let before = block.flags.fetch_and(!flag::BUCKET, Ordering::Relaxed);
+            debug_assert!(before & flag::BUCKET != 0);
             // A holder of a raising lock of the layer stays at the ceiling.
             if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) && !solo() {
                 set_level(block, posix_thread::effective_level(block));
@@ -316,6 +318,18 @@ fn insert(held: &Held<'_>, block: &Block) {
 
 /// Unlinks `block` from the held bucket in O(1) and marks it gone.
 fn remove(held: &Held<'_>, block: &Block) {
+    unlink(held, block);
+    gone(block);
+}
+
+/// Says that the node is linked no more. After this store nothing more of the
+/// block is read through the list: `abandon` of its thread takes no lock.
+fn gone(block: &Block) {
+    block.address.store(0, Ordering::Release);
+}
+
+/// Unlinks `block` from the held bucket in O(1); `gone` follows.
+fn unlink(held: &Held<'_>, block: &Block) {
     let previous = block.previous.load(Ordering::Relaxed) as *mut Block;
     let next = block.next.load(Ordering::Relaxed) as *mut Block;
     // SAFETY: neighbours are nodes of the held bucket.
@@ -328,7 +342,6 @@ fn remove(held: &Held<'_>, block: &Block) {
         Some(next) => next.previous.store(previous as usize, Ordering::Relaxed),
         None => held.bucket.tail.store(previous, Ordering::Relaxed),
     }
-    block.address.store(0, Ordering::Relaxed);
     held.bucket.waiters.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -554,6 +567,14 @@ pub fn futex_wait(
         (Some(d), Some(p)) => Some(d.min(p)),
         (d, p) => d.or(p),
     };
+    // One node a thread: a second link would cross the lists of two waits.
+    // Every delivery ends the wait it enters (`abandon`) before it can wait
+    // itself.
+    assert!(
+        block.address.load(Ordering::Acquire) == 0
+            && block.flags.load(Ordering::SeqCst) & flag::WAITING == 0,
+        "wait by address inside a wait by address"
+    );
     let bucket = bucket(address);
     // Counted before the comparison: a waker that changed the word sees it.
     bucket.waiters.fetch_add(1, Ordering::SeqCst);
@@ -623,13 +644,14 @@ pub fn futex_wait(
     }
 }
 
-/// For the entry of signals, before its first handler: when the calling
-/// thread is in a wait by address, the wait ends here. Its node leaves the
-/// bucket, if a waker has not unlinked it already, so that a handler that
-/// waits by address, sleeps or takes a lock of the layer with the same
-/// block finds no node of it linked, and no wake meant for the wait is
-/// eaten by a wait of the handler unnoticed. Returns whether the thread was
-/// in a wait; `resume_wait` with it after the handlers.
+/// For the entry of signals, before the delivery takes any lock: when the
+/// calling thread is in a wait by address, the wait ends here. Its node
+/// leaves the bucket, if a waker has not unlinked it already, so that
+/// whatever waits by address afterwards with the same block (a lock of the
+/// layer on the way, a handler, a cleanup handler) finds no node of it
+/// linked, and no wake meant for the wait is eaten unnoticed. Returns
+/// whether the thread was in a wait; `resume_wait` with it at the end of the
+/// delivery.
 pub fn abandon() -> bool {
     let Some(block) = current() else {
         return false;
@@ -637,7 +659,7 @@ pub fn abandon() -> bool {
     if block.flags.fetch_and(!flag::WAITING, Ordering::SeqCst) & flag::WAITING == 0 {
         return false;
     }
-    let address = block.address.load(Ordering::Relaxed);
+    let address = block.address.load(Ordering::Acquire);
     if address != 0 {
         let held = lock(bucket(address));
         if block.address.load(Ordering::Relaxed) == address {
@@ -713,12 +735,13 @@ fn wake_local(word: *const AtomicU32, count: u32) -> u32 {
         if block.address.load(Ordering::Relaxed) != address {
             continue;
         }
-        remove(&held, block);
-        // Under the lock: once the waiter sees its node gone, nothing more
-        // touches its channel.
+        unlink(&held, block);
+        // The node is gone only after the notify: the thread may end, and
+        // its block with it, once it sees the node gone without the lock.
         let channel =
             Handle::<Channel>::borrowed(abi::Handle(block.channel.load(Ordering::Relaxed)));
         let _ = sys::notify(&channel, bit::WAKE);
+        gone(block);
         woken += 1;
     }
     drop(held);
@@ -743,12 +766,13 @@ pub fn futex_wake_first(word: *const AtomicU32) -> Option<u64> {
         if block.address.load(Ordering::Relaxed) != address {
             continue;
         }
-        remove(&held, block);
-        // Under the lock, as in `futex_wake`.
+        unlink(&held, block);
+        // As in `futex_wake`.
         let channel =
             Handle::<Channel>::borrowed(abi::Handle(block.channel.load(Ordering::Relaxed)));
         let _ = sys::notify(&channel, bit::WAKE);
         first = Some(block.thread_id);
+        gone(block);
         break;
     }
     drop(held);
@@ -810,6 +834,11 @@ impl LayerLock {
             word: AtomicU32::new(0),
             raise: true,
         }
+    }
+
+    /// The word the lock's waiters wait on, for the probes.
+    pub fn word(&self) -> &AtomicU32 {
+        &self.word
     }
 
     /// Try one acquisition without registering a waiter or waiting recursively.

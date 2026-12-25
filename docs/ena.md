@@ -190,3 +190,16 @@ The switch (`ConsumerRing::take_tx_zc`) reads only the headers of an entry whose
 A consumer that leaves with frames at the device is answered `Detached` after the last completion (or the reset of the pair: once the new pair is there, an even epoch, the entries of the old pair are free; while the device is down, or failed, they stay held and init unpins after it stopped the device): the stack unpins the ring only then (`break-zc-unpin-in-flight`). A kernel pin keeps the frames of the ring out of the allocator even when the stack and the consumer die at once, until init (which holds the MSI device) has stopped the device.
 
 Sums. With the queue in the device ATTACH tells the consumers `offload`: an entry with `TX_SUM` is a TCP segment whose sum the consumer did not complete. The switch writes the sum of the pseudo-header into its copy of the headers (`sums::seed_head`) and asks the device, in the meta descriptor and the first descriptor, to sum the segment (the lengths of the headers, TCP; the sum of the IPv4 header stays the consumer's; `l4_csum_partial` clear, as the reference drivers send it). A frame of a consumer with `TX_SUM` for another consumer or the stack goes the old way and keeps its partial sum. QEMU has no LLQ, so the host tests over the model carry all of this (`routed.rs`, `enawire.rs`, `lib/ena`); what the real device does with the meta descriptor and the seeded sum is for the session of the gate.
+
+## BAR 0 and the instance types
+
+The size of BAR 0 depends on the instance type. init gives the network service a window over the whole of it (`At::BarWhole`, 8 KiB at least), and the driver compares each doorbell the device names for the pair with that window before the first use: a doorbell outside it ends the bring-up with the line `ena: the doorbell NAME at 0x... lies outside the window of BAR 0 (0x... bytes): no network`.
+
+| Instance type | BAR 0 | MSI-X table | Network of stafeto |
+|---|---|---|---|
+| t4g.small | 16 KiB | BAR 0 at 0x2000 | tested |
+| c6g.medium, c6g.large | 16 KiB | BAR 0 at 0x2000 | tested |
+| c6gn.xlarge | 8 KiB | BAR 1 at 0x0 | host tests alone; no run yet |
+
+With the table outside BAR 0 the service says `ena: the MSI-X table is not where the driver writes` and runs the pair on polling, every 500 us. Interrupts on such a type need a window over that BAR, which the service does not get yet (#1347). Other instance types are untested.
+

@@ -8657,8 +8657,8 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
         } else {
             match woke {
                 Woke::Fire => timers::expire(timer::now()),
-                // SAFETY: the measurement holds the process.
                 _ => {
+                    // SAFETY: the measurement holds the process.
                     unsafe { process::end(server, ProcessState::Killed, CAUSE) };
                 }
             }
@@ -10322,12 +10322,11 @@ fn heap_ticks(
         .iter()
         .flatten()
         .all(|t| unsafe { t.as_ref() }.sched.state() == State::Ready);
-    // SAFETY: the receivers are alive, and their budgets with them.
     let inserted = receivers.iter().flatten().all(|t| {
-        unsafe { t.as_ref() }
-            .sched
-            .server()
-            .is_some_and(|s| unsafe { s.as_ref() }.holds_event())
+        // SAFETY: the receivers are alive; only their states are read.
+        let server = unsafe { t.as_ref() }.sched.server();
+        // SAFETY: a budget lives as long as the receiver bound to it.
+        server.is_some_and(|s| unsafe { s.as_ref() }.holds_event())
     });
     cleanup::drain();
     check(woke, "a receiver of the heap's timers did not wake")?;
@@ -12404,18 +12403,21 @@ pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         }
         // Each thread runs in its turn, and its budget ends at the timer's
         // interrupt: it falls to `low`, and its event stands in the heap.
+        // One time for the activations and the stints, so that no
+        // replenishment is due at a tick however long the host stops this CPU.
+        let base = timer::now();
         for t in threads.iter().flatten() {
-            sched::start(*t).map_err(|_| "a thread did not start")?;
+            sched::start_at(*t, base).map_err(|_| "a thread did not start")?;
         }
         for t in threads.iter().flatten() {
             // SAFETY: the scheduler's threads are alive.
-            let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), None) });
+            let picked = sched::locked(|k| unsafe { k.s.pick(base, None) });
             check(
                 matches!(picked, kcore::sched::Decision::Run(r) if r == *t),
                 "a thread did not run",
             )?;
             // 125 us on: past the budget of 100 us, and short of its period.
-            let at = timer::now() + timer::frequency() / 8_000;
+            let at = base + timer::frequency() / 8_000;
             // SAFETY: as above.
             sched::locked(|k| unsafe { k.s.tick(at) });
             // SAFETY: the thread is alive: the test holds its reference.
@@ -13324,8 +13326,12 @@ fn with_spent_client(
         Ok(t) => {
             let result = (|| {
                 crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
-                thread::start(t).map_err(|_| "a thread did not start")?;
-                pick(t)?;
+                // One time for the activation and the stint: the wait that
+                // closes the stint finds the replenishment ahead however long
+                // the host stops this CPU.
+                let base = timer::now();
+                thread::start_at(t, base).map_err(|_| "a thread did not start")?;
+                pick_at(t, base)?;
                 spin(2 * SERVER_C);
                 timer::disarm();
                 body(t, b)
@@ -13746,11 +13752,16 @@ pub fn a_thread_at_63_runs_between_the_firings_of_budgets(_: &Boot) -> Result<()
                 .map_err(|_| "no budget")?;
             budgets[i] = Some(b);
             crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
-            thread::start(t).map_err(|_| "a thread did not start")?;
+        }
+        // One time for the activations and the stints, so that no
+        // replenishment is due at a tick however long the host stops this CPU.
+        let base = timer::now();
+        for t in threads.iter().flatten() {
+            thread::start_at(*t, base).map_err(|_| "a thread did not start")?;
         }
         for t in threads.iter().flatten() {
-            pick(*t)?;
-            let at = timer::now() + timer::frequency() / 8_000;
+            pick_at(*t, base)?;
+            let at = base + timer::frequency() / 8_000;
             // SAFETY: the scheduler's threads are alive; `t` runs.
             sched::locked(|k| unsafe { k.s.tick(at) });
             check(is_demoted(*t), "the budget did not run out")?;
@@ -14454,14 +14465,15 @@ pub fn a_thread_that_ends_with_an_overrun_untold_leaves_it_to_the_next_thread(
         thread::start(rcv).map_err(|_| "a thread did not start")?;
         pick(rcv)?;
         channel::receive(rcv, ch, true).map_err(|_| "the receiver did not wait")?;
-        thread::start(t).map_err(|_| "a thread did not start")?;
-        pick(t)?;
+        let base = timer::now();
+        thread::start_at(t, base).map_err(|_| "a thread did not start")?;
+        pick_at(t, base)?;
         // SAFETY: the test holds the thread, which does not run at EL0.
         unsafe { (&mut (*rcv.as_ptr()).regs.x)[1..12].fill(0) };
         // The thread runs past its budget at a time of the test's own: it is
         // in the background, the overrun asked for its event at once, and the
         // thread runs on at `low`.
-        let at = timer::now() + 4 * SERVER_C;
+        let at = base + 4 * SERVER_C;
         // SAFETY: the scheduler's threads are alive.
         sched::locked(|k| unsafe { k.s.tick(at) });
         pick(t)?;
@@ -14557,9 +14569,10 @@ pub fn the_event_of_a_budget_follows_the_base_of_its_thread(_: &Boot) -> Result<
             .map_err(|_| "no budget")?;
         budget = Some(b);
         crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
-        thread::start(t).map_err(|_| "a thread did not start")?;
-        pick(t)?;
-        let at = timer::now() + 4 * SERVER_C;
+        let now = timer::now();
+        thread::start_at(t, now).map_err(|_| "a thread did not start")?;
+        pick_at(t, now)?;
+        let at = now + 4 * SERVER_C;
         // SAFETY: the scheduler's threads are alive.
         sched::locked(|k| unsafe { k.s.tick(at) });
         // SAFETY: the test holds the thread.
@@ -15720,13 +15733,16 @@ pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
             pick(r)?;
             channel::receive(r, ch, true).map_err(|_| "a receiver did not wait")?;
         }
+        // One time for the activations and the stints, so that no
+        // replenishment is due at a tick however long the host stops this CPU.
+        let base = timer::now();
         for t in threads.iter().flatten() {
-            thread::start(*t).map_err(|_| "a thread did not start")?;
+            thread::start_at(*t, base).map_err(|_| "a thread did not start")?;
         }
         for t in threads.iter().flatten() {
-            pick(*t)?;
+            pick_at(*t, base)?;
             // 125 us on: past the budget of 100 us: the overrun asks for its event.
-            let at = timer::now() + timer::frequency() / 8_000;
+            let at = base + timer::frequency() / 8_000;
             // SAFETY: the scheduler's threads are alive.
             sched::locked(|k| unsafe { k.s.tick(at) });
             check(is_demoted(*t), "the budget did not run out")?;
