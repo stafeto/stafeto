@@ -5046,7 +5046,42 @@ fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// The line of a cargo build that took `took`: the seconds (the wait for cargo's lock of the
+/// target directory among them), the words of the command from the subcommand on, which name the
+/// packages, the features and the profile (none named: `dev`), and in brackets the variables set
+/// for it. None for every other command.
+fn cargo_build_line(cmd: &Command, took: Duration) -> Option<String> {
+    if Path::new(cmd.get_program()).file_stem()? != "cargo" {
+        return None;
+    }
+    let words: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+    if !matches!(words.first()?.as_ref(), "build" | "rustc") {
+        return None;
+    }
+    let set: Vec<String> = cmd
+        .get_envs()
+        .filter_map(|(name, value)| {
+            Some(format!(
+                "{}={}",
+                name.to_string_lossy(),
+                value?.to_string_lossy()
+            ))
+        })
+        .collect();
+    let set = if set.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", set.join(" "))
+    };
+    Some(format!(
+        "== cargo: {:.1} s: {}{set}",
+        took.as_secs_f64(),
+        words.join(" ")
+    ))
+}
+
 fn run_cmd(cmd: &mut Command) -> Result<(), String> {
+    let began = std::time::Instant::now();
     // A job that keeps its output (out.rs) keeps the command's too.
     let status = if out::capturing() {
         let output = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
@@ -5056,6 +5091,9 @@ fn run_cmd(cmd: &mut Command) -> Result<(), String> {
     } else {
         cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?
     };
+    if let Some(line) = cargo_build_line(cmd, began.elapsed()) {
+        println!("{line}");
+    }
     if status.success() {
         Ok(())
     } else {
