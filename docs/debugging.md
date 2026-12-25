@@ -512,6 +512,27 @@ placed at `0x40200000`), while symbols in the ELF are recorded at virtual
 addresses (starting at `0xffffffffc0000000`). Set a breakpoint before the
 MMU is enabled at the physical address: `breakpoint set -a 0x40200000`.
 
+## A running program
+
+The debug image (`cargo xtask debug-image`, `target/boot-debug.img`) holds `gdbstub`, and its process service opens debug sessions. No released image has either. The superuser debugs one program by its PID; gdb on the host talks to `gdbstub` over SSH:
+
+```
+(gdb) set remotetimeout 60
+(gdb) file target/libc-so/programs/busybox-utils
+(gdb) add-symbol-file target/libc-so/libc.so -o 0
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub PID
+```
+
+`file` names the file with symbols of the program that runs; `add-symbol-file` adds `libc.so`, which is linked at the address it runs at. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
+
+Refused: an account that is not the superuser; `gdbstub` itself, its parents and its process group; a program that init started; a program that already has a debugger; a fifth session.
+
+A program that calls `exec` while it is debugged looks to gdb like the end of the old process: gdb reports that it was terminated with SIGKILL, the session is over, and the new image runs on under the same PID. A new session attaches to it.
+
+A program that does not stop, because a CPU does not answer, is reported on the console of gdb, and Ctrl-C asks again.
+
+`cargo xtask debug-probe` runs the whole scenario with a real gdb.
+
 ## Time stamps of the kernel
 
 The kernel feature `stamps` is a debug build: no normal or ci image has it, and
