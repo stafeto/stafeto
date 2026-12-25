@@ -565,7 +565,8 @@ pub(crate) fn with_target<R>(
     Ok(f(block, &native))
 }
 
-struct Critical;
+/// Ends the section its owner began with `posix_sync::enter`.
+pub(crate) struct Critical;
 impl Drop for Critical {
     fn drop(&mut self) {
         posix_sync::leave();
