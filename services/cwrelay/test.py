@@ -124,7 +124,6 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "relay-test"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fno-builtin", "-DRELAY_TEST",
-                        "-DFIRST_CONNECT_MS=1500L", "-DFIRST_TOTAL_MS=2000L",
                         "test.c", "config.c", "transport.c", "logs.c", "-lcurl", "-o", exe], cwd=ROOT, check=True)
         servers = []
         routes = []

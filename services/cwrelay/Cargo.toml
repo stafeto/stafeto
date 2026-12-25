@@ -29,9 +29,6 @@ break-poll-late = ["console-mirror"]
 # Deliberate break of `net-cwrelay` (#1274): a counter goes up as its gain since the last report.
 break-metrics-delta = ["otlp-metrics/break-metrics-delta"]
 break-metrics-sum = ["otlp-metrics/break-metrics-sum"]
-# Deliberate break of `net-cwrelay first` (#1301): the first connection gets a limit that no first
-# handshake fits.
-break-first-limit = []
 # Deliberate break of `net-cwrelay` (#1301): after its third report the loop no longer waits.
 break-busy = []
 

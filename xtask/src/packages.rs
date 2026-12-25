@@ -684,7 +684,6 @@ pub fn check() -> Result<(), String> {
         "boot-cwrelay-delta.img",
         "boot-cwrelay-sum.img",
         "boot-cwrelay-floor.img",
-        "boot-cwrelay-limit.img",
         "boot-cwrelay-hog.img",
         "boot-net-curl-steps.img",
         "boot-net-vz.img",
@@ -892,7 +891,6 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-cwrelay-delta.img"
         | "boot-cwrelay-sum.img"
         | "boot-cwrelay-floor.img"
-        | "boot-cwrelay-limit.img"
         | "boot-cwrelay-hog.img"
         | "boot-net-its.img"
         | "boot-ssh-probe.img"

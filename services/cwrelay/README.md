@@ -54,9 +54,6 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 The credentials of the role live in the memory of the program: never in an argument, a file or a
 log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
 drops the credentials and opens the circuit for 5 minutes after the second one.
-A request over TLS has 4 s to connect and 6 s in total. The first one with each endpoint has 25 s
-and 30 s: it reads the CA bundle and initialises the library on a small share of one CPU. The three
-endpoints share one handle of libcurl, so the bundle is read once.
 The credentials are asked for again 15 minutes before their end. While the metadata service still
 gives out the old ones, they stay in use, and the next ask comes a minute later.
 

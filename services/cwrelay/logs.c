@@ -102,9 +102,8 @@ void flush_logs(struct relay *r, struct logs *q, time_t now, unsigned jitter)
 {
     if (!*r->config.logs || now < 1577836800 || (!q->count && !q->pending) || now < q->due)
         return;
-    /* Longer than a first request may take (transport.c). */
     if (!q->attempts)
-        q->deadline = now + 90;
+        q->deadline = now + 30;
     enum outcome result = REFUSED;
     r->retry_after = 0;
     if (now < q->deadline) {

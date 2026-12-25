@@ -99,9 +99,6 @@ pub enum Kind {
     /// `cwrelay` at level 32 with no budget and a loop that no longer waits (a deliberate break
     /// of the check of its share).
     BreakHog,
-    /// The first connection with a limit that no first handshake fits (the break of
-    /// `net-cwrelay first`).
-    BreakFirst,
     /// The console feed on, and the driver ends with a fault when a client writes the marker
     /// `crash-uart-2` (feature `restart-probe`): init starts it again.
     Restart,
@@ -121,13 +118,12 @@ impl Kind {
             Kind::Restart => "boot-cwrelay-restart.img",
             Kind::BreakFloor => "boot-cwrelay-floor.img",
             Kind::BreakHog => "boot-cwrelay-hog.img",
-            Kind::BreakFirst => "boot-cwrelay-limit.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 12]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 11]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -140,7 +136,6 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakSum,
             Kind::BreakFloor,
             Kind::BreakHog,
-            Kind::BreakFirst,
             Kind::Restart,
         ]
         .map(|kind| {
@@ -154,8 +149,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 | Kind::BreakPoll
                 | Kind::Restart
                 | Kind::BreakDelta
-                | Kind::BreakSum
-                | Kind::BreakFirst => &["table-net-relay", "net-rc"],
+                | Kind::BreakSum => &["table-net-relay", "net-rc"],
                 Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
@@ -169,7 +163,6 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::BreakDelta => &["test-routes", "break-metrics-delta"],
                 Kind::BreakSum => &["test-routes", "break-metrics-sum"],
                 Kind::BreakHog => &["test-routes", "break-busy"],
-                Kind::BreakFirst => &["test-routes", "break-first-limit"],
                 _ => &["test-routes"],
             };
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
@@ -450,13 +443,12 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
-pub const PARTS: [&[&str]; 6] = [
+pub const PARTS: [&[&str]; 5] = [
     &["off", "binary", "early", "plain"],
     &["on"],
     &["slow", "ring", "poll"],
     &["restart", "load"],
     &["boot-log-break", "traced", "delta", "sum"],
-    &["first"],
 ];
 
 /// The boots `boots` of the probe, a job of `ci`.
@@ -478,7 +470,7 @@ fn run(
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|first|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -528,11 +520,6 @@ fn run(
         load::share(machine, k, e, &mirror()?)?;
         load::floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
         load::hog_break(machine, k, e, &of(Kind::BreakHog)?)?;
-    }
-    if wanted("first") {
-        load::first_connection(machine, k, e, &mirror()?)?;
-        load::first_connection_floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
-        load::first_connection_limit_break(machine, k, e, &of(Kind::BreakFirst)?)?;
     }
     if wanted("boot-log-break") {
         boot_log_break(machine, &mirror()?)?;
