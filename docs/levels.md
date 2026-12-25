@@ -208,7 +208,7 @@ The reason is the order the deadlines ask for: the switch has a period of 1 ms a
 
 All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the bound computed for the switch's response on 2026-12-04, 1.58 ms from other terms (budgets of all the services above it spent at once, two CPUs), was neither confirmed nor refuted by them. The current figure is the burst bound of 1,663,560 ns, which misses the deadline of 1 ms ([Conditional response times](#conditional-response-times)).
 
-One CPU under `-icount` (deterministic: the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
+One CPU under `-icount` (the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
 
 | phase | before | after |
 |---|---|---|
@@ -218,6 +218,8 @@ One CPU under `-icount` (deterministic: the guest's clock counts its instruction
 | control (rest again) | 308, 273, 308 | 181, 181, 206 |
 
 The longest response of any period in a run was 950, 820 and 773 us before and 483, 549 and 573 us after; no period was late, and the budget of the switch never ran out in a rest phase. A budget spent once in a phase of load happened in some runs on both sides and was told, without a late period.
+
+The runs of 25 December 2026 (the same probe, QEMU 11.1.2) give figures that depend on the host. On the Apple M4 Pro at commit b0704974e the longest response of a period in the quiet and load phases was 273 to 479 us in seven runs, with no late period. The budget of the switch ran out in the rest phases of one of the seven runs (4 times in the quiet phase, 3 in the control). The three runs with the full phase `aligned` gave 380 to 783 us there. On an arm64 Linux runner of GitHub at commit 57b6f0eaa three runs had rest responses up to 794 us, the budget ran out 15 to 22 times in each rest phase, and the phase `aligned` gave 761 to 904 us, with no late period. The same commit on the Mac had no spend in a rest phase in one run. The gate of the mode `one` refuses a spend in a rest phase, so the probe fails on that runner (#1310). The cause of the difference between the hosts is unknown.
 
 One CPU cannot show the worst case the computation describes: the clients stand at 30 and 31, below the switch, and call the services synchronously, so no service has more than one request in its queue and the switch finds its turn after the request in progress. The phase `aligned` of the probe builds the coincidence on purpose (100 repetitions of 60 threads released together 23 us before a deadline of the switch's timer, the budgets of the RAM file, pipe, terminal and data file services and of the console driver spent in every repetition) and the longest response was 540 to 602 us.
 
