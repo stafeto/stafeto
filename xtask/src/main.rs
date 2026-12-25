@@ -6205,6 +6205,7 @@ fn write_shared_boot_image(
     env: &[(&str, &str)],
     extra: Vec<rootfs::RootFile>,
 ) -> Result<PathBuf, String> {
+    debug_image::keep_to_the_debug_image(name, programs)?;
     if let Some(program) = without_entropy(&root(), programs)? {
         return Err(format!(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"

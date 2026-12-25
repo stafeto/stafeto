@@ -3,7 +3,7 @@
 
 //! The debug image: the image of the SSH server with the program `gdbstub`
 //! and the process service built with the feature `debug`, which opens debug
-//! sessions. No released image holds either (the test below).
+//! sessions. No other image holds either (`keep_to_the_debug_image`).
 //!
 //! `cargo xtask debug-image` builds it.
 
@@ -33,6 +33,25 @@ pub fn programs() -> &'static [ImageProgram] {
     })
 }
 
+/// Fails when an image other than the debug image would hold `gdbstub`, the
+/// program of the probe or the process service with `debug`. Every boot image
+/// is written by `write_shared_boot_image`, which asks here first, so that a
+/// new image is asked too.
+pub fn keep_to_the_debug_image(name: &str, programs: &[ImageProgram]) -> Result<(), String> {
+    if name == IMAGE {
+        return Ok(());
+    }
+    for (_, package, _, features) in programs {
+        let debugger = *package == PROGRAM || *package == TARGET;
+        if debugger || (*package == "posix-process-service" && features.contains(&"debug")) {
+            return Err(format!(
+                "the image {name} holds {package} of the debugger, which {IMAGE} alone may"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn command() -> Result<(), String> {
     crate::local_relibc::refuse()?;
     let image = write_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
@@ -44,59 +63,42 @@ pub fn command() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// What of the debugger a list of programs holds.
-    fn debugger(programs: &[ImageProgram]) -> Vec<String> {
-        let mut found = Vec::new();
-        for (name, package, _, features) in programs {
-            if *package == PROGRAM || *package == TARGET {
-                found.push(format!("{name}: the program"));
-            }
-            if *package == "posix-process-service" && features.contains(&"debug") {
-                found.push(format!("{name}: debug"));
-            }
-        }
-        found
-    }
-
+    /// The writer of boot images itself, asked for the programs of the debug
+    /// image under another name: it refuses before it builds anything.
     #[test]
-    fn no_released_image_holds_gdbstub_or_opens_debug_sessions() {
-        use crate::base_image::{BASE_IMAGE, FULL_IMAGE};
-        let released: [(&str, Vec<ImageProgram>); 13] = [
-            ("BOOT_PROGRAMS", crate::BOOT_PROGRAMS.to_vec()),
-            ("aws layered", crate::aws_program_list(true, false)),
-            ("aws layered timed", crate::aws_program_list(true, true)),
-            ("aws plain", crate::aws_program_list(false, false)),
-            (
-                "aws qemu layered",
-                crate::aws_qemu_program_list(true, false),
-            ),
-            ("aws qemu plain", crate::aws_qemu_program_list(false, false)),
-            ("aws vpn", crate::aws::vpn_image::PROGRAMS.to_vec()),
-            ("base", crate::base_image::programs(BASE_IMAGE).to_vec()),
-            ("full", crate::base_image::programs(FULL_IMAGE).to_vec()),
-            ("memory", crate::base_image::memory_programs().to_vec()),
-            ("shell", crate::shell_programs().to_vec()),
-            ("pi5", crate::pi5::programs().to_vec()),
-            ("pi5 shell net", crate::pi5::shell_net_programs().to_vec()),
+    fn no_other_image_is_written_with_the_debugger() {
+        let service = |features: &'static [&'static str]| {
+            let package = "posix-process-service";
+            [
+                ("entropy", "entropy", 0, &[][..]),
+                (package, package, 0, features),
+            ]
+        };
+        let program = [
+            ("entropy", "entropy", 0, &[][..]),
+            (PROGRAM, PROGRAM, 0, &[][..]),
         ];
-        for (name, programs) in &released {
-            assert_eq!(debugger(programs), Vec::<String>::new(), "{name}");
-            let files = |image| crate::rootfs::files_of(image);
-            for image in [
-                BASE_IMAGE,
-                FULL_IMAGE,
-                "boot-aws.img",
-                crate::net_ssh::IMAGE,
-            ] {
-                assert!(
-                    files(image).iter().all(|f| f.path != "/bin/gdbstub"),
-                    "{image}"
-                );
-            }
+        let target = [
+            ("entropy", "entropy", 0, &[][..]),
+            (TARGET, TARGET, 0, &[][..]),
+        ];
+        for held in [&service(&["debug"])[..], &program, &target, programs()] {
+            let written = crate::write_shared_boot_image(
+                "boot-base.img",
+                held,
+                BOOT_PROFILE,
+                &[],
+                Vec::new(),
+            );
+            let refused = written.unwrap_err();
+            assert!(refused.contains("of the debugger"), "{refused}");
         }
-        // The check sees both, in the image that has them.
-        assert_eq!(debugger(programs()).len(), 3, "{:?}", debugger(programs()));
-        // What the image is written from.
+        assert_eq!(
+            keep_to_the_debug_image("boot-base.img", &service(&[])),
+            Ok(())
+        );
+        assert_eq!(keep_to_the_debug_image(IMAGE, programs()), Ok(()));
+        // What the debug image is written from.
         let system = crate::rootfs::layered(IMAGE).unwrap().system;
         assert!(system.iter().any(|f| f.path == "/bin/gdbstub"));
     }
