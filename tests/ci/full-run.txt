@@ -471,7 +471,6 @@ lane 0: layer-steps break copy-in-loop
 lane 0: layer-steps break hash-in-loop
 lane 0: layer-steps break commit-budgeted
 lane 0: layer-steps break no-quiesce
-lane 0: layer-steps break freeze-admits
 lane 0: layer-steps break stat-in-request
 lane 0: layer-steps break data-in-loop
 lane 0: layer-steps break change-in-loop

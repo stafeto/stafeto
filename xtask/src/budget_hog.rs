@@ -968,9 +968,14 @@ fn host_breaks_rest() -> Result<(), String> {
         "assertion `left == right` failed",
     )?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
-    // The layer service (stafeto#1404): the FREEZE that waits for copies is given up in time, and
-    // FREEZE asks the data service again while a short write closes.
+    // The layer service (stafeto#1404): the FREEZE holds new jobs, the one that waits for copies is
+    // given up in time, and FREEZE asks the data service again while a short write closes.
     for (feature, test, words) in [
+        (
+            "break-layerd-freeze-admits",
+            "queue::tests::a_freeze_held_up_by_writers_quiesces",
+            "assertion failed: quiescing(Some(&freeze), &jobs_only())",
+        ),
         (
             "break-layerd-freeze-patient",
             "queue::tests::a_freeze_that_waits_ten_seconds_for_copies_is_given_up",

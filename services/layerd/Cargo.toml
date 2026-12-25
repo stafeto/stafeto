@@ -274,7 +274,7 @@ break-layerd-hash-in-loop = []
 # for the jobs in flight, so under steady writes the order does not start (`cargo xtask layer-steps
 # breaks`: the probe of the rollback that meets writers fails by its time limit).
 break-layerd-no-quiesce = []
-# A FREEZE that waits for the jobs in flight holds no new job: `a_freeze_held_up_by_writers_quiesces` and the check `quiesce` of `cargo xtask layer-steps` must fail.
+# A FREEZE that waits for the jobs in flight holds no new job: the host test `a_freeze_held_up_by_writers_quiesces` must fail (`cargo xtask budget-breaks`).
 break-layerd-freeze-admits = []
 # A FREEZE that waits for copies up is never given up: `a_freeze_that_waits_ten_seconds_for_copies_is_given_up` must fail.
 break-layerd-freeze-patient = []

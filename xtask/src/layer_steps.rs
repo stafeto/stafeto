@@ -160,7 +160,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 13] = [
+pub const BREAKS: [(&str, bool); 12] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -178,9 +178,6 @@ pub const BREAKS: [(&str, bool); 13] = [
     // No job is held for a ROLLBACK that waits for the jobs in flight: under the steady writes of
     // the last check it does not start, and the probe fails by its time limit (`QUIESCE_CHECK`).
     ("break-layerd-no-quiesce", false),
-    // No job is held for a FREEZE: the service never says it held new jobs for the one the last
-    // check sends beside the writers (stafeto#1404).
-    ("break-layerd-freeze-admits", false),
     // A STAT or an ACCESS of a short path asks the data file service in the step of its request:
     // the limit of the calls of a step (`ratchet`) catches it; the step gate stays quiet.
     ("break-layerd-stat-in-request", false),
@@ -1260,7 +1257,6 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             "break-layerd-hash-in-loop"
                 | "break-layerd-commit-budgeted"
                 | "break-layerd-no-quiesce"
-                | "break-layerd-freeze-admits"
         );
         // The STAT in the step of its request shows without the copy and the seal.
         let ratchet_only = matches!(
@@ -1311,21 +1307,6 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
                 Err(why) if why.contains("held no new job") => {
                     println!(
                         "layer-steps breaks: {feature} is caught: the service held no new job for the rollback in {seconds} s"
-                    );
-                }
-                other => {
-                    return Err(format!(
-                        "layer-steps breaks: {feature} passed the check {QUIESCE_CHECK:?}: {other:?}"
-                    ));
-                }
-            }
-            continue;
-        }
-        if feature == "break-layerd-freeze-admits" {
-            match read_lines(&output.lines) {
-                Err(why) if why.contains(QUIESCE_CHECK) || why.contains("for the freeze") => {
-                    println!(
-                        "layer-steps breaks: {feature} is caught by the freeze beside the writers ({why}) in {seconds} s"
                     );
                 }
                 other => {
