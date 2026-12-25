@@ -381,10 +381,9 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
 /// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
 /// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
 /// that is up.
-fn slept_ns(cpus: u8) -> Option<u64> {
+fn slept_ns(cpus: u64) -> Option<u64> {
     let (sleep, up, _) = read_cpus();
-    let up_mask = u8::try_from((1u32 << up.clamp(1, 8)) - 1).unwrap_or(u8::MAX);
-    let (mask, _) = table::on_cpus(cpus, up_mask);
+    let (mask, _) = table::on_cpus(cpus, abi::first_cpus(up.max(1)));
     let mut read = false;
     let mut idle_us = 0u64;
     for (n, cpu) in sleep[..up].iter().enumerate() {
@@ -1032,7 +1031,7 @@ impl Init {
                 }
             }
         }
-        for cpu in 0..8 {
+        for cpu in 0..u64::from(u64::BITS) {
             let Ok(info) = sys::cpu_info(cpu) else {
                 break;
             };

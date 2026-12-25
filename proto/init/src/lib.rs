@@ -190,7 +190,7 @@ pub const SERIALS: u16 = 15;
 
 /// The version of the protocol, in the header of each request. Version 2:
 /// BUDGET (number 13).
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The methods of init with their numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,9 +252,10 @@ impl Method {
 /// | 28 | ceiling |
 /// | 29 | priority of the first thread |
 /// | 30 | root: 0 or 1 |
-/// | 31 | CPU mask of the record |
+/// | 31 | 0 |
 /// | 32..48 | the program's name in the boot image |
 /// | 48..56 | the level `free` of the record (process_create x2), 0 for the ceiling |
+/// | 56..64 | CPU mask of the record (`abi::first_cpus`) |
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Adoption {
     pub ticket: u64,
@@ -265,7 +266,7 @@ pub struct Adoption {
     pub root: bool,
     /// The CPUs of the record (kernel spec 13.4): init has cut the mask of
     /// the table to the CPUs that are up.
-    pub cpus: u8,
+    pub cpus: u64,
     pub program: Name,
     /// The level a thread of the process with no budget works at most (the
     /// record's `free`), 0 for the ceiling.
@@ -278,13 +279,14 @@ impl Adoption {
         w.u64(self.ticket)?;
         w.u64(self.quota)?;
         w.u32(self.handle_limit)?;
-        w.bytes(&[self.ceiling, self.priority, u8::from(self.root), self.cpus])?;
+        w.bytes(&[self.ceiling, self.priority, u8::from(self.root), 0])?;
         w.name(Some(self.program))?;
-        w.u64(u64::from(self.free))
+        w.u64(u64::from(self.free))?;
+        w.u64(self.cpus)
     }
 
     /// BAD_SIZE unless `bytes` hold status 0 and the fields in their
-    /// layout, with a root byte of 0 or 1, a name and a `free` up to the
+    /// layout, with a root byte of 0 or 1, a zero byte 31, a name and a `free` up to the
     /// ceiling.
     pub fn read(bytes: &[u8]) -> Result<Adoption, Status> {
         let mut r = Reader::new(bytes);
@@ -293,11 +295,12 @@ impl Adoption {
         }
         let (ticket, quota, handle_limit) = (r.u64()?, r.u64()?, r.u32()?);
         let b = r.bytes(4)?;
-        if b[2] > 1 {
+        if b[2] > 1 || b[3] != 0 {
             return Err(Status::BadSize);
         }
         let program = r.name()?.ok_or(Status::BadSize)?;
         let free = r.u64()?;
+        let cpus = r.u64()?;
         r.finish()?;
         if free > u64::from(b[0]) {
             return Err(Status::BadSize);
@@ -309,7 +312,7 @@ impl Adoption {
             ceiling: b[0],
             priority: b[1],
             root: b[2] == 1,
-            cpus: b[3],
+            cpus,
             program,
             free: free as u8,
         })
@@ -1474,21 +1477,24 @@ mod tests {
             ceiling: 31,
             priority: 30,
             root: true,
-            cpus: 0b0011,
+            cpus: 1 << 63 | 0b0011,
             program: name("posix-abi-probe").unwrap(),
             free: 30,
         };
         let mut w = Writer::new();
         adoption.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 56);
+        assert_eq!(w.as_bytes().len(), 64);
         assert_eq!(Adoption::read(w.as_bytes()), Ok(adoption));
         let mut bad = w.as_bytes().to_vec();
         bad[30] = 2;
         assert_eq!(Adoption::read(&bad), Err(Status::BadSize));
+        let mut byte = w.as_bytes().to_vec();
+        byte[31] = 3;
+        assert_eq!(Adoption::read(&byte), Err(Status::BadSize));
         let mut refusal = w.as_bytes().to_vec();
         refusal[0] = 1;
         assert_eq!(Adoption::read(&refusal), Err(Status::BadSize));
-        assert_eq!(Adoption::read(&w.as_bytes()[..55]), Err(Status::BadSize));
+        assert_eq!(Adoption::read(&w.as_bytes()[..63]), Err(Status::BadSize));
         let mut above = w.as_bytes().to_vec();
         above[48] = 32;
         assert_eq!(Adoption::read(&above), Err(Status::BadSize));
@@ -2162,9 +2168,9 @@ mod tests {
         assert_eq!(Method::from_number(13), Some(Method::Budget));
         assert_eq!(Method::from_number(14), Some(Method::Shutdown));
         assert_eq!(Method::from_number(15), None);
-        assert_eq!(Method::Ready.header().bytes(), [12, 0, 2, 0, 0, 0, 0, 0]);
-        assert_eq!(VERSION, 2);
-        assert_eq!(Method::Start.header().bytes(), [1, 0, 2, 0, 0, 0, 0, 0]);
+        assert_eq!(Method::Ready.header().bytes(), [12, 0, 3, 0, 0, 0, 0, 0]);
+        assert_eq!(VERSION, 3);
+        assert_eq!(Method::Start.header().bytes(), [1, 0, 3, 0, 0, 0, 0, 0]);
         assert_eq!(START_PIECE_MAX, 952);
     }
 }

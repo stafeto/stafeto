@@ -76,7 +76,7 @@ const fn on_cpu_0(table: [Record; 10]) -> [Record; 10] {
 /// xtask net-trace`) the network service gets a resource with KSTATS under
 /// the name `trace`, with which it dumps the rings of the kernel; no other
 /// image has it.
-const fn with_launcher<const N: usize>(table: &[Record], cpus: u8) -> [Record; N] {
+const fn with_launcher<const N: usize>(table: &[Record], cpus: u64) -> [Record; N] {
     assert!(table.len() == N);
     let mut out = [table[0]; N];
     let mut at = 0;

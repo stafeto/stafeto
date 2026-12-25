@@ -247,7 +247,7 @@ pub mod sporadic;
 /// its root with Register. Version 21: the deadline of a timer armed with
 /// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
 /// gone.
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -1005,7 +1005,7 @@ pub struct Create {
     pub ceiling: u8,
     pub priority: u8,
     pub root: bool,
-    pub cpus: u8,
+    pub cpus: u64,
     pub ticket: u64,
     /// The name the record shows (`name_of` of its program), zeros for
     /// none.
@@ -1019,10 +1019,11 @@ impl Create {
     pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
         w.u64(self.quota)?;
         w.u32(self.handle_limit)?;
-        w.bytes(&[self.ceiling, self.priority, u8::from(self.root), self.cpus])?;
+        w.bytes(&[self.ceiling, self.priority, u8::from(self.root), 0])?;
         w.u64(self.ticket)?;
         w.bytes(&self.name)?;
-        w.u64(u64::from(self.free))
+        w.u64(u64::from(self.free))?;
+        w.u64(self.cpus)
     }
 
     /// BAD_SIZE out of the layout; a ceiling or priority past 63, a
@@ -1035,9 +1036,15 @@ impl Create {
         let mut name = [0; NAME_LEN];
         name.copy_from_slice(r.bytes(NAME_LEN)?);
         let free = r.u64()?;
+        let cpus = r.u64()?;
         r.finish()?;
         let (ceiling, priority) = (b[0], b[1]);
-        if ceiling > 63 || priority == 0 || priority > ceiling || b[2] > 1 || free > ceiling.into()
+        if ceiling > 63
+            || priority == 0
+            || priority > ceiling
+            || b[2] > 1
+            || b[3] != 0
+            || free > ceiling.into()
         {
             return Err(Status::BadSize);
         }
@@ -1047,7 +1054,7 @@ impl Create {
             ceiling,
             priority,
             root: b[2] == 1,
-            cpus: b[3],
+            cpus,
             ticket,
             name,
             free: free as u8,
@@ -2269,18 +2276,21 @@ mod tests {
             ceiling: 31,
             priority: 30,
             root: true,
-            cpus: 0b0011,
+            cpus: 1 << 63 | 0b0011,
             ticket: 0x1234,
             name: name_of(b"/bin/busybox-probe"),
             free: 30,
         };
         let mut w = Writer::new();
         create.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 48);
+        assert_eq!(w.as_bytes().len(), 56);
         assert_eq!(Create::read(Reader::new(w.as_bytes())), Ok(create));
         let mut above = w.as_bytes().to_vec();
         above[40] = 32;
         assert_eq!(Create::read(Reader::new(&above)), Err(Status::BadSize));
+        let mut byte = w.as_bytes().to_vec();
+        byte[15] = 3;
+        assert_eq!(Create::read(Reader::new(&byte)), Err(Status::BadSize));
         for (ceiling, priority, root) in [(64, 30, 0), (31, 32, 0), (31, 0, 0), (31, 30, 2)] {
             let mut w = Writer::new();
             w.u64(4096).unwrap();
@@ -2288,6 +2298,8 @@ mod tests {
             w.bytes(&[ceiling, priority, root, 0]).unwrap();
             w.u64(0).unwrap();
             w.bytes(&[0; NAME_LEN]).unwrap();
+            w.u64(0).unwrap();
+            w.u64(0).unwrap();
             assert_eq!(
                 Create::read(Reader::new(w.as_bytes())),
                 Err(Status::BadSize),
@@ -2466,7 +2478,7 @@ mod tests {
         assert_eq!(Method::TakeRoot as u16, 44);
         assert!(METHODS.contains(&44));
         assert!(METHODS.iter().all(|&m| m < 64));
-        assert_eq!(VERSION, 21);
+        assert_eq!(VERSION, 22);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2536,7 +2548,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 21);
+        assert_eq!(VERSION, 22);
     }
 
     #[test]
