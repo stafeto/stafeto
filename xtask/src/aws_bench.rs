@@ -65,6 +65,7 @@ fn linux_server_script(
     minutes: u64,
     mtu: Option<u32>,
     cores: Option<u32>,
+    connections: u32,
 ) -> String {
     // With `--cores` the number of workers and their CPUs are said outright: one for each core,
     // each on its own.
@@ -86,7 +87,7 @@ cat > /etc/nginx/nginx.conf <<'CONF'
 user nginx;
 @WORKERS@
 pid /run/nginx.pid;
-events { use epoll; worker_connections 512; accept_mutex off; multi_accept off; }
+events { use epoll; worker_connections @WCONN@; accept_mutex off; multi_accept off; }
 http {
   include /etc/nginx/mime.types;
   default_type application/octet-stream;
@@ -108,6 +109,25 @@ echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
 sleep 7200
 "##
     .replace("@WORKERS@", &workers)
+    // A worker counts its listening sockets among its connections, and a service starts with a
+    // limit of 1024 open files: the settings of the runs at 64 stay as they were, and a load of
+    // many connections gets room for both.
+    .replace(
+        "@WCONN@",
+        if connections <= 256 {
+            "512"
+        } else {
+            "2048"
+        },
+    )
+    .replace(
+        "pid /run/nginx.pid;",
+        if connections <= 256 {
+            "pid /run/nginx.pid;"
+        } else {
+            "pid /run/nginx.pid;\nworker_rlimit_nofile 4096;"
+        },
+    )
     .replace("@STAFETO@", stafeto)
     .replace("@SPORT@", &port.to_string())
     .replace("@PATH@", path)
@@ -1741,6 +1761,7 @@ fn run_pair(
                 lifetime * 60,
                 setup.linux_mtu,
                 setup.cores,
+                setup.connections,
             ),
         )
         .map_err(|e| e.to_string())?;
@@ -2367,7 +2388,7 @@ mod tests {
                 } else {
                     "root /etc/nginx/bench;"
                 }));
-                let linux = linux_server_script("server", 8080, &run.path, 180, None, None);
+                let linux = linux_server_script("server", 8080, &run.path, 180, None, None, 64);
                 assert!(linux.contains(&format!("http://server:8080/{kib}k.bin")));
                 let script = client_script(
                     "192.168.100.201",
@@ -2412,9 +2433,9 @@ mod tests {
 
     #[test]
     fn a_run_on_cores_places_both_servers_and_keeps_the_busy_time_of_each_cpu() {
-        let linux = linux_server_script("server", 8080, "/index.html", 180, None, Some(4));
+        let linux = linux_server_script("server", 8080, "/index.html", 180, None, Some(4), 64);
         assert!(linux.contains("worker_processes 4;\nworker_cpu_affinity auto;"));
-        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None);
+        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None, 64);
         assert!(auto.contains("worker_processes auto;"));
         let client = client_script(
             "a",
@@ -2461,7 +2482,12 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux = linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500), None);
+        let linux =
+            linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500), None, 64);
+        let many = linux_server_script("10.0.0.201", 80, "/index.html", 180, None, None, 1024);
+        assert!(many.contains("worker_connections 2048;"));
+        assert!(many.contains("\nworker_rlimit_nofile 4096;\n"));
+        assert!(linux.contains("worker_connections 512;"));
         assert!(linux.contains("http://10.0.0.201:8080/index.html"));
         assert!(!linux.contains('@'));
         let counters = "TCP_COUNTERS='TcpRetransSegs TcpExtTCPTimeouts TcpExtTCPLossProbes'";
