@@ -2119,6 +2119,10 @@ impl Driver<'_> {
         };
         let (targets, count) =
             netd::resolv::neighbours(lease.address, lease.prefix, lease.gateway, &lease.servers);
+        #[cfg(feature = "switch-response")]
+        if self.asked == 0 {
+            switch::RENEWAL.open(now_ns(), switch::budget_overruns().unwrap_or(0));
+        }
         let sent = self
             .inst
             .device
@@ -2487,6 +2491,9 @@ impl Driver<'_> {
         self.response_seen = (seq, dropped, overruns);
         let drops = dropped.wrapping_sub(before);
         let spent = overruns.wrapping_sub(ran_out);
+        // A window still open ends with this report's count.
+        switch::RENEWAL.close(overruns);
+        let (renewals, renewal_spent) = switch::RENEWAL.take();
         for kind in 0..KINDS {
             let snap = switch::RESPONSE.take(kind);
             let mut head = Line::new();
@@ -2501,6 +2508,9 @@ impl Driver<'_> {
             if kind == netd::response::TIMER {
                 let mut text = Line::new();
                 netd::response::spent_text(spent, &snap, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+                let mut text = Line::new();
+                netd::response::renewals_text(renewals, renewal_spent, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
             if kind == netd::response::STEP {
@@ -2541,6 +2551,8 @@ impl Driver<'_> {
         // The report is output of the main thread through the console driver, which stands above
         // the switch: the periods that end in the next 100 ms are the report's doing.
         switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
+        // Every phase of the probe then holds a renewal, at a place the report knows.
+        self.neighbours_at = now_ns().saturating_add(netd::renewal::AFTER_REPORT_NS);
     }
 
     /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the

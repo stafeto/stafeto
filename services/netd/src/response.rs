@@ -451,6 +451,16 @@ pub fn spent_text(spent: u64, snap: &Snapshot, out: &mut impl Write) {
     );
 }
 
+/// The line of the renewals of the neighbour entries since the last report and of the overruns
+/// their windows hold (`netd::renewal`), after the same prefix: `timer renewals N renewalspent M`.
+pub fn renewals_text(renewals: u32, spent: u64, out: &mut impl Write) {
+    let _ = write!(
+        out,
+        "{} renewals {renewals} renewalspent {spent}",
+        NAMES[TIMER]
+    );
+}
+
 /// The line of the longest step in the thread's own time, after the same prefix: `step own max T
 /// over N` (T in ticks of the counter, N the steps over `STEP_LIMIT_TICKS`).
 pub fn own_text(max_ticks: u64, over: u32, out: &mut impl Write) {

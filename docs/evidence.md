@@ -164,8 +164,9 @@ The periodic thread of the network switch above the services answers within its 
 
 - Claimed in: [docs/levels.md](levels.md), "What was measured in QEMU".
 - **The probe fails at present**: [#1310](https://github.com/stafeto/stafeto/issues/1310).
-- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.
+- Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window), the other runs measure.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
+- Break: `break-switch-rest-load` (`cargo xtask switch-response break-rest-load`). A step of 450 us once a second at rest spends the budget outside a renewal's window.
 - Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).
 
 | What | Number | Date | Machine | Source |

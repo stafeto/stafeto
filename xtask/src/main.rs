@@ -15870,6 +15870,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("switch-probe", || {
             fast_switch::probe(fast_switch::Scenario::Frames)
         }),
+        // The rest gate of `switch-response one` names an overrun outside a renewal's window.
+        job(
+            "switch-response break-rest-load",
+            switch_response::rest_load_break,
+        ),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
     // boots take about 22 minutes on a host and 55 on a runner of the CI, so a single job would
@@ -19724,6 +19729,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-udp-whole-ignored",
     "netd/steps",
     "netd/switch-response",
+    "netd/break-switch-rest-load",
     "netd/switch-stamps",
     "netd/switch-stamps-short",
     "netd/switch-budget-state",
