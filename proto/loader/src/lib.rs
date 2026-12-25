@@ -1077,6 +1077,12 @@ pub const DYNAMIC: u32 = 2;
 /// `Start.random` holds the 16 bytes of AT_RANDOM (`set_random`): the
 /// auxiliary vector gives their address, `RANDOM_AT`.
 pub const RANDOM: u32 = 4;
+/// The caller may not read the program's file: the program leaves no core,
+/// which would hold its read-only data.
+pub const UNREADABLE: u32 = 8;
+/// The program's soft RLIMIT_CORE is above 0: the start maps the room of the
+/// dump.
+pub const CORE_DUMPS: u32 = 16;
 /// The pairs of the auxiliary vector the start may fill.
 pub const AUXV_PAIRS: usize = 10;
 /// The bytes of the header.
