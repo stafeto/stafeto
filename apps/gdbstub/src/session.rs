@@ -7,7 +7,7 @@
 use crate::target::Stub;
 use crate::{Kernel, event};
 use abi::Error;
-use gdbproto::{Server, Stop, Target};
+use gdbproto::{Registers, Server, Stop, Target};
 
 pub struct Session<K> {
     server: Server,
@@ -35,13 +35,99 @@ fn stop<K: Kernel>(kernel: &mut K) -> Result<(), Error> {
     done
 }
 
+/// Why a started program did not get to its entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAtEntry {
+    /// It ended on the way.
+    Ended,
+    /// It faulted, or met a breakpoint of its own.
+    Faulted,
+    /// The time for it is over.
+    Late,
+    /// The kernel refused a call of the session.
+    Refused(Error),
+}
+
+/// Runs a program that stands before its first instruction up to `entry`, and
+/// leaves it stopped there. `release` takes off the stop that held it before
+/// the session did; `wait` waits for a notice of the kernel, and says false
+/// when the time is over. One that does not get there is ended while the
+/// session still holds it: with the session closed it would run.
+pub fn run_to_entry<K: Kernel>(
+    stub: &mut Stub<K>,
+    entry: u64,
+    release: impl FnOnce(),
+    wait: impl FnMut() -> bool,
+) -> Result<(), NotAtEntry> {
+    let done = up_to_entry(stub, entry, release, wait);
+    if done.is_err() && !cfg!(feature = "break-gdbstub-entry-leaves") {
+        let _ = stub.kernel.kill();
+    }
+    done
+}
+
+fn up_to_entry<K: Kernel>(
+    stub: &mut Stub<K>,
+    entry: u64,
+    release: impl FnOnce(),
+    mut wait: impl FnMut() -> bool,
+) -> Result<(), NotAtEntry> {
+    stop(&mut stub.kernel).map_err(NotAtEntry::Refused)?;
+    release();
+    stub.insert_breakpoint(entry)
+        .map_err(|_| NotAtEntry::Faulted)?;
+    stub.kernel.resume(0, 0).map_err(NotAtEntry::Refused)?;
+    loop {
+        if !wait() {
+            return Err(NotAtEntry::Late);
+        }
+        // A notice with no event says nothing.
+        let Ok(event) = stub.kernel.event() else {
+            continue;
+        };
+        match event.kind {
+            abi::DEBUG_EVENT_NONE => {}
+            abi::DEBUG_EVENT_THREAD_EXIT => {
+                stub.kernel.resume(0, 0).map_err(NotAtEntry::Refused)?;
+            }
+            abi::DEBUG_EVENT_FAULT => break,
+            _ => return Err(NotAtEntry::Ended),
+        }
+    }
+    stop(&mut stub.kernel).map_err(NotAtEntry::Refused)?;
+    let event = stub.kernel.event().map_err(NotAtEntry::Refused)?;
+    let mut registers = Registers::default();
+    stub.registers(event.thread, &mut registers)
+        .map_err(|_| NotAtEntry::Faulted)?;
+    if registers.pc != entry {
+        return Err(NotAtEntry::Faulted);
+    }
+    stub.remove_breakpoint(entry)
+        .map_err(|_| NotAtEntry::Faulted)
+}
+
 impl<K: Kernel> Session<K> {
     /// Stops the process of `stub` and waits for the debugger.
     pub fn attach(mut stub: Stub<K>) -> Result<Self, Error> {
-        stop(&mut stub.kernel)?;
-        let thread = stub.thread_after(None).ok_or(Error::BadState)?;
+        let thread =
+            stop(&mut stub.kernel).and_then(|()| stub.thread_after(None).ok_or(Error::BadState));
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                // As in `run_to_entry`: ended before the session closes.
+                if stub.started {
+                    let _ = stub.kernel.kill();
+                }
+                return Err(error);
+            }
+        };
+        let first = if stub.started {
+            Stop::Trap { thread }
+        } else {
+            Stop::Interrupted { thread }
+        };
         Ok(Self {
-            server: Server::new(Stop::Interrupted { thread }),
+            server: Server::new(first),
             stub,
         })
     }
@@ -122,9 +208,19 @@ impl<K: Kernel> Session<K> {
         self.server.stopped(stopped, &mut self.stub, link);
     }
 
-    /// The line to the debugger is lost: the program is left to run on.
+    /// The line to the debugger is lost: the program is left to run on. One
+    /// that the stub started and the debugger never let run ends with it.
     pub fn hang_up(&mut self) {
+        if !self.done() && self.ends_with_the_line() {
+            let _ = self.stub.kernel.kill();
+        }
         self.server.hang_up(&mut self.stub);
+    }
+
+    /// Whether a lost line ends the program: the stub started it, and the
+    /// debugger has not let it run.
+    pub fn ends_with_the_line(&self) -> bool {
+        self.stub.started && !self.stub.resumed && !cfg!(feature = "break-gdbstub-start-runs-on")
     }
 
     pub fn done(&self) -> bool {

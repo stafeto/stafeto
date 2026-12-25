@@ -422,10 +422,12 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 27] = [
+const NET_NAMED: [&str; 29] = [
     "debug-probe ends",
+    "debug-probe lldb",
     "debug-probe refusals",
     "debug-probe session",
+    "debug-probe start",
     "debug-serial",
     "layer-cli",
     "layer-cli breaks",
@@ -800,6 +802,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("debug-probe refusals", 40),
     ("debug-probe session", 40),
     ("debug-probe ends", 110),
+    ("debug-probe lldb", 60),
+    ("debug-probe start", 90),
     ("debug-serial", 110),
     ("debug rule breaks", 60),
     ("fast-switch-kill", 66),
@@ -3193,6 +3197,8 @@ mod tests {
                 "debug-probe refusals",
                 "debug-probe session",
                 "debug-probe ends",
+                "debug-probe lldb",
+                "debug-probe start",
                 "debug-serial",
                 "net-wget",
                 "net-ntp",

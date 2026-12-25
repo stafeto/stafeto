@@ -36,30 +36,6 @@ pub fn gives_up(bytes: &[u8], packets: u64) -> bool {
             .any(|&b| b == GIVE_UP)
 }
 
-/// The command line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Options {
-    pub pid: u32,
-    pub serial: bool,
-    /// The idle limit in seconds.
-    pub idle: u64,
-}
-
-/// `[--serial] [--idle SECONDS] PID`.
-pub fn parse<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Options> {
-    let mut serial = false;
-    let mut idle = IDLE_SECONDS;
-    let pid = loop {
-        match words.next()? {
-            "--serial" => serial = true,
-            "--idle" => idle = words.next()?.parse().ok()?,
-            word => break word.parse().ok()?,
-        }
-    };
-    let whole = words.next().is_none() && (1..=IDLE_MAX_SECONDS).contains(&idle);
-    whole.then_some(Options { pid, serial, idle })
-}
-
 /// relibc's `struct termios`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,36 +204,6 @@ mod device {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn options(line: &str) -> Option<Options> {
-        parse(line.split_whitespace())
-    }
-
-    #[test]
-    fn the_command_line_names_the_program_and_the_line() {
-        let is = |serial, idle| {
-            Some(Options {
-                pid: 42,
-                serial,
-                idle,
-            })
-        };
-        assert_eq!(options("42"), is(false, IDLE_SECONDS));
-        assert_eq!(options("--serial 42"), is(true, IDLE_SECONDS));
-        assert_eq!(options("--serial --idle 5 42"), is(true, 5));
-        assert_eq!(options("--idle 86400 42"), is(false, IDLE_MAX_SECONDS));
-        for wrong in [
-            "",
-            "--serial",
-            "42 43",
-            "--idle 0 42",
-            "--idle 86401 42",
-            "--serial --idle x 42",
-            "--other 42",
-        ] {
-            assert_eq!(options(wrong), None, "{wrong:?}");
-        }
-    }
 
     #[test]
     fn the_raw_mode_passes_every_byte() {

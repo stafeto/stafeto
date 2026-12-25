@@ -2,6 +2,7 @@
 # of the full run 51809313393 of 25 December 2026. A row that run does not hold keeps its earlier
 # value.
 # The rows of debug breaks 1 to 7 are estimates from the unit that held them as one.
+# The rows of debug-probe, debug-serial and debug rule breaks are estimates: no run holds them yet.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 117	smp 4 test breaks
 93	layer-steps break datafs-walk-whole-tree
@@ -479,3 +480,10 @@
 23	shell level
 48	suspend continuation
 30	posix-threads rest
+40	debug-probe refusals
+40	debug-probe session
+110	debug-probe ends
+60	debug-probe lldb
+90	debug-probe start
+110	debug-serial
+60	host: debug rule breaks

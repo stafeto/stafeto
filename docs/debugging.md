@@ -533,9 +533,69 @@ A program that does not stop, because a CPU does not answer, is reported on the 
 
 Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside two spinning threads on one CPU it takes 12 to 13 s, of which the SSH login alone (`ssh GUEST true`) takes 7 to 8 s.
 
-`cargo xtask debug-probe` runs the whole scenario with a real gdb, in three parts that `cargo xtask debug-probe refusals`, `session` and `ends` run one by one.
+`cargo xtask debug-probe` runs the whole scenario with a real gdb and a real lldb, in five parts that `cargo xtask debug-probe refusals`, `session`, `ends`, `lldb` and `start` run one by one.
 
 A program that stands with no packets from the debugger for 30 minutes is let go: `gdbstub` takes its breakpoints out, the program runs on and `gdbstub` ends with status 1. That includes a breakpoint at which a person thinks for 30 minutes. `--idle SECONDS` (1 to 86400) sets the limit; time in which the program runs does not count.
+
+### A program started under the debugger
+
+```
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub -- PROGRAM ARGS
+```
+
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+
+Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
+
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+
+### With lldb
+
+lldb starts no relay of its own, so give it a local port. With `ncat`:
+
+```
+ncat -l 127.0.0.1 2345 --sh-exec 'ssh ACCOUNT@GUEST doas gdbstub PID'
+```
+
+```
+(lldb) settings set plugin.process.gdb-remote.packet-timeout 60
+(lldb) target create target/libc-so/programs/busybox-utils
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) target modules load --file target/libc-so/programs/busybox-utils --slide 0
+```
+
+Without `target modules load` a breakpoint resolves and is not put into the program. The `lldb` part of the probe runs this session through a relay of its own with the lldb of Xcode on macOS (lldb-2103); ci on Ubuntu installs lldb 23. The `ncat` line was tried by hand on macOS.
+
+### With VS Code
+
+The C/C++ extension drives gdb. This `launch.json` attaches to a running program of the guest:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "stafeto: attach",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/libc-so/programs/busybox-utils",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb-multiarch",
+      "customLaunchSetupCommands": [
+        { "text": "set remotetimeout 60" },
+        { "text": "file ${workspaceFolder}/target/libc-so/programs/busybox-utils" },
+        { "text": "add-symbol-file ${workspaceFolder}/target/libc-so/libc.so -o 0" },
+        { "text": "target remote | ssh ACCOUNT@GUEST doas gdbstub ${input:pid}" }
+      ],
+      "launchCompleteCommand": "None"
+    }
+  ],
+  "inputs": [{ "id": "pid", "type": "promptString", "description": "PID in the guest" }]
+}
+```
+
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
 
 ### Over a serial line
 

@@ -826,7 +826,7 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
 /// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
 /// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
 /// must fail, words of its failure.
-const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
     (
         "break-debug-any-uid",
         "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
@@ -862,11 +862,21 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
         "debug::tests::four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them",
         "assertion `left == right` failed",
     ),
+    (
+        "break-debug-stop-at-image",
+        "debug::tests::a_marked_image_stands_once_and_an_unmarked_one_never",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-stop-orphan",
+        "debug::tests::a_marked_image_of_an_orphaned_group_runs",
+        "assertion `left == right` failed",
+    ),
 ];
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 4] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -886,6 +896,16 @@ const SERIAL_BREAKS: [(&str, &str, &str); 4] = [
         "gdbstub",
         "break-serial-idle",
         "serial::tests::the_limit_counts_only_while_the_program_stands",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-start-runs-on",
+        "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-entry-leaves",
+        "tests::a_program_that_does_not_get_to_its_entry_says_why",
     ),
 ];
 
