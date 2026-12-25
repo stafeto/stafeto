@@ -1700,11 +1700,11 @@ fn process_create_checks_its_arguments() -> Outcome {
         )
     });
     // The shares and the CPU mask (x6-x8) are values too: one share alone
-    // or one above the system's, and a mask above the byte, fail with
+    // or one above the system's, fail with
     // INVALID_ARGS alone; a mask with a CPU the caller lacks, ACCESS_DENIED.
     let up = sys::cpu_info(0).map_err(|_| "CPU info failed")?;
     check(
-        up.allowed == (1 << up.cpus) - 1,
+        up.allowed == abi::first_cpus(up.cpus as usize),
         "init is not on every CPU that is up",
     )?;
     let shares = [(1, 0), (0, 1), (1025, 1), (1, 8193)]
@@ -1715,15 +1715,12 @@ fn process_create_checks_its_arguments() -> Outcome {
                 Error::InvalidArgs.code(),
             )
         });
-    let masks = x0_alone::<N>(
-        &[page, 16, 20, 0, 0, 0, 0, 0, 0x100],
-        Error::InvalidArgs.code(),
-    ) && (up.cpus >= 8
-        // With 8 CPUs up the byte of the mask names no CPU the caller lacks.
-        || x0_alone::<N>(
-            &[page, 16, 20, 0, 0, 0, 0, 0, 1 << up.cpus],
+    let masks = [1 << up.cpus, 0x100, 1 << 63].into_iter().all(|x8| {
+        x0_alone::<N>(
+            &[page, 16, 20, 0, 0, 0, 0, 0, x8],
             Error::AccessDenied.code(),
-        ));
+        )
+    });
     check(
         shares && masks,
         "a bad share or CPU mask did not fail with its error alone",

@@ -66,7 +66,7 @@ pub struct Look<'a> {
     /// "silent service" or "console driver".
     pub role: &'a str,
     /// The CPUs the record asks for (a mask).
-    pub cpus: u8,
+    pub cpus: u64,
     /// Init's clock and the lateness of the expiry, on the line of the silent service.
     pub moment: Option<Moment>,
     /// None when init holds no handle to the thread or the call failed.
@@ -86,7 +86,7 @@ pub struct CpuSleep {
 }
 
 /// The CPUs whose sleep the line of a silent service tells.
-pub const DIAG_CPUS: usize = 8;
+pub const DIAG_CPUS: usize = 32;
 
 /// What init noted at the first miss of a service, when it sent the nudge: its own clock and what
 /// each CPU counted then. The line of the silence tells the sleep of each CPU since.

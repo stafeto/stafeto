@@ -58,7 +58,7 @@ pub const FRAME_NETD_PPM: u64 = 225_000;
 
 /// The CPUs of the display driver and the compositor: CPU 1 where there is
 /// one (the switch thread of the network service has a budget on CPU 0).
-pub const SCREEN_CPUS: u8 = 0b0010;
+pub const SCREEN_CPUS: u64 = 0b0010;
 
 /// The network service of this image.
 pub const NETD: Record = Record {

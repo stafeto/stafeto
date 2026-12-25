@@ -1336,18 +1336,40 @@ const BUILD: &str = match option_env!("STAFETO_COMMIT") {
     Some(commit) => commit,
     None => "dev",
 };
-const _: () = assert!(BUILD.len() < UTS);
+
+/// What stands before the build name in every program that holds `uname`: xtask finds it in a
+/// finished image and reads the name after it (`build_name_of` in xtask/src/main.rs, which writes
+/// the same bytes).
+const BUILD_MARK: &str = "stafeto-build=";
+const _: () = assert!(BUILD_MARK.len() + BUILD.len() < UTS);
+
+/// `BUILD_MARK`, then `BUILD`, then zeroes.
+static MARKED_BUILD: [u8; UTS] = {
+    let mut out = [0; UTS];
+    let mut i = 0;
+    while i < BUILD_MARK.len() + BUILD.len() {
+        out[i] = if i < BUILD_MARK.len() {
+            BUILD_MARK.as_bytes()[i]
+        } else {
+            BUILD.as_bytes()[i - BUILD_MARK.len()]
+        };
+        i += 1;
+    }
+    out
+};
 
 /// # Safety
 /// `out` is writable for a struct utsname.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stafeto_uname(out: *mut [[u8; UTS]; 6]) -> c_int {
     let mut fields = [[0u8; UTS]; 6];
+    // Read through the marked bytes, so that the mark stays in the program that holds them.
+    let marked = core::hint::black_box(&MARKED_BUILD);
     for (field, text) in fields.iter_mut().zip([
         &b"stafeto"[..],
         b"stafeto",
         RELEASE.as_bytes(),
-        BUILD.as_bytes(),
+        &marked[BUILD_MARK.len()..BUILD_MARK.len() + BUILD.len()],
         b"aarch64",
         b"",
     ]) {

@@ -48,6 +48,9 @@ mod entry_calls;
 #[cfg(not(feature = "cancel-input"))]
 mod futex;
 #[cfg(not(feature = "cancel-input"))]
+#[path = "gap.rs"]
+mod gap;
+#[cfg(not(feature = "cancel-input"))]
 mod guard;
 #[cfg(not(feature = "cancel-input"))]
 mod heap_lock;
@@ -620,6 +623,7 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
     }
     if !cfg!(feature = "rounds-first")
         && (!relink::run()
+            || !gap::run()
             || !blocks::run()
             || !heap_lock::run()
             || !long::run(parent)

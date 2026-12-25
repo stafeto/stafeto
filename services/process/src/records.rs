@@ -207,7 +207,7 @@ pub struct Record<P> {
     /// the record of init's table for a process init knows, and the
     /// parent's for a child of fork or spawn; exec keeps it. Every process
     /// the service makes gets it explicitly, so that it stays inside it.
-    pub cpus: u8,
+    pub cpus: u64,
     /// The index of its parent's record while the parent lives.
     pub parent_index: Option<u16>,
     /// Whether it counts in `Numbers::links` of its group: its parent is
