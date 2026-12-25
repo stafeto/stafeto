@@ -2421,6 +2421,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-kept.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
+    "boot-posix-procs-fork-stop.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3309,6 +3310,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-kept.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
+        | "boot-posix-procs-fork-stop.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -4702,6 +4704,7 @@ mod tests {
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
                 "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
                 "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
+                "boot-posix-procs-fork-stop.img" => &crate::POSIX_FORK_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }

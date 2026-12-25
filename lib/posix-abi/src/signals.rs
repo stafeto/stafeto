@@ -1614,17 +1614,18 @@ static PARKING: [AtomicU64; crate::relibc::PLACES] =
 const LOOK_AGAIN_NS: u64 = 1_000_000;
 
 /// Stops every other thread of the process for an exec or a fork (spec 2,
-/// 3.2 step 1). A thread with its entry of signals is asked for
-/// it and parks there, outside every critical section of the layer, so it
-/// holds no lock of the layer; one that waits in the kernel outside a
-/// critical section counts as stopped, since its entry, asked for, comes
-/// before any code of its own runs again. A thread that has no entry yet
-/// (made, its start not done) parks in `attach` once it has one; one made
-/// and not started, and one that ended, count as stopped. The stopper
-/// looks at the table under its lock, again whenever a thread parks and
-/// every LOOK_AGAIN_NS, until all others are stopped. A thread that finds
-/// another stopper at work parks first. The process's signals wait on its
-/// page meanwhile. The caller has every signal blocked.
+/// 3.2 step 1). A thread with its entry of signals is asked for it before
+/// its state is read, and parks there, outside every critical section of
+/// the layer, so it holds no lock of the layer. After the request only a
+/// thread that waits for a reply still counts as stopped without parking,
+/// outside a critical section: its entry, asked for, comes before any code
+/// of its own runs again. A thread that has no entry yet (made, its start
+/// not done) parks in `attach` once it has one; one made and not started,
+/// and one that ended, count as stopped. The stopper looks at the table
+/// under its lock, again whenever a thread parks and every LOOK_AGAIN_NS,
+/// until all others are stopped. A thread that finds another stopper at
+/// work parks first. The process's signals wait on its page meanwhile. The
+/// caller has every signal blocked.
 pub(crate) fn stop_others() -> Result<(), i32> {
     use rt::abi::ThreadState;
     let level = own().base_level.load(Ordering::Relaxed) as u8;
@@ -1663,6 +1664,22 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 return;
             }
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
+            // The request for the entry comes before every look at the thread:
+            // one that runs on another CPU could take a lock of the layer
+            // between the look and the request, and the stop would count it
+            // quiet (#1289). Deliberate breakage `break-fork-late-ask`: the
+            // request comes after the looks.
+            let ask = |asked: &mut u64| {
+                if block.flags.load(Ordering::SeqCst) & flag::SIGNALS_READY != 0
+                    && *asked & 1 << index == 0
+                {
+                    *asked |= 1 << index;
+                    let _ = sys::thread_upcall_request(&thread);
+                }
+            };
+            if !cfg!(feature = "break-fork-late-ask") {
+                ask(&mut asked);
+            }
             let seen = core::cell::Cell::new(0u64);
             let (state, parked) = stop_barrier::observe(
                 || match sys::thread_info(&thread).map(|info| info.state) {
@@ -1693,9 +1710,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 other = true;
                 return;
             }
-            if asked & 1 << index == 0 {
-                asked |= 1 << index;
-                let _ = sys::thread_upcall_request(&thread);
+            #[cfg(feature = "change-probe")]
+            probe_stop_window(core::ptr::from_ref(block) as usize);
+            if cfg!(feature = "break-fork-late-ask") {
+                ask(&mut asked);
             }
             let page = crate::process::page();
             let holds_process = block.process.load(Ordering::SeqCst)
@@ -1743,6 +1761,66 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     // The stopper's channel lives as long as the stop.
     core::mem::forget(channel);
     Ok(())
+}
+
+#[cfg(feature = "change-probe")]
+static STOP_WINDOW_BLOCK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "change-probe")]
+static STOP_WINDOW_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's block, for `arm_stop_window`.
+#[cfg(feature = "change-probe")]
+pub fn probe_block() -> usize {
+    own() as *const Block as usize
+}
+
+/// The next stop of the process calls `hook` once, between its look at the
+/// thread of `block` and what it decides from that look.
+#[cfg(feature = "change-probe")]
+pub fn arm_stop_window(block: usize, hook: extern "C" fn()) {
+    STOP_WINDOW_HOOK.store(hook as usize, Ordering::SeqCst);
+    STOP_WINDOW_BLOCK.store(block, Ordering::SeqCst);
+}
+
+/// Holds the lock of the table of actions for `ns` nanoseconds, asleep in
+/// its section, and sets `held` once the lock is taken. A fork takes this
+/// lock nowhere, a `sigaction` in its child takes it.
+#[cfg(feature = "change-probe")]
+pub fn probe_hold_actions_for(held: &core::sync::atomic::AtomicU32, ns: u64) {
+    let _guard = ACTIONS_LOCK.lock();
+    held.store(1, Ordering::SeqCst);
+    probe_sleep(ns);
+}
+
+/// Waits `ns` nanoseconds in the kernel: a holder of a raising lock that
+/// spins would keep its CPU from the services a fork calls.
+#[cfg(feature = "change-probe")]
+pub(crate) fn probe_sleep(ns: u64) {
+    let Ok(channel) = sys::channel_create_wait(1) else {
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, 1) else {
+        return;
+    };
+    let end = rt::time::ticks_to_ns(rt::time::now()) + ns;
+    let _ = sys::timer_set(&timer, end);
+    // An entry ends the receive: the wait goes on after it.
+    while !rt::time::reached(end) {
+        let _ = sys::receive(&channel);
+    }
+}
+
+#[cfg(feature = "change-probe")]
+fn probe_stop_window(block: usize) {
+    if STOP_WINDOW_BLOCK
+        .compare_exchange(block, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        // SAFETY: only `arm_stop_window` stores a value here, such a function.
+        let hook: extern "C" fn() =
+            unsafe { core::mem::transmute(STOP_WINDOW_HOOK.load(Ordering::SeqCst)) };
+        hook();
+    }
 }
 
 /// The signals of a forked child (spec 2, 3.2): no stop is on, no pending
