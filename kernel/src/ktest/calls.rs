@@ -6555,6 +6555,8 @@ struct CodeWatch {
     mapped: usize,
     early: usize,
     calls: usize,
+    /// Calls that made frames coherent inside a section of OBJ.
+    held: usize,
 }
 
 static CODE: Lock<CodeWatch> = Lock::new(CodeWatch {
@@ -6564,14 +6566,22 @@ static CODE: Lock<CodeWatch> = Lock::new(CodeWatch {
     mapped: 0,
     early: 0,
     calls: 0,
+    held: 0,
 });
+
+/// What a test does at the next coherence of code outside OBJ
+/// (`at_next_sync`).
+static SYNC_ACTION: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 /// The instruction cache was made coherent for `frames`
 /// (testpoint::code_synced).
+#[inline(never)]
 pub fn code_synced(frames: &[u64]) {
     let mut w = CODE.lock();
     if w.on {
         w.calls += 1;
+        w.held += usize::from(crate::obj::held());
         for &f in frames {
             if w.count < w.synced.len() {
                 let i = w.count;
@@ -6580,6 +6590,48 @@ pub fn code_synced(frames: &[u64]) {
             }
         }
     }
+    drop(w);
+    if !crate::obj::held() {
+        let action = SYNC_ACTION.swap(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+        if !action.is_null() {
+            // SAFETY: `at_next_sync` keeps the closure it points to until its
+            // body returns, and the swap takes it once.
+            unsafe { (*action.cast::<&mut dyn FnMut()>())() }
+        }
+    }
+}
+
+/// Runs `body`; `action` runs at its first coherence of code that is outside
+/// a section of OBJ.
+pub fn at_next_sync<R>(mut action: &mut dyn FnMut(), body: impl FnOnce() -> R) -> R {
+    SYNC_ACTION.store(
+        (&raw mut action).cast(),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    let result = body();
+    SYNC_ACTION.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+    result
+}
+
+/// How many of the watched calls that made frames coherent ran inside a
+/// section of OBJ.
+pub fn code_synced_under_obj() -> usize {
+    CODE.lock().held
+}
+
+/// Starts or ends the watch of the coherence of code.
+pub fn code_watch(on: bool) {
+    let mut w = CODE.lock();
+    w.on = on;
+    w.count = 0;
+    w.calls = 0;
+    w.held = 0;
+}
+
+/// Whether the watch saw `frame` made coherent.
+pub fn code_synced_has(frame: u64) -> bool {
+    let w = CODE.lock();
+    w.synced[..w.count].contains(&frame)
 }
 
 /// Descriptors that let a program execute `frames` were written
@@ -6618,6 +6670,7 @@ pub fn exec_mapping_syncs_the_instruction_cache(_: &Boot) -> Result<(), &'static
             mapped: 0,
             early: 0,
             calls: 0,
+            held: 0,
         };
         let result = map_whole(c, own, code, 12, USER_VA, Access::ReadExec)
             .and_then(|()| map_whole(c, own, data, 3, data_va, Access::ReadWrite))
@@ -15942,7 +15995,7 @@ impl Chains {
         // SAFETY: the scheduler's threads are alive; `t` runs.
         sched::locked(|k| unsafe { k.s.tick(at) });
         check(is_demoted(t), "the budget did not run out")?;
-        pick(t)
+        pick_at(t, at)
     }
 
     fn send(t: NonNull<Thread>, c: NonNull<Channel>) -> Result<(), &'static str> {

@@ -272,6 +272,15 @@ impl<T: Copy> Maps<T> {
         })
     }
 
+    /// Whether the mapping at `index`, if one is there, holds `va`: O(1),
+    /// for an index that an earlier section found.
+    pub fn holds_at(&self, index: usize, va: u64) -> bool {
+        self.entries.get(index).is_some_and(|m| {
+            m.as_ref()
+                .is_some_and(|m| va.wrapping_sub(m.start) < u64::from(m.pages) << crate::PAGE_SHIFT)
+        })
+    }
+
     /// Marks the mapping at `index` busy while a long call works on it, or
     /// idle once the call ended.
     pub fn set_busy(&mut self, index: usize, busy: bool) {

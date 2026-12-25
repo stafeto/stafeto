@@ -1,6 +1,7 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: that
 # of the full run 51809313393 of 25 December 2026. A row that run does not hold keeps its earlier
 # value.
+# The rows of debug breaks 1 to 7 are estimates from the unit that held them as one.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 117	smp 4 test breaks
 69	layer-steps break datafs-walk-whole-tree
@@ -431,22 +432,28 @@
 83	net-boot-timeline
 210	lpi gate
 221	net-ntp
-68	core-probe
+109	core-probe
 39	cmd queue break
 350	net-ntp breaks
 103	posix-procs free
-37	posix-procs kept-break
+59	posix-procs kept-break
 68	quota refund
-35	smp 4 stacks
-252	watchdog breaks
+79	smp 4 stacks
+312	watchdog breaks
 300	watchdog probe
-1	budget-hog
+2	budget-hog
 332	core-probe breaks
-353	debug breaks
-80	data-posix atomic-break
+96	data-posix atomic-break
 533	data-posix crash
-74	layer-posix copyfull
+81	layer-posix copyfull
 182	layer-posix copyfull breaks
+130	debug breaks 1
+130	debug breaks 2
+130	debug breaks 3
+130	debug breaks 4
+130	debug breaks 5
+130	debug breaks 6
+80	debug breaks 7
 236	kernel: pi5-feed
 110	kernel: pi5-feed breaks
 24	kernel: pi5-rp1
