@@ -211,6 +211,7 @@ feature kcore/break-kani-retire
 feature kcore/break-kani-reuse
 feature kcore/break-kani-transfer
 feature wdog/break-hang
+feature xtask/break-rta-late-event
 feature xtask/break-rta-no-merge
 
 [unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
@@ -255,7 +256,6 @@ feature kernel/break-detail-sys-out
 feature kernel/break-detail-tick
 feature layer-posix-probe/break-gone-since
 feature layer-posix-probe/break-session-swept-once
-feature loader/break-tls-library-base
 feature pc-capture/break-tail-short
 feature pc-capture/break-timeline-tail
 feature posix-abi/break-create-waits-child
