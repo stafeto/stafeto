@@ -791,6 +791,13 @@ static int vz_child(void) {
     __atomic_store_n(&vz_workers_go, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&vz_workers_leave, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&vz_hold, 1, __ATOMIC_RELEASE);
+    /* Process 0 lives until the others have ended, so that the image of the
+     * program stays in the table of images however far apart the spawns are:
+     * process 0 pays for it and the others never do. */
+    while (result == 0 && strcmp(argv_seen[2], "0") == 0 && access(VZ "/release", F_OK) != 0) {
+        struct timespec delay = {0, 10000000};
+        nanosleep(&delay, NULL);
+    }
     return result;
 }
 
@@ -832,7 +839,10 @@ static int vz_volley(int per_directory) {
     unsigned long long longest = 0;
     int probe = open("/tmp/probe", O_RDWR);
     VZ_CHECK(probe >= 0);
-    for (int p = 0; p < VZ_PROCESSES; p++) {
+    /* Process 0 last: it stays until it is released. */
+    for (int n = 1; n <= VZ_PROCESSES; n++) {
+        int p = n % VZ_PROCESSES;
+        if (p == 0) VZ_CHECK(vz_create(VZ "/release") == 0);
         int status = 0;
         VZ_CHECK(waitpid(children[p], &status, 0) == children[p]);
         if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
@@ -848,6 +858,7 @@ static int vz_volley(int per_directory) {
         if (numbers[1] > most_restarts) most_restarts = numbers[1];
         if (ticks_of_process > longest) longest = ticks_of_process;
     }
+    VZ_CHECK(unlink(VZ "/release") == 0);
     VZ_CHECK(close(probe) == 0);
     unsigned long long ticks = files_volley_ticks() - begin;
     files_volley_stop();

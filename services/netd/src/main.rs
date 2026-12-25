@@ -168,7 +168,22 @@ pub(crate) const BACK: u64 = 256;
 const MAP: u64 = 512;
 /// The step that answers one parked wait that cannot block (`netd::zero`).
 const ZERO: u64 = 1024;
-const STEP_BITS: u64 = RX | RX1 | TX | CLEANUP | WAKE | SWEEP | RESOLV | RETURN | BACK | MAP | ZERO;
+/// A step of the census of connections (`netd::census`).
+const CENSUS: u64 = 2048;
+/// The steps, in the order they take turns in.
+const STEP_ORDER: [u64; 12] = [
+    RX, RX1, TX, WAKE, ZERO, CLEANUP, SWEEP, RESOLV, RETURN, BACK, MAP, CENSUS,
+];
+/// Every bit of a step: a bit missing from the order would be told to itself for ever.
+const STEP_BITS: u64 = {
+    let mut bits = 0;
+    let mut i = 0;
+    while i < STEP_ORDER.len() {
+        bits |= STEP_ORDER[i];
+        i += 1;
+    }
+    bits
+};
 /// The label of the service's timer.
 const TIMER_LABEL: u64 = 1;
 /// The label of the sweep's timer on the switch thread's channel.
@@ -317,7 +332,20 @@ fn stats(r: &mut Request<'_>) -> Answer {
         return Answer::Status(Status::BadSize);
     }
     let (present, start_ns, t) = netd::wirestats::WIRE.read();
+    let [listen, established, syn_received, close_wait, time_wait] =
+        netd::census::CONNECTIONS.total();
     let stats = proto_net::Stats {
+        connections: Some(proto_net::Connections {
+            listen,
+            established,
+            syn_received,
+            close_wait,
+            time_wait,
+            flows: switch::INNER
+                .stats
+                .flows
+                .load(core::sync::atomic::Ordering::Relaxed),
+        }),
         present,
         start_ns,
         rx_bytes: t.rx_bytes,
@@ -362,7 +390,7 @@ fn main(_: u64) -> u64 {
     // The time budgets of the switch and the stack instances (init's table); each thread is
     // bound to its own before it starts.
     let budgets = budgets::Budgets::take(&mut s);
-    #[cfg(feature = "switch-response")]
+    #[cfg(any(feature = "switch-response", feature = "demand-record"))]
     if let Some(budget) = budgets.switch() {
         switch::BUDGET.store(budget.raw().0, core::sync::atomic::Ordering::Relaxed);
     }
@@ -1414,6 +1442,8 @@ struct Driver<'a> {
     own_said: bool,
     /// The bits of the notifications to itself that are on their way.
     told: u64,
+    /// The walk of this instance's connections for STATS.
+    census: netd::census::Census,
     /// The steps in a row, and the steps put off for a request that waits in the queue. The
     /// bits put off stay in `told`, so that neither the stack nor the switch tells them again.
     yielding: netd::gates::Yielding,
@@ -1536,6 +1566,7 @@ impl<'a> Driver<'a> {
             second: None,
             own_said: false,
             told: 0,
+            census: netd::census::Census::new(),
             yielding: netd::gates::Yielding::new(),
             yield_seen: [0; 3],
             bell: netd::ring::Hold::new(),
@@ -1714,6 +1745,30 @@ impl Driver<'_> {
         }
         profile::count(Counter::Refused);
         false
+    }
+
+    /// A walk of the census starts when one is due (`netd::census`).
+    fn start_census(&mut self, now: u64) {
+        if self.census.due(now) && !self.tell(CENSUS) {
+            self.census.cancel();
+        }
+    }
+
+    /// One portion of the census; the counts are published when the walk is complete.
+    fn census_step(&mut self) {
+        let done = {
+            let (net, stack) = (&self.inst.net, &mut self.inst.stack);
+            self.census
+                .step(netd::places::SOCKETS_MAX, |i| net.census_state(stack, i))
+        };
+        match done {
+            Some(counts) => netd::census::CONNECTIONS.publish(self.index, counts),
+            None => {
+                if self.census.walking() && !self.tell(CENSUS) {
+                    self.census.cancel();
+                }
+            }
+        }
     }
 
     /// Asks the loop for a step of the stack.
@@ -2119,6 +2174,10 @@ impl Driver<'_> {
         };
         let (targets, count) =
             netd::resolv::neighbours(lease.address, lease.prefix, lease.gateway, &lease.servers);
+        #[cfg(feature = "switch-response")]
+        if self.asked == 0 {
+            switch::RENEWAL.open(now_ns(), switch::budget_overruns().unwrap_or(0));
+        }
         let sent = self
             .inst
             .device
@@ -2463,6 +2522,58 @@ impl Driver<'_> {
         self.report_queues();
     }
 
+    /// The record of the switch's activations (`netd::demand`), one step for each read of
+    /// BUFFERED: the first read opens the window, the second ends it, and the third says what the
+    /// sliding windows of each width of `WIDTHS_US` hold, in ticks of the counter. The sums hold
+    /// the stack for a long turn, so the third read comes after the load.
+    #[cfg(feature = "demand-record")]
+    fn report_demand(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let record = &switch::DEMAND;
+        if record.arm() {
+            rt::println!("netd: demand on");
+            return;
+        }
+        if record.on() {
+            let (len, _) = record.freeze();
+            rt::println!("netd: demand off with {len} records");
+            return;
+        }
+        let (len, dropped) = record.freeze();
+        let records = record.records();
+        let ns_per_mtick = rt::time::ticks_to_ns(1_000_000).max(1);
+        let span = match (records.first(), records.last()) {
+            (Some(first), Some(last)) => last.block - first.wake,
+            _ => 0,
+        };
+        rt::println!(
+            "netd: demand records {len} dropped {dropped} span {span} ns_per_mtick {ns_per_mtick}"
+        );
+        for width_us in netd::demand::WIDTHS_US {
+            let w = netd::demand::windows(records, width_us * 1_000_000_000 / ns_per_mtick);
+            rt::println!(
+                "netd: demand window {width_us} by_begin {} inside {} count {}",
+                w.by_begin,
+                w.inside,
+                w.count
+            );
+        }
+        let cut = records.iter().filter(|a| a.flags & netd::demand::CUT != 0);
+        rt::println!(
+            "netd: demand largest {} cut {} cut_sum {} longest {}",
+            records.iter().map(|a| a.charged).max().unwrap_or(0),
+            cut.clone().count(),
+            cut.map(|a| u64::from(a.charged)).sum::<u64>(),
+            records.iter().map(|a| a.block - a.wake).max().unwrap_or(0)
+        );
+        rt::println!(
+            "netd: demand own {} all {} cost {}",
+            switch::DEMAND_OWN.load(Relaxed),
+            switch::DEMAND_ALL.load(Relaxed),
+            switch::DEMAND_COST.load(Relaxed)
+        );
+    }
+
     /// The report of the response of the switch thread's periods since the last report
     /// (`netd::response`), said when a request asks for the totals (`GETOPT BUFFERED`, which
     /// `posix-net stat` makes): for each kind of period a head line and the rows of the histogram,
@@ -2487,6 +2598,9 @@ impl Driver<'_> {
         self.response_seen = (seq, dropped, overruns);
         let drops = dropped.wrapping_sub(before);
         let spent = overruns.wrapping_sub(ran_out);
+        // A window still open ends with this report's count.
+        switch::RENEWAL.close(overruns);
+        let (renewals, renewal_spent) = switch::RENEWAL.take();
         for kind in 0..KINDS {
             let snap = switch::RESPONSE.take(kind);
             let mut head = Line::new();
@@ -2501,6 +2615,9 @@ impl Driver<'_> {
             if kind == netd::response::TIMER {
                 let mut text = Line::new();
                 netd::response::spent_text(spent, &snap, &mut text);
+                rt::println!("netd: switch response seq {seq} {}", text.text());
+                let mut text = Line::new();
+                netd::response::renewals_text(renewals, renewal_spent, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
             if kind == netd::response::STEP {
@@ -2541,6 +2658,8 @@ impl Driver<'_> {
         // The report is output of the main thread through the console driver, which stands above
         // the switch: the periods that end in the next 100 ms are the report's doing.
         switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
+        // Every phase of the probe then holds a renewal, at a place the report knows.
+        self.neighbours_at = now_ns().saturating_add(netd::renewal::AFTER_REPORT_NS);
     }
 
     /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the
@@ -3206,13 +3325,10 @@ impl Driver<'_> {
                 // One step at a time: the first bit in this order, and the
                 // others are told again, so that a request waits for the
                 // step that is on.
-                let order = [
-                    RX, RX1, TX, WAKE, ZERO, CLEANUP, SWEEP, RESOLV, RETURN, BACK, MAP,
-                ];
-                let at =
-                    netd::ring::next_bit(&order, n.bits & STEP_BITS, self.last_step).unwrap_or(0);
+                let at = netd::ring::next_bit(&STEP_ORDER, n.bits & STEP_BITS, self.last_step)
+                    .unwrap_or(0);
                 self.last_step = at;
-                let bit = order[at];
+                let bit = STEP_ORDER[at];
                 let rest = n.bits & STEP_BITS & !bit;
                 self.told &= !bit;
                 if rest != 0 && sys::notify(&self.notify, rest).is_err() {
@@ -3262,6 +3378,10 @@ impl Driver<'_> {
                         if left || self.inst.net.zero_waiting() {
                             self.tell(WAKE);
                         }
+                    }
+                    CENSUS => {
+                        rt::service::step_own();
+                        self.census_step();
                     }
                     ZERO => {
                         rt::service::step_own();
@@ -3406,9 +3526,11 @@ impl Service<0> for Driver<'_> {
         // one of the notifications in the queue and no request. The steps put off stay in
         // `told` and have no slot.
         let own = u64::from(self.told & !self.yielding.owed() & STEP_BITS != 0);
-        let owed = self.yielding.after(now_ns(), || queued(notify, own));
+        let now = now_ns();
+        let owed = self.yielding.after(now, || queued(notify, own));
         self.count_yielding();
         self.tell_owed(owed);
+        self.start_census(now);
     }
 
     fn between_requests(&mut self) {
@@ -3425,13 +3547,16 @@ impl Service<0> for Driver<'_> {
             feature = "profile",
             feature = "probe",
             feature = "trace",
-            feature = "switch-response"
+            feature = "switch-response",
+            feature = "demand-record"
         ))]
         if core::mem::take(&mut self.inst.net.profile_due) {
             #[cfg(feature = "probe")]
             self.report_frames();
             #[cfg(feature = "switch-response")]
             self.report_response();
+            #[cfg(feature = "demand-record")]
+            self.report_demand();
             #[cfg(feature = "switch-stamps")]
             self.report_stamps();
             #[cfg(feature = "profile")]

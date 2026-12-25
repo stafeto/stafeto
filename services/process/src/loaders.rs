@@ -21,7 +21,11 @@ use proto_process::{Credentials, NO_ID, RECORDS, SPAWN_RESETIDS};
 /// quotas (5c): the objects of the pages of its records (8 of 32 pages),
 /// the data and stacks of its loaders (16 of 6 pages) and room for the
 /// tables of its mappings.
-pub const RESERVE: u64 = 384 * 4096;
+pub const RESERVE: u64 = 384 * 4096 + DEBUG;
+#[cfg(feature = "debug")]
+const DEBUG: u64 = crate::debug::RESERVE;
+#[cfg(not(feature = "debug"))]
+const DEBUG: u64 = 0;
 
 /// Whether a child of `quota` bytes fits the pool: the service's quota
 /// left (`free`) keeps RESERVE after it.

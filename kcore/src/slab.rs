@@ -181,10 +181,11 @@ pub struct PageLog {
     inline: [Option<NonNull<u8>>; INLINE_PAGES],
     /// The newest list page, which links to the one before it.
     list: Option<NonNull<ListPage>>,
-    /// Pool pages written down.
-    pages: usize,
+    /// Pool pages written down. The frames of the machine number fewer
+    /// than 2^32, and the log lies in the object of its payer.
+    pages: u32,
     /// List pages.
-    list_pages: usize,
+    list_pages: u32,
 }
 
 impl PageLog {
@@ -200,22 +201,23 @@ impl PageLog {
 
     /// Pool pages written down, list pages not counted.
     pub fn pages(&self) -> usize {
-        self.pages
+        self.pages as usize
     }
 
     /// List pages.
     pub fn list_pages(&self) -> usize {
-        self.list_pages
+        self.list_pages as usize
     }
 
     /// Whether the address of the next page needs a new list page.
     fn needs_list_page(&self) -> bool {
-        self.pages >= INLINE_PAGES && self.pages - INLINE_PAGES == self.list_pages * LIST_ENTRIES
+        self.pages() >= INLINE_PAGES
+            && self.pages() - INLINE_PAGES == self.list_pages() * LIST_ENTRIES
     }
 
     /// Addresses in the newest list page.
     fn in_list(&self) -> usize {
-        self.pages.saturating_sub(INLINE_PAGES) - (self.list_pages - 1) * LIST_ENTRIES
+        self.pages().saturating_sub(INLINE_PAGES) - (self.list_pages() - 1) * LIST_ENTRIES
     }
 
     /// Makes `page` the newest list page.
@@ -234,8 +236,8 @@ impl PageLog {
 
     /// Writes `page` down; a list page is there when one is needed.
     fn record(&mut self, page: NonNull<u8>) {
-        if self.pages < INLINE_PAGES {
-            self.inline[self.pages] = Some(page);
+        if self.pages() < INLINE_PAGES {
+            self.inline[self.pages()] = Some(page);
         } else {
             let list = self.list.must("a list page for the address");
             let i = self.in_list();
@@ -263,7 +265,7 @@ impl PageLog {
             }
         }
         self.pages = self.pages.checked_sub(1)?;
-        self.inline[self.pages].take()
+        self.inline[self.pages()].take()
     }
 
     /// Gives back up to `n` pages through `free`, newest first: pool pages,

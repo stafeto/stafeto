@@ -146,6 +146,10 @@ fn snapshot(cpus: usize) -> Snapshot {
             rx_dropped: 5,
             tx_dropped: 6,
         }),
+        connections: Some(Connections {
+            states: [2, 3, 0, 1, 4],
+            flows: 9,
+        }),
         ..Snapshot::default()
     };
     for cpu in &mut s.cpus[..cpus] {
@@ -216,6 +220,24 @@ fn names_units_kinds_labels_and_starts() {
     );
     check("stafeto.thread.count{}", "{thread}", "gauge", 0, 5.0);
     check("system.uptime{}", "s", "gauge", 0, 100.0);
+    for (state, count) in [
+        ("listen", 2.0),
+        ("established", 3.0),
+        ("syn_received", 0.0),
+        ("close_wait", 1.0),
+        ("time_wait", 4.0),
+    ] {
+        check(
+            &format!(
+                "system.network.connection.count{{network.transport=tcp,network.connection.state={state}}}"
+            ),
+            "{connection}",
+            "gauge",
+            0,
+            count,
+        );
+    }
+    check("stafeto.network.flow.count{}", "{flow}", "gauge", 0, 9.0);
     for (name, unit, device, rx, tx) in [
         (
             "system.network.io",
@@ -250,8 +272,8 @@ fn names_units_kinds_labels_and_starts() {
         }
     }
     check("cwrelay.source_errors{}", "", "gauge", 0, 14.0);
-    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1 and 6 of the wire.
-    assert_eq!(got.len(), 35);
+    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections and 1 of the flows.
+    assert_eq!(got.len(), 41);
     let rm = inner(&body, 1).remove(0);
     let resource = inner(&rm, 1).remove(0);
     let labels: Vec<String> = inner(&resource, 1).iter().map(|p| label(p)).collect();

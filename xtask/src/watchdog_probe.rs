@@ -118,7 +118,21 @@ fn unarmed_panic_powers_off() -> Result<(), String> {
 fn off_powers_off(variant: Option<Variant>) -> Result<(), String> {
     let (mut cmd, kernel) = machine(variant, "boot-wdog-off.img", &OFF)?;
     cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, BOOT_TIMEOUT, None, &kernel.elf)?;
+    // A reset in place of the power off boots the same image again, for ever: the second end
+    // ends the run.
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let again = run
+        .expect_times(qemu::SYSTEM_OFF_LINE, 2, BOOT_TIMEOUT)
+        .is_ok();
+    let o = if again {
+        run.stop()
+    } else {
+        run.exit_within(BOOT_TIMEOUT)
+    };
+    symbolize::backtrace(&o.lines, &kernel.elf);
+    if again {
+        return Err("INIT_END_OFF after the arming reset the machine: a second boot".into());
+    }
     qemu::expect_system_off(&o)?;
     println!("watchdog: INIT_END_OFF after the arming powers off");
     Ok(())

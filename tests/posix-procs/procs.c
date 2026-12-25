@@ -3664,6 +3664,7 @@ static int role(const char *name) {
 #if NAMES_PROBE
     if (strcmp(name, "forkstop") == 0) return fork_stop_role();
     if (strcmp(name, "deferredstop") == 0) return deferred_stop_role();
+    if (strcmp(name, "forklock") == 0) return fork_lock_role();
     if (strcmp(name, "names") == 0) return names_role();
 #endif
     if (strcmp(name, "stepfork") == 0) return steps_fork();
@@ -4468,6 +4469,7 @@ static void forks(void) {
 #if NAMES_PROBE
     run_role("/bin/procs-child", "forkstop", NULL);
     run_role("/bin/procs-child", "deferredstop", NULL);
+    run_role("/bin/procs-child", "forklock", NULL);
 #endif
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);

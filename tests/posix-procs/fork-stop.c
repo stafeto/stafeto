@@ -55,6 +55,62 @@ static void *stop_waiter(void *arg) {
     return NULL;
 }
 
+/* The role forklock: a thread calls on a file lock and its reply comes late,
+ * once the stop has looked at it (the hooks of posix-abi). It takes the lock
+ * of the files while the fork copies, unless the stop waits for its call to
+ * end; the child uses its descriptors. */
+extern void stafeto_probe_late_reply(void);
+extern void stafeto_probe_take_late_reply(void);
+static sem_t lock_ready;
+static int lock_fd = -1, lock_result = -1;
+
+static void *lock_caller(void *arg) {
+    (void)arg;
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = 1};
+    stafeto_probe_late_reply();
+    sem_post(&lock_ready);
+    lock_result = fcntl(lock_fd, F_SETLK, &lock);
+    return NULL;
+}
+
+/* The child's status within 5 s, or 1 after its kill. */
+static int fork_stop_wait(pid_t child, int *status) {
+    unsigned long long end = stop_ms() + 5000;
+    pid_t done;
+    while ((done = waitpid(child, status, WNOHANG)) == 0 && stop_ms() < end) pause_ms(10);
+    if (done == child) return 0;
+    kill(child, SIGKILL);
+    waitpid(child, status, 0);
+    return 1;
+}
+
+static int fork_lock_role(void) {
+    int bad = 0, status = -1;
+    pthread_t caller;
+    sem_init(&lock_ready, 0, 0);
+    lock_fd = open("/tmp/forklock", O_RDWR | O_CREAT, 0600);
+    if (lock_fd < 0) bad = 1;
+    else if (stop_create(&caller, lock_caller)) bad = 2;
+    else {
+        while (sem_wait(&lock_ready) != 0) {
+        }
+        stafeto_probe_take_late_reply();
+        pid_t child = fork();
+        if (child == 0) _exit(fcntl(lock_fd, F_GETFD) >= 0 ? 7 : 8);
+        if (child < 0) bad = 3;
+        else if (fork_stop_wait(child, &status)) {
+            printf("posix-procs: fork lock: the child stands on the lock of the files\n");
+            bad = 4;
+        } else if (!WIFEXITED(status) || WEXITSTATUS(status) != 7) bad = 5;
+        pthread_join(caller, NULL);
+        if (lock_result && !bad) bad = 6;
+    }
+    unlink("/tmp/forklock");
+    printf("posix-procs: fork lock: %ld CPUs, result %d\n", sysconf(_SC_NPROCESSORS_ONLN), bad);
+    fflush(stdout);
+    return bad;
+}
+
 static void stop_window(void) {
     stop_hooked++;
     sem_post(&stop_go);

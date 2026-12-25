@@ -608,6 +608,29 @@ fn a_stepping_thread_that_ends_leaves_another_to_look_at() {
 }
 
 #[test]
+fn the_end_of_the_thread_that_ran_alone_leaves_no_resumed_thread() {
+    // A debugger that takes `N` is told; the process stands at another thread.
+    for command in ["vCont;s:1", "vCont;c:1"] {
+        let mut s = Session::new();
+        let offered = s.ask("qSupported:no-resumed+");
+        assert!(offered.ends_with(";no-resumed+"), "{offered}");
+        s.go(command);
+        s.target.threads.remove(&0);
+        assert_eq!(s.stop(Stop::ThreadEnded { thread: 0 }), ["N"]);
+        assert_eq!(s.ask("?"), "T05thread:3;");
+    }
+    // With the others running, and with a debugger that did not offer it,
+    // the stop names another thread.
+    for (features, command) in [("no-resumed+", "vCont;s:1;c"), ("swbreak+", "vCont;s:1")] {
+        let mut s = Session::new();
+        s.ask(&format!("qSupported:{features}"));
+        s.go(command);
+        s.target.threads.remove(&0);
+        assert_eq!(s.stop(Stop::ThreadEnded { thread: 0 }), ["T05thread:3;"]);
+    }
+}
+
+#[test]
 fn a_step_over_the_return_of_a_signal_handler_asks_the_target() {
     let mut s = Session::new();
     s.target.code[0] = 0xD4000001;
@@ -857,8 +880,9 @@ fn what_lldb_asks() {
     let mut s = Session::new();
     let host = s.ask("qHostInfo");
     assert!(host.contains("ptrsize:8;") && host.contains("endian:little;"));
-    // The triple is hex: aarch64-unknown-none-elf.
-    assert!(host.contains("triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;"));
+    // The triple is hex: aarch64. A named system would make lldb drop a
+    // program whose ELF header carries another one.
+    assert!(host.contains("triple:61617263683634;"));
     assert_eq!(s.ask("qProcessInfo"), format!("pid:1;{host}"));
     assert_eq!(
         s.ask("qMemoryRegionInfo:1004"),
@@ -960,4 +984,52 @@ fn only_the_program_s_own_trap_can_be_passed_to_it() {
     s.log();
     s.go("C05");
     assert_eq!(s.log(), ["resume pass 0"]);
+}
+
+#[test]
+fn unknown_fp_registers_are_x_and_take_no_write() {
+    let mut s = Session::new();
+    for registers in s.target.threads.values_mut() {
+        registers.no_fp = true;
+    }
+    // v0 and fpcr are unknown, x0 is not.
+    assert_eq!(s.ask("p22"), "x".repeat(32));
+    assert_eq!(s.ask("p43"), "x".repeat(8));
+    assert_ne!(s.ask("p0"), "x".repeat(16));
+    let all = s.ask("g");
+    assert!(all.ends_with(&"x".repeat(32 * 32 + 16)), "{all}");
+    assert_eq!(s.ask(&format!("P22={}", "11".repeat(16))), "E01");
+    assert_eq!(s.ask("P0=0100000000000000"), "OK");
+    // `g` sent back as it came is taken, a value for an unknown one is not.
+    assert_eq!(s.ask(&format!("G{all}")), "OK");
+    let mut changed = all.clone();
+    changed.replace_range(changed.len() - 8.., "01000000");
+    assert_eq!(s.ask(&format!("G{changed}")), "E01");
+}
+
+#[test]
+fn a_line_that_can_spoil_a_packet_keeps_its_acknowledgements() {
+    let mut s = Session::new();
+    s.server.keep_acks();
+    assert!(!s.ask("qSupported:swbreak+").contains("QStartNoAckMode"));
+    // lldb asks with no offer.
+    assert_eq!(s.ask("QStartNoAckMode"), "");
+    assert_eq!(s.ask("qC"), "QC1");
+    assert_eq!(s.raw(b"$qC#00"), b"-");
+    // The packets with a good checksum are counted, the others are not.
+    assert_eq!(s.server.packets(), 3);
+}
+
+#[test]
+fn a_refusal_while_the_program_runs_brings_no_old_reply() {
+    let mut s = Session::new();
+    s.ask("qC");
+    s.go("c");
+    assert_eq!(s.raw(b"-"), b"");
+}
+
+#[test]
+fn the_query_of_a_barrier_gives_its_number_back() {
+    let mut s = Session::new();
+    assert_eq!(s.ask("qStafetoSync:0000001f"), "sync:0000001f");
 }

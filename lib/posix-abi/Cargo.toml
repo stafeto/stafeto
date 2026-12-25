@@ -12,6 +12,11 @@ test = false
 bench = false
 
 [features]
+# Deliberate break (`cargo xtask posix-ipc-break-fork-ended`): a fork copies the stacks and
+# blocks of the threads that ended into the child.
+break-fork-copies-ended = []
+# Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
+break-lock-hook = ["posix-sync/break-lock-hook"]
 fast-sendfile = ["posix-map/fast-sendfile"]
 # Deliberate breakage (`STAFETO_LAYER_EXTRA_FEATURES=break-fast-room cargo xtask fast-probe
 # nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections
@@ -210,6 +215,9 @@ break-fork-late-ask = []
 # A delivery outside an entry defers the entries, so its sends stay open to
 # interrupts.
 break-delivery-send-defers = []
+# Deliberate breakage: a call on a file lock runs outside a section of the
+# layer (posix-procs, the role forklock).
+break-fork-lock-call = []
 # Exact reply-loss and lifecycle hooks in the dedicated lifetime image.
 close-probe = []
 lock-probe = []

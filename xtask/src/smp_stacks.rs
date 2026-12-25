@@ -25,6 +25,25 @@ pub(crate) fn cmd_queue_break() -> Result<(), String> {
     }
 }
 
+/// `cargo xtask reclaim-break`: a section of the reclaim of qsbr that frees
+/// every retired address space it finds (`break-reclaim-spaces`) fails the
+/// test of one space a section and no other.
+pub(crate) fn reclaim_break() -> Result<(), String> {
+    let a = build(Variant::TestReclaimSpaces)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == "a_section_reclaims_one_address_space" => {
+            println!("reclaim-break: a section that frees two spaces is caught ({why})");
+            Ok(())
+        }
+        [] => Err("the break (no limit on the spaces) passed the kernel tests".into()),
+        other => Err(format!("the break failed other tests: {other:?}")),
+    }
+}
+
 /// `cargo xtask smp-stacks`, on four CPUs: the stacks of the other CPUs are
 /// taken from RAM at boot. CPU 1 recurses until its stack overflows (a kernel
 /// built with `cpu1-overflow-probe`): the guard page stops it, and the report

@@ -4,7 +4,7 @@
 //! The probe of the time budgets of threads (spec 8), for QEMU under
 //! -icount, where the numbers of one build repeat to the tick. It runs as
 //! init and prints lines that `cargo xtask budget-hog` checks against their
-//! bounds. Seven phases, on one CPU unless a phase says another:
+//! bounds. Eight phases, on one CPU unless a phase says another:
 //!
 //! 1. A hog at 50 with the budget of 300 us for each 1 ms, low 1, spins
 //!    against a victim at 10 with no budget. The victim notes the time it
@@ -44,6 +44,8 @@
 //!    victim keeps what the busy period leaves. The lines give, for windows
 //!    of 1, 2, 5 and 10 ms, the most time of the hog and the least of the
 //!    victim, in microseconds.
+//! 8. The debt: a client at 40 with a budget sends long requests to a service
+//!    on loan, and a meter between their levels counts what is left to it.
 
 #![no_std]
 #![no_main]
@@ -787,6 +789,97 @@ fn phase_carry(process: &Handle<Process>, resource: &Handle<Resource>) {
     }
 }
 
+/// The debt phase: its client spins 10 us of its own and, when SENDS, asks the
+/// service for WORK ticks, until END.
+static SENDS: AtomicU64 = AtomicU64::new(0);
+static METER: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn meter(_: u64) -> ! {
+    let gap_ticks = time::ns_to_ticks(4_000);
+    let mut last = time::now();
+    let mut i = 0u64;
+    while last < END.load(Relaxed) {
+        for _ in 0..16 {
+            i = black_box(i.wrapping_add(1));
+        }
+        let now = time::now();
+        if now - last <= gap_ticks {
+            METER.fetch_add(now - last, Relaxed);
+        }
+        last = now;
+    }
+    sys::thread_exit()
+}
+
+extern "C" fn debt_client(_: u64) -> ! {
+    let channel = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Relaxed)));
+    ROUND_N.store(0, Relaxed);
+    while time::now() < END.load(Relaxed) {
+        let until = time::now() + time::ns_to_ticks(10_000);
+        while time::now() < until {
+            black_box(0);
+        }
+        if SENDS.load(Relaxed) == 1 {
+            sys::send(&channel, b"work").expect("request");
+            ROUND_N.fetch_add(1, Relaxed);
+        }
+    }
+    sys::send(&channel, b"stop").expect("stop the service");
+    sys::thread_exit()
+}
+
+/// The debt: a client at 40 with 200 us of each 2 ms sends requests of `d_us`
+/// to a service at 20 whose budget is gone, so that each is work at the
+/// client's level on loan, and a meter at 25 counts what is left to the
+/// levels between. The first 100 ms are left out: the request that spends the
+/// service's budget falls there.
+fn phase_debt(process: &Handle<Process>, resource: &Handle<Resource>, d_us: u64, sends: bool) {
+    const WARM_MS: u64 = 100;
+    const COUNT_MS: u64 = 500;
+    let service_budget =
+        sys::budget_create(resource, 0, 100_000, 1_000_000_000, 1).expect("service budget");
+    let client_budget =
+        sys::budget_create(resource, 0, 200_000, 2_000_000, 1).expect("client budget");
+    begin(WARM_MS + COUNT_MS);
+    METER.store(0, Relaxed);
+    let channel = sys::channel_create(20).expect("service channel");
+    CHANNEL.store(channel.raw().0, Relaxed);
+    WORK.store(time::ns_to_ticks(d_us * 1000), Relaxed);
+    SENDS.store(u64::from(sends), Relaxed);
+    let low = spawn(process, 0, meter, 25);
+    let server = spawn(process, 1, service, 20);
+    sys::thread_bind_budget(&server, &service_budget).expect("bind the service's budget");
+    sys::thread_start(&server).expect("start the service");
+    let wait = sys::channel_create_wait(62).expect("channel");
+    let timer = sys::timer_create(&wait, 62).expect("timer");
+    // The service waits in receive before the meter stands above it.
+    sleep_until(&wait, &timer, now_ns() + MS);
+    sys::thread_start(&low).expect("start the meter");
+    let client = spawn(process, 2, debt_client, 40);
+    sys::thread_bind_budget(&client, &client_budget).expect("bind the client's budget");
+    sys::thread_start(&client).expect("start the client");
+    sleep_until(&wait, &timer, now_ns() + WARM_MS * MS);
+    let (from, meter_from, requests_from) =
+        (time::now(), METER.load(Relaxed), ROUND_N.load(Relaxed));
+    let over_from = sys::budget_info(&client_budget)
+        .expect("budget info")
+        .overruns;
+    sleep_until(&wait, &timer, time::ticks_to_ns(from) + COUNT_MS * MS);
+    let (to, meter_to, requests_to) = (time::now(), METER.load(Relaxed), ROUND_N.load(Relaxed));
+    let over_to = sys::budget_info(&client_budget)
+        .expect("budget info")
+        .overruns;
+    let share = (meter_to - meter_from) * 1000 / (to - from);
+    println!(
+        "budget debt d_us={d_us} sends={sends} requests={} overruns={} meter_permille={share} client_level_permille={}",
+        requests_to - requests_from,
+        over_to - over_from,
+        1000 - share
+    );
+    // The client ends its last request and stops the service.
+    sleep_until(&wait, &timer, now_ns() + 10 * d_us * 1000 + 100 * MS);
+}
+
 fn main(_: u64) -> u64 {
     let init = rt::init_handles().expect("init's handles");
     // The console takes the handle it prints through; the budgets need a
@@ -807,6 +900,10 @@ fn main(_: u64) -> u64 {
     phase_loan(&process, &resource, 0, "same");
     if phase_loan(&process, &resource, 1, "other") {
         println!("budget loan ran");
+    }
+    phase_debt(&process, &resource, 300, false);
+    for d_us in [300, 1_500, 5_000] {
+        phase_debt(&process, &resource, d_us, true);
     }
     phase_queue(&process, &resource, 0, "same");
     if phase_queue(&process, &resource, 1, "other") {

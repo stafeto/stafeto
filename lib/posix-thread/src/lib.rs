@@ -189,14 +189,21 @@ pub struct Block {
 pub fn effective_level(block: &Block) -> u8 {
     let base = block.base_level.load(core::sync::atomic::Ordering::Relaxed) as u8;
     let inherited = block.inherited.load(core::sync::atomic::Ordering::Relaxed) as u8;
-    let protect = block
-        .protect
-        .load(core::sync::atomic::Ordering::Relaxed)
-        .to_le_bytes()
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+    // Every unlock of the layer comes here, and a thread holds no such mutex as a rule: one load
+    // and one branch then. An iterator over the eight bytes compiles to some fifty instructions
+    // and calls in the C library.
+    let protect = match block.protect.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => 0,
+        levels => highest_level(levels),
+    };
     base.max(inherited).max(protect)
+}
+
+/// The highest of the levels in `Block::protect`.
+#[cold]
+#[inline(never)]
+fn highest_level(levels: u64) -> u8 {
+    levels.to_le_bytes().into_iter().max().unwrap_or(0)
 }
 
 /// The TCB: relibc's `Tcb` starts so, its `os_specific` the block.
