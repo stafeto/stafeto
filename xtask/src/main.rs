@@ -121,6 +121,7 @@ mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -1222,6 +1223,24 @@ const CORE_STOP_SCAN_BREAK_PROGRAMS: [ImageProgram; 9] = {
 const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     let mut programs = CORE_PROGRAMS;
     programs[5].3 = &["break-core-stop-retry"];
+    programs
+};
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
     programs
 };
 /// The probe with /data: the image of the data file service.
@@ -3368,6 +3387,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -4289,6 +4309,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("image-variants") => image_variants::command(&args[1..]),
         Some("aws-layered-check") => aws_layered_check().and_then(|()| {
             if args[1..] == ["--stage-disks"] {
                 aws::stage_disks()?;
@@ -10528,6 +10549,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// branch in `sched::exit_loop`, whose quiescent point took a second test there
 /// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -12485,7 +12512,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 21] = [
+const CORE_MARKERS: [&str; 23] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -12497,6 +12524,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
     "core-probe: no core into a pipe ok",
     "core-probe: two crashes at once ok",
     "core-probe: core on the console ok",
@@ -12505,6 +12533,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
     "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
     "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
@@ -12602,23 +12631,46 @@ fn core_probe_breaks() -> Result<(), String> {
     println!(
         "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
     );
-    for (programs, name, before, case) in [
+    for (programs, name, before, words, case) in [
         (
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
         ),
         (
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
         let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
         let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+        if !passed(before) || !passed(words) || passed(case) {
             return Err(format!("core-probe breaks: {name} was not caught"));
         }
         println!("core-probe breaks: {name} fails its case, as it must");
@@ -20028,7 +20080,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
         "--target",
         PROGRAM_TARGET,
         "--",

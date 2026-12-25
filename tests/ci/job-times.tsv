@@ -409,6 +409,12 @@
 1	boot EL2 GICv3
 0	budgets: S5x on HVF
 1	host: counter read sites
+147	host: image variants aws
+75	host: image variants base
+170	host: image variants captures
+154	host: image variants full
+190	host: image variants options
+172	host: image variants otel
 0	host: littlefs sources
 0	host: no transport-probe feature
 1	host: packages check

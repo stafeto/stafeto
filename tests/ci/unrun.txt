@@ -153,6 +153,9 @@ command fast-probe switch
 [as layer_posix::walking_breaks] its jobs call the functions of the command
 command layer-steps walk ARGS
 
+[as image_variants::check] its jobs call the functions of the command
+command image-variants
+
 [as net_ec2_key::probe] its jobs call the functions of the command
 command net-ec2-key
 
@@ -266,6 +269,8 @@ feature init/break-bar-size
 feature init/break-bar-whole
 feature init/break-keep-master
 feature init/break-master-left
+feature init/break-msix-bar-zero
+feature init/break-msix-size
 feature init/break-measure-twice
 feature init/break-no-enable
 feature init/break-no-start
@@ -478,6 +483,7 @@ feature wdog/break-feed-unanswered
 feature wdog/break-hang
 feature wdog/break-no-lend
 feature xtask/break-rta-exhaust-bound
+feature xtask/break-rta-late-event
 feature xtask/break-rta-no-merge
 feature xtask/break-stamps-split
 feature xtask/break-tail-budget

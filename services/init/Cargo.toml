@@ -30,6 +30,9 @@ steps-grid = ["steps", "rt/beat-grid"]
 break-bar-size = []
 # A window over a whole BAR keeps the length of the record.
 break-bar-whole = []
+# Deliberate breaks of the host tests (`cargo xtask ena-breaks`): the MSI-X table is taken from BAR 0 whatever its capability names; a window over it is made though the range ends past the BAR.
+break-msix-bar-zero = []
+break-msix-size = []
 # Deliberate break (`cargo xtask svc-break-start-watch`): the watchdog of a service arms at its REGISTER only;
 # a service that hangs before it is never found silent.
 break-no-start-watch = []

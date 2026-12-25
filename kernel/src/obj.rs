@@ -46,9 +46,9 @@ use core::ops::{Deref, DerefMut};
 #[cfg(feature = "measure")]
 use core::sync::atomic::{AtomicU32, AtomicU64};
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use kcore::sync::Ticket;
+use kcore::sync::TicketApart;
 
-static OBJ: Ticket = Ticket::new();
+static OBJ: TicketApart = TicketApart::new();
 
 /// The block of the CPU that holds `OBJ`, 0 for none.
 static OWNER: AtomicUsize = AtomicUsize::new(0);

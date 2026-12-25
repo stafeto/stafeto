@@ -347,9 +347,31 @@ fn place_in(
         window,
         cause,
     };
+    let w_from = *w_at;
     for w in r.windows {
         let found = match w.at {
             At::Fixed => *w,
+            At::MsixTable { id, index } | At::MsixPba { id, index } => {
+                let f = locate(config, platform, id, index)
+                    .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
+                let pba = matches!(w.at, At::MsixPba { .. });
+                let made = &windows[w_from..*w_at];
+                // The BARs a write-combined window of the record is over.
+                let combined = |bar: u8| {
+                    r.windows
+                        .iter()
+                        .any(|w| w.write_combine && w.at == At::Bar { id, index, bar })
+                };
+                match msix_pages(config, &f, pba, made, &combined, measured) {
+                    Some((base, len)) => Window {
+                        base,
+                        len,
+                        at: At::Fixed,
+                        ..*w
+                    },
+                    None => continue,
+                }
+            }
             At::Config { id, index } => {
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
@@ -440,6 +462,64 @@ fn place_in(
         *b_at += 1;
     }
     Ok(())
+}
+
+/// The whole pages of the MSI-X table of `f` (of its pending bit array when `pba`), as a
+/// physical base and a length, for a window of their own. None where the record needs no such
+/// window or may have none: no capability; a BIR that names no BAR (the upper half of a 64-bit
+/// BAR, a BAR of ports, an empty or unmeasurable one, one under a page); a range that ends past
+/// the BAR; the BAR of a write-combined window, whose pages would then have two memory types;
+/// or pages that a window of `made`, the windows of the record so far, holds already.
+fn msix_pages(
+    config: &mut impl Config,
+    f: &pci::Function,
+    pba: bool,
+    made: &[Window],
+    combined: &dyn Fn(u8) -> bool,
+    measured: &mut Measured,
+) -> Option<(u64, u64)> {
+    let at = f.at;
+    let m = pci::msix(|offset| config.read(at, offset))?;
+    let (bir, offset, bytes) = if pba {
+        let bytes = 8 * u64::from(m.vectors.div_ceil(64));
+        (m.pba_bar, u64::from(m.pba_offset), bytes)
+    } else {
+        (m.bar, u64::from(m.offset), 16 * u64::from(m.vectors))
+    };
+    let bir = if cfg!(feature = "break-msix-bar-zero") {
+        0
+    } else {
+        bir
+    };
+    let mut next = 0;
+    while next < usize::from(bir) {
+        next += pci::bar(config, at, next)?.registers();
+    }
+    if next != usize::from(bir) || combined(bir) {
+        return None;
+    }
+    let b = pci::bar(config, at, next).filter(|b| b.base != 0 && b.kind != Kind::Io)?;
+    let size = match measured.get(at, bir) {
+        Some(size) => size,
+        None => {
+            let size = pci::measure(config, f, &b).ok()?;
+            measured.put(at, bir, size);
+            size
+        }
+    };
+    let start = offset & !(PAGE - 1);
+    let end = (offset + bytes).next_multiple_of(PAGE);
+    if size < PAGE || end > size && !cfg!(feature = "break-msix-size") {
+        return None;
+    }
+    let (base, len) = (b.base + start, end - start);
+    if made
+        .iter()
+        .any(|w| w.base <= base && base + len <= w.base + w.len)
+    {
+        return None;
+    }
+    Some((base, len))
 }
 
 static INSTALLED: AtomicPtr<Record> = AtomicPtr::new(core::ptr::null_mut());
@@ -653,6 +733,92 @@ mod tests {
         config.mem32(ENA, 2, 0x8000_0000, 0x10_0000);
         let found = resolve_one(&t, &mut config).unwrap();
         assert_eq!(found.table[0].windows.len(), 1);
+    }
+
+    /// The windows of the record of EC2 by name, resolved over `config`: (base, len) of the
+    /// ones over the MSI-X table and its pending bit array.
+    fn msix_windows(config: &mut Fake) -> [Option<(u64, u64)>; 2] {
+        let net = [crate::table::aws::NET];
+        let found = resolve_one(&net, config).unwrap();
+        let record = found.table[0];
+        assert_eq!(crate::table::check_record(&record), Ok(()));
+        ["msix", "msixpba"].map(|name| {
+            record
+                .windows
+                .iter()
+                .find(|w| w.name == name)
+                .map(|w| (w.base, w.len))
+        })
+    }
+
+    /// Init gives a window over the pages of the table and of the array in the BAR the
+    /// capability names, and none where BAR 0, mapped whole, holds them. Fails under
+    /// `break-msix-bar-zero`.
+    #[test]
+    fn the_windows_of_msix_follow_the_capability() {
+        assert_eq!(msix_windows(&mut t4g()), [None, None]);
+        assert_eq!(msix_windows(&mut pci::fake::c6g()), [None, None]);
+        assert_eq!(
+            msix_windows(&mut pci::fake::c6gn()),
+            [Some((0x8008_8000, 0x1000)), Some((0x8008_9000, 0x1000))],
+            "c6gn.xlarge"
+        );
+        // The array in the page of the table takes no window of its own.
+        let mut config = pci::fake::c6gn();
+        config.msix(ENA, 8, (1, 0x1000), (1, 0x1800));
+        assert_eq!(
+            msix_windows(&mut config),
+            [Some((0x8008_9000, 0x1000)), None]
+        );
+    }
+
+    /// No window over a range that is not the function's own pages of one memory type: the
+    /// record stays and the service polls. Fails under `break-msix-size`.
+    #[test]
+    fn a_window_of_msix_is_made_over_a_sound_range_only() {
+        let table_at = |bir: u8, offset: u32, change: &dyn Fn(&mut Fake)| {
+            let mut config = pci::fake::c6gn();
+            config.msix(ENA, 8, (bir, offset), (1, 0x1f00));
+            change(&mut config);
+            msix_windows(&mut config)[0]
+        };
+        let none = |_: &mut Fake| {};
+        assert!(
+            table_at(1, 0x1f80, &none).is_some(),
+            "the last entries of the BAR"
+        );
+        assert_eq!(
+            table_at(1, 0x1f90, &none),
+            None,
+            "an entry past the end of the BAR"
+        );
+        assert_eq!(
+            table_at(1, 0xFFFF_FFF8, &none),
+            None,
+            "an offset near 4 GiB"
+        );
+        assert_eq!(
+            table_at(2, 0, &none),
+            None,
+            "the BAR of the write-combined window"
+        );
+        assert_eq!(table_at(6, 0, &none), None, "no such BAR");
+        assert_eq!(table_at(3, 0, &none), None, "an empty BAR");
+        assert_eq!(
+            table_at(4, 0, &|c| c.mem64(ENA, 3, 0x9000_0000, 0x4000)),
+            None,
+            "the upper half of a 64-bit BAR"
+        );
+        assert_eq!(
+            table_at(1, 0, &|c| c.io(ENA, 1, 0x1000, 0x1000)),
+            None,
+            "a BAR of ports"
+        );
+        assert_eq!(
+            table_at(1, 0, &|c| c.mem32(ENA, 1, 0x8008_8800, 0x800)),
+            None,
+            "a BAR under a page"
+        );
     }
 
     fn record(
@@ -996,7 +1162,7 @@ mod tests {
                 "pci 00:00.0 1d0f:0200 rev 05 class 060000",
                 "pci 00:01.0 1d0f:8250 rev 05 class 070003 bar0 0x8000c000+?",
                 "pci 00:04.0 1d0f:8061 rev 05 class 010802 bar0 0x80008000+?",
-                "pci 00:05.0 1d0f:ec20 rev 05 class 020000 bar0 0x80004000+0x4000",
+                "pci 00:05.0 1d0f:ec20 rev 05 class 020000 bar0 0x80004000+0x4000 msix 9 bir 0 table 0x2000 pba 0x3000",
                 "pci 00:1f.0 1d0f:8061 rev 05 class 010802 bar0 0x80000000+?",
             ]
         );
