@@ -815,7 +815,10 @@ fn a_part_told_walking_keeps_its_lease_through_the_walk() {
             None,
             "a reader ran inside the call"
         );
-        if !rig.server.tail_step(&mut rig.fs)
+        // The worker is busy elsewhere for two gaps of a lease: the hold, and nothing else, keeps
+        // the lease over the wait (#1255: with a short walk the row passed on its break).
+        if rounds > 8
+            && !rig.server.tail_step(&mut rig.fs)
             && !rig.server.owed_walk(&mut rig.fs)
             && rig.fs.walk_is_live()
         {

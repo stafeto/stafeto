@@ -194,18 +194,24 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
+/// The words after `cargo xtask` of each stress case.
+#[cfg(test)]
+pub(crate) fn nightly_stress_words() -> Vec<String> {
+    NIGHTLY_STRESS.iter().map(|(_, w)| w.join(" ")).collect()
+}
+
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {
     super::DATAFS_BREAKS
         .iter()
         .enumerate()
         .filter(|(at, _)| at % parts == part)
-        .map(|(_, name)| (*name).to_owned())
+        .map(|(_, host)| host.0.to_owned())
         .collect()
 }
 
 /// Whether `name` is a boot of the nightly run.
-fn is_nightly(name: &str) -> bool {
+pub(crate) fn is_nightly(name: &str) -> bool {
     NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
 }
 
@@ -694,6 +700,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     // 30 s of which the first probe's lines span.
     ("service-budget", 13),
     ("budget-hog", 30),
+    ("budget-journal", 4),
+    ("smp 4 test breaks", 47),
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
@@ -729,6 +737,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-saturate", 56),
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
+    ("cmd queue break", 20),
+    ("smp 4 stacks", 30),
     ("device tree", 10),
     ("pi5 ssh", 60),
     ("fast-layer", 33),
@@ -790,6 +800,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("lazy kernel", 209),
     ("quota refund", 40),
     ("llq kernel", 116),
+    ("lpi gate", 90),
     ("net-ntp", 653),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
@@ -3407,7 +3418,7 @@ mod tests {
         all.sort();
         let mut want: Vec<String> = super::super::DATAFS_BREAKS
             .iter()
-            .map(|n| (*n).to_owned())
+            .map(|n| n.0.to_owned())
             .collect();
         want.sort();
         assert_eq!(all, want);

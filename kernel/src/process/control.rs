@@ -161,7 +161,13 @@ unsafe fn queue_continuation(process: NonNull<Process>, cause: u8) {
     unsafe {
         let p = process.as_ptr();
         if (*p).parked.first().is_some() && (*p).resume_level == 0 {
-            (*p).resume_level = cause.max((*p).level);
+            // The break: the queue forgets the top level of the parked.
+            let top = if cfg!(feature = "break-parked-top") {
+                0
+            } else {
+                (*p).parked_top
+            };
+            (*p).resume_level = cause.max((*p).level).max(top);
             retain(process);
             let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
             cleanup::enqueue(item, Object::Process(process), (*p).resume_level);
@@ -226,6 +232,7 @@ pub fn unpark_passing(process: NonNull<Process>, t: NonNull<Thread>) {
                 && !stops(p, t, Ordering::Relaxed)
             {
                 (*p).parked.remove(t);
+                forget_top(p);
                 crate::thread::set_listed(t, false);
                 sched::unpark(k, t);
             }
@@ -294,6 +301,7 @@ pub fn park_selected(t: NonNull<Thread>, k: &mut Locked<'_>) -> bool {
         k.s.park(t, crate::arch::timer::now());
         (*p).parked.push(t);
         crate::thread::set_listed(t, true);
+        (*p).parked_top = (*p).parked_top.max(t.as_ref().sched.priority());
         true
     }
 }
@@ -329,15 +337,53 @@ pub fn park_if_suspended(t: NonNull<Thread>, process: NonNull<Process>) -> bool 
 /// `t` is alive and parked; `k` holds OBJ.
 pub(crate) unsafe fn unlist(t: NonNull<Thread>, _k: &mut Locked<'_>) {
     // SAFETY: the caller's promise; its process owns this parked link.
-    unsafe { (*t.as_ref().process().as_ptr()).parked.remove(t) };
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked.remove(t);
+        forget_top(p);
+    }
     crate::thread::set_listed(t, false);
 }
 
-/// Parked threads that continue in a portion, under one hold of OBJ.
-pub(crate) const UNPARK_PORTION: usize = 32;
+/// An empty list of parked threads has no top level.
+///
+/// # Safety
+/// `p` is alive; `OBJ` is held.
+unsafe fn forget_top(p: *mut Process) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        if (*p).parked.first().is_none() {
+            (*p).parked_top = 0;
+        }
+    }
+}
 
-/// Up to UNPARK_PORTION parked threads continue at their current levels
-/// with fresh quanta, in one section. A new suspension ends the work before
+/// The parked thread `t` rose to `level`: its process's continuation,
+/// queued or to come, runs no lower (spec 7.7).
+///
+/// # Safety
+/// `t` is alive and parked; `OBJ` is held.
+pub(crate) unsafe fn parked_rose(t: NonNull<Thread>, level: u8) {
+    // SAFETY: the caller's promise; a parked thread holds its process.
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked_top = (*p).parked_top.max(level);
+        if (*p).resume_level != 0 && level > (*p).resume_level {
+            (*p).resume_level = level;
+            cleanup::raise_above(NonNull::new_unchecked(&raw mut (*p).cleanup), level);
+        }
+    }
+}
+
+/// The units of the parked threads that continue in a portion, under one hold
+/// of OBJ (`sched::wake_units` with CROWD_UNITS).
+pub(crate) const UNPARK_PORTION: usize = 32;
+// The heaviest thread fits a portion.
+const _: () = ::core::assert!(sched::CROWD_UNITS[2] <= UNPARK_PORTION);
+
+/// Parked threads, up to UNPARK_PORTION units of them and the first whatever
+/// it weighs, continue at their current levels with fresh quanta, in one
+/// section. A new suspension ends the work before
 /// any thread is released. A section that finds the process ended
 /// (`teardown::begin` found this portion running) queues the process for its
 /// first stage with the reference and the item of the continuation; a
@@ -374,12 +420,18 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             assert!((*p).resume_level != 0, "a continuation has no reference");
             if !gated(p, Ordering::Relaxed) {
-                for _ in 0..UNPARK_PORTION {
-                    let Some(t) = (*p).parked.first() else { break };
+                let mut work = 0;
+                while let Some(t) = (*p).parked.first() {
+                    let first = work == 0;
+                    work += sched::wake_units(t, sched::CROWD_UNITS);
+                    if !first && work > UNPARK_PORTION {
+                        break;
+                    }
                     (*p).parked.remove(t);
                     crate::thread::set_listed(t, false);
                     sched::unpark(k, t);
                 }
+                forget_top(p);
             }
             let left = !gated(p, Ordering::Relaxed) && (*p).parked.first().is_some();
             if !left {
@@ -392,7 +444,8 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             // The last look and the queue are one section: a kill after it
             // cancels the item.
-            cleanup::requeue(item, Object::Process(process), level);
+            let at = level.max((*p).resume_level);
+            cleanup::requeue(item, Object::Process(process), at);
             Step::Left
         }
     });

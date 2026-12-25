@@ -719,11 +719,14 @@ pub fn debug_stop_and_resume_with_an_empty_budget(_: &Boot) -> Result<(), &'stat
                 .map_err(|_| "no budget")?;
             made = Some(b);
             crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
-            thread::start(t).map_err(|_| "the target did not start")?;
-            pick(t)?;
-            let at = timer::now() + 4 * BUDGET_C;
+            // One time for the activation and the stint: the replenishment
+            // stays ahead of the tick below however long the host stops
+            // this CPU.
+            let base = timer::now();
+            thread::start_at(t, base).map_err(|_| "the target did not start")?;
+            pick_at(t, base)?;
             // SAFETY: the scheduler's threads are alive.
-            sched::locked(|k| unsafe { k.s.tick(at) });
+            sched::locked(|k| unsafe { k.s.tick(base + 4 * BUDGET_C) });
             check(is_demoted(t), "the budget did not run out")?;
             f.stop()?;
             check(park_one()?, "the thread with no budget did not stop")?;
@@ -736,6 +739,7 @@ pub fn debug_stop_and_resume_with_an_empty_budget(_: &Boot) -> Result<(), &'stat
             };
             if replenished_while_stopped {
                 replenish();
+                check(!is_demoted(t), "the replenishment did not come")?;
                 check(
                     f.state() == ThreadState::Parked,
                     "a replenishment let a stopped thread go",

@@ -237,6 +237,7 @@ dependencies = [
  "posix-abi",
  "posix-crt",
  "posix-sync",
+ "rt",
 ]
 
 [[package]]
@@ -2991,6 +2992,7 @@ dependencies = [
  "posix-fd",
  "posix-path",
  "posix-types",
+ "proc-macro2",
  "proto-comp",
  "proto-data",
  "proto-fs",
@@ -3001,9 +3003,11 @@ dependencies = [
  "proto-pipe",
  "proto-pkg",
  "proto-wire",
+ "quote",
  "rawframe",
  "rtc",
  "sha2",
+ "syn 2.0.119",
  "trace",
  "uart",
  "virtio-pci",

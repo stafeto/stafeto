@@ -59,6 +59,12 @@ const COMMANDS: [(&str, &str, &[&str]); 6] = [
     ("pkg", "pkg-probe memory", &["pkg-probe", "memory"]),
 ];
 
+/// The words after `cargo xtask` of each command that has a share of its own.
+#[cfg(test)]
+pub(crate) fn command_words() -> Vec<String> {
+    COMMANDS.iter().map(|c| c.2.join(" ")).collect()
+}
+
 /// The second runs of `Timing` probes a whole run may take: `MAX_RETRIES` for each group of the
 /// run that boots probes, the sum those groups could take as jobs of their own.
 pub fn retry_limit(areas: &[String]) -> usize {
