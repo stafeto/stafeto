@@ -671,8 +671,6 @@ fn main(_: u64) -> u64 {
         order_kicked: false,
         holding: false,
         patience: layerd::queue::Patience::new(),
-        #[cfg(feature = "probe-waits")]
-        probe: layerd::probewaits::Waits::new(),
         jobs: [const { None }; JOBS],
         #[cfg(feature = "steps")]
         job_clock: [(0, 0, false); JOBS],
@@ -1015,8 +1013,6 @@ struct Layerd {
     holding: bool,
     /// How long the FREEZE at the head of the queue has waited for jobs or copies up.
     patience: layerd::queue::Patience,
-    #[cfg(feature = "probe-waits")]
-    probe: layerd::probewaits::Waits,
     jobs: [Option<Job>; JOBS],
     /// When each job of the table began and how many steps it took (the feature `steps`, for the
     /// measurement of a STAT in the walk of the data file service, #910).
@@ -2602,10 +2598,10 @@ impl Layerd {
     #[cfg(feature = "probe-waits")]
     fn probe_done(&mut self, label: u64, (code, opened): (u32, bool)) {
         let now = uptime_ms();
-        self.probe.answered(label, now, said(code));
+        probe().answered(label, now, said(code));
         if opened
             && code == 0
-            && let Some(r) = self.probe.opened(label, now)
+            && let Some(r) = probe().opened(label, now)
         {
             rt::println!(
                 "layerd: probe-waits: session {} took {} ms between two opens at {now} ms: {:?} of {:?}, longest unbroken {:?}",
@@ -4621,21 +4617,20 @@ impl Service<0> for Layerd {
         #[cfg(feature = "probe-waits")]
         let asked = r.label();
         #[cfg(feature = "probe-waits")]
-        self.probe.asked(asked, uptime_ms());
+        probe().asked(asked, uptime_ms());
         let answer = self.request_body(session, r);
         #[cfg(feature = "probe-waits")]
         match &answer {
             Answer::Deferred => {}
             Answer::Status(Status::Unknown(code)) => {
-                self.probe.answered(asked, uptime_ms(), said(*code))
+                probe().answered(asked, uptime_ms(), said(*code))
             }
             Answer::Status(_) => {
-                self.probe
-                    .answered(asked, uptime_ms(), layerd::probewaits::Said::Other)
+                probe().answered(asked, uptime_ms(), layerd::probewaits::Said::Other)
             }
             _ => {
                 let code = reply_code(r.reply().as_bytes());
-                self.probe.answered(asked, uptime_ms(), said(code))
+                probe().answered(asked, uptime_ms(), said(code))
             }
         }
         layerd::stamps::end(layerd::stamps::REQ, t_req);
@@ -5077,4 +5072,13 @@ fn reply_code(bytes: &[u8]) -> u32 {
     bytes
         .first_chunk::<4>()
         .map_or(0, |b| u32::from_le_bytes(*b))
+}
+
+/// The table of the probe of the waits, in the data of the program: the frame of `main` has no room
+/// for it. The loop of the service alone reaches it.
+#[cfg(feature = "probe-waits")]
+fn probe() -> &'static mut layerd::probewaits::Waits {
+    static mut WAITS: layerd::probewaits::Waits = layerd::probewaits::Waits::new();
+    // SAFETY: only the thread of the loop calls this, and no caller keeps the reference.
+    unsafe { &mut *core::ptr::addr_of_mut!(WAITS) }
 }
