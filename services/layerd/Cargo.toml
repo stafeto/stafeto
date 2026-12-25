@@ -44,6 +44,9 @@ probe-poison = []
 # `probe-die-slow`: the end of `probe-restart` waits 40 ms, so that a request that reaches the service
 # meanwhile is lost with it (`STAFETO_RESTARTLOOP_SLOWDIE=1 cargo xtask layer-posix restartloop`).
 probe-die-slow = ["probe-restart"]
+# `probe-waits`: a line for each session that took more than a second between two opens, with where
+# the time went (`probewaits`; #1355).
+probe-waits = []
 # `hold-lines`: a line for each commit of COMPOSITION (`layerd: commit <kind> held the lock <us> us,
 # waited <us> us for the thread, at <ms> ms of uptime`) and the uptime on the lines `layer NN sealed`
 # and `layer NN checked`, for the measurement of the layered root on a machine (`cargo xtask aws

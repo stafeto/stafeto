@@ -671,6 +671,8 @@ fn main(_: u64) -> u64 {
         order_kicked: false,
         holding: false,
         patience: layerd::queue::Patience::new(),
+        #[cfg(feature = "probe-waits")]
+        probe: layerd::probewaits::Waits::new(),
         jobs: [const { None }; JOBS],
         #[cfg(feature = "steps")]
         job_clock: [(0, 0, false); JOBS],
@@ -1013,6 +1015,8 @@ struct Layerd {
     holding: bool,
     /// How long the FREEZE at the head of the queue has waited for jobs or copies up.
     patience: layerd::queue::Patience,
+    #[cfg(feature = "probe-waits")]
+    probe: layerd::probewaits::Waits,
     jobs: [Option<Job>; JOBS],
     /// When each job of the table began and how many steps it took (the feature `steps`, for the
     /// measurement of a STAT in the walk of the data file service, #910).
@@ -1852,6 +1856,15 @@ impl Layerd {
                     let _ = sys::notify(&self.walk_step, 1);
                 }
                 self.kick_squash();
+                #[cfg(feature = "probe-waits")]
+                self.probe_done(
+                    job.label,
+                    match &result {
+                        Ok(Done::Pass(_)) => (reply_code(w.as_bytes()), true),
+                        Ok(_) => (reply_code(w.as_bytes()), false),
+                        Err(status) => (reply_code(&proto_wire::reply(*status)), false),
+                    },
+                );
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
                     Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
@@ -2581,6 +2594,27 @@ impl Layerd {
             jobs: self.has_jobs(),
             copying: self.core.copies.in_work() > 0,
             building: !self.core.walkable(),
+        }
+    }
+
+    /// The answer of a job for the probe of the waits; an open that succeeded ends the time
+    /// between two opens, which is printed when it was long.
+    #[cfg(feature = "probe-waits")]
+    fn probe_done(&mut self, label: u64, (code, opened): (u32, bool)) {
+        let now = uptime_ms();
+        self.probe.answered(label, now, said(code));
+        if opened
+            && code == 0
+            && let Some(r) = self.probe.opened(label, now)
+        {
+            rt::println!(
+                "layerd: probe-waits: session {} took {} ms between two opens at {now} ms: {:?} of {:?}, longest unbroken {:?}",
+                label as u16,
+                r.total,
+                r.parts,
+                layerd::probewaits::NAMES,
+                r.longest
+            );
         }
     }
 
@@ -3949,6 +3983,13 @@ impl Layerd {
                 stage,
             });
         }
+        #[cfg(feature = "probe-waits")]
+        match &done {
+            Ok(Done::Continue(_)) => {}
+            Ok(Done::Pass(_)) => self.probe_done(label, (reply_code(w.as_bytes()), true)),
+            Ok(Done::Written) => self.probe_done(label, (reply_code(w.as_bytes()), false)),
+            Err(status) => self.probe_done(label, (reply_code(&proto_wire::reply(*status)), false)),
+        }
         let none = rt::handle::Outgoing::new;
         let _ = match done {
             Ok(Done::Continue(cont)) => {
@@ -4577,7 +4618,26 @@ impl Service<0> for Layerd {
     fn request(&mut self, session: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         self.tell_stamps();
         let t_req = layerd::stamps::begin();
+        #[cfg(feature = "probe-waits")]
+        let asked = r.label();
+        #[cfg(feature = "probe-waits")]
+        self.probe.asked(asked, uptime_ms());
         let answer = self.request_body(session, r);
+        #[cfg(feature = "probe-waits")]
+        match &answer {
+            Answer::Deferred => {}
+            Answer::Status(Status::Unknown(code)) => {
+                self.probe.answered(asked, uptime_ms(), said(*code))
+            }
+            Answer::Status(_) => {
+                self.probe
+                    .answered(asked, uptime_ms(), layerd::probewaits::Said::Other)
+            }
+            _ => {
+                let code = reply_code(r.reply().as_bytes());
+                self.probe.answered(asked, uptime_ms(), said(code))
+            }
+        }
         layerd::stamps::end(layerd::stamps::REQ, t_req);
         answer
     }
@@ -4999,4 +5059,22 @@ impl Service<0> for Layerd {
             }
         }
     }
+}
+
+/// What the code of an answer says to a program.
+#[cfg(feature = "probe-waits")]
+fn said(code: u32) -> layerd::probewaits::Said {
+    use layerd::probewaits::Said;
+    match code {
+        l::STARTING | l::BUILDING => Said::Refused(layerd::starting::last_cause()),
+        proto_fs::COPYING => Said::Copying,
+        _ => Said::Other,
+    }
+}
+
+#[cfg(feature = "probe-waits")]
+fn reply_code(bytes: &[u8]) -> u32 {
+    bytes
+        .first_chunk::<4>()
+        .map_or(0, |b| u32::from_le_bytes(*b))
 }
