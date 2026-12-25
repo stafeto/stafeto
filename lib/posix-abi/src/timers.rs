@@ -141,19 +141,16 @@ pub fn gettime(timer: usize) -> Result<Spec, i32> {
     ask_setting(&w).map(spec)
 }
 
-/// The monotonic instant of `value` for a timer of `clock`: relative to now,
-/// or an absolute time on its clock. Not before now.
-fn instant(clock: i32, absolute: bool, value: Timespec) -> Result<u64, i32> {
+/// The monotonic instant of `value` for a timer: relative to now, or an
+/// absolute time of CLOCK_MONOTONIC. Not before now.
+fn instant(absolute: bool, value: Timespec) -> u64 {
     let start = now();
-    let target = if !absolute {
-        i128::from(start) + nanos(value)
-    } else if clock == crate::clock::CLOCK_MONOTONIC {
+    let target = if absolute {
         nanos(value)
     } else {
-        let (calendar, mono) = crate::clock::realtime_anchor()?;
-        nanos(value) - calendar + i128::from(mono)
+        i128::from(start) + nanos(value)
     };
-    Ok(target.clamp(i128::from(start), i128::from(u64::MAX)) as u64)
+    target.clamp(i128::from(start), i128::from(u64::MAX)) as u64
 }
 
 fn nanos_of(time: posix_time::Time) -> u64 {
@@ -176,7 +173,15 @@ fn arming(clock: i32, flags: i32, new: Spec) -> Result<(u32, u64, u64), i32> {
     {
         return Err(EINVAL);
     }
-    let deadline = instant(clock, flags & TIMER_ABSTIME != 0, new.value)?;
+    // An absolute time of CLOCK_REALTIME goes to the service as it is: the
+    // timer is due when the calendar reaches it.
+    let absolute = flags & TIMER_ABSTIME != 0;
+    let follows = absolute && clock == crate::clock::CLOCK_REALTIME;
+    let deadline = if follows {
+        nanos(new.value).clamp(0, i128::from(u64::MAX)) as u64
+    } else {
+        instant(absolute, new.value)
+    };
     let mut interval = nanos(new.interval).clamp(0, i128::from(u64::MAX)) as u64;
     // An interval is rounded up to a multiple of the clock's resolution
     // (timer_settime).
@@ -186,8 +191,6 @@ fn arming(clock: i32, flags: i32, new: Spec) -> Result<(u32, u64, u64), i32> {
             interval = interval.div_ceil(res).saturating_mul(res);
         }
     }
-    // An absolute time of CLOCK_REALTIME follows the steps of the calendar.
-    let follows = flags & TIMER_ABSTIME != 0 && clock == crate::clock::CLOCK_REALTIME;
     Ok((
         1 | if follows { op::ARMED_REALTIME } else { 0 },
         deadline,
@@ -229,12 +232,4 @@ pub fn set_alarm(value: u64, interval: u64) -> Result<[u64; 2], i32> {
 pub fn get_alarm() -> Result<[u64; 2], i32> {
     let w = request(proto_process::Method::Timer, &[op::ALARM_GET])?;
     ask_setting(&w)
-}
-
-/// The calendar of CLOCK_REALTIME was set `delta` ns ahead of the monotonic
-/// scale (superuser): the timers armed with an absolute time of it move.
-pub(crate) fn clock_step(delta: i64) -> Result<(), i32> {
-    let mut w = request(proto_process::Method::Timer, &[op::CLOCK_STEP])?;
-    w.u64(delta as u64).map_err(|_| EIO)?;
-    ask(&w).map(drop)
 }

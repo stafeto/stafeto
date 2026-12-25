@@ -70,6 +70,9 @@ fn read_validated_once(
     Timestamp::from_ns(ns).map(|time| Some((anchor, time)))
 }
 
+/// The snapshots one `now` tries before it takes the cached anchor.
+const ATTEMPTS: usize = 4;
+
 /// The service owns this cache on its single dispatch thread. Startup primes
 /// it before publishing Ready; transient page changes keep calendar time.
 #[derive(Default)]
@@ -90,15 +93,20 @@ impl Calendar {
         Ok(Some(time))
     }
 
-    /// Exactly one six-load attempt, followed by local checked arithmetic.
-    /// An out-of-range extrapolation keeps the last valid calendar value.
+    /// At most `ATTEMPTS` snapshots, followed by local checked arithmetic.
+    /// An out-of-range extrapolation keeps the last valid calendar value. The last anchor read
+    /// whole may be hours old and lacks what was slewed since, so it is the last resort.
     pub fn now(
         &self,
-        load: impl FnMut(usize, Ordering) -> u64,
+        mut load: impl FnMut(usize, Ordering) -> u64,
         monotonic_now: u64,
     ) -> Result<Timestamp, Status> {
-        if let Ok(Some(time)) = self.read_once(load, monotonic_now) {
-            return Ok(time);
+        for _ in 0..ATTEMPTS {
+            match self.read_once(&mut load, monotonic_now) {
+                Ok(Some(time)) => return Ok(time),
+                Ok(None) => {}
+                Err(_) => break,
+            }
         }
         let (anchor, last) = self.validated.get().ok_or(Status::BadSize)?;
         let time = anchor
@@ -115,10 +123,16 @@ mod tests {
     use super::*;
     use core::sync::atomic::AtomicU64;
 
-    fn page(sequence: u64, value: i128, mono: u64, generation: u64) -> [u64; 9] {
-        let mut words = [0; 9];
+    use proto_clock::page as layout;
+
+    const WORDS: usize = (layout::PLACES + 2 * layout::PLACE_SIZE) / 8;
+    /// The loads of one snapshot: the counter twice and the seven words of a place.
+    const LOADS: usize = 9;
+
+    fn page(sequence: u64, value: i128, mono: u64, generation: u64) -> [u64; WORDS] {
+        let mut words = [0; WORDS];
         words[0] = sequence;
-        let place = 1 + (sequence % 2) as usize * 4;
+        let place = (layout::PLACES + (sequence % 2) as usize * layout::PLACE_SIZE) / 8;
         words[place] = value as u64;
         words[place + 1] = (value >> 64) as u64;
         words[place + 2] = mono;
@@ -126,13 +140,13 @@ mod tests {
         words
     }
 
-    fn sample(calendar: &Calendar, words: [u64; 9], now: u64, changing: bool) -> Timestamp {
+    fn sample(calendar: &Calendar, words: [u64; WORDS], now: u64, changing: bool) -> Timestamp {
         let mut loads = 0;
         let time = calendar
             .now(
                 |offset, _| {
                     loads += 1;
-                    if changing && offset == 0 && loads == 6 {
+                    if changing && offset == 0 && loads % LOADS == 0 {
                         words[0].wrapping_add(1)
                     } else {
                         words[offset / 8]
@@ -141,7 +155,12 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert_eq!(loads, 6, "one bounded page attempt per dispatch");
+        let attempts = if changing { ATTEMPTS } else { 1 };
+        // A candidate out of range ends the attempts after one.
+        assert!(
+            loads == attempts * LOADS || loads == LOADS,
+            "a bounded number of page attempts per dispatch: {loads}"
+        );
         time
     }
 
@@ -269,12 +288,13 @@ mod tests {
 
     #[test]
     fn signed_calendar_conversion_and_defer_precede_effects() {
-        let words: [AtomicU64; 9] = core::array::from_fn(|_| AtomicU64::new(0));
+        let words: [AtomicU64; WORDS] = core::array::from_fn(|_| AtomicU64::new(0));
         let read = |value: i128, mutate: bool| {
             words[0].store(0, Ordering::Relaxed);
-            words[1].store(value as u64, Ordering::Relaxed);
-            words[2].store((value >> 64) as u64, Ordering::Relaxed);
-            words[3].store(100, Ordering::Relaxed);
+            let place = layout::PLACES / 8;
+            words[place].store(value as u64, Ordering::Relaxed);
+            words[place + 1].store((value >> 64) as u64, Ordering::Relaxed);
+            words[place + 2].store(100, Ordering::Relaxed);
             let mut count = 0;
             let result = read_timestamp_once(
                 |offset, ordering| {
@@ -287,7 +307,7 @@ mod tests {
                 },
                 101,
             );
-            assert_eq!(count, 6);
+            assert_eq!(count, LOADS);
             result
         };
         assert_eq!(

@@ -82,6 +82,7 @@ lane 0: deqp-smoke
 lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
+lane 0: posix-procs kept-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
@@ -374,6 +375,8 @@ lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
+lane 0: net-ntp
+lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on

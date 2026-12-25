@@ -391,7 +391,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 94] = [
+const SYSTEM_PATHS: [&str; 96] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -447,6 +447,7 @@ const SYSTEM_PATHS: [&str; 94] = [
     "/etc/rc.d/ssh-key-lib",
     "/etc/rc.d/ec2-key",
     "/etc/rc.d/boot-key",
+    "/etc/rc.d/ntpd",
     "/etc/rc.d/dropbear",
     "/etc/rc.d/fast",
     // The image of the try-out on EC2: the page written at boot, the web server's start, and the
@@ -469,6 +470,8 @@ const SYSTEM_PATHS: [&str; 94] = [
     "/bin/net-sock",
     "/bin/net-dns",
     "/bin/posix-net",
+    // The program of the probe of NTP (net_ntp.rs).
+    "/bin/ntp-watch",
     // The image of the probe of the second network device's owner.
     "/bin/fast-echo",
     // The image of the switch's probe.
@@ -570,7 +573,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 22] = [
+pub const SHARED: [(&str, &str); 23] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -591,6 +594,7 @@ pub const SHARED: [(&str, &str); 22] = [
     ("net-sock", "probes/net-sock"),
     ("net-dns", "probes/net-dns"),
     ("posix-net", "probes/posix-net"),
+    ("ntp-watch", "probes/ntp-watch"),
     ("fast-echo", "probes/fast-echo"),
     ("switch-probe", "probes/switch-probe"),
 ];
@@ -638,6 +642,7 @@ fn shared_files() -> Vec<RootFile> {
             "net-sock" => "/bin/net-sock",
             "net-dns" => "/bin/net-dns",
             "posix-net" => "/bin/posix-net",
+            "ntp-watch" => "/bin/ntp-watch",
             _ => "/bin/bad-pie",
         };
         files.push(file(path, 0o755, ROOT, name));
@@ -1733,6 +1738,8 @@ pub fn rc_files() -> Vec<RootFile> {
             ROOT,
             Source::Bytes("boot-key", include_bytes!("../../tools/rc/boot-key")),
         ),
+        // Starts nothing without /etc/ntp.conf, which no image ships.
+        ntpd_script(),
         of(
             "/etc/rc.d/dropbear",
             0o755,
@@ -1746,6 +1753,16 @@ pub fn rc_files() -> Vec<RootFile> {
             Source::Bytes("fast", include_bytes!("../../tools/rc/fast")),
         ),
     ]
+}
+
+/// `/etc/rc.d/ntpd`, the daemon of the time (tools/rc/ntpd).
+fn ntpd_script() -> RootFile {
+    of(
+        "/etc/rc.d/ntpd",
+        0o755,
+        ROOT,
+        Source::Bytes("ntpd", include_bytes!("../../tools/rc/ntpd")),
+    )
 }
 
 /// The settings of nginx on EC2: the package's with two workers (the CPUs of a t4g.small) and the
@@ -1922,6 +1939,13 @@ fn net_files(image: &str) -> Vec<RootFile> {
     files.push(file("/bin/net-sock", 0o755, ROOT, "net-sock"));
     files.push(file("/bin/net-dns", 0o755, ROOT, "net-dns"));
     files.push(file("/bin/posix-net", 0o755, ROOT, "posix-net"));
+    files.push(file("/bin/ntp-watch", 0o755, ROOT, "ntp-watch"));
+    // The boot script of the daemon of the time, for the probe of NTP (net_ntp.rs); the
+    // images that run `/etc/rc` have it with the others (`rc_files`).
+    if image == "boot-net.img" {
+        files.push(dir("/etc/rc.d"));
+        files.push(ntpd_script());
+    }
     files
 }
 /// The account of the SSH probe whose password field is `*`, in the two files of the accounts of
@@ -2391,6 +2415,7 @@ pub const IMAGES: &[&str] = &[
     "boot-aws-qemu.img",
     "boot-sporadic.img",
     "boot-posix-procs.img",
+    "boot-posix-procs-kept.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3243,6 +3268,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files
         }
         "boot-posix-procs.img"
+        | "boot-posix-procs-kept.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -4632,7 +4658,9 @@ mod tests {
                 "boot-net-steps.img" => &crate::net_probe::STEPS_PROGRAMS,
                 "boot-net-probe-two.img" => &crate::net_probe::TWO_PROGRAMS,
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
-                "boot-posix-procs.img" | "boot-posix-jobs.img" => &crate::POSIX_PROCS_PROGRAMS,
+                "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
+                    &crate::POSIX_PROCS_PROGRAMS
+                }
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,

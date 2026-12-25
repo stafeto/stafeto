@@ -158,6 +158,7 @@ mod net;
 mod net_bench;
 mod net_curl;
 mod net_ec2_key;
+mod net_ntp;
 mod net_probe;
 mod net_restart;
 mod net_ssh;
@@ -1033,6 +1034,12 @@ const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
     programs[1].3 = &["signal-probe"];
     // /proc in the layer: the probe opens its files and directories.
     programs[5].3 = &["pending-open", "names-probe", "procfs"];
+    programs
+};
+/// `posix-procs kept-break`: the process service keeps one handle of each child's process.
+const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_NAMES_PROGRAMS;
+    programs[3].3 = &["break-child-kept"];
     programs
 };
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
@@ -3097,6 +3104,8 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs kept-break   the probe on a process service that keeps one handle of
+                           each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
   loader-channels verify ordinary loader channel provenance and descriptor transfer
   process-steps [grid | branches [machine]] measure process service steps (2G by default);
@@ -3935,6 +3944,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["kept-break"] {
+                    return posix_procs_kept_break(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -4156,6 +4168,7 @@ fn main() {
         Some("linux-guest") => linux_guest::command(&args[1..]),
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
+        Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
@@ -6224,7 +6237,10 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    write_elf_image(name, &sources, extra)
+    // The break of `net-ntp breaks` is BusyBox of its own, which the image
+    // holds in a variant of the package `busybox`.
+    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
+    write_elf_image(name, &sources, extra, broken_ntpd)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -6318,6 +6334,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
+    broken_ntpd: bool,
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -6334,7 +6351,7 @@ fn write_elf_image(
     }
     let rootfs::Layered {
         system,
-        packages: layers,
+        packages: mut layers,
     } = rootfs::layered(name)?;
     let named_by = |files: &[rootfs::RootFile]| -> Vec<&'static str> {
         rootfs::sources(files)
@@ -6357,6 +6374,19 @@ fn write_elf_image(
         if in_layers.contains(file) && !in_table.contains(file) {
             strip_elf(elf, &objcopy)?;
         }
+    }
+    if broken_ntpd {
+        let (_, elf, _) = sources
+            .iter()
+            .find(|(file, _, _)| *file == "busybox-probe")
+            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+        let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+        layers
+            .iter_mut()
+            .find(|l| l.package.name == "busybox")
+            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .replaced
+            .push(("/bin/busybox", bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -7865,6 +7895,8 @@ fn is_dynamic(features: &[&str]) -> bool {
 /// image, or the package's own.
 fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String> {
     Ok(match (package, features.contains(&"utilities")) {
+        // The break of `cargo xtask net-ntp breaks`, from objects of its own.
+        ("busybox-probe", true) if features.contains(&"ntpd-break") => "busybox-utils-break",
         ("busybox-probe", false) => "busybox",
         ("busybox-probe", true) => "busybox-utils",
         ("busybox-dyn", _) => "busybox",
@@ -9941,8 +9973,33 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N]".into()),
+        _ => Err("usage: posix-procs [--repeat N | kept-break]".into()),
     }
+}
+
+/// `cargo xtask posix-procs kept-break`: the probe on a process service that keeps one handle of
+/// each child's process (`break-child-kept`). The shells stay, the second crowd of children takes
+/// new pages, and the check of the pool after it fails; the run ends at that line.
+fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_NAMES_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-kept.img",
+        &POSIX_KEPT_CHILD_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the pool after the second crowd to fail",
+        |line| line.starts_with("posix-procs: the pool after the second crowd gave 0"),
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -14129,6 +14186,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-files", posix_files_probe),
         job("posix-files steps", || posix_files_run(true)),
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
+        job("posix-procs kept-break", || {
+            posix_procs_kept_break(&qemu::VIRT)
+        }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -14867,6 +14927,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wget", || {
             net_wget::probe(&qemu::VIRT, net_wget::Mode::Normal)
         }),
+        // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
+        // server alone, steps the first time and slews after it with no reading that goes
+        // back, and absolute waits keep to the calendar. Also in the group `net`.
+        job("net-ntp", net_ntp::probe),
+        // The publication of the time page with 5 ms in the middle: no reading goes back with
+        // the check of the counter, and one must without it.
+        job("net-ntp breaks", net_ntp::breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -15136,6 +15203,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
     ] {
@@ -18797,6 +18865,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-rp1-live",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/publish-delay",
+    "posix-clock-service/break-publish-late",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",
@@ -18838,6 +18908,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
+    "posix-process-service/break-child-kept",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",

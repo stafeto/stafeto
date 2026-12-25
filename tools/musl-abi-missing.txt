@@ -4874,14 +4874,11 @@ fn _pthread_cleanup_push
 fn _setjmp
 fn acct
 fn addmntent
-fn adjtime
-fn adjtimex
 fn alloca
 fn bsd_signal
 fn cachectl
 fn cacheflush
 fn clearerr_unlocked
-fn clock_adjtime
 fn clone
 fn cuserid
 fn dlinfo
@@ -5092,7 +5089,6 @@ header sys/statfs.h
 header sys/stropts.h
 header sys/swap.h
 header sys/termios.h
-header sys/timex.h
 header sys/ttydefaults.h
 header sys/ucontext.h
 header syscall.h
@@ -5354,7 +5350,6 @@ struct nd_router_advert
 struct nd_router_solicit
 struct ns_tcp_tsig_state
 struct ns_tsig_key
-struct ntptimeval
 struct packet_mreq
 struct prctl_mm_map
 struct qelem
@@ -5390,7 +5385,6 @@ struct tcp_zerocopy_receive
 struct tcphdr
 struct tftphdr
 struct timestamp
-struct timex
 struct udphdr
 telcmds
 type Elf32_Chdr

@@ -52,7 +52,8 @@ impl Clock {
             ADDRESS,
             Access::Read,
         );
-        if mapped.is_err() {
+        // SAFETY: the page is mapped at ADDRESS when `mapped` says so.
+        if mapped.is_err() || !unsafe { posix_clock::page::understood(ADDRESS) } {
             return false;
         }
         self.memory = Some(memory);
@@ -69,7 +70,8 @@ impl Clock {
     pub fn now_ns(&mut self) -> i64 {
         let mono = rt::time::ticks_to_ns(rt::time::now());
         let value = if self.memory.is_some() {
-            if let Some(anchor) = page::read_anchor_once(Self::load) {
+            // A few snapshots: the cached anchor lacks what was slewed since it was read.
+            if let Some(anchor) = (0..4).find_map(|_| page::read_anchor_once(Self::load)) {
                 self.anchor = Some(anchor);
             }
             self.anchor
