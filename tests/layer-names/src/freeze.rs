@@ -811,8 +811,9 @@ fn status_run(wait: bool) -> i32 {
             }
             Ok(st) => {
                 say(format_args!(
-                    "status ok flags={} job={} queued={} frozen={} deferred={} live={}",
-                    st.flags, st.job, st.queued, st.frozen, st.deferred, st.live
+                    "status ok flags={} job={} queued={} frozen={} deferred={} live={} waits={} done={} total={} at {} ms",
+                    st.flags, st.job, st.queued, st.frozen, st.deferred, st.live,
+                    st.waits, st.done, st.total, up_ms()
                 ));
                 return 0;
             }
