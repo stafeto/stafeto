@@ -14,6 +14,12 @@ use std::path::Path;
 /// Where `Variant::Normal` stays: the file, the function that holds it, and why the image there
 /// has a console service or is no probe image.
 pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "smp_check.rs",
+        "artifacts",
+        "test init writes each line with one debug_write, and the report is judged from the raw \
+         console of EC2, where nothing untags pieces",
+    ),
     // The rule itself and the lists of kernels.
     (
         "main.rs",
