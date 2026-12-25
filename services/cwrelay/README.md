@@ -16,7 +16,7 @@ finds the block `#stafeto-cloudwatch` with at least one of `logs GROUP`, `metric
 ```text
 cwrelay: no opt-in block, off            the user data has no block (or none at all)
 cwrelay: the opt-in block has a line it does not know, off
-cwrelay: no metadata service, off        no answer in 120 s (not an EC2 instance)
+cwrelay: no metadata service, off        no answer in about two minutes (not an EC2 instance)
 cwrelay: the instance has no role, off
 cwrelay: on, logs yes, metrics every 10 s, spans yes
 ```

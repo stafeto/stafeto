@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 65] = [
     (
         "pci",
         "break-measure-console",
@@ -399,6 +399,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
         "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
         "fails under break-smmu-ignore",
     ),
+    (
+        "proto-init",
+        "break-cwrelay-pause",
+        "relay::tests::the_pauses_before_the_next_try_for_the_user_data",
+        "assertion `left == right` failed",
+    ),
 ];
 
 pub(crate) fn ena_breaks() -> Result<(), String> {
@@ -410,6 +416,7 @@ pub(crate) fn ena_breaks() -> Result<(), String> {
         "virtio-net",
         "firmware-tree",
         "wgd",
+        "proto-init",
     ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
