@@ -11308,7 +11308,7 @@ pub fn process_create_takes_its_shares_before_the_quota(_: &Boot) -> Result<(), 
 
 /// A caller whose process is a child of `c`'s on the CPUs of `mask`, with a
 /// quota of 1 MiB; its thread is FIFO at 10 and never runs.
-fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
+fn masked_child(c: &Caller, mask: u64) -> Result<Caller, &'static str> {
     let process = process::create_child_with(c.process, 1 << 20, LIMIT, CEILING, (0, 0), mask)
         .map_err(|_| "no child on those CPUs")?;
     match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
@@ -11324,13 +11324,13 @@ fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
 }
 
 /// The CPU mask of a process (spec 8, 11): x8 of process_create is 0 for
-/// the caller's own, or a subset of it, else ACCESS_DENIED, with a bit above
-/// the byte INVALID_ARGS first; a child inherits the mask of its creator
+/// the caller's own, or a subset of it, else ACCESS_DENIED, for a bit of any
+/// of the 64 CPUs of the word; a child inherits the mask of its creator
 /// when x8 is 0, and a grandchild of a process on two CPUs cannot take a
 /// third.
 pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(), &'static str> {
     let up = crate::smp::cpus();
-    let all = ((1u32 << up) - 1) as u8;
+    let all = abi::first_cpus(up);
     with_caller(|c| {
         let first = c.insert(Object::Resource, Rights::NONE)?;
         c.close(first)?;
@@ -11340,10 +11340,8 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             "a root is not on every CPU that is up",
         )?;
         let args = |mask| [CHILD_QUOTA, 16, 30, 0, 0, 0, 0, 0, mask];
-        c.fails(n, &args(0x100), Error::InvalidArgs)?;
-        c.fails(n, &args(u64::MAX), Error::InvalidArgs)?;
-        if up < 8 {
-            c.fails(n, &args(1 << up), Error::AccessDenied)?;
+        for mask in [1 << up, 0x100, 1 << 63, u64::MAX] {
+            c.fails(n, &args(mask), Error::AccessDenied)?;
         }
         let h = c.created(n, &args(0))?;
         let same = process::cpus(child_of(c, h)?) == all;
@@ -11359,7 +11357,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             let args = |mask| [CHILD_QUOTA / 2, 16, 30, 0, 0, 0, 0, 0, mask];
             k.fails(n, &args(0b0100), Error::AccessDenied)?;
             k.fails(n, &args(0b0110), Error::AccessDenied)?;
-            k.fails(n, &args(0x100), Error::InvalidArgs)?;
+            k.fails(n, &args(1 << 63), Error::AccessDenied)?;
             let inherited = k.created(n, &args(0))?;
             let narrower = k.created(n, &args(0b0010))?;
             let masks = (

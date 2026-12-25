@@ -203,7 +203,7 @@ pub enum Long {
     /// limit. The call holds a reference to the session.
     DebugStop {
         session: NonNull<Debugger>,
-        cpus: u8,
+        cpus: u32,
     },
     /// mem_commit: pages `next` to `end - 1` of the lazy object `object`,
     /// whose reference the call holds, wait for their frames; their price is

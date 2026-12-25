@@ -1033,9 +1033,9 @@ pub const NET_VZ2_TABLE: &[Record] = &[
 /// preemption of a service by others belongs to the analysis of response
 /// time). The image runs on two CPUs. The measurement does not use it: under
 /// -icount the counter holds the instructions of all the CPUs.
-const OTHERS_CPUS: u8 = 0b0010;
+const OTHERS_CPUS: u64 = 0b0010;
 
-const fn on(r: Record, cpus: u8) -> Record {
+const fn on(r: Record, cpus: u64) -> Record {
     Record { cpus, ..r }
 }
 

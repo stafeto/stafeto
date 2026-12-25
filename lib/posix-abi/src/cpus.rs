@@ -21,7 +21,7 @@
 //! mask of the page cut to the mask of the kernel.
 
 use crate::constants::*;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use rt::sys;
 
 /// The CPUs one mask word names.
@@ -30,7 +30,7 @@ const WORD: usize = 64;
 static COUNT: AtomicU8 = AtomicU8::new(0);
 /// 0 until the first call; then the CPU mask of the kernel for this
 /// process, which never changes (fork keeps it, exec starts anew).
-static KERNEL: AtomicU8 = AtomicU8::new(0);
+static KERNEL: AtomicU64 = AtomicU64::new(0);
 
 /// The CPUs that are up, at least 1 and at most `WORD`.
 pub fn count() -> usize {
@@ -52,10 +52,7 @@ pub fn current() -> usize {
 
 /// The mask of the CPUs that are up.
 fn online() -> u64 {
-    match count() {
-        WORD => u64::MAX,
-        cpus => (1u64 << cpus) - 1,
-    }
+    rt::abi::first_cpus(count())
 }
 
 /// The CPUs the kernel lets the process's threads run on (object_info CPU,
@@ -66,10 +63,10 @@ pub fn permitted() -> u64 {
         0 => {
             let mask = sys::cpu_info(0).map_or(0, |info| info.allowed) & online();
             let mask = if mask == 0 { online() } else { mask };
-            KERNEL.store(mask as u8, Ordering::Relaxed);
+            KERNEL.store(mask, Ordering::Relaxed);
             mask
         }
-        mask => u64::from(mask),
+        mask => mask,
     }
 }
 
@@ -82,14 +79,7 @@ pub fn allowed() -> u64 {
     }
 }
 
-/// The time of CPU `index` in hundredths of a second since it started:
-/// busy in user mode, busy in the kernel and idle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Times {
-    pub user: u64,
-    pub system: u64,
-    pub idle: u64,
-}
+pub use posix_fs::cpus::Times;
 
 /// What CPU `index` has counted (object_info CPU), None for a CPU that is
 /// not up. User time is what remains of the time since the start less the
@@ -202,8 +192,8 @@ pub fn new_thread_cpu() -> u8 {
 }
 
 /// The directory the kernel's CPUs are listed in, as Linux names it: the
-/// image holds it and a directory for each of the CPUs the machine can have
-/// (`cpu0` to `cpu7`), and the listing of the directory names the CPUs that
+/// image holds it and a directory for each of the CPUs a machine can have
+/// (`cpu0` to `cpu31`), and the listing of the directory names the CPUs that
 /// are up (`entries`). htop and `nproc --all` count them.
 pub const DIRECTORY: &[u8] = b"/sys/devices/system/cpu";
 
@@ -254,10 +244,7 @@ pub fn entries(out: &mut [u8], position: u64) -> Result<usize, i32> {
                 }
                 n => {
                     let cpu = n - 2;
-                    name[..3].copy_from_slice(b"cpu");
-                    // At most 8 CPUs here: one digit.
-                    name[3] = b'0' + (cpu % 10) as u8;
-                    4
+                    posix_fs::cpus::directory_name(cpu as usize, name)
                 }
             };
             at.set(here + 1);

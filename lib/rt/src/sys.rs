@@ -266,7 +266,7 @@ pub fn process_create_with(
     exit: Option<(&Handle<Channel>, u8)>,
     start: Option<Handle<Channel>>,
     shares: Shares,
-    cpus: u8,
+    cpus: u64,
     free: u8,
 ) -> Result<Handle<Process>, (Error, Option<Handle<Channel>>)> {
     let (x3, x4) = exit.map_or((0, 0), |(c, priority)| (c.raw().0, priority.into()));
@@ -280,7 +280,7 @@ pub fn process_create_with(
         x5,
         shares.threads.into(),
         shares.timers.into(),
-        cpus.into(),
+        cpus,
     ];
     match call::<{ Call::ProcessCreate.number() }>(&args) {
         Ok(x) => {
