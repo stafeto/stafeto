@@ -352,7 +352,7 @@ fn number(text: &[u8]) -> Option<u32> {
 /// <to>`, `list <frozen> <live> [<deferred>]`.
 fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
-        b"freeze" => Some(freeze::freeze(
+        b"freeze" => Some(freeze::freeze_to(
             arg(argc, argv, 2).unwrap_or(b""),
             arg(argc, argv, 3) != Some(b"reply"),
         )),
