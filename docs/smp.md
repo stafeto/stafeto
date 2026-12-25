@@ -98,6 +98,11 @@ bounded, and how to measure them.
 that preempts a vCPU leaves alone. The real-time limit of S5x bounds the longest
 request, and the board (stage 7) gives it.
 
+Real-time bounds are stated for up to 4 CPUs. The kernel takes 32, and past 4
+it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
+is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). Each hold of
+`OBJ` is judged against `OBJ_HOLD_MAX` at 32 CPUs.
+
 Each take of `OBJ` waits for at most the holds of the N - 1 other CPUs, so a
 stretch between two polls for an interrupt that runs C instructions and takes
 `OBJ` k times blocks for C + k * (N - 1) * `OBJ_HOLD_MAX` + C_cmd + C_copy,

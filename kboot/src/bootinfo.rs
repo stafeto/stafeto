@@ -11,7 +11,11 @@ use crate::fdt::{Event, Fdt, FdtError, MAX_DEPTH, be32, be64};
 /// that the kernel maps and searches for the redistributor of its CPU
 /// (spec 9) for the redistributor of each CPU it starts: two frames of 128
 /// KiB, or one of 256 KiB with vLPIs, for each of MAX_CPUS CPUs.
-pub const REDISTRIBUTOR_WINDOW: u64 = MAX_CPUS as u64 * 0x4_0000;
+pub const REDISTRIBUTOR_WINDOW: u64 = if cfg!(feature = "break-redist-window") {
+    0x20_0000
+} else {
+    MAX_CPUS as u64 * 0x4_0000
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -177,7 +181,7 @@ impl MsiMapEntry {
 }
 
 /// The CPUs the kernel starts at most (`CpuList`).
-pub const MAX_CPUS: usize = 8;
+pub const MAX_CPUS: usize = 32;
 
 /// The affinity fields of an MPIDR_EL1 value: Aff3 to Aff0, the bits a
 /// `/cpus` node's `reg` holds.

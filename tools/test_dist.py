@@ -86,7 +86,10 @@ class RunScript(unittest.TestCase):
         self.assertIn("-nographic", lines)
         self.assertNotIn("-serial", lines)
         self.assertEqual(lines[-2:], ["-d", "guest_errors"])
-        self.assertEqual(run_script(self.dir, "base", "--cpus", "9").returncode, 2)
+        self.assertEqual(run_script(self.dir, "base", "--cpus", "33").returncode, 2)
+        # A GICv2 names 8 CPUs: past them the machine has a GICv3.
+        self.assertIn("virt,gic-version=2,highmem-ecam=off", self.lines("base", "--cpus", "8"))
+        self.assertIn("virt,gic-version=3,highmem-ecam=off", self.lines("base", "--cpus", "9"))
         self.assertEqual(run_script(self.dir, "base", "--bogus").returncode, 2)
 
     def test_print_makes_no_disk(self):

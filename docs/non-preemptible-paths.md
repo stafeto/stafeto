@@ -633,7 +633,7 @@ path walks more than the threads or the mappings of one process.
 | Path | What it does | Bound | Instructions under -icount |
 |---|---|---|---|
 | `debug_attach` | the checks, one slot of the channel, one place in the caller's pool of sessions (the pool growth row), one handle, two shell references | constant | not measured |
-| `debug_control` STOP | sets the gate bit, marks the CPUs of the process's mask and rings them (at most `MAX_CPUS` = 8), then starts over until they passed a quiescent point; a CPU outside the mask gets no interrupt and no mark | constant; each entry of the wait is one look at the CPUs of the mask | not measured |
+| `debug_control` STOP | sets the gate bit, marks the CPUs of the process's mask and rings them (at most `MAX_CPUS` = 32), then starts over until they passed a quiescent point; a CPU outside the mask gets no interrupt and no mark | constant; each entry of the wait is one look at the CPUs of the mask | not measured |
 | `debug_control` RESUME | clears the event and the gate bit and queues the continuation; with ONLY it takes the named thread from the parked ring; with PASS it stores the class and the address in the thread | constant; the parked threads go in the continuation portions above | not measured |
 | a fault of a debugged process (`debug::fault`) | one section: the pass of the thread, else the event, the gate bit and one notification of the session | constant | not measured |
 | `process_exit` of a debugged process (`debug::holds_exit`) | in the section of the call: the event and the gate bit, and the thread starts its call over | constant | not measured |

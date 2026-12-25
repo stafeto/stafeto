@@ -32,8 +32,22 @@ pub const IDLE: u64 = u64::MAX;
 
 /// The epoch counter and the mark of each of `N` CPUs.
 pub struct Grace<const N: usize> {
-    epoch: AtomicU64,
-    seen: [AtomicU64; N],
+    /// On lines of their own: every CPU writes its mark, and each retirement
+    /// the counter.
+    epoch: Line,
+    seen: [Line; N],
+}
+
+/// A word on a cache line of its own.
+#[repr(align(64))]
+struct Line(AtomicU64);
+
+impl core::ops::Deref for Line {
+    type Target = AtomicU64;
+
+    fn deref(&self) -> &AtomicU64 {
+        &self.0
+    }
 }
 
 impl<const N: usize> Grace<N> {
@@ -41,8 +55,8 @@ impl<const N: usize> Grace<N> {
     /// quiescent point holds the period open.
     pub const fn new() -> Self {
         Self {
-            epoch: AtomicU64::new(1),
-            seen: [const { AtomicU64::new(0) }; N],
+            epoch: Line(AtomicU64::new(1)),
+            seen: [const { Line(AtomicU64::new(0)) }; N],
         }
     }
 
@@ -50,8 +64,8 @@ impl<const N: usize> Grace<N> {
     /// a static of it lives in .bss. `begin` must run before any other call.
     pub const fn unstarted() -> Self {
         Self {
-            epoch: AtomicU64::new(0),
-            seen: [const { AtomicU64::new(0) }; N],
+            epoch: Line(AtomicU64::new(0)),
+            seen: [const { Line(AtomicU64::new(0)) }; N],
         }
     }
 
@@ -85,9 +99,16 @@ impl<const N: usize> Grace<N> {
     /// Whether every one of the first `cpus` CPUs was quiescent after the
     /// retirement at `epoch`.
     pub fn passed(&self, epoch: u64, cpus: usize) -> bool {
+        self.oldest(cpus) >= epoch
+    }
+
+    /// The lowest mark of the first `cpus` CPUs: every retirement up to it
+    /// has passed. A caller with several objects reads it once; a mark that
+    /// moved on since only makes an object wait for the next look.
+    pub fn oldest(&self, cpus: usize) -> u64 {
         self.seen[..cpus]
             .iter()
-            .all(|s| s.load(Ordering::SeqCst) >= epoch)
+            .fold(IDLE, |low, s| low.min(s.load(Ordering::SeqCst)))
     }
 
     /// Whether every CPU of the set `mask`, one bit for a CPU, was

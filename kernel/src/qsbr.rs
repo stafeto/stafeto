@@ -21,6 +21,7 @@ use core::sync::atomic::{
     AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
+use kcore::cpus::bits;
 use kcore::must::Must;
 use kcore::qsbr::Grace;
 
@@ -37,7 +38,19 @@ pub fn init() {
 /// one load: in the low half the objects retired and not freed yet and the
 /// waits for every CPU, in the high half the waits for a set of CPUs
 /// (`begin_wait_in`).
-static PENDING: AtomicU32 = AtomicU32::new(0);
+static PENDING: Alone = Alone(AtomicU32::new(0));
+
+/// PENDING on a cache line of its own: every CPU writes near it.
+#[repr(align(64))]
+struct Alone(AtomicU32);
+
+impl core::ops::Deref for Alone {
+    type Target = AtomicU32;
+
+    fn deref(&self) -> &AtomicU32 {
+        &self.0
+    }
+}
 
 /// One wait for a set of CPUs in PENDING.
 const MASKED: u32 = 1 << 16;
@@ -215,7 +228,9 @@ pub fn reclaim() -> bool {
     if !pending() {
         return false;
     }
-    let cpus = crate::smp::cpus();
+    // One look at the CPUs for the whole batch: with a look for each object
+    // the way out would read every CPU up to RECLAIM_BATCH times.
+    let oldest = GRACE.oldest(crate::smp::cpus());
     let mut batch = [None; RECLAIM_BATCH];
     let mut n = 0;
     let mut spaces = 0;
@@ -235,7 +250,7 @@ pub fn reclaim() -> bool {
             if space && spaces != 0 && !cfg!(feature = "break-reclaim-spaces") {
                 break;
             }
-            if !GRACE.passed(epoch, cpus) {
+            if oldest < epoch {
                 break;
             }
             list.head = next;
@@ -315,7 +330,7 @@ pub fn begin_wait_in(cpus: u32) -> u64 {
     PENDING.fetch_add(MASKED, Relaxed);
     let epoch = GRACE.retire();
     #[cfg(feature = "ktest")]
-    for cpu in set(named(cpus)) {
+    for cpu in bits(named(cpus)) {
         counts::RAISED[cpu].fetch_add(1, Relaxed);
     }
     kick_in(epoch, named(cpus));
@@ -343,7 +358,7 @@ pub fn kick_in(epoch: u64, cpus: u32) {
     } else {
         cpus
     };
-    for other in set(cpus) {
+    for other in bits(cpus) {
         let passed = GRACE.cpu_passed(other, epoch);
         if !passed {
             NEEDED[other].fetch_max(epoch, Release);
@@ -354,11 +369,6 @@ pub fn kick_in(epoch: u64, cpus: u32) {
             crate::idle::ring(other);
         }
     }
-}
-
-/// The CPUs of a set.
-fn set(cpus: u32) -> impl Iterator<Item = usize> {
-    (0..MAX_CPUS).filter(move |cpu| cpus & (1 << cpu) != 0)
 }
 
 /// The CPUs `1..cpus`, which do not run (`smp::mark_running`), hold nothing.
