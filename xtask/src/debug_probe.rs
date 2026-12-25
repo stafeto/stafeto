@@ -22,7 +22,7 @@
 //!   before and after the first `continue` leave of it; the programs that are
 //!   refused.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -404,13 +404,35 @@ fn relay(client: &Client, key: &Path, pid: &str) -> Result<(u16, Child), String>
             return;
         };
         std::thread::spawn(move || {
-            let _ = std::io::copy(&mut from_stub, &mut back);
+            pass_on(&mut from_stub, &mut back);
             let _ = back.shutdown(Shutdown::Both);
         });
         // The end of the debugger's side closes the input of `gdbstub`.
-        let _ = std::io::copy(&mut debugger, &mut to_stub);
+        pass_on(&mut debugger, &mut to_stub);
     });
     Ok((port, ssh))
+}
+
+/// The bytes of `from` to `to` until either side ends, by `read` and `write`.
+/// `std::io::copy` splices between a socket and a pipe on Linux, and a splice
+/// that waits on the socket keeps the lock of the pipe: `ssh` then stands in
+/// its `read` of that pipe, answers no keepalive and passes nothing on.
+fn pass_on(from: &mut impl Read, to: &mut impl Write) {
+    let mut bytes = [0; 4096];
+    loop {
+        match from.read(&mut bytes) {
+            Ok(0) => break,
+            Ok(n) if to.write_all(&bytes[..n]).is_ok() => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
+}
+
+/// The last `count` lines of `text`.
+fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
 /// An lldb that reads its commands from the probe, as from a person: it runs
@@ -420,6 +442,8 @@ struct Lldb {
     child: Child,
     input: ChildStdin,
     said: PathBuf,
+    /// The packets of the session, printed with a failure.
+    packets: PathBuf,
     /// Where the output the probe has not looked at starts.
     seen: usize,
 }
@@ -441,6 +465,7 @@ impl Lldb {
             child,
             input,
             said,
+            packets: dir.join("lldb-packets.log"),
             seen: 0,
         })
     }
@@ -464,7 +489,11 @@ impl Lldb {
                 return Ok(());
             }
             if Instant::now() >= until || self.child.try_wait().is_ok_and(|s| s.is_some()) {
-                return Err(format!("lldb did not say {what:?}: {text}"));
+                let packets = std::fs::read_to_string(&self.packets).unwrap_or_default();
+                return Err(format!(
+                    "lldb did not say {what:?}: {text}\nits last packets:\n{}",
+                    last_lines(&packets, 40)
+                ));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -490,6 +519,10 @@ fn lldb_part(run: &mut qemu::Run, client: &Client, key: &Path, lldb: &Path) -> R
     let (port, mut ssh) = relay(client, key, &pid)?;
     let talked = (|| {
         let mut lldb = Lldb::start(lldb, &client.dir)?;
+        lldb.command(&format!(
+            "log enable -f '{}' gdb-remote packets",
+            lldb.packets.display()
+        ))?;
         lldb.command("settings set plugin.process.gdb-remote.packet-timeout 60")?;
         lldb.answers(
             &format!("target create {}", program.display()),
