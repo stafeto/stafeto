@@ -7669,7 +7669,9 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
 ///   event, on the levels 1-63 in turn;
 /// - threads_event: the same with abi::MAX_THREADS threads of one level whose
 ///   budgets ran out, their events in the heap of that level, full
-///   (`fill_heaps`): the costliest end of a thread for this stage;
+///   (`fill_heaps`): the costliest end of a thread for this stage; the
+///   longer of that and of one such thread to three with no budget, the
+///   costliest portion (`Crowd::Budgeted`);
 /// - teardown_threads: the same with the senders of end_call;
 /// - child_threads: the longest portion of the teardown of a parent whose
 ///   child has abi::MAX_THREADS such senders, its stage Stop ending the
@@ -7763,6 +7765,7 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let shell = timer::now() - start;
     cleanup::drain();
     let session_buffers = session_buffers_ticks()?;
+    lone_buffer_thread_clean()?;
     let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one, chunks_one) =
         threads_teardown(Crowd::Ready { spread: false }, false)?;
@@ -7770,10 +7773,28 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         threads_teardown(Crowd::Ready { spread: true }, false)?;
     let budgets = crate::budget::in_use();
     let places = timers::in_use();
-    let (_, budgeted, any_budgeted, chunks_budgeted) =
-        threads_teardown(Crowd::Budgeted { spent: false }, false)?;
-    let (_, event, any_event, chunks_event) =
-        threads_teardown(Crowd::Budgeted { spent: true }, false)?;
+    let (_, budgeted, any_budgeted, chunks_budgeted) = threads_teardown(
+        Crowd::Budgeted {
+            spent: false,
+            step: 1,
+        },
+        false,
+    )?;
+    let (_, every, any_every, chunks_every) = threads_teardown(
+        Crowd::Budgeted {
+            spent: true,
+            step: 1,
+        },
+        false,
+    )?;
+    let (_, mixed, any_mixed, chunks_mixed) = threads_teardown(
+        Crowd::Budgeted {
+            spent: true,
+            step: 4,
+        },
+        false,
+    )?;
+    let event = every.max(mixed);
     let ready = one_level.max(spread);
     let (end_call, senders, any_senders, chunks_senders) = threads_teardown(Crowd::Senders, false)?;
     let (_, child, any_child, chunks_child) = threads_teardown(Crowd::Senders, true)?;
@@ -7782,22 +7803,22 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         .max(any_senders)
         .max(any_child)
         .max(any_budgeted)
-        .max(any_event);
+        .max(any_every)
+        .max(any_mixed);
+    // 12 units a portion: 128 ready threads, or 127 senders of 2 units, or
+    // 128 threads with a budget of 2 units, or an event of 9 a portion, or
+    // one event and three plain threads of 12.
     check(
-        chunks_one
-            .max(chunks_spread)
-            .max(chunks_senders)
-            .max(chunks_child)
-            <= 22,
-        "the stage Threads took more than 22 portions with no budget",
+        (chunks_one, chunks_spread) == (11, 11),
+        "the stage Threads did not take 11 portions of ready threads",
     )?;
     check(
-        chunks_budgeted <= 39,
-        "the stage Threads took more than 39 portions with budgets",
+        (chunks_senders, chunks_child, chunks_budgeted) == (22, 22, 22),
+        "the stage Threads did not take 22 portions of senders or budgets",
     )?;
     check(
-        chunks_event <= abi::MAX_THREADS.into(),
-        "the stage Threads took more portions than it has threads",
+        (chunks_every, chunks_mixed) == (128, 32),
+        "the stage Threads did not take 128 portions of events, or 32 with plain threads",
     )?;
     check(
         (crate::budget::in_use(), timers::in_use()) == (budgets, places),
@@ -8053,7 +8074,10 @@ enum Crowd {
     /// its event in the heap of that level, which the system's timers fill
     /// (`fill_heaps`); the newest thread, which the stage takes first, ran out
     /// first, so each thread that leaves takes the root of the heap away.
-    Budgeted { spent: bool },
+    /// Each `step`-th thread has a budget, the first made among them: with
+    /// `step` 4 a portion takes one thread with an event and three with no
+    /// budget, the longest it can be.
+    Budgeted { spent: bool, step: usize },
     /// The newest runs, as the caller of process_exit or a faulting thread
     /// does; each other waits in send through a session of a channel of its
     /// own of a service, the only copy of which its request holds. The
@@ -8087,13 +8111,15 @@ fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64, u64)
     let took = made.map_err(|_| "no process").and_then(|p| {
         let mut payers = [None; FIRE_PAYERS];
         let took = match crowd {
-            Crowd::Budgeted { spent } => fill_budgets(p, service, spent).and_then(|()| {
-                if spent {
-                    fill_heaps(service, &mut payers)
-                } else {
-                    Ok(())
-                }
-            }),
+            Crowd::Budgeted { spent, step } => {
+                fill_budgets(p, service, spent, step).and_then(|()| {
+                    if spent {
+                        fill_heaps(service, &mut payers)
+                    } else {
+                        Ok(())
+                    }
+                })
+            }
             _ => fill_crowd(p, service, crowd),
         };
         let took = took.and_then(|()| {
@@ -8191,6 +8217,7 @@ fn fill_budgets(
     p: NonNull<Process>,
     service: NonNull<Process>,
     spent: bool,
+    step: usize,
 ) -> Result<(), &'static str> {
     let mut threads = [None; abi::MAX_THREADS as usize];
     let mut budgets = [None; abi::MAX_THREADS as usize];
@@ -8203,6 +8230,9 @@ fn fill_budgets(
         let t =
             thread::create(p, USER_VA, USER_VA, 0, level, Policy::Fifo).map_err(|_| "no thread")?;
         threads[i] = Some(t);
+        if i % step != 0 {
+            return Ok(());
+        }
         // 100 us for each second: no replenishment comes due during the test.
         let second = timer::frequency();
         let b = crate::budget::create(service, 0, second / 10_000, second, 1, 4, None)
@@ -8212,31 +8242,42 @@ fn fill_budgets(
         crate::budget::bind(t, b).map_err(|_| "a budget did not bind")
     });
     let made = made.and_then(|()| {
-        for t in threads.iter().rev().flatten() {
-            thread::start(*t).map_err(|_| "a thread did not start")?;
+        // The threads with a budget start and run first: one with none would
+        // keep the CPU. The newest of them runs out first.
+        let budgeted = || {
+            let all = threads.iter().zip(&budgets).rev();
+            all.filter_map(|(t, b)| b.and(*t))
+        };
+        for t in budgeted() {
+            thread::start(t).map_err(|_| "a thread did not start")?;
         }
-        if !spent {
-            return Ok(());
-        }
-        for t in threads.iter().rev().flatten() {
-            // SAFETY: the scheduler's threads are alive.
-            let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), None) });
+        if spent {
+            for t in budgeted() {
+                // SAFETY: the scheduler's threads are alive.
+                let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), None) });
+                check(
+                    matches!(picked, kcore::sched::Decision::Run(r) if r == t),
+                    "a thread did not run",
+                )?;
+                // 125 us on, past the budget.
+                let at = timer::now() + timer::frequency() / 8_000;
+                // SAFETY: as above.
+                sched::locked(|k| unsafe { k.s.tick(at) });
+            }
             check(
-                matches!(picked, kcore::sched::Decision::Run(r) if r == *t),
-                "a thread did not run",
+                budgets
+                    .iter()
+                    .flatten()
+                    .all(|&b| crate::budget::entry_deadline(b).is_some()),
+                "a budget that ran out has no event in the heap",
             )?;
-            // 125 us on, past the budget.
-            let at = timer::now() + timer::frequency() / 8_000;
-            // SAFETY: as above.
-            sched::locked(|k| unsafe { k.s.tick(at) });
         }
-        check(
-            budgets
-                .iter()
-                .flatten()
-                .all(|&b| crate::budget::entry_deadline(b).is_some()),
-            "a budget that ran out has no event in the heap",
-        )
+        for (t, b) in threads.iter().zip(&budgets).rev() {
+            if let (Some(t), None) = (t, b) {
+                thread::start(*t).map_err(|_| "a thread did not start")?;
+            }
+        }
+        Ok(())
     });
     for t in threads.into_iter().flatten() {
         // SAFETY: the measurement's reference goes; a started thread is the
@@ -8760,6 +8801,39 @@ impl Listeners {
         unsafe { process::release(self.owner, CAUSE) };
         cleanup::drain();
     }
+}
+
+/// The clean of a thread along its longest course (#1315): the frame of its
+/// buffer is alone in its block of MAX_ORDER frames, so its free merges
+/// MAX_ORDER times, and the thread holds the last reference of its process,
+/// whose teardown starts there. The other tests reach this course as far as
+/// the places of their frames happen to let them.
+#[cfg(feature = "icount")]
+fn lone_buffer_thread_clean() -> Result<(), &'static str> {
+    let free = phys::free_frames() + pages::taken() as u64;
+    let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let thread = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo).map_err(|_| "no thread");
+    let given = thread.and_then(|t| {
+        let apart = Apart::take()?;
+        let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+        apart.spread();
+        let alone =
+            process::translate(p, BUFFER as usize).is_some_and(|(pa, _)| pa.is_multiple_of(BLOCK));
+        apart.rejoin();
+        given.and_then(|()| check(alone, "the buffer's frame is not alone in its block"))
+    });
+    // SAFETY: the test owns both references; the process's goes first.
+    unsafe { process::release(p, CAUSE) };
+    if let Ok(t) = thread {
+        // SAFETY: as above.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    cleanup::drain();
+    given?;
+    check(
+        phys::free_frames() + pages::taken() as u64 == free,
+        "the clean of a lone buffer kept frames",
+    )
 }
 
 /// session_buffers of `teardown_portions_are_measured`: the portion of the
@@ -14588,9 +14662,12 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
+        // A slow host may have spent the budget before the receive, so the
+        // check compares with the state before the debt.
+        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
         sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(!is_demoted(h.r), "a debt moved a waiting server")?;
+        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,

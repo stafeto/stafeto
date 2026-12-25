@@ -76,6 +76,7 @@ mod clock_probe;
 mod comp_probe;
 mod console_flood;
 mod console_lines;
+mod core_dump;
 mod cpus_dialog;
 mod cwrelay_guest;
 mod cxx_probe;
@@ -83,6 +84,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_target;
 mod deqp;
 mod desk;
 mod desk_scenario;
@@ -226,6 +228,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod wake_rows;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -1044,6 +1047,18 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-child-kept"];
     programs
 };
+/// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
+/// process service that passes no `free` to what it makes (`break-child-free`).
+const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[3].3 = &["break-child-free"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -1149,6 +1164,62 @@ const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
 const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
+    programs
+};
+/// The image of the core file probe (tests/core-probe): the services of the
+/// probe of POSIX processes and the loader, for `fork`, with the probe under
+/// the name of its program.
+const CORE_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-procs"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-procs", "core-probe", POSIX_STACK_SIZE, &[]),
+    ("loader", "loader", 0, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
+/// The same with a core of the thread that died alone (`core-probe breaks`).
+const CORE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-one-thread"];
+    programs
+};
+/// The same with a core of a process that changed its user.
+const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-credentials"];
+    programs
+};
+/// A dumper with no channel and timer that does not wait for the others.
+const CORE_NO_WAIT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-no-wait"];
+    programs
+};
+/// An exec that looks for a dump before its scan of the threads.
+const CORE_STOP_SCAN_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-scan"];
+    programs
+};
+/// A dumper that asks for the stop of the process once.
+const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-stop-retry"];
+    programs
+};
+/// The probe with /data: the image of the data file service.
+const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
+    let mut programs = data_posix::PROGRAMS;
+    programs[8].1 = "core-probe";
+    programs[8].3 = &["data"];
     programs
 };
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
@@ -2034,7 +2105,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 280;
+const INIT_TESTS: u32 = 281;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -3144,6 +3215,10 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  core FILE [--exe ELF] [--pid N] [--batch]
+            open the core file of a crashed program, or the dump in a log of the
+            console, in lldb or gdb with its symbols (docs/crash-core.md)
+  core-probe [breaks]  crash C programs and open their cores on the host
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3170,6 +3245,8 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs free         the `free` level of a record at its children of fork and spawn
+                           and at its new images, and the break that passes none
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4014,6 +4091,9 @@ fn main() {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
+                if args[1..] == ["free"] {
+                    return posix_procs_free(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -4067,6 +4147,12 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("core") => core_dump::command(&root(), &args[1..]),
+        Some("core-probe") => match args.get(1).map(String::as_str) {
+            None => core_probe(),
+            Some("breaks") => core_probe_breaks(),
+            Some(_) => Err("core-probe [breaks]".to_owned()),
+        },
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
             Err(why) => {
@@ -4460,9 +4546,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("debug", &["gdb_session"]),
 ];
 
-/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -4476,11 +4563,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
         "vpn_userdata" => 17 << 10,
+        "gdb_session" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4491,13 +4579,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
+    ("break-gdb-page", "gdb_session"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -4746,67 +4835,368 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 60] = [
-    ("pci", "break-measure-console"),
-    ("pci", "break-restore-command"),
-    ("pci", "break-multifunction"),
-    ("pci", "break-cap-limit"),
-    ("init", "break-bar-size"),
-    ("init", "break-bar-offset"),
-    ("init", "break-table-wc-any-bar"),
-    ("ena", "break-llq-no-wmb"),
-    ("netd", "break-zc-header-from-cell"),
-    ("netd", "break-zc-cell-unchecked"),
-    ("netd", "break-zc-free-before-completion"),
-    ("netd", "break-zc-unpin-in-flight"),
-    ("netd", "break-zc-copies-body"),
-    ("netd", "break-sum-uses-frame-len"),
-    ("netd", "break-sum-big-refused"),
-    ("netd", "break-drop-tx-sum"),
-    ("netd", "break-drop-done-sum"),
-    ("virtio-net", "break-port-sum-one-entry"),
-    ("netd", "break-stack-sum-ignored"),
-    ("netd", "break-zc-complete-any"),
-    ("netd", "break-zc-reset-early"),
-    ("netd", "break-zc-checks-twice"),
-    ("netd", "break-zc-fly-small"),
-    ("ena", "break-llq-no-reserve"),
-    ("ena", "break-llq-no-partial"),
-    ("ena", "break-llq-burst"),
-    ("ena", "break-acq-phase"),
-    ("ena", "break-aenq-head"),
-    ("ena", "break-reset-wait"),
-    ("ena", "break-dma-width"),
-    ("ena", "break-resp-rewrite"),
-    ("ena", "break-zero-early"),
-    ("ena", "break-reset-reason"),
-    ("ena", "break-read-hint"),
-    ("ena", "break-read-retry"),
-    ("ena", "break-ask-lost"),
-    ("ena", "break-eni-gate"),
-    ("ena", "break-ask-kept"),
-    ("ena", "break-tried-kept"),
-    ("init", "break-measure-twice"),
-    ("init", "break-no-enable"),
-    ("init", "break-no-start"),
-    ("init", "break-keep-master"),
-    ("init", "break-master-left"),
-    ("ena", "break-rx-phase"),
-    ("ena", "break-tx-phase"),
-    ("ena", "break-cq-phase"),
-    ("ena", "break-cq-head"),
-    ("ena", "break-no-unmask"),
-    ("ena", "break-msix-data"),
-    ("ena", "break-head-zero"),
-    ("ena", "break-msix-order"),
-    ("ena", "break-rx-continuation"),
-    ("netd", "break-would-block"),
-    ("netd", "break-msix-offset"),
-    ("netd", "break-no-txwd"),
-    ("netd", "break-epoch-unconfirmed"),
-    ("netd", "break-net-bytes-consumer"),
-    ("wgd", "break-count-before-mac1"),
-    ("firmware-tree", "break-smmu-ignore"),
+/// (package, feature, the test that must fail, words of its failure).
+const ENA_BREAKS: [(&str, &str, &str, &str); 60] = [
+    (
+        "pci",
+        "break-measure-console",
+        "tests::the_console_function_is_never_written_to",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-restore-command",
+        "tests::a_bar_size_is_measured_with_decoding_off_and_everything_restored",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-multifunction",
+        "tests::the_walk_of_all_buses_reads_each_device_slot_once_and_empty_ones_read_ones",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-cap-limit",
+        "tests::a_loop_in_the_capability_list_ends_after_48_steps",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-bar-size",
+        "resolve::tests::a_window_longer_than_the_bar_is_refused",
+        "called `Option::unwrap()` on a `None` value",
+    ),
+    (
+        "init",
+        "break-bar-offset",
+        "resolve::tests::a_window_in_a_bar_starts_at_the_bar_plus_its_offset",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-table-wc-any-bar",
+        "resolve::tests::a_write_combined_window_is_made_over_a_prefetchable_bar_only",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-llq-no-wmb",
+        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-header-from-cell",
+        "routed::tests::the_headers_of_the_line_are_the_checked_copy_whatever_the_cell_says_now",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-cell-unchecked",
+        "routed::tests::a_run_of_cells_over_the_end_of_the_array_breaks_the_ring",
+        "assertion failed: at + out.len() <= self.len",
+    ),
+    (
+        "netd",
+        "break-zc-free-before-completion",
+        "routed::tests::a_frame_of_a_cell_goes_with_its_headers_in_the_line_and_its_body_by_address",
+        "the cell is the device's still",
+    ),
+    (
+        "netd",
+        "break-zc-unpin-in-flight",
+        "routed::tests::a_consumer_that_leaves_with_a_frame_at_the_device_is_answered_after_its_completion",
+        "the answer waits for the device",
+    ),
+    (
+        "netd",
+        "break-zc-copies-body",
+        "routed::tests::a_step_of_large_frames_on_the_zero_copy_path_copies_only_their_headers",
+        "bytes copied in one step",
+    ),
+    (
+        "netd",
+        "break-sum-uses-frame-len",
+        "routed::tests::a_padded_segment_with_a_sum_goes_out_trimmed_with_the_sum_of_its_ip_packet",
+        "the padding stays: false",
+    ),
+    (
+        "netd",
+        "break-sum-big-refused",
+        "routed::tests::a_large_frame_with_tx_sum_reaches_the_wire_with_its_sum_right",
+        ": on the wire",
+    ),
+    (
+        "netd",
+        "break-drop-tx-sum",
+        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
+        "TX_SUM lost",
+    ),
+    (
+        "netd",
+        "break-drop-done-sum",
+        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
+        "DONE_SUM_OK mismatch",
+    ),
+    (
+        "virtio-net",
+        "break-port-sum-one-entry",
+        "port::tests::a_large_frame_with_a_sum_to_complete_takes_a_row_of_entries_the_first_flagged",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-stack-sum-ignored",
+        "routed::tests::a_frame_of_the_stack_with_a_partial_sum_is_sent_for_the_device_to_sum",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-complete-any",
+        "routed::tests::the_completion_of_a_copied_frame_does_not_free_a_frame_of_cells",
+        "two frames of cells are the device's still",
+    ),
+    (
+        "netd",
+        "break-zc-reset-early",
+        "routed::tests::a_reset_frees_the_entries_the_device_held_only_when_the_new_pair_is_there",
+        "the device is not stopped yet",
+    ),
+    (
+        "netd",
+        "break-zc-checks-twice",
+        "routed::tests::a_frame_of_cells_that_goes_by_the_copy_is_checked_once",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-fly-small",
+        "routed::tests::frames_of_a_consumer_at_the_device_do_not_make_the_switch_run_again_and_again",
+        "all the frames went to the device",
+    ),
+    (
+        "ena",
+        "break-llq-no-reserve",
+        "tests::llq::frames_of_cells_leave_lines_of_the_queue_free_for_the_other_frames",
+        "256",
+    ),
+    (
+        "ena",
+        "break-llq-no-partial",
+        "tests::llq::the_sums_asked_of_the_device_are_in_the_meta_descriptor_and_the_first",
+        "the field holds the sum of the pseudo-header",
+    ),
+    (
+        "ena",
+        "break-llq-burst",
+        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
+        "[10]",
+    ),
+    (
+        "ena",
+        "break-acq-phase",
+        "tests::the_phase_of_the_completion_queue_turns_at_the_wrap",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-aenq-head",
+        "tests::three_resets_in_a_minute_end_the_recovery",
+        "assertion failed: ena.is_up()",
+    ),
+    (
+        "ena",
+        "break-reset-wait",
+        "tests::a_fatal_status_or_event_resets_the_device",
+        "assertion failed",
+    ),
+    (
+        "ena",
+        "break-dma-width",
+        "tests::data::buffers_above_the_dma_width_are_refused",
+        "assertion failed: matches!(ena.failure(), Some(Failure::DmaWidth { ..",
+    ),
+    (
+        "ena",
+        "break-resp-rewrite",
+        "tests::llq::a_full_queue_refuses_the_frame",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-zero-early",
+        "tests::a_completion_posted_while_the_reset_runs_is_not_taken_as_fresh",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-reset-reason",
+        "tests::the_reset_word_puts_the_reason_in_the_top_bits",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-read-hint",
+        "tests::the_read_timeout_is_the_devices_hint",
+        "Some(4322000000)",
+    ),
+    (
+        "ena",
+        "break-read-retry",
+        "tests::a_read_that_gets_no_answer_is_tried_again_in_the_same_mode",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-ask-lost",
+        "tests::a_reset_asked_for_during_the_bring_up_is_kept_until_the_device_is_up",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-eni-gate",
+        "tests::the_eni_statistics_are_asked_only_of_a_device_that_advertises_them",
+        "assertion failed: !model.commands().contains(&adm::GET_STATS)",
+    ),
+    (
+        "ena",
+        "break-ask-kept",
+        "tests::a_reset_that_starts_on_its_own_drops_the_request_waiting_for_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-tried-kept",
+        "tests::the_other_read_mode_is_open_again_once_the_device_is_up",
+        "assertion failed: !ena.tried_other()",
+    ),
+    (
+        "init",
+        "break-measure-twice",
+        "resolve::tests::a_bar_is_measured_once_however_many_windows_name_it_and_no_other_is_touched",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-no-enable",
+        "resolve::tests::the_function_a_window_names_gets_memory_decoding_and_bus_mastering",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-no-start",
+        "table::aws::tests::a_restarted_service_finds_decoding_and_bus_mastering_on",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-keep-master",
+        "table::aws::tests::a_stop_whose_confirmation_fails_still_turns_bus_mastering_off",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-master-left",
+        "resolve::tests::a_record_whose_binding_fails_after_the_windows_leaves_bus_mastering_off",
+        "the window turned the function on and the binding failed after it",
+    ),
+    (
+        "ena",
+        "break-rx-phase",
+        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
+        "frame 0",
+    ),
+    (
+        "ena",
+        "break-tx-phase",
+        "tests::data::a_completion_that_names_no_buffer_is_refused",
+        "the buffer count is 512",
+    ),
+    (
+        "ena",
+        "break-cq-phase",
+        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
+        "assertion failed: io.rx_pop().unwrap().is_none()",
+    ),
+    (
+        "ena",
+        "break-cq-head",
+        "tests::llq::paired_bells_publish_both_tails_with_one_barrier",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-no-unmask",
+        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-msix-data",
+        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-head-zero",
+        "tests::data::a_device_with_no_head_doorbell_is_never_written_at_offset_0",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-msix-order",
+        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-rx-continuation",
+        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
+        "frame 2 of 2037 bytes did not come out",
+    ),
+    (
+        "netd",
+        "break-would-block",
+        "enawire::tests::the_acknowledgement_that_would_block_is_retried_and_the_vector_not_unmasked",
+        "no unmask before the mapping is done",
+    ),
+    (
+        "netd",
+        "break-msix-offset",
+        "enawire::tests::the_table_must_be_in_bar_0_at_0x2000_with_two_vectors",
+        "assertion failed: msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err()",
+    ),
+    (
+        "netd",
+        "break-no-txwd",
+        "enawire::tests::a_stuck_queue_is_reset_by_the_watchdog_and_the_frames_flow_again",
+        "the watchdog asks for a reset",
+    ),
+    (
+        "netd",
+        "break-epoch-unconfirmed",
+        "enawire::tests::a_reset_waits_for_the_step_the_budget_cut",
+        "the admin side reset the device under a step of the old pair",
+    ),
+    (
+        "netd",
+        "break-net-bytes-consumer",
+        "routed::tests::a_frame_of_a_consumer_goes_out_on_its_account_and_the_account_closes",
+        "assertion `left == right` failed",
+    ),
+    (
+        "wgd",
+        "break-count-before-mac1",
+        "admit_tests::garbage_is_dropped_before_anything_is_counted",
+        "assertion `left == right` failed",
+    ),
+    (
+        "firmware-tree",
+        "break-smmu-ignore",
+        "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
+        "fails under break-smmu-ignore",
+    ),
 ];
 
 fn ena_breaks() -> Result<(), String> {
@@ -4823,96 +5213,294 @@ fn ena_breaks() -> Result<(), String> {
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
     }
-    for (package, feature) in ENA_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", package, "--lib", "--features", feature]);
-        let reason = match feature {
-            "break-drop-tx-sum" => Some("TX_SUM lost"),
-            "break-drop-done-sum" => Some("DONE_SUM_OK mismatch"),
-            _ => None,
-        };
-        if reason.is_some() {
-            broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
-        }
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        if let Some(reason) = reason
-            && !String::from_utf8_lossy(&out.stdout).contains(reason)
-        {
-            return Err(format!("{feature} failed without {reason}"));
-        }
-        println!("ena-breaks: {feature} is caught by the host tests of {package}");
+    for (package, feature, test, words) in ENA_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("ena-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
 
 /// The deliberate breaks of the NVMe driver (`cargo xtask nvme-breaks`): each
 /// is a feature of `lib/nvme` that does one wrong thing, and its host tests
-/// pass without it and fail with it.
-const NVME_BREAKS: [&str; 10] = [
-    "break-nvme-cq-phase",
-    "break-nvme-prp2",
-    "break-nvme-dstrd",
-    "break-nvme-flush-early",
-    "break-nvme-partition",
-    "break-nvme-cq-head",
-    "break-nvme-wmb",
-    "break-nvme-reset-wait",
-    "break-nvme-sq-head",
-    "break-nvme-abort-early",
+/// pass without it and fail with it. Each row: the feature, the test that must fail, words of
+/// its failure.
+const NVME_BREAKS: [(&str, &str, &str); 10] = [
+    (
+        "break-nvme-cq-phase",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-prp2",
+        "tests::a_part_of_a_cell_is_cut_at_mdts",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-dstrd",
+        "tests::a_doorbell_stride_other_than_4_is_followed",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-flush-early",
+        "tests::a_flush_waits_for_the_writes_in_work_before_the_command_is_sent",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-partition",
+        "tests::the_window_survives_a_reset_in_place",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-cq-head",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-wmb",
+        "tests::a_block_size_of_4096_is_taken",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-reset-wait",
+        "tests::a_controller_that_never_clears_ready_is_reset_by_the_deadline",
+        "no such event in ",
+    ),
+    (
+        "break-nvme-sq-head",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "called `Result::unwrap()` on an `Err` value: Busy",
+    ),
+    (
+        "break-nvme-abort-early",
+        "tests::requests_are_handed_back_only_after_the_controller_stopped",
+        "assertion `left == right` failed",
+    ),
 ];
+
+/// A break that a host test catches: the feature, the test that must fail and words of its
+/// failure (`caught::host_break`).
+pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 42] = [
-    "break-datafs-sync",
-    "break-datafs-consistent",
-    "break-datafs-busy",
-    "break-datafs-gpt-order",
-    "break-datafs-relocate-order",
-    "break-datafs-ctz-hints",
-    "break-datafs-trust-prog",
-    "break-datafs-lease-hold",
-    "break-datafs-lease-place",
-    "break-datafs-lease-reader",
-    "break-datafs-lease-renew",
-    "break-datafs-lease-deref",
-    "break-datafs-lease-walk",
-    "break-datafs-lease-allowance",
-    "break-datafs-watch-jobs",
-    "break-datafs-lease-progress",
-    "break-datafs-lease-turns",
-    "break-datafs-lease-queued",
-    "break-datafs-walk-leased-tail",
-    "break-datafs-append-end",
-    "break-datafs-layers-visible",
-    "break-datafs-tail-whole",
-    "break-datafs-numbered-any",
-    "break-datafs-writers-any",
-    "break-datafs-cache-stale",
-    "break-datafs-data-cache-stale",
-    "break-datafs-pred-reset",
-    "break-datafs-pred-insert",
-    "break-datafs-pred-error",
-    "break-datafs-pred-tail",
-    "break-datafs-step-uncapped",
-    "break-datafs-walk-whole-tree",
-    "break-datafs-statfs-walks",
-    "break-datafs-window-clean-kept",
-    "break-datafs-walking-unanswered",
-    "break-datafs-window-ignored",
-    "break-datafs-alloc-unmarked",
-    "break-datafs-walk-wait-never-holds",
-    "break-datafs-walk-no-second-look",
-    "break-datafs-short-pick",
-    "break-datafs-work-skip",
-    "break-datafs-copy-tail",
+pub(crate) const DATAFS_BREAKS: [HostBreak; 42] = [
+    (
+        "break-datafs-sync",
+        "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
+        "the node was synced at the lapse",
+    ),
+    (
+        "break-datafs-consistent",
+        "tests_scale::the_table_of_the_repair_of_orphans_leaves_the_disk_of_the_walk",
+        "reads, the walk ",
+    ),
+    (
+        "break-datafs-busy",
+        "tests_perm::a_directory_with_an_open_directory_description_below_it_is_busy_for_rename_and_rmdir",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-gpt-order",
+        "tests::a_cut_while_the_table_is_made_leaves_blank_or_a_table",
+        "neither a table nor blank",
+    ),
+    (
+        "break-datafs-relocate-order",
+        "tests::volumes::a_cut_in_relocate_backup_leaves_a_disk_that_opens",
+        "no backup at the end",
+    ),
+    (
+        "break-datafs-ctz-hints",
+        "tests_ctz::a_head_given_out_again_at_the_same_size_does_not_match_old_wayposts",
+        "k 10 start 0",
+    ),
+    (
+        "break-datafs-trust-prog",
+        "tests_scale::the_walk_reads_about_a_block_per_block_of_data",
+        "blocks is walked in ",
+    ),
+    (
+        "break-datafs-lease-hold",
+        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
+        " at the end",
+    ),
+    (
+        "break-datafs-lease-place",
+        "tests_lease::the_part_of_a_holder_takes_the_place_of_the_oldest_job_that_waits_for_the_file",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-reader",
+        "tests_lease::a_new_read_lease_waits_behind_a_writer_that_waits",
+        "the new read lease waits, the plain read goes",
+    ),
+    (
+        "break-datafs-lease-renew",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "the call held the file for ",
+    ),
+    (
+        "break-datafs-lease-deref",
+        "tests_lease::a_close_in_the_middle_of_a_call_does_not_end_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-walk",
+        "tests_live::a_part_told_walking_keeps_its_lease_through_the_walk",
+        "the lease lapsed while its part waited for the walk",
+    ),
+    (
+        "break-datafs-lease-allowance",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "the call held the file for ",
+    ),
+    (
+        "break-datafs-watch-jobs",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "beside a call that goes on",
+    ),
+    (
+        "break-datafs-lease-progress",
+        "tests_lease::a_part_that_starts_before_the_end_of_the_last_one_ends_the_lease",
+        "the lease was held for 600 s with a writer waiting",
+    ),
+    (
+        "break-datafs-lease-turns",
+        "tests_lease::parts_queued_ahead_take_turns_with_the_jobs_of_other_files",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-queued",
+        "admit::tests::one_queued_part_of_a_lease_is_admitted_outside_the_shares",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-walk-leased-tail",
+        "tests_live::an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease",
+        "the walk waits for the end of the call",
+    ),
+    (
+        "break-datafs-append-end",
+        "tests_lease::with_sync_a_failed_part_makes_the_parts_before_it_durable_and_so_does_every_part_without_a_lease",
+        "assertion failed: lease != 0",
+    ),
+    (
+        "break-datafs-layers-visible",
+        "tests_perm::the_layers_directory_is_the_native_clients_and_no_program_sees_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-tail-whole",
+        "tests_tail::an_unlink_and_a_rename_of_an_open_file_wait_for_the_stepped_copy",
+        "unlink: [\"unlink\"]",
+    ),
+    (
+        "break-datafs-numbered-any",
+        "tests_window::open_numbered_and_mkdir_numbered_take_the_number_of_a_lower_file",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1208)",
+    ),
+    (
+        "break-datafs-writers-any",
+        "tests_writers::a_posix_session_is_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-cache-stale",
+        "tests_data_cache::a_rewritten_block_is_never_served_stale",
+        "called `Result::unwrap()` on an `Err` value: NoSpace",
+    ),
+    (
+        "break-datafs-data-cache-stale",
+        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
+        ": read of ",
+    ),
+    (
+        "break-datafs-pred-reset",
+        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
+        "the volumes differ",
+    ),
+    (
+        "break-datafs-pred-insert",
+        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
+        "the volumes differ",
+    ),
+    (
+        "break-datafs-pred-error",
+        "tests_pred::a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk",
+        "mkdir, flush 1: the calls differ",
+    ),
+    (
+        "break-datafs-pred-tail",
+        "tests_pred::a_map_that_is_wrong_is_found_out_by_the_check_of_the_tail",
+        "assertion failed: t1 == t2 && d1 == d2",
+    ),
+    (
+        "break-datafs-step-uncapped",
+        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
+        "steps over the ceiling of 256 reads (map on)",
+    ),
+    (
+        "break-datafs-walk-whole-tree",
+        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
+        "steps over the ceiling of 256 reads (map on)",
+    ),
+    (
+        "break-datafs-statfs-walks",
+        "tests_statfs::statfs_on_a_volume_just_mounted_reads_almost_nothing_and_says_no_more_than_there_is",
+        "reads for a STATFS at the mount",
+    ),
+    (
+        "break-datafs-window-clean-kept",
+        "tests_statfs::a_change_between_the_save_and_the_stop_makes_the_next_mount_walk",
+        "assertion failed: !rig.fs.window_is_clean()",
+    ),
+    (
+        "break-datafs-walking-unanswered",
+        "tests_statfs::a_volume_that_was_not_stopped_clean_is_walked_and_the_requests_that_change_it_are_answered_walking",
+        "called `Result::unwrap_err()` on an `Ok` value",
+    ),
+    (
+        "break-datafs-window-ignored",
+        "tests_statfs::a_volume_that_was_stopped_clean_is_mounted_with_its_window_and_a_write_needs_no_walk",
+        " against ",
+    ),
+    (
+        "break-datafs-alloc-unmarked",
+        "tests_live::a_block_allocated_during_a_walk_is_never_handed_out_twice",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1215)",
+    ),
+    (
+        "break-datafs-walk-wait-never-holds",
+        "walkwait::tests::a_wait_with_no_walk_is_answered_at_once_and_a_wait_during_one_is_held",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-walk-no-second-look",
+        "walkwait::tests::no_waiter_stays_held_after_the_walk_ends_at_any_interleaving",
+        "stranded with the worker at ",
+    ),
+    (
+        "break-datafs-short-pick",
+        "tests_owed::a_held_lease_turns_the_short_path_off_until_it_ends",
+        "a job of the file waits for the lease, which only `pick` sees",
+    ),
+    (
+        "break-datafs-work-skip",
+        "tests_owed::a_tail_a_walk_and_a_walk_owed_each_owe_the_work_after_a_quiet_job",
+        "assertion failed: fx.rig.server.work_owed(&fx.rig.fs)",
+    ),
+    (
+        "break-datafs-copy-tail",
+        "tests_copy::the_copy_of_the_target_is_exact_at_every_length_and_alignment",
+        "from 0 to 0 n 1",
+    ),
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
 /// them), so that a probe of a few fits the time limit of one job.
-fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
+fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<HostBreak>, String> {
     if named.is_empty() {
         return Ok(DATAFS_BREAKS.to_vec());
     }
@@ -4922,7 +5510,7 @@ fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
             DATAFS_BREAKS
                 .iter()
                 .copied()
-                .find(|f| f == n)
+                .find(|(feature, ..)| feature == n)
                 .ok_or_else(|| format!("datafs-breaks: {n} is not a break of lib/datafs"))
         })
         .collect()
@@ -4945,16 +5533,12 @@ const DATAFS_HEAVY_TESTS: [&str; 4] = [
 /// The threads of the tests that are not heavy: the cores of a runner.
 const DATAFS_TEST_THREADS: &str = "4";
 
-/// The two runs of the host tests of `lib/datafs` with the features `features`: every test but the
-/// heavy ones with `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
-fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
-    let mut base: Vec<String> = ["test", "--package", "datafs", "--lib"]
+/// The two runs of the host tests of `lib/datafs`: every test but the heavy ones with
+/// `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
+fn datafs_test_runs() -> [Vec<String>; 2] {
+    let base: Vec<String> = ["test", "--package", "datafs", "--lib", "--"]
         .map(String::from)
         .to_vec();
-    for feature in features {
-        base.extend(["--features".to_owned(), (*feature).to_owned()]);
-    }
-    base.push("--".to_owned());
     let mut rest = base.clone();
     rest.extend(["--test-threads".to_owned(), DATAFS_TEST_THREADS.to_owned()]);
     for heavy in DATAFS_HEAVY_TESTS {
@@ -4966,32 +5550,16 @@ fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
     [rest, heavy_runs]
 }
 
-/// Whether the host tests of `lib/datafs` with `features` pass: the first run that fails ends it.
-fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
-    for words in datafs_test_runs(features) {
-        let mut run = cargo();
-        run.args(&words);
-        if features.is_empty() {
-            run_cmd(&mut run)?;
-        } else {
-            let out = run.output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                caught::host_tests(&out, &features.join(","))?;
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
+/// The host tests of `lib/datafs` pass with no break, then each break fails its named test.
 pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     let chosen = datafs_breaks_chosen(named)?;
-    datafs_tests_pass(&[])?;
-    for feature in chosen {
-        if datafs_tests_pass(&[feature])? {
-            return Err(format!("{feature} passed the host tests of datafs"));
-        }
-        println!("datafs-breaks: {feature} is caught by the host tests of datafs");
+    for words in datafs_test_runs() {
+        run_cmd(cargo().args(&words))?;
+    }
+    for (feature, test, words) in chosen {
+        let args = ["-p", "datafs", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("datafs-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
@@ -5075,12 +5643,10 @@ fn nvme_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "nvme", "--lib"]);
     run_cmd(&mut ok)?;
-    for feature in NVME_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
+    for (feature, test, words) in NVME_BREAKS {
+        let args = ["-p", "nvme", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("nvme-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
@@ -5092,17 +5658,11 @@ fn uart_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "uart", "--lib"]);
     run_cmd(&mut ok)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "uart",
-        "--lib",
-        "--features",
-        "break-uart-poll",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-uart-poll")?;
+    caught::host_break(
+        &["-p", "uart", "--lib", "--features", "break-uart-poll"],
+        "view16550::tests::a_16550_console_is_polled",
+        "assertion failed: polls(KIND_16550)",
+    )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
     Ok(())
 }
@@ -5116,14 +5676,12 @@ fn uart_breaks() -> Result<(), String> {
 /// (`break-its-wait-no-poll`) the test of that wait fails.
 fn its_slow() -> Result<(), String> {
     kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsSlow)?;
-    match kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop) {
-        Err(why) => {
-            println!("its-slow: the teardown that waits in one portion is caught: {why}");
-        }
-        Ok(_) => {
-            return Err("the teardown that waits in one portion passed the kernel tests".into());
-        }
-    }
+    let why = caught::probe(
+        kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop).map(drop),
+        "the teardown that waits in one portion",
+        "waits_for_the_its_are_one_segment_and_portions_do_not_wait",
+    )?;
+    println!("its-slow: the teardown that waits in one portion is caught: {why}");
     // The wait that does not end at a pending interrupt fails its own test.
     match kernel_tests(&qemu::VIRT_ITS, Variant::TestItsWaitNoPoll) {
         Err(why) if why.contains("its_wait_ends_at_a_pending_interrupt") => {
@@ -5409,49 +5967,56 @@ fn seed_breaks() -> Result<(), String> {
     let mut heap = cargo();
     heap.args(["test", "--package", "firmware-tree", "--test", "seed_heap"]);
     run_cmd(&mut heap)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-seed-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-seed-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-seed-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_seed_after_the_loaders_steps",
+        "a copy of the seed stays in the heap",
+    )?;
     println!("seed-breaks: break-seed-in-heap is caught");
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-identity-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-identity-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-identity-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_identity_seed_after_the_loaders_steps",
+        "a copy of the identity seed stays in the heap",
+    )?;
     println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
     ok.args(["test", "--package", "entropy", "--lib"]);
     run_cmd(&mut ok)?;
-    for feature in ["break-page-wipe", "break-page-keep", "break-seed-constant"] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "entropy",
-            "--lib",
-            "--features",
-            feature,
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+    for (feature, test, words) in [
+        (
+            "break-page-wipe",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "the page keeps the seed",
+        ),
+        (
+            "break-page-keep",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-seed-constant",
+            "tests::a_boot_seed_that_is_short_long_or_constant_seeds_nothing",
+            "assertion failed: !s.seed_from(&bytes)",
+        ),
+    ] {
+        let args = ["-p", "entropy", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("seed-breaks: {feature} is caught");
     }
     Ok(())
@@ -5463,30 +6028,60 @@ fn its_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "kcore", "--lib", "its::"]);
     run_cmd(&mut ok)?;
-    for feature in [
-        "break-its-counter-32",
-        "break-its-ring-position",
-        "break-its-keep",
-        "break-its-step-resend",
-        "break-its-step-early",
-        "break-its-stall-clock",
-        "break-its-align-4k",
-        "break-its-readback-mask",
-        "break-its-print-pa",
-        "break-its-rwp-ignore",
+    for (feature, test, words) in [
+        (
+            "break-its-counter-32",
+            "its::tests::a_target_is_reached_at_any_distance",
+            "assertion failed: reached(big + 4, creadr_of(big), big)",
+        ),
+        (
+            "break-its-ring-position",
+            "its::tests::a_ring_wide_gap_between_the_target_and_the_reader_is_still_ahead",
+            "assertion failed: reached(sent, creadr_of(sent - 3), sent - 100)",
+        ),
+        (
+            "break-its-keep",
+            "its::tests::room_keeps_the_slots_of_a_section",
+            "assertion failed: !room(0, 0, 127 - QUEUE_KEEP + 1, QUEUE_KEEP)",
+        ),
+        (
+            "break-its-step-resend",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-step-early",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-stall-clock",
+            "its::tests::the_stall_clock_counts_the_its_not_the_portion",
+            "assertion failed: !stalled(5000, 4990, 10, limit)",
+        ),
+        (
+            "break-its-align-4k",
+            "its::tests::the_queue_and_the_property_table_lie_where_a_64k_reader_looks",
+            "commands are read elsewhere",
+        ),
+        (
+            "break-its-readback-mask",
+            "its::tests::a_baser_that_drops_bits_15_to_12_of_a_64k_table_reads_back_wrong",
+            "assertion failed: verify(\"GITS_BASER0\", wrote, read",
+        ),
+        (
+            "break-its-print-pa",
+            "its::tests::the_tables_line_shows_physical_addresses",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-rwp-ignore",
+            "its::tests::a_register_write_still_pending_leaves_the_its_off",
+            "the tables would be written with RWP set",
+        ),
     ] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "kcore",
-            "--lib",
-            "--features",
-            feature,
-            "its::",
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+        let args = ["-p", "kcore", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("its-breaks: {feature} is caught");
     }
     Ok(())
@@ -5691,7 +6286,14 @@ fn its_lpis() -> Result<(), String> {
             }
             (false, Err(e)) => return Err(e),
             (true, Ok(())) => return Err("the break (bit kept) passed".into()),
-            (true, Err(_)) => println!("its-lpis: the break that keeps the bit is caught"),
+            (true, verdict) => {
+                caught::probe(
+                    verdict,
+                    "the break that keeps the bit",
+                    "EnableLPIs was cleared on 0 of",
+                )?;
+                println!("its-lpis: the break that keeps the bit is caught");
+            }
         }
     }
     Ok(())
@@ -8000,7 +8602,10 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 /// The scripts of the packages `wanted` accepts, as above.
 /// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
 /// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
+/// The programs are compiled against the sysroot of relibc, so relibc comes first here: a
+/// sysroot left from before a change of relibc then fails no build of a package.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
+    relibc()?;
     for package in packages::buildable(packages::load()?, wanted) {
         package_script(&package)?;
     }
@@ -9864,18 +10469,11 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
     if part + 1 != POSIX_RESOURCES_BREAK_PARTS {
         return Ok(());
     }
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(root())
-        .args([
-            "test",
-            "-p",
-            "posix-path",
-            "--features",
-            "break-long-dotdot",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    caught::host_tests(&out, "break-long-dotdot")?;
+    caught::host_break(
+        &["-p", "posix-path", "--features", "break-long-dotdot"],
+        "shorten_tests::dot_dot_after_a_link_is_the_physical_parent",
+        "assertion `left == right` failed",
+    )?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -10051,6 +10649,69 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
+/// children of fork and of spawn, and of the images after exec; a process service that passes no
+/// `free` on is caught.
+fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
+    const WANT: [&str; 6] = [
+        "record base 32 priority 30",
+        "spawn base 32 priority 30",
+        "fork base 32 priority 30",
+        "fork-exec base 32 priority 30",
+        "lowered base 20 priority 20",
+        "exec base 32 priority 30",
+    ];
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    for (name, programs, broken) in [
+        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+        (
+            "boot-posix-procs-free-break.img",
+            &POSIX_FREE_BREAK_PROGRAMS,
+            true,
+        ),
+    ] {
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let done = run.expect_line(
+            "the image after the exec of the record",
+            |line| line == "posix-procs: free: done",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        done?;
+        let got: Vec<&str> = outcome
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("posix-procs: free: "))
+            .filter(|l| *l != "done")
+            .collect();
+        if !broken {
+            if got != WANT {
+                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            }
+            println!("posix-procs free: {got:?}: ok");
+        } else {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
+                return Err(format!("posix-procs free: the break is missed: {got:?}"));
+            }
+            println!("posix-procs free: break-child-free is caught: {got:?}");
+        }
+    }
+    Ok(())
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -10545,7 +11206,7 @@ const THREADS_MAX: u64 = 3_500;
 const THREADS_ROWS: [(&str, u64); 3] = [
     ("threads_ready", 3_208),
     ("threads_budget", 2_422),
-    ("threads_event", 2_451),
+    ("threads_event", 3_170),
 ];
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
@@ -11704,7 +12365,16 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
 /// with `process-steps 4` (582 passes with six, fails with five) and
 /// `process-steps 7`: six pages over the 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
+/// With the core dumper (#1001) the first process of the names workload, which
+/// pays for the code of the static `posix-procs`, holds 11 pages more of it:
+/// code 229 to 236, read-only data 54 to 58 (measured on d681677b8 and the
+/// branch, where the base parent is 577 pages). 588 are twelve pages over the
+/// 576.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 12;
+/// The most pages of a process of the names workload whose program's code is
+/// there already: every process after the first. A core dumper maps nothing
+/// in a process with no dumps on.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -11716,6 +12386,20 @@ fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
             || line.starts_with("posix-procs: names capacity memory:");
         names_workload |= line.starts_with("posix-procs: names workload memory:");
         names_capacity |= capacity;
+        if let Some(tail) = line.strip_prefix("posix-procs: names worker memory: process ") {
+            let mut words = tail.split([' ', ',']).filter(|w| !w.is_empty());
+            let process = words.next().and_then(|w| w.parse::<u64>().ok());
+            let pages = words.next().and_then(|w| w.parse::<u64>().ok());
+            let (Some(process), Some(pages)) = (process, pages) else {
+                return Err(format!("malformed process memory snapshot: {line}"));
+            };
+            if process > 0 && pages > SNAPSHOT_SHARED_CODE_PAGES {
+                return Err(format!(
+                    "process memory snapshot exceeds its checked budget: {line}"
+                ));
+            }
+            continue;
+        }
         let (used, quota) = if line.starts_with("posix-procs: names quota:") {
             let number = |tag| qemu::number_after(std::slice::from_ref(line), tag);
             let (Some(quota), Some(used), Some(remaining), Some(refused), Some(ordinary)) = (
@@ -12267,6 +12951,308 @@ fn sporadic_probe() -> Result<(), String> {
         qemu::expect_marker(&output, marker)?;
     }
     println!("sporadic-probe: ok");
+    Ok(())
+}
+
+/// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
+/// usual one) and returns its lines and the program its children run.
+fn core_run(
+    programs: &'static [ImageProgram],
+    image: &'static str,
+    cpus: usize,
+) -> Result<(qemu::Outcome, PathBuf), String> {
+    libc_so()?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let output = core_boot(&kernel, &image, cpus, &[], "init: posix-procs ended")?;
+    let exe = root()
+        .join("target/aarch64-unknown-none")
+        .join(BOOT_PROFILE.dir())
+        .join("core-probe");
+    Ok((output, exe))
+}
+
+fn core_boot(
+    kernel: &Artifacts,
+    image: &Path,
+    cpus: usize,
+    more: &[String],
+    end: &str,
+) -> Result<qemu::Outcome, String> {
+    let run = || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(image));
+        cmd.args(qemu::HEADLESS).args(more);
+        run_until(cmd, Duration::from_secs(240), Some(end), &kernel.elf)
+    };
+    if cpus > 0 {
+        qemu::on_cpus(cpus, run)
+    } else {
+        run()
+    }
+}
+
+/// The dumps the console of a run holds, each written for its owner alone:
+/// (PID, file, core).
+type Dumps = Vec<(u32, PathBuf, Vec<u8>)>;
+
+fn core_dumps(output: &qemu::Outcome) -> Result<Dumps, String> {
+    core_dump::from_log(&output.lines.join("\n"))
+        .into_iter()
+        .map(|(pid, dump)| {
+            let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
+            let path = root().join(format!("target/core/probe.{pid}"));
+            core_dump::write(&path, &core)?;
+            Ok((pid, path, core))
+        })
+        .collect()
+}
+
+/// One dump as the check reads it: the backtraces a debugger shows, the
+/// number of threads and how many of them stand without registers.
+struct Seen {
+    text: String,
+    threads: usize,
+    blank: usize,
+}
+
+fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<Seen>, String> {
+    let mut seen = Vec::new();
+    for (pid, path, core) in core_dumps(output)? {
+        let process = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
+        // The program of a dynamic process lies with those of libc.so.
+        let (exe, library) = if process.base == 0 {
+            (exe.to_path_buf(), None)
+        } else {
+            let library = root().join(debug_target::LIBRARY);
+            let elf = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+            if debug_target::code_of(&elf) != process.library_code {
+                return Err("core-probe: the dump names another build of libc.so".to_owned());
+            }
+            let first = debug_target::first_address(&elf).ok_or("core-probe: libc.so")?;
+            (
+                root().join("target/libc-so/probes/core-so"),
+                Some((library, process.base - first)),
+            )
+        };
+        if !debug_target::same_code(&exe, process.program_code) {
+            return Err(format!(
+                "core-probe: the dump of {pid} names another build than {}",
+                exe.display()
+            ));
+        }
+        let library = library.as_ref().map(|(p, slide)| (p.as_path(), *slide));
+        let out = core_dump::open(&path, &exe, library, true)?
+            .output()
+            .map_err(|e| format!("core-probe: the debugger: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        println!(
+            "core-probe: process {pid}: {} bytes, {} threads\n{text}",
+            core.len(),
+            process.threads.len()
+        );
+        seen.push(Seen {
+            text,
+            threads: process.threads.len(),
+            blank: process.threads.iter().filter(|t| t.pc == 0).count(),
+        });
+    }
+    Ok(seen)
+}
+
+/// The dumps of the probe, in the order its cases run: the functions each
+/// backtrace names, the threads and those without registers.
+const CORE_EXPECTED: [(&str, &[&str], usize, usize); 5] = [
+    (
+        "three threads",
+        &[
+            "probe_crash",
+            "probe_outer",
+            "with_threads",
+            "probe_waiter",
+            "probe_spinner",
+        ],
+        3,
+        0,
+    ),
+    ("abort", &["abort", "probe_abort", "by_abort", "main"], 1, 0),
+    ("stack overflow", &["probe_overflow"], 1, 0),
+    (
+        "held critical section",
+        &["probe_crash", "probe_outer"],
+        2,
+        1,
+    ),
+    ("libc.so", &["abort", "so_abort", "main"], 1, 0),
+];
+
+fn core_check(dumps: &[Seen]) -> Result<(), String> {
+    if dumps.len() != CORE_EXPECTED.len() {
+        return Err(format!(
+            "core-probe: {} dumps of {}",
+            dumps.len(),
+            CORE_EXPECTED.len()
+        ));
+    }
+    for (seen, (dump, names, threads, blank)) in dumps.iter().zip(CORE_EXPECTED) {
+        for name in names {
+            if !seen.text.contains(name) {
+                return Err(format!(
+                    "core-probe: {dump}: no frame of {name} in a backtrace"
+                ));
+            }
+        }
+        if (seen.threads, seen.blank) != (threads, blank) {
+            return Err(format!(
+                "core-probe: {dump}: {} threads with {} without registers, of {threads} and {blank}",
+                seen.threads, seen.blank
+            ));
+        }
+    }
+    Ok(())
+}
+
+const CORE_MARKERS: [&str; 21] = [
+    "core-probe: no core by default ok",
+    "core-probe: core file of 3 threads ok",
+    "core-probe: a core within RLIMIT_CORE ok",
+    "core-probe: a limit inherited through exec ok",
+    "core-probe: core of a process with no memory left ok",
+    "core-probe: a limit inherited through fork and posix_spawn ok",
+    "core-probe: no core after setuid ok",
+    "core-probe: core of a user's own program ok",
+    "core-probe: no core of a program its caller cannot read ok",
+    "core-probe: no core of a set-ID program ok",
+    "core-probe: core from a handler on the least stack ok",
+    "core-probe: no core into a pipe ok",
+    "core-probe: two crashes at once ok",
+    "core-probe: core on the console ok",
+    "core-probe: core of abort ok",
+    "core-probe: core of a stack overflow ok",
+    "core-probe: core past a held critical section ok",
+    "core-probe: core of a program with libc.so ok",
+    "core-probe: core of a crash beside an exec ok",
+    "core-probe: core of a crash beside the end of a fork ok",
+    "core-probe: ok",
+];
+
+fn core_passed(output: &qemu::Outcome) -> Result<(), String> {
+    qemu::expect_marker(
+        output,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    for marker in CORE_MARKERS {
+        qemu::expect_marker(output, marker)?;
+    }
+    Ok(())
+}
+
+/// The case of /data: a core goes there by default.
+fn core_probe_data() -> Result<(), String> {
+    libc_so()?;
+    let image = write_boot_image_files(
+        "boot-core-data.img",
+        &CORE_DATA_PROGRAMS,
+        BOOT_PROFILE,
+        &[],
+        Vec::new(),
+    )?;
+    let kernel = probe_kernel(&CORE_DATA_PROGRAMS)?;
+    let disk = std::env::temp_dir().join(format!("stafeto-core-{}.img", unique_id()));
+    data_image::make_posix_volume(&disk, 64 << 20)?;
+    let output = core_boot(
+        &kernel,
+        &image,
+        0,
+        &qemu::store(&disk, None),
+        "init: posix-data ended: ",
+    );
+    let _ = std::fs::remove_file(&disk);
+    let output = output?;
+    for marker in [
+        "core-probe: core under /data ok",
+        "init: posix-data ended: exit code 0",
+    ] {
+        qemu::expect_marker(&output, marker)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask core-probe`: children of a C program crash. Who leaves a
+/// core and who none, the status the parent gets, where the core goes, and
+/// the dumps on the console in the host's debugger with every thread's
+/// backtrace; then the same on several CPUs, and with /data.
+fn core_probe() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img", 0)?;
+    core_passed(&output)?;
+    core_check(&core_backtraces(&output, &exe)?)?;
+    let (output, _) = core_run(&CORE_PROGRAMS, "boot-core.img", SMP_CPUS)?;
+    core_passed(&output)?;
+    core_probe_data()?;
+    println!("core-probe: ok");
+    Ok(())
+}
+
+/// The layer that leaves the other threads out of a core, and the one that
+/// dumps a process which changed its user, must each fail the probe.
+fn core_probe_breaks() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    match core_check(&core_backtraces(&output, &exe)?) {
+        Err(why) if why.contains("probe_waiter") => {
+            println!("core-probe breaks: break-core-one-thread fails ({why}), as it must");
+        }
+        other => {
+            return Err(format!(
+                "core-probe breaks: break-core-one-thread was not caught: {other:?}"
+            ));
+        }
+    }
+    let (output, _) = core_run(&CORE_CREDENTIALS_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: a core within RLIMIT_CORE ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: no core after setuid ok")
+    {
+        return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
+    }
+    println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
+    let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: core of a program with libc.so ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: core of a process with no memory left ok")
+    {
+        return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
+    }
+    println!(
+        "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
+    );
+    for (programs, name, before, case) in [
+        (
+            &CORE_STOP_SCAN_BREAK_PROGRAMS,
+            "break-core-stop-scan",
+            "core-probe: core of a program with libc.so ok",
+            "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_STOP_RETRY_BREAK_PROGRAMS,
+            "break-core-stop-retry",
+            "core-probe: core of a crash beside an exec ok",
+            "core-probe: core of a crash beside the end of a fork ok",
+        ),
+    ] {
+        let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
+        let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+            return Err(format!("core-probe breaks: {name} was not caught"));
+        }
+        println!("core-probe breaks: {name} fails its case, as it must");
+    }
     Ok(())
 }
 
@@ -14239,6 +15225,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("core-probe", core_probe),
+        job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
@@ -14253,6 +15241,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
+        job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -15273,6 +16262,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
+        "tools/test_buildlog.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15309,6 +16299,8 @@ fn host_tests() -> Result<(), String> {
         "otlp",
         "--package",
         "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "traced",
         "--package",
@@ -15349,6 +16341,8 @@ fn host_tests() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -16813,7 +17807,7 @@ fn measured_tests(
             .find(|(what, ..)| *what == "teardown portions")
             .ok_or("no teardown portions measured")?;
         check_threads_rows(m.name, ticks)?;
-        check_wake_rows(m.name, &lines)?;
+        wake_rows::check(m.name, &lines)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -17257,66 +18251,6 @@ pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
     check_threads_rows(qemu::VIRT.name, &ticks)
 }
 
-/// The columns of each line `wake <section> ticks` (wake_sections_are_measured): the threads of
-/// the section by their budgets.
-const WAKE_ROWS: [&str; 6] = ["none", "idle", "armed", "debt", "single", "beside"];
-/// The lines of `WAKE_ROWS` and their limits (#1325). A portion of the continuation or of the
-/// stage Close is one section under `OBJ`, held to 3 500 as a portion of the stage Threads is
-/// (`THREADS_MAX`). The stage Replies and the firing of timers are judged by the longest hold of
-/// `OBJ`, within `CLEANUP_HOLD_MAX`: what other CPUs wait for. The firing takes its entries out
-/// of the heap outside `OBJ`, and a portion of 32 plain clients stands at 3 650 with about 200
-/// of those outside the section; both count in B.
-const WAKE_LINES: [(&str, u64); 5] = [
-    ("wake replies holds", CLEANUP_HOLD_MAX),
-    ("wake continuation", 3_500),
-    ("wake close_send", 3_500),
-    ("wake close_receive", 3_500),
-    ("wake fire", CLEANUP_HOLD_MAX),
-];
-/// The longest portion of the firing of timers (the row `fire` of `timer portions`), with
-/// receivers whose wakes put an event into a full heap: interrupts are masked for all of it, the
-/// removals from the heap included (#1325).
-const TIMER_FIRE_MAX: u64 = 5_000;
-
-/// The lines `WAKE_LINES` against their limits, and the row `fire` of `timer portions` against
-/// `TIMER_FIRE_MAX`. The error names every column past its limit.
-fn check_wake_rows(name: &str, lines: &[String]) -> Result<(), String> {
-    let mut past = Vec::new();
-    for (what, max) in WAKE_LINES {
-        let ticks = ticks_of(lines, what, &WAKE_ROWS)?;
-        let longest = ticks.iter().copied().max().unwrap_or(0);
-        println!("{what} on {name}: longest={longest} of {max}");
-        for (row, &n) in WAKE_ROWS.iter().zip(&ticks) {
-            if n > max {
-                past.push(format!("{what} {row}={n} is past {max}"));
-            }
-        }
-    }
-    let fire = ticks_of(lines, "timer portions", &TIMER_PORTION_ROWS)?;
-    let room = guard_margin(
-        "timer portions",
-        &TIMER_PORTION_ROWS,
-        &fire,
-        "fire",
-        TIMER_FIRE_MAX,
-    );
-    match room {
-        Ok(room) => println!("timer fire margin on {name}: {room} of {TIMER_FIRE_MAX}"),
-        Err(e) => past.push(e),
-    }
-    if past.is_empty() {
-        Ok(())
-    } else {
-        Err(past.join("; "))
-    }
-}
-
-/// The wake lines of the image `a` of the kernel tests under -icount, judged as `kernel_tests`
-/// judges them: for the breaks of the weights of a wake.
-pub(crate) fn wake_rows_of(a: &Artifacts) -> Result<(), String> {
-    check_wake_rows(qemu::VIRT.name, &icount_lines(a)?)
-}
-
 /// The rows `THREADS_ROWS` of `teardown portions` against `THREADS_MAX`: prints the room of
 /// each and how far it stands from its recorded value.
 fn check_threads_rows(name: &str, ticks: &[u64]) -> Result<(), String> {
@@ -17458,7 +18392,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17479,6 +18414,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 
@@ -18544,15 +19480,13 @@ fn power_button(m: &qemu::Machine) -> Result<(), String> {
 /// (`break-log-seen`): the end of the system prints again what the driver showed, and the probe
 /// must reject it.
 fn power_button_seen_break() -> Result<(), String> {
-    match power_button_on(&qemu::VIRT, Variant::LogSeenBreak) {
-        Err(e) => {
-            println!("power button seen break: caught by the probe ({e})");
-            Ok(())
-        }
-        Ok(()) => {
-            Err("the kernel that leaves the seen cursor passed the power button probe".into())
-        }
-    }
+    let e = caught::probe(
+        power_button_on(&qemu::VIRT, Variant::LogSeenBreak),
+        "the kernel that leaves the seen cursor",
+        "comes again before",
+    )?;
+    println!("power button seen break: caught by the probe ({e})");
+    Ok(())
 }
 
 fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
@@ -18603,6 +19537,10 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
         ],
     )
     .map_err(|e| format!("power button on {}: {e}", m.name))?;
+    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
+    // kernel must not print again what it showed.
+    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
+        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     let buttons = outcome
         .lines
         .iter()
@@ -18614,10 +19552,6 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
             m.name
         ));
     }
-    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
-    // kernel must not print again what it showed.
-    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
-        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     println!(
         "power button on {}: one press, the stop in order, one line off, no panic, powered off",
         m.name
@@ -19232,6 +20166,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "otlp-metrics",
         "--package",
+        "gdbproto",
+        "--package",
         "pbw",
         "--package",
         "abi",
@@ -19269,6 +20205,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -19556,6 +20494,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relay-probe",
         "--package",
+        "core-probe",
+        "--package",
         "relibc-threads",
         "--package",
         "cxx-probe",
@@ -19698,7 +20638,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -19738,6 +20678,18 @@ fn ci_lints() -> Result<(), String> {
             "clippy::undocumented_unsafe_blocks",
         ]));
     }
+    // The deliberate break of the debugger's protocol builds.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbproto",
+        "--all-targets",
+        "--features",
+        "break-gdb-page",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The diagnosis feature of the teardown (STAFETO_TEARDOWN_TRACE) builds.
     failed.lint(cargo().args([
         "clippy",
@@ -20158,11 +21110,7 @@ mod tests {
     }
     #[test]
     fn the_heavy_tests_of_datafs_run_alone_and_the_others_skip_them() {
-        let [rest, heavy] = datafs_test_runs(&["break-datafs-sync"]);
-        assert!(
-            rest.windows(2)
-                .any(|w| w == ["--features", "break-datafs-sync"])
-        );
+        let [rest, heavy] = datafs_test_runs();
         assert!(heavy.windows(2).any(|w| w == ["--test-threads", "1"]));
         for name in DATAFS_HEAVY_TESTS {
             assert!(rest.windows(2).any(|w| w[0] == "--skip" && w[1] == name));
@@ -20190,8 +21138,9 @@ mod tests {
             "break-datafs-sync".to_owned(),
             "break-datafs-trust-prog".to_owned(),
         ];
+        let chosen = datafs_breaks_chosen(&two).unwrap();
         assert_eq!(
-            datafs_breaks_chosen(&two).unwrap(),
+            chosen.iter().map(|b| b.0).collect::<Vec<_>>(),
             ["break-datafs-sync", "break-datafs-trust-prog"]
         );
         let wrong = ["break-datafs-none".to_owned()];
@@ -20606,9 +21555,19 @@ mod tests {
             format!("posix-procs: names capacity memory: {used} pages, quota {quota} pages")
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
+        // A process after the first one finds its code there.
+        let worker = |process, pages| {
+            format!(
+                "posix-procs: names worker memory: process {process}, {pages} pages, seven stacks 65536 bytes"
+            )
+        };
+        let with = |line| check_process_memory_reserve(&[workload(90, 100), line]);
+        assert!(with(worker(0, 594)).is_ok());
+        assert!(with(worker(1, 280)).is_ok());
+        assert!(with(worker(1, 281)).is_err());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(192, 200)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(193, 200)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
@@ -22868,624 +23827,7 @@ mod workspace_root_tests {
 }
 
 #[cfg(test)]
-mod entropy_in_images_tests {
-    use super::*;
-
-    /// The program tables of the images, by name.
-    fn image_program_tables() -> Vec<(&'static str, &'static [ImageProgram])> {
-        let tables: &[(&str, &[ImageProgram])] = &[
-            ("blk_probe::PROGRAMS", &crate::blk_probe::PROGRAMS),
-            ("data_probe::PROGRAMS", &crate::data_probe::PROGRAMS),
-            ("display_probe::PROGRAMS", &crate::display_probe::PROGRAMS),
-            ("entropy::PROGRAMS", &crate::entropy::PROGRAMS),
-            ("entropy::SEED_PROGRAMS", &crate::entropy::SEED_PROGRAMS),
-            (
-                "entropy::SEED_BREAK_PROGRAMS",
-                &crate::entropy::SEED_BREAK_PROGRAMS,
-            ),
-            ("entropy::VZ_PROGRAMS", &crate::entropy::VZ_PROGRAMS),
-            ("comp_probe::PROGRAMS", &crate::comp_probe::PROGRAMS),
-            ("focus_probe::PROGRAMS", &crate::focus_probe::PROGRAMS),
-            ("focus_probe::WM_PROGRAMS", &crate::focus_probe::WM_PROGRAMS),
-            (
-                "focus_probe::WM_STEPS_PROGRAMS",
-                &crate::focus_probe::WM_STEPS_PROGRAMS,
-            ),
-            (
-                "focus_probe::STEPS_PROGRAMS",
-                &crate::focus_probe::STEPS_PROGRAMS,
-            ),
-            (
-                "comp_probe::STEPS_PROGRAMS",
-                &crate::comp_probe::STEPS_PROGRAMS,
-            ),
-            ("gpu_probe::PROGRAMS", &crate::gpu_probe::PROGRAMS),
-            (
-                "gpu_probe::STEPS_PROGRAMS",
-                &crate::gpu_probe::STEPS_PROGRAMS,
-            ),
-            ("input_probe::PROGRAMS", &crate::input_probe::PROGRAMS),
-            (
-                "input_probe::STEPS_PROGRAMS",
-                &crate::input_probe::STEPS_PROGRAMS,
-            ),
-            ("main::BOOT_PROGRAMS", &BOOT_PROGRAMS),
-            ("main::VZ_PROGRAMS", &VZ_PROGRAMS),
-            ("main::RTBENCH_PROGRAMS", &RTBENCH_PROGRAMS),
-            ("main::RTBENCH_POSIX_PROGRAMS", &RTBENCH_POSIX_PROGRAMS),
-            (
-                "main::RTBENCH_POSIX_VZ_PROGRAMS",
-                &RTBENCH_POSIX_VZ_PROGRAMS,
-            ),
-            ("main::EXT4RO_PROGRAMS", &EXT4RO_PROGRAMS),
-            ("main::RAMFS_PROGRAMS", &RAMFS_PROGRAMS),
-            ("main::SERVICE_BUDGET_PROGRAMS", &SERVICE_BUDGET_PROGRAMS),
-            (
-                "main::SERVICE_BUDGET_RAMFS_UNBOUND",
-                &SERVICE_BUDGET_RAMFS_UNBOUND,
-            ),
-            (
-                "main::SERVICE_BUDGET_PIPE_UNBOUND",
-                &SERVICE_BUDGET_PIPE_UNBOUND,
-            ),
-            (
-                "main::SERVICE_BUDGET_TTY_UNBOUND",
-                &SERVICE_BUDGET_TTY_UNBOUND,
-            ),
-            ("main::POSIX_FILES_PROGRAMS", &POSIX_FILES_PROGRAMS),
-            ("main::LOADER_ABORT_PROGRAMS", &LOADER_ABORT_PROGRAMS),
-            ("main::IMAGE_GATES_PROGRAMS", &IMAGE_GATES_PROGRAMS),
-            ("main::RAMFS_GC_PROGRAMS", &RAMFS_GC_PROGRAMS),
-            ("main::RAMFS_CLEANUP_PROGRAMS", &RAMFS_CLEANUP_PROGRAMS),
-            ("main::POSIX_ABI_PROGRAMS", &POSIX_ABI_PROGRAMS),
-            ("main::POSIX_ORPHAN_PROGRAMS", &POSIX_ORPHAN_PROGRAMS),
-            ("main::POSIX_THREAD_PROGRAMS", &POSIX_THREAD_PROGRAMS),
-            (
-                "main::POSIX_CANCEL_INPUT_PROGRAMS",
-                &POSIX_CANCEL_INPUT_PROGRAMS,
-            ),
-            ("main::VZ_WATCH_PROGRAMS", &VZ_WATCH_PROGRAMS),
-            ("main::VZ_EARLY_PROGRAMS", &VZ_EARLY_PROGRAMS),
-            ("main::RTBENCH_VZ_PROGRAMS", &RTBENCH_VZ_PROGRAMS),
-            (
-                "main::POSIX_VZ_CANCEL_INPUT_PROGRAMS",
-                &POSIX_VZ_CANCEL_INPUT_PROGRAMS,
-            ),
-            ("main::POSIX_SHARED_PROGRAMS", &POSIX_SHARED_PROGRAMS),
-            ("main::POSIX_TLS_PROGRAMS", &POSIX_TLS_PROGRAMS),
-            ("main::POSIX_INPUT_PROGRAMS", &POSIX_INPUT_PROGRAMS),
-            ("main::POSIX_VZ_INPUT_PROGRAMS", &POSIX_VZ_INPUT_PROGRAMS),
-            ("main::POSIX_TTY_PROGRAMS", &POSIX_TTY_PROGRAMS),
-            ("main::POSIX_TTY_STEPS_PROGRAMS", &POSIX_TTY_STEPS_PROGRAMS),
-            (
-                "main::POSIX_TTY_CONTROL_PROGRAMS",
-                &POSIX_TTY_CONTROL_PROGRAMS,
-            ),
-            ("main::POSIX_TTY_VZ_PROGRAMS", &POSIX_TTY_VZ_PROGRAMS),
-            ("main::POSIX_INTERRUPT_PROGRAMS", &POSIX_INTERRUPT_PROGRAMS),
-            (
-                "main::POSIX_VZ_INTERRUPT_PROGRAMS",
-                &POSIX_VZ_INTERRUPT_PROGRAMS,
-            ),
-            ("main::POSIX_VZ_THREAD_PROGRAMS", &POSIX_VZ_THREAD_PROGRAMS),
-            ("main::RELIBC_PROGRAMS", &RELIBC_PROGRAMS),
-            ("main::POSIX_PROCS_PROGRAMS", &POSIX_PROCS_PROGRAMS),
-            ("main::POSIX_LIFETIMES_PROGRAMS", &POSIX_LIFETIMES_PROGRAMS),
-            (
-                "main::POSIX_LOCK_LIFECYCLE_PROGRAMS",
-                &POSIX_LOCK_LIFECYCLE_PROGRAMS,
-            ),
-            ("main::POSIX_LOCK_CORE_PROGRAMS", &POSIX_LOCK_CORE_PROGRAMS),
-            ("main::POSIX_LOCK_PAGE_PROGRAMS", &POSIX_LOCK_PAGE_PROGRAMS),
-            ("main::POSIX_LOCK_FIFO_PROGRAMS", &POSIX_LOCK_FIFO_PROGRAMS),
-            ("main::POSIX_LOCK_RING_PROGRAMS", &POSIX_LOCK_RING_PROGRAMS),
-            ("main::POSIX_SHARES_PROGRAMS", &POSIX_SHARES_PROGRAMS),
-            (
-                "main::POSIX_SPAWN_CHURN_PROGRAMS",
-                &POSIX_SPAWN_CHURN_PROGRAMS,
-            ),
-            ("main::POSIX_MATH_PROGRAMS", &POSIX_MATH_PROGRAMS),
-            ("main::POSIX_PARK_PROGRAMS", &POSIX_PARK_PROGRAMS),
-            ("main::POSIX_FIFO_PROGRAMS", &POSIX_FIFO_PROGRAMS),
-            (
-                "main::POSIX_FIFO_STEPS_PROGRAMS",
-                &POSIX_FIFO_STEPS_PROGRAMS,
-            ),
-            ("main::POSIX_SYNC_PROGRAMS", &POSIX_SYNC_PROGRAMS),
-            ("main::POSIX_RESOURCES_PROGRAMS", &POSIX_RESOURCES_PROGRAMS),
-            ("main::POSIX_MAP_PROGRAMS", &POSIX_MAP_PROGRAMS),
-            ("main::POSIX_MAP_BIG_PROGRAMS", &POSIX_MAP_BIG_PROGRAMS),
-            ("main::POSIX_SO_PROGRAMS", &POSIX_SO_PROGRAMS),
-            ("main::POSIX_SO_STEPS_PROGRAMS", &POSIX_SO_STEPS_PROGRAMS),
-            ("main::POSIX_NAMES_PROGRAMS", &POSIX_NAMES_PROGRAMS),
-            (
-                "main::POSIX_NATIVE_SCOPE_PROGRAMS",
-                &POSIX_NATIVE_SCOPE_PROGRAMS,
-            ),
-            (
-                "main::POSIX_VZ_NATIVE_SCOPE_PROGRAMS",
-                &POSIX_VZ_NATIVE_SCOPE_PROGRAMS,
-            ),
-            ("main::POSIX_STEPS_PROGRAMS", &POSIX_STEPS_PROGRAMS),
-            (
-                "main::POSIX_STEPS_GRID_PROGRAMS",
-                &POSIX_STEPS_GRID_PROGRAMS,
-            ),
-            ("main::RELIBC_THREADS_PROGRAMS", &RELIBC_THREADS_PROGRAMS),
-            ("main::BUSYBOX_PROGRAMS", &BUSYBOX_PROGRAMS),
-            ("main::ASH_PROGRAMS", &ASH_PROGRAMS),
-            ("main::SHELL_SERVICES", &SHELL_SERVICES),
-            ("main::SHELL_SERVICES_LAST", &SHELL_SERVICES_LAST),
-            ("main::TTY_PROGRAMS", &TTY_PROGRAMS),
-            ("main::TTY_STEPS_PROGRAMS", &TTY_STEPS_PROGRAMS),
-            ("main::TTY_VZ_PROGRAMS", &TTY_VZ_PROGRAMS),
-            ("main::LS_PROGRAMS", &LS_PROGRAMS),
-            ("main::TEST_PROGRAMS", &TEST_PROGRAMS),
-            ("main::TEST_PLACE_LATE_PROGRAMS", &TEST_PLACE_LATE_PROGRAMS),
-            ("main::TEST_TIMER_LOW_PROGRAMS", &TEST_TIMER_LOW_PROGRAMS),
-            ("main::SVC_PROGRAMS", &SVC_PROGRAMS),
-            ("main::CYCLE_PROGRAMS", &CYCLE_PROGRAMS),
-            ("main::CEILING_PROGRAMS", &CEILING_PROGRAMS),
-            ("main::END_OFF_PROGRAMS", &END_OFF_PROGRAMS),
-            ("main::END_RESET_PROGRAMS", &END_RESET_PROGRAMS),
-            ("main::POWER_BUTTON_PROGRAMS", &POWER_BUTTON_PROGRAMS),
-            ("posix_fdx::PROGRAMS", &crate::posix_fdx::PROGRAMS),
-            ("wl_pair::PROGRAMS", &crate::wl_pair::PROGRAMS),
-            ("wl_pair::PROGRAMS_FILE", &crate::wl_pair::PROGRAMS_FILE),
-            (
-                "posix_fdx::PROGRAMS_STEPS",
-                &crate::posix_fdx::PROGRAMS_STEPS,
-            ),
-            ("main::SOCK_PROGRAMS", &SOCK_PROGRAMS),
-            ("main::SOCK_PROGRAMS_STEPS", &SOCK_PROGRAMS_STEPS),
-            ("main::IPC_PROGRAMS", &IPC_PROGRAMS),
-            ("main::IPC_PROGRAMS_STEPS", &IPC_PROGRAMS_STEPS),
-            ("net_probe::PROGRAMS", &crate::net_probe::PROGRAMS),
-            ("net_probe::ITS_PROGRAMS", &crate::net_probe::ITS_PROGRAMS),
-            ("net_probe::TWO_PROGRAMS", &crate::net_probe::TWO_PROGRAMS),
-            (
-                "net_probe::TWO_STEPS_PROGRAMS",
-                &crate::net_probe::TWO_STEPS_PROGRAMS,
-            ),
-            (
-                "net_probe::STEPS_PROGRAMS",
-                &crate::net_probe::STEPS_PROGRAMS,
-            ),
-            ("pkg_slot::PROGRAMS", &crate::pkg_slot::PROGRAMS),
-            ("pkg_slot::BREAK_PROGRAMS", &crate::pkg_slot::BREAK_PROGRAMS),
-            ("posix_display::PROGRAMS", &crate::posix_display::PROGRAMS),
-            ("data_posix::PROGRAMS", &crate::data_posix::PROGRAMS),
-            (
-                "layer_names::programs",
-                Box::leak(crate::layer_names::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_load::programs",
-                Box::leak(crate::layer_load::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_restart::programs",
-                Box::leak(crate::layer_restart::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_steps::programs",
-                Box::leak(crate::layer_steps::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_posix::programs",
-                Box::leak(crate::layer_posix::plain_programs().into_boxed_slice()),
-            ),
-            (
-                "layer_posix::ash_programs",
-                Box::leak(crate::layer_posix::plain_ash_programs().into_boxed_slice()),
-            ),
-            ("posix_window::PROGRAMS", &crate::posix_window::PROGRAMS),
-            ("window_so::PROGRAMS", &crate::window_so::PROGRAMS),
-            ("window_so::POLL_PROGRAMS", &crate::window_so::POLL_PROGRAMS),
-            ("desk::PROGRAMS", &crate::desk::PROGRAMS),
-            ("cxx_probe::PROGRAMS", &crate::cxx_probe::PROGRAMS),
-            ("gles_pbuffer::PROGRAMS", &crate::gles_pbuffer::PROGRAMS),
-            ("deqp::PROGRAMS", &crate::deqp::PROGRAMS),
-            ("deqp::PROGRAMS_GLES2", &crate::deqp::PROGRAMS_GLES2),
-            ("deqp::PROGRAMS_GLES3", &crate::deqp::PROGRAMS_GLES3),
-            ("deqp::PROGRAMS_GLES31", &crate::deqp::PROGRAMS_GLES31),
-            ("gles_window::PROGRAMS", &crate::gles_window::PROGRAMS),
-            ("gles_probe::PROGRAMS", &crate::gles_probe::PROGRAMS),
-            (
-                "gles_probe::STEPS_PROGRAMS",
-                &crate::gles_probe::STEPS_PROGRAMS,
-            ),
-            ("wfd::PROGRAMS", &crate::wfd::PROGRAMS),
-            ("wfd::STEPS_PROGRAMS", &crate::wfd::STEPS_PROGRAMS),
-            ("store_probe::PROGRAMS", &crate::store_probe::PROGRAMS),
-            // The images whose lists are built at run time, EC2's among them.
-            ("main::shell_programs", shell_programs()),
-            ("main::aws_programs", aws_programs()),
-            ("net::programs", crate::net::programs()),
-            ("net::its_programs", crate::net::its_programs()),
-            ("net::vz_programs(one)", crate::net::vz_programs(false)),
-            ("net::vz_programs(two)", crate::net::vz_programs(true)),
-            (
-                "net::vz_steps_programs(one)",
-                crate::net::vz_steps_programs(false),
-            ),
-            (
-                "net::vz_steps_programs(two)",
-                crate::net::vz_steps_programs(true),
-            ),
-            ("doom::programs", crate::doom::programs()),
-            ("doom::steps_programs", crate::doom::steps_programs()),
-            (
-                "nginx_probe::steps_programs",
-                crate::nginx_probe::steps_programs(),
-            ),
-        ];
-        tables.to_vec()
-    }
-
-    /// "Posix means entropy": an image that starts a program on relibc has the
-    /// entropy service, since the start of such a program takes its stack
-    /// canary from it and ends without one.
-    #[test]
-    fn an_image_with_a_program_on_relibc_has_the_entropy_service() {
-        let tables = image_program_tables();
-        let root = root();
-        assert!(
-            relibc_packages(&root).unwrap().len() > 10,
-            "the packages on relibc were not found"
-        );
-        let lacking: Vec<String> = tables
-            .iter()
-            .filter_map(|(name, programs)| {
-                without_entropy(&root, programs)
-                    .unwrap()
-                    .map(|p| format!("{name}: {p}"))
-            })
-            .collect();
-        assert!(lacking.is_empty(), "no entropy service: {lacking:#?}");
-    }
-
-    /// A POSIX process of an init table takes its stack canary from AT_RANDOM,
-    /// or, where the loader gave none, from a blocking `getrandom`, and ends if
-    /// it has neither: when the program of the record links relibc (it depends
-    /// on posix-crt, or its build script names relibc) the record connects to
-    /// the entropy service. The program's package comes from the program tables
-    /// of the images; a program that no table names is taken to be on relibc.
-    #[test]
-    fn a_posix_process_connects_to_the_entropy_service() {
-        use init::table::{ALL_TABLES, aws, pkg};
-        let root = root();
-        let relibc = relibc_packages(&root).unwrap();
-        assert!(relibc.len() > 10, "the packages on relibc were not found");
-        let images = image_program_tables();
-        let package_of = |program: &str| {
-            images
-                .iter()
-                .flat_map(|(_, programs)| programs.iter())
-                .find(|p| p.0 == program)
-                .map(|p| p.1)
-        };
-        let mut lacking = Vec::new();
-        let tables = ALL_TABLES.iter().copied().chain([
-            aws::TABLE,
-            pkg::PKG_SLOT_TABLE,
-            pkg::STORE_PROBE_TABLE,
-            pkg::INIT_WAIT_TABLE,
-        ]);
-        for (index, table) in tables.enumerate() {
-            for r in table.iter().filter(|r| r.connects.contains(&"posix")) {
-                let on_relibc = package_of(r.program)
-                    .map(|package| relibc.iter().any(|name| name == package))
-                    .unwrap_or(true);
-                if on_relibc && !r.connects.contains(&"entropy") {
-                    lacking.push(format!("table {index}: {} ({})", r.name, r.program));
-                }
-            }
-        }
-        assert!(lacking.is_empty(), "no entropy service: {lacking:#?}");
-    }
-
-    /// The features of the first `nvme-blk` of a list that has any: the disk service of the data
-    /// volume ships with none. `crash` gives a client the method that ends the service, and each
-    /// `break-*` feature is a fault built in on purpose for a probe (`break-nvme-identity` makes
-    /// the check of the volume's identity always pass).
-    fn nvme_blk_features(programs: &[ImageProgram]) -> Option<&'static [&'static str]> {
-        programs
-            .iter()
-            .find(|p| p.1 == "nvme-blk" && !p.3.is_empty())
-            .map(|p| p.3)
-    }
-
-    #[test]
-    fn no_shipped_image_builds_nvme_blk_with_a_crash_or_a_break_feature() {
-        let shipped: [(&str, &[ImageProgram]); 4] = [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("shell_programs", shell_programs()),
-            ("doom::programs", crate::doom::programs()),
-        ];
-        for (name, programs) in shipped {
-            assert_eq!(nvme_blk_features(programs), None, "{name}");
-        }
-        for (name, programs) in [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-        ] {
-            for program in ["nvme-blk", "datafsd", "datakey", "power"] {
-                assert!(
-                    programs.iter().any(|p| p.1 == program),
-                    "{name} has no {program}"
-                );
-            }
-        }
-        // The check sees a build with a fault.
-        let crashing = [("nvme-blk", "nvme-blk", 0, &["crash"][..])];
-        assert_eq!(nvme_blk_features(&crashing), Some(&["crash"][..]));
-        let broken = [("nvme-blk", "nvme-blk", 0, &["break-nvme-identity"][..])];
-        assert!(nvme_blk_features(&broken).is_some());
-    }
-
-    /// Whether a feature of a program of a shipped image is built for a probe: `probe-*` hooks (the
-    /// service ends or changes behaviour on a name), `break-*` faults, `crash` and the `phase-*`
-    /// roles of a probe.
-    fn is_probe_feature(feature: &str) -> bool {
-        feature.starts_with("probe-")
-            || feature.starts_with("break-")
-            || feature.starts_with("phase-")
-            || feature == "crash"
-    }
-
-    /// The probe features of the programs of a list, as `program feature`.
-    fn probe_features(programs: &[ImageProgram]) -> Vec<String> {
-        programs
-            .iter()
-            .flat_map(|p| {
-                p.3.iter()
-                    .filter(|f| is_probe_feature(f))
-                    .map(move |f| format!("{} {f}", p.0))
-            })
-            .collect()
-    }
-
-    /// `probe-restart` of the layer service and the data file service lets any program end the
-    /// service by making a name that ends in `.die-after`, and `break-resend-all` of the C library
-    /// is a fault: no shipped image has a probe, break or crash feature in any program, and
-    /// `libc.so` (the features of `tools/layer-features.txt`) has none either.
-    #[test]
-    fn no_shipped_image_builds_a_program_with_a_probe_break_or_crash_feature() {
-        let shipped: [(&str, Vec<ImageProgram>); 8] = [
-            ("aws_programs", aws_programs().to_vec()),
-            ("aws_qemu_programs", aws_qemu_programs().to_vec()),
-            ("shell_programs", shell_programs().to_vec()),
-            ("doom::programs", crate::doom::programs().to_vec()),
-            ("aws_program_list layered", aws_program_list(true, false)),
-            ("aws_program_list plain", aws_program_list(false, false)),
-            (
-                "aws_qemu_program_list layered",
-                aws_qemu_program_list(true, false),
-            ),
-            (
-                "aws_qemu_program_list plain",
-                aws_qemu_program_list(false, false),
-            ),
-        ];
-        for (name, programs) in &shipped {
-            assert_eq!(probe_features(programs), Vec::<String>::new(), "{name}");
-        }
-        let libc = std::fs::read_to_string(root().join("tools/layer-features.txt")).unwrap();
-        let libc: Vec<&str> = libc.trim().split(',').collect();
-        assert!(libc.contains(&"layer"));
-        assert!(
-            !libc.iter().any(|f| is_probe_feature(f)),
-            "libc.so features: {libc:?}"
-        );
-        // The check sees each kind of feature, for the two services that end on a name and for the
-        // C library.
-        for (program, feature) in [
-            ("layerd", "probe-restart"),
-            ("datafsd", "probe-restart"),
-            ("datafsd", "probe-pred-check"),
-            ("layerd", "break-layerd-epoch"),
-            ("layer", "break-layer-check-exit"),
-            ("nvme-blk", "crash"),
-            ("layer-posix", "phase-restart"),
-            ("layer-posix", "break-resend-all"),
-            ("layer-posix", "break-restart-eintr"),
-            ("layer-posix", "break-restart-no-firm"),
-            ("layer-posix", "break-session-description-look"),
-        ] {
-            let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-            let list = [("x", program, 0, features)];
-            assert_eq!(probe_features(&list).len(), 1, "{program} {feature}");
-        }
-    }
-
-    /// The features of init in a list of programs.
-    fn init_features(programs: &[ImageProgram]) -> &'static [&'static str] {
-        programs
-            .iter()
-            .find(|p| p.1 == "init")
-            .map_or(&[][..], |p| p.3)
-    }
-
-    /// Every image that ships, or that the release has, arms the watchdog: those of the lists
-    /// below, without a line of their own.
-    #[test]
-    fn every_image_that_ships_arms_the_watchdog() {
-        let shipped: [(&str, &[ImageProgram]); 7] = [
-            ("BOOT_PROGRAMS", &BOOT_PROGRAMS),
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("aws_vpn::PROGRAMS", &crate::aws::vpn_image::PROGRAMS),
-            (
-                "base_image::programs",
-                crate::base_image::programs(crate::base_image::BASE_IMAGE),
-            ),
-            (
-                "base_image::memory_programs",
-                crate::base_image::memory_programs(),
-            ),
-            ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
-        ];
-        for (name, programs) in shipped {
-            assert!(
-                crate::armed::is_armed(&crate::armed::arm(programs)),
-                "{name}: {:?}",
-                init_features(programs)
-            );
-        }
-        // The probes of the kernel's end and of the tables arm nothing.
-        for features in [
-            &["end-panic"][..],
-            &["wdog-arm-hang"],
-            &["table-never-policy", "never-policy-probe"],
-            &["table-svc"],
-            &["table-busybox-dialog"],
-        ] {
-            assert!(!crate::armed::ships(features), "{features:?}");
-        }
-    }
-
-    /// The features of init that belong to probes alone: the short silence before a reset, the
-    /// tables of the probes of the watchdog and each `break-*`.
-    fn is_probe_feature_of_init(feature: &str) -> bool {
-        feature == "never-policy-probe"
-            || feature == "table-never-policy"
-            || feature == "table-late-connect"
-            || feature.starts_with("break-")
-    }
-
-    #[test]
-    fn no_shipped_image_builds_init_with_a_probe_feature() {
-        let shipped: [(&str, &[ImageProgram]); 4] = [
-            ("aws_programs", aws_programs()),
-            ("aws_qemu_programs", aws_qemu_programs()),
-            ("shell_programs", shell_programs()),
-            ("doom::programs", crate::doom::programs()),
-        ];
-        for (name, programs) in shipped {
-            let found: Vec<&&str> = init_features(programs)
-                .iter()
-                .filter(|f| is_probe_feature_of_init(f))
-                .collect();
-            assert!(found.is_empty(), "{name}: {found:?}");
-        }
-        // The check sees the probe features.
-        let probe = [(
-            "init",
-            "init",
-            0,
-            &["table-never-policy", "never-policy-probe"][..],
-        )];
-        assert_eq!(
-            init_features(&probe)
-                .iter()
-                .filter(|f| is_probe_feature_of_init(f))
-                .count(),
-            2
-        );
-        assert!(is_probe_feature_of_init("break-watch-through-connect"));
-        assert!(!is_probe_feature_of_init("table-aws"));
-    }
-
-    /// A failing `cargo tree` gives an error.
-    #[test]
-    fn the_packages_on_relibc_fail_loudly_when_cargo_tree_does() {
-        assert!(relibc_packages(Path::new("/nonexistent-workspace")).is_err());
-        let dir = std::env::temp_dir();
-        assert!(without_entropy(&dir, &[("hello", "relibc-hello", 0, &[][..])]).is_err());
-    }
-
-    #[test]
-    fn an_image_without_the_entropy_service_is_refused() {
-        let root = root();
-        let with = [
-            ("init", "init", 0, &[][..]),
-            ("hello", "relibc-hello", 0, &[][..]),
-            ("entropy", "entropy", 0, &[][..]),
-        ];
-        assert_eq!(without_entropy(&root, &with), Ok(None));
-        let without = &with[..2];
-        assert_eq!(without_entropy(&root, without), Ok(Some("relibc-hello")));
-        // A program of Rust alone needs none.
-        assert_eq!(without_entropy(&root, &with[..1]), Ok(None));
-    }
-
-    #[test]
-    fn another_screen_is_for_the_commands_made_to_follow_it() {
-        use proto_gpu::Mode;
-        // The default mode runs every command; another mode only the commands of
-        // `SCREEN_AWARE`, which a probe that has 640 by 400 in its lines must not be given.
-        for command in [
-            "doom-probe",
-            "desk-probe",
-            "gles-probe",
-            "",
-            "gpu-probe",
-            "comp-probe",
-        ] {
-            assert_eq!(screen_allowed(command, Mode::DEFAULT), Ok(()), "{command}");
-        }
-        for command in SCREEN_AWARE {
-            assert_eq!(
-                screen_allowed(command, Mode::new(1024, 768)),
-                Ok(()),
-                "{command}"
-            );
-        }
-        let refused = screen_allowed("desk-probe", Mode::new(1024, 768)).unwrap_err();
-        assert!(
-            refused.contains("default screen of 640x400 only"),
-            "{refused}"
-        );
-        for command in SCREEN_AWARE {
-            assert!(refused.contains(command), "{refused}");
-        }
-        // `--screen` is taken out of the arguments wherever it stands and its value is checked.
-        let mut args: Vec<String> = ["frame-probe", "--screen"].map(String::from).to_vec();
-        assert!(
-            take_screen_option(&mut args)
-                .unwrap_err()
-                .contains("takes WIDTHxHEIGHT")
-        );
-    }
-
-    #[test]
-    fn the_image_of_a_large_screen_has_the_init_with_the_large_buffers_and_the_files_of_its_image()
-    {
-        const PROGRAMS: &[ImageProgram] = &[
-            ("init", "init", 0, &["table-gpu"]),
-            ("virtio-gpu", "virtio-gpu", 0, &[]),
-        ];
-        let (name, programs) = large_image("boot-gpu.img", PROGRAMS);
-        assert_eq!(name, "boot-gpu-large.img");
-        assert_eq!(programs[0].3, ["table-gpu", "screen-large"]);
-        assert_eq!(programs[1], PROGRAMS[1]);
-        // Once for a name.
-        assert!(std::ptr::eq(
-            large_image("boot-gpu.img", PROGRAMS).1,
-            programs
-        ));
-        // The files and the packages are those of the image it is made from.
-        assert_eq!(rootfs::twin(name), "boot-gpu.img");
-        assert_eq!(rootfs::twin("boot-gpu.img"), "boot-gpu.img");
-        assert_eq!(
-            rootfs::large_name("boot-display.img"),
-            "boot-display-large.img"
-        );
-        // Only a screen above 256 pages asks for it.
-        assert_eq!(qemu::SHIPPED_SCREEN_PAGES, 256);
-        assert!(proto_gpu::Mode::DEFAULT.pages() <= qemu::SHIPPED_SCREEN_PAGES);
-        assert!(qemu::with_screen(
-            proto_gpu::Mode::new(800, 600),
-            qemu::needs_large_buffers
-        ));
-        assert!(!qemu::with_screen(
-            proto_gpu::Mode::new(480, 480),
-            qemu::needs_large_buffers
-        ));
-    }
-}
+mod entropy_in_images_tests;
 
 #[cfg(test)]
 mod lint_tests {

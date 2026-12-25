@@ -1,0 +1,44 @@
+name: gdb
+
+# A session of gdb against lib/gdbproto and its simulated target
+# (lib/gdbproto/tests/gdb-session.sh). No guest is booted.
+on:
+  pull_request:
+    paths:
+      - lib/gdbproto/**
+      - .github/workflows/gdb.yml
+  workflow_dispatch:
+
+concurrency:
+  group: gdb-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  session:
+    name: gdb session
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install gdb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gdb-multiarch
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Build the example
+        run: cargo build --locked -p gdbproto --example fake
+
+      - name: A session of gdb
+        run: lib/gdbproto/tests/gdb-session.sh gdb-multiarch

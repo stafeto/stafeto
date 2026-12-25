@@ -80,6 +80,7 @@ extern "C" fn receiver(_: u64) -> ! {
             cpus: adoption.cpus,
             ticket: adoption.ticket,
             name: proto_process::name_of(adoption.program.as_bytes()),
+            free: adoption.free,
         };
         let handed = (
             reply.handles.take::<Channel>(0),

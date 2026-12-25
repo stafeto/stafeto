@@ -223,6 +223,26 @@ const BROKEN: [ImageProgram; 3] = [
     ),
 ];
 
+/// The verdict on the lines of the build with `break-low-measure`, whose program did not end: the
+/// three phases with no load came, at the level below the load, and the first phase with the load
+/// did not. A run that never booted, a panic and an ended program show another cause.
+fn starved(lines: &[String]) -> Result<(), String> {
+    let has = |part: &str| lines.iter().any(|l| l.contains(part));
+    for wanted in [" levels 3 3 ", "wake phase console level 3 "] {
+        if !has(wanted) {
+            return Err(format!(
+                "the break was not caught: no line with {wanted:?}, the run failed before the load"
+            ));
+        }
+    }
+    for other in ["wake phase hostile", "KERNEL PANIC", "init: pc-probe ended"] {
+        if has(other) {
+            return Err(format!("the break was not caught: a line with {other:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// `cargo xtask wake-latency [--break]`.
 pub fn check(args: &[String]) -> Result<(), String> {
     let broken = args.iter().any(|a| a == "--break");
@@ -240,13 +260,14 @@ pub fn check(args: &[String]) -> Result<(), String> {
     let text = output.lines.join("\n");
     let _ = std::fs::write(target_dir().join("wake-latency.log"), &text);
     if broken {
-        return match waited {
-            Err(_) => {
-                println!("wake-latency: the break was caught (no phase ended)");
-                Ok(())
-            }
-            Ok(()) => Err("the break was not caught: the program ended".into()),
-        };
+        if waited.is_ok() {
+            return Err("the break was not caught: the program ended".into());
+        }
+        starved(&output.lines)?;
+        println!(
+            "wake-latency: the break was caught (the measuring thread below the load: the load phase never ends)"
+        );
+        return Ok(());
     }
     waited?;
     let mut records = crate::aws::records(&text);
@@ -273,6 +294,24 @@ pub fn check(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_break_is_the_starved_load_phase_and_nothing_else() {
+        let lines = |extra: &[&str]| -> Vec<String> {
+            [
+                "wake start hz 1 cpus 1 levels 3 3 load 5",
+                "wake phase console level 3 n 1",
+            ]
+            .iter()
+            .chain(extra)
+            .map(|l| (*l).to_owned())
+            .collect()
+        };
+        assert!(starved(&lines(&[])).is_ok());
+        assert!(starved(&[]).is_err(), "a boot that never came up");
+        assert!(starved(&lines(&["wake phase hostile level 3 n 1"])).is_err());
+        assert!(starved(&lines(&["KERNEL PANIC: x"])).is_err());
+    }
 
     const FIXTURE: &str = "system=stafeto\nphase=hostile\ncpus=2\nn=1000\nmissed=0\nmin_ns=3000\nmax_ns=42500\nsum_ns=9100000\nover_10ms=0\nhog_rounds=5\nchurn_rounds=3\nchurn_failed=0\nworst_ns=42500\nhist=1us<1ms,10us<10ms\n3 100\n7 800\n10 90\n42 10\n";
 

@@ -1206,6 +1206,8 @@ fn sleep() {
     crate::mm::aspace::leave();
     crate::testpoint::idle();
     let slept = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::resumed(slept);
     #[cfg(feature = "measure")]
     crate::obj::stretch_ends(slept);
     local().place.idles(slept);
@@ -1229,6 +1231,8 @@ fn sleep() {
     };
     crate::qsbr::awake();
     let woke = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::entered(woke);
     #[cfg(feature = "smp-measure")]
     crate::smpm::polled(window, hit, woke.saturating_sub(began));
     #[cfg(feature = "smp-measure")]

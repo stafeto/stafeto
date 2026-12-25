@@ -29,6 +29,8 @@ break-poll-late = ["console-mirror"]
 # Deliberate break of `net-cwrelay` (#1274): a counter goes up as its gain since the last report.
 break-metrics-delta = ["otlp-metrics/break-metrics-delta"]
 break-metrics-sum = ["otlp-metrics/break-metrics-sum"]
+# Deliberate break of `net-cwrelay` (#1301): after its third report the loop no longer waits.
+break-busy = []
 
 [dependencies]
 proto-init = { path = "../../proto/init" }

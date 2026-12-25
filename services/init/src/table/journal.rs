@@ -22,8 +22,9 @@ pub const TABLE: &[Record] = &[Record {
         period_ns: 20 * MS,
         deadline_ns: 100 * MS,
     }),
-    priority: 30,
-    ceiling: 30,
+    // Above level 32: its 30 % of CPU 0 is over the cap of the low levels (#1301).
+    priority: 33,
+    ceiling: 33,
     quota: 64 * PAGE,
     handle_limit: 64,
     restart: Restart::Always,
