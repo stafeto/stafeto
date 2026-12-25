@@ -1,0 +1,60 @@
+5.453256	efi-loader: stamp entry 336612375 hz 62500000
+5.471829	efi-loader: stamp files 337847625
+5.480548	efi-loader: stamp exit 338396062
+5.486278	efi-loader: stamp jump 338754500
+5.609639	entropy: seeded from the boot page (64 bytes)
+5.878745	net: lease 10.0.2.15/24
+6.007460	init: stamp entry - 340316187
+6.008969	init: stamp queued uart 340930375
+6.010610	init: stamp queued tty 340977375
+6.012228	init: stamp queued rng 340978312
+6.013726	init: stamp queued clock 340978500
+6.016131	init: stamp queued pipe 340979125
+6.017651	init: stamp queued ramfs 340979312
+6.019362	init: stamp queued posix 340979437
+6.022595	init: stamp queued entropy 340979875
+6.024134	init: stamp queued net 340980062
+6.025635	init: stamp queued blk 340980250
+6.027151	init: stamp queued datadisk 340980312
+6.028698	init: stamp queued datafs 340980500
+6.030244	init: stamp queued layerd 340980625
+6.031861	init: stamp queued pkgd 340980812
+6.036590	init: stamp held busybox-probe 340981250 after=layerd,datakey,pkgd
+6.038982	init: stamp queued datakey 341001500
+6.040590	init: stamp queued cwrelay 341002062
+6.042204	init: stamp run uart 341233125
+6.043789	init: stamp run net 344977812
+6.045373	init: stamp run posix 345040062
+6.046913	init: stamp run tty 345344000
+6.049025	init: stamp run rng 345363062
+6.050602	init: stamp run clock 345383000
+6.052128	init: stamp run pipe 345433687
+6.053648	init: stamp run ramfs 345712687
+6.055950	init: stamp run entropy 345734562
+6.057675	init: stamp run blk 346653875
+6.059064	init: stamp run datadisk 346687562
+6.060704	init: stamp run datafs 354444500
+6.062299	init: stamp run layerd 354606250
+6.064142	init: stamp run pkgd 354690312
+6.065679	init: stamp run datakey 354988187
+6.067347	init: stamp ready datafs 361254562
+6.068979	init: stamp ready pkgd 361990375
+6.072707	init: stamp ready layerd 363214250
+6.074265	init: stamp run cwrelay 364396250
+6.076370	init: stamp ready datakey 364725187
+6.078364	init: stamp queued busybox-probe 364726375
+6.079605	init: stamp started - 364727500
+6.084004	init: stamp run busybox-probe 364845375
+6.091287	rc: stamp begin 5.95
+6.179825	rc: stamp accounts 6.11
+6.323952	rc: stamp ec2-key 6.25
+6.349692	rc: stamp boot-key 6.28
+6.639879	ssh: host key SHA256:removed
+6.645164	rc: stamp dropbear 6.57
+6.651833	rc: stamp dropbear-start 6.58 tries=0
+9.885184	rc: stamp landing 9.81
+10.217959	web: nginx on 80 and 443
+10.218202	rc: stamp web 10.15
+10.353012	rc: stamp fast 10.28
+banner	6.792616
+command	7.037410
