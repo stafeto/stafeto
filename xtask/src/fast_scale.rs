@@ -146,11 +146,6 @@ fn conf() -> &'static str {
             "keepalive_timeout 65;",
             "keepalive_timeout 3600;\n    client_header_timeout 3600s;\n    connection_pool_size 48k;\n    large_client_header_buffers 4 48k;",
         );
-        let text = replaced(
-            &text,
-            "keepalive_requests 100000;",
-            "keepalive_requests 1000000;",
-        );
         replaced(&text, "listen 80;", "listen 80 backlog=4096;")
     })
 }
