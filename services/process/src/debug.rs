@@ -41,7 +41,7 @@ pub fn target<P>(
     busy: impl Fn(usize) -> bool,
 ) -> Result<usize, Refusal> {
     let asker = records.get(caller).ok_or(Refusal::Permission)?;
-    if asker.credentials.words()[1] != 0 {
+    if asker.credentials.words()[1] != 0 && !cfg!(feature = "break-debug-any-uid") {
         return Err(Refusal::Permission);
     }
     let index = records.find_pid(pid).ok_or(Refusal::NoProcess)?;
@@ -52,7 +52,7 @@ pub fn target<P>(
     let mut above = Some(caller);
     for _ in 0..RECORDS {
         let Some(at) = above else { break };
-        if at == index {
+        if at == index && !cfg!(feature = "break-debug-ancestor") {
             return Err(Refusal::Permission);
         }
         above = records
@@ -63,10 +63,13 @@ pub fn target<P>(
     if record.pgid == asker.pgid {
         return Err(Refusal::Permission);
     }
-    if record.root.pid == record.label.pid() && record.root.generation == record.label.generation {
+    let by_init =
+        record.root.pid == record.label.pid() && record.root.generation == record.label.generation;
+    if by_init && !cfg!(feature = "break-debug-init-started") {
         return Err(Refusal::Permission);
     }
-    if record.state == State::Loading || busy(index) {
+    let between = record.state == State::Loading || busy(index);
+    if between && !cfg!(feature = "break-debug-loading") {
         return Err(Refusal::Again);
     }
     Ok(index)
@@ -113,12 +116,13 @@ impl Sessions {
             }
         }
         let own = holder(records, caller).ok_or(Refusal::Permission)?;
-        if self.held.contains(&Some(own)) {
+        if self.held.contains(&Some(own)) && !cfg!(feature = "break-debug-second-session") {
             return Err(Refusal::Full);
         }
         self.held
             .iter()
             .position(Option::is_none)
+            .or(cfg!(feature = "break-debug-fifth-session").then_some(0))
             .ok_or(Refusal::Full)
     }
 
@@ -164,7 +168,9 @@ mod tests {
     fn the_superuser_debugs_a_program_beside_it_and_nobody_else_does() {
         let (mut t, [_, _, stub, program]) = tree();
         assert_eq!(ask(&t, stub, program), Ok(program));
+        // An ordinary account: another user's program, then one of its own.
         t.get_mut(stub).unwrap().credentials = Credentials::NOBODY;
+        assert_eq!(ask(&t, stub, program), Err(Refusal::Permission));
         t.get_mut(program).unwrap().credentials = Credentials::NOBODY;
         assert_eq!(ask(&t, stub, program), Err(Refusal::Permission));
     }
@@ -224,27 +230,35 @@ mod tests {
     }
 
     #[test]
-    fn one_session_for_a_caller_and_four_callers() {
-        let (mut t, [_, shell, stub, program]) = tree();
+    fn one_session_for_a_caller() {
+        let (mut t, [_, _, stub, program]) = tree();
         let mut s = Sessions::new();
         let slot = s.slot(&t, stub).unwrap();
         s.take(&t, stub, slot);
+        assert_eq!(s.slot(&t, stub), Err(Refusal::Full));
         // The target's end frees nothing: the caller holds the session.
         t.get_mut(program).unwrap().state = State::Zombie(End::Exited(0));
         assert_eq!(s.slot(&t, stub), Err(Refusal::Full));
-        let others: Vec<usize> = (0..4)
+        // A new image of the caller does.
+        t.get_mut(stub).unwrap().image += 1;
+        assert!(s.slot(&t, stub).is_ok());
+    }
+
+    #[test]
+    fn four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them() {
+        let (mut t, [_, shell, _, _]) = tree();
+        let mut s = Sessions::new();
+        let callers: Vec<usize> = (0..5)
             .map(|_| make(&mut t, Some(shell), Join::NewGroup))
             .collect();
-        for &caller in &others[..3] {
+        for &caller in &callers[..4] {
             let slot = s.slot(&t, caller).unwrap();
             s.take(&t, caller, slot);
         }
-        assert_eq!(s.slot(&t, others[3]), Err(Refusal::Full));
-        // A caller that ends gives its slot back, and so does a new image.
-        t.get_mut(others[0]).unwrap().state = State::Zombie(End::Exited(0));
-        let slot = s.slot(&t, others[3]).unwrap();
-        s.take(&t, others[3], slot);
-        t.get_mut(stub).unwrap().image += 1;
-        assert!(s.slot(&t, stub).is_ok());
+        assert_eq!(s.slot(&t, callers[4]), Err(Refusal::Full));
+        // A caller that ends gives its slot back.
+        t.get_mut(callers[0]).unwrap().state = State::Zombie(End::Exited(0));
+        let slot = s.slot(&t, callers[4]).unwrap();
+        s.take(&t, callers[4], slot);
     }
 }
