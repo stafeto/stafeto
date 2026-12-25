@@ -564,7 +564,7 @@ ncat -l 127.0.0.1 2345 --sh-exec 'ssh ACCOUNT@GUEST doas gdbstub PID'
 (lldb) target modules load --file target/libc-so/programs/busybox-utils --slide 0
 ```
 
-Without `target modules load` a breakpoint resolves and is not put into the program. The session is checked with the lldb of Xcode on macOS (lldb-2103) and, in ci, with lldb 23 on Ubuntu.
+Without `target modules load` a breakpoint resolves and is not put into the program. The `lldb` part of the probe runs this session through a relay of its own with the lldb of Xcode on macOS (lldb-2103); ci on Ubuntu installs lldb 23. The `ncat` line was tried by hand on macOS.
 
 ### With VS Code
 
@@ -595,7 +595,7 @@ The C/C++ extension drives gdb. This `launch.json` attaches to a running program
 }
 ```
 
-For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run: its file is checked by giving the same commands to `gdb --interpreter=mi` by hand.
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
 
 ### Over a serial line
 
