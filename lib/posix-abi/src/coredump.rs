@@ -116,6 +116,12 @@ pub(crate) fn active() -> bool {
     DUMPER.load(Ordering::SeqCst) != 0
 }
 
+/// Whether `me` is the thread that takes the core.
+#[inline(always)]
+pub(crate) fn is_dumper(me: &Block) -> bool {
+    DUMPER.load(Ordering::SeqCst) == core::ptr::from_ref(me) as usize
+}
+
 /// The signals whose default action is to end the process with a core
 /// (XBD signal.h).
 fn dumps(signal: i32) -> bool {
@@ -186,10 +192,11 @@ struct Request {
     me: &'static Block,
 }
 
-/// Maps the room of the dump, once: for a soft RLIMIT_CORE above 0. With no
-/// memory for it the process goes on and leaves no core.
+/// Maps the room of the dump, once: for a soft RLIMIT_CORE above 0, in a
+/// program that may leave a core. With no memory for it the process goes on
+/// and leaves no core.
 pub fn prepare() {
-    if ROOM.load(Ordering::SeqCst) != 0 {
+    if REFUSED.load(Ordering::Relaxed) || ROOM.load(Ordering::SeqCst) != 0 {
         return;
     }
     let mapped = crate::mmap::mmap(
@@ -595,7 +602,15 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
     let deadline = (now() + WAIT_NS).min(total);
     let mut asked = 0u64;
     let mut own = None;
+    #[cfg(feature = "break-core-stop-retry")]
+    crate::signals::hold_for_core(me);
     loop {
+        // Every delivery of another thread finds the stop held and stands. A
+        // stop that was being released is taken on a later pass, and all are
+        // asked again.
+        if !cfg!(feature = "break-core-stop-retry") && crate::signals::hold_for_core(me) {
+            asked = 0;
+        }
         let mut waiting = false;
         let mut taken = 1;
         crate::relibc::each_live(|index, native, block| {
@@ -635,11 +650,20 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
         if !waiting || now() >= deadline {
             return (taken, own);
         }
-        let Some((channel, timer)) = &timer else {
-            return (taken, own);
-        };
-        if sys::timer_set(timer, now() + LOOK_NS).is_ok() {
-            let _ = crate::fast::receive(channel);
+        match &timer {
+            Some((channel, timer)) => {
+                if sys::timer_set(timer, now() + LOOK_NS).is_ok() {
+                    let _ = crate::fast::receive(channel);
+                }
+            }
+            None if cfg!(feature = "break-core-no-wait") => return (taken, own),
+            // No quota for the channel and the timer: the others run while
+            // this thread yields, until the same deadline. It yields at the
+            // ordinary level, so that threads below its own run too.
+            None => {
+                lower(me, own);
+                let _ = sys::yield_now();
+            }
         }
     }
 }

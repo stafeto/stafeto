@@ -254,28 +254,27 @@ pub fn run(_: &[String]) -> Result<(), String> {
 /// The deliberate breaks of init that the probe and the host tests of init
 /// must catch (`cargo xtask budget-breaks`).
 pub fn breaks() -> Result<(), String> {
-    for (name, programs, feature) in [
+    for (name, programs, feature, test, words) in [
         (
             "budget-journal-ignore.img",
             &IGNORE[..],
             "break-overrun-ignore",
+            "overrun::tests::the_other_budgets_keep_the_rule_whatever_the_console_does",
+            "one overrun, written at once",
         ),
         (
             "budget-journal-each.img",
             &EACH[..],
             "break-overrun-log-each",
+            "overrun::tests::a_flood_writes_one_line_in_each_window_with_the_counts_that_came",
+            "one line in each 10 s",
         ),
     ] {
         let result = probe(name, programs).and_then(|j| verdict(&j));
         let e = crate::caught::probe(result, feature, "lines of the hog's budget by the second")?;
         println!("budget-breaks: {feature} is caught by the probe ({e})");
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args(["test", "-p", "init", "--lib", "--features", feature])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, feature)?;
+        let args = ["-p", "init", "--lib", "--features", feature];
+        crate::caught::host_break(&args, test, words)?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     Ok(())

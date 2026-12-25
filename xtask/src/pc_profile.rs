@@ -53,6 +53,8 @@ const HOT_OF_PAIR_MIN_PERCENT: u64 = 80;
 const COLD_MIN_PERCENT: u64 = 1;
 const UNRESOLVED_MAX_PERCENT: u64 = 5;
 const SAMPLES_MIN: u64 = 300;
+/// The verdict on a capture whose every sample has an address outside the program.
+const ALL_UNRESOLVED: &str = "every sample is unresolved";
 /// The spread of the intervals, between the tenth and the ninetieth
 /// percentile, in tenths of the period: a uniform draw over half to one and a
 /// half of the period has 8; a fixed period has near 0.
@@ -547,6 +549,10 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
             .sum::<u64>()
     };
     let (hot, cold) = (share(HOT), share(COLD));
+    // A sampler that reports wrong addresses: samples in plenty, and no function holds one.
+    if f.total >= SAMPLES_MIN && f.unresolved == f.total {
+        return Err(format!("{ALL_UNRESOLVED} ({} samples)", f.total));
+    }
     match f.rows.first() {
         Some(top) if top.function.contains(HOT) => {}
         top => return Err(format!("{HOT} is not on top: {top:?}")),
@@ -1010,42 +1016,36 @@ pub fn probe() -> Result<(), String> {
 
 /// `cargo xtask pc-breaks`.
 pub fn breaks() -> Result<(), String> {
-    for (variant, what) in [
-        (Variant::StampsPcAddress, "a wrong address in the sample"),
-        (Variant::StampsPcNoJitter, "a fixed period"),
+    for (variant, what, words) in [
+        (
+            Variant::StampsPcAddress,
+            "a wrong address in the sample",
+            ALL_UNRESOLVED,
+        ),
+        (Variant::StampsPcNoJitter, "a fixed period", "no jitter:"),
     ] {
-        match run_probe(variant) {
-            Ok(summary) => {
-                return Err(format!("the probe passed with {what}: {summary}"));
-            }
-            Err(e)
-                if matches!(variant, Variant::StampsPcNoJitter) && !e.starts_with("no jitter:") =>
-            {
-                return Err(format!(
-                    "fixed-period probe failed before the jitter check: {e}"
-                ));
-            }
-            Err(e) => println!(
-                "pc-breaks: {what} is caught ({})",
-                e.lines().next().unwrap_or("")
-            ),
-        }
+        let e = crate::caught::probe(run_probe(variant).map(drop), what, words)?;
+        println!(
+            "pc-breaks: {what} is caught ({})",
+            e.lines().next().unwrap_or("")
+        );
     }
     // The catch-up after a missed deadline needs a miss, which the busy probe has none of: the
     // host test of the sampler catches it.
-    for feature in ["break-pc-no-jitter", "break-pc-catch-up"] {
-        let mut cmd = crate::cargo();
-        cmd.args([
-            "test",
-            "--package",
-            "kcore",
-            "--lib",
-            "--features",
-            feature,
-            "stamps::",
-        ]);
-        let out = cmd.output().map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, feature)?;
+    for (feature, test, words) in [
+        (
+            "break-pc-no-jitter",
+            "stamps::tests::the_intervals_spread_over_half_to_one_and_a_half_periods",
+            "1000 1000",
+        ),
+        (
+            "break-pc-catch-up",
+            "stamps::tests::a_deadline_that_came_due_is_taken_once_with_no_catch_up",
+            "a second sample at once",
+        ),
+    ] {
+        let args = ["-p", "kcore", "--lib", "--features", feature];
+        crate::caught::host_break(&args, test, words)?;
         println!("pc-breaks: {feature} is caught by the host tests of the sampler");
     }
     Ok(())

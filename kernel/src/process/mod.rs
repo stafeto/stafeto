@@ -68,6 +68,7 @@ mod teardown;
 
 #[cfg(feature = "ktest")]
 pub(crate) use control::UNPARK_PORTION;
+pub(crate) use control::parked_rose;
 pub(crate) use control::unlist as unlist_parked;
 pub use control::{
     close_debug_gate, control, debug_gate_closed, gated_thread, open_debug_gate, park_if_suspended,
@@ -220,6 +221,10 @@ pub struct Process {
     /// A copy of the debugger was shown in this process: a fault of a page
     /// that changed since is possible (crate::debug::stale).
     patched: bool,
+    /// The highest level a thread of `parked` was at since the list was
+    /// last empty: the continuation runs no lower, or a thread it continued
+    /// could run while a higher one is still parked.
+    parked_top: u8,
     /// The process that made it (process_create, `create_child`), whose
     /// shell it holds until its own shell goes (`shell_refs`) and which its
     /// quota came from; None for init and the other processes `create`
@@ -482,6 +487,7 @@ fn create(
         debug: None,
         debug_copy: None,
         patched: false,
+        parked_top: 0,
         parent: None,
         children: None,
         child_siblings: None,

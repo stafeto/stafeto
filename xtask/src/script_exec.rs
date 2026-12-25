@@ -265,8 +265,8 @@ fn dialog(dir: &str, breaks: bool) -> Result<(), String> {
             )?;
         }
         if breaks {
-            // A script that ends in SIGSEGV where the cases expect a normal end: the probe must
-            // fail on it, by the line it never prints and by its status.
+            // A script that ends in SIGSEGV where the case expects a normal end: the check of the
+            // status must refuse it.
             at(
                 &mut run,
                 "printf 'kill -SEGV $$\\n' > /tmp/crash && chmod 755 /tmp/crash",
@@ -277,13 +277,17 @@ fn dialog(dir: &str, breaks: bool) -> Result<(), String> {
                 body: String::new(),
                 args: "",
                 by_name: false,
-                lines: vec!["crash-ran".into()],
+                lines: Vec::new(),
                 status: 0,
             };
-            return match start(&mut run, "# ", "ash", dir, &|c| c.to_string(), vec![crash]) {
-                Err(_) => Ok(()),
-                Ok(()) => Err("the break (a script that ends in SIGSEGV) was not caught".into()),
-            };
+            let result = start(&mut run, "# ", "ash", dir, &|c| c.to_string(), vec![crash]);
+            let e = crate::caught::probe(
+                result,
+                "a script that ends in SIGSEGV",
+                "ash: crash: status:139, expected status:0",
+            )?;
+            println!("script-exec: a script that ends in SIGSEGV is caught ({e})");
+            return Ok(());
         }
         start(&mut run, "# ", "ash", dir, &|c| c.to_string(), cases(dir))?;
         start(

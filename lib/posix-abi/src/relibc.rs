@@ -597,6 +597,24 @@ fn target_pin_window(id: u64) {
 /// went. The senders of `with_target` pin their place instead.
 static TABLE_LOCK: posix_sync::LayerLock = posix_sync::LayerLock::raising();
 
+/// Runs `run` holding TABLE_LOCK, which the routing of a signal takes, for
+/// the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_hold_table(run: impl FnOnce()) {
+    let _guard = TABLE_LOCK.lock();
+    run();
+}
+/// The threads that wait by address for TABLE_LOCK, and the bucket they
+/// wait in.
+#[cfg(feature = "thread-probe")]
+pub fn probe_table_waiters() -> usize {
+    posix_sync::bucket_waiters(TABLE_LOCK.word()) as usize
+}
+#[cfg(feature = "thread-probe")]
+pub fn probe_table_bucket() -> usize {
+    posix_sync::bucket_of(TABLE_LOCK.word())
+}
+
 /// The longest time `each_block` held TABLE_LOCK, in counter ticks (the benchmark and the probes).
 #[cfg(any(feature = "thread-probe", feature = "rtbench"))]
 static WALK_HOLD_MAX: AtomicU64 = AtomicU64::new(0);

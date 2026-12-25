@@ -1,7 +1,8 @@
 # POSIX interface inventory
 
-**Alternate stack exception to musl compatibility (#1115).** Plain and
-`SA_SIGINFO` delivery each touched 10048 bytes in the AArch64 release probe.
+**Alternate stack exception to musl compatibility (#1115).** Plain
+delivery touched 5360 bytes and `SA_SIGINFO` delivery 7392 bytes in the
+AArch64 release probe.
 `sigaltstack` returns `ENOMEM` for 6144 through 12287 bytes. The headers keep
 `MINSIGSTKSZ` at 12288 and `SIGSTKSZ` at 49152. Static and dynamic programs
 receive a 16384-byte allowance through `AT_MINSIGSTKSZ` (51). Nested signals

@@ -24,6 +24,12 @@
 //! gives the channel's slot and reference back and lets the payer's shell
 //! go.
 //!
+//! An event of an MSI device is an LPI: it has no mask of its own. Each CPU
+//! takes LPI_BATCH of them in a window of LPI_WINDOW_US at most
+//! (kcore::gic::LpiGate): the gate then closes by the priority mask until the
+//! window ends, and an LPI that comes meanwhile waits in the redistributor.
+//! The binding counts the times one of its interrupts closed the gate.
+//!
 //! One binding is no line of the GIC: the log's (`bind_log`, the line
 //! abi::LOG_LINE), which the console's driver makes with KSTATS and a device
 //! window. It is born masked and unarmed; irq_ack opens it, which arms the
@@ -45,7 +51,7 @@ use crate::qsbr::{self, Deferred};
 use abi::{Error, IrqInfo};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, Ordering};
-use kcore::gic::{FIRST_LPI, FIRST_SPI, FIRST_SPURIOUS};
+use kcore::gic::{FIRST_LPI, FIRST_SPI, FIRST_SPURIOUS, LPI_PRIORITY};
 use kcore::its::{Command, LpiMap, MAX_LPIS, Step, Wait};
 
 /// The bits of an interrupt (spec 6.5): bit 0 at each delivery.
@@ -99,6 +105,8 @@ pub struct Irq {
     /// mapping is in force once the ITS has run that many (`ack`); 0 for a
     /// binding of a line.
     mapped_at: u64,
+    /// The times an LPI of the binding closed the gate of a CPU, wrapping.
+    gate_closes: u32,
     /// Its place in the cleanup queue once nothing refers to it.
     cleanup: Item,
     /// The binding waits in the list of retired objects for the end of a
@@ -132,6 +140,7 @@ impl Irq {
             level: 0,
             wait: Wait::new(),
             mapped_at: 0,
+            gate_closes: 0,
             cleanup: Item::new(),
             deferred: Deferred::new(),
         }
@@ -309,7 +318,7 @@ pub fn bind_event(
     msi::take(device, event);
     LIVE.made();
     LPIS[(lpi - FIRST_LPI) as usize].store(b.as_ptr(), Ordering::Release);
-    its::set_property(lpi, Some(kcore::gic::DEFAULT_PRIORITY));
+    its::set_property(lpi, Some(LPI_PRIORITY));
     let device_id = msi::device_id(device);
     let pos = its::enqueue(&[
         Command::mapti(device_id, event, lpi, cpu as u16),
@@ -460,9 +469,16 @@ pub fn ack(b: NonNull<Irq>, mapping: &mut Option<u64>, recheck: &mut bool) -> Re
 pub fn info(b: NonNull<Irq>) -> IrqInfo {
     // SAFETY: the caller holds a reference to the binding; only the fields
     // are read.
-    let (line, masked, edge, cpu, event) = unsafe {
+    let (line, masked, edge, cpu, event, gate_closes) = unsafe {
         let p = b.as_ptr();
-        ((*p).line, (*p).masked, (*p).edge, (*p).cpu, (*p).event)
+        (
+            (*p).line,
+            (*p).masked,
+            (*p).edge,
+            (*p).cpu,
+            (*p).event,
+            (*p).gate_closes,
+        )
     };
     let mut info = IrqInfo::line(line.into(), masked, edge, cpu.into());
     if let Some(event) = event {
@@ -470,6 +486,7 @@ pub fn info(b: NonNull<Irq>) -> IrqInfo {
         info.lpi_number = line.into();
         info.msi_address = its::translater();
         info.msi_data = event.id.into();
+        info.gate_closes = gate_closes.into();
     }
     info
 }
@@ -554,14 +571,23 @@ pub fn deliver_log() {
     }
 }
 
+/// Whether `lpi` has a binding, for the break that counts those alone.
+#[cfg(feature = "break-lpi-gate-bound-only")]
+pub fn lpi_is_bound(lpi: u32) -> bool {
+    lpi.checked_sub(FIRST_LPI)
+        .and_then(|i| LPIS.get(i as usize))
+        .is_some_and(|b| !b.load(Ordering::Acquire).is_null())
+}
+
 /// An interrupt of the LPI `lpi`, acknowledged at the GIC, before its EOI
 /// (interrupt::handle, spec 9): false when no binding holds the LPI, which
 /// the EOI then ends all the same. An LPI has no active state and no mask in
 /// the GIC: notifications that come before the driver serves the device
 /// merge in its slot, and bit 0 goes into the slot at the slot's priority,
 /// the level of whatever the post lets go (spec 7.7); a closed channel takes
-/// nothing. O(1).
-pub fn deliver_lpi(lpi: u32) -> bool {
+/// nothing. `closed`: this LPI closed the gate of the CPU, which the binding
+/// counts. O(1).
+pub fn deliver_lpi(lpi: u32, closed: bool) -> bool {
     let Some(index) = lpi
         .checked_sub(FIRST_LPI)
         .filter(|&i| (i as usize) < MAX_LPIS)
@@ -583,6 +609,10 @@ pub fn deliver_lpi(lpi: u32) -> bool {
     // left, each with its reference, and none goes during the post: the
     // binding and its attached source live until it returns.
     unsafe {
+        if closed {
+            let closes = &raw mut (*b.as_ptr()).gate_closes;
+            closes.write(closes.read().wrapping_add(1));
+        }
         post(b);
     }
     true
@@ -687,7 +717,7 @@ unsafe fn reclaim(d: NonNull<Deferred>) {
 const _: () = ::core::assert!(core::mem::offset_of!(Irq, refs) >= 8);
 
 #[cfg(feature = "ktest")]
-pub use test_access::{bound, in_use, payer};
+pub use test_access::{bound, hide_lpi, in_use, payer, show_lpi};
 
 /// What the kernel tests read here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -702,6 +732,18 @@ mod test_access {
     /// The binding LINES names for `line`, a shared line.
     pub fn bound(line: u32) -> Option<NonNull<Irq>> {
         line_binding(line)
+    }
+
+    /// Takes the binding of `lpi` out of LPIS and leaves the LPI mapped and
+    /// enabled: what a redistributor that keeps the property byte until INV
+    /// gives the kernel after the last handle went. Returns what was there.
+    pub fn hide_lpi(lpi: u32) -> *mut Irq {
+        LPIS[(lpi - FIRST_LPI) as usize].swap(core::ptr::null_mut(), Ordering::AcqRel)
+    }
+
+    /// Puts back what `hide_lpi` took.
+    pub fn show_lpi(lpi: u32, b: *mut Irq) {
+        LPIS[(lpi - FIRST_LPI) as usize].store(b, Ordering::Release);
     }
 
     /// The process that pays for `b`, which the test holds.

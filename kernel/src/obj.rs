@@ -468,6 +468,13 @@ pub fn reset_holds() {
     }
 }
 
+/// Sets the longest hold of `kind` to `ticks` and gives what it was: the
+/// kernel tests measure one stretch of holds with it and put the maximum back.
+#[cfg(all(feature = "measure", feature = "ktest"))]
+pub fn swap_hold(kind: u64, ticks: u64) -> u64 {
+    BY_KIND[kind as usize].swap(ticks, Relaxed)
+}
+
 /// The longest hold of each kind of section (`KINDS`).
 #[cfg(feature = "measure")]
 pub fn holds_by_kind() -> [u64; KINDS] {

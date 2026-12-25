@@ -61,6 +61,14 @@ break-its-int-collection = ["its-int"]
 # go off with the line `its off: LPI 8192 did not reach CPU 0` (xtask its-drop);
 # `break-its-selftest-ignore` leaves the ITS on after that failure.
 its-int-drop = []
+# The limit on the rate of LPIs (spec 9), broken (xtask lpi-gate): the gate
+# never closes; LPIs share the priority of the lines; the fast path of send
+# leaves the end of the window out of the timer's deadline; LPIs with no
+# binding are not counted.
+break-lpi-gate-open = []
+break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
+break-lpi-gate-hand-off = []
+break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
 # Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
 # its vCPU away for that long: MSI must stay on (xtask its-drop).
@@ -81,6 +89,20 @@ cpu1-check-probe = []
 overflow-probe = ["karch/overflow-probe"]
 # The kernel acts as if PSCI refused CPU_ON for the third CPU (xtask smp-cpu-on).
 cpu-on-refused = []
+# Deliberate break of the queue of commands (xtask cmd-queue-break): the reader
+# steps over a position that a writer took and did not fill.
+break-cmd-skip = []
+# CPU 1 recurses until its kernel stack overflows, and a kernel that finds no
+# memory for the stack of CPU 3 (xtask smp-stacks).
+cpu1-overflow-probe = ["karch/overflow-probe"]
+# CPU 1 reads the guard page below its stack (xtask smp-stacks).
+cpu1-guard-probe = []
+# The break of that probe: the report knows the guard page of CPU 0 only.
+break-guard-name = []
+cpu-stack-refused = []
+# Deliberate break of the stacks of the other CPUs (xtask smp-stacks): their
+# guard page is mapped.
+break-cpu-guard = []
 # The kernel widens the window between the section that posts a command and
 # its flush, and holds the end of a thread of a process that is killed until
 # the reply to it is on its way, and holds a CPU back from a quiescent point
@@ -196,6 +218,14 @@ break-relift-notice = []
 break-relift-reply = []
 break-budget-unbind-no-charge = ["kcore/break-budget-unbind-no-charge"]
 break-budget-unbind-keeps-event = ["kcore/break-budget-unbind-keeps-event"]
+# A thread with a budget weighs as one with none in the stage Threads of a teardown, or a budget with an event in a heap as one with none: the rows `threads_budget` and `threads_event` must catch it (`cargo xtask budget-breaks`).
+break-threads-budget-weight = []
+break-threads-event-weight = []
+# A wake that puts an event into a heap weighs as a plain one in the sections that wake several threads: the rows `debt` and `single` of the wake lines must catch it (`cargo xtask budget-breaks`).
+break-wake-weight = []
+break-parked-top = []
+# A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
+break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]
 break-budget-exit-forgets = ["kcore/break-budget-exit-forgets"]
 break-budget-event-keeps-level = ["kcore/break-budget-event-keeps-level"]
