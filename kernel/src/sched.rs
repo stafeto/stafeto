@@ -470,7 +470,7 @@ pub fn unbind_budget(
         // alive.
         unsafe {
             let (server, lent) = k.s.unbind_budget(t, free, now)?;
-            channel::pay_loan(k, t, lent, now);
+            channel::pay_loan(k, t, lent);
             // A rebind is one section: the level is computed again for the new
             // budget before anyone can see the one at `free`.
             if let Some(new) = new {
@@ -617,7 +617,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         let ended = unsafe { k.s.exit(t, now) };
         if let Some((_, lent)) = ended {
             // SAFETY: the thread is alive, with no stint open.
-            unsafe { channel::pay_loan(k, t, lent, now) };
+            unsafe { channel::pay_loan(k, t, lent) };
         }
         if thread::current() == Some(t) {
             arch::user::clear_current();
@@ -697,7 +697,7 @@ pub unsafe fn exit(t: NonNull<Thread>, cause: u8) {
             let ended = unsafe { k.s.exit(t, now) };
             if let Some((server, lent)) = ended {
                 // SAFETY: the thread is alive, with no stint open.
-                unsafe { channel::pay_loan(k, t, lent, now) };
+                unsafe { channel::pay_loan(k, t, lent) };
                 budget = Some(server);
             }
         }

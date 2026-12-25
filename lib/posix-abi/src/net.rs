@@ -313,6 +313,21 @@ pub(crate) fn service_lost() -> i32 {
     ENETDOWN
 }
 
+/// STATS of the network service (#1274), None when it does not answer. A service that is gone
+/// ends nothing here: the caller reports one figure less. Not exported from libc.so.
+pub fn stats() -> Option<proto_net::Stats> {
+    let service = Handle::<Channel>::borrowed(session()?);
+    let request = proto_net::Method::Stats.header().bytes();
+    let reply = loop {
+        match rt::sys::send(&service, &request) {
+            Err(Error::Interrupted) => continue,
+            other => break other.ok()?,
+        }
+    };
+    let mut buffer = [0; MESSAGE_MAX];
+    proto_net::Stats::read(reply.bytes(&mut buffer)).ok()
+}
+
 /// Whether the service of the session has ended: a request that any live
 /// service refuses (a description that is none) fails with PEER_CLOSED only
 /// on a dead one.

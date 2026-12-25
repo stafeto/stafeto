@@ -903,13 +903,30 @@ fn booted(run: &mut qemu::Run) -> Result<(), String> {
     Ok(())
 }
 
-/// The command lines that start the three loads of a phase, each ending in `&`.
-fn load_commands(pace_us: u32) -> [String; 3] {
+/// The command lines of the three loads of a phase: each starts one in the background and keeps
+/// its number, and the last waits for the three and says how they ended. The shell speaks once all
+/// writers of the console have gone: the loads' own last lines are torn by the terminal load's
+/// writes (#1319).
+fn load_commands(pace_us: u32) -> [String; 4] {
     [
-        format!("switch-probe load-files 4 {PHASE_SECS} {pace_us} &"),
-        format!("switch-probe load-pipes 2 {PHASE_SECS} {pace_us} &"),
-        format!("switch-probe load-tty {PHASE_SECS} {pace_us} &"),
+        format!("switch-probe load-files 4 {PHASE_SECS} {pace_us} & a=$!"),
+        format!("switch-probe load-pipes 2 {PHASE_SECS} {pace_us} & b=$!"),
+        format!("switch-probe load-tty {PHASE_SECS} {pace_us} & c=$!"),
+        // The quotes keep the typed line apart from what the shell prints.
+        "wait $a && wait $b && wait $c && echo switch-loads''-ended || echo switch-loads''-failed"
+            .to_string(),
     ]
+}
+
+/// Whether the loads of a phase ended well by `line`; None for a line that does not tell.
+fn loads_end(line: &str) -> Option<bool> {
+    if line.contains("switch-loads-ended") {
+        Some(true)
+    } else if line.contains("switch-loads-failed") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// One run: boot, the traffic, the four phases.
@@ -999,24 +1016,17 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
                     )?;
                 }
                 Some(pace) => {
-                    // The shell takes the three commands one after the other.
+                    // The shell takes the commands one after the other.
                     for command in load_commands(pace) {
                         run.send(&command)?;
                     }
-                    // The loads end in any order.
-                    let mut ended: Vec<&str> = Vec::new();
-                    while ended.len() < 3 {
-                        let line = run.expect_line(
-                            "the end of a load",
-                            |l| l.contains("switch-probe: load ") && l.contains(" done ops"),
-                            PHASE_WITHIN,
-                        )?;
-                        for what in ["FILES", "PIPES", "TTY"] {
-                            if line.contains(&format!("load {what} done")) && !ended.contains(&what)
-                            {
-                                ended.push(what);
-                            }
-                        }
+                    let line = run.expect_line(
+                        "the end of the loads",
+                        |l| loads_end(l).is_some(),
+                        PHASE_WITHIN,
+                    )?;
+                    if loads_end(&line) != Some(true) {
+                        return Err(format!("a load of the phase failed: {line:?}"));
                     }
                 }
             }
@@ -1745,14 +1755,32 @@ mod tests {
     #[test]
     fn the_loads_are_the_ones_the_note_names() {
         let c = load_commands(0);
-        assert_eq!(c[0], "switch-probe load-files 4 20 0 &");
-        assert_eq!(c[1], "switch-probe load-pipes 2 20 0 &");
-        assert_eq!(c[2], "switch-probe load-tty 20 0 &");
-        assert_eq!(load_commands(100)[2], "switch-probe load-tty 20 100 &");
+        assert_eq!(c[0], "switch-probe load-files 4 20 0 & a=$!");
+        assert_eq!(c[1], "switch-probe load-pipes 2 20 0 & b=$!");
+        assert_eq!(c[2], "switch-probe load-tty 20 0 & c=$!");
+        assert!(c[3].starts_with("wait $a && wait $b && wait $c && "));
+        assert_eq!(load_commands(100)[2], "switch-probe load-tty 20 100 & c=$!");
         assert_eq!(Phase::Unpaced.pace(), Some(0));
         assert_eq!(Phase::Paced.pace(), Some(100));
         assert_eq!(Phase::Quiet.pace(), None);
         assert_eq!(Phase::Control.pace(), None);
+    }
+
+    #[test]
+    fn a_torn_line_of_a_load_does_not_decide_the_end_of_the_loads() {
+        // The console of the run of #1319: the terminal load wrote into the line of the file load.
+        let torn = ["switch-probe: loaLxxxxxxxx", "d FILES done ops 8926"];
+        let whole = "switch-probe: load TTY done ops 6810";
+        for line in torn.iter().chain([&whole]) {
+            assert_eq!(loads_end(line), None, "{line}");
+        }
+        // The line as typed does not tell, what the shell prints does.
+        let typed = &load_commands(0)[3];
+        assert_eq!(loads_end(typed), None);
+        let printed = typed.replace("''", "");
+        assert!(printed.contains("switch-loads-ended"));
+        assert_eq!(loads_end("switch-loads-ended"), Some(true));
+        assert_eq!(loads_end("switch-loads-failed"), Some(false));
     }
 
     fn result(maxima: [u64; 4]) -> RunResult {

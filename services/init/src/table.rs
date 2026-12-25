@@ -2627,6 +2627,12 @@ pub const ALL_TABLES: &[&[Record]] = &[
 #[used]
 pub static DEBUG_OTEL_MARK: [u8; 18] = *b"stafeto-debug-otel";
 
+/// The bytes that only an init built with the feature `unarmed-mark` carries, an init that
+/// `--no-watchdog` left unarmed in an image that ships: its disk is refused like the debug one.
+#[cfg(feature = "unarmed-mark")]
+#[used]
+pub static DEBUG_UNARMED_MARK: [u8; 25] = *b"stafeto-debug-no-watchdog";
+
 #[cfg(test)]
 mod tests {
     #[test]

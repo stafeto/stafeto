@@ -28,6 +28,16 @@ extern void relay_console_poll(uint64_t unix_ms, int (*offer)(void *, uint64_t, 
                                void *context);
 extern void relay_console_counts(uint64_t out[4]);
 extern void relay_reply(uint32_t number, uint32_t outcome);
+/* src/system.rs: the figures of the system and the request of metrics with the counters of the
+ * program (`own`, the order of otlp_metrics::names::OWN). */
+struct report {
+    const uint8_t *body;
+    size_t length;
+    uint64_t collect_us, processes, source_errors;
+};
+extern void relay_metrics(const uint64_t own[RELAY_OWN], const char *instance, const char *region,
+                          uint64_t unix_ns, struct report *);
+extern size_t relay_partial_reason(const char *body, size_t length, char *out, size_t capacity);
 
 enum {
     /* proto_init::relay outcomes. */
@@ -94,6 +104,17 @@ static int test_routes(void)
     return 1;
 }
 #endif
+
+/* `deliver`, and why the endpoint took a request in part: the answer is still in `relay.body`. */
+static enum outcome send_up(enum signal_kind kind, const void *data, size_t length, time_t now)
+{
+    uint64_t before = relay.partial;
+    enum outcome o = deliver(&relay, kind, data, length, now);
+    char line[LOG_LINE];
+    if (relay.partial != before && relay_partial_reason(relay.body, relay.used, line, sizeof line))
+        say("%s", line);
+    return o;
+}
 
 static uint64_t unix_ms(void);
 static int console_line(void *, uint64_t, const uint8_t *, size_t);
@@ -213,7 +234,7 @@ int main(int argc, char **argv)
         int got = channel ? relay_wait(TICK_MS, &number, &length) : (nap(), 0);
         time_t now = time(NULL);
         if (got > 0) {
-            enum outcome sent = deliver(&relay, SPANS, relay_buffer(), length, now);
+            enum outcome sent = send_up(SPANS, relay_buffer(), length, now);
             relay_reply(number, outcome_of(sent));
         } else if (got < 0) {
             channel = 0;
@@ -242,13 +263,22 @@ int main(int argc, char **argv)
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
             uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
-            static uint8_t body[2048];
+            uint64_t own[] = {relay.sent,      relay.refused,  relay.retries, relay.dropped,
+                                relay.partial,   relay.refreshes, relay.circuits, queued,
+                                kb,              cpu,            counts[0],     counts[1],
+                                counts[2],       counts[3]};
+            _Static_assert(sizeof own / sizeof own[0] == RELAY_OWN,
+                           "one value for each name of otlp_metrics::names::OWN but the last");
             struct timespec t;
+            struct report report;
             clock_gettime(CLOCK_REALTIME, &t);
-            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu, counts,
-                                      (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec);
-            if (n)
-                deliver(&relay, METRICS, body, n, now);
+            relay_metrics(own, relay.instance, relay.region,
+                          (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec, &report);
+            if (report.length)
+                send_up(METRICS, report.body, report.length, now);
+            say("cwrelay: metrics %zu bytes, collected in %llu us, %llu processes, source errors %llu",
+                report.length, (unsigned long long)report.collect_us,
+                (unsigned long long)report.processes, (unsigned long long)report.source_errors);
             say("cwrelay: console lost %llu malformed %llu refused %llu terminal %llu bytes",
                 (unsigned long long)counts[0], (unsigned long long)counts[1],
                 (unsigned long long)counts[2], (unsigned long long)counts[3]);

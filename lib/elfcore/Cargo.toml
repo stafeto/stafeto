@@ -1,0 +1,11 @@
+[package]
+name = "elfcore"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT"
+description = "Writer of ELF core files of an AArch64 process, and the lines that carry one over a console"
+
+[lib]
+bench = false

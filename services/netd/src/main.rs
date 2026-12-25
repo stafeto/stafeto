@@ -321,7 +321,31 @@ fn demux_secret(ports_key: &[u8; 16], tail: &[u8]) -> [u8; 16] {
 #[cfg(feature = "probe-zc-pad")]
 mod pad_probe;
 
+/// STATS: what crossed the wire since the start (#1274), from words that are ready; no step
+/// of the stack or of the device waits for it.
+fn stats(r: &mut Request<'_>) -> Answer {
+    if r.body().left() != 0 || !r.handles.is_empty() {
+        return Answer::Status(Status::BadSize);
+    }
+    let (present, start_ns, t) = netd::wirestats::WIRE.read();
+    let stats = proto_net::Stats {
+        present,
+        start_ns,
+        rx_bytes: t.rx_bytes,
+        tx_bytes: t.tx_bytes,
+        rx_packets: t.rx_packets,
+        tx_packets: t.tx_packets,
+        rx_dropped: t.rx_dropped,
+        tx_dropped: t.tx_dropped,
+    };
+    if stats.write(r.reply()).is_err() {
+        return Answer::Status(Status::BadSize);
+    }
+    Answer::Reply(Outgoing::new())
+}
+
 fn main(_: u64) -> u64 {
+    netd::wirestats::WIRE.started(rt::time::ticks_to_ns(rt::time::now()));
     #[cfg(feature = "trace")]
     ::trace::set_frequency(rt::time::frequency());
     let Ok(mut s) = rt::startup() else {
@@ -3008,13 +3032,13 @@ const SWEEP_NS: u64 = 1_000_000_000;
 #[cfg(feature = "probe")]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 62, 63,
+    27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45, 62, 63,
 ];
 /// A build with `probe-dump` alone has HOLD (30), whose value 4 is the dump.
 #[cfg(all(feature = "probe-dump", not(feature = "probe")))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+    27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45,
 ];
 #[cfg(all(
     feature = "boot-peers",
@@ -3022,12 +3046,12 @@ const METHODS: &[u16] = &[
 ))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
 ];
 #[cfg(not(any(feature = "probe", feature = "probe-dump", feature = "boot-peers")))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 45,
 ];
 
 impl Driver<'_> {
@@ -3097,6 +3121,7 @@ impl Driver<'_> {
                 })
             }
             Some(Method::Config) => self.config(r),
+            Some(Method::Stats) => stats(r),
             #[cfg(feature = "probe")]
             Some(Method::Ping) => self.ping(r, stack::ECHO_DATA),
             #[cfg(feature = "probe")]

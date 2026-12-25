@@ -39,6 +39,8 @@ mod channels;
 mod debug;
 mod devices;
 mod harness;
+#[cfg(feature = "smp-only")]
+mod keep;
 mod memory;
 mod messages;
 mod processes;
@@ -74,6 +76,11 @@ const MODULES: [&[Test]; 11] = [
 
 fn main(_: u64) -> u64 {
     keep(rt::init_handles().expect("init's first handles come once"));
+    #[cfg(feature = "smp-only")]
+    {
+        keep::hold_panics();
+        keep::start();
+    }
     let ticks = loop_ticks();
     LOOP_TICKS.store(ticks, Relaxed);
     println!("counter ticks of 10000 turns: {ticks}");
@@ -117,6 +124,8 @@ fn main(_: u64) -> u64 {
         );
     }
     println!("TESTS DONE total={total} failed={failed}");
+    #[cfg(feature = "smp-only")]
+    keep::hold(format_args!("TESTS DONE total={total} failed={failed}"));
     failed
 }
 
