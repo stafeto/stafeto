@@ -36,7 +36,7 @@ const _: () = assert!(MINSIGSTKSZ >= rt::upcall::FRAME_SIZE as u64 + 8192);
 /// What a delivery on the alternate stack leaves below it at the least: a
 /// handler that starts closer to the bottom than this, and every call it
 /// makes, would run out of the stack over the frames of the callers (a nested
-/// level costs about 8 KiB, spec 11); the process ends by SIGSEGV instead.
+/// level costs about 8 KiB, spec 11); the process ends by SIGSEGV.
 pub const RESERVE: u64 = 4096;
 
 /// The alternate stack of one thread place.
