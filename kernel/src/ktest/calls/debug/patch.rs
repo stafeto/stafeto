@@ -562,6 +562,77 @@ pub fn debug_memory_lets_an_interrupt_in_between_its_sections(
     check(memory::in_use() == objects, "PATCH kept an object")
 }
 
+/// The second section of a WRITE of a lazy page asks everything again: the
+/// process that ran in between, the mapping that went (its place taken by
+/// another one) and the process that ended each refuse the write, which takes
+/// no frame and leaves no long call.
+pub fn debug_memory_refuses_a_lazy_write_that_changed_in_between(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        let t = prepare(f)?;
+        let lazy = f
+            .target
+            .created(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY])?;
+        let large = f
+            .target
+            .created(Call::MemCreate.number(), &[16 * PAGE_SIZE, abi::MEM_LAZY])?;
+        let own = f
+            .target
+            .insert(Object::Process(f.target.process), OWNER_RIGHTS)?;
+        map_whole(&f.target, own, lazy, 1, LAZY, Access::ReadWrite)?;
+        // A second thread of the debugger, for what happens between the two
+        // sections of the first one's call.
+        let second = thread::create(f.holder.process, USER_VA, USER_VA, 0, LEVEL, Policy::Fifo)
+            .map_err(|_| "no thread")?;
+        let other = Caller {
+            process: f.holder.process,
+            thread: second,
+        };
+        let session = f.session.0;
+        let refused = |disturb: &dyn Fn() -> Result<(), &'static str>| {
+            let mut got = [0; 10];
+            with_interrupt_pending(|| {
+                got = f.holder.call(MEMORY, &[session, WRITE, LAZY as u64, 8, 0]);
+                Ok(())
+            })?;
+            check(
+                thread::long(f.holder.thread).is_some() && got[0] == session,
+                "no poll between the sections",
+            )?;
+            disturb()?;
+            let got = f.holder.again(MEMORY);
+            check(
+                thread::long(f.holder.thread).is_none() && got[0] == Error::BadState.code(),
+                "a WRITE went on after a change",
+            )
+        };
+        let result = (|| {
+            f.stop()?;
+            refused(&|| other.succeeds(CONTROL, &[session, DEBUG_RESUME, 0, 0, 0], &[]))?;
+            check(shown(f.target.process, LAZY) == 0, "a refused WRITE mapped")?;
+            f.stop()?;
+            refused(&|| {
+                unmap_whole(&f.target, own, 1, LAZY)?;
+                let at = (LAZY - 2 * PAGE) as u64;
+                let args = [own.0, large.0, 0, PAGE_SIZE, at, Access::ReadWrite.raw()];
+                f.target.succeeds(Call::MemMap.number(), &args, &[])
+            })?;
+            check(shown(f.target.process, LAZY) == 0, "a refused WRITE mapped")?;
+            map_whole(&f.target, own, lazy, 1, LAZY, Access::ReadWrite)?;
+            refused(&|| {
+                // SAFETY: the process is the test's, and nothing runs it.
+                unsafe { process::end(f.target.process, ProcessState::Killed, CAUSE) };
+                Ok(())
+            })
+        })();
+        // SAFETY: the test's reference goes; the thread never ran.
+        unsafe { thread::release(second, CAUSE) };
+        result?;
+        f.holder.close(t)
+    })
+}
+
 /// A session that closes gives every page back, one in each portion of the
 /// cleanup, and only then lets the process go.
 pub fn debug_close_gives_the_pages_back_before_the_gate(_: &Boot) -> Result<(), &'static str> {

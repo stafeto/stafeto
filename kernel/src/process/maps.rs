@@ -535,7 +535,8 @@ pub fn debug_page(
     // SAFETY: the caller holds the process; only the table is read.
     let found = unsafe { table(process) }.and_then(|t| {
         let i = match place {
-            Some(i) => Some(i as usize).filter(|&i| t.holds_at(i, va)),
+            Some(i) => Some(i as usize)
+                .filter(|&i| cfg!(feature = "break-debug-place-trusted") || t.holds_at(i, va)),
             None => t.holding(va),
         }?;
         Some((i, *t.get(i)))

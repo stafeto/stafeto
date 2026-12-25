@@ -98,6 +98,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_patch_makes_code_coherent_outside_obj,
     ),
     (
+        "debug_memory_refuses_a_lazy_write_that_changed_in_between",
+        calls::debug_memory_refuses_a_lazy_write_that_changed_in_between,
+    ),
+    (
         "debug_memory_lets_an_interrupt_in_between_its_sections",
         calls::debug_memory_lets_an_interrupt_in_between_its_sections,
     ),

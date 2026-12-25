@@ -320,7 +320,7 @@ fn between(thread: NonNull<Thread>, long: Long, entry: u64) {
     }
     sched::entry_started();
     let x = args_of(thread);
-    debug_memory_second(thread, &x, long);
+    debug_memory_second(thread, &x, long, clock::now());
 }
 
 /// The first section of PATCH: the checks, and a reference to the copy
@@ -354,7 +354,7 @@ fn patch_first(thread: NonNull<Thread>, a: &Args, entry: u64) -> Result<(), Erro
 /// The second section of PATCH and of a WRITE of a lazy page, which ends the
 /// long call `long` and sets the result.
 #[inline(never)]
-pub(super) fn debug_memory_second(thread: NonNull<Thread>, a: &Args, long: Long) {
+pub(super) fn debug_memory_second(thread: NonNull<Thread>, a: &Args, long: Long, entry: u64) {
     let result = objects(|| {
         thread::end_long(thread);
         match long {
@@ -381,6 +381,7 @@ pub(super) fn debug_memory_second(thread: NonNull<Thread>, a: &Args, long: Long)
         }
     });
     set_result(thread, result.map(|()| Values::none()));
+    cleanup::count_portion(entry);
 }
 
 /// debug_memory(x0 session with MANAGE, x1 action, x2 address, x3 length or

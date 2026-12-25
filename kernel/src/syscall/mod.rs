@@ -483,7 +483,7 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Commit { .. } => mem::commit_portions(thread, long, entry),
         Long::DebugStop { session, cpus } => debug::stop_wait(thread, session, cpus),
         Long::DebugPatch { .. } | Long::DebugWrite { .. } => {
-            debug::debug_memory_second(thread, &args_of(thread), long)
+            debug::debug_memory_second(thread, &args_of(thread), long, entry)
         }
         Long::Pass { .. } => unreachable!("a pass ended above"),
     }
