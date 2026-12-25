@@ -60,6 +60,25 @@ extern "C" fn relay_bind_budget() -> c_int {
     }
 }
 
+/// The levels of the calling thread, for the guest test: `who` 0 is the main thread, 1 a thread
+/// the program made (as libcurl makes its resolver).
+#[cfg(feature = "test-routes")]
+#[unsafe(no_mangle)]
+extern "C" fn relay_say_level(who: c_int) {
+    if let Ok(i) = sys::self_thread_shared().and_then(|t| sys::thread_info(&t)) {
+        rt::println!(
+            "cwrelay: level of {}: base {} priority {}",
+            match who {
+                0 => "main",
+                1 => "a made thread",
+                _ => "main before its budget",
+            },
+            i.base,
+            i.priority
+        );
+    }
+}
+
 /// One console line.
 #[unsafe(no_mangle)]
 extern "C" fn relay_say(line: *const c_char) {
@@ -78,7 +97,12 @@ extern "C" fn relay_open() -> c_int {
     let Some(channel) = posix_crt::take_relay_channel() else {
         return 0;
     };
-    s.timer = sys::timer_create(&channel, 1).ok();
+    // The expiry of a timer is delivered at its level: below the thread's own it would wait for
+    // the programs that keep the CPU busy.
+    let level = sys::self_thread_shared()
+        .and_then(|t| sys::thread_info(&t))
+        .map_or(1, |i| i.base);
+    s.timer = sys::timer_create(&channel, level).ok();
     s.channel = Some(channel);
     1
 }

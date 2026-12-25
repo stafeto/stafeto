@@ -1010,6 +1010,18 @@ mod tests {
         }
     }
 
+    /// The level of the reporter (#1301): above the programs (the ceiling of a program's thread
+    /// is below 32), its threads without a budget among them, and once its budget is spent at the
+    /// floor.
+    #[test]
+    fn cwrelay_runs_above_the_programs_and_falls_to_the_floor() {
+        let r = crate::table::net::CWRELAY;
+        assert_eq!((r.priority, r.ceiling), (32, 33));
+        assert!(r.free != 0 && r.free <= 30);
+        assert_eq!(r.budgets.len(), 1);
+        assert_eq!(r.budgets[0].low, 1);
+    }
+
     /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the
     /// console to print with, the budget it binds, the channel of spans and, mapped read-only, the
     /// mirror of the console (`worker::mirror_reader`) and the buffer of the hand-off. No KSTATS
@@ -1032,7 +1044,7 @@ mod tests {
                 r.connects,
                 ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
             );
-            assert_eq!((r.priority, r.ceiling), (1, 2));
+            assert_eq!((r.priority, r.ceiling), (32, 33));
             assert_eq!(r.quota, 2048 * PAGE);
             assert_eq!(r.restart, Restart::Never);
             // The start data besides the process and the thread: the console, the two sessions

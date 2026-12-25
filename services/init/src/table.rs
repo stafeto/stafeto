@@ -601,7 +601,7 @@ impl Budget {
     }
 
     /// Whether the budget takes a share of its CPU from the levels below it. A record at level 1
-    /// (`cwrelay`) has no level below it: its budget accounts and demotes it from a level a
+    /// (`cwrelay` in the break `break-cwrelay-floor`) has no level below it: its budget accounts and demotes it from a level a
     /// request lent it to 1, and the share check leaves it out. At any other level a budget
     /// whose `low` is the record's level would never demote and would take what it likes, so the
     /// table check refuses it (`check_budgets`).
@@ -2877,7 +2877,8 @@ mod tests {
                 };
                 served += 1;
                 // A record at level 1 has no level below it: its `free` is the ceiling (0), and
-                // it runs at the floor whether or not it holds its budget (`cwrelay`).
+                // it runs at the floor whether or not it holds its budget (`cwrelay` in the
+                // break `break-cwrelay-floor`).
                 assert!(
                     (r.free > 0 && r.free < r.priority) || (r.priority == 1 && r.free == 0),
                     "{}",
