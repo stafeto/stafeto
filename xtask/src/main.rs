@@ -2083,7 +2083,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 280;
+const INIT_TESTS: u32 = 281;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -17763,7 +17763,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17784,6 +17785,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 
