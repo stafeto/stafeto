@@ -2085,6 +2085,11 @@ fn smp_report_needs_every_cpu_and_the_probe() {
     let mut no_lock = good.clone();
     no_lock.remove(5);
     assert!(smp_report(&no_lock, 4).unwrap_err().contains("obj"));
+    for (n, whole) in [(3, false), (4, true), (977, true), (8001, false)] {
+        let mut few = good.clone();
+        few[5] = format!("obj        4 CPUs, {n} sections: exclusion ok, longest wait 312 ticks");
+        assert_eq!(smp_report(&few, 4).is_ok(), whole, "{n} sections");
+    }
     let mut early = good.clone();
     early.rotate_right(1);
     assert!(smp_report(&early, 4).unwrap_err().contains("before"));

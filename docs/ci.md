@@ -42,8 +42,9 @@ nothing from the job `build` and start with it.
 
 Every run of QEMU prints one line, `== qemu: wall 12.3 s cpu 8.1 s`, on the
 output of its job: the time from its start to its end and the CPU time of the
-process (`-` where the host has no /proc). The workflows build the release
-profile with line tables alone (`CARGO_PROFILE_RELEASE_DEBUG`).
+process (`-` where the host has no /proc). The workflows set nothing of the
+release profile: the level of the debug information changes the code of the
+kernel, and ci tests the code that ships.
 
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test

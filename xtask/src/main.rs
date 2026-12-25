@@ -16555,12 +16555,16 @@ fn smp_report(lines: &[String], cpus: usize) -> Result<(), String> {
         None => return Err(format!("the boot report has no line {probe:?}")),
     };
     // The probe of the lock OBJ: every CPU's sections added to a plain word,
-    // and all of them came out whole.
-    let lock = format!(
-        "obj        {cpus} CPUs, {} sections: exclusion ok, longest wait ",
-        2_000 * cpus
-    );
-    let at = match lines.iter().position(|l| l.starts_with(&lock)) {
+    // and all of them came out whole. Each CPU takes one at least and 2,000 at
+    // most: the probe ends early where the host has too few cores for it.
+    let lock = format!("obj        {cpus} CPUs, ");
+    let whole = |l: &String| {
+        l.strip_prefix(&lock)
+            .and_then(|l| l.split_once(" sections: exclusion ok, longest wait "))
+            .and_then(|(n, _)| n.parse::<usize>().ok())
+            .is_some_and(|n| (cpus..=2_000 * cpus).contains(&n))
+    };
+    let at = match lines.iter().position(whole) {
         Some(at) if at > sgi => at,
         Some(_) => return Err("the lock probe is reported before the SGI probe".into()),
         None => return Err(format!("the boot report has no line {lock:?}")),
