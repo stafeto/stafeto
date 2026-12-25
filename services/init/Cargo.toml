@@ -37,6 +37,8 @@ break-no-start-watch = []
 break-init-follow-counted = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
+# The budgets of the records at levels 2 to 32 have no cap of their own: a host test fails (#1301).
+break-low-budget-share = []
 # A planted fault for the proof that a hung init ends in a reset (`cargo xtask pi5 --break-init-hang`):
 # init blocks in a call in its answer to a heartbeat 40 s after the boot and answers none after that.
 break-heartbeat-hang = []
@@ -212,6 +214,9 @@ table-gles = []
 table-gles-steps = []
 # The probe of POSIX processes (posix-procs) and the records it spawns.
 table-posix-procs = []
+# The probe of the `free` level of a record at its descendants, in the table of
+# `table-posix-procs` (`cargo xtask posix-procs free`).
+procs-free = []
 table-posix-lock-ring = []
 table-posix-shares = []
 table-posix-native-vz = []
@@ -351,6 +356,10 @@ break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which
 # init's check of the mapping must catch (xtask cwrelay-guest breaks).
 break-relay-write = []
+# Deliberate breaks of the share of `cwrelay` (#1301): back at level 1 with no share of a busy CPU,
+# and at level 32 with no budget.
+break-cwrelay-floor = []
+break-cwrelay-hog = []
 # `trace`: init serves SERIALS, the serials the kernel gave to the processes of its records and the
 # names of the records, to a record with the resource `trace` (the names of the spans of `traced`,
 # #952). The normal build has none of it.

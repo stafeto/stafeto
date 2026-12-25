@@ -178,6 +178,15 @@ into the target; the run must end in a crash:
 | `break-relocate-readonly` | a relocation may write into a segment that is read-only | `dynlink_elf` |
 | `break-fdt-value-bounds` | the walk takes a property that ends past the block | `fdt_tree` |
 
+## The debugger's protocol (#1286)
+
+`cargo xtask fuzz debug [--seconds N]` runs `gdb_session` over `lib/gdbproto`: the bytes of the
+debugger, the stops of the process and a target of a few threads, all taken from the input. Beyond
+"no panic": the server sends only acknowledgements and whole packets, never asks the target for
+memory across a page, puts each breakpoint once, takes away only those it put, and is silent once
+the session is over. The break `break-gdb-page` (a read runs past its page) is one of those of
+`cargo xtask fuzz breaks`.
+
 ### First campaign (22 December 2026)
 
 Host: Apple M-series Mac, `nice -n 10`, at most two targets at a time, 30 minutes each (`-max_total_time=1800`,

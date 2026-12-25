@@ -1046,6 +1046,18 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-child-kept"];
     programs
 };
+/// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
+/// process service that passes no `free` to what it makes (`break-child-free`).
+const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[3].3 = &["break-child-free"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -2089,7 +2101,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 280;
+const INIT_TESTS: u32 = 281;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -3199,6 +3211,8 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs free         the `free` level of a record at its children of fork and spawn
+                           and at its new images, and the break that passes none
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4043,6 +4057,9 @@ fn main() {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
+                if args[1..] == ["free"] {
+                    return posix_procs_free(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -4495,9 +4512,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("debug", &["gdb_session"]),
 ];
 
-/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -4511,11 +4529,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
         "vpn_userdata" => 17 << 10,
+        "gdb_session" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4526,13 +4545,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
+    ("break-gdb-page", "gdb_session"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -8035,7 +8055,10 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 /// The scripts of the packages `wanted` accepts, as above.
 /// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
 /// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
+/// The programs are compiled against the sysroot of relibc, so relibc comes first here: a
+/// sysroot left from before a change of relibc then fails no build of a package.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
+    relibc()?;
     for package in packages::buildable(packages::load()?, wanted) {
         package_script(&package)?;
     }
@@ -10086,6 +10109,69 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
+/// children of fork and of spawn, and of the images after exec; a process service that passes no
+/// `free` on is caught.
+fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
+    const WANT: [&str; 6] = [
+        "record base 32 priority 30",
+        "spawn base 32 priority 30",
+        "fork base 32 priority 30",
+        "fork-exec base 32 priority 30",
+        "lowered base 20 priority 20",
+        "exec base 32 priority 30",
+    ];
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    for (name, programs, broken) in [
+        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+        (
+            "boot-posix-procs-free-break.img",
+            &POSIX_FREE_BREAK_PROGRAMS,
+            true,
+        ),
+    ] {
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let done = run.expect_line(
+            "the image after the exec of the record",
+            |line| line == "posix-procs: free: done",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        done?;
+        let got: Vec<&str> = outcome
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("posix-procs: free: "))
+            .filter(|l| *l != "done")
+            .collect();
+        if !broken {
+            if got != WANT {
+                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            }
+            println!("posix-procs free: {got:?}: ok");
+        } else {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
+                return Err(format!("posix-procs free: the break is missed: {got:?}"));
+            }
+            println!("posix-procs free: break-child-free is caught: {got:?}");
+        }
+    }
+    Ok(())
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -14602,6 +14688,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
+        job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -15622,6 +15709,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
+        "tools/test_buildlog.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15658,6 +15746,8 @@ fn host_tests() -> Result<(), String> {
         "otlp",
         "--package",
         "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "traced",
         "--package",
@@ -17725,7 +17815,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17746,6 +17837,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 
@@ -19499,6 +19591,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "otlp-metrics",
         "--package",
+        "gdbproto",
+        "--package",
         "pbw",
         "--package",
         "abi",
@@ -20009,6 +20103,18 @@ fn ci_lints() -> Result<(), String> {
             "clippy::undocumented_unsafe_blocks",
         ]));
     }
+    // The deliberate break of the debugger's protocol builds.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbproto",
+        "--all-targets",
+        "--features",
+        "break-gdb-page",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The diagnosis feature of the teardown (STAFETO_TEARDOWN_TRACE) builds.
     failed.lint(cargo().args([
         "clippy",
