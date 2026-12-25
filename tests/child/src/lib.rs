@@ -364,10 +364,18 @@ pub enum Role {
     /// threads made, the code of the error that stopped it, the children
     /// made, and 1 once it stopped. Then it waits for good.
     Greedy = 41,
+    /// The process a debug session stops: it binds an upcall entry for its
+    /// faults, starts a thread on each CPU from 1 to argument 0 minus one at
+    /// priority argument 1, each adds 1 to its mark (the CPU's number), and
+    /// its first thread adds 1 to mark 0 and takes commands from mark GO: 1
+    /// executes a `brk`, whose address it left in mark FAULT_AT, and 2 ends
+    /// the process with 0. The handler of the entry adds 1 to mark HELPER and
+    /// steps over the instruction.
+    Debuggee = 42,
 }
 
 impl Role {
-    pub const ALL: [Role; 41] = [
+    pub const ALL: [Role; 42] = [
         Role::Exit,
         Role::Echo,
         Role::Recurse,
@@ -409,6 +417,7 @@ impl Role {
         Role::SmpTimers,
         Role::SmpSpawners,
         Role::Greedy,
+        Role::Debuggee,
     ];
 
     /// The role whose code is `code`.

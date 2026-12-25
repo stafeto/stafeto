@@ -620,6 +620,11 @@ fn kernel_breaks() -> Result<(), String> {
             "a portion of firings that takes more than one budget",
         ),
         (
+            Variant::ParkedTopTest,
+            "a_continuation_runs_at_the_top_parked_level",
+            "a continuation queued without the top level of its parked threads",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
@@ -744,20 +749,68 @@ fn kernel_breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
+    weight_breaks()
+}
+
+/// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the
+/// weight of a thread.
+fn weight_breaks() -> Result<(), String> {
+    for (variant, row, what) in [
+        (
+            Variant::ThreadsBudgetWeightTest,
+            "threads_budget=",
+            "a thread with a budget weighed as one with none",
+        ),
+        (
+            Variant::ThreadsEventWeightTest,
+            "threads_event=",
+            "a budget with an event in a heap weighed as one with none",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::threads_rows_of(&a) {
+            Err(e) if e.contains(row) => println!("budget-breaks: {what} is caught ({e})"),
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
+    }
+    for (variant, rows, what) in [
+        (
+            Variant::WakeWeightTest,
+            ["debt=", "single="],
+            "a wake that puts an event in weighed as a plain one",
+        ),
+        (
+            Variant::WakeRemovesTest,
+            ["armed=", "armed="],
+            "a wake that takes a due entry out of the heap",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::wake_rows::rows_of(&a) {
+            Err(e) if rows.iter().all(|row| e.contains(row)) => {
+                println!("budget-breaks: {what} is caught ({e})");
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
+    }
     Ok(())
 }
 
 /// The host tests of kcore fail on each of these breaks.
-fn kcore_breaks(features: &[&str]) -> Result<(), String> {
-    for &feature in features {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args(["test", "-p", "kcore", "--features", feature])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, feature)?;
-        println!("budget-breaks: {feature} fails the host tests");
+fn kcore_breaks(rows: &[(&str, &str, &str)]) -> Result<(), String> {
+    for &(feature, test, words) in rows {
+        crate::caught::host_break(&["-p", "kcore", "--features", feature], test, words)?;
+        println!("budget-breaks: {feature} fails {test}");
     }
     Ok(())
 }
@@ -765,139 +818,199 @@ fn kcore_breaks(features: &[&str]) -> Result<(), String> {
 /// The first part of the host tests: breaks of kcore.
 fn host_breaks_kcore() -> Result<(), String> {
     kcore_breaks(&[
-        "break-budget-refill",
-        "break-budget-short-period",
-        "break-budget-merge-always",
-        "break-budget-no-overrun",
-        "break-budget-keep-level",
-        "break-budget-keep-slot",
-        "break-budget-no-free",
-        "break-budget-child-free",
-        "break-budget-forgive-overrun",
-        "break-budget-skip-boosted",
-        "break-budget-handoff",
+        (
+            "break-budget-refill",
+            "budget::tests::a_budget_that_never_comes_back_is_caught",
+            "the thread ran 30 ticks: its budget never came back",
+        ),
+        (
+            "break-budget-short-period",
+            "budget::tests::the_levels_below_all_the_budgets_get_the_share_the_busy_period_leaves",
+            "seed 1 servers",
+        ),
+        (
+            "break-budget-merge-always",
+            "budget::tests::a_server_kept_off_the_cpu_by_a_higher_level_keeps_its_queue_in_order",
+            " ticks in ",
+        ),
+        (
+            "break-budget-no-overrun",
+            "budget::tests::overruns_do_not_amplify_the_budget",
+            "total ",
+        ),
+        (
+            "break-budget-keep-level",
+            "sched::tests::a_client_gets_at_most_its_budget_and_one_server_step_in_a_period",
+            "ticks in a period",
+        ),
+        (
+            "break-budget-keep-slot",
+            "sched::tests::the_boost_of_a_notification_is_taken_away_with_the_budget_and_a_clients_stays",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-no-free",
+            "sched::tests::a_thread_with_no_budget_works_at_the_level_of_its_process_at_most",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-child-free",
+            "args::tests::a_child_has_no_more_free_level_than_its_creator",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-forgive-overrun",
+            "budget::tests::a_usage_beyond_two_budgets_is_charged_whole",
+            "assertion failed: s.background()",
+        ),
+        (
+            "break-budget-skip-boosted",
+            "sched::tests::a_client_gets_at_most_its_budget_and_one_server_step_in_a_period",
+            "ticks in a period",
+        ),
+        (
+            "break-budget-handoff",
+            "sched::tests::a_hand_off_yields_to_cleanup_at_the_level_the_budget_leaves",
+            "assertion failed: !unsafe { w.s.hand_off(r, 2 * MS, Some(1)) }",
+        ),
     ])
 }
 
 /// The other breaks of kcore and those of the RAM file service, init and netd.
 fn host_breaks_rest() -> Result<(), String> {
     kcore_breaks(&[
-        "break-budget-forgive-loan",
-        "break-budget-overrun-silent",
-        "break-budget-unbind-keeps",
-        "break-budget-unbind-no-charge",
-        "break-budget-unbind-keeps-event",
-        "break-budget-exit-no-charge",
-        "break-budget-early-replenish",
-        "break-budget-full-queue-delay",
-        "break-budget-blocked-no-event",
-        "break-budget-lose-debt",
-        "break-budget-forgive-debt",
-        "break-fire-lift-weight",
+        (
+            "break-budget-forgive-loan",
+            "sched::tests::a_client_gets_at_most_its_budget_and_one_server_step_in_a_period",
+            "ticks in a period",
+        ),
+        (
+            "break-budget-overrun-silent",
+            "budget::tests::a_watched_overrun_asks_for_one_notice_at_once",
+            "assertion failed: s.take_notice()",
+        ),
+        (
+            "break-budget-unbind-keeps",
+            "sched::tests::a_budget_that_leaves_its_thread_gives_it_min_of_its_base_and_the_cap",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-unbind-no-charge",
+            "sched::tests::a_running_stint_is_charged_before_the_budget_goes_and_a_loan_is_handed_back",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-unbind-keeps-event",
+            "sched::tests::a_budget_that_leaves_its_thread_gives_it_min_of_its_base_and_the_cap",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-exit-no-charge",
+            "sched::tests::a_thread_that_ends_while_it_runs_is_charged_for_its_stint_and_leaves_no_event",
+            "the last stint is the budget's",
+        ),
+        (
+            "break-budget-early-replenish",
+            "budget::tests::a_watched_overrun_asks_for_one_notice_at_once",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-full-queue-delay",
+            "budget::tests::short_stints_keep_the_level_until_the_budget_is_used",
+            "demoted at stint ",
+        ),
+        (
+            "break-budget-blocked-no-event",
+            "budget::tests::an_event_for_a_waiting_thread_gives_it_no_time",
+            "waits with the level back: 0",
+        ),
+        (
+            "break-budget-lose-debt",
+            "budget::tests::every_debt_of_a_wait_is_settled_at_the_wake",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-budget-forgive-debt",
+            "budget::tests::a_long_loan_is_paid_at_the_rate_of_the_budget",
+            "requests of ",
+        ),
+        (
+            "break-budget-wake-removes",
+            "budget::tests::a_wake_leaves_the_due_entry_and_an_end_takes_it",
+            "the wake took the entry out",
+        ),
+        (
+            "break-fire-lift-weight",
+            "timer::tests::a_firing_portion_holds_one_lift_and_one_plain_entry",
+            "assertion `left == right` failed",
+        ),
     ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
     // advances the destination by nine bytes after eight.
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(crate::root())
-        .args([
-            "test",
-            "-p",
-            "ramfs",
-            "--lib",
-            "--features",
-            "break-fastmem-step",
-            "fastmem",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&out, "break-fastmem-step")?;
+    crate::caught::host_break(
+        &["-p", "ramfs", "--lib", "--features", "break-fastmem-step"],
+        "fastmem::tests::copies_like_a_plain_copy_and_touches_nothing_around",
+        "assertion `left == right` failed",
+    )?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).
-    for (feature, what) in [
-        ("break-budget-share", "budgets that take all of a CPU pass"),
+    for (feature, what, test, words) in [
+        (
+            "break-budget-share",
+            "budgets that take all of a CPU pass",
+            "table::tests::a_budget_that_never_demotes_is_refused_above_level_1_and_takes_no_share_at_level_1",
+            "assertion failed: matches!(check_one(two)",
+        ),
         (
             "break-low-budget-share",
             "budgets of the low levels that take the CPU of the programs pass",
+            "table::tests::the_low_levels_have_a_cap_of_their_own",
+            "right: Err(LowBudgetShare { cpu: 0",
         ),
         (
             "break-calls-at-ignored",
             "the rule 6.6 compares with the ceiling and ignores calls_at",
+            "table::tests::a_service_is_held_to_the_calls_at_of_its_client",
+            "ramfs at priority 48 is below the ceiling 58 of its client net",
         ),
     ] {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args(["test", "-p", "init", "--lib", "--features", feature])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, &format!("{feature} ({what})"))?;
+        let args = ["-p", "init", "--lib", "--features", feature];
+        crate::caught::host_break(&args, test, words).map_err(|e| format!("{what}: {e}"))?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     // The consumers' share of the switch (#877): with `break-consumer-share-over-budget` it is
     // 800 us at any budget, more than the 400 us the kernel gives the thread, and the host test
     // that ties it to the budget names the break.
-    {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args([
-                    "test",
-                    "-p",
-                    "netd",
-                    "--lib",
-                    "--features",
-                    "break-consumer-share-over-budget",
-                ])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        if out.status.success()
-            || !text
-                .lines()
-                .any(|l| l == "test ring::tests::the_share_follows_the_switch_budget ... FAILED")
-        {
-            return Err(
-                "the host test the_share_follows_the_switch_budget did not fail with break-consumer-share-over-budget"
-                    .to_owned(),
-            );
-        }
-        println!(
-            "budget-breaks: break-consumer-share-over-budget fails the host test of the share"
-        );
-    }
+    crate::caught::host_break(
+        &[
+            "-p",
+            "netd",
+            "--lib",
+            "--features",
+            "break-consumer-share-over-budget",
+        ],
+        "ring::tests::the_share_follows_the_switch_budget",
+        "assertion `left == right` failed",
+    )?;
+    println!("budget-breaks: break-consumer-share-over-budget fails the host test of the share");
     // The timer of the ENA switch (parity step 2): with `break-switch-timer-cancel` the end of a
     // polling cancels the timer and sets nothing again, so a request for a later deadline is
     // lost, and the host test of the alarm names the break.
-    {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args([
-                    "test",
-                    "-p",
-                    "netd",
-                    "--lib",
-                    "--features",
-                    "break-switch-timer-cancel",
-                ])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        if out.status.success()
-            || !text.lines().any(|l| {
-                l == "test routed::tests::a_timer_request_survives_the_end_of_the_polling_that_held_the_timer ... FAILED"
-            })
-        {
-            return Err(
-                "the host test of the timer request did not fail with break-switch-timer-cancel"
-                    .to_owned(),
-            );
-        }
-        println!("budget-breaks: break-switch-timer-cancel fails the host test of the timer");
-    }
+    crate::caught::host_break(
+        &[
+            "-p",
+            "netd",
+            "--lib",
+            "--features",
+            "break-switch-timer-cancel",
+        ],
+        "routed::tests::a_timer_request_survives_the_end_of_the_polling_that_held_the_timer",
+        "the request of the period is not lost with the polling's timer",
+    )?;
+    println!("budget-breaks: break-switch-timer-cancel fails the host test of the timer");
     Ok(())
 }
 
@@ -940,22 +1053,12 @@ pub fn lent_breaks() -> Result<(), String> {
 /// EL0 and stops at the entries (K1), and the budget that ends in a visit
 /// (K2).
 pub fn stint_visit_host_break() -> Result<(), String> {
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(crate::root())
-        .args(["test", "-p", "kcore", "--features", "break-stint-visit"])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&out, "break-stint-visit")?;
-    let text = String::from_utf8_lossy(&out.stdout);
     for name in STINT_VISIT_HOST_TESTS {
-        let line = format!("test sched::tests::{name} ... FAILED");
-        if !text.lines().any(|l| l == line) {
-            return Err(format!(
-                "the host test {name} did not fail with break-stint-visit"
-            ));
-        }
+        let test = format!("sched::tests::{name}");
+        let args = ["-p", "kcore", "--features", "break-stint-visit"];
+        crate::caught::host_break(&args, &test, "assertion")?;
+        println!("budget-breaks: break-stint-visit fails {test}");
     }
-    println!("budget-breaks: break-stint-visit fails the host tests that name it");
     Ok(())
 }
 

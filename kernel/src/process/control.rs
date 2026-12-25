@@ -13,11 +13,14 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 /// The bit of `Process::gate` that process_control sets and clears.
-const SUSPENDED: u8 = 1;
+const SUSPENDED: u8 = kcore::debug::GATE_SUSPENDED;
 /// The bit of `Process::gate` that the end of the process sets, for good:
 /// its threads leave the scheduler a portion at a time (stage Threads), and
 /// none of them enters EL0 meanwhile.
-const ENDING: u8 = 2;
+const ENDING: u8 = kcore::debug::GATE_ENDING;
+/// The bit of `Process::gate` that a debug session sets and clears
+/// (crate::debug).
+const DEBUG: u8 = kcore::debug::GATE_DEBUG;
 
 /// The process ends: its threads stop at the gate from now on (`ENDING`).
 ///
@@ -88,6 +91,26 @@ unsafe fn gated(p: *const Process, order: Ordering) -> bool {
     unsafe { &(*p).gate }.load(order) != 0
 }
 
+/// Whether the thread `t` of `p` stops at the gate (kcore::debug::holds): the
+/// flags of the thread are read only when the gate is up.
+///
+/// # Safety
+/// `p` is alive, and `t` is a thread of it.
+#[inline(always)]
+unsafe fn stops(p: *const Process, t: NonNull<Thread>, order: Ordering) -> bool {
+    // SAFETY: the caller's promise; the gate is atomic.
+    let gate = unsafe { &(*p).gate }.load(order);
+    gate != 0 && holds(gate, t)
+}
+
+/// kcore::debug::holds for a gate that is up. Out of line, so that the path
+/// of every thread of a process with no gate up is one test.
+#[cold]
+#[inline(never)]
+fn holds(gate: u8, t: NonNull<Thread>) -> bool {
+    kcore::debug::holds(gate, crate::thread::flags(t))
+}
+
 /// Set suspension in O(1). Continuation uses the existing cleanup item,
 /// retaining the process until its last portion or cancellation.
 pub fn control(process: NonNull<Process>, suspend: bool, cause: u8) -> Result<(), Error> {
@@ -114,20 +137,115 @@ pub fn control(process: NonNull<Process>, suspend: bool, cause: u8) -> Result<()
             // A continuation whose portion runs (`cancel` left it) reads the
             // parked list and the gate in its next section: it needs no
             // second item.
-            if (*p).parked.first().is_some() && (*p).resume_level == 0 {
-                (*p).resume_level = cause.max((*p).level);
-                retain(process);
-                let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
-                cleanup::enqueue(item, Object::Process(process), (*p).resume_level);
-            }
+            queue_continuation(process, cause);
             Ok(false)
         }
     })?;
+    if !suspend {
+        unpark_alone(process);
+    }
     if cancelled {
         // SAFETY: cancel gave up the continuation's reference.
         unsafe { release(process, cause) };
     }
     Ok(())
+}
+
+/// Queues the continuation of the parked threads of `process` at the higher
+/// of `cause` and the level of its teardown, unless one is under way.
+///
+/// # Safety
+/// `process` is alive and whole; OBJ is held.
+unsafe fn queue_continuation(process: NonNull<Process>, cause: u8) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let p = process.as_ptr();
+        if (*p).parked.first().is_some() && (*p).resume_level == 0 {
+            // The break: the queue forgets the top level of the parked.
+            let top = if cfg!(feature = "break-parked-top") {
+                0
+            } else {
+                (*p).parked_top
+            };
+            (*p).resume_level = cause.max((*p).level).max(top);
+            retain(process);
+            let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
+            cleanup::enqueue(item, Object::Process(process), (*p).resume_level);
+        }
+    }
+}
+
+/// Puts the bit of the debugger in the gate of `process`, which lives, and
+/// gives up its continuation.
+pub fn close_debug_gate(process: NonNull<Process>, cause: u8) {
+    let cancelled = sched::locked(|_| {
+        // SAFETY: the caller holds the process; OBJ guards these fields.
+        unsafe {
+            let p = process.as_ptr();
+            if (*p).stage != Stage::Whole {
+                return false;
+            }
+            (*p).gate.fetch_or(DEBUG, Ordering::Release);
+            cancel(process) == Continuation::Cancelled
+        }
+    });
+    if cancelled {
+        // SAFETY: cancel gave up the continuation's reference.
+        unsafe { release(process, cause) };
+    }
+}
+
+/// Takes the bit of the debugger out of the gate of `process`: the parked
+/// threads continue in portions, unless another bit holds them.
+pub fn open_debug_gate(process: NonNull<Process>, cause: u8) {
+    sched::locked(|_| {
+        // SAFETY: the caller holds the process; OBJ guards these fields.
+        unsafe {
+            let p = process.as_ptr();
+            if (*p).stage != Stage::Whole {
+                return;
+            }
+            (*p).gate.fetch_and(!DEBUG, Ordering::Release);
+            if (*p).gate.load(Ordering::Relaxed) == 0 {
+                queue_continuation(process, cause);
+            }
+        }
+    });
+}
+
+/// Whether the bit of the debugger is in the gate of `process`.
+pub fn debug_gate_closed(process: NonNull<Process>) -> bool {
+    // SAFETY: the caller holds the process; the gate is atomic.
+    unsafe { &(*process.as_ptr()).gate }.load(Ordering::Relaxed) & DEBUG != 0
+}
+
+/// The parked thread `t` of `process` continues when the gate lets it pass
+/// (a thread that runs alone). O(1).
+pub fn unpark_passing(process: NonNull<Process>, t: NonNull<Thread>) {
+    sched::locked(|k| {
+        // SAFETY: the caller holds the process; OBJ guards the parked list,
+        // and a listed thread is in it.
+        unsafe {
+            let p = process.as_ptr();
+            if (*p).stage == Stage::Whole
+                && crate::thread::is_listed(t)
+                && !stops(p, t, Ordering::Relaxed)
+            {
+                (*p).parked.remove(t);
+                forget_top(p);
+                crate::thread::set_listed(t, false);
+                sched::unpark(k, t);
+            }
+        }
+    });
+}
+
+/// After a bit of the gate went: the thread that runs alone continues, if
+/// nothing else holds it.
+fn unpark_alone(process: NonNull<Process>) {
+    if let Some(t) = crate::debug::alone_thread(process) {
+        unpark_passing(process, t);
+    }
 }
 
 /// What `cancel` found of a process's continuation.
@@ -177,11 +295,13 @@ pub fn park_selected(t: NonNull<Thread>, k: &mut Locked<'_>) -> bool {
     // process; the lock guards both its state and its process list.
     unsafe {
         let p = t.as_ref().process().as_ptr();
-        if !gated(p, Ordering::Acquire) {
+        if !stops(p, t, Ordering::Acquire) {
             return false;
         }
         k.s.park(t, crate::arch::timer::now());
         (*p).parked.push(t);
+        crate::thread::set_listed(t, true);
+        (*p).parked_top = (*p).parked_top.max(t.as_ref().sched.priority());
         true
     }
 }
@@ -191,7 +311,7 @@ pub fn park_selected(t: NonNull<Thread>, k: &mut Locked<'_>) -> bool {
 pub fn gated_thread(t: NonNull<Thread>) -> bool {
     // SAFETY: the scheduler holds the selected thread, which holds its
     // process; the gate is atomic.
-    unsafe { gated(t.as_ref().process().as_ptr(), Ordering::Acquire) }
+    unsafe { stops(t.as_ref().process().as_ptr(), t, Ordering::Acquire) }
 }
 
 /// The common EL0 return, including the fast send path: `t` runs next, and
@@ -203,7 +323,7 @@ pub fn gated_thread(t: NonNull<Thread>) -> bool {
 pub fn park_if_suspended(t: NonNull<Thread>, process: NonNull<Process>) -> bool {
     // SAFETY: thread::run owns the selected thread and its process. A
     // change of the gate after this read is caught at the next EL0 return.
-    if unsafe { !gated(process.as_ptr(), Ordering::Acquire) } {
+    if unsafe { !stops(process.as_ptr(), t, Ordering::Acquire) } {
         return false;
     }
     crate::obj::serving(crate::obj::ENTRY_PARK);
@@ -217,14 +337,53 @@ pub fn park_if_suspended(t: NonNull<Thread>, process: NonNull<Process>) -> bool 
 /// `t` is alive and parked; `k` holds OBJ.
 pub(crate) unsafe fn unlist(t: NonNull<Thread>, _k: &mut Locked<'_>) {
     // SAFETY: the caller's promise; its process owns this parked link.
-    unsafe { (*t.as_ref().process().as_ptr()).parked.remove(t) };
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked.remove(t);
+        forget_top(p);
+    }
+    crate::thread::set_listed(t, false);
 }
 
-/// Parked threads that continue in a portion, under one hold of OBJ.
-pub(crate) const UNPARK_PORTION: usize = 32;
+/// An empty list of parked threads has no top level.
+///
+/// # Safety
+/// `p` is alive; `OBJ` is held.
+unsafe fn forget_top(p: *mut Process) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        if (*p).parked.first().is_none() {
+            (*p).parked_top = 0;
+        }
+    }
+}
 
-/// Up to UNPARK_PORTION parked threads continue at their current levels
-/// with fresh quanta, in one section. A new suspension ends the work before
+/// The parked thread `t` rose to `level`: its process's continuation,
+/// queued or to come, runs no lower (spec 7.7).
+///
+/// # Safety
+/// `t` is alive and parked; `OBJ` is held.
+pub(crate) unsafe fn parked_rose(t: NonNull<Thread>, level: u8) {
+    // SAFETY: the caller's promise; a parked thread holds its process.
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked_top = (*p).parked_top.max(level);
+        if (*p).resume_level != 0 && level > (*p).resume_level {
+            (*p).resume_level = level;
+            cleanup::raise_above(NonNull::new_unchecked(&raw mut (*p).cleanup), level);
+        }
+    }
+}
+
+/// The units of the parked threads that continue in a portion, under one hold
+/// of OBJ (`sched::wake_units` with CROWD_UNITS).
+pub(crate) const UNPARK_PORTION: usize = 32;
+// The heaviest thread fits a portion.
+const _: () = ::core::assert!(sched::CROWD_UNITS[2] <= UNPARK_PORTION);
+
+/// Parked threads, up to UNPARK_PORTION units of them and the first whatever
+/// it weighs, continue at their current levels with fresh quanta, in one
+/// section. A new suspension ends the work before
 /// any thread is released. A section that finds the process ended
 /// (`teardown::begin` found this portion running) queues the process for its
 /// first stage with the reference and the item of the continuation; a
@@ -261,11 +420,18 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             assert!((*p).resume_level != 0, "a continuation has no reference");
             if !gated(p, Ordering::Relaxed) {
-                for _ in 0..UNPARK_PORTION {
-                    let Some(t) = (*p).parked.first() else { break };
+                let mut work = 0;
+                while let Some(t) = (*p).parked.first() {
+                    let first = work == 0;
+                    work += sched::wake_units(t, sched::CROWD_UNITS);
+                    if !first && work > UNPARK_PORTION {
+                        break;
+                    }
                     (*p).parked.remove(t);
+                    crate::thread::set_listed(t, false);
                     sched::unpark(k, t);
                 }
+                forget_top(p);
             }
             let left = !gated(p, Ordering::Relaxed) && (*p).parked.first().is_some();
             if !left {
@@ -278,7 +444,8 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             // The last look and the queue are one section: a kill after it
             // cancels the item.
-            cleanup::requeue(item, Object::Process(process), level);
+            let at = level.max((*p).resume_level);
+            cleanup::requeue(item, Object::Process(process), at);
             Step::Left
         }
     });

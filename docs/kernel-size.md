@@ -38,6 +38,22 @@ The boot-only column counts the instructions of functions that run once while th
 
 The tool needs `llvm-objdump` and `llvm-size` from the `llvm-tools` rustup component, which the repository already requires.
 
+## Memory the kernel takes at boot
+
+Boot of `target/stafeto.img` under QEMU `virt`, Cortex-A53, 512 MiB, on 2026-12-24 (#1284), before and after one command queue for each CPU and the stacks of the other CPUs from frames:
+
+| | before | after |
+|---|---|---|
+| image in memory | 1,984 KiB | 576 KiB |
+| `.bss` | 693,904 B | 227,984 B |
+| command queues (in `.bss`) | 532,480 B | 66,560 B |
+| `.secondary_stacks` | 917,504 B | none |
+| frames free, 1 CPU | 508 MiB | 510 MiB |
+| frames free, 8 CPUs | 508 MiB | 509 MiB |
+| `target/stafeto.img` | 233,477 B | 233,477 B |
+
+Each other CPU that starts takes 128 KiB of frames for its stack, 896 KiB with 8 CPUs.
+
 ## Statics that are not all zero
 
 `objcopy -O binary` stores `.data` in the flat image and leaves `.bss` out. A static whose initializer has one non-zero word moves from `.bss` to `.data` and adds its whole size to the image of every boot and AWS image. In 057beb0a the per-CPU array `CPUS` (94,208 bytes) did so through the idle mark `u64::MAX` of `Scheduler::gap`, and the image grew by 94 KB (#629). The scheduler now keeps the gap complemented, so a fresh `Scheduler` is all zero bytes (host test `a_fresh_scheduler_is_all_zero_bytes`), and `.data` of the kernel is 5 bytes. `cargo xtask build` fails on such a static by itself: `.data` over 4 KiB.

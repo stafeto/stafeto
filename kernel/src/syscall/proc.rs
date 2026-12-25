@@ -13,7 +13,7 @@ use crate::object::Object;
 use crate::process::{self, Process};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, channel, cleanup, sched};
-use abi::{Call, Error, Handle, OWNER_RIGHTS, ProcessState, Rights};
+use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
     check_buffer, check_start, child_free, cpu_mask_arg, free_arg, handle_limit_arg,
@@ -25,7 +25,8 @@ use kcore::args::{
 /// free level, x3 exit channel, x4 notification priority, x5 start channel,
 /// x6 thread numbers, x7 timer places, x8 CPU mask): a new
 /// process with an empty address space and handle table; x1 returns a
-/// handle to it with DUPLICATE, TRANSFER and MANAGE (abi::OWNER_RIGHTS),
+/// handle to it with DUPLICATE, TRANSFER, MANAGE and DEBUG
+/// (abi::PROCESS_RIGHTS),
 /// the first two for milestone 1.3, so that the set never changes. The
 /// quota is whole pages, at least one; the limit 1-16384; the ceiling 1-63
 /// and no higher than the caller's (ACCESS_DENIED). x6 and x7 are both 0,
@@ -213,7 +214,7 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
 /// threads of the caller took the room of its table.
 fn link_child(thread: NonNull<Thread>, child: NonNull<Process>, a: &Args) -> Result<Values, Error> {
     let made = look_again(thread, child, a).and_then(|()| {
-        process::insert_handle(caller(thread), Object::Process(child), OWNER_RIGHTS)
+        process::insert_handle(caller(thread), Object::Process(child), PROCESS_RIGHTS)
     });
     match made {
         Ok(h) => {
@@ -334,6 +335,12 @@ pub(super) fn process_kill(
 /// process_exit(x0 code): the caller's process ends with `code`. Never
 /// returns.
 pub(super) fn process_exit(thread: NonNull<Thread>, a: &Args, section: Section) -> ! {
+    // A debugger holds the process here: the thread stands on its `svc` and
+    // makes the call again once the holder passes it, or goes.
+    if crate::debug::holds_exit(thread, a[0]) {
+        restart(thread);
+        sched::resume_from(section)
+    }
     let exited = ProcessState::Exited { code: a[0] };
     // SAFETY: the calling thread holds its process until the end takes
     // its own reference.

@@ -107,6 +107,16 @@ pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
 /// a service has (25 us), so the debt of a step is paid in full.
 pub const DEBT_PERIODS_MAX: u64 = 32;
 
+/// The units of work a section that ends or wakes threads counts more for a
+/// thread whose budget holds an event (`Server::holds_event`), on top
+/// of the unit of the budget. Measured under -icount for the end of a thread in
+/// the stage Threads of a teardown (#1321), about 2 170 instructions in all:
+/// 370 for the thread and a budget with no event, 680 for the removal of the
+/// event from a heap of 13 levels, 1 120 for the walk of the 63 levels that
+/// finds the nearest deadline again (`Levels::renew`). A cheaper walk changes
+/// this number alone.
+pub const EVENT_UNITS: usize = 7;
+
 /// The sporadic server of one thread, in counter ticks.
 pub struct Server {
     c: u64,
@@ -119,7 +129,10 @@ pub struct Server {
     fg_since: u64,
     exhaust_at: u64,
     /// The time of the replenishment event the server wants, and the one the
-    /// kernel holds (0 for none: a time that is a future never is 0).
+    /// kernel holds an entry at (0 for none: a time that is a future never
+    /// is 0). The entry may stand before the wanted time, or when none is
+    /// wanted: taking it out of the heap costs a walk of its levels, so it
+    /// stays until it fires, which is soon (`event_change`).
     event: u64,
     armed: u64,
     /// The sum of the ticks that were charged, and the budgets that ran out.
@@ -188,6 +201,22 @@ impl Server {
     /// The level the thread falls to when the budget is gone.
     pub fn low(&self) -> u8 {
         self.low
+    }
+
+    /// Whether a wake of the thread at `now` puts an event into the heap: it
+    /// has nothing left, by a debt or by a replenishment that is not due, and
+    /// `unblock` sends it to the background. A thread there holds its entry
+    /// already. A section that wakes several threads weighs such a one
+    /// (kernel/src/sched.rs, `wake_units`).
+    pub fn wake_inserts(&self, now: u64) -> bool {
+        !self.background && self.capacity(now) == 0
+    }
+
+    /// Whether the end of the thread has more to do than to let the budget
+    /// go: its event stands in a heap (`armed`). The stage Threads of a
+    /// teardown weighs such a thread (kernel/src/process/teardown.rs).
+    pub fn holds_event(&self) -> bool {
+        self.armed != 0
     }
 
     /// Whether the thread is in the background: its budget is gone, and it
@@ -333,9 +362,16 @@ impl Server {
     }
 
     /// The change of the replenishment event the kernel has to make: Some
-    /// with the new time (None for off) when it differs from the one it
-    /// holds, which this call then counts as held.
+    /// with the new time when the server wants an event and holds no entry,
+    /// or only a later one; this call then counts it as held. An entry that
+    /// stands before the wanted time stays (`replenish` asks for the event
+    /// again when it fires), and so does one that is no longer wanted. Only
+    /// `event_off` and `event_again` take an entry out.
     pub fn event_change(&mut self) -> Option<Event> {
+        #[cfg(not(feature = "break-budget-wake-removes"))]
+        if self.armed != 0 && (self.event == 0 || self.armed < self.event) {
+            return None;
+        }
         if self.event == self.armed {
             return None;
         }
@@ -343,16 +379,23 @@ impl Server {
         Some((self.event != 0).then_some(self.event))
     }
 
-    /// No event is wanted any more: the thread goes.
-    pub fn event_off(&mut self) {
+    /// No event is wanted any more: the thread goes, or its budget leaves
+    /// it. The change that takes the entry out, when one is held.
+    pub fn event_off(&mut self) -> Option<Event> {
         self.event = 0;
+        (core::mem::take(&mut self.armed) != 0).then_some(None)
     }
 
-    /// The kernel holds the event in the heap of a level that is not the
-    /// thread's base any more: it takes the event out and puts it in again
-    /// (`event_change` answers with it), when one stands.
-    pub fn event_again(&mut self) {
-        self.armed = 0;
+    /// The kernel holds the entry in the heap of a level that is not the
+    /// thread's base any more: the change that moves it to the wanted time
+    /// in the right heap, or takes it out when none is wanted; None when no
+    /// entry is held.
+    pub fn event_again(&mut self) -> Option<Event> {
+        if self.armed == 0 {
+            return None;
+        }
+        self.armed = self.event;
+        Some((self.event != 0).then_some(self.event))
     }
 
     fn pop(&mut self) -> Replenishment {
@@ -598,11 +641,16 @@ impl Server {
     }
 
     /// The replenishment event at `now`: the thread returns to its own
-    /// level when it has capacity.
+    /// level when it has capacity. An entry that stood past its use finds
+    /// the budget at its level and changes nothing: the debts of a thread
+    /// that waits are for `unblock` to settle.
     #[inline(never)]
     pub fn replenish(&mut self, now: u64) {
         self.armed = 0;
         self.event = 0;
+        if !self.background {
+            return;
+        }
         // The event came for the place, before the replenishment: the head
         // is not due, and the usage that `check` took in is not taken in
         // twice. The event of the replenishment goes back.
@@ -813,6 +861,89 @@ mod tests {
         s.unblock(20);
         assert_eq!(s.event_change(), None);
         assert!(s.take_notice());
+    }
+
+    /// A wake whose budget came back meanwhile leaves the due entry in the
+    /// heap: it fires, finds the budget at its level and changes nothing. A
+    /// thread that goes takes a held entry out, and a moved base moves it.
+    #[test]
+    fn a_wake_leaves_the_due_entry_and_an_end_takes_it() {
+        let waits = || {
+            let mut s = Server::new(10, 100, 1, 0);
+            s.run(0);
+            s.stop(12, true, false);
+            assert!(s.background());
+            assert_eq!(s.event_change(), Some(Some(102)));
+            s.unblock(150);
+            assert!(!s.background());
+            assert_eq!(s.event_change(), None, "the wake took the entry out");
+            assert!(s.holds_event());
+            s
+        };
+        let mut s = waits();
+        let (queue, usage) = (*s.queue().first().unwrap(), s.usage());
+        s.replenish(160);
+        assert_eq!((*s.queue().first().unwrap(), s.usage()), (queue, usage));
+        assert!(!s.holds_event());
+        assert_eq!(s.event_change(), None);
+        let mut s = waits();
+        assert_eq!(s.event_off(), Some(None));
+        assert_eq!(s.event_off(), None);
+        let mut s = waits();
+        assert_eq!(s.event_again(), Some(None));
+        assert_eq!(s.event_again(), None);
+    }
+
+    /// A thread runs out and blocks, its budget comes back before the wake,
+    /// so the entry stays in its heap.
+    fn holds_a_stale_entry() -> Server {
+        let mut s = Server::new(10, 100, 1, 0);
+        s.run(0);
+        s.stop(12, true, false);
+        assert_eq!(s.event_change(), Some(Some(102)));
+        s.unblock(150);
+        assert_eq!(s.event_change(), None);
+        s
+    }
+
+    /// The stale entry fires while the thread waits and owes: the debt stays
+    /// for `unblock`, which settles it and arms the event.
+    #[test]
+    fn a_stale_entry_leaves_the_debt_of_a_wait_to_the_wake() {
+        let mut s = holds_a_stale_entry();
+        s.run(150);
+        s.stop(152, true, false);
+        s.owe(50, false);
+        let usage = s.usage();
+        let head = *s.queue().first().unwrap();
+        s.replenish(160);
+        assert_eq!((*s.queue().first().unwrap(), s.usage()), (head, usage));
+        assert_eq!(s.event_change(), None);
+        s.unblock(170);
+        assert!(s.background());
+        let due = s.queue()[0].time;
+        assert!(due > 170);
+        assert_eq!(s.event_change(), Some(Some(due)));
+    }
+
+    /// A new overrun before the stale entry fires keeps the entry, which is
+    /// early for it: the firing leaves the queue as it is and asks for the
+    /// new time.
+    #[test]
+    fn a_new_overrun_is_asked_for_when_the_stale_entry_fires() {
+        let mut s = holds_a_stale_entry();
+        s.run(150);
+        s.stop(162, true, false);
+        assert!(s.background());
+        let due = s.queue()[0].time;
+        assert!(due > 162);
+        assert_eq!(s.event_change(), None, "an earlier entry stands");
+        let before: Vec<Replenishment> = s.queue().to_vec();
+        let usage = s.usage();
+        s.replenish(163);
+        assert_eq!((s.queue(), s.usage()), (&before[..], usage));
+        assert!(s.background());
+        assert_eq!(s.event_change(), Some(Some(due)));
     }
 
     /// A waiting thread is charged for several requests: no debt is lost, and

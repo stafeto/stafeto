@@ -145,24 +145,30 @@ pub fn run(_: &[String]) -> Result<(), String> {
 }
 
 pub fn breaks() -> Result<(), String> {
-    for (name, programs, feature, want) in [
+    for (name, programs, feature, want, test, words) in [
         (
             "late-connect-no-pause.img",
             &NO_PAUSE[..],
             "break-watch-through-connect",
             "init: early-connect went silent",
+            "watch::tests::the_pause_ends_after_four_deadlines",
+            "not paused at ",
         ),
         (
             "late-connect-no-first-beat.img",
             &NO_FIRST_BEAT[..],
             "break-beat-at-start",
             "init: early-work went silent",
+            "service::beat_tests::the_start_sends_one_heartbeat_and_says_nothing",
+            "assertion `left == right` failed",
         ),
         (
             "late-connect-no-bound.img",
             &NO_BOUND[..],
             "break-no-pause-bound",
             "hold was not found silent",
+            "watch::tests::the_pause_ends_after_four_deadlines",
+            "assertion `left == right` failed",
         ),
     ] {
         match probe(name, programs).and_then(|lines| verdict(&lines)) {
@@ -176,20 +182,18 @@ pub fn breaks() -> Result<(), String> {
             }
             Ok(()) => return Err(format!("the break {feature} passed the late-connect probe")),
         }
-        let package = if feature == "break-beat-at-start" {
-            vec!["-p", "rt", "--features", "host-tests,break-beat-at-start"]
+        let args: &[&str] = if feature == "break-beat-at-start" {
+            &[
+                "-p",
+                "rt",
+                "--lib",
+                "--features",
+                "host-tests,break-beat-at-start",
+            ]
         } else {
-            vec!["-p", "init", "--features", feature]
+            &["-p", "init", "--lib", "--features", feature]
         };
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .arg("test")
-                .args(&package)
-                .arg("--lib")
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, feature)?;
+        crate::caught::host_break(args, test, words)?;
         println!("late-connect-breaks: {feature} fails the host tests");
     }
     Ok(())
