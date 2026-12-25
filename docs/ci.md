@@ -18,6 +18,14 @@ their own and run one at a time. Host tests hold every job of
 `tests/ci/full-run.txt` in exactly one share. The local pool runs the same
 probes once.
 
+Every command of `cargo xtask` and every `break-*` feature runs in a request
+or has a line with its reason in `tests/ci/unrun.txt`. The host test `ci_reach`
+of `xtask` reads the sources, walks from the jobs of `boot_jobs`, the steps of
+`ci` and the commands of the workflow, and fails for a name that the walk and
+the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
+--nocapture` prints every name with where it runs. A new probe needs a job in
+`boot_jobs` (with its seconds in `tests/ci/job-times.tsv`) or a step of `ci`.
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.
