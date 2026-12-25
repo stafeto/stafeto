@@ -430,6 +430,11 @@ extern "C" fn run(_: u64) -> ! {
     let jobs = Handle::<Channel>::borrowed(abi::Handle(JOBS.load(Acquire)));
     let done = Handle::<Channel>::borrowed(abi::Handle(DONE.load(Acquire)));
     let mut moves = moves();
+    // The pauses before WRITERS is asked again (`commit::WRITERS_PAUSES_MS`): with no timer the
+    // order is decided at once.
+    if let Ok(timer) = sys::timer_create(&jobs, base()) {
+        moves.pause_on(jobs.raw().0, timer);
+    }
     let mut copier = Copier::new();
     #[cfg(feature = "probe-slow-copy")]
     let mut slow = Slow::new(&jobs);

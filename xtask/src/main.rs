@@ -19777,6 +19777,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-frozen-no-mark",
     "layerd/break-layerd-frozen-copy-source",
     "layerd/break-layerd-freeze-writers",
+    "layerd/break-layerd-writers-at-once",
     "layerd/break-layerd-verity-descriptor",
     "layerd/break-layerd-manifest-order",
     "layerd/break-layerd-hash-in-loop",

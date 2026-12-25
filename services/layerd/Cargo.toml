@@ -252,6 +252,8 @@ break-layerd-build-order = []
 break-layerd-frozen-no-mark = []
 break-layerd-frozen-copy-source = []
 break-layerd-freeze-writers = []
+# FREEZE and ROLLBACK refuse with WRITERS at the first look, without a wait for a short write to close: `a_freeze_waits_for_a_short_write_to_close` must fail.
+break-layerd-writers-at-once = []
 # `break-layerd-verity-descriptor`: the descriptor of the fs-verity digest has a `log_blocksize` of 0, so
 # no sum is the sum of `fsverity digest` (`cargo test -p layerd`).
 break-layerd-verity-descriptor = []
