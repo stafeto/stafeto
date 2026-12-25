@@ -787,6 +787,7 @@ fn host_breaks_rest() -> Result<(), String> {
         "break-budget-full-queue-delay",
         "break-budget-blocked-no-event",
         "break-budget-lose-debt",
+        "break-budget-wake-removes",
         "break-fire-lift-weight",
     ])?;
     stint_visit_host_break()?;

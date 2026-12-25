@@ -118,6 +118,8 @@ break-budget-overrun-silent = []
 break-budget-blocked-no-event = []
 # A debt replaces a smaller usage: of two debts of one wait one is lost.
 break-budget-lose-debt = []
+# A wake takes the due entry of a budget out of the heap, as it did before #1325.
+break-budget-wake-removes = []
 break-fire-lift-weight = []
 # The stint of a thread begins at the decision that chose it and goes through
 # the entries for interrupts, as it did before stafeto#498 (spec 8).
