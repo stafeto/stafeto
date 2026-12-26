@@ -5,13 +5,14 @@
 //! loop of Linux's `kernel/time/ntp.c` (the phase loop and its frequency integrator; no FLL).
 //!
 //! With the time constant `tc` a measured offset is slewed out over `2^(2 + tc)` seconds, at the
-//! rate that takes, and the frequency (within 500 ppm) gains `offset * dt / 2^(2 * (4 + tc))`, `dt` the seconds since the
-//! offset before, at most `2^(3 + tc)`. A one-time correction (`adjtime`) runs at 500 ppm until
-//! it is done.
+//! rate that takes, and the frequency (within 500 ppm) gains `offset * dt / 2^(2 * (4 + tc))`,
+//! `dt` the seconds since the offset before, at most `2^(3 + tc)`. A one-time correction
+//! (`adjtime`) runs at 500 ppm until it is done.
 //!
-//! The rate of the phase is free of the 500 ppm of the frequency, as in Linux, and the gain of
-//! the frequency counts on it: an offset that stays for many polls is taken for a frequency
-//! error.
+//! The 500 ppm bounds the frequency alone: the rate of the phase is what its offset and time
+//! take. D. Mills' NTPv4 says the same (RFC 5905): `local_clock` bounds the frequency at 500 ppm
+//! and `clock_adjust` (appendix A.5.6.1) takes the phase term with no bound. The gain of the
+//! frequency counts on it: an offset that stays for many polls is taken for a frequency error.
 
 use proto_clock::adjust::{MAX_PHASE, Request, State, TIME_ERROR, TIME_OK, mask, status};
 use proto_clock::page::{Anchor, RATE_LIMIT, RATE_SHIFT, SLEW_LIMIT};
