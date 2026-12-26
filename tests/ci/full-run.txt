@@ -443,6 +443,7 @@ lane 0: net-cwrelay slow
 lane 0: net-cwrelay restart
 lane 0: net-cwrelay traced
 lane 0: net-cwrelay first
+lane 0: net-cwrelay metrics
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods

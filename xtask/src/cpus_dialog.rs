@@ -55,6 +55,11 @@ fn strip_escapes(text: &str) -> String {
     out
 }
 
+/// The limit of a step that reads through a pipe while the loops keep two CPUs
+/// busy: `read` takes the pipe a byte a time, and on a loaded host the 10 s of an
+/// idle guest's step have passed with no line (2026-12-25, load averages 22 and 32).
+const LOADED_STEP: Duration = Duration::from_secs(60);
+
 /// Sends `command` and waits for the line `want` the shell answers with.
 fn answers(run: &mut qemu::Run, command: &str, what: &str, want: &str) -> Result<(), String> {
     run.send(command)?;
@@ -169,7 +174,7 @@ fn dialog(cpus: usize) -> Result<(), String> {
             let line = run.expect_line(
                 "a CPU line of /proc/stat",
                 |l| l.starts_with("stat:cpu"),
-                DIALOG_STEP,
+                LOADED_STEP,
             )?;
             let parts: Vec<&str> = line.split(':').collect();
             let field = |at: usize| parts.get(at).and_then(|n| n.parse::<u64>().ok());
@@ -179,6 +184,16 @@ fn dialog(cpus: usize) -> Result<(), String> {
             println!("{}: user {user}, system {system}, idle {idle}", parts[1]);
             busy.borrow_mut().push(user + system);
         }
+        run.expect("# ", DIALOG_STEP)?;
+        // The second number of /proc/uptime is the idle time summed over the
+        // CPUs: it lies between the idle column of the sum line of /proc/stat
+        // read just before it and just after.
+        run.send("a=$(awk '/^cpu / {print $5}' /proc/stat); u=$(cat /proc/uptime); b=$(awk '/^cpu / {print $5}' /proc/stat); echo \"$a $u $b\" | awk '{i = int($3 * 100 + 0.5); print (i >= $1 && i <= $4) ? \"summed\" : \"not-summed:\" $0}'")?;
+        run.expect_line(
+            "the idle time of /proc/uptime",
+            |l| l == "summed",
+            LOADED_STEP,
+        )?;
         run.expect("# ", DIALOG_STEP)?;
         if let Some(lazy) = busy.borrow()[..allowed].iter().position(|&b| b < BUSY_MIN) {
             return Err(format!(

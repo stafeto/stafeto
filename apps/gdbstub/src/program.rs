@@ -7,6 +7,7 @@ use crate::open::{self, Opened};
 use crate::start::{self, Started};
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicBool, Ordering};
 use gdbstub::Kernel;
 use gdbstub::kernel::Calls;
 use gdbstub::line;
@@ -31,6 +32,11 @@ const USAGE: &str = "usage: gdbstub [--serial] [--idle SECONDS] PID\n       \
 const TO_ENTRY: u64 = 10 * NANOS;
 
 const NANOS: u64 = 1_000_000_000;
+
+/// The number of a send that the channel of the session refused.
+const EPIPE: i32 = 32;
+/// Set when the session is over.
+static SERVED: AtomicBool = AtomicBool::new(false);
 
 fn errno() -> i32 {
     c::errno()
@@ -57,14 +63,22 @@ pub fn complain(text: &str) {
 /// which the main thread holds for the program's life.
 unsafe extern "C" fn input(channel: *mut c_void) -> *mut c_void {
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel as u64));
-    line::pump(
+    let done = line::pump(
         |piece| {
             // SAFETY: the piece is writable for its length.
             let n = unsafe { c::read(0, piece.as_mut_ptr(), piece.len()) };
             usize::try_from(n).map_err(|_| errno())
         },
-        |piece| sys::send(&channel, piece).is_ok(),
+        |piece| match sys::send(&channel, piece) {
+            Ok(_) => Ok(()),
+            Err(rt::abi::Error::Interrupted) => Err(line::EINTR),
+            Err(_) => Err(EPIPE),
+        },
     );
+    // After the session the channel closes under the thread: nothing to say.
+    if done.is_err() && !SERVED.load(Ordering::Acquire) {
+        complain("the session takes no more input, the line is not read");
+    }
     core::ptr::null_mut()
 }
 
@@ -254,6 +268,7 @@ fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'st
         }
     };
     let done = serve(&mut session, &channel, &timer, options);
+    SERVED.store(true, Ordering::Release);
     if done.is_err() {
         session.hang_up();
     }

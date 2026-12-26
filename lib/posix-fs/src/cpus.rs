@@ -14,6 +14,12 @@ pub struct Times {
     pub idle: u64,
 }
 
+/// The idle time of all the CPUs of `rows` together: the second number of
+/// `/proc/uptime`.
+pub fn idle(rows: &[Times]) -> u64 {
+    rows.iter().map(|row| row.idle).sum()
+}
+
 /// The lines of `/proc/stat` for the CPUs of `rows`: the sum first, then one
 /// line for each. The fields are user, nice, system, idle, iowait, irq,
 /// softirq, steal, guest and guest_nice.
@@ -83,6 +89,18 @@ mod tests {
         assert_eq!(text.lines().count(), 33);
         assert_eq!(text.lines().next(), Some("cpu  496 0 32 64 0 0 0 0 0 0"));
         assert_eq!(text.lines().last(), Some("cpu31 31 0 1 2 0 0 0 0 0 0"));
+    }
+
+    #[test]
+    fn the_idle_time_of_uptime_is_summed_over_the_cpus() {
+        let row = |user, idle| Times {
+            user,
+            system: 0,
+            idle,
+        };
+        // One CPU busy the whole time takes nothing from the idle time of the other.
+        assert_eq!(idle(&[row(100, 0), row(0, 100)]), 100);
+        assert_eq!(idle(&[row(0, 100), row(0, 100)]), 200);
     }
 
     #[test]

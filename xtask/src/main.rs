@@ -2543,6 +2543,9 @@ enum Variant {
     /// `break-lazy-no-alive`).
     TestLazyNoBusy,
     TestLazyNoAlive,
+    /// The touch of a process that ended goes to the fault of the program
+    /// (`break-lazy-ended-fault`), which the race with the exit sees.
+    TestLazyEndedFault,
     /// The breaks of the races of one page on two CPUs (`break-lazy-pair-taken`,
     /// `break-lazy-unmap-keeps`, `break-lazy-fail-refund`), each failing its own test of
     /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
@@ -2765,7 +2768,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 213] = [
+    const ALL: [Variant; 216] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2875,6 +2878,7 @@ impl Variant {
         Variant::TestLazyStaleAccess,
         Variant::TestLazyNoBusy,
         Variant::TestLazyNoAlive,
+        Variant::TestLazyEndedFault,
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
@@ -2909,6 +2913,8 @@ impl Variant {
         Variant::TestDebug(28),
         Variant::TestDebug(29),
         Variant::TestDebug(30),
+        Variant::TestDebug(31),
+        Variant::TestDebug(32),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -3101,6 +3107,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
             Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
             Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
+            Variant::TestLazyEndedFault => Some("ktest,el0-half,break-lazy-ended-fault"),
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
@@ -3314,6 +3321,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
             Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
             Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
+            Variant::TestLazyEndedFault => "stafeto-ktest-lazy-ended-fault",
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
@@ -5090,7 +5098,42 @@ fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// The line of a cargo build that took `took`: the seconds (the wait for cargo's lock of the
+/// target directory among them), the words of the command from the subcommand on, which name the
+/// packages, the features and the profile (none named: `dev`), and in brackets the variables set
+/// for it. None for every other command.
+fn cargo_build_line(cmd: &Command, took: Duration) -> Option<String> {
+    if Path::new(cmd.get_program()).file_stem()? != "cargo" {
+        return None;
+    }
+    let words: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+    if !matches!(words.first()?.as_ref(), "build" | "rustc") {
+        return None;
+    }
+    let set: Vec<String> = cmd
+        .get_envs()
+        .filter_map(|(name, value)| {
+            Some(format!(
+                "{}={}",
+                name.to_string_lossy(),
+                value?.to_string_lossy()
+            ))
+        })
+        .collect();
+    let set = if set.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", set.join(" "))
+    };
+    Some(format!(
+        "== cargo: {:.1} s: {}{set}",
+        took.as_secs_f64(),
+        words.join(" ")
+    ))
+}
+
 fn run_cmd(cmd: &mut Command) -> Result<(), String> {
+    let began = std::time::Instant::now();
     // A job that keeps its output (out.rs) keeps the command's too.
     let status = if out::capturing() {
         let output = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
@@ -5100,6 +5143,9 @@ fn run_cmd(cmd: &mut Command) -> Result<(), String> {
     } else {
         cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?
     };
+    if let Some(line) = cargo_build_line(cmd, began.elapsed()) {
+        println!("{line}");
+    }
     if status.success() {
         Ok(())
     } else {
@@ -5482,6 +5528,23 @@ fn lazy_kernel() -> Result<(), String> {
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
+    }
+    // A touch that meets the ended process and takes the path of a fault of the
+    // program stops the kernel: the test programs ask for no fault there.
+    let test = "lazy_touches_race_the_exit_of_the_process_at_once";
+    match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, Variant::TestLazyEndedFault)) {
+        // The report of the fault panics there. It asks the test whether it
+        // expects the fault, under a lock of the test that serves one CPU,
+        // so the portions of cleanup on the other CPU may panic on it first.
+        Err(why)
+            if why.contains(test)
+                || why.contains("arch/exceptions.rs")
+                || why.contains("kernel lock re-entered") =>
+        {
+            println!("lazy-kernel: the break is caught in {test}: {why}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
     }
     Ok(())
 }
@@ -16101,6 +16164,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-cwrelay first", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[5])
         }),
+        job("net-cwrelay metrics", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[6])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
@@ -18002,6 +18068,7 @@ fn measured_tests(
         | Variant::TestLazyStaleAccess
         | Variant::TestLazyNoBusy
         | Variant::TestLazyNoAlive
+        | Variant::TestLazyEndedFault
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
         | Variant::TestLazyFailRefund
@@ -20145,6 +20212,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-identity-keep",
     "init/break-vpn-fresh-key",
     "init/break-no-start-watch",
+    "init/break-status-write",
+    "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
@@ -20233,12 +20302,15 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-frozen-no-mark",
     "layerd/break-layerd-frozen-copy-source",
     "layerd/break-layerd-freeze-writers",
+    "layerd/break-layerd-writers-at-once",
     "layerd/break-layerd-verity-descriptor",
     "layerd/break-layerd-manifest-order",
     "layerd/break-layerd-hash-in-loop",
     "layerd/break-layerd-check-no-read",
     "layerd/break-layerd-frozen-link-exdev",
     "layerd/break-layerd-no-quiesce",
+    "layerd/break-layerd-freeze-admits",
+    "layerd/break-layerd-freeze-patient",
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
@@ -20884,11 +20956,23 @@ fn ci_kernel_lints() -> Result<(), String> {
     failed.lint(cargo().args([
         "clippy",
         "--package",
+        "uart",
+        "--lib",
+        "--tests",
+        "--features",
+        "break-uart-stream-repeats",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
         "gdbstub",
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
         "--",
         "-D",
         "warnings",

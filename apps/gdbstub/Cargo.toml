@@ -23,6 +23,8 @@ bench = false
 break-gdbstub-start-runs-on = []
 # A program that does not reach its entry is left to run.
 break-gdbstub-entry-leaves = []
+# The input thread stops reading at the first signal that breaks off a hand-over.
+break-gdbstub-input-interrupted = []
 # A deliberate break, caught by `cargo xtask debug-rule-breaks`: the idle limit counts while the
 # program runs as well.
 break-serial-idle = []

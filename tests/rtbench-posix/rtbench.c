@@ -663,13 +663,17 @@ static void *s30_target(void *argument) {
 
 /* The thread at 28 computes without a call, a busy thread at 25 is below
  * it; the main thread, above, cancels it. The time runs from the call of
- * pthread_cancel to the first statement of the target's cleanup handler. */
+ * pthread_cancel to the first statement of the target's cleanup handler.
+ * A host may hold the machine for longer than the wait that follows the
+ * cancel, and the main thread, above the target, runs first then: it waits
+ * on for the handler, up to a second. Round 0 makes that case (the main
+ * thread holds the processor through the wait) and is not recorded. */
 static int cancel_async(void) {
     struct worker spinner;
     bursts = 1;
     if (start(&spinner, busy, BUSY_LEVEL, NULL)) return 1;
     int error = 0;
-    for (int i = 0; i < 50 && !error; i++) {
+    for (int i = 0; i <= 50 && !error; i++) {
         struct worker target;
         store(&s30_ready, 0);
         s30_cleaned = 0;
@@ -679,9 +683,13 @@ static int cancel_async(void) {
         uint64_t t0 = ticks();
         error = pthread_cancel(target.thread);
         if (error) { fail("pthread_cancel", error); break; }
-        sleep_ns(1 * MS);
-        if (!s30_cleaned) { fail("S30 the cleanup handler did not run", 0); error = 1; }
-        else record(&s30, ticks_ns(s30_cleaned - t0));
+        if (i == 0) spin_until(now_ns() + 2 * MS);
+        else sleep_ns(1 * MS);
+        uint64_t limit = now_ns() + 1000 * MS;
+        while (!s30_cleaned && now_ns() < limit) sleep_ns(100 * US);
+        /* The target still computes when the handler did not run: no join. */
+        if (!s30_cleaned) { fail("S30 the cleanup handler did not run", 0); error = 1; break; }
+        if (i > 0) record(&s30, ticks_ns(s30_cleaned - t0));
         error |= pthread_join(target.thread, NULL);
     }
     bursts = 0;

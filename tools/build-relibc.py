@@ -333,12 +333,13 @@ def output(*args, cwd=None, env=None) -> str:
 
 def clean_env() -> dict:
     """The environment without what the cargo that runs xtask set: the
-    workspace's toolchain and flags must not reach relibc's build."""
+    workspace's toolchain and flags must not reach relibc's build. `CARGO_PROFILE_*` goes too:
+    the stamp does not see it, so relibc comes from the profile of its source tree alone."""
     env = dict(os.environ)
     for name in list(env):
         if name in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTDOC", "RUSTFLAGS",
                     "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR",
-                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith("CARGO_PKG_"):
+                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith(("CARGO_PKG_", "CARGO_PROFILE_")):
             del env[name]
     return env
 

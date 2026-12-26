@@ -18,6 +18,8 @@ pub const NETWORK_PACKETS: Name = ("system.network.packet.count", "{packet}");
 pub const NETWORK_DROPPED: Name = ("system.network.packet.dropped", "{packet}");
 pub const CONNECTION_COUNT: Name = ("system.network.connection.count", "{connection}");
 pub const FLOW_COUNT: Name = ("stafeto.network.flow.count", "{flow}");
+pub const SERVICE_RESTARTS: Name = ("stafeto.service.restarts", "{restart}");
+pub const SERVICE_OVERRUNS: Name = ("stafeto.service.budget.overruns", "{overrun}");
 /// The values of `network.connection.state`, in the order of `Connections::states`.
 pub const CONNECTION_STATES: [&str; 5] = [
     "listen",

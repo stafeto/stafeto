@@ -460,6 +460,8 @@ pub struct Init {
     started: usize,
     /// The overruns of the budgets of the table, counted for the journal.
     overruns: &'static mut Overruns,
+    /// The status page init writes for `cwrelay`; None if init could not make it.
+    status: Option<&'static proto_init::status::Page>,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
@@ -518,6 +520,25 @@ struct Cost {
     _view: Handle<Channel>,
 }
 
+/// The status page with a cell for each record of the table, or None with a line on the console.
+fn status_page(own: &Handle<Process>) -> Option<&'static proto_init::status::Page> {
+    let page = match crate::worker::status_page(own) {
+        Ok(page) => page,
+        Err(e) => {
+            println!("init: no status page: {e:?}");
+            return None;
+        }
+    };
+    let table = table::table();
+    for (place, record) in table.iter().enumerate() {
+        let restarts = record.restart == table::Restart::Always;
+        let overruns = !record.budgets.is_empty() && init::overrun::reports(record.name);
+        page.describe(place, record.name, restarts, overruns);
+    }
+    page.publish(table.len());
+    Some(page)
+}
+
 impl Init {
     /// Init with its own process, its channel, the system resource, its
     /// worker, the count of labels the worker's own came from, and the
@@ -530,7 +551,9 @@ impl Init {
         labels: Labels,
         programs: [Option<Program<'static>>; MAX_RECORDS],
     ) -> Init {
+        let status = status_page(&own);
         Init {
+            status,
             own,
             channel: Handle::borrowed(channel.raw()),
             resource,
@@ -1967,6 +1990,9 @@ impl Init {
         if (record.name, record.program) == ("cwrelay", "cwrelay") {
             crate::worker::mirror_reader(&process)?;
         }
+        if (record.name, record.program) == ("cwrelay", "cwrelay") {
+            crate::worker::status_reader(&process)?;
+        }
         #[cfg(feature = "live-ring")]
         if (record.name, record.program) == ("traced", "traced") {
             crate::worker::live_reader(&process)?;
@@ -2340,6 +2366,11 @@ impl Init {
             }
             Some(Verdict::Restart { pause_ns }) => {
                 entry.restarts = entry.restarts.saturating_add(1);
+                if let Some(page) = self.status
+                    && !cfg!(feature = "break-restart-silent")
+                {
+                    page.set_restarts(place, u64::from(entry.restarts));
+                }
                 entry.waited = pause_ns;
                 entry.state = if teardown {
                     State::Stopping
@@ -2537,6 +2568,14 @@ impl Init {
     fn overran(&mut self, n: Notice) {
         if let Some(line) = self.overruns.note(n.label, n.count, now()) {
             Self::write_line(line);
+        }
+        if let (Some(page), Some((place, _))) = (self.status, init::overrun::decode(n.label))
+            && let Some(record) = table::table().get(place)
+        {
+            let total = (0..record.budgets.len()).fold(0u64, |sum, i| {
+                sum.saturating_add(self.overruns.total(place, i))
+            });
+            page.set_overruns(place, total);
         }
     }
 
