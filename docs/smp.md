@@ -290,9 +290,9 @@ kernel built with the feature, for the reason in the last column.
 | `break-idle-bell` | `smp-window` (`smp-idle-bell`) | One `fetch_or` of BELL by the sender, which sends the SGI only when POLLING was clear in the old value (the look and the write are two steps with a 2 ms wait between them) | A wake-up is lost, and the calls of the smp tests, the 20 000 pairs of `smp_idle_bell_loses_no_wake_up` among them, do not end |
 | `break-idle-drain` | `smp-window` (`smp-idle-bell`) | The drain of the queues after a bell ends the poll | The same |
 | `break-idle-irq` | `smp-window` (`smp-idle-bell`) | The read of ISR_EL1 in every turn of the poll | The probe kernel says that more than two windows of `smp_idle_poll_sees_an_interrupt_at_once` ended with an interrupt pending |
-| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | A test of the pages of processes across generations fails |
-| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | The same |
-| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_asid_of_a_process_that_ended_is_clean_on_every_cpu` |
+| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | The kernel stops on an ASID released while free |
+| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | `smp_processes_keep_their_pages_across_asid_generations` |
+| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_processes_keep_their_pages_across_asid_generations` |
 | `break-asid-retire` | `smp-asid` | The wait for every CPU to leave the tables before an ASID goes | The kernel stops at the first process whose tables a CPU holds |
 | `break-unmap-local` | `smp-asid` | The broadcast of the TLBI of an unmapped page | `smp_unmap_reaches_a_thread_on_another_cpu` (on TCG; HVF hides it) |
 

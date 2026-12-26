@@ -972,6 +972,17 @@ impl State {
     /// `counted` only the objects the room holds count (the stacks of the
     /// threads): the pages of the main stack, which lies outside the room, are
     /// no part of what RLIMIT_DATA counts, so no frame they lack lowers it.
+    /// Whether the lazy object `object` is the stack of a thread that is past
+    /// its life for the process (`relibc::dead_stacks`).
+    pub(crate) fn dead_stack(&self, object: usize) -> bool {
+        !cfg!(feature = "break-lock-ended-stack")
+            && crate::relibc::dead_stacks().any(|at| {
+                self.map
+                    .find(at)
+                    .is_some_and(|piece| self.map.piece(piece).object() == object)
+            })
+    }
+
     pub(crate) fn lazy_missing(&self, counted: bool) -> Result<usize, rt::abi::Error> {
         let mut missing = 0;
         for (index, object) in self.map.objects().filter(|(_, object)| object.lazy) {
@@ -980,7 +991,7 @@ impl State {
             let counts = !counted
                 || cfg!(feature = "break-data-all-lazy")
                 || self.map.pieces_of(index).next().is_some_and(in_room);
-            if !counts {
+            if !counts || (!counted && self.dead_stack(index)) {
                 continue;
             }
             let pages: usize = self.map.pieces_of(index).map(|piece| piece.pages()).sum();

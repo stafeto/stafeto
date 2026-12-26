@@ -231,6 +231,7 @@ const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstanc
 const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image --otel [--session S]
+       xtask aws image --debugger [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
        xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace | --obj-watch] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws image --smp-check [--measure | --obj-soak] [--session S]
@@ -2738,6 +2739,22 @@ fn image(args: &[String]) -> Result<(), String> {
     } else if crate::aws_otel::requested() {
         return Err("select the debug image explicitly with --otel".into());
     }
+    // The image with `gdbstub` (`debug_image`): private, and alone.
+    let debugger = args.iter().any(|a| a == "--debugger");
+    if debugger {
+        let others = args.iter().enumerate().any(|(i, a)| {
+            a.starts_with("--")
+                && !matches!(a.as_str(), "--debugger" | "--session")
+                && !(i > 0 && args[i - 1] == "--session")
+        });
+        if others {
+            return Err("--debugger makes a private image and takes --session alone".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var(crate::debug_image::EC2_ENV, "1") };
+    } else if crate::debug_image::ec2_requested() {
+        return Err("select the image of the debugger explicitly with --debugger".into());
+    }
     let half = args.iter().any(|a| a == "--trace-half");
     let timeline = half || args.iter().any(|a| a == "--trace");
     if half && args.iter().any(|a| a == "--trace") {
@@ -3013,6 +3030,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "debug-otel"
     } else if mark == Some(crate::aws_otel::Mark::Unarmed) {
         "no-watchdog"
+    } else if debugger || mark == Some(crate::aws_otel::Mark::Debugger) {
+        "debugger"
     } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {

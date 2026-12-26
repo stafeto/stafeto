@@ -22,6 +22,9 @@ pub struct Idle {
     max: [u64; PIECES],
     next: u64,
     overruns: u64,
+    /// The overruns that came while a report was written: a line on the console takes more
+    /// than the budget, and the loop that ships writes none.
+    reports: u64,
     wakes: u64,
 }
 
@@ -34,6 +37,7 @@ impl Idle {
             max: [0; PIECES],
             next: time::ticks_to_ns(now) + REPORT_NS,
             overruns: 0,
+            reports: 0,
             wakes: 0,
         }
     }
@@ -62,7 +66,8 @@ impl Idle {
         self.next += REPORT_NS;
         let info = sys::budget_info(data).ok();
         let (ran, system) = sys::thread_times(thread).unwrap_or((0, 0));
-        let overruns = info.map_or(0, |i| i.overruns);
+        let counted = info.map_or(0, |i| i.overruns);
+        let overruns = counted - self.reports;
         let ns = time::ticks_to_ns;
         rt::println!(
             "wgd-idle: at={} wakes={} overruns={} new={} ran_ns={} sys_ns={} budget_ns={} {}={} {}={} {}={} {}={} {}={} {}={}",
@@ -86,6 +91,7 @@ impl Idle {
             NAMES[5],
             ns(self.max[5]),
         );
+        self.reports += sys::budget_info(data).map_or(0, |i| i.overruns - counted);
         self.overruns = overruns;
         self.max = [0; PIECES];
         if ns(now) / 1_000_000_000 >= END_S {

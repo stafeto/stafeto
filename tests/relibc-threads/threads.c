@@ -2274,6 +2274,59 @@ static void lazy_accounting(void) {
     printf("relibc-threads: RLIMIT_DATA counts five stacks of 8 MiB by their pages with frames (%lu KiB with four, %lu with five) ok\n", (unsigned long)four / 1024, (unsigned long)five / 1024);
 }
 
+static void *returns_at_once(void *arg) { return arg; }
+
+/* The stack of a joined thread is mapped until a later thread ends or is made.
+ * mlockall(MCL_CURRENT) takes no frames for it and waits for no thread: a stack of 16 MiB, the
+ * whole quota, then the join of a thread below a SCHED_FIFO caller on the caller's one CPU, which
+ * has run no further than the post that woke the join. Under mlockall(MCL_FUTURE) pthread_create
+ * gives back the stack of a thread that ended before it takes the frames of the next. */
+static pthread_t joined_after(pthread_attr_t *attr, size_t size, int policy, int priority) {
+    pthread_t thread;
+    struct sched_param param = { .sched_priority = priority };
+    CHECK(pthread_attr_setstacksize(attr, size) == 0 && pthread_attr_setschedpolicy(attr, policy) == 0);
+    CHECK(pthread_attr_setschedparam(attr, &param) == 0);
+    int made = pthread_create(&thread, attr, returns_at_once, NULL);
+    if (made != 0) FAIL("pthread_create of a stack of %zu bytes gave %d", size, made);
+    CHECK(pthread_join(thread, NULL) == 0);
+    return thread;
+}
+
+static void lock_after_join(void) {
+    cpu_set_t one, old;
+    CPU_ZERO(&one);
+    CPU_SET(0, &one);
+    CHECK(sched_getaffinity(0, sizeof old, &old) == 0 && sched_setaffinity(0, sizeof one, &one) == 0);
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    struct sched_param param = { .sched_priority = 10 };
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &param) == 0);
+    joined_after(&attr, 16u << 20, SCHED_OTHER, 0);
+    int locked = mlockall(MCL_CURRENT);
+    if (locked != 0) printf("relibc-threads: mlockall right after a join gave errno %d\n", errno);
+    CHECK(locked == 0);
+    CHECK(munlockall() == 0);
+    printf("relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok\n");
+    joined_after(&attr, 8u << 20, SCHED_FIFO, 1);
+    if (mlockall(MCL_CURRENT) != 0) FAIL("mlockall after the join of a thread below gave errno %d", errno);
+    CHECK(munlockall() == 0);
+    param.sched_priority = 0;
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_OTHER, &param) == 0);
+    printf("relibc-threads: a SCHED_FIFO caller locks its memory right after it joins a thread below it ok\n");
+    /* The thread below runs its last steps and gives its frames up to the next row. */
+    struct timespec ms = { 0, 10000000 };
+    CHECK(nanosleep(&ms, NULL) == 0);
+    CHECK(mlockall(MCL_FUTURE) == 0);
+    for (int i = 0; i < 2; i++) {
+        joined_after(&attr, 8u << 20, SCHED_OTHER, 0);
+        CHECK(nanosleep(&ms, NULL) == 0);
+    }
+    CHECK(munlockall() == 0 && sched_setaffinity(0, sizeof old, &old) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    printf("relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok\n");
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -2311,6 +2364,7 @@ int main(void) {
     creation_has_no_inversion();
     stage = 14;
     lazy_stacks();
+    lock_after_join();
     stage = 8;
     leave_sigwait();
     stage = 9;

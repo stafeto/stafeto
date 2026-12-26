@@ -71,6 +71,9 @@ break-mlock-no-commit = []
 break-stack-top-cold = []
 break-stack-no-bus = []
 break-realtime-lazy = []
+# `mlockall` takes frames for the stack of a thread that was joined, and
+# `pthread_create` does not collect first (`cargo xtask relibc-threads breaks`).
+break-lock-ended-stack = []
 # Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
 # asynchronous type that computes alone, as if its type were deferred.
 break-async-cancel = []
@@ -207,6 +210,9 @@ break-suspend-late-handled = ["thread-probe"]
 break-sleep-late-handled = ["thread-probe"]
 break-timerfd-late-restart = ["thread-probe"]
 break-signalfd-late-restart = ["thread-probe"]
+# Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME under a slew of the
+# phase converts its deadline once, without the slew.
+break-sleep-once-converted = []
 # A callback of the probes at the stages of a fork (`fork::observe_fork`); tests/posix-procs.
 fork-observe = []
 # Counter and kernel-call marks along the path of pthread_kill, printed as

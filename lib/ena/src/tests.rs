@@ -836,6 +836,172 @@ mod data {
         }
     }
 
+    /// A device that takes no queue of completions without interrupts.
+    fn refusing() -> Scenario {
+        Scenario {
+            refuse_polling_cq: Some(adm::UNKNOWN_ERROR),
+            ..Scenario::default()
+        }
+    }
+
+    /// Mode and vector of each CREATE_CQ, in the order asked.
+    fn asked(r: &Rig) -> Vec<(u8, u8)> {
+        r.model
+            .cq_asked()
+            .iter()
+            .map(|e| (e[adm::CQ_CAPS_1], e[adm::CQ_MSIX_VECTOR]))
+            .collect()
+    }
+
+    const POLLS: (u8, u8) = (0, 0);
+    const INTERRUPTS: (u8, u8) = (adm::CQ_INTERRUPT_MODE, 1);
+
+    fn fallbacks(r: &Rig) -> usize {
+        r.model
+            .log_lines()
+            .iter()
+            .filter(|l| l.contains("was refused in polling mode"))
+            .count()
+    }
+
+    /// Fails under `break-cq-no-fallback`.
+    #[test]
+    fn a_refused_polling_queue_of_sending_is_asked_for_with_interrupts() {
+        let mut r = rig_with(MSI, refusing());
+        run(&r.model, &mut r.ena, 2 * S);
+        assert!(
+            r.ena.is_up(),
+            "the pair did not come up: {:?}",
+            r.model.log_lines()
+        );
+        assert_eq!(asked(&r), [POLLS, INTERRUPTS, INTERRUPTS]);
+        assert!(has_line(
+            &r.model,
+            "ena: the tx completion queue was refused in polling mode (status 6): asking for it with interrupts on vector 1"
+        ));
+        assert_eq!(fallbacks(&r), 1);
+        assert!(!has_line(&r.model, "bring-up failed"));
+        let mut io = r.up();
+        r.fill_frame(300, &frame(1, 64));
+        assert!(io.tx_submit(300, 64));
+        io.tx_bell();
+        assert_eq!(io.tx_reclaim(8, |_| {}).unwrap(), 1);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// The commands of a device that takes a polling queue are byte for byte those of a
+    /// driver with no second ask. Fails under `break-cq-interrupt-first`.
+    #[test]
+    fn a_device_that_takes_the_polling_queue_is_asked_once_for_each() {
+        let mut r = rig();
+        let _io = r.up();
+        let entries = r.model.cq_asked();
+        let entry = |id: [u8; 4], mode: u8, words: u8, vector: u8, at: usize| {
+            let mut e = [0u8; adm::ENTRY];
+            e[..4].copy_from_slice(&id);
+            e[adm::CQ_CAPS_1] = mode;
+            e[adm::CQ_CAPS_2] = words;
+            e[adm::CQ_DEPTH..][..2].copy_from_slice(&io::DEPTH.to_le_bytes());
+            e[adm::CQ_MSIX_VECTOR] = vector;
+            let pa = r.mem.pa + at as u64;
+            e[adm::CQ_BA..][..4].copy_from_slice(&(pa as u32).to_le_bytes());
+            e[adm::CQ_BA + 4..][..2].copy_from_slice(&((pa >> 32) as u16).to_le_bytes());
+            e
+        };
+        assert_eq!(entries.len(), 2);
+        let head = |n: usize| <[u8; 4]>::try_from(&entries[n][..4]).unwrap();
+        assert_eq!(
+            entries,
+            [
+                entry(head(0), 0, io::TX_CDESC_WORDS, 0, io::TX_CQ_AT),
+                entry(
+                    head(1),
+                    adm::CQ_INTERRUPT_MODE,
+                    io::RX_CDESC_WORDS,
+                    1,
+                    io::RX_CQ_AT
+                ),
+            ]
+        );
+        assert_eq!(fallbacks(&r), 0);
+    }
+
+    #[test]
+    fn a_queue_refused_in_both_modes_ends_the_recovery_as_any_refusal() {
+        let mut r = rig_with(
+            MSI,
+            Scenario {
+                error_status: Some((adm::CREATE_CQ, adm::UNKNOWN_ERROR)),
+                ..Scenario::default()
+            },
+        );
+        run(&r.model, &mut r.ena, 20 * S);
+        assert_eq!(
+            r.ena.failure(),
+            Some(Failure::Admin {
+                opcode: adm::CREATE_CQ,
+                status: adm::UNKNOWN_ERROR
+            })
+        );
+        assert_eq!(asked(&r), [POLLS, INTERRUPTS].repeat(3));
+        assert!(has_line(
+            &r.model,
+            "ena: the tx completion queue was refused"
+        ));
+    }
+
+    #[test]
+    fn a_refusal_for_a_want_of_resources_is_not_asked_again() {
+        let mut r = rig_with(
+            MSI,
+            Scenario {
+                error_status: Some((adm::CREATE_CQ, adm::RESOURCE_ALLOCATION_FAILURE)),
+                ..Scenario::default()
+            },
+        );
+        run(&r.model, &mut r.ena, 20 * S);
+        assert_eq!(
+            r.ena.failure(),
+            Some(Failure::Admin {
+                opcode: adm::CREATE_CQ,
+                status: adm::RESOURCE_ALLOCATION_FAILURE
+            })
+        );
+        assert_eq!(asked(&r), [POLLS].repeat(3));
+        assert_eq!(fallbacks(&r), 0);
+    }
+
+    #[test]
+    fn a_device_without_vectors_is_not_asked_for_interrupts() {
+        let mut r = rig_with([None, None], refusing());
+        run(&r.model, &mut r.ena, 20 * S);
+        assert_eq!(
+            r.ena.failure(),
+            Some(Failure::Admin {
+                opcode: adm::CREATE_CQ,
+                status: adm::UNKNOWN_ERROR
+            })
+        );
+        assert_eq!(asked(&r), [POLLS].repeat(3));
+        assert_eq!(fallbacks(&r), 0);
+    }
+
+    /// Each bring-up asks for the polling queue first. A refusal that the second ask gets over
+    /// is no failure of the device: two resets in a minute leave the recovery its third.
+    #[test]
+    fn a_reset_after_the_second_ask_polls_first_again_and_comes_up() {
+        let mut r = rig_with(MSI, refusing());
+        let _io = r.up();
+        for _ in 0..2 {
+            r.ena.request_reset(regs::RESET_DRIVER_INVALID_STATE);
+            run(&r.model, &mut r.ena, 3 * S);
+            assert!(r.ena.is_up(), "{:?}", r.model.log_lines());
+        }
+        assert_eq!(asked(&r), [POLLS, INTERRUPTS, INTERRUPTS].repeat(3));
+        assert_eq!(fallbacks(&r), 3);
+        assert_eq!(r.ena.failure(), None);
+    }
+
     /// The MSI of the pair's vector (the admin vector fires with the keep-alive).
     fn pair(r: &Rig) -> Vec<(u64, u32)> {
         r.model
