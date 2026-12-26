@@ -157,7 +157,7 @@ QEMU has no LLQ. The model of the device in `lib/ena/src/model.rs` is the whole 
 
 ## Switch cost after TX padding (#759)
 
-Three c6g.medium sessions with one worker, 64 connections, jumbo frames, LLQ, zero-copy TX, device checksums and padding gave these differences between the first and last complete switch samples. The denominator is the change in transmitted frames, a proxy for answers to the single-frame `/mime.types` workload. The window spans multiple load phases. Per-frame counts are rounded.
+Three c6g.medium sessions with one worker, 64 connections, jumbo frames, LLQ, zero-copy TX, device checksums and padding gave these differences between the first and last complete switch samples. The denominator is the change in transmitted frames, a proxy for answers to the single-frame `/mime.types` workload. The window spans multiple load phases. Per-frame counts are rounded. The load was above the network baseline of c6g.medium, so EC2 may have held traffic back during the window ([performance.md](performance.md#network-baseline)).
 
 | Measurement | Run 1 | Run 2 | Run 3 |
 |---|---:|---:|---:|

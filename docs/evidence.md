@@ -330,6 +330,7 @@ Against Linux on one AWS vCPU, stafeto has the higher p99 latency at half load: 
 - Claimed in: [README.md](../README.md), "What works today"; [docs/performance.md](performance.md), "Half-load latency".
 - Probe (by hand): `cargo xtask aws bench`. Paired measurement of stafeto and Linux on AWS machines.
 - Break: none.
+- Limits: Both systems ran above the network baseline of the instance type, and the client's allowance counter rose in part of the rounds ([performance.md](performance.md#network-baseline)).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
