@@ -3497,6 +3497,33 @@ mod tests {
         assert!(md.contains("Spread over the runs"));
     }
 
+    /// Which worker the placement ends: a second one of a CPU on any machine, and a worker
+    /// on CPU 0, the network service's, from 3 cores on. On 2 cores a worker stays on CPU 0.
+    #[test]
+    fn the_placement_keeps_a_worker_on_cpu_0_on_2_cores_and_ends_it_from_3_on() {
+        let prep = include_str!("../../tools/aws/prep-fast-cores.sh");
+        let surplus = prep
+            .split_once("# begin surplus\n")
+            .and_then(|(_, rest)| rest.split_once("# end surplus\n"))
+            .expect("the marks of the function")
+            .0;
+        let goes = |n: u32, cpu: u32, seen: &str| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("set -e\n{surplus}surplus {n} {cpu} \"{seen}\""))
+                .status()
+                .expect("sh")
+                .success()
+        };
+        assert!(!goes(1, 0, ""));
+        assert!(!goes(2, 0, "") && !goes(2, 1, " 0") && !goes(2, 0, " 1"));
+        assert!(goes(2, 0, " 0") && goes(2, 1, " 0 1"));
+        for n in [3, 4, 8] {
+            assert!(goes(n, 0, "") && goes(n, 0, " 1 2"), "{n}");
+            assert!(!goes(n, 2, " 1") && goes(n, 1, " 1"), "{n}");
+        }
+    }
+
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
         let linux = linux_server_script(

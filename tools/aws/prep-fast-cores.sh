@@ -35,6 +35,14 @@ fi
 pid=/var/run/nginx-fast.pid
 # A field of /proc/PID/stat, counted as proc(5) counts them (the name may hold spaces).
 stat_field() { sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f$(($2 - 2)); }
+# begin surplus
+# Whether a worker on CPU $2 of a machine of $1 CPUs has to go, with workers on the CPUs "$3"
+# counted before it: a second worker of a CPU, or one on CPU 0 from 3 cores on.
+surplus() {
+    case " $3 " in *" $2 "*) return 0 ;; esac
+    [ "$1" -gt 2 ] && [ "$2" = 0 ]
+}
+# end surplus
 master=$(cat $pid)
 loop=$(stat_field "$master" 4)
 kill "$loop" "$master"
@@ -56,8 +64,7 @@ while [ $try -lt 30 ]; do
         p=${p#/proc/}
         [ "$(stat_field "$p" 4)" = "$master" ] || continue
         c=$(stat_field "$p" 39)
-        case " $on " in *" $c "*) extra=$p ;; esac
-        [ "$n" -gt 2 ] && [ "$c" = 0 ] && extra=$p
+        surplus "$n" "$c" "$on" && extra=$p
         on="$on $c"
         count=$((count + 1))
     done
