@@ -760,7 +760,19 @@ static int run_load(void) {
         printf("wfc-demo: load pool before %llu after %llu settled in %ld ms, first read short by %lld\n",
                pool_before, pool_after, now_ms() - settle_start, first_short);
         fflush(stdout);
-        CHECK(pool_before != 0 && pool_after == pool_before);
+        int late = pool_after != pool_before;
+        /* A pool that stayed short is watched further before the demo fails, so that the
+         * trace of the teardown (gles-probe teardown-trace) shows who let go last. */
+        while (pool_after != pool_before && now_ms() - settle_start < 10000) {
+            pause_ns(10000000L);
+            pool_after = stafeto_probe_pool();
+        }
+        if (late) {
+            printf("wfc-demo: load pool late: after %llu at %ld ms\n", pool_after,
+                   now_ms() - settle_start);
+            fflush(stdout);
+        }
+        CHECK(pool_before != 0 && !late);
     }
     /* The quiet phase after the cube's, as many posts as the cube's phase had. */
     wfcRemoveElement(dev, cube);

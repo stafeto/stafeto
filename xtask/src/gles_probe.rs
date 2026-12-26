@@ -37,7 +37,7 @@ use crate::gpu_probe::{self, Scratch};
 use crate::monitor::{Monitor, Ppm};
 use crate::qemu::{self, Input, Run};
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, POSIX_STACK_SIZE, Variant, build,
+    Artifacts, BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, POSIX_STACK_SIZE, Variant, build,
     build_boot_image, run_until,
 };
 
@@ -726,15 +726,39 @@ fn scene_lines(lines: &[String]) -> &[String] {
 
 /// The run of the image under -icount, up to the demo's end and its marker.
 fn run_steps_image(machine: &qemu::Machine) -> Result<qemu::Outcome, String> {
-    run_image(machine, "boot-gles-steps.img", &STEPS_PROGRAMS)
+    let kernel = build(Variant::KeepPieces)?;
+    run_image(machine, &kernel, "boot-gles-steps.img", &STEPS_PROGRAMS)
 }
+
+/// `gles-probe teardown-trace`: the image of the steps on the kernel with the lines of the
+/// teardown of a large process (#1272). The demo reads the pool of the process service after
+/// `waitpid` of the killed cube and fails when the pool stays short for 500 ms; the lines
+/// then tell the level and the thread of the last reference to the cube's shell. The lines
+/// cost time inside the kernel, so the times of this run have no verdict: `steps` judges them
+/// on the kernel as it ships.
+pub fn teardown_trace(machine: &qemu::Machine) -> Result<(), String> {
+    let kernel = build(Variant::KeepPiecesTeardownTrace)?;
+    let output = run_image(machine, &kernel, "boot-gles-steps.img", &STEPS_PROGRAMS)?;
+    let pool = output
+        .lines
+        .iter()
+        .find(|l| l.starts_with(POOL_LINE))
+        .ok_or_else(|| format!("no line {POOL_LINE:?} of the demo"))?;
+    if !output.lines.iter().any(|l| l.starts_with("ttrace ")) {
+        return Err("no line of the trace of the teardown".to_owned());
+    }
+    println!("gles-probe teardown-trace: ok; {pool}");
+    Ok(())
+}
+
+const POOL_LINE: &str = "wfc-demo: load pool ";
 
 fn run_image(
     machine: &qemu::Machine,
+    kernel: &Artifacts,
     name: &'static str,
     programs: &'static [ImageProgram],
 ) -> Result<qemu::Outcome, String> {
-    let kernel = build(Variant::KeepPieces)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -1053,8 +1077,9 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("steps") => steps(machine),
         Some("load") if args.get(1).map(String::as_str) == Some("--hvf") => load(&qemu::HVF_V2_1G),
         Some("load") => load(machine),
+        Some("teardown-trace") => teardown_trace(machine),
         Some(other) => Err(format!(
-            "gles-probe: unknown argument {other:?}; pbuffer, scene, steps, load or none"
+            "gles-probe: unknown argument {other:?}; pbuffer, scene, steps, load, teardown-trace or none"
         )),
     }
 }

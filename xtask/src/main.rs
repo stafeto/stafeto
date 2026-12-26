@@ -2677,6 +2677,9 @@ enum Variant {
     /// console-strip-break`: the init tests on it must fail the check that
     /// the normal kernel strips the headers.
     KeepPieces,
+    /// `KeepPieces` with the lines of the teardown of a large process (kernel feature
+    /// `teardown-trace`): `cargo xtask gles-probe teardown-trace`.
+    KeepPiecesTeardownTrace,
     /// The normal kernel with one deliberate break of the time budgets each
     /// (kernel features `break-budget-*`, `cargo xtask budget-breaks`): a bind
     /// that binds nothing, a boost of a notification slot that survives the
@@ -2874,7 +2877,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 235] = [
+    const ALL: [Variant; 236] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3049,6 +3052,7 @@ impl Variant {
         Variant::TreeCopyEarly,
         Variant::BootLogBreak,
         Variant::KeepPieces,
+        Variant::KeepPiecesTeardownTrace,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
         Variant::BudgetRefill,
@@ -3264,6 +3268,7 @@ impl Variant {
             Variant::TreeCopyEarly => Some("break-tree-copy-early"),
             Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
+            Variant::KeepPiecesTeardownTrace => Some("keep-pieces,teardown-trace"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
             Variant::BudgetRefill => Some("break-budget-refill"),
@@ -3497,6 +3502,7 @@ impl Variant {
             Variant::TreeCopyEarly => "stafeto-tree-copy-early",
             Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
+            Variant::KeepPiecesTeardownTrace => "stafeto-keep-pieces-teardown-trace",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
             Variant::BudgetRefill => "stafeto-budget-refill",
@@ -3682,11 +3688,13 @@ commands:
             platform of EGL (the format, the handles, a second surface, a swap in a forked child,
             two threads), six frames swapped into a window of 160 by 160, QEMU's screenshot
             compared with the CRC the program prints at two of them
-  gles-probe [pbuffer|scene|steps|load [--hvf]] the probe of the graphics of Mesa (ci runs it): the cube into a
+  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace] the probe of the graphics of Mesa (ci runs it): the cube into a
             pbuffer; then the scene (apps/wfc-demo --gles) that shows the cube of EGL and the field
             of 64 instanced cubes of OpenGL ES 3 in windows, with QEMU's screenshots compared with the
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
+            `teardown-trace` runs that scene on the kernel with the lines of the teardown of a
+            large process, so that a pool that stays short after a killed client shows the holder
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
   smp-speedup-efi CPUS the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
@@ -15775,6 +15783,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
+        job("gles-probe teardown-trace", || {
+            gles_probe::teardown_trace(&qemu::VIRT_1G)
+        }),
         job("deqp-smoke", || {
             deqp::smoke(&qemu::VIRT_1G, &deqp::Module::ALL)
         }),

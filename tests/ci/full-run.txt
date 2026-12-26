@@ -104,6 +104,7 @@ lane 0: sched-recipe
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
+lane 0: gles-probe teardown-trace
 lane 0: deqp-smoke
 lane 0: posix-files
 lane 0: posix-files steps
