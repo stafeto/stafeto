@@ -761,8 +761,7 @@ impl Call {
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. Number 44 belongs to the watchdog
-/// of services, which comes apart; the next new call after that takes 49.
+/// console_poll, and 35, request_identity. The next new call takes 49.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
