@@ -553,7 +553,7 @@ SSH and the gdb commands are those below, with the address of the board and port
 
 ### On EC2
 
-`cargo xtask aws image --debugger` builds and registers a private image of your account that holds the debugger. `aws release` refuses its disk. SSH takes the key of the instance's metadata, as with a released image, into the account `user`, and the gdb commands are those below. This image has yet to run on an instance.
+`cargo xtask aws image --debugger` builds and registers a private image of your account that holds the debugger. `aws release` refuses its disk. SSH takes the key of the instance's metadata, as with a released image, into the account `user`, and the gdb commands are those below. On a t4g.small, with gdb 17 on macOS over SSH, it was tried on a shell (attach, backtrace, registers, a breakpoint, detach) and on a program started under `gdbstub`, whose output came before the message of its end.
 
 ### gdb over SSH
 
