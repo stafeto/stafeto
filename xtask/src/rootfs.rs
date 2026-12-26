@@ -1006,7 +1006,7 @@ pub fn twin(name: &str) -> &str {
         return "boot-posix-resources.img";
     }
     // The images of `netd-demand` are the image of `fast-probe switch` with another netd.
-    if crate::netd_demand::is_image(name) {
+    if crate::netd_demand::is_image(name) || name == crate::fast_nginx::SWITCH_HELD_IMAGE {
         return crate::fast_nginx::SWITCH_IMAGE;
     }
     // The break of net-curl is the image of the shell with the network and another netd.

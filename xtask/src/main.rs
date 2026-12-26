@@ -16563,6 +16563,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("switch-probe", || {
             fast_switch::probe(fast_switch::Scenario::Frames)
         }),
+        // A switch that holds a consumer's ring: the layer's count of the refused frames with
+        // data against the stack's count of segments sent again, and its deliberate break.
+        job("fast-switch-txfull", || {
+            fast_switch::probe(fast_switch::Scenario::TxFull)
+        }),
+        job("fast-switch-txfull break", fast_switch::txfull_break),
         // The rest gate of `switch-response one` names an overrun outside a renewal's window.
         job(
             "switch-response break-rest-load",
@@ -20612,6 +20618,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-udp-whole-ignored",
     "netd/steps",
     "netd/switch-response",
+    "netd/switch-tx-hold",
     "netd/break-switch-rest-load",
     "netd/switch-stamps",
     "netd/switch-stamps-short",

@@ -491,6 +491,8 @@ lane 0: fast-switch-steps
 lane 2: fast-switch-saturate
 lane 2: fast-switch-share
 lane 0: switch-probe
+lane 0: fast-switch-txfull
+lane 0: fast-switch-txfull break
 lane 0: switch-response break-rest-load
 lane 0: switch-response break-renewal
 lane 0: layer-steps break one-step

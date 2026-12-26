@@ -435,7 +435,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 30] = [
+const NET_NAMED: [&str; 32] = [
     "debug-probe ends",
     "debug-probe lldb",
     "debug-probe refusals",
@@ -466,6 +466,8 @@ const NET_NAMED: [&str; 30] = [
     "fast-switch-saturate",
     "fast-switch-share",
     "switch-probe",
+    "fast-switch-txfull",
+    "fast-switch-txfull break",
 ];
 
 /// Median seconds from successful merge-batch jobs on 22 December 2026.
@@ -919,6 +921,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("random breaks", 37),
     ("switch-probe", 19),
     ("switch-response break-renewal", 300),
+    ("fast-switch-txfull", 95),
+    ("fast-switch-txfull break", 95),
     ("switch-response break-rest-load", 300),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
@@ -3299,7 +3303,9 @@ mod tests {
                 "fast-switch-steps",
                 "fast-switch-saturate",
                 "fast-switch-share",
-                "switch-probe"
+                "switch-probe",
+                "fast-switch-txfull",
+                "fast-switch-txfull break"
             ]
         );
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
