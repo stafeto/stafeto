@@ -644,7 +644,9 @@ pub enum Method {
     /// u32 (`LIST_END` for no more), and, when the window of at most
     /// `LIST_WINDOW` records from the cursor holds a live one, `1` u32 and
     /// its `Listing`; otherwise `0` u32; then the service's pool, `Pool`
-    /// (the quota, what is left of it and the ticks of ended processes, u64 each). Any process may ask.
+    /// (the quota, what is left of it and the ticks of ended processes, u64 each). Any process may
+    /// ask. Times are in counter ticks; `Listing::ticks` and `Pool::retired` say which of them a
+    /// caller reads rounded down to a whole hundredth of a second.
     List = 62,
     /// What the process service keeps for the account of the process (F13):
     /// a body of the operation u32 (`account_op`) and its arguments; the
@@ -1709,8 +1711,9 @@ pub struct Listing {
     /// The process's nice value, -20 to 19 (setpriority), which its
     /// children inherit.
     pub nice: i32,
-    /// The counter ticks the process has run, the images before an exec
-    /// included.
+    /// The time the process has run, the images before an exec included, in
+    /// counter ticks, always; for a process the caller may not signal,
+    /// rounded down to a whole hundredth of a second.
     pub ticks: u64,
     /// The bytes of memory charged to the process now (its quota's `used`).
     pub memory: u64,
@@ -1737,8 +1740,10 @@ pub const REFUSALS: usize = 7;
 pub struct Pool {
     pub total: u64,
     pub free: u64,
-    /// The counter ticks the processes that ended ran, theirs alone: what
-    /// the time of the live processes lacks of the time all have run.
+    /// The time the processes that ended ran, theirs alone: what the time of
+    /// the live processes lacks of the time all have run. In counter ticks,
+    /// always; for a caller other than the superuser, rounded down to a
+    /// whole hundredth of a second.
     pub retired: u64,
 }
 
