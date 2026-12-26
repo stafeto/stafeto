@@ -19,6 +19,7 @@
 
 /* The calls of the Rust side (src/main.rs). */
 extern int relay_bind_budget(void);
+extern void relay_started(void);
 extern void relay_say(const char *line);
 #ifdef RELAY_TEST
 extern void relay_say_level(int who);
@@ -220,6 +221,7 @@ int main(int argc, char **argv)
 #ifdef RELAY_TEST
     relay_say_level(2); /* before the budget: `free` of the record holds the thread */
 #endif
+    relay_started();
     int budgeted = relay_bind_budget() == 0;
     int channel = relay_open();
     /* The arguments of the process are the name init gives the record, and nothing else. */

@@ -23,13 +23,15 @@ pub const BATCH_CALLS: usize = otlp::MAX_SPANS / if cfg!(feature = "live-ring") 
 pub const FLUSH_MS: u64 = 250;
 pub const PENDING_CALLS: usize = 512;
 pub const SCOPE: &str = "stafeto.kernel.stamps";
-/// The attribute of the program that runs a thread, and that of the callee on the call.
+/// The attribute of the program that runs a thread, and that of the callee on the call. Our own
+/// attributes are under `stafeto.`; these two names are the exception, since they were published
+/// as they are (`process.executable.name` is OpenTelemetry's).
 pub const NAME: &str = "process.executable.name";
 pub const CALLEE_NAME: &str = "callee.process.executable.name";
 /// The serial of the process of a thread, which the probe checks against what init says.
-pub const SERIAL: &str = "process.serial";
-pub const CALLER_SERIAL: &str = "caller.process.serial";
-pub const CALLEE_SERIAL: &str = "callee.process.serial";
+pub const SERIAL: &str = "stafeto.process.serial";
+pub const CALLER_SERIAL: &str = "stafeto.caller.process.serial";
+pub const CALLEE_SERIAL: &str = "stafeto.callee.process.serial";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -133,8 +135,14 @@ impl Exporter {
                 .iter()
                 .map(|t| {
                     let mut a = alloc::vec![
-                        ("caller.thread", Value::Int(i64::from(t.call.caller))),
-                        ("callee.thread", Value::Int(i64::from(t.call.callee))),
+                        (
+                            "stafeto.caller.thread",
+                            Value::Int(i64::from(t.call.caller))
+                        ),
+                        (
+                            "stafeto.callee.thread",
+                            Value::Int(i64::from(t.call.callee))
+                        ),
                     ];
                     if t.call.caller_serial != 0 {
                         a.push((CALLER_SERIAL, Value::Int(i64::from(t.call.caller_serial))));
@@ -154,7 +162,8 @@ impl Exporter {
             let serve_attributes: Vec<Vec<(&str, Value<'_>)>> = batch
                 .iter()
                 .map(|t| {
-                    let mut a = alloc::vec![("thread", Value::Int(i64::from(t.call.callee)))];
+                    let mut a =
+                        alloc::vec![("stafeto.thread", Value::Int(i64::from(t.call.callee)))];
                     if t.call.callee_serial != 0 {
                         a.push((SERIAL, Value::Int(i64::from(t.call.callee_serial))));
                     }
@@ -171,10 +180,10 @@ impl Exporter {
                     #[cfg(feature = "break-live-mark")]
                     let mark = mark.wrapping_add(1);
                     [
-                        ("netd.mark", Value::Int(mark as i64)),
-                        ("netd.begin", Value::Int(begin as i64)),
-                        ("netd.lane", Value::Int(lane.into())),
-                        ("netd.dispatch.thread", Value::Int(thread.into())),
+                        ("stafeto.netd.mark", Value::Int(mark as i64)),
+                        ("stafeto.netd.begin", Value::Int(begin as i64)),
+                        ("stafeto.netd.lane", Value::Int(lane.into())),
+                        ("stafeto.netd.dispatch.thread", Value::Int(thread.into())),
                     ]
                 })
                 .collect();

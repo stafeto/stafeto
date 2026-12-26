@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The names and units of the metrics. The `system.*` names follow the OpenTelemetry semantic
-//! conventions for system metrics (all in Development); `stafeto.*` and `cwrelay.*` are our own.
+//! conventions for system metrics (all in Development). `cwrelay.*` is the reporter about itself
+//! and keeps its form; every other name of ours is `stafeto.*`, and no new name carries a unit.
 //! A change of a name is a request of its own with a line in the release notes.
 
 /// A metric: its name and its unit.
@@ -36,23 +37,24 @@ pub const CONNECTION_STATES: [&str; 5] = [
     "time_wait",
 ];
 
-/// The counters of the reporter itself, gauges, in the order of `Own`.
-pub const OWN: [&str; 15] = [
-    "cwrelay.sent",
-    "cwrelay.refused",
-    "cwrelay.retries",
-    "cwrelay.dropped",
-    "cwrelay.partial",
-    "cwrelay.refreshes",
-    "cwrelay.circuits",
-    "cwrelay.log_lines_queued",
-    "cwrelay.rss_kb",
-    "cwrelay.cpu_ms",
-    "cwrelay.console_lost",
-    "cwrelay.console_malformed",
-    "cwrelay.console_refused",
-    "cwrelay.console_terminal_bytes",
-    "cwrelay.source_errors",
+/// The figures of the reporter about itself, in the order of `Own`: name, unit and whether it is
+/// a cumulative counter (a gauge otherwise).
+pub const OWN: [(&str, &str, bool); 15] = [
+    ("cwrelay.sent", "{request}", true),
+    ("cwrelay.refused", "{request}", true),
+    ("cwrelay.retries", "{retry}", true),
+    ("cwrelay.dropped", "{line}", true),
+    ("cwrelay.partial", "{request}", true),
+    ("cwrelay.refreshes", "{refresh}", true),
+    ("cwrelay.circuits", "{opening}", true),
+    ("cwrelay.log_lines_queued", "{line}", false),
+    ("cwrelay.rss_kb", "KiBy", false),
+    ("cwrelay.cpu_ms", "ms", true),
+    ("cwrelay.console_lost", "{line}", true),
+    ("cwrelay.console_malformed", "{line}", true),
+    ("cwrelay.console_refused", "{line}", true),
+    ("cwrelay.console_terminal_bytes", "By", true),
+    ("cwrelay.source_errors", "{error}", true),
 ];
 
 /// The name of the one interface.
