@@ -7,14 +7,22 @@
 //! the areas of a run (the groups that `cargo xtask ci-scope` names, and `doom-probe`,
 //! `nginx-probe` and `pkg`) is in exactly one share. The shares are packed by the times of
 //! `tests/ci/job-times.tsv`, the seconds each unit took on a runner; a unit with no row takes
-//! `DEFAULT_SECONDS`. The job `build` computes the list and each job of the matrix computes it
+//! `DEFAULT_SECONDS`. A probe with a row in `tests/ci/unit-builds.tsv` has its time there in two
+//! parts, the cargo builds it needs and the rest. The job `build` computes the list and each job of the matrix computes it
 //! again from the same three inputs (`CI_AREAS`, `CI_BREAK_FAMILIES`, `CI_SMOKE_PROBES`), so the
 //! name of a share says what it holds.
+//!
+//! One cargo build runs at a time in a share (the lock of the builds of xtask), and a share
+//! builds each thing once. The plan (`cost`) counts build time as serial time of the share and
+//! the rest in the lanes.
 //!
 //! Inside a share the probes run in the lanes of a group (`lane`), two at a time, so the heavy
 //! and the solo ones keep their isolation; the steps and the commands run one after the other,
 //! with no guest beside them. The probes of the budgets have shares of their own and run one at a
 //! time.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use super::{
     MAX_RETRIES, POOL_NEEDS, S5X_STEP, SMOKE, Step, all_steps, groups, lane, probe_groups,
@@ -23,6 +31,9 @@ use super::{
 
 /// The recorded times: seconds, a tab, the unit.
 const TIMES: &str = include_str!("../../tests/ci/job-times.tsv");
+
+/// The builds of the probes and what each probe takes besides them (`Builds::parse`).
+const BUILDS: &str = include_str!("../../tests/ci/unit-builds.tsv");
 
 /// The time of a unit that has no row: large, so that a new probe gets room.
 const DEFAULT_SECONDS: u32 = 240;
@@ -118,17 +129,27 @@ pub struct Unit {
     pub id: String,
     pub area: String,
     pub what: What,
+    /// `run` and every build of `builds`: what the unit takes alone in a share.
     pub seconds: u32,
+    /// The seconds beside the builds: the guests and what surrounds them.
+    pub run: u32,
+    /// The cargo builds the unit needs, each with its seconds.
+    pub builds: Vec<(&'static str, u32)>,
 }
 
 impl Unit {
     fn new(id: String, area: &str, what: What) -> Unit {
-        let seconds = seconds_of(&id);
+        // Only the probes have their builds apart: a step or a command runs with no lane
+        // beside it, and its whole time is serial time.
+        let split = (what == What::Probe).then(|| builds_of(&id)).flatten();
+        let (run, builds) = split.unwrap_or_else(|| (seconds_of(&id), Vec::new()));
         Unit {
             id,
             area: area.to_owned(),
             what,
-            seconds,
+            seconds: run + builds.iter().map(|b| b.1).sum::<u32>(),
+            run,
+            builds,
         }
     }
 
@@ -167,6 +188,51 @@ fn seconds_of(id: &str) -> u32 {
     rows(TIMES)
         .find(|(n, _)| *n == id)
         .map_or(DEFAULT_SECONDS, |(_, s)| s)
+}
+
+/// The rows of a table of builds: `build`, a tab, the name of a build, a tab, its seconds; and
+/// `unit`, the seconds of a probe beside its builds, the names of its builds with commas (`-` for
+/// none) and the probe.
+pub(crate) struct Builds<'a> {
+    pub seconds: BTreeMap<&'a str, u32>,
+    pub units: BTreeMap<&'a str, (u32, Vec<&'a str>)>,
+}
+
+impl<'a> Builds<'a> {
+    pub(crate) fn parse(text: &'a str) -> Builds<'a> {
+        let mut table = Builds {
+            seconds: BTreeMap::new(),
+            units: BTreeMap::new(),
+        };
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields[..] {
+                ["build", name, seconds] => {
+                    if let Ok(seconds) = seconds.parse() {
+                        table.seconds.insert(name, seconds);
+                    }
+                }
+                ["unit", run, builds, unit] => {
+                    if let Ok(run) = run.parse() {
+                        let names = builds.split(',').filter(|b| *b != "-").collect();
+                        table.units.insert(unit, (run, names));
+                    }
+                }
+                _ => {}
+            }
+        }
+        table
+    }
+}
+
+fn builds_of(id: &str) -> Option<(u32, Vec<(&'static str, u32)>)> {
+    static TABLE: LazyLock<Builds<'static>> = LazyLock::new(|| Builds::parse(BUILDS));
+    let (run, names) = TABLE.units.get(id)?;
+    let builds = names
+        .iter()
+        .filter_map(|n| Some((*n, *TABLE.seconds.get(n)?)))
+        .collect();
+    Some((*run, builds))
 }
 
 /// What a run is made of: the answer of `ci-scope`.
@@ -254,32 +320,60 @@ pub fn units(inputs: &Inputs) -> Vec<Unit> {
 }
 
 /// The seconds a share is expected to take: the steps and commands in a row, then the lanes of
-/// the probes, each as its workers take them, or the budget probes in a row.
+/// the probes, each as its workers take them, or the budget probes in a row. A build that one
+/// probe of the share made costs the others nothing.
 pub fn cost(units: &[Unit]) -> u32 {
+    cost_of(&units.iter().collect::<Vec<_>>())
+}
+
+fn cost_of(units: &[&Unit]) -> u32 {
     let mut serial = 0;
-    let mut lanes: [Vec<u32>; 3] = Default::default();
-    for unit in units {
+    let mut lanes: [Vec<&Unit>; 3] = Default::default();
+    for &unit in units {
         if unit.what == What::Probe && !unit.is_budget() {
-            lanes[lane(&unit.id)].push(unit.seconds);
+            lanes[lane(&unit.id)].push(unit);
         } else {
             serial += unit.seconds;
         }
     }
     let [others, heavy, solo] = lanes;
-    serial + span(others, WIDTH) + span(heavy, WIDTH) + span(solo, 1)
+    let mut built = Vec::new();
+    serial
+        + span(others, WIDTH, &mut built)
+        + span(heavy, WIDTH, &mut built)
+        + span(solo, 1, &mut built)
 }
 
-/// The seconds `width` workers take for jobs of these lengths, the longest first, each taken by
-/// the worker that is free first. Three jobs of one length on two workers take two lengths.
-fn span(mut jobs: Vec<u32>, width: u32) -> u32 {
-    jobs.sort_unstable_by(|a, b| b.cmp(a));
-    let mut busy = vec![0; width.max(1) as usize];
-    for job in jobs {
+/// The seconds `width` workers take for these probes, the longest first, each taken by the
+/// worker that is free first. A probe builds what no probe before it built, one build at a time
+/// among all workers, and then runs.
+/// The caller gives them the longest first.
+fn span(units: Vec<&Unit>, width: u32, built: &mut Vec<&'static str>) -> u32 {
+    let mut busy = [0; WIDTH as usize];
+    let busy = &mut busy[..width as usize];
+    let mut builder_free = 0;
+    for unit in units {
+        let build: u32 = unit
+            .builds
+            .iter()
+            .filter(|(name, _)| {
+                let new = !built.contains(name);
+                if new {
+                    built.push(name);
+                }
+                new
+            })
+            .map(|b| b.1)
+            .sum();
         if let Some(free) = busy.iter_mut().min() {
-            *free += job;
+            if build > 0 {
+                builder_free = builder_free.max(*free) + build;
+                *free = builder_free;
+            }
+            *free += unit.run;
         }
     }
-    busy.into_iter().max().unwrap_or(0)
+    busy.iter().copied().max().unwrap_or(0)
 }
 
 /// The longest first, each into the share that stays the shortest with it, a new share when none
@@ -287,7 +381,8 @@ fn span(mut jobs: Vec<u32>, width: u32) -> u32 {
 fn pack(units: &[Unit], limit: u32) -> Vec<Vec<Unit>> {
     let mut order: Vec<&Unit> = units.iter().collect();
     order.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.id.cmp(&b.id)));
-    let mut shares: Vec<Vec<Unit>> = Vec::new();
+    // Each share holds its units the longest first, as `order` gives them.
+    let mut shares: Vec<Vec<&Unit>> = Vec::new();
     for unit in order {
         let best = shares
             .iter()
@@ -295,16 +390,19 @@ fn pack(units: &[Unit], limit: u32) -> Vec<Vec<Unit>> {
             .filter(|(_, share)| share[0].company() == unit.company())
             .map(|(at, share)| {
                 let mut with = share.clone();
-                with.push(unit.clone());
-                (cost(&with), at)
+                with.push(unit);
+                (cost_of(&with), at)
             })
             .min();
         match best {
-            Some((seconds, at)) if seconds <= limit => shares[at].push(unit.clone()),
-            _ => shares.push(vec![unit.clone()]),
+            Some((seconds, at)) if seconds <= limit => shares[at].push(unit),
+            _ => shares.push(vec![unit]),
         }
     }
     shares
+        .into_iter()
+        .map(|share| share.into_iter().cloned().collect())
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -479,7 +577,6 @@ pub(super) fn steps(name: &str, inputs: &Inputs, njobs: usize) -> Result<Vec<Ste
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     const FULL_RUN: &str = include_str!("../../tests/ci/full-run.txt");
 
@@ -514,7 +611,7 @@ mod tests {
     /// that job (or of a command that no share runs).
     const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug debug-probe debug-serial deqp deqp-reference deqp-src desk-probe-fail device-tree \
-        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw image-variants \
+        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw efi-disk-smp-speedup.raw net-try-cores efi-disk-identity.raw image-variants \
         efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
@@ -554,12 +651,55 @@ mod tests {
         }
     }
 
+    fn probe(run: u32, builds: &[(&'static str, u32)]) -> Unit {
+        Unit {
+            id: "a probe".to_owned(),
+            area: "kernel".to_owned(),
+            what: What::Probe,
+            seconds: run + builds.iter().map(|b| b.1).sum::<u32>(),
+            run,
+            builds: builds.to_vec(),
+        }
+    }
+
+    fn lanes(units: &[Unit], width: u32) -> u32 {
+        span(units.iter().collect(), width, &mut Vec::new())
+    }
+
     #[test]
     fn a_lane_takes_its_jobs_as_its_workers_do() {
-        assert_eq!(span(vec![400, 400, 400], 2), 800);
-        assert_eq!(span(vec![100, 500, 100, 100], 2), 500);
-        assert_eq!(span(vec![3, 3], 1), 6);
-        assert_eq!(span(Vec::new(), 2), 0);
+        let runs = |all: &[u32]| all.iter().map(|&r| probe(r, &[])).collect::<Vec<_>>();
+        assert_eq!(lanes(&runs(&[400, 400, 400]), 2), 800);
+        assert_eq!(lanes(&runs(&[100, 500, 100, 100]), 2), 500);
+        assert_eq!(lanes(&runs(&[3, 3]), 1), 6);
+        assert_eq!(lanes(&[], 2), 0);
+    }
+
+    /// Two builds wait for each other, the runs beside them do not, and a build is paid once.
+    #[test]
+    fn builds_are_serial_and_each_is_paid_once() {
+        let own = [probe(10, &[("a", 100)]), probe(10, &[("b", 100)])];
+        assert_eq!(lanes(&own, 2), 210);
+        let same = [probe(10, &[("a", 100)]), probe(10, &[("a", 100)])];
+        assert_eq!(lanes(&same, 2), 110);
+        let beside = [probe(10, &[("a", 100)]), probe(300, &[])];
+        assert_eq!(lanes(&beside, 2), 300);
+    }
+
+    /// Every row of the table of builds names a unit of a full run, and every build a unit needs
+    /// has its seconds.
+    #[test]
+    fn the_table_of_builds_names_units_of_the_run() {
+        let units = units(&full());
+        let table = Builds::parse(BUILDS);
+        for (id, (_, builds)) in &table.units {
+            assert!(units.iter().any(|u| u.id == *id), "{id} is no unit");
+            for build in builds {
+                assert!(table.seconds.contains_key(build), "{build} has no seconds");
+            }
+        }
+        let rows = BUILDS.lines().filter(|l| l.starts_with("unit\t")).count();
+        assert_eq!(rows, table.units.len(), "a unit has two rows");
     }
 
     #[test]

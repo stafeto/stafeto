@@ -623,6 +623,9 @@ fn wait_for(what: &str, within: Duration, mut done: impl FnMut() -> bool) -> Res
     Ok(())
 }
 
+/// The words of part 1 when `traced` sends with no file that names a collector.
+const SENDS_WITH_NO_FILE: &str = "traced says it is sending although there is no /etc/otel.conf";
+
 /// One boot, the four parts. An error names the check that failed.
 fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String> {
     let machine = &qemu::VIRT;
@@ -664,14 +667,33 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         // 1. No file.
         net_curl::requests(local(tcp), started)?;
         std::thread::sleep(Duration::from_secs(3));
+        // What `traced` says of the file comes first: it says it sends long
+        // before a request of its own reaches the collector.
+        let deadline = Instant::now() + BOOT_TIMEOUT;
+        loop {
+            let read = run.expect_seen(
+                "traced: no /etc/otel.conf, nothing is sent",
+                Duration::from_millis(500),
+            );
+            if run
+                .lines()
+                .iter()
+                .any(|l| l.contains("traced: sending to "))
+            {
+                return Err(format!("part 1: {SENDS_WITH_NO_FILE}"));
+            }
+            match read {
+                Ok(()) => break,
+                Err(e) if Instant::now() > deadline => return Err(format!("part 1: {e}")),
+                Err(_) => {}
+            }
+        }
         let early = collector.posts().len();
         if early != 0 {
             return Err(format!(
                 "part 1: the collector got {early} requests before any file named it"
             ));
         }
-        run.expect_seen("traced: no /etc/otel.conf, nothing is sent", BOOT_TIMEOUT)
-            .map_err(|e| format!("part 1: {e}"))?;
         // 2. A file with a wrong line.
         run.send(&format!(
             "echo 'collector 10.0.2.2:{port} extra' > /etc/otel.conf"
@@ -924,7 +946,7 @@ pub fn breaks() -> Result<(), String> {
             Fault::NoRetry,
             "part 3: the third request is not the first again",
         ),
-        (Fault::IgnoreConfig, "part 1: the collector got"),
+        (Fault::IgnoreConfig, SENDS_WITH_NO_FILE),
         (Fault::InitShift, "part 3: "),
         (
             Fault::ProcessOff,

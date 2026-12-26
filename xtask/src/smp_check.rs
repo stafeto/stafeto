@@ -333,7 +333,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
             cpus = a.parse().map_err(|_| USAGE)?;
         }
     }
-    if !(1..=8).contains(&cpus) {
+    if !(1..=kboot::bootinfo::MAX_CPUS).contains(&cpus) {
         return Err(USAGE.into());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
