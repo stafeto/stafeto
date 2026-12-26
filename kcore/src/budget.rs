@@ -32,6 +32,9 @@
 //!   entry at the later time and the remnant stays available now: a
 //!   replenishment moves later, so the bound below still holds).
 //!   With one entry only, the whole chunk goes `t` later.
+//!   A budget that leaves its thread ends the activation too: the stint that
+//!   runs is closed as at a block, and a ready thread's usage is set aside
+//!   the same way (`set_aside`).
 //! - `replenish` (the event): the thread returns to its own level.
 //!
 //! One rule departs from the paper (and TR-091026, figure 3, lines 18 and
@@ -638,6 +641,16 @@ impl Server {
             self.background = true;
             self.event = self.q[0].time;
             self.want_notice(now);
+        }
+    }
+
+    /// The budget leaves a thread that is ready and does not run: what the
+    /// thread used since the head's time becomes a replenishment of its own,
+    /// as at a block. The stint of a thread that runs is closed by `stop`.
+    #[inline(never)]
+    pub fn set_aside(&mut self, now: u64) {
+        if !self.background && self.capacity(now) > 0 {
+            self.split(now);
         }
     }
 
