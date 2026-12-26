@@ -1728,6 +1728,21 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         } else {
             break_aenq
         };
+        // The images that write `zcpad` or `pairbells` into netd.conf need the service that
+        // knows them (`aws_netd_conf`): any other would measure nothing and say so only in its log.
+        let experiments = ["STAFETO_ZC_PAD", "STAFETO_PAIR_BELLS"]
+            .iter()
+            .any(|name| std::env::var(name).as_deref() == Ok("1"));
+        let net_features: &'static [&'static str] = if experiments {
+            assert_eq!(
+                net_features,
+                ["profile"],
+                "zcpad and pairbells belong to the image of the cost measurement"
+            );
+            &["profile", "tx-experiments"]
+        } else {
+            net_features
+        };
         programs.push(("netd", "netd", net::NETD_STACK_SIZE, net_features));
         if aws_otel::requested() {
             aws_otel::add(&mut programs);

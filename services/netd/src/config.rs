@@ -18,8 +18,8 @@
 //!   device runs no DHCP. When `address` is given too, the two are not in
 //!   one network. A file for a machine with one device may hold it: it is
 //!   kept and not used.
-//! * `handover 0` or `handover 1`: parsed and kept; the second device
-//!   uses it (a later stage).
+//! * `handover 0` or `handover 1`: with `handover 1` a program of the superuser may claim the
+//!   second device (owner.rs); 0 or no line refuses it.
 //! * `buffers N`: how many sessions may hold a shared buffer (BUFFER) at
 //!   once, 0 to `BUFFERS_MAX`; 0 turns the path of the buffers off. Without
 //!   the line the limit is `BUFFERS_MAX`.
@@ -48,8 +48,10 @@
 //!   It needs the window `llq` that init's table gives where BAR 2 is prefetchable (a c6g.medium
 //!   has one, a t4g.small none) and a device that lists what the driver needs; otherwise the
 //!   line changes nothing and `ena: llq off (...)` says why. QEMU has no LLQ.
-//! * `zcpad 1`: queue validated TX padding behind pending zero-copy frames. Off by default.
-//! * `pairbells 1`: share one write barrier for simultaneous LLQ and RX tails.
+//! * `zcpad 1` (queue validated TX padding behind pending zero-copy frames) and `pairbells 1`
+//!   (one write barrier for simultaneous LLQ and RX tails): keys of experiments, off by default.
+//!   Only a service built with the feature `tx-experiments` has them; any other passes over them
+//!   with a line of the log that says they are no longer used.
 //! * `zc 0` or `zc 1` (with `llq 1`): whether the body of a frame of a consumer is read by the device
 //!   from the cell of the consumer's ring, pinned to the MSI device at ATTACH (no copy of the body);
 //!   0 or no line copies the frame into a buffer of the service that the queue in the device
@@ -59,6 +61,13 @@
 //!   senders.
 //! * A key twice, an unknown key, a word more, a bad address: an error with
 //!   the line's number, counted from 1.
+//! * A key with a leading dash (`-key value`) may be unknown to the service that reads the file:
+//!   it is passed over with one line of the log, and the rest of the file holds. A known key with
+//!   the dash applies as without it, with the same checks. The keys that restrict the service
+//!   (`address`, `address1`, `gateway`, `dns`, `buffers`, `handover`) take no dash: a mistyped one
+//!   would leave the machine more open than the file says. A key that restricts and comes later
+//!   joins them. A tuning key that a later release adds is written with the dash, so that an
+//!   earlier release starts its network with the same file.
 //!
 //! A file with no `address` line (comments only) means DHCP.
 
@@ -110,6 +119,12 @@ impl Settings {
     /// How many sessions may hold a shared buffer at once.
     pub fn buffers(&self) -> u16 {
         self.buffers_line.unwrap_or(BUFFERS_MAX)
+    }
+
+    /// For a kind of device that has no consumers of the switch yet: takes the line `switch N`
+    /// away, so that the service goes on without them, and says how many it asked for.
+    pub fn drop_switch(&mut self) -> Option<u8> {
+        self.switch.take().filter(|&n| n > 0)
     }
 
     /// The consumers of the switch; 0 is no switch.
@@ -164,6 +179,7 @@ pub enum Reason {
     LineTooLong,
     NotText,
     UnknownKey,
+    DashRefused,
     KeyTwice,
     NoValue,
     ExtraWord,
@@ -195,6 +211,7 @@ impl Reason {
             Reason::LineTooLong => "the line is longer than 128 bytes",
             Reason::NotText => "the line is no text",
             Reason::UnknownKey => "unknown key",
+            Reason::DashRefused => "this key takes no dash",
             Reason::KeyTwice => "the key is given twice",
             Reason::NoValue => "the key has no value",
             Reason::ExtraWord => "a word more than the value",
@@ -227,6 +244,24 @@ impl Reason {
 pub struct Error {
     pub line: usize,
     pub reason: Reason,
+}
+
+/// Why the parser passed over a line that is no fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// A key with a dash that this service does not know.
+    Unknown,
+    /// A key of experiments that this service is built without.
+    Retired,
+}
+
+impl Skipped {
+    pub const fn text(self) -> &'static str {
+        match self {
+            Skipped::Unknown => "unknown key, passed over",
+            Skipped::Retired => "no longer used, passed over",
+        }
+    }
 }
 
 fn blank(b: u8) -> bool {
@@ -313,7 +348,12 @@ fn set<T>(slot: &mut Option<T>, value: T) -> Result<(), Reason> {
     Ok(())
 }
 
-fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
+/// One line into `settings`: the key that was passed over, when one was.
+fn line<'a>(
+    settings: &mut Settings,
+    text: &'a [u8],
+    experiments: bool,
+) -> Result<Option<(&'a [u8], Skipped)>, Reason> {
     if text.len() > LINE_MAX {
         return Err(Reason::LineTooLong);
     }
@@ -322,10 +362,17 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
     }
     let text = trim(text);
     if text.is_empty() || text[0] == b'#' {
-        return Ok(());
+        return Ok(None);
     }
     let mut words = text.split(|&b| blank(b)).filter(|w| !w.is_empty());
-    let key = words.next().ok_or(Reason::NoValue)?;
+    let word = words.next().ok_or(Reason::NoValue)?;
+    let (key, dashed) = match word.split_first() {
+        Some((b'-', rest)) => (rest, true),
+        _ => (word, false),
+    };
+    if !experiments && matches!(key, b"zcpad" | b"pairbells") {
+        return Ok(Some((key, Skipped::Retired)));
+    }
     let known = matches!(
         key,
         b"address"
@@ -346,13 +393,24 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             | b"txsum"
     );
     if !known {
-        return Err(Reason::UnknownKey);
+        if !dashed && !cfg!(feature = "break-conf-unknown-skipped") {
+            return Err(Reason::UnknownKey);
+        }
+        words.next().ok_or(Reason::NoValue)?;
+        return Ok(Some((key, Skipped::Unknown)));
+    }
+    let restricts = matches!(
+        key,
+        b"address" | b"address1" | b"gateway" | b"dns" | b"buffers" | b"handover"
+    );
+    if dashed && restricts && !cfg!(feature = "break-conf-dash-restricts") {
+        return Err(Reason::DashRefused);
     }
     let value = words.next().ok_or(Reason::NoValue)?;
     if words.next().is_some() {
         return Err(Reason::ExtraWord);
     }
-    match key {
+    let set: Result<(), Reason> = match key {
         b"address" | b"address1" => {
             let cidr = parse_cidr(value)?;
             if !unicast(cidr.address) {
@@ -439,7 +497,8 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             };
             set(&mut settings.handover, on)
         }
-    }
+    };
+    set.map(|()| None)
 }
 
 /// A decimal number of at most `max`, with no sign.
@@ -455,6 +514,16 @@ fn number(value: &[u8], max: u32) -> Option<u32> {
 
 /// The settings in `file`, or the first fault with its line.
 pub fn parse(file: &[u8]) -> Result<Settings, Error> {
+    parse_with(file, cfg!(feature = "tx-experiments"), &mut |_, _, _| {})
+}
+
+/// `parse`, with the keys of experiments known when `experiments` says so, and `skipped` called
+/// with the number, the key and the reason of each line that was passed over.
+pub fn parse_with(
+    file: &[u8],
+    experiments: bool,
+    skipped: &mut dyn FnMut(usize, &str, Skipped),
+) -> Result<Settings, Error> {
     if file.len() > FILE_MAX {
         return Err(Error {
             line: 0,
@@ -463,10 +532,13 @@ pub fn parse(file: &[u8]) -> Result<Settings, Error> {
     }
     let mut settings = Settings::default();
     for (i, text) in file.split(|&b| b == b'\n').enumerate() {
-        line(&mut settings, text).map_err(|reason| Error {
+        let passed = line(&mut settings, text, experiments).map_err(|reason| Error {
             line: i + 1,
             reason,
         })?;
+        if let Some((key, why)) = passed {
+            skipped(i + 1, core::str::from_utf8(key).unwrap_or("?"), why);
+        }
     }
     let Settings {
         address,
@@ -634,20 +706,112 @@ mod tests {
         assert_eq!(fault(b"tso 1 1"), (1, Reason::ExtraWord));
     }
 
+    /// As `parse` in a build with the keys of experiments.
+    fn experiment(file: &[u8]) -> Result<Settings, Error> {
+        parse_with(file, true, &mut |_, _, _| {})
+    }
+
+    fn experiment_fault(file: &[u8]) -> (usize, Reason) {
+        let e = experiment(file).unwrap_err();
+        (e.line, e.reason)
+    }
+
+    /// The lines passed over, with their numbers.
+    fn skipped(file: &[u8], experiments: bool) -> Vec<(usize, String, Skipped)> {
+        let mut all = Vec::new();
+        parse_with(file, experiments, &mut |line, key, why| {
+            all.push((line, key.to_string(), why))
+        })
+        .unwrap();
+        all
+    }
+
+    #[test]
+    fn a_build_without_experiments_passes_their_keys_over() {
+        let file = b"switch 8\nzcpad 1\npairbells 1\n-zcpad 0\n";
+        assert_eq!(
+            parse_with(file, false, &mut |_, _, _| {}),
+            experiment(b"switch 8\n")
+        );
+        assert_eq!(
+            skipped(file, false),
+            [
+                (2, "zcpad".to_string(), Skipped::Retired),
+                (3, "pairbells".to_string(), Skipped::Retired),
+                (4, "zcpad".to_string(), Skipped::Retired),
+            ]
+        );
+        assert_eq!(skipped(b"zcpad 1\npairbells 1\n", true), []);
+    }
+
+    #[test]
+    fn an_unknown_key_needs_the_mark_to_be_passed_over() {
+        assert_eq!(fault(b"bufers 0\n"), (1, Reason::UnknownKey));
+        assert_eq!(fault(b"adress 10.0.2.15/24\n"), (1, Reason::UnknownKey));
+        let file = b"switch 2\n-bufers 0\n-later a b c\n";
+        assert_eq!(parse(file).unwrap().consumers(), 2);
+        assert_eq!(parse(file).unwrap().buffers(), BUFFERS_MAX);
+        assert_eq!(
+            skipped(file, false),
+            [
+                (2, "bufers".to_string(), Skipped::Unknown),
+                (3, "later".to_string(), Skipped::Unknown),
+            ]
+        );
+        assert_eq!(fault(b"-bufers\n"), (1, Reason::NoValue));
+    }
+
+    #[test]
+    fn a_known_key_with_the_mark_applies_with_its_checks() {
+        assert!(parse(b"-tso 1\n").unwrap().tso());
+        assert_eq!(parse(b"-switch 8\n").unwrap().consumers(), 8);
+        assert_eq!(fault(b"-tso 2\n"), (1, Reason::BadTso));
+        assert_eq!(fault(b"-tso\n"), (1, Reason::NoValue));
+        assert_eq!(fault(b"tso 1\n-tso 1\n"), (2, Reason::KeyTwice));
+        assert!(skipped(b"-tso 1\n", false).is_empty());
+    }
+
+    #[test]
+    fn a_restriction_takes_no_mark() {
+        for line in [
+            &b"-address 10.0.2.15/24\n"[..],
+            b"-address1 10.0.3.15/24\n",
+            b"-gateway 10.0.2.2\n",
+            b"-dns 10.0.2.3\n",
+            b"-buffers 0\n",
+            b"-handover 1\n",
+        ] {
+            assert_eq!(fault(line), (1, Reason::DashRefused), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_kind_without_consumers_drops_the_switch_line() {
+        let mut settings = parse(b"address 10.0.2.15/24\nswitch 8\njumbo 1\n").unwrap();
+        assert_eq!(settings.drop_switch(), Some(8));
+        assert_eq!((settings.consumers(), settings.jumbo()), (0, false));
+        assert!(settings.address.is_some());
+        assert_eq!(settings.drop_switch(), None);
+        assert_eq!(parse(b"switch 0\n").unwrap().drop_switch(), None);
+    }
+
     #[test]
     fn zc_and_txsum_are_zero_or_one_and_off_without_the_line() {
-        assert_eq!(parse(b"").unwrap().pairbells, None);
-        assert_eq!(parse(b"pairbells 1").unwrap().pairbells, Some(true));
-        assert_eq!(parse(b"pairbells 0").unwrap().pairbells, Some(false));
-        assert_eq!(fault(b"pairbells 2"), (1, Reason::BadPairBells));
-        assert_eq!(fault(b"pairbells 0\npairbells 1"), (2, Reason::KeyTwice));
-        assert_eq!(parse(b"").unwrap().zcpad, None);
-        assert_eq!(parse(b"zcpad 1").unwrap().zcpad, Some(true));
-        assert!(parse(b"zcpad 1").unwrap().pad_without_zc());
-        assert!(!parse(b"zc 1\nzcpad 1").unwrap().pad_without_zc());
-        assert!(!parse(b"zcpad 0").unwrap().pad_without_zc());
-        assert_eq!(fault(b"zcpad 2"), (1, Reason::BadZcPad));
-        assert_eq!(fault(b"zcpad 0\nzcpad 1"), (2, Reason::KeyTwice));
+        assert_eq!(experiment(b"").unwrap().pairbells, None);
+        assert_eq!(experiment(b"pairbells 1").unwrap().pairbells, Some(true));
+        assert_eq!(experiment(b"pairbells 0").unwrap().pairbells, Some(false));
+        assert_eq!(experiment_fault(b"pairbells 2"), (1, Reason::BadPairBells));
+        assert_eq!(
+            experiment_fault(b"pairbells 0\npairbells 1"),
+            (2, Reason::KeyTwice)
+        );
+        assert_eq!(experiment(b"").unwrap().zcpad, None);
+        assert_eq!(experiment(b"zcpad 1").unwrap().zcpad, Some(true));
+        assert!(experiment(b"zcpad 1").unwrap().pad_without_zc());
+        assert!(!experiment(b"zc 1\nzcpad 1").unwrap().pad_without_zc());
+        assert!(!experiment(b"zcpad 0").unwrap().pad_without_zc());
+        assert_eq!(experiment_fault(b"zcpad 2"), (1, Reason::BadZcPad));
+        assert_eq!(experiment_fault(b"zcpad 0\nzcpad 1"), (2, Reason::KeyTwice));
         let s = parse(b"").unwrap();
         assert!(!s.zc() && !s.txsum());
         let s = parse(b"llq 1\nzc 1\ntxsum 1").unwrap();

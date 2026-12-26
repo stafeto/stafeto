@@ -167,7 +167,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         }
     };
     drop(entropy);
-    let settings = match crate::files::read(&s.parent) {
+    let mut settings = match crate::files::read(&s.parent) {
         Ok(settings) => settings,
         Err(crate::files::Failure::Refused(error)) => {
             rt::println!(
@@ -182,6 +182,10 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
             return NO_CONFIG;
         }
     };
+    // The switch has no consumers on this kind of device yet: the network stays up without them.
+    if let Some(asked) = settings.drop_switch() {
+        rt::println!("net: gem has no consumers of the switch yet: `switch {asked}` is not taken");
+    }
     // The second channel is the switch thread's: init binds the controller's line through it.
     let registered = rt::service::register_with(&s.parent, &channel, Some(&switch_channel));
     let mut got = match registered {
@@ -322,7 +326,8 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     } = tables;
     let lane = &crate::switch::INNER.lanes[netd::switchlogic::route::DEFAULT_INSTANCE];
     let mut device = NetDevice::new(RxRing::inner(lane), TxRing::inner(lane), mac);
-    let (switch_tables, _sweep_timer) = match crate::make_switch_tables(
+    // No consumers and one instance: no table is made.
+    let (_, _sweep_timer) = match crate::make_switch_tables(
         &s.process,
         &switch_channel,
         mac,
@@ -334,10 +339,6 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         Ok(made) => made,
         Err(code) => return code,
     };
-    if switch_tables.is_some() {
-        rt::println!("net: gem has no consumers of the switch yet (`switch N` is not taken)");
-        return NO_CONFIG;
-    }
     let (Some(storage0), Some(net0), Some(sessions0)) = (
         storages.iter_mut().next(),
         nets.iter_mut().next(),
