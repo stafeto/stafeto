@@ -116,7 +116,9 @@ impl<K: Kernel> Target for Stub<K> {
 
     fn resume(&mut self, how: Resume) -> Result<(), Fault> {
         let mut flags = 0;
-        if how.only {
+        // Deliberate breakage `break-gdbstub-step-all`: a resume of one
+        // thread resumes them all.
+        if how.only && !cfg!(feature = "break-gdbstub-step-all") {
             flags |= DEBUG_ONLY;
         }
         if how.pass {

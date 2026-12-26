@@ -2242,6 +2242,50 @@ static void lock_after_join(void) {
     printf("relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok\n");
 }
 
+static void *touches_its_stack(void *arg) {
+    volatile char pages[3 << 20];
+    for (size_t i = 0; i < sizeof pages; i += 4096) pages[i] = 1;
+    return arg;
+}
+
+/* The anonymous mappings of 1 MiB that fit beside what the process holds; all are given back. */
+static int mappings_that_fit(void) {
+    void *made[64];
+    int count = 0;
+    while (count < 64) {
+        errno = 0;
+        void *one = mmap(NULL, 1u << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (one == MAP_FAILED) break;
+        made[count++] = one;
+    }
+    CHECK(count < 64 && errno == ENOMEM);
+    for (int i = 0; i < count; i++) CHECK(munmap(made[i], 1u << 20) == 0);
+    return count;
+}
+
+/* The stacks of two joined threads hold 6 MiB until something collects them: a mapping that
+ * finds no room does. */
+static void mmap_after_join(void) {
+    /* The last thread of the row before gives its stack back when another is made. */
+    sleep_ms(100);
+    pthread_t earlier;
+    CHECK(pthread_create(&earlier, &small, returns_at_once, NULL) == 0 && pthread_join(earlier, NULL) == 0);
+    sleep_ms(100);
+    int before = mappings_that_fit();
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 4u << 20) == 0);
+    pthread_t threads[2];
+    for (int i = 0; i < 2; i++) CHECK(pthread_create(&threads[i], &attr, touches_its_stack, NULL) == 0);
+    for (int i = 0; i < 2; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    /* The threads run their last steps; nothing below makes or ends a thread. */
+    sleep_ms(100);
+    int after = mappings_that_fit();
+    if (after + 1 < before) printf("relibc-threads: %d mappings of 1 MiB fit before two joined threads, %d after\n", before, after);
+    CHECK(after + 1 >= before);
+    printf("relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok\n");
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -2272,6 +2316,7 @@ int main(void) {
     stage = 14;
     lazy_stacks();
     lock_after_join();
+    mmap_after_join();
     stage = 8;
     leave_sigwait();
     stage = 9;

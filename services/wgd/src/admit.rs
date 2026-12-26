@@ -23,6 +23,9 @@ pub const WINDOW_NS: u64 = 10_000_000;
 /// The cost of each step in work of the reference core that runs one instruction in a
 /// nanosecond, from the measurement of the flood probe in the emulator on one CPU
 /// (`cargo xtask wgd-flood`), rounded up.
+/// They are upper bounds: with `wg` and its crates at opt-level 2 the three steps measured
+/// 21,900, 512,000 and 1,513,000 instructions (18,800, 506,000 and 1,491,000 in a build without
+/// strict alignment).
 pub const COST_COOKIE: u64 = 32_000;
 /// The first curve operation and the decryption of the static key (`Responder::identify`).
 pub const COST_IDENTIFY: u64 = 700_000;
