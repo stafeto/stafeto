@@ -925,6 +925,18 @@ impl<'a, D: Device> Fs<'a, D> {
         unsafe { datafs_window_free(self.state.0.as_ptr().cast()) as u64 }
     }
 
+    /// The free blocks when the window knows them: it is filled with the whole volume and no walk
+    /// is on; a short window would count too few. It reads no block and walks nothing, for the
+    /// figures of STATS.
+    pub fn free_known(&self) -> Option<u64> {
+        // SAFETY: reads a field of the state.
+        let capacity = u64::from(unsafe { datafs_window_blocks(self.state.0.as_ptr().cast()) });
+        (capacity >= self.blocks()
+            && u64::from(self.window_state().2) == self.blocks()
+            && !self.walk_info().active)
+            .then(|| self.window_free())
+    }
+
     /// The blocks the volume is not using, without reading the device when the window holds the
     /// whole volume and has been filled by a walk: the bits of the window from the next block to
     /// its end. The count is exact right after a walk and after allocations; blocks given back

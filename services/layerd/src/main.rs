@@ -1541,6 +1541,15 @@ impl Layerd {
                     rt::time::ticks_to_ns(held) / 1000,
                     rt::time::ticks_to_ns(waited) / 1000
                 );
+                #[cfg(feature = "hold-lines")]
+                {
+                    let paused = moves::PAUSED_MS.swap(0, core::sync::atomic::Ordering::Relaxed);
+                    if paused != 0 {
+                        rt::println!(
+                            "layerd: {paused} ms of that hold were pauses before WRITERS was asked again"
+                        );
+                    }
+                }
                 let _ = sys::notify(&self.walk_step, 1);
                 return;
             }
@@ -1852,6 +1861,15 @@ impl Layerd {
                     let _ = sys::notify(&self.walk_step, 1);
                 }
                 self.kick_squash();
+                #[cfg(feature = "probe-waits")]
+                self.probe_done(
+                    job.label,
+                    match &result {
+                        Ok(Done::Pass(_)) => (reply_code(w.as_bytes()), true),
+                        Ok(_) => (reply_code(w.as_bytes()), false),
+                        Err(status) => (reply_code(&proto_wire::reply(*status)), false),
+                    },
+                );
                 let _ = match result {
                     Ok(Done::Written) => job.pending.answer(w.as_bytes(), none()),
                     Ok(Done::Pass(pass)) => job.pending.answer(w.as_bytes(), [pass]),
@@ -2581,6 +2599,27 @@ impl Layerd {
             jobs: self.has_jobs(),
             copying: self.core.copies.in_work() > 0,
             building: !self.core.walkable(),
+        }
+    }
+
+    /// The answer of a job for the probe of the waits; an open that succeeded ends the time
+    /// between two opens, which is printed when it was long.
+    #[cfg(feature = "probe-waits")]
+    fn probe_done(&mut self, label: u64, (code, opened): (u32, bool)) {
+        let now = uptime_ms();
+        answered(label, now, code);
+        if opened
+            && code == 0
+            && let Some(r) = probe().opened(label, now)
+        {
+            rt::println!(
+                "layerd: probe-waits: session {} took {} ms between two opens at {now} ms: {:?} of {:?}, longest unbroken {:?}",
+                label as u16,
+                r.total,
+                r.parts,
+                layerd::probewaits::NAMES,
+                r.longest
+            );
         }
     }
 
@@ -3949,6 +3988,13 @@ impl Layerd {
                 stage,
             });
         }
+        #[cfg(feature = "probe-waits")]
+        match &done {
+            Ok(Done::Continue(_)) => {}
+            Ok(Done::Pass(_)) => self.probe_done(label, (reply_code(w.as_bytes()), true)),
+            Ok(Done::Written) => self.probe_done(label, (reply_code(w.as_bytes()), false)),
+            Err(status) => self.probe_done(label, (reply_code(&proto_wire::reply(*status)), false)),
+        }
         let none = rt::handle::Outgoing::new;
         let _ = match done {
             Ok(Done::Continue(cont)) => {
@@ -4577,7 +4623,26 @@ impl Service<0> for Layerd {
     fn request(&mut self, session: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
         self.tell_stamps();
         let t_req = layerd::stamps::begin();
+        #[cfg(feature = "probe-waits")]
+        let asked = r.label();
+        // The requests of the names: the operations of `layer` poll with their own answers.
+        #[cfg(feature = "probe-waits")]
+        let named = asked != l::ROOT && l::Method::from_number(r.method()).is_none();
+        #[cfg(feature = "probe-waits")]
+        if named {
+            probe().asked(asked, uptime_ms());
+        }
         let answer = self.request_body(session, r);
+        #[cfg(feature = "probe-waits")]
+        match &answer {
+            _ if !named => {}
+            Answer::Deferred => {}
+            Answer::Status(status) => answered(asked, uptime_ms(), status.code()),
+            _ => {
+                let code = reply_code(r.reply().as_bytes());
+                answered(asked, uptime_ms(), code)
+            }
+        }
         layerd::stamps::end(layerd::stamps::REQ, t_req);
         answer
     }
@@ -4999,4 +5064,52 @@ impl Service<0> for Layerd {
             }
         }
     }
+}
+
+/// An answer for the probe of the waits, with the line of the run of refusals it ends.
+#[cfg(feature = "probe-waits")]
+fn answered(label: u64, now: u64, code: u32) {
+    if let Some(run) = probe().answered(label, now, said(code)) {
+        rt::println!(
+            "layerd: probe-waits: a run of refusals of {} ms (late {} ms, {} ms in all), session {}: {} for an order, {} for the lock, {} others, at {now} ms",
+            run.ms,
+            run.late,
+            run.ms + run.late,
+            label as u16,
+            run.order,
+            run.lock,
+            run.other
+        );
+    }
+}
+
+/// What the code of an answer says to a program. BUILDING has no window, so it is no refusal here.
+#[cfg(feature = "probe-waits")]
+fn said(code: u32) -> layerd::probewaits::Said {
+    use layerd::probewaits::Said;
+    match code {
+        l::STARTING => Said::Refused(layerd::starting::last_cause()),
+        // The busy answer of the kernel spends the same window of the program.
+        c if c == Status::Kernel(abi::Error::WouldBlock).code() => {
+            Said::Refused(layerd::starting::Cause::Jobs)
+        }
+        proto_fs::COPYING => Said::Copying,
+        _ => Said::Other,
+    }
+}
+
+#[cfg(feature = "probe-waits")]
+fn reply_code(bytes: &[u8]) -> u32 {
+    bytes
+        .first_chunk::<4>()
+        .map_or(0, |b| u32::from_le_bytes(*b))
+}
+
+/// The table of the probe of the waits, in the data of the program: the frame of `main` has no room
+/// for it. The loop of the service alone reaches it.
+#[cfg(feature = "probe-waits")]
+fn probe() -> &'static mut layerd::probewaits::Waits {
+    static mut WAITS: layerd::probewaits::Waits = layerd::probewaits::Waits::new();
+    // SAFETY: only the thread of the loop calls this, and no caller keeps the reference.
+    unsafe { &mut *core::ptr::addr_of_mut!(WAITS) }
 }

@@ -168,6 +168,14 @@ fn snapshot(cpus: usize) -> Snapshot {
             services
         },
         service_count: 3,
+        volume: Some(Volume {
+            start_ns: 3 * SECOND,
+            read_bytes: 4096,
+            write_bytes: 8192,
+            read_operations: 1,
+            write_operations: 2,
+            space: Some([10, 20, 30]),
+        }),
         ..Snapshot::default()
     };
     for cpu in &mut s.cpus[..cpus] {
@@ -308,9 +316,34 @@ fn names_units_kinds_labels_and_starts() {
             );
         }
     }
+    for (name, unit, direction, value) in [
+        ("system.disk.io", "By", "read", 4096.0),
+        ("system.disk.io", "By", "write", 8192.0),
+        ("system.disk.operations", "{operation}", "read", 1.0),
+        ("system.disk.operations", "{operation}", "write", 2.0),
+    ] {
+        check(
+            &format!("{name}{{system.device.name=datadisk,disk.io.direction={direction}}}"),
+            unit,
+            "counter",
+            boot + 3 * SECOND,
+            value,
+        );
+    }
+    for (state, bytes) in [("used", 10.0), ("free", 20.0), ("reserved", 30.0)] {
+        check(
+            &format!(
+                "system.filesystem.usage{{system.device.name=datadisk,system.filesystem.mountpoint=/data,system.filesystem.state={state}}}"
+            ),
+            "By",
+            "gauge",
+            0,
+            bytes,
+        );
+    }
     check("cwrelay.source_errors{}", "", "gauge", 0, 14.0);
-    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections, 1 of the flows and 4 of the services.
-    assert_eq!(got.len(), 45);
+    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections, 1 of the flows, 4 of the services and 7 of the data volume.
+    assert_eq!(got.len(), 52);
     let rm = inner(&body, 1).remove(0);
     let resource = inner(&rm, 1).remove(0);
     let labels: Vec<String> = inner(&resource, 1).iter().map(|p| label(p)).collect();
@@ -365,6 +398,23 @@ fn starts_hold_and_counters_never_go_back() {
     let third = series(&run(&mut state, 120 * SECOND, &s));
     assert!(third[key].2 > second[key].2);
     assert_eq!(third[key].3, 7.0);
+}
+
+#[test]
+fn a_volume_that_does_not_know_its_space_sends_its_traffic_alone() {
+    let mut state = State::default();
+    let mut s = snapshot(1);
+    let written = "system.disk.io{system.device.name=datadisk,disk.io.direction=write}";
+    let first = series(&run(&mut state, 100 * SECOND, &s));
+    let volume = s.volume.as_mut().unwrap();
+    volume.space = None;
+    // A new instance of the service: a new start, and its own count.
+    volume.start_ns = 115 * SECOND;
+    volume.write_bytes = 512;
+    let second = series(&run(&mut state, 120 * SECOND, &s));
+    assert!(second[written].2 > first[written].2);
+    assert_eq!(second[written].3, 512.0);
+    assert!(!second.keys().any(|k| k.starts_with("system.filesystem.")));
 }
 
 #[test]

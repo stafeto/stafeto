@@ -893,6 +893,20 @@ mod tests {
         assert!(ec2 + PROGRAMS_ROOM > BOARD_FRAMES);
     }
 
+    /// `rp1` takes these four from the reply to REGISTER and ends with no window when one is
+    /// missing: then no Ethernet link comes up on the board.
+    #[cfg(feature = "pi5-rp1-phy")]
+    #[test]
+    fn rp1_gets_its_windows_in_the_reply_to_register() {
+        let reply: Vec<&str> = RP1_SERVICE
+            .windows
+            .iter()
+            .filter(|w| !crate::table::is_start_window(w))
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(reply, ["bridge", "rp1", "mip", "msix"]);
+    }
+
     /// `netd` and `rp1` are started again when they end; `rp1`'s early stop is final.
     #[cfg(feature = "pi5-gem-net")]
     #[test]

@@ -19,6 +19,9 @@ bench = false
 # Host harnesses use std; bare-metal programs always retain their panic handler.
 host-tests = []
 count-calls = []
+# The probe images: a thread that is told INTERRUPTED many times under a deferral it never leaves
+# panics (`retries`).
+check-retries = []
 # The sends counted and the longest one timed (`sys::send_stats`), for the probes of the budgets.
 send-stats = []
 # The longest step of a service's loop for each method, which a service

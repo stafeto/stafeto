@@ -270,8 +270,10 @@ pub struct Node<T> {
     /// The boost by a notification slot or a request (spec 6.6), already
     /// cut down to the ceiling of the thread's process; 0 for none.
     boost: u8,
-    /// The part of the boost that came from the client of a request: 0 for
-    /// none. It outlives the thread's budget, the rest does not.
+    /// The level of the highest thread that waits for this one's work: the
+    /// client of a request (`boost`), or a sender queued in the channel this
+    /// thread holds (`expect`); 0 for none. It counts once the thread's
+    /// budget is gone, and a boost by a notification does not.
     client: u8,
     /// The level a thread with no budget works at most: `free` of its
     /// process, spec 8. 63 for a thread with a budget.
@@ -335,10 +337,15 @@ impl<T> Node<T> {
         self.boost
     }
 
+    /// The level of the highest thread that waits for this one's work
+    /// (`boost`, `expect`); 0 for none.
+    pub fn client(&self) -> u8 {
+        self.client
+    }
+
     /// The level the base and the boost make, which `relevel` gives the
-    /// link: with the budget gone, the higher of `low` and the boost of a
-    /// client, never above what the base and the boost make; and never
-    /// above `cap`.
+    /// link: with the budget gone, the higher of what waits for the thread
+    /// (`client`) and the lower of `low` and that level; never above `cap`.
     fn effective(&self) -> u8 {
         self.level_with(self.boost, self.client)
     }
@@ -356,7 +363,7 @@ impl<T> Node<T> {
                 let kept = client;
                 #[cfg(feature = "break-budget-keep-slot")]
                 let kept = boost.max(client);
-                level.min(low.max(kept))
+                kept.max(level.min(low))
             }
             _ => level,
         };
@@ -1378,6 +1385,24 @@ impl<T: Schedulable> Scheduler<T> {
         unsafe { self.relevel(t, level) };
     }
 
+    /// A sender of `level`, cut to `ceiling`, queued in the channel `t`
+    /// holds (spec 6.6): `t` keeps its level while it has its budget, and
+    /// works at the sender's at least once the budget is gone, until its
+    /// boost ends (`unboost`). The thread moves as with `boost`.
+    ///
+    /// # Safety
+    /// As for `boost`.
+    pub unsafe fn expect(&mut self, t: NonNull<T>, level: u8, ceiling: u8) {
+        // SAFETY: the caller's promise; the borrow ends before the move.
+        let level = unsafe {
+            let n = node(t);
+            n.client = n.client.max(level.min(ceiling));
+            n.effective()
+        };
+        // SAFETY: the caller's promise.
+        unsafe { self.relevel(t, level) };
+    }
+
     /// The boost ends (the thread's next `receive`, or its reply with the
     /// token of the boost): the effective priority falls back to the base.
     /// A running thread keeps the CPU and its quantum and gives the CPU up
@@ -1391,7 +1416,9 @@ impl<T: Schedulable> Scheduler<T> {
         let level = unsafe {
             let n = node(t);
             n.boost = 0;
-            n.client = 0;
+            if !cfg!(feature = "break-unboost-keeps-client") {
+                n.client = 0;
+            }
             n.effective()
         };
         // SAFETY: the caller's promise.
@@ -1794,7 +1821,11 @@ impl<T: Schedulable> Scheduler<T> {
 
     /// The thread `t`, which waits for a reply, owes `ticks` of its server's
     /// work: its budget adds them to what `t` used, or passes them on when `t`
-    /// works for a client in its turn. Nothing for a thread with no budget.
+    /// works for a client in its turn (`passes`, and `t` stands above its
+    /// `low` for that client). `passes` says `t` has a request or a
+    /// notification whose payer takes the loan; the level a queued sender
+    /// left with a thread that has neither gives the debt nowhere to go, so
+    /// `t` pays it. Nothing for a thread with no budget.
     /// `t` may be on another CPU while it waits: until the wake its CPU
     /// touches it only when the event of its budget fires, under OBJ in the
     /// kernel, which this call holds too. The level and the event of the
@@ -1803,14 +1834,14 @@ impl<T: Schedulable> Scheduler<T> {
     ///
     /// # Safety
     /// `t` is alive, waits, and no borrow of its node is alive.
-    pub unsafe fn owe(&mut self, t: NonNull<T>, ticks: u64) {
+    pub unsafe fn owe(&mut self, t: NonNull<T>, ticks: u64, passes: bool) {
         // SAFETY: the caller's promise; the budget lives while `t` has it.
         unsafe {
             let n = node(t);
             let Some(mut server) = n.server else {
                 return;
             };
-            let on_loan = n.client > server.as_ref().low();
+            let on_loan = passes && n.client > server.as_ref().low();
             server.as_mut().owe(ticks, on_loan);
         }
     }
@@ -2791,6 +2822,26 @@ mod tests {
         w.wake(b);
         assert_eq!((w.level(30), w.level(25)), ("ca".into(), "b".into()));
         assert_eq!(node(a).slice_left(), Q);
+    }
+
+    #[test]
+    fn what_a_queued_sender_leaves_counts_once_the_budget_is_gone() {
+        let mut w = World::new();
+        let s = w.thread('s', 5, FIFO);
+        w.budget(s, 10, 1_000, 1);
+        w.start(s);
+        assert_eq!(w.pick(0), 's');
+        // SAFETY: the world keeps its threads alive.
+        unsafe { w.s.expect(s, 50, 40) };
+        assert_eq!((node(s).priority(), node(s).boost()), (5, 0));
+        w.now = 10;
+        // SAFETY: the running thread is alive.
+        unsafe { w.s.tick(10) };
+        assert!(node(s).is_demoted());
+        // The sender's level, cut to the ceiling of the process.
+        assert_eq!(node(s).priority(), 40);
+        w.unboost(s);
+        assert_eq!(node(s).priority(), 1);
     }
 
     #[test]
@@ -4161,7 +4212,7 @@ mod tests {
                 let t = threads[below(4) as usize];
                 // SAFETY: the world keeps its threads alive.
                 unsafe {
-                    match (below(9), node(t).state) {
+                    match (below(10), node(t).state) {
                         (0, State::Running) => {
                             let was = node(t).is_demoted();
                             w.s.block(now);
@@ -4172,7 +4223,7 @@ mod tests {
                             w.s.wake(t, now);
                             ends_at_wake += u64::from(!was && node(t).is_demoted());
                         }
-                        (8, State::Waiting) => w.s.owe(t, below(30)),
+                        (8, State::Waiting) => w.s.owe(t, below(30), true),
                         (2, State::Running) => w.s.park(t, now),
                         (2, State::Parked) => w.s.unpark(t, now),
                         (3, _) => w.s.tick(now),
@@ -4180,6 +4231,7 @@ mod tests {
                         (5, _) => w.set(t, 10 + below(30) as u8, FIFO, now),
                         (6, _) => w.boost(t, 1 + below(60) as u8, 63),
                         (7, _) => w.unboost(t),
+                        (9, _) => w.s.expect(t, 1 + below(60) as u8, 63),
                         _ => {}
                     }
                 }
@@ -4188,6 +4240,19 @@ mod tests {
                         // SAFETY: as above; only the event is read.
                         let event = unsafe { t.as_ref() }.event;
                         assert!(event.is_some(), "seed {seed} step {step} {}", name(t));
+                        // What waits for the thread holds its level.
+                        assert!(
+                            node(t).priority() >= node(t).client(),
+                            "seed {seed} step {step} {}",
+                            name(t)
+                        );
+                    } else {
+                        assert_eq!(
+                            node(t).priority(),
+                            node(t).base().max(node(t).boost()),
+                            "seed {seed} step {step} {}",
+                            name(t)
+                        );
                     }
                 }
             }
@@ -4374,7 +4439,7 @@ mod tests {
         unsafe {
             let lent = w.s.take_loan(t, now);
             w.unboost(t);
-            w.s.owe(k, lent);
+            w.s.owe(k, lent, true);
         }
         assert_eq!(w.block(), t);
         w.wake(k);

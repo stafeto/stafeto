@@ -181,6 +181,7 @@ fn main(_: u64) -> u64 {
         made: 0,
         ready: false,
         since: 0,
+        started_ns: rt::time::ticks_to_ns(rt::time::now()),
     };
     let config = Config {
         issued: 0,
@@ -291,6 +292,8 @@ fn generation_page(process: &Handle<Process>) -> Option<Handle<Memory>> {
 }
 
 struct Datafs {
+    /// The start of this instance, the monotonic clock: STATS counts from it.
+    started_ns: u64,
     generations: Option<Handle<Memory>>,
     parent: core::mem::ManuallyDrop<Handle<Channel>>,
     /// The service's own channel, for the labelled copies it gives away.
@@ -598,6 +601,24 @@ impl Datafs {
     /// WAIT with `WALK_TICKET`: 0 when no walk is on (the client sends its request again), WALKING
     /// while it is, with the copy of the client's channel held for the end. A table with no place for
     /// the client answers WALKING with nothing held: it asks again after a pause, as before.
+    /// STATS: counts of the whole volume, for every session but the root channel.
+    fn stats(&mut self, r: &mut Request<'_>) -> Answer {
+        if proto_data::is_root(r.label()) {
+            return Answer::Status(proto_data::code(proto_data::IS_ROOT));
+        }
+        if r.body().left() != 0 || !r.handles.is_empty() {
+            return Answer::Status(Status::BadSize);
+        }
+        if worker::TALLY
+            .stats(self.started_ns)
+            .write(r.reply())
+            .is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
     fn walk_wait(&mut self, r: &mut Request<'_>, owner: u64) -> Answer {
         let mut body = proto_wire::Reader::new(r.bytes());
         let ticket = proto_wire::Header::read(&mut body)
@@ -782,8 +803,16 @@ impl Service<0> for Datafs {
         }
         // VERIFY_SESSION needs no disk and no table of the volume: the kernel says whether the
         // offered handle is a session of this service.
-        if method == Some(Method::VerifySession) {
-            return self.verify_session(r);
+        // STATS is answered from the words the worker keeps: a worker that is busy, walks the
+        // volume or waits for the disk holds up nothing.
+        match method {
+            Some(m) if admit::answers_at_once(m) => {
+                return match m {
+                    Method::Stats => self.stats(r),
+                    _ => self.verify_session(r),
+                };
+            }
+            _ => {}
         }
         let owner = r.label();
         // WAIT for the end of a walk is answered here, with no job: it brings the notification the

@@ -17,6 +17,8 @@ bench = false
 break-fork-copies-ended = []
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
 break-lock-hook = ["posix-sync/break-lock-hook"]
+# Deliberate break (`cargo xtask posix-threads-break-lock-wait`): posix-sync/break-lock-wait-spin.
+break-lock-wait-spin = ["posix-sync/break-lock-wait-spin"]
 fast-sendfile = ["posix-map/fast-sendfile"]
 # Deliberate breaks of the placement of threads (`cargo xtask posix-threads-spread breaks`): every
 # thread starts on the CPU of its creator; a thread of real time takes a turn as any other.

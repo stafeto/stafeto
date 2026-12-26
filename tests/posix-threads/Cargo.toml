@@ -15,6 +15,9 @@ bench = false
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): a wait for a lock of the layer
 # asks which mappings are shared, and the row of a heap held on a second CPU faults.
 break-lock-hook = ["posix-abi/break-lock-hook"]
+# Deliberate break (`cargo xtask posix-threads-break-lock-wait`): a waiter for a lock whose
+# entries are deferred spins once a signal comes.
+break-lock-wait-spin = ["posix-abi/break-lock-wait-spin"]
 cancel-input = ["posix-crt/uart-input"]
 # The rounds run in two boots of about equal time (`cargo xtask posix-threads`): `rounds-first` leaves out
 # the rounds of the second boot, `rounds-rest` those of the first. With neither, one boot runs them all.
@@ -38,7 +41,7 @@ posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-fs = { path = "../../lib/posix-fs" }
 posix-crt = { path = "../../lib/posix-crt" }
 libc-ffi = { path = "../libc-ffi" }
-rt = { path = "../../lib/rt", features = ["count-calls"] }
+rt = { path = "../../lib/rt", features = ["count-calls", "check-retries"] }
 posix-sync = { path = "../../lib/posix-sync" }
 posix-clock = { path = "../../lib/posix-clock" }
 posix-thread = { path = "../../lib/posix-thread" }
