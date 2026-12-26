@@ -100,6 +100,7 @@ lane 0: core-probe
 lane 0: core-probe breaks
 lane 0: relibc-threads
 lane 0: relibc-threads breaks
+lane 0: sched-recipe
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps

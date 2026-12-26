@@ -211,6 +211,9 @@ interfaces. `cargo xtask coverage` counts all 1,035 required XSH interfaces
 builds at its own level 3: neither user-space programs nor the kernel
 have a size limit. Coverage details are in
 [posix-coverage.md](posix-coverage.md).
+The image that runs these suites has the top level 35 and so checks another
+order of the scheduling policies than an ordinary program has
+([real-time-programs.md](real-time-programs.md)).
 
 **Files, locks and memory.** The RAM file service creates files,
 directories and FIFOs, keeps owners and modes, and serves `/tmp`. `fcntl`
