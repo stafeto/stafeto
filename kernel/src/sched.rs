@@ -942,24 +942,28 @@ pub unsafe fn interrupt(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
 /// request that enables an entry ends a send or receive as `interrupt`
 /// does; otherwise, and for a thread that waits for a reply, it stays
 /// pending, and the entry comes on the thread's next way to EL0, after the
-/// reply.
+/// reply. A thread of another CPU gets an interrupt from the request that
+/// raises its `pending`.
 ///
 /// # Safety
 /// As for `interrupt`.
 pub unsafe fn request_upcall(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
+    let mut first = false;
     // SAFETY: as the caller promises.
     unsafe {
         interrupt_if(t, cause, |thread| {
             if !thread.is_held() {
                 return Err(Error::BadState);
             }
-            Ok(thread.upcall.request()?
-                && matches!(thread.waits, Some(Wait::Receive(_) | Wait::Send(_))))
+            let asked = thread.upcall.request()?;
+            first = asked.first;
+            Ok(asked.open && matches!(thread.waits, Some(Wait::Receive(_) | Wait::Send(_))))
         })
     }?;
-    if !is_local(t) {
+    if (first || cfg!(feature = "break-ring-every-request")) && !is_local(t) {
         // The thread may be at EL0 on its CPU: that CPU enters the kernel
-        // and the way back to EL0 finds the request (thread::run).
+        // and the way back to EL0 finds the request (thread::run). The
+        // request that raised `pending` sends the one interrupt.
         crate::cmd::kick(thread::cpu_of(t));
     }
     Ok(())

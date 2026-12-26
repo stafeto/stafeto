@@ -2782,10 +2782,16 @@ enum Variant {
     /// A level asked by another CPU that stands over the thread's own newer
     /// one (`break-level-ask-stands`): the test of the two must catch it.
     LevelAskStandsTest,
+    /// Every request for an entry interrupts the CPU of its target
+    /// (`break-ring-every-request`).
+    RingEveryRequestTest,
+    /// A raise of a queued object to its own level interrupts the CPU of its
+    /// queue (`break-ring-equal-level`).
+    RingEqualLevelTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 223] = [
+    const ALL: [Variant; 225] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3009,6 +3015,8 @@ impl Variant {
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
+        Variant::RingEveryRequestTest,
+        Variant::RingEqualLevelTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3214,6 +3222,8 @@ impl Variant {
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
+            Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
+            Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
         }
     }
 
@@ -3432,6 +3442,8 @@ impl Variant {
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
+            Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
+            Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }

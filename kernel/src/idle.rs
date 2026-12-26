@@ -94,10 +94,22 @@ pub fn window(wanted: u64) -> u64 {
     }
 }
 
+/// How often each CPU was rung, for the kernel tests.
+#[cfg(feature = "ktest")]
+pub static RUNG: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+
 /// Tells CPU `to` that commands wait in its queues: the bell, and the SGI
 /// unless `to` is in the window of its poll. The place of every SGI_CMD to
 /// another CPU (cmd::flush, cleanup, qsbr::kick).
 pub fn ring(to: usize) {
+    #[cfg(feature = "ktest")]
+    {
+        RUNG[to].fetch_add(1, Ordering::Relaxed);
+        // A test hangs an item on the queue of a CPU the machine has not.
+        if to >= crate::smp::cpus() {
+            return;
+        }
+    }
     if !on() {
         crate::stamps::sgi_sent(to, true);
         return gic::send_sgi(to, SGI_CMD);

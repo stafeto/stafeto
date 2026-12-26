@@ -88,7 +88,18 @@ def model():
     grace = replace(grace, "self.epoch.load(Ordering::SeqCst), Ordering::SeqCst",
                     "self.epoch.load(Ordering::SeqCst), if cfg!(feature=\"break-model-mark\") "
                     "{ Ordering::Relaxed } else { Ordering::SeqCst }")
-    return flags + ring + bell + "pub mod qsbr { use super::*;\n" + grace + "}\nuse qsbr::Grace;\n"
+    upcall = (ROOT / "kcore/src/upcall.rs").read_text()
+    pending = between(upcall, "// begin: pending", "// end: pending")
+    pending = replace(pending, "!pending.swap(true, Ordering::AcqRel)",
+                      'if cfg!(feature="break-model-ask") { '
+                      'let up = pending.load(Ordering::Acquire); '
+                      'pending.store(true, Ordering::Release); !up } else { '
+                      '!pending.swap(true, Ordering::AcqRel) }')
+    pending = replace(pending, "pending.swap(false, Ordering::AcqRel);",
+                      'if cfg!(feature="break-model-settle") { '
+                      'pending.store(false, Ordering::Release); } else { '
+                      'pending.swap(false, Ordering::AcqRel); }')
+    return flags + pending + ring + bell + "pub mod qsbr { use super::*;\n" + grace + "}\nuse qsbr::Grace;\n"
 
 
 def main():
@@ -109,7 +120,9 @@ def main():
                 ("chain", "chain_carries_head", full), ("repost", "repost_after_take", full),
                 ("bell", "idle_wake", None), ("publish", "bell_publishes_command", None),
                 ("post", "racing_flags", None), ("take", "racing_flags", None),
-                ("grace", "grace_period", None), ("mark", "grace_period", None)]:
+                ("grace", "grace_period", None), ("mark", "grace_period", None),
+                ("settle", "request_beside_an_entry", None),
+                ("ask", "request_leaves_its_interrupt_owed", None)]:
             result = subprocess.run(cmd + ["--features", "break-model-" + feature, "--",
                                            "--exact", test], cwd=ROOT, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

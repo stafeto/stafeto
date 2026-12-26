@@ -62,6 +62,36 @@ pub fn validate_context(
     Ok(())
 }
 
+// The protocol of `pending` between the CPU of the thread and a requester on
+// another, modelled by tools/interleave.py from here to its end mark. Every
+// change of a live request is a swap, so each reads the last one and what its
+// writer wrote before it is visible after it.
+// begin: pending
+/// Raises `pending`. True when it was down: this caller owes the CPU of the
+/// thread its interrupt. A flag that was up is looked at on the thread's way
+/// to EL0, and the entry that lowers it reads what this caller wrote.
+#[inline(always)]
+fn raise_pending(pending: &AtomicBool) -> bool {
+    !pending.swap(true, Ordering::AcqRel)
+}
+/// Lowers `pending` for the entry that comes now: what every requester wrote
+/// before it raised the flag is visible to the entry.
+#[inline(always)]
+fn settle_pending(pending: &AtomicBool) {
+    pending.swap(false, Ordering::AcqRel);
+}
+// end: pending
+
+/// What a request for the entry found (`State::request`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    /// The entry is open: a send or receive of the thread ends now.
+    pub open: bool,
+    /// The request raised `pending`: the CPU of the thread gets its
+    /// interrupt from this caller.
+    pub first: bool,
+}
+
 /// The state of the one entry of a thread. Everything above this single
 /// lane lives at EL0 (`rt`, relibc): the order of several handlers, nesting
 /// and the reset after a long jump (design note "what cannot move out").
@@ -223,14 +253,17 @@ impl State {
     fn set_masked(&self, value: bool) {
         self.masked.store(value, Ordering::Relaxed);
     }
-    /// Return whether an existing IPC wait should be interrupted now. Read
-    /// by a CPU other than the thread's own, under OBJ.
-    pub fn request(&mut self) -> Result<bool, Error> {
+    /// Asks for the entry. Read by a CPU other than the thread's own, under
+    /// OBJ.
+    pub fn request(&mut self) -> Result<Request, Error> {
         if self.entry == 0 {
             return Err(Error::BadState);
         }
-        self.pending.store(true, Ordering::Release);
-        Ok(!self.is_masked())
+        let first = raise_pending(&self.pending);
+        Ok(Request {
+            open: !self.is_masked(),
+            first,
+        })
     }
     /// `thread_upcall_control` with the parsed operation of x0 and the
     /// arguments x1 and x2.
@@ -372,7 +405,7 @@ impl State {
         }
         self.esr = esr;
         self.far = far;
-        self.pending.store(true, Ordering::Release);
+        raise_pending(&self.pending);
         self.faulted = true;
         true
     }
@@ -402,7 +435,7 @@ impl State {
             return None;
         }
         self.set_masked(true);
-        self.pending.store(false, Ordering::Release);
+        settle_pending(&self.pending);
         self.entering = true;
         self.pc = pc;
         self.flags = flags;
@@ -479,7 +512,11 @@ mod tests {
         let mut state = State::new();
         assert!(!state.deliverable(), "no entry, no request");
         state.bind(0x1000).unwrap();
-        assert_eq!(state.request(), Ok(false), "bound entries start shut");
+        assert_eq!(
+            state.request().map(|r| r.open),
+            Ok(false),
+            "bound entries start shut"
+        );
         assert!(!state.deliverable(), "a shut entry holds the request");
         state.control_basic(ENABLE).unwrap();
         assert!(state.deliverable(), "an open entry takes it now");
@@ -538,7 +575,7 @@ mod tests {
         state.depth = u32::MAX - 1;
         for _ in 0..3 {
             state.control(ENABLE, 0, 0).unwrap();
-            assert_eq!(state.request(), Ok(true));
+            assert_eq!(state.request().map(|r| r.open), Ok(true));
             assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
             assert_eq!(state.control(TAKE, 0, 0), Ok(Reply::new([1, 0x2000, 0, 0])));
             // The handler jumps out: the thread unmasks with no return.
@@ -553,7 +590,7 @@ mod tests {
         let mut state = State::new();
         assert_eq!(state.request(), Err(Error::BadState));
         state.bind(0x1000).unwrap();
-        assert_eq!(state.request(), Ok(false));
+        assert_eq!(state.request().map(|r| r.open), Ok(false));
         assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(ENABLE, 0, 0).unwrap();
         assert_eq!(state.prepare(0x2000, 0, 0, || true), None);
@@ -630,7 +667,7 @@ mod tests {
         state.control(ENABLE, 0, 0).unwrap();
         state.control(DEFER, 0, 0).unwrap();
         state.control(DEFER, 0, 0).unwrap();
-        assert_eq!(state.request(), Ok(true));
+        assert_eq!(state.request().map(|r| r.open), Ok(true));
         assert!(state.interrupt_wait());
         assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();
@@ -651,7 +688,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         assert_eq!(state.control(RESUME, 0, 0), Err(Error::BadState));
         state.control(DEFER, 0, 0).unwrap();
-        assert_eq!(state.request(), Ok(false));
+        assert_eq!(state.request().map(|r| r.open), Ok(false));
         assert!(!state.interrupt_wait());
         state.control(RESUME, 0, 0).unwrap();
         assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
@@ -702,7 +739,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         assert_eq!(state.control(MASK, 0, 0), Ok(Reply::new([1, 0, 0])));
         state.control(ENABLE, 0, 0).unwrap();
-        assert_eq!(state.request(), Ok(true));
+        assert_eq!(state.request().map(|r| r.open), Ok(true));
         assert!(state.interrupt_wait());
         assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();

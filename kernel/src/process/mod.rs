@@ -920,6 +920,19 @@ pub fn retain(process: NonNull<Process>) {
     unsafe { refs(process) }.retain();
 }
 
+/// `cleanup::displace` of the item of `process`.
+///
+/// # Safety
+/// As for `cleanup::displace`.
+#[cfg(feature = "ktest")]
+pub unsafe fn displace_cleanup(process: NonNull<Process>, to: usize) {
+    // SAFETY: the caller's promise; only the item's address is taken.
+    unsafe {
+        let item = NonNull::new_unchecked(&raw mut (*process.as_ptr()).cleanup);
+        cleanup::displace(item, to);
+    }
+}
+
 /// Drops a reference; the last one queues the process for cleanup at
 /// `cause`, the level of the cleanup this release starts (spec 7.7): a
 /// process that lives ends, killed, and its teardown begins; a shell goes

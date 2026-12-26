@@ -114,6 +114,32 @@ fn spin_lock_queue(block: &'static CpuBlock, spinning: bool) -> QueueGuard {
     }
 }
 
+/// Moves a queued item to the head of the queue of CPU `to`, at its level,
+/// for the test of the interrupts a raise sends.
+///
+/// # Safety
+/// `item` is alive and queued, and no other CPU runs its portion.
+#[cfg(feature = "ktest")]
+pub unsafe fn displace(item: NonNull<Item>, to: usize) {
+    let mut q = lock_queue(cpu::block(Item::cpu(item)));
+    // SAFETY: the caller's promise; the link is touched under its queue's
+    // lock.
+    let level = unsafe { (*item.as_ptr()).link.level() };
+    // SAFETY: as above.
+    unsafe { q.items.remove(item) };
+    q.len -= 1;
+    drop(q);
+    let mut q = lock_queue(cpu::block(to));
+    // SAFETY: as above; the item is in no queue.
+    unsafe {
+        let i = &mut *item.as_ptr();
+        i.link.set_owner(to as u8);
+        i.link.set_level(level);
+        q.items.push_head(item);
+    }
+    q.len += 1;
+}
+
 /// The queue of the CPU that runs this.
 fn lock_own_queue() -> QueueGuard {
     lock_queue(cpu::this())
@@ -274,13 +300,16 @@ unsafe fn lift(item: NonNull<Item>, level: u8, level_too: bool) {
             return;
         }
         let own = (*link).level();
-        let raised = own < level || level_too && own == level;
-        if raised {
+        let rose = own < level;
+        let moved = rose || level_too && own == level;
+        if moved {
             q.items.remove(item);
             (*link).set_level(level);
             q.items.push_head(item);
         }
-        raised
+        // The owner decides by the levels: it looks again for a level that
+        // rose.
+        rose || moved && cfg!(feature = "break-ring-equal-level")
     };
     drop(q);
     if raised && at != cpu::this().index() {
