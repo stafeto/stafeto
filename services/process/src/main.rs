@@ -4655,6 +4655,9 @@ impl Processes {
         if exec {
             self.abort_load(index, Status::from_code(proto_process::AGAIN));
         }
+        if let Some(record) = self.records.get_mut(index) {
+            record.stop_at_image = false;
+        }
         Answer::Status(Status::Ok)
     }
 
@@ -4942,7 +4945,19 @@ impl Processes {
         #[cfg(not(feature = "image-probe"))]
         self.loaders.free(child);
         self.generations.invalidate(child);
+        #[cfg(feature = "debug")]
+        let reported = self.records.get(child).is_some_and(|r| r.deferred_stop);
         self.apply_deferred_stop(child);
+        #[cfg(feature = "debug")]
+        match posix_process_service::debug::at_image(&mut self.records, child, reported) {
+            posix_process_service::debug::AtImage::Stop => {
+                self.stop_process(child, proto_process::SIGSTOP)
+            }
+            posix_process_service::debug::AtImage::Report(signal) => {
+                self.child_report(child, Some(signal))
+            }
+            posix_process_service::debug::AtImage::Nothing => {}
+        }
         Answer::Reply(handles)
     }
 
@@ -5306,6 +5321,19 @@ impl Service<0> for Processes {
         }
         if method == Method::TakeRoot as u16 {
             return self.take_root(r);
+        }
+        if method == Method::StopAtImage as u16 {
+            #[cfg(feature = "debug")]
+            {
+                if r.body().finish().is_err() || !r.handles.is_empty() {
+                    return Answer::Status(Status::BadSize);
+                }
+                let record = self.records.get_mut(index).expect("the requester");
+                record.stop_at_image = true;
+                return Answer::Status(Status::Ok);
+            }
+            #[cfg(not(feature = "debug"))]
+            return refuse(proto_process::INVALID);
         }
         if method == Method::Debug as u16 {
             #[cfg(feature = "debug")]

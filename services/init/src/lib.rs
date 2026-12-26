@@ -28,6 +28,7 @@ pub mod shutdown;
 pub mod silent;
 pub mod ssh_key;
 pub mod stamps;
+pub mod status;
 pub mod table;
 pub mod waits;
 pub mod watch;

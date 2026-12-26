@@ -11,6 +11,11 @@ description = "Waits by address, critical sections and the layer's lock of the R
 test = false
 bench = false
 
+[features]
+# Deliberate break (`cargo xtask posix-threads-break-lock-hook`): the waits and wakes of the
+# layer's own words ask which mappings are shared.
+break-lock-hook = []
+
 [dependencies]
 abi = { path = "../abi" }
 posix-thread = { path = "../posix-thread" }

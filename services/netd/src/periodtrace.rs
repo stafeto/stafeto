@@ -72,6 +72,8 @@ struct Open {
     ran_out: bool,
     pending_max: u64,
     wait_max_ns: u64,
+    /// The steps of each wake class (`WAKE_NAMES`).
+    wakes: [u32; WAKES],
 }
 
 /// The accumulator the switch thread keeps: the open period and the overruns seen.
@@ -96,6 +98,7 @@ impl Acc {
                 ran_out: false,
                 pending_max: 0,
                 wait_max_ns: 0,
+                wakes: [0; WAKES],
             },
             seen_overruns: None,
         }
@@ -113,6 +116,7 @@ impl Acc {
         let idle = n.work == 0 && n.entries == 0;
         let o = &mut self.open;
         o.steps += 1;
+        o.wakes[(n.wake as usize).min(WAKES - 1)] += 1;
         o.own_ns += n.own_ns;
         o.consumers_ns += n.consumers_ns;
         o.entries += n.entries;
@@ -159,6 +163,8 @@ pub struct Recorder {
     /// The pending replenishments at the run-out, by count, and with four pending a wait over T.
     out_pending: [AtomicU32; PENDING],
     out_full_and_waited: AtomicU32,
+    /// The steps of the run-out periods by wake class.
+    out_wakes: [AtomicU32; WAKES],
     /// The periods with no run-out: their sum of own time and their count of steps.
     ok_periods: AtomicU32,
     ok_own_ns: AtomicU64,
@@ -193,6 +199,7 @@ impl Recorder {
             out_wait_over: AtomicU32::new(0),
             out_pending: zeros!(AtomicU32, PENDING),
             out_full_and_waited: AtomicU32::new(0),
+            out_wakes: zeros!(AtomicU32, WAKES),
             ok_periods: AtomicU32::new(0),
             ok_own_ns: AtomicU64::new(0),
             ok_steps: AtomicU32::new(0),
@@ -234,6 +241,9 @@ impl Recorder {
                 .fetch_add(o.idle_own_ns, Ordering::Relaxed);
             self.out_steps.fetch_add(o.steps, Ordering::Relaxed);
             self.out_idle_steps.fetch_add(o.idle, Ordering::Relaxed);
+            for (sum, n) in self.out_wakes.iter().zip(o.wakes) {
+                sum.fetch_add(n, Ordering::Relaxed);
+            }
             let c = self.c_ns.load(Ordering::Relaxed);
             if o.own_ns < c {
                 self.out_below_c.fetch_add(1, Ordering::Relaxed);
@@ -298,6 +308,11 @@ impl Recorder {
             take(&self.out_wait_over),
             core::array::from_fn::<u32, PENDING, _>(|i| take(&self.out_pending[i])),
             take(&self.out_full_and_waited)
+        ));
+        // The order of `WAKE_NAMES`.
+        emit(format_args!(
+            "runout wakes cont/timer/irq/tx/rx/back/other/unlabeled {:?}",
+            core::array::from_fn::<u32, WAKES, _>(|i| take(&self.out_wakes[i]))
         ));
         emit(format_args!(
             "other periods: steps {ok_steps} own {} us",
@@ -457,6 +472,12 @@ mod tests {
                 .contains("more than 2 idle steps 1, after the share 1"),
             "{}",
             lines.get(5)
+        );
+        // The four steps of the run-out period came by the timer (`note`).
+        assert!(
+            lines.get(8).ends_with("[0, 4, 0, 0, 0, 0, 0, 0]"),
+            "{}",
+            lines.get(8)
         );
         // Own time 600 us in the run-out period is above c: not counted as below it.
         assert!(lines.get(7).contains("own below c 0"), "{}", lines.get(7));

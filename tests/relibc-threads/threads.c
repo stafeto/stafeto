@@ -175,7 +175,12 @@ static void exits_under_signals(void) {
     if (value != (void *)77L) FAIL("joined a freed TCB: value %p", value);
     CHECK(pthread_join(second, &value) == 0 && value == (void *)78L);
     CHECK(pthread_join(third, &value) == 0 && value == (void *)79L);
-    CHECK(usr1 >= 20 * 2 * 20);
+    /* On one CPU the target runs at each yield, so each send of the first two loops is handled by
+     * itself. A target on a CPU of its own takes signals that are pending together as one. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) == 1)
+        CHECK(usr1 >= 20 * 2 * 20);
+    else
+        CHECK(usr1 > 0);
     printf("relibc-threads: joinable and detached threads end under signals, %d handled\n", usr1);
 }
 
@@ -461,10 +466,12 @@ static void leave_sigwait(void) {
     printf("relibc-threads: siglongjmp out of sigwait leaves no window and no wait behind\n");
 }
 
+static int settled_places(void);
+
 /* I: threads detached after their end give back their places. */
 static void detach_after_end(void) {
-    relibc_threads_collect();
-    int base = relibc_threads_places();
+    /* A thread of an earlier step may still end on another CPU. */
+    int base = settled_places();
     for (int i = 0; i < 100; i++) {
         pthread_t thread;
         CHECK(pthread_create(&thread, &small, returns, NULL) == 0);
@@ -497,8 +504,9 @@ static void *reads_clock(void *arg) {
         long seconds, nanos;
         long generation = relibc_threads_realtime(&seconds, &nanos);
         CHECK(generation >= 0);
-        /* Set number k puts the calendar at k * 10^6 s. */
-        if (seconds / 1000000 != generation) torn++;
+        /* Set number k puts the calendar at k * 10^6 s. Before the first one (generation 0,
+         * which a reader on a CPU of its own sees) the calendar is that of the boot. */
+        if (generation != 0 && seconds / 1000000 != generation) torn++;
         reads++;
     }
     return NULL;
@@ -519,9 +527,14 @@ static void clock_page(void) {
     CHECK(pthread_join(reader, NULL) == 0);
     if (torn != 0) FAIL("%ld of %ld reads of the clock page were torn", torn, reads);
     struct timespec now;
-    unsigned long before = relibc_threads_calls();
-    for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
-    unsigned long calls = relibc_threads_calls() - before;
+    /* The count is the process's: the reader above may still be in the calls of its end on
+     * another CPU when its joiner goes on, so a batch with none is looked for. */
+    unsigned long calls = 1;
+    for (int batch = 0; batch < 5 && calls != 0; batch++) {
+        unsigned long before = relibc_threads_calls();
+        for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
+        calls = relibc_threads_calls() - before;
+    }
     CHECK(now.tv_sec / 1000000 == SETTINGS);
     if (calls != 0) FAIL("1000 reads of CLOCK_REALTIME made %lu kernel calls", calls);
     printf("relibc-threads: %ld reads of the clock page during %d settings, none torn; no kernel call to read\n",
