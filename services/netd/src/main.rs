@@ -335,7 +335,7 @@ fn stats(r: &mut Request<'_>) -> Answer {
     let [listen, established, syn_received, close_wait, time_wait] =
         netd::census::CONNECTIONS.total();
     let stats = proto_net::Stats {
-        connections: Some(proto_net::Connections {
+        connections: proto_net::Connections {
             listen,
             established,
             syn_received,
@@ -345,7 +345,7 @@ fn stats(r: &mut Request<'_>) -> Answer {
                 .stats
                 .flows
                 .load(core::sync::atomic::Ordering::Relaxed),
-        }),
+        },
         present,
         start_ns,
         rx_bytes: t.rx_bytes,
