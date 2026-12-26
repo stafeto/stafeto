@@ -17,7 +17,7 @@ bench = false
 posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-crt = { path = "../../lib/posix-crt" }
 posix-sync = { path = "../../lib/posix-sync" }
-rt = { path = "../../lib/rt", features = ["count-calls"] }
+rt = { path = "../../lib/rt", features = ["count-calls", "check-retries"] }
 
 [features]
 # The layer's `start` waits for the new thread to set itself up (the creator

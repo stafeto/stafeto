@@ -48,8 +48,11 @@ pub const UNKNOWN_ERROR: u64 = u64::MAX;
 
 /// The fraction bits of `RATE` and `SLEW_RATE`: a rate of `r` adds `r / 2^48` ns a ns.
 pub const RATE_SHIFT: u32 = 48;
-/// The most either rate has: 500 parts in a million.
+/// The most `RATE` and the slew of a one-time correction have: 500 parts in a million.
 pub const RATE_LIMIT: i64 = (500 * (1_i64 << RATE_SHIFT)) / 1_000_000;
+/// The most `SLEW_RATE` of a phase offset of the loop has: one part in eight, the largest
+/// offset (500 ms) spread over the shortest time of the loop (4 s).
+pub const SLEW_LIMIT: i64 = (1_i64 << RATE_SHIFT) / 8;
 
 /// The time of a publication's promise: the new place is visible before `now + PUBLISH_WINDOW`.
 pub const PUBLISH_WINDOW: u64 = 1_000_000;
@@ -97,8 +100,8 @@ impl Anchor {
             return Some(0);
         }
         let ahead = value.checked_sub(self.value_ns)?;
-        // The rates together stay within 1/500: dt lies within that of `ahead`.
-        let slack = ahead / 400 + 2;
+        // The rates together stay within 1/8 + 1/2000: dt lies within `ahead / 4` of `ahead`.
+        let slack = ahead / 4 + 2;
         let top = i128::from(u64::MAX - self.monotonic_ns);
         let (mut low, mut high) = (
             (ahead - slack).clamp(0, top),
@@ -107,7 +110,7 @@ impl Anchor {
         if self.advance(high as u64) < ahead {
             return None;
         }
-        // At most 63 halvings of a window of `ahead / 200`.
+        // At most 64 halvings of a window of `ahead / 2`.
         while low < high {
             let middle = low + (high - low) / 2;
             if self.advance(middle as u64) >= ahead {

@@ -5,9 +5,107 @@
 //! and the process service built with the feature `debug`, which opens debug
 //! sessions. No other image holds either (`keep_to_the_debug_image`).
 //!
-//! `cargo xtask debug-image` builds it.
+//! `cargo xtask debug-image` builds it, and `cargo xtask debug-run` boots it in
+//! QEMU. SSH takes the public key named with `--key`; the image holds no key of
+//! anyone's else.
 
+use std::path::{Path, PathBuf};
+
+use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, ImageProgram, write_boot_image};
+
+/// The port of this machine that `debug-run` forwards to the guest's SSH.
+const SSH_PORT: u16 = 2222;
+const USAGE: &str = "debug-image [--key FILE] | debug-run [--key FILE] [--ssh PORT] \
+                     [--serial PORT]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Options {
+    key: Option<PathBuf>,
+    ssh: Option<u16>,
+    serial: Option<u16>,
+}
+
+fn options(args: &[String], run: bool) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let value = words.next().ok_or(USAGE)?;
+        let port = || value.parse().map_err(|_| format!("no port: {value:?}"));
+        match word.as_str() {
+            "--key" => options.key = Some(value.into()),
+            "--ssh" if run => options.ssh = Some(port()?),
+            "--serial" if run => options.serial = Some(port()?),
+            _ => return Err(USAGE.to_owned()),
+        }
+    }
+    Ok(options)
+}
+
+/// The line of a public key file, as the boot script of the image writes it.
+fn key_line(text: &str) -> Result<String, String> {
+    let line = text.trim();
+    let kind = line.split(' ').next().unwrap_or_default();
+    if !kind.starts_with("ssh-") || line.contains(['\n', '\'']) {
+        return Err("not the line of a public key of SSH".to_owned());
+    }
+    Ok(line.to_owned())
+}
+
+/// Builds the image with `key` for SSH, when one is given.
+fn build(key: Option<&Path>) -> Result<PathBuf, String> {
+    crate::local_relibc::refuse()?;
+    match key {
+        Some(file) => {
+            let text =
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+            crate::net_ssh::set_key(key_line(&text)?)?;
+        }
+        None => println!("no --key: SSH of this image lets nobody in, the console does"),
+    }
+    // A fresh checkout has none of the parts of the image yet.
+    crate::busybox_build()?;
+    crate::nano_build()?;
+    crate::net_build()?;
+    crate::relibc()?;
+    write_boot_image(IMAGE, programs(), BOOT_PROFILE)
+}
+
+/// `cargo xtask debug-run`: the debug image in QEMU with SSH on a port of
+/// this machine. The console is this terminal (Ctrl-A X quits), or with
+/// `--serial` a port of TCP, as the serial line of a device.
+pub fn run(args: &[String]) -> Result<(), String> {
+    let options = options(args, true)?;
+    let kernel = crate::probe_kernel(programs())?;
+    let image = build(options.key.as_deref())?;
+    let machine = &qemu::VIRT;
+    let ssh = options.ssh.unwrap_or(SSH_PORT);
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::net_on(
+        machine,
+        &[Forward {
+            proto: Proto::Tcp,
+            host: ssh,
+            guest: 22,
+        }],
+    ));
+    println!("SSH of the guest: ssh -p {ssh} user@127.0.0.1");
+    match options.serial {
+        Some(port) => {
+            println!("serial line of the guest: 127.0.0.1:{port}; it boots when you connect");
+            cmd.args(["-display", "none", "-monitor", "none", "-serial"]);
+            cmd.arg(format!("tcp:127.0.0.1:{port},server=on,wait=on"));
+        }
+        None => {
+            cmd.arg("-nographic");
+        }
+    }
+    let status = cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("QEMU ended with {status}"))
+}
 
 /// The name of the image.
 pub const IMAGE: &str = "boot-debug.img";
@@ -52,9 +150,8 @@ pub fn keep_to_the_debug_image(name: &str, programs: &[ImageProgram]) -> Result<
     Ok(())
 }
 
-pub fn command() -> Result<(), String> {
-    crate::local_relibc::refuse()?;
-    let image = write_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
+pub fn command(args: &[String]) -> Result<(), String> {
+    let image = build(options(args, false)?.key.as_deref())?;
     println!("image: {}", image.display());
     Ok(())
 }
@@ -62,6 +159,22 @@ pub fn command() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_of_the_two_commands() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let run = options(&words("--key k.pub --ssh 23 --serial 4000"), true).unwrap();
+        assert_eq!(run.key, Some("k.pub".into()));
+        assert_eq!((run.ssh, run.serial), (Some(23), Some(4000)));
+        assert!(options(&words("--ssh 23"), false).is_err());
+        assert!(options(&words("--key"), true).is_err());
+        assert_eq!(
+            key_line("ssh-ed25519 AAAA me@host\n").as_deref(),
+            Ok("ssh-ed25519 AAAA me@host")
+        );
+        assert!(key_line("ssh-ed25519 AAAA 'me'").is_err());
+        assert!(key_line("no public key").is_err());
+    }
 
     /// The writer of boot images itself, asked for the programs of the debug
     /// image under another name: it refuses before it builds anything.
