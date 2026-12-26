@@ -682,10 +682,14 @@ unsafe fn live_payer(k: &Locked<'_>, t: NonNull<Thread>) -> Option<(NonNull<Thre
 /// of its channel, whose sender takes the payment over, or the sender's own
 /// when the head is a notification. With neither, the level goes and so do
 /// the ticks lent for it, so a level nobody pays for lasts one period at
-/// most. Two cases drop a level that a sender still waits behind, until the
+/// most. Three cases drop a level that a sender still waits behind, until the
 /// next event of the queue: the client of a request ended and the senders
-/// left had queued before the request was accepted, or a notification stands
-/// at the head when the payer goes. O(1).
+/// left had queued before the request was accepted; a notification stands
+/// at the head when the payer goes; or the holder made a send of its own,
+/// after which the word names the thread that serves it (`served_by`), so
+/// the sender named for a request is lost, one that queues during that wait
+/// is not recorded, and a holder of a notification stops being one. The holder
+/// gets its own budget each period all the same. O(1).
 ///
 /// # Safety
 /// `t` is alive and of this CPU; `k` is the locked scheduler, under OBJ.
@@ -1299,22 +1303,28 @@ unsafe fn queue_holder(
         // command BOOST of another CPU's holder drops for the larger (the
         // remote path does not look at levels), does not take the payer over.
         // A holder in a send of its own uses the word for the thread that
-        // serves it (`served_by`).
+        // serves it (`served_by`). The level kept is cut to the holder's
+        // ceiling, so the cut level of the sender is compared with it: a
+        // holder of this CPU whose kept level is below that has nobody named
+        // above the sender, which takes the payment with no look at the one
+        // named. A holder with a command BOOST still on its way keeps its old
+        // level until the command is served, and a sender in the middle may
+        // be named until the next review.
+        let local = sched::is_local(server);
+        let cut = level.min(ceiling(server));
         #[cfg(not(feature = "break-notice-payer-none"))]
         if (cfg!(feature = "break-payer-over-serving")
             || !matches!((*server.as_ptr()).waits, Some(Wait::Reply(_))))
             && (!cfg!(feature = "break-request-holder-no-payer")
                 || is_notice((*server.as_ptr()).boost_token))
-            // A sender above the level that is kept is above the one named:
-            // it takes over with no look at that one.
-            && (sched::is_local(server) && server.as_ref().sched.client() < level
+            && (local && server.as_ref().sched.client() < cut
                 || !live_payer(k, server)
                     .is_some_and(|(p, _)| p != t && p.as_ref().priority() >= level))
         {
             thread::set_payer(server, t);
         }
-        if sched::is_local(server)
-            && (server.as_ref().sched.client() >= level.min(ceiling(server))
+        if local
+            && (server.as_ref().sched.client() >= cut
                 // The break: the level is left only with a holder that has
                 // no budget left at this moment.
                 || cfg!(feature = "break-queue-expect-demoted-only")

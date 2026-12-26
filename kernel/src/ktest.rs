@@ -1248,6 +1248,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_sender_pays_for_a_holder_of_another_cpu,
     ),
     (
+        "a_lower_sender_does_not_take_the_payment_under_a_ceiling",
+        calls::a_lower_sender_does_not_take_the_payment_under_a_ceiling,
+    ),
+    (
         "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
         calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
     ),
@@ -1344,7 +1348,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 17 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 18 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1404,6 +1408,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "budget_chain_firing_is_measured",
             calls::budget_chain_firing_is_measured(boot),
+        );
+        report(
+            "budget_review_chain_firing_is_measured",
+            calls::budget_review_chain_firing_is_measured(boot),
         );
         report(
             "drain_sections_weigh_their_threads",

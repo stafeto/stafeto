@@ -1980,7 +1980,7 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 27] = [
+const ICOUNT_TESTS: [&str; 28] = [
     "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
@@ -1989,6 +1989,7 @@ const ICOUNT_TESTS: [&str; 27] = [
     "timer_firing_is_measured",
     "budget_firing_is_measured",
     "budget_chain_firing_is_measured",
+    "budget_review_chain_firing_is_measured",
     "budget_reply_chain_firing_is_measured",
     "lift_walks_are_measured",
     "budget_notice_firing_is_measured",

@@ -13461,13 +13461,24 @@ fn with_holder_at(
     fire: u8,
     body: impl FnOnce(&Holder, &mut [Option<NonNull<Thread>>; 3]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
+    with_holder_under(CEILING, budgets, server_c, fire, body)
+}
+
+/// `with_holder_at` with a service whose ceiling is `ceiling`.
+fn with_holder_under(
+    ceiling: u8,
+    budgets: bool,
+    server_c: u64,
+    fire: u8,
+    body: impl FnOnce(&Holder, &mut [Option<NonNull<Thread>>; 3]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let counts = (
         process::in_use(),
         thread::in_use(),
         channel::in_use(),
         crate::budget::in_use(),
     );
-    let made = [0; 2].map(|_| process::create_root(QUOTA, 16, CEILING));
+    let made = [ceiling, CEILING].map(|c| process::create_root(QUOTA, 16, c));
     let mut held: Option<Holder> = None;
     let mut others = [None; 3];
     let result = match made {
@@ -16282,6 +16293,24 @@ pub fn a_sender_pays_for_a_holder_of_another_cpu(_: &Boot) -> Result<(), &'stati
     })
 }
 
+/// A holder under a ceiling of 30 keeps senders at 50 and at 40 at that
+/// level: the one at 50 stays named to pay.
+pub fn a_lower_sender_does_not_take_the_payment_under_a_ceiling(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_under(30, true, WHOLE_C, 20, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 50)?);
+        h.queue(t2)?;
+        check(kept_level(h) == 30, "the level was not cut to the ceiling")?;
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        h.queue(t3)?;
+        check(
+            thread::payer(h.r) == Some(thread::index(t2)),
+            "a lower sender took the payment from a higher one",
+        )
+    })
+}
+
 /// The reply of the first half of `reply_receive` ends the boost while a
 /// sender at 40 queues and the holder still has its budget: the holder takes
 /// that level when its budget ends between the halves.
@@ -16448,9 +16477,12 @@ impl Chains {
         };
         let result = body(&mut all);
         for t in all.threads.iter().rev().flatten() {
-            // SAFETY: the test's reference goes, and the kernel's first.
+            // SAFETY: the test's reference goes, and the kernel's first; a
+            // thread that ended already is left alone.
             unsafe {
-                sched::exit(*t, CAUSE);
+                if !matches!(t.as_ref().sched.state(), State::Dead) {
+                    sched::exit(*t, CAUSE);
+                }
                 thread::release(*t, CAUSE);
             }
         }
@@ -16608,6 +16640,21 @@ impl Chains {
 /// the ticks of the first portion.
 #[cfg(feature = "icount")]
 pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    chain_firing(false)
+}
+
+/// The same firing with the longest review of the level that a client keeps
+/// (`channel::review_level`): each replenished client also holds a request
+/// whose client ended, one queued sender is named to pay, and another at the
+/// head of its channel takes the payment over. `budget review chain firing
+/// ticks: first=N`.
+#[cfg(feature = "icount")]
+pub fn budget_review_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    chain_firing(true)
+}
+
+#[cfg(feature = "icount")]
+fn chain_firing(holds: bool) -> Result<(), &'static str> {
     const LEVEL: u8 = 40;
     // The units a portion has left beside the lift of the budget.
     const PLAIN: usize = timers::FIRE_PORTION - kcore::timer::LIFT_WEIGHT;
@@ -16637,6 +16684,7 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         for c in plain.into_iter().flatten() {
             held_timer(w.client, c, LEVEL, early)?;
         }
+        let mut holders = [None; WOKEN];
         for chain in 0..WOKEN {
             let t = w.made(w.client, LEVEL)?;
             w.budget(
@@ -16644,8 +16692,33 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
                 t,
                 Some((places[chain].ok_or("no place")?, chain as u64)),
             )?;
+            // What `t` holds before it runs out: the request of a client, a
+            // sender that queued before it was taken, and one that queued
+            // after and is named to pay.
+            let held = if holds {
+                let own = owned_channel(w.client)?;
+                let asks = w.running(w.client, 12)?;
+                Chains::send(asks, own)?;
+                let head = w.running(w.client, 10)?;
+                Chains::send(head, own)?;
+                Some((own, asks, head))
+            } else {
+                None
+            };
             thread::start(t).map_err(|_| "a thread did not start")?;
             pick(t)?;
+            if let Some((own, asks, head)) = held {
+                channel::receive(t, own, false).map_err(|_| "no request was taken")?;
+                Chains::block();
+                let named = w.running(w.client, 10)?;
+                Chains::send(named, own)?;
+                // SAFETY: the thread waits, in no queue.
+                sched::locked(|k| unsafe { k.s.wake(t, timer::now()) });
+                pick(t)?;
+                // SAFETY: the test holds the thread, and its reference stays.
+                unsafe { sched::exit(asks, CAUSE) };
+                holders[chain] = Some((t, head));
+            }
             Chains::spend(t)?;
             Chains::send(t, channels[chain].ok_or("no channel")?)?;
         }
@@ -16658,7 +16731,17 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
         cleanup::drain();
-        kprintln!("budget chain firing ticks: first={took}");
+        if holds {
+            kprintln!("budget review chain firing ticks: first={took}");
+        } else {
+            kprintln!("budget chain firing ticks: first={took}");
+        }
+        let reviewed = holders.iter().flatten().any(|(t, head)| {
+            // SAFETY: the test holds the thread.
+            unsafe { t.as_ref() }.sched.client() == 10
+                && thread::payer(*t) == Some(thread::index(*head))
+        });
+        check(reviewed == holds, "the firing did not review a kept level")?;
         for s in servers.iter().flatten() {
             check(level_of(*s) == LEVEL, "a server of a chain was not lifted")?;
         }
