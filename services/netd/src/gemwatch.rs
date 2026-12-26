@@ -289,9 +289,13 @@ const ASK_STEP_NS: u64 = 1_000_000_000;
 /// gateway, no address, or a peer that answers nothing there is no evidence of a fault.
 pub const UNPROVEN_NS: u64 = 60_000_000_000;
 /// The least time between two restarts for silence, doubled after each up to `SILENCE_MAX_NS`;
-/// a frame received brings the least back.
+/// an answered question, or `STEADY_LOOKS` looks in a row with frames taken, brings the least
+/// back. A single frame leaves the grown time as it is.
 pub const SILENCE_GAP_NS: u64 = 60_000_000_000;
 pub const SILENCE_MAX_NS: u64 = 3_600_000_000_000;
+/// The looks in a row with frames taken that show a receiver at work: a busy server asks
+/// nothing, and its next silence starts from the least time again.
+const STEADY_LOOKS: u32 = 10;
 /// A question and its answer: a frame that arrives within this time of a question answers it.
 const ANSWER_NS: u64 = 1_500_000_000;
 
@@ -331,14 +335,18 @@ pub struct RxWatch {
     up: bool,
     /// The last look at which a frame arrived or was taken, or at which the watch began anew.
     heard: u64,
-    /// A look found frames that arrived and none taken.
+    /// A look found frames that arrived and none taken, and none was taken since.
     pending: bool,
+    /// The looks in a row with frames taken.
+    steady: u32,
     /// The questions of the burst going on or done, and the time of the last one.
     asked: u32,
     asked_at: u64,
-    /// A question was answered since the link came up.
+    /// A question was answered since the link came up. Any frame within `ANSWER_NS` of a
+    /// question answers it, one that comes by chance too.
     answered: bool,
-    /// The restarts for silence since a frame arrived, and the time of the last one.
+    /// The restarts for silence in the row that sets the time to the next, and the time of the
+    /// last one.
     restarts: u32,
     restarted_at: Option<u64>,
     /// Questions and answers since the start.
@@ -351,6 +359,7 @@ impl RxWatch {
     pub fn restarted(&mut self, now: u64) {
         self.heard = now;
         self.pending = false;
+        self.steady = 0;
         self.asked = 0;
     }
 
@@ -367,17 +376,27 @@ impl RxWatch {
             if self.asked != 0 && now.saturating_sub(self.asked_at) <= ANSWER_NS {
                 self.answered = true;
                 self.answers += 1;
+                self.restarts = 0;
             }
             self.heard = now;
             self.asked = 0;
+        }
+        self.steady = if seen.taken != 0 { self.steady + 1 } else { 0 };
+        if self.steady >= STEADY_LOOKS {
             self.restarts = 0;
         }
+        // Stuck: frames arrive and none is taken at two looks with no frame taken between
+        // them. The question after a silence brings the second to a ring that stays stuck.
         let room = seen.room || cfg!(feature = "break-gem-rx-room");
-        if seen.taken == 0 && room && self.pending {
+        if seen.taken != 0 || !room {
             self.pending = false;
-            return Rx::Stuck;
+        } else if seen.arrived != 0 {
+            if self.pending {
+                self.pending = false;
+                return Rx::Stuck;
+            }
+            self.pending = true;
         }
-        self.pending = seen.arrived != 0 && seen.taken == 0 && room;
         if seen.arrived != 0 || seen.taken != 0 {
             return Rx::Fine;
         }
@@ -650,8 +669,40 @@ mod tests {
         let mut line = Line::new();
         line.second(1, 1, true, true);
         line.second(5, 0, true, true);
+        line.second(0, 0, true, true);
         assert_eq!(line.stuck, []);
-        assert_eq!(line.second(0, 0, true, true), Rx::Stuck);
+        assert_eq!(line.second(1, 0, true, true), Rx::Stuck);
+    }
+
+    #[test]
+    fn a_frame_counted_a_look_early_is_no_stuck_ring() {
+        // A frame that comes between the two reads of a look, on a nearly quiet network.
+        let mut line = Line::new();
+        for (arrived, taken) in [(1, 1), (0, 1), (1, 0), (0, 0), (0, 0)] {
+            line.second(arrived, taken, true, true);
+        }
+        assert_eq!(line.stuck, []);
+    }
+
+    #[test]
+    fn a_lone_frame_leaves_the_grown_gap_and_steady_traffic_takes_it_back() {
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        for second in 1..2000 {
+            let frame = u64::from(second % 70 == 0);
+            line.second(frame, frame, true, false);
+        }
+        let gaps: Vec<u64> = line.silent.windows(2).map(|p| p[1] - p[0]).collect();
+        assert!(gaps.windows(2).all(|g| g[0] <= g[1]), "{gaps:?}");
+        assert!(gaps.last() >= Some(&480), "{gaps:?}");
+        for _ in 0..STEADY_LOOKS {
+            line.second(1, 1, true, false);
+        }
+        let before = line.silent.len();
+        line.quiet(130, false, false);
+        let after = &line.silent[before..];
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(after[1] - after[0], 60);
     }
 
     #[test]

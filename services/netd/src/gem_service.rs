@@ -458,6 +458,10 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 // The switch thread arms its timer again, or sees that it need not.
                 let _ = sys::notify(&wake_switch, 1);
             }
+            // Read before the counters of the controller: a frame that comes between the two
+            // reads is counted as arrived in this look and as taken in the next.
+            let load = |cell: &AtomicU64| cell.load(Ordering::Relaxed);
+            let taken = load(&gem_switch::WIRE[0]) + load(&gem_switch::WIRE[2]);
             // The registers of the statistics clear on read: this is their one reader.
             let mut arrived = 0;
             if shown != Link::Down {
@@ -472,8 +476,6 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 arrived =
                     u64::from(st.rx_frames) + u64::from(st.errors[12]) + u64::from(st.errors[13]);
             }
-            let load = |cell: &AtomicU64| cell.load(Ordering::Relaxed);
-            let taken = load(&gem_switch::WIRE[0]) + load(&gem_switch::WIRE[2]);
             let restarts =
                 gem_switch::FAULTS.iter().map(load).sum::<u64>() + load(&gem_switch::SILENCES);
             let at = time::ticks_to_ns(time::now());

@@ -191,7 +191,8 @@ fn main(_: u64) -> u64 {
 
 /// The service after its run: it beats for init until init stops it. A stop ends it at once
 /// (the default of `Service::stop`): after its run it touches no register, and the driver of the
-/// controller uses nothing of it.
+/// controller uses nothing of it. Work for this service after its start would have to end after
+/// the driver's: init stops it before.
 struct Stay {
     timer: Handle<Timer>,
     began: u64,
