@@ -13614,6 +13614,19 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    // The kernel's rule for the time of the interrupted code, on the host.
+    caught::host_break(
+        &[
+            "-p",
+            "kcore",
+            "--lib",
+            "--features",
+            "break-entry-skip-once",
+        ],
+        "upcall::tests::the_interrupted_code_has_its_own_time_before_the_next_entry",
+        "preempted before its time: the entry came",
+    )?;
+    println!("relibc-threads breaks: break-entry-skip-once is caught");
     relibc()?;
     const STREAM: &str =
         "relibc-threads: a stream longer than a delivery takes ends with no further send ok";

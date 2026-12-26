@@ -229,6 +229,8 @@ pub fn dispatch(thread: NonNull<Thread>, number: u16) {
         .call_began
         .store(clock::now(), Ordering::Relaxed);
     crate::obj::serving(crate::obj::call_kind(number));
+    // SAFETY: the running thread is alive, and its entry state is its CPU's own.
+    unsafe { (*thread.as_ptr()).upcall.system_call() };
     dispatch_inner(thread, number);
     // The section of the call ended: the bytes of a message it delivered go
     // between the buffers outside OBJ, before anything runs, which

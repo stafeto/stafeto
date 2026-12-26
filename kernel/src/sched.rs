@@ -1223,14 +1223,14 @@ pub fn timer_fired() {
     crate::timer::expire(now);
 }
 
-/// This CPU's timer interrupts it `ns` from now at the latest: the deadline
+/// This CPU's timer interrupts it `ticks` from now at the latest: the deadline
 /// the decision armed stays where it is nearer. Any interrupt brings the
 /// thread that runs back into the kernel, and the next decision arms the timer
 /// anew.
 #[cold]
 #[inline(never)]
-pub fn interrupt_within(ns: u64) {
-    let at = timer::now() + timer::clock().ns_to_ticks(ns);
+pub fn interrupt_within(ticks: u64) {
+    let at = timer::now() + ticks;
     let mut g = local().sched.lock();
     let at = g.armed.get().map_or(at, |armed| armed.min(at));
     g.armed.set(&mut VirtualTimer, Some(at));

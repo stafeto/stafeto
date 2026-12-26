@@ -92,6 +92,12 @@ pub struct Request {
     pub first: bool,
 }
 
+/// `State::skip_until`: the next way to EL0 enters if a request waits.
+const NO_SKIP: u16 = 0;
+/// `State::skip_until`: an entry returned with a request pending, and no way
+/// to EL0 has followed.
+const SKIP_UNSTARTED: u16 = 1;
+
 /// The state of the one entry of a thread. Everything above this single
 /// lane lives at EL0 (`rt`, relibc): the order of several handlers, nesting
 /// and the reset after a long jump (design note "what cannot move out").
@@ -111,7 +117,7 @@ pub struct State {
     esr: u64,
     far: u64,
     depth: u32,
-    deferred: u32,
+    deferred: u16,
     /// The thread's own mask: only the CPU that runs the thread changes it,
     /// and `request` of another CPU reads it under OBJ (`is_masked`).
     masked: AtomicBool,
@@ -127,10 +133,11 @@ pub struct State {
     /// runs no code between the fault and the entry, so no other entry can
     /// come first).
     faulted: bool,
-    /// The return of an entry left a request pending: the next way to EL0
-    /// that would turn it into an entry lets the interrupted code run first
-    /// (`skip_once`). The thread's own, as `masked`.
-    resume_first: bool,
+    /// The return of an entry left a request pending, and the interrupted
+    /// code has its time before the next entry (`skip_entry`): `NO_SKIP`,
+    /// `SKIP_UNSTARTED`, or the low bits of the thread's own EL0 ticks at
+    /// which that time is over. The thread's own, as `masked`.
+    skip_until: u16,
     /// Immutable creation number for deferred COPY, in the spare bytes
     /// of the thread's entry state to preserve three threads per page.
     #[cfg(feature = "stamps-detail")]
@@ -224,7 +231,7 @@ impl State {
             entering: false,
             faults: false,
             faulted: false,
-            resume_first: false,
+            skip_until: NO_SKIP,
             #[cfg(feature = "stamps-detail")]
             stamp_index: u16::MAX,
         }
@@ -242,7 +249,7 @@ impl State {
         self.set_masked(true);
         self.pending.store(false, Ordering::Release);
         self.faulted = false;
-        self.resume_first = false;
+        self.skip_until = NO_SKIP;
         Ok(())
     }
     /// The mask. Relaxed: the owner stores it without a lock, and a request
@@ -388,7 +395,7 @@ impl State {
         if self.depth != 0 || self.entering || self.entry == 0 {
             return Err(Error::BadState);
         }
-        let (Ok(depth), Ok(deferred)) = (u32::try_from(depth), u32::try_from(deferred)) else {
+        let (Ok(depth), Ok(deferred)) = (u32::try_from(depth), u16::try_from(deferred)) else {
             return Err(Error::InvalidArgs);
         };
         self.depth = depth;
@@ -414,7 +421,7 @@ impl State {
         raise_pending(&self.pending);
         self.faulted = true;
         // The code that faulted cannot run on.
-        self.resume_first = false;
+        self.skip_until = NO_SKIP;
         true
     }
     /// Whether an entry waits, as the last change under the lock left it.
@@ -424,19 +431,53 @@ impl State {
     pub fn is_pending(&self) -> bool {
         self.pending.load(Ordering::Relaxed)
     }
-    /// Whether the way to EL0 that follows the return of an entry lets the
-    /// interrupted code run before the request that waits: once for each such
-    /// return, and only where `prepare` would enter now. The request stays
-    /// pending, so no other request interrupts the thread meanwhile: the
-    /// kernel arms a deadline that brings the thread back in.
+    /// The thread made a system call of its own: the code the last entry
+    /// interrupted has run.
     #[inline(always)]
-    pub fn skip_once(&mut self, long_call: impl FnOnce() -> bool) -> bool {
-        ::core::mem::take(&mut self.resume_first)
-            && self.entry != 0
-            && !self.is_masked()
-            && self.deferred == 0
-            && self.is_pending()
-            && !long_call()
+    pub fn system_call(&mut self) {
+        self.skip_until = NO_SKIP;
+    }
+    /// Asked on a way to EL0 with a request pending, where an entry would
+    /// come: whether the code an entry interrupted runs first. `ran` is the
+    /// thread's own ticks at EL0 and `span` how many of them that code gets
+    /// after the return of the entry, however often the thread is taken off
+    /// the CPU meanwhile. The answer is the time to arm a deadline for; the
+    /// request stays pending, so no other request interrupts the thread
+    /// meanwhile. At least a quarter of `span` is armed and a remainder
+    /// below an eighth of it counts as none, so that each way to EL0 gives
+    /// the thread time to run. `span` is below 32768.
+    #[inline(always)]
+    pub fn skip_entry(
+        &mut self,
+        ran: u64,
+        span: u16,
+        long_call: impl FnOnce() -> bool,
+    ) -> Option<u16> {
+        let until = ::core::mem::replace(&mut self.skip_until, NO_SKIP);
+        if until == NO_SKIP
+            || self.entry == 0
+            || self.is_masked()
+            || self.deferred != 0
+            || !self.is_pending()
+            || long_call()
+        {
+            return None;
+        }
+        let ran = ran as u16;
+        let left = if until == SKIP_UNSTARTED {
+            span
+        } else if cfg!(feature = "break-entry-skip-once") {
+            0
+        } else {
+            until.wrapping_sub(ran)
+        };
+        // An end that moved up off a mark is up to two ticks further.
+        if left < span / 8 || left > span + SKIP_UNSTARTED + 1 {
+            return None;
+        }
+        // The two marks are no time: an end that falls on one moves up.
+        self.skip_until = ran.wrapping_add(left).max(SKIP_UNSTARTED + 1);
+        Some(left.max(span / 4))
     }
     /// `long_call` says whether the thread is inside a long call; it is asked
     /// only for an entry that would come now.
@@ -512,7 +553,11 @@ impl State {
         }
         self.depth -= 1;
         self.set_masked(false);
-        self.resume_first = self.is_pending() && !cfg!(feature = "break-entry-no-skip");
+        self.skip_until = if self.is_pending() && !cfg!(feature = "break-entry-no-skip") {
+            SKIP_UNSTARTED
+        } else {
+            NO_SKIP
+        };
         Ok(())
     }
 }
@@ -530,34 +575,88 @@ mod tests {
     const ADOPT: UpcallControl = UpcallControl::Adopt;
     const QUERY: UpcallControl = UpcallControl::Query;
     const ESR_DABT: u64 = 0x9200_0004;
-    #[test]
-    fn a_return_with_a_request_lets_the_interrupted_code_run_once() {
+    /// An open entry that returned from a delivery with a request pending.
+    fn returned_with_a_request() -> State {
         let mut state = State::new();
         state.bind(0x1000).unwrap();
         state.control_basic(ENABLE).unwrap();
-        let enter = |state: &mut State| {
-            assert_eq!(state.prepare(0, 0, 0, || false), Some(0x1000));
-            state.control_basic(TAKE).unwrap();
-        };
-        let skip = |state: &mut State| state.skip_once(|| false);
         state.request().unwrap();
-        assert!(!skip(&mut state), "an entry with no return before it");
-        enter(&mut state);
-        state.returned().unwrap();
-        assert!(!skip(&mut state), "a return with no request");
-        state.request().unwrap();
-        assert!(!skip(&mut state), "a request that came after the return");
         enter(&mut state);
         state.request().unwrap();
         state.returned().unwrap();
-        assert!(skip(&mut state), "the request made inside the entry");
-        assert!(!skip(&mut state), "a second way to EL0");
-        assert!(state.is_pending(), "the skip dropped the request");
-        enter(&mut state);
+        state
+    }
+    fn enter(state: &mut State) {
+        assert_eq!(state.prepare(0, 0, 0, || false), Some(0x1000));
+        state.control_basic(TAKE).unwrap();
+    }
+    const SPAN: u16 = 4000;
+    fn skip(state: &mut State, ran: u64) -> Option<u16> {
+        state.skip_entry(ran, SPAN, || false)
+    }
+
+    #[test]
+    fn the_interrupted_code_has_its_own_time_before_the_next_entry() {
+        // Wraps of the low bits of the thread's ticks change nothing.
+        for start in [0, 100, 0xffff - 1000, 0xffff_ffff - 2000] {
+            let mut state = returned_with_a_request();
+            assert_eq!(skip(&mut state, start), Some(SPAN));
+            assert_eq!(
+                skip(&mut state, start + 1000),
+                Some(3000),
+                "preempted before its time: the entry came"
+            );
+            assert_eq!(
+                skip(&mut state, start + 3400),
+                Some(SPAN / 4),
+                "a short remainder arms a quarter of the time"
+            );
+            assert!(state.is_pending(), "the skip dropped the request");
+            assert_eq!(
+                skip(&mut state, start + u64::from(SPAN) - 100),
+                None,
+                "the time is over"
+            );
+            assert_eq!(skip(&mut state, start), None, "the skip is used up");
+        }
+    }
+
+    #[test]
+    fn an_end_that_falls_on_a_mark_moves_up() {
+        let mut state = returned_with_a_request();
+        let start = 0x1_0000 - u64::from(SPAN);
+        assert_eq!(skip(&mut state, start), Some(SPAN));
+        assert_eq!(
+            skip(&mut state, start),
+            Some(SPAN + 2),
+            "a time that ends at 0"
+        );
+    }
+
+    #[test]
+    fn a_system_call_or_a_long_call_uses_the_time_up() {
+        let mut state = returned_with_a_request();
+        assert_eq!(skip(&mut state, 0), Some(SPAN));
+        state.system_call();
+        assert_eq!(skip(&mut state, 10), None, "after a call of its own");
+
+        let mut state = returned_with_a_request();
+        assert_eq!(state.skip_entry(0, SPAN, || true), None);
+        assert_eq!(skip(&mut state, 0), None, "after a long call");
+    }
+
+    #[test]
+    fn only_a_return_with_a_request_gives_the_time() {
+        let mut state = State::new();
+        state.bind(0x1000).unwrap();
+        state.control_basic(ENABLE).unwrap();
         state.request().unwrap();
+        assert_eq!(skip(&mut state, 0), None, "no return before");
+        enter(&mut state);
         state.returned().unwrap();
-        assert!(!state.skip_once(|| true), "a long call goes on");
-        assert!(!skip(&mut state), "the long call used the skip up");
+        assert_eq!(skip(&mut state, 0), None, "a return with no request");
+        state.request().unwrap();
+        assert_eq!(skip(&mut state, 0), None, "a request after the return");
     }
 
     #[test]
@@ -760,9 +859,9 @@ mod tests {
         state.bind(0x1000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
-        state.deferred = u32::MAX;
+        state.deferred = u16::MAX;
         assert_eq!(state.control(DEFER, 0, 0), Err(Error::NoMemory));
-        assert_eq!(state.deferred, u32::MAX);
+        assert_eq!(state.deferred, u16::MAX);
         assert!(state.interrupt_wait());
         assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.deferred = 1;

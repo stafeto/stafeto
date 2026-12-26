@@ -1522,17 +1522,22 @@ fn prepare_entry(thread: &mut Thread) -> Option<(u64, u64)> {
         .map(|entry| (entry, thread.upcall.entry_sp(thread.regs.sp)))
 }
 
-/// How long the code an entry interrupted runs before the request that waits
-/// at the return of that entry enters again.
+/// How long the code an entry interrupted runs, in its own time at EL0,
+/// before the request that waits at the return of that entry enters again.
 const ENTRY_DELAY_NS: u64 = 5_000;
 
 /// Whether this way to EL0 lets the interrupted code run first
-/// (`upcall::State::skip_once`).
+/// (`upcall::State::skip_entry`), and if so the ticks to interrupt it after.
+/// The thread is in the kernel, so `user_ticks` needs no counter. A counter
+/// above 3.2 GHz would pass the bound of `skip_entry`: its time is shorter.
 #[inline(always)]
-fn skips_entry(thread: &mut Thread) -> bool {
+fn skips_entry(thread: &mut Thread) -> Option<u16> {
+    let ran = user_ticks(thread, 0);
+    let span = crate::arch::timer::clock().ns_to_ticks(ENTRY_DELAY_NS);
+    let span = span.min(u64::from(i16::MAX as u16)) as u16;
     let long = &thread.long;
     let long = || long.is_some() && is_call(long);
-    thread.upcall.skip_once(long)
+    thread.upcall.skip_entry(ran, span, long)
 }
 
 /// `run` for a call that holds a section: the section ends, the bytes of the
@@ -1579,9 +1584,9 @@ pub fn run(next: NonNull<Thread>) -> ! {
             // this CPU alone, so the state of its entry is this CPU's own
             // (syscall::upcall).
             if thread.upcall.is_pending() {
-                if skips_entry(thread) {
+                if let Some(ticks) = skips_entry(thread) {
                     if !cfg!(feature = "break-entry-no-deadline") {
-                        sched::interrupt_within(ENTRY_DELAY_NS);
+                        sched::interrupt_within(u64::from(ticks));
                     }
                 } else if let Some((entry, sp)) = prepare_entry(thread) {
                     thread.regs.elr = entry;
