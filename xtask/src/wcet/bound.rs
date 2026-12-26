@@ -434,8 +434,10 @@ enum Exit {
     Return,
     /// A tail call of function `.0`.
     Tail(usize),
-    /// A jump into the middle of another function (a veneer).
-    Veneer,
+    /// A branch out of the function that the analysis cannot follow: into the middle of another
+    /// one, to no function, or with no address. What stands behind it is on no path, so the
+    /// kernel is refused.
+    Lost,
     /// An instruction that stops (`udf`, `brk`).
     Stop,
     /// A jump through a register that is no table of a `match` and no function
@@ -834,7 +836,7 @@ fn branch_edge(
     b: &mut Block,
 ) {
     let Some(t) = target else {
-        b.exits.push(Exit::Stop);
+        b.exits.push(Exit::Lost);
         return;
     };
     if let Some(s) = inside(t) {
@@ -843,8 +845,7 @@ fn branch_edge(
     }
     match image.containing(t) {
         Some(g) if g != f && t == image.functions[g].start => b.exits.push(Exit::Tail(g)),
-        Some(_) => b.exits.push(Exit::Veneer),
-        None => b.exits.push(Exit::Stop),
+        _ => b.exits.push(Exit::Lost),
     }
 }
 
@@ -931,7 +932,8 @@ pub struct Issues {
     pub stray: BTreeSet<(usize, u64)>,
     pub recursion: BTreeSet<(usize, usize)>,
     pub irreducible: BTreeSet<(usize, u64)>,
-    pub veneers: BTreeSet<usize>,
+    /// Functions that a path leaves by a branch the analysis cannot follow (Exit::Lost).
+    pub lost: BTreeSet<usize>,
     /// Functions with a copy or fill whose size no call site sets to a constant
     /// and no annotation gives: the loops of the copy count at their bounds.
     pub unsized_copies: BTreeSet<usize>,
@@ -1088,7 +1090,7 @@ impl<'a> Analyzer<'a> {
             }
             for e in exits {
                 match e {
-                    Exit::Return | Exit::Veneer | Exit::Computed(_) => return true,
+                    Exit::Return | Exit::Lost | Exit::Computed(_) => return true,
                     Exit::Tail(g) if !self.noreturn.contains(g) => return true,
                     _ => {}
                 }
@@ -1231,8 +1233,8 @@ impl<'a> Analyzer<'a> {
                         complete &= w.complete;
                         tails[b] = tails[b].max(w.insns);
                     }
-                    Exit::Veneer => {
-                        self.issues.veneers.insert(f);
+                    Exit::Lost => {
+                        self.issues.lost.insert(f);
                     }
                     Exit::Computed(at) => {
                         let offset = at - function.start;
@@ -1452,7 +1454,7 @@ impl<'a> Analyzer<'a> {
     fn leave_by_exit(&mut self, ctx: &Solve, b: usize, cost: u64, outs: &mut Vec<Out2>) {
         for e in self.cfg(ctx.f).blocks[b].exits.clone() {
             let extra = match e {
-                Exit::Return | Exit::Veneer => 0,
+                Exit::Return | Exit::Lost => 0,
                 Exit::Tail(_) | Exit::Computed(_) => ctx.tails[b],
                 Exit::Stop => continue,
             };
@@ -2420,6 +2422,16 @@ fn analyse(
             ));
         }
     }
+    for f in [&frame.issues, &plain.issues]
+        .iter()
+        .flat_map(|i| i.lost.iter())
+        .collect::<BTreeSet<_>>()
+    {
+        refused.push(format!(
+            "{stem}: {} branches out of itself where the analysis cannot follow: what stands behind the branch is on no path",
+            short(&image.functions[*f].name)
+        ));
+    }
     let _ = writeln!(text, "kernel {stem}");
     let _ = writeln!(
         text,
@@ -2701,6 +2713,16 @@ fn analyse(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|&(f, at)| locate(image, f, at))
+            .collect(),
+    );
+    section(
+        "functions with a branch the analysis cannot follow",
+        issues
+            .iter()
+            .flat_map(|i| i.lost.iter())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|&f| short(&image.functions[f].name))
             .collect(),
     );
     section(
@@ -3616,6 +3638,29 @@ ffffffffc000004c:      \tret
                 complete: true
             }
         );
+    }
+
+    /// A branch out of a function that is no tail call and no veneer of an erratum leaves what
+    /// stands behind it on no path: the analysis names the function, and the kernel is refused.
+    #[test]
+    fn a_branch_that_cannot_be_followed_is_named() {
+        let into_the_middle =
+            "100 <f>:\n100:\tb\t0x204 <g+0x4>\n104:\tret\n200 <g>:\n200:\tnop\n204:\tret\n";
+        let to_nothing = "100 <f>:\n100:\tcbz\tx0, 0x900\n104:\tret\n";
+        // A veneer of another kind: it comes back further on than behind the jump.
+        let other_veneer = "100 <f>:\n100:\tb\t0x200 <__CortexA53843419_100>\n104:\tnop\n108:\tret\n200 <__CortexA53843419_100>:\n200:\tnop\n204:\tb\t0x108 <f+0x8>\n";
+        for (listing, at) in [
+            (into_the_middle, "f"),
+            (to_nothing, "f"),
+            (other_veneer, "__CortexA53843419_100"),
+        ] {
+            let image = Image::parse(listing).unwrap();
+            let ann = Annotations::parse(BOUNDS).unwrap();
+            let mut a = Analyzer::new(&image, &ann);
+            a.wcet(image.by_name("f").unwrap());
+            let at = image.by_name(at).unwrap();
+            assert!(a.issues.lost.contains(&at), "{listing}");
+        }
     }
 
     #[test]
