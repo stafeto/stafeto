@@ -395,7 +395,17 @@ fn cases() -> Vec<(Anchor, Anchor)> {
     let slow = anchor(base, start, -RATE_LIMIT, -RATE_LIMIT, u64::MAX);
     let ending = anchor(base, start, 0, RATE_LIMIT, 1_200_000);
     let flat = anchor(base, start, 0, 0, 0);
+    // The rates of a phase offset: the largest slew up and down, and each ending in the window.
+    let up = anchor(base, start, RATE_LIMIT, SLEW_LIMIT, u64::MAX);
+    let down = anchor(base, start, -RATE_LIMIT, -SLEW_LIMIT, u64::MAX);
+    let ending_up = anchor(base, start, 0, SLEW_LIMIT, 1_200_000);
+    let ending_down = anchor(base, start, 0, -SLEW_LIMIT, 1_200_000);
     std::vec![
+        (up, down),
+        (down, up),
+        (ending_up, down),
+        (ending_down, up),
+        (ending_up, flat),
         (fast, slow),
         (slow, fast),
         (ending, slow),

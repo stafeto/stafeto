@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The discipline of CLOCK_REALTIME: what ADJUST does to the rates of the calendar, after the
-//! loop of Linux's `kernel/time/ntp.c` (the phase loop and its frequency integrator; no FLL).
+//! The discipline of CLOCK_REALTIME: what ADJUST does to the rates of the calendar, a phase loop
+//! and its frequency integrator (no FLL). The formulas and their constants are those of the loop
+//! behind Linux's adjtimex(2), which NTP clients are tuned to; D. Mills' NTPv4 (RFC 5905)
+//! describes a loop of the same kind with constants of its own.
 //!
 //! With the time constant `tc` a measured offset is slewed out over `2^(2 + tc)` seconds, at the
 //! rate that takes, and the frequency (within 500 ppm) gains `offset * dt / 2^(2 * (4 + tc))`,
