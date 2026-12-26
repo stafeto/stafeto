@@ -468,6 +468,8 @@ lane 0: vpn-data break kill
 lane 0: net-vpn-data break
 lane 0: net-wgd ready
 lane 0: net-wgd break-join
+lane 0: wgd-burst
+lane 0: wgd-burst break
 lane 0: wgd-idle
 lane 0: wgd-idle break
 lane 0: net-try

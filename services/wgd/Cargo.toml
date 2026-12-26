@@ -24,6 +24,8 @@ flood-probe = ["boot-peers"]
 idle-probe = ["boot-peers"]
 # The break: the pass of every 100 ms scans for 400 us of the clock, more than the budget of the data path (`cargo xtask wgd-idle break`).
 break-idle-scan = ["idle-probe"]
+# The break: a sending ring of 64 frames, which a burst overflows (`cargo xtask wgd-burst break`).
+break-wgd-tx-ring-64 = []
 # The break: the first version's global count before MAC1 (cargo test -p wgd --features break-count-before-mac1 fails).
 break-count-before-mac1 = []
 
