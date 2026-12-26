@@ -20287,6 +20287,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/probe-restart",
     "layerd/hold-lines",
     "layerd/break-layerd-hasher-below-programs",
+    "layerd/probe-line-pile",
+    "layerd/break-layerd-lines-in-one-step",
     "layerd/break-layerd-lend-off",
     "layerd/probe-lend",
     "layerd/probe-waits",
