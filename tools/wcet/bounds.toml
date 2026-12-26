@@ -968,7 +968,7 @@ why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "c8b62ed33229c9d0d8cf907f0fa5f81d"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;subs:0x1"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;guard:tbnz:0x0;subs:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the first mapping past an address in the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
