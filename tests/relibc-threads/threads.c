@@ -2193,12 +2193,17 @@ static void lazy_accounting(void) {
  * thread, which is pending until the handler returns, until `stream_end` handlers ran. */
 static volatile int stream_seen, stream_end, stream_moved;
 static volatile unsigned long stream_steps, stream_steps_seen;
+/* Not 0: the handler that brings it to 0 sends STREAM_LOWER to its own thread. */
+static volatile int stream_sends_lower;
+#define STREAM_LOWER (SIGRTMIN + 1)
+#define STREAM_RAISED (SIGRTMIN + 2)
 static void stream_next(int signal) {
     (void)signal;
     if (stream_steps != stream_steps_seen) {
         stream_steps_seen = stream_steps;
         stream_moved++;
     }
+    if (stream_sends_lower && --stream_sends_lower == 0) pthread_kill(pthread_self(), STREAM_LOWER);
     if (++stream_seen < stream_end) pthread_kill(pthread_self(), SIGUSR1);
 }
 static void stream_next_info(int signal, siginfo_t *info, void *context) {
@@ -2219,6 +2224,16 @@ static void note_raised_info(int signal, siginfo_t *info, void *context) {
 /* The queued signal of delivery_limits. Every thread of the program blocks it but the one that
  * takes it, so that a signal of the process has one target. */
 #define QUEUED_SIGNAL (SIGRTMIN + 9)
+static volatile int order_seen[4], order_count;
+static void note_order(int signal) {
+    if (order_count < 4) order_seen[order_count] = signal;
+    order_count++;
+}
+static void note_order_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    note_order(signal);
+}
 static volatile int queued_seen, queued_wrong;
 static void note_queued(int signal, siginfo_t *info, void *context) {
     (void)signal;
@@ -2304,6 +2319,48 @@ static void delivery_limits(void) {
         CHECK(raised_seen == 1);
         stream_wait(2000);
         CHECK(stream_seen == 400);
+    }
+    action.sa_flags = 0;
+    /* SA_SIGINFO on the raised signal alone: the call runs the stream itself and hands over at
+     * the raised signal, past its limit. */
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    action.sa_handler = stream_next;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    for (int i = 0; i < AGAIN; i++) {
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGTERM) == 0);
+        CHECK(raised_seen == 1);
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    /* A lower real-time number that comes while the call raises a higher one goes first. */
+    for (int info = 0; info < 2; info++) {
+        action.sa_flags = 0;
+        action.sa_handler = stream_next;
+        CHECK(sigaddset(&action.sa_mask, STREAM_LOWER) == 0);
+        CHECK(sigaddset(&action.sa_mask, STREAM_RAISED) == 0);
+        CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+        CHECK(sigemptyset(&action.sa_mask) == 0);
+        if (info) {
+            action.sa_flags = SA_SIGINFO;
+            action.sa_sigaction = note_order_info;
+        } else {
+            action.sa_handler = note_order;
+        }
+        CHECK(sigaction(STREAM_LOWER, &action, NULL) == 0);
+        CHECK(sigaction(STREAM_RAISED, &action, NULL) == 0);
+        for (int i = 0; i < AGAIN; i++) {
+            stream_start(400);
+            order_count = 0;
+            stream_sends_lower = 10;
+            CHECK(raise(STREAM_RAISED) == 0);
+            CHECK(order_count == 2);
+            CHECK(order_seen[0] == STREAM_LOWER && order_seen[1] == STREAM_RAISED);
+            stream_wait(2000);
+            CHECK(stream_seen == 400);
+        }
     }
     action.sa_flags = 0;
     printf("relibc-threads: raise returns after its handler while lower signals keep coming ok\n");

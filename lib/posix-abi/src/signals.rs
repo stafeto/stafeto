@@ -183,7 +183,8 @@ static CALL_NOTES: [AtomicU32; crate::relibc::PLACES + 1] =
     [const { AtomicU32::new(0) }; crate::relibc::PLACES + 1];
 const NOTED: u32 = 1 << 31;
 /// The notes of all threads that are not taken: every entry looks at this word
-/// alone, which is 0 while no call asked for an entry.
+/// alone, which is 0 while no call asked for an entry. A child of `fork` may
+/// count notes of threads it has not: its entries then find none of their own.
 static CALL_NOTES_OUT: AtomicU32 = AtomicU32::new(0);
 /// The bits of the real-time signals in a signal set.
 const REALTIME_BITS: u64 = !0 << (REALTIME_MIN - 1);
@@ -1348,7 +1349,11 @@ fn send_to_thread(id: u64, signal: i32, tkill: bool) -> i32 {
                     let counter =
                         &REPEATS[block.thread_id as usize][(signal - REALTIME_MIN) as usize];
                     let left = 1 + u32::from(counter.load(Ordering::SeqCst));
-                    return Ok(Some(Raised { bit, left }));
+                    return Ok(Some(Raised {
+                        bit,
+                        left,
+                        allowed: 0,
+                    }));
                 }
                 let mine = &TKILLED[block.thread_id as usize];
                 if tkill {
@@ -1360,7 +1365,11 @@ fn send_to_thread(id: u64, signal: i32, tkill: bool) -> i32 {
                 return Ok(Some(if cfg!(feature = "break-raise-not-owed") {
                     NOTHING_RAISED
                 } else {
-                    Raised { bit, left: 1 }
+                    Raised {
+                        bit,
+                        left: 1,
+                        allowed: 0,
+                    }
                 }));
             }
             return Ok(None);
@@ -2433,9 +2442,17 @@ const CALL_TAKES: u32 = 64;
 struct Raised {
     bit: u64,
     left: u32,
+    /// The signals the delivery may still take past its limit, 0 before the
+    /// first: the raised one and the lower real-time numbers that go before
+    /// it, each of those once.
+    allowed: u64,
 }
 
-const NOTHING_RAISED: Raised = Raised { bit: 0, left: 0 };
+const NOTHING_RAISED: Raised = Raised {
+    bit: 0,
+    left: 0,
+    allowed: 0,
+};
 
 /// The next entry of the thread, which the caller asks for with its entries
 /// shut, belongs to a call that owes `raised`.
@@ -2464,6 +2481,7 @@ fn take_call_note(block: &Block) -> Option<Raised> {
     Some(Raised {
         bit: if signal == 0 { 0 } else { 1 << (signal - 1) },
         left: (word & !NOTED) >> 8,
+        allowed: 0,
     })
 }
 
@@ -2506,10 +2524,9 @@ impl Raised {
     }
 }
 
-/// Whether a delivery that took its limit takes one more for `raised`: the
-/// raised signal, or a lower real-time number that goes before it, once each.
-/// `skip` is what the delivery leaves pending: `held` before this first says
-/// yes.
+/// Whether a delivery that took its limit takes one more for `raised`, and
+/// which: `skip` then leaves every signal pending but that one, the raised
+/// signal or a lower real-time number that goes before it.
 #[cold]
 #[inline(never)]
 fn takes_one_more(block: &Block, held: u64, skip: &mut u64, raised: &mut Raised) -> bool {
@@ -2517,16 +2534,16 @@ fn takes_one_more(block: &Block, held: u64, skip: &mut u64, raised: &mut Raised)
     if raised.left == 0 || open & raised.bit == 0 {
         return false;
     }
-    if *skip == held {
-        *skip |= !raised.also_takes(open);
+    if raised.allowed == 0 {
+        raised.allowed = raised.also_takes(open);
     }
-    let eligible = open & !*skip;
-    let next = eligible.isolate_lowest_one();
+    let next = (open & raised.allowed).isolate_lowest_one();
     if next == raised.bit {
         raised.left -= 1;
     } else {
-        *skip |= next;
+        raised.allowed &= !next;
     }
+    *skip = !next;
     true
 }
 
@@ -2934,6 +2951,10 @@ unsafe fn deliver_signal(
             // The entries are shut until this delivery ends, so the entry
             // asked for here is the next one.
             if !entered {
+                // The raised signal named for this take goes to that entry.
+                if skip == !raised.bit {
+                    raised.left += 1;
+                }
                 note_call(block, raised);
             }
             let _ = sys::thread_upcall_request(&thread);
@@ -2946,8 +2967,9 @@ unsafe fn deliver_signal(
         };
         let Some((signal, action, from_process, ticket)) = taken else {
             if skip != held {
+                // The signal named for this take went meanwhile.
                 budget = 0;
-                break;
+                continue;
             }
             if preparation.as_ref().unwrap().local.take_deferred() {
                 route();
