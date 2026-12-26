@@ -108,6 +108,9 @@ watchdog = []
 # `--no-watchdog` on an image that ships: init carries the mark `stafeto-debug-no-watchdog`, and
 # no disk with it is published (xtask/src/armed.rs).
 unarmed-mark = []
+# `cargo xtask aws image --debugger`: init carries the mark `stafeto-debug-gdbstub`, and no disk
+# with it is published.
+debugger-mark = []
 # The probes of the feed (xtask watchdog): a period of 10 s; a thread of init at level 57 that
 # spins for longer than the period; a stop of the system held for 15 s; a main loop that blocks
 # 3 s after the arming.

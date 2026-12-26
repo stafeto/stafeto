@@ -3909,7 +3909,10 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             Source::Bytes("wdog-limit", crate::pi5::limit_file()),
         ));
     }
-    if image == crate::debug_image::IMAGE || image == crate::debug_image::PI5_IMAGE {
+    if image == crate::debug_image::IMAGE
+        || image == crate::debug_image::PI5_IMAGE
+        || (image == "boot-aws.img" && crate::debug_image::ec2_requested())
+    {
         files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
         files.push(file("/bin/debug-target", 0o755, ROOT, "debug-target"));
         keep_alive(&mut files);

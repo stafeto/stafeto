@@ -516,7 +516,7 @@ MMU is enabled at the physical address: `breakpoint set -a 0x40200000`.
 
 ## A running program
 
-The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either. There is one for QEMU and one for the Raspberry Pi 5 (below); no image for AWS holds the debugger yet. The superuser debugs one program by its PID.
+The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either. There is one for QEMU, one for the Raspberry Pi 5 and one for EC2 (below). The superuser debugs one program by its PID.
 
 ### The debug image
 
@@ -550,6 +550,10 @@ cargo xtask pi5 --debug --key ~/.ssh/stafeto.pub
 This writes `stafeto-kernel.img`, `stafeto-initrd.img`, `stafeto-cmdline.txt` and `tryboot.txt` into `target/pi5-debug`: the network image of the board with the debugger and with the key on its command line, so the key is of the kind `ssh-ed25519`. Copy the four files to the first partition of the card under their names and run `reboot "0 tryboot"` in the board's own system, which keeps its files ([pi5-boot.md](pi5-boot.md)). The board boots stafeto once. It returns to its own system at the next reset, and by itself after an hour (`--limit SECONDS`, 0 for no limit).
 
 SSH and the gdb commands are those below, with the address of the board and port 22; the boot log on the serial console names the address. The serial line is the debug UART at 115200 8N1 (`/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux). Close the terminal program before gdb opens the line.
+
+### On EC2
+
+`cargo xtask aws image --debugger` builds and registers a private image of your account that holds the debugger. `aws release` refuses its disk. SSH takes the key of the instance's metadata, as with a released image, into the account `user`, and the gdb commands are those below. This image has yet to run on an instance.
 
 ### gdb over SSH
 

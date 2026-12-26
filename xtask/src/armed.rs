@@ -57,7 +57,10 @@ pub fn mark_unarmed(programs: &[ImageProgram]) -> Vec<ImageProgram> {
 }
 
 /// `programs` with `feature` added to init where the image ships.
-fn with_init_feature(programs: &[ImageProgram], feature: &'static str) -> Vec<ImageProgram> {
+pub(crate) fn with_init_feature(
+    programs: &[ImageProgram],
+    feature: &'static str,
+) -> Vec<ImageProgram> {
     let mut list = programs.to_vec();
     for program in list.iter_mut().filter(|p| p.1 == "init") {
         if ships(program.3) && !program.3.contains(&feature) {

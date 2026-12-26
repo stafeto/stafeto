@@ -9,6 +9,8 @@
 //! QEMU. SSH takes the public key named with `--key`; the image holds no key of
 //! anyone's else. The Raspberry Pi 5 has a debug image of its own, the network
 //! image of the board with the same additions (`cargo xtask pi5 --debug`).
+//! The image of EC2 gets them with `cargo xtask aws image --debugger`: its
+//! init carries a mark, and no release takes a disk that holds it.
 
 use std::path::{Path, PathBuf};
 
@@ -132,11 +134,29 @@ pub fn pi5_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| with_debugger(crate::pi5::shell_net_programs()))
 }
 
+/// Set by `aws image --debugger` before anything is built.
+pub const EC2_ENV: &str = "STAFETO_DEBUGGER";
+
+/// The bytes only an init built with the feature `debugger-mark` carries
+/// (`init::table::DEBUGGER_MARK`).
+pub const MARK: &[u8] = b"stafeto-debug-gdbstub";
+
+pub fn ec2_requested() -> bool {
+    std::env::var(EC2_ENV).as_deref() == Ok("1")
+}
+
+/// The programs of the image of EC2 with the debugger.
+pub fn ec2(programs: &[ImageProgram]) -> Vec<ImageProgram> {
+    crate::armed::with_init_feature(&with_debugger(programs), "debugger-mark")
+}
+
 fn with_debugger(programs: &[ImageProgram]) -> Vec<ImageProgram> {
     let mut programs = programs.to_vec();
     for program in &mut programs {
-        if program.1 == "posix-process-service" {
-            program.3 = &["debug"];
+        if program.1 == "posix-process-service" && !program.3.contains(&"debug") {
+            let mut features = program.3.to_vec();
+            features.push("debug");
+            program.3 = Box::leak(features.into_boxed_slice());
         }
     }
     programs.push((PROGRAM, PROGRAM, 0, &[]));
@@ -149,7 +169,7 @@ fn with_debugger(programs: &[ImageProgram]) -> Vec<ImageProgram> {
 /// is written by `write_shared_boot_image`, which asks here first, so that a
 /// new image is asked too.
 pub fn keep_to_the_debug_image(name: &str, programs: &[ImageProgram]) -> Result<(), String> {
-    if name == IMAGE || name == PI5_IMAGE {
+    if name == IMAGE || name == PI5_IMAGE || (name == "boot-aws.img" && ec2_requested()) {
         return Ok(());
     }
     for (_, package, _, features) in programs {
@@ -225,6 +245,11 @@ mod tests {
         );
         assert_eq!(keep_to_the_debug_image(IMAGE, programs()), Ok(()));
         assert_eq!(keep_to_the_debug_image(PI5_IMAGE, pi5_programs()), Ok(()));
+        // The image of EC2 takes it where it was asked for, under its mark.
+        let asked = ec2(crate::aws_programs());
+        let init = asked.iter().find(|p| p.1 == "init").unwrap();
+        assert!(init.3.contains(&"debugger-mark"), "{:?}", init.3);
+        assert!(keep_to_the_debug_image("boot-aws.img", &asked).is_err());
         // The release's image of the board takes none of it.
         let release = crate::pi5::SHELL_NET_IMAGE;
         assert!(keep_to_the_debug_image(release, pi5_programs()).is_err());

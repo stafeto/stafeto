@@ -1713,6 +1713,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         if aws_otel::requested() {
             aws_otel::add(&mut programs);
         }
+        if debug_image::ec2_requested() {
+            programs = debug_image::ec2(&programs);
+        }
         programs
     }
 }
@@ -20629,6 +20632,7 @@ fn ci_lints() -> Result<(), String> {
     for features in [
         "watchdog",
         "unarmed-mark",
+        "debugger-mark",
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",
