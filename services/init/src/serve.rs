@@ -648,7 +648,9 @@ impl Init {
             _view: view,
             ticks_up: 0,
         });
-        self.arm_watchdog();
+        if self.arm_watchdog() == Some(false) {
+            println!("init: the kernel armed no watchdog");
+        }
     }
 
     /// Starts the thread of a probe of the feed (crate::feed_probe).
@@ -657,17 +659,18 @@ impl Init {
         crate::feed_probe::start(&self.own, &self.resource);
     }
 
-    /// Arms or feeds the watchdog and sets the timer of the next feed.
-    fn arm_watchdog(&mut self) {
-        let Some(own) = self.feed.as_ref() else {
-            return;
-        };
-        if let Err(e) = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS)) {
+    /// Arms or feeds the watchdog and sets the timer of the next feed. Returns
+    /// whether the kernel says it is armed, when the call succeeded.
+    fn arm_watchdog(&mut self) -> Option<bool> {
+        let own = self.feed.as_ref()?;
+        let armed = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS));
+        if let Err(e) = armed {
             println!("init: the watchdog is not fed: {e:?}");
         }
         if let Err(e) = sys::timer_set(&own.timer, now() + feed::INTERVAL_NS) {
             println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
         }
+        armed.ok()
     }
 
     /// The timer of the feed expired.

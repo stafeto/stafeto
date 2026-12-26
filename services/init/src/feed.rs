@@ -27,7 +27,7 @@ const TRIES: usize = 4;
 
 /// Makes `call`, and again while it answers WOULD_BLOCK: the kernel stored
 /// nothing then.
-pub fn until_stored(mut call: impl FnMut() -> Result<(), Error>) -> Result<(), Error> {
+pub fn until_stored<T>(mut call: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
     let tries = if cfg!(feature = "break-wdog-no-retry") {
         1
     } else {
@@ -35,7 +35,7 @@ pub fn until_stored(mut call: impl FnMut() -> Result<(), Error>) -> Result<(), E
     };
     let mut answer = call();
     for _ in 1..tries {
-        if answer != Err(Error::WouldBlock) {
+        if !matches!(answer, Err(Error::WouldBlock)) {
             break;
         }
         answer = call();
@@ -66,13 +66,13 @@ mod tests {
         calls = 0;
         let answer = until_stored(|| {
             calls += 1;
-            Err(Error::WouldBlock)
+            Err::<(), _>(Error::WouldBlock)
         });
         assert_eq!((answer, calls), (Err(Error::WouldBlock), TRIES));
         calls = 0;
         let answer = until_stored(|| {
             calls += 1;
-            Err(Error::AccessDenied)
+            Err::<(), _>(Error::AccessDenied)
         });
         assert_eq!((answer, calls), (Err(Error::AccessDenied), 1));
     }

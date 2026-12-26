@@ -13,6 +13,10 @@ use super::*;
 
 /// The line of a firing watchdog (kernel/src/watchdog.rs).
 const FIRED: &str = "stafeto: watchdog: no feed for ";
+/// The lines of the test init with what the call answered
+/// (services/init/src/main.rs).
+const SAYS_ARMED: &str = "init: the watchdog call answers armed=1";
+const SAYS_UNARMED: &str = "init: the watchdog call answers armed=0";
 /// How long a probe waits for a line it expects.
 const WITHIN: Duration = Duration::from_secs(60);
 /// How long the probe of `stafeto.watchdog=off` watches a hung init: the
@@ -58,7 +62,10 @@ fn expect_reboot(mut cmd: Command, marker: Option<&str>) -> Result<Vec<String>, 
 /// A hung init is reset.
 fn hang(variant: Option<Variant>) -> Result<(), String> {
     let (cmd, _) = machine(variant, "boot-wdog-hang.img", &HANG)?;
-    expect_reboot(cmd, Some(FIRED))?;
+    let lines = expect_reboot(cmd, Some(FIRED))?;
+    if !lines.iter().any(|l| l.contains(SAYS_ARMED)) {
+        return Err("the call did not say that it armed".into());
+    }
     println!("watchdog: a hung init is reset");
     Ok(())
 }
@@ -165,12 +172,14 @@ fn off_word(variant: Option<Variant>) -> Result<(), String> {
     cmd.args(["-append", "stafeto.watchdog=off"]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let driven = run.expect_line("the first banner", qemu::is_banner, WITHIN);
+    let said = run.expect_line("the answer", |l| l.contains(SAYS_UNARMED), WITHIN);
     let fired = run.expect_line("a firing", |l| l.contains(FIRED), WATCH);
     let outcome = run.stop();
     driven?;
     if fired.is_ok() || outcome.lines.iter().any(|l| l.contains(FIRED)) {
         return Err("stafeto.watchdog=off did not keep the watchdog from firing".into());
     }
+    said.map_err(|_| "the call did not say that it armed nothing".to_string())?;
     println!("watchdog: stafeto.watchdog=off arms nothing");
     Ok(())
 }
@@ -547,6 +556,7 @@ pub fn kernel_breaks() -> Result<(), String> {
         (Variant::WdogNoLastTest, 1, FIRES),
         (Variant::WdogFeedRevivesTest, 1, FIRES),
         (Variant::WdogNoRightTest, 1, CALL),
+        (Variant::WdogSaysArmedTest, 1, CALL),
         (
             Variant::WdogOneCpuTest,
             2,

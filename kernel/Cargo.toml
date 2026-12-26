@@ -400,6 +400,8 @@ break-watchdog-decide-only = []
 break-watchdog-panic-off = []
 break-watchdog-panic-reset = []
 break-watchdog-off-ignored = []
+# The call answers that it armed the watchdog when it armed nothing.
+break-watchdog-says-armed = []
 break-watchdog-feed-ignored = ["kcore/break-watchdog-feed-ignored"]
 break-watchdog-no-suspect = ["kcore/break-watchdog-no-suspect"]
 break-watchdog-no-last = ["kcore/break-watchdog-no-last"]
