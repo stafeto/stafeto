@@ -276,6 +276,13 @@ struct El0Test {
 }
 
 const EL0_TESTS: &[El0Test] = &[
+    // First in the list: with `break-wait-top-bit` a later test may wait for
+    // the highest CPU for good.
+    El0Test {
+        name: "a_wait_for_the_highest_cpu_alone_is_reached",
+        start: start_wait_highest,
+        done: done_wait_highest,
+    },
     El0Test {
         name: "suspended_fast_receiver_stays_before_el0",
         start: start_suspended_fast_receiver,
@@ -2166,6 +2173,16 @@ fn shared(f: &Fixture, i: usize) -> u64 {
         ((LINEAR_BASE + f.data as usize) as *const u64)
             .add(i)
             .read_volatile()
+    }
+}
+
+/// Sets word `i` of the shared page, as `shared` reads it.
+fn set_shared(f: &Fixture, i: usize, value: u64) {
+    // SAFETY: as in `shared`.
+    unsafe {
+        ((LINEAR_BASE + f.data as usize) as *mut u64)
+            .add(i)
+            .write_volatile(value)
     }
 }
 
@@ -5389,7 +5406,11 @@ fn start_exit_remote(f: &mut Fixture) -> Result<(), &'static str> {
     set_args(receiver, &[h?, 0]);
     // SAFETY: the thread does not run yet.
     unsafe { (*receiver.as_ptr()).regs.x[20] = word(2) };
-    let other = if here() == 0 { 1 } else { 0 };
+    let other = if here() == 0 {
+        crate::smp::cpus() as u8 - 1
+    } else {
+        0
+    };
     for t in [spinner, setter, after] {
         thread::set_cpu(t, usize::from(other));
     }
@@ -5501,6 +5522,43 @@ fn done_owed_ring(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
     check(
         OWED_REACHED.load(Relaxed),
         "a CPU that ran a program did not pass the point a section asked for",
+    )
+}
+
+/// A thread spins in EL0 on the highest CPU, and one on this CPU waits for
+/// its first round: a wait for the set of the highest CPU alone is over only
+/// when that CPU was rung. Ends at once on a machine with one CPU.
+fn start_wait_highest(f: &mut Fixture) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    sched_process(f)?;
+    let spinner = sched_thread(f, 0, &raw const el0_count_then_exit, PRIORITY, FIFO)?;
+    thread::set_cpu(spinner, crate::smp::cpus() - 1);
+    let waiter = sched_thread(f, 1, &raw const el0_count_until, PRIORITY, FIFO)?;
+    set_args(spinner, &[word(0), word(1)]);
+    set_args(waiter, &[word(2), word(0)]);
+    f.ends[0] = true;
+    Ok(())
+}
+
+fn done_wait_highest(f: &Fixture, _: &Thread) -> Result<(), &'static str> {
+    if f.threads[0].is_none() {
+        return Ok(());
+    }
+    let last = 1 << (crate::smp::cpus() - 1);
+    let epoch = crate::qsbr::begin_wait_in(last);
+    let until = timer::now() + 2 * timer::frequency();
+    while !crate::qsbr::passed_in(epoch, last) && timer::now() < until {
+        core::hint::spin_loop();
+    }
+    let passed = crate::qsbr::passed_in(epoch, last);
+    crate::qsbr::end_wait_in();
+    // The spinner ends, on the highest CPU.
+    set_shared(f, 1, 1);
+    check(
+        passed,
+        "the highest CPU alone did not pass a wait that named it",
     )
 }
 

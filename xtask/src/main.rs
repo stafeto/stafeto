@@ -2371,6 +2371,13 @@ enum Variant {
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
     TestReclaimSpaces,
+    /// The kernel tests with the redistributor window of 8 CPUs
+    /// (`break-redist-window`).
+    TestRedistWindow,
+    /// The kernel tests with a walk over a set of CPUs that drops the highest
+    /// one (`break-cpu-top-bit`).
+    TestCpuTopBit,
+    TestWaitTopBitEl0,
     /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
     /// CPU 3; the guard page of the other CPUs' stacks is mapped
     /// (`smp_stacks`).
@@ -2778,7 +2785,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 220] = [
+    const ALL: [Variant; 223] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2806,6 +2813,9 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
+        Variant::TestRedistWindow,
+        Variant::TestCpuTopBit,
+        Variant::TestWaitTopBitEl0,
         Variant::CpuOverflowProbe,
         Variant::CpuGuardProbe,
         Variant::CpuGuardName,
@@ -3034,6 +3044,9 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
+            Variant::TestRedistWindow => Some("ktest,break-redist-window"),
+            Variant::TestCpuTopBit => Some("ktest,break-cpu-top-bit"),
+            Variant::TestWaitTopBitEl0 => Some("ktest,el0-half,break-wait-top-bit"),
             Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
             Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
             Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
@@ -3256,6 +3269,9 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
+            Variant::TestRedistWindow => "stafeto-ktest-redist-window",
+            Variant::TestCpuTopBit => "stafeto-ktest-cpu-top-bit",
+            Variant::TestWaitTopBitEl0 => "stafeto-ktest-wait-top-bit-el0",
             Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
             Variant::CpuGuardProbe => "stafeto-cpu-guard",
             Variant::CpuGuardName => "stafeto-cpu-guard-name",
@@ -4267,6 +4283,7 @@ fn main() {
         Some("smp-probe") => smp_probes(args.get(1)),
         Some("s5x-hvf") => s5x_last_step(),
         Some("smp-left-out") => smp_left_out(),
+        Some("smp-32") => smp_32(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
         Some("smp-console") => smp_console(),
@@ -5484,78 +5501,133 @@ fn shell_level() -> Result<(), String> {
 
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
 /// 2026-12-21 fails the test that names it.
+/// Whether the failure of the kernel tests `why` names `test` with one of `words` as its
+/// message (#1255: a break is caught by its own check).
+fn lazy_caught(why: &str, test: &str, words: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|words| why.contains(&format!("(\"{test}\", \"{words}")))
+}
+
+/// Whether `why` is the verdict on a build with the EL0 tests alone in which every one of them
+/// passed: the verdict then misses the last test of the other image.
+fn every_el0_test_passed(why: &str) -> bool {
+    why.starts_with(&format!("{CALLS_LAST_TEST} did not pass"))
+}
+
 fn lazy_kernel() -> Result<(), String> {
-    for (variant, test) in [
+    for (variant, test, words) in [
         (
             Variant::TestLazyRights,
             "a_lazy_object_stays_with_its_payer_and_never_runs",
+            "a system call returned other registers",
         ),
         (
             Variant::TestLazyForeignMap,
             "a_lazy_object_stays_with_its_payer_and_never_runs",
+            "a system call returned other registers",
         ),
         (
             Variant::TestLazyNoAccess,
             "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+            "a touch resolved in a mapping with no access",
         ),
         (
             Variant::TestProtectAbandonNew,
             "an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access",
+            "an abandoned mem_protect left the new access",
         ),
     ] {
         match kernel_tests(&qemu::VIRT, variant) {
-            Err(why) if why.contains(test) => {
+            Err(why) if lazy_caught(&why, test, &[words]) => {
                 println!("lazy-kernel: the break is caught by {test}");
             }
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    // The races of touches from two CPUs run in the EL0 half, on two CPUs.
-    for (variant, test) in [
+    // The races of touches from two CPUs run in the EL0 half, on two CPUs. Each row names the
+    // test that meets its break whatever the timing of the two CPUs, but for the stale access:
+    // there a touch has to fall between the portions of a mem_protect.
+    for (variant, test, words) in [
+        // The bytes a page had: the allocator hands out the frames the test dirtied.
         (
             Variant::TestLazyNoZero,
             "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+            &["a thread of the race failed"][..],
         ),
+        // Both CPUs of the pair call the touch of the page, the second on a mapped page.
         (
             Variant::TestLazyChargeTwice,
-            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+            "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+            &["the quota paid other than the same steps one after the other"],
         ),
+        // Every mapping the unmaps leave begins past page 0 of the object.
         (
             Variant::TestLazyOffset,
             "lazy_touches_race_mem_unmap_on_another_cpu",
+            &["a page has a frame it should not have"],
         ),
+        // On chance: a touch has to fall between two portions of a mem_protect, while the
+        // entry is still protecting. 2 boots of 60 on a Mac with other guests passed every
+        // test, so this row has up to three boots.
         (
             Variant::TestLazyStaleAccess,
             "lazy_touches_race_mem_protect_on_another_cpu",
+            &["a page of a protected range allows a store"],
         ),
+        // No touch is refused. A call of the unmapper fails over a page a touch mapped, or the
+        // test finds that no touch met a busy mapping.
         (
             Variant::TestLazyNoBusy,
             "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+            &["a thread of the race failed", "no touch met a mapping busy"],
         ),
+        // The touch of page 40 waits for the end of the process.
         (
             Variant::TestLazyNoAlive,
             "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+            &["no touch met the ended process"],
         ),
         (
             Variant::TestLazyPairTaken,
             "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+            &["a touch of a page the other CPU touched was refused"],
         ),
         (
             Variant::TestLazyUnmapKeeps,
             "lazy_pair_touch_races_mem_unmap_of_the_same_page",
+            &["a page of a range that was unmapped has a descriptor"],
         ),
         (
             Variant::TestLazyFailRefund,
             "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",
+            &["a touch resolved where the table did not fit"],
         ),
     ] {
-        match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
-            Err(why) if why.contains(test) => {
-                println!("lazy-kernel: the break is caught by {test}");
+        let boots = if matches!(variant, Variant::TestLazyStaleAccess) {
+            3
+        } else {
+            1
+        };
+        for boot in 1..=boots {
+            match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
+                Err(why) if lazy_caught(&why, test, words) => {
+                    println!("lazy-kernel: the break is caught by {test} (boot {boot} of {boots})");
+                    break;
+                }
+                Err(why) if every_el0_test_passed(&why) && boot < boots => {
+                    println!(
+                        "lazy-kernel: every test passed with the break of {test} \
+                         (boot {boot} of {boots}), one more boot"
+                    );
+                }
+                Err(why) if every_el0_test_passed(&why) => {
+                    return Err(format!("the break passed the kernel tests ({test})"));
+                }
+                Err(why) => return Err(format!("the break failed another way: {why}")),
+                Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
             }
-            Err(why) => return Err(format!("the break failed another way: {why}")),
-            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
     // A touch that meets the ended process and takes the path of a fault of the
@@ -6454,6 +6526,44 @@ thread_local! {
 /// The private images of the cache of `build_boot_image`: other jobs read them until the run
 /// ends (`release_cached_private_images`).
 static CACHED_IMAGES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Writes `value`, filled with NUL to `width` bytes, after `mark` in every place of the boot image
+/// `image` that holds the mark: a number or a word that a test program reads at run time, so that
+/// boots which differ in it share one build.
+pub(crate) fn write_mark(
+    image: &Path,
+    mark: &str,
+    value: &str,
+    width: usize,
+) -> Result<(), String> {
+    let mut bytes = std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?;
+    set_mark(&mut bytes, mark.as_bytes(), value.as_bytes(), width)
+        .map_err(|e| format!("{}: {e}", image.display()))?;
+    std::fs::write(image, bytes).map_err(|e| format!("{}: {e}", image.display()))
+}
+
+fn set_mark(bytes: &mut [u8], mark: &[u8], value: &[u8], width: usize) -> Result<(), String> {
+    let name = String::from_utf8_lossy(mark);
+    if value.len() > width {
+        return Err(format!("the value of {name} is longer than {width} bytes"));
+    }
+    let places: Vec<usize> = bytes
+        .windows(mark.len())
+        .enumerate()
+        .filter_map(|(at, w)| (w == mark).then_some(at + mark.len()))
+        .collect();
+    if places.is_empty() {
+        return Err(format!("no program of the image holds the mark {name}"));
+    }
+    for at in places {
+        let cell = bytes
+            .get_mut(at..at + width)
+            .ok_or_else(|| format!("the mark {name} ends the image"))?;
+        cell.fill(0);
+        cell[..value.len()].copy_from_slice(value);
+    }
+    Ok(())
+}
 
 /// `write` with the images it makes marked as the cache's.
 fn cached_write<T>(write: impl FnOnce() -> T) -> T {
@@ -15513,7 +15623,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             smp_boot(&qemu::VIRT_EL2_V3, GIC_V3_LINE)
         }),
         job("smp 4 CPU_ON refused", smp_cpu_on),
-        job("smp 10 CPUs", smp_left_out),
+        job("smp 40 CPUs", smp_left_out),
+        job("smp 32 CPUs", smp_32),
         job("its int", its_int),
         job("its drop", its_drop),
         job("its lpis", its_lpis),
@@ -18662,24 +18773,90 @@ fn smp_test_breaks() -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask smp-left-out`: a machine with two CPUs more than the kernel
-/// takes (GICv3, 10 CPUs): the boot says that two are left out, the eight
+/// `cargo xtask smp-left-out`: a machine with eight CPUs more than the kernel
+/// takes (GICv3, 40 CPUs): the boot says that eight are left out, the 32
 /// report, and the shell connects.
 fn smp_left_out() -> Result<(), String> {
     let a = build(Variant::Normal)?;
     let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", "10"]);
+    cmd.args(["-smp", "40"]);
     cmd.args(qemu::HEADLESS);
     let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
     qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
     let has = |p: &str| o.lines.iter().any(|l| l.starts_with(p));
-    if !has("smp        2 CPUs left out, past the count the kernel and its GIC take") {
-        return Err("the boot did not say that two CPUs were left out".into());
+    if !has("smp        8 CPUs left out, past the count the kernel and its GIC take") {
+        return Err("the boot did not say that eight CPUs were left out".into());
     }
-    if !has("cpu 7      MPIDR ") || has("cpu 8      MPIDR ") {
-        return Err("the boot report does not stop at CPU 7".into());
+    if !has("cpu 31      MPIDR ") || has("cpu 32      MPIDR ") {
+        return Err("the boot report does not stop at CPU 31".into());
     }
-    println!("smp boot with 10 CPUs: eight up, two left out, ok");
+    println!("smp boot with 40 CPUs: 32 up, eight left out, ok");
+    Ok(())
+}
+
+/// The CPUs of `smp-32`: all the kernel takes.
+const ALL_CPUS_RUN: usize = 32;
+
+/// The kernel tests of `variant` on every CPU the kernel takes (GICv3): the
+/// boot reaches them all, and every pair of them exchanges an SGI.
+fn run_on_all_cpus(half: Variant, stop: Option<&str>) -> Result<qemu::Outcome, String> {
+    let a = build(half)?;
+    let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &ALL_CPUS_RUN.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    // Every CPU is a thread of the host: the run takes several times as long
+    // as one CPU.
+    run_until(cmd, TEST_TIMEOUT * 4, stop, &a.elf)
+}
+
+fn verdict_on_all_cpus(o: &qemu::Outcome) -> Result<(), String> {
+    let r = qemu::parse_report(&o.lines);
+    qemu::counted_verdict(o, &r, None)?;
+    let pairs = ALL_CPUS_RUN * (ALL_CPUS_RUN - 1);
+    qemu::expect_line(
+        o,
+        &format!("sgi        {ALL_CPUS_RUN} CPUs, all {pairs} pairs: ping and pong ok"),
+    )?;
+    Ok(())
+}
+
+fn smp_32() -> Result<(), String> {
+    for half in std::iter::once(Variant::Test).chain(Variant::Test.el0_half()) {
+        verdict_on_all_cpus(&run_on_all_cpus(half, None)?)?;
+    }
+    println!("smp-32: the kernel tests pass on 32 CPUs");
+    // Each break is caught by the check that is there for it, failing in its
+    // own words; the run ends at that line. A run that hangs or dies before
+    // it does not count.
+    for (half, what, failure) in [
+        (
+            Variant::TestRedistWindow,
+            "a redistributor window of 8 CPUs",
+            "TEST other_cpus_have_stacks_only_when_present FAIL not one stack to each other CPU",
+        ),
+        (
+            Variant::TestCpuTopBit,
+            "a walk that drops the highest CPU",
+            "TEST a_request_that_queues_lifts_a_demoted_server_of_another_cpu FAIL \
+             a request at 40 that queued did not lift the server of another CPU",
+        ),
+        (
+            Variant::TestWaitTopBitEl0,
+            "a wait that never rings the highest CPU",
+            "TEST a_wait_for_the_highest_cpu_alone_is_reached FAIL \
+             the highest CPU alone did not pass a wait that named it",
+        ),
+    ] {
+        let o = run_on_all_cpus(half, Some(failure))?;
+        if half == Variant::TestRedistWindow {
+            qemu::expect_line(
+                &o,
+                "smp        16 CPUs left out, with no redistributor frame",
+            )?;
+        }
+        qemu::expect_line(&o, failure).map_err(|why| format!("{what} was not caught: {why}"))?;
+        println!("smp-32: {what} is caught: {failure}");
+    }
     Ok(())
 }
 
@@ -21021,6 +21198,31 @@ fn ci_kernel_lints() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lazy_break_tests {
+    use super::{CALLS_LAST_TEST, EL0_LAST_TEST, every_el0_test_passed, lazy_caught};
+
+    #[test]
+    fn only_a_boot_with_every_el0_test_passed_is_booted_again() {
+        let passed = format!("{CALLS_LAST_TEST} did not pass: an image of the tests did not run");
+        assert!(every_el0_test_passed(&passed));
+        let cut = format!("{EL0_LAST_TEST} did not pass: an image of the tests did not run");
+        assert!(!every_el0_test_passed(&cut));
+        assert!(!every_el0_test_passed(
+            r#"1 test(s) failed: [("a_test", "words")]"#
+        ));
+    }
+
+    #[test]
+    fn a_lazy_break_is_caught_by_its_test_with_its_words() {
+        let why = r#"2 test(s) failed: [("a_test", "the quota paid other than, more"), ("b_test", "the race did not happen")]"#;
+        assert!(lazy_caught(why, "a_test", &["the quota paid other"]));
+        assert!(lazy_caught(why, "b_test", &["other words", "the race did"]));
+        assert!(!lazy_caught(why, "a_test", &["the race did not happen"]));
+        assert!(!lazy_caught(why, "c_test", &["the quota paid other"]));
+    }
+}
 
 #[cfg(test)]
 mod process_repeat_tests {

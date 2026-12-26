@@ -366,7 +366,7 @@ pub fn flush() {
         }
         o.n = 0;
     }
-    for to in (0..MAX_CPUS).filter(|c| mask & (1 << c) != 0) {
+    for to in kcore::cpus::bits(mask) {
         crate::idle::ring(to);
     }
 }
