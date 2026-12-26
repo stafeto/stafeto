@@ -2,7 +2,7 @@
 
 On Linux every SCHED_FIFO and SCHED_RR priority stands above SCHED_OTHER. Here, in an ordinary program, only priority 32 reaches the level of the ordinary threads, and priorities 1 to 31 stand below them. POSIX leaves this relation to the implementation. The order is planned to change with the series 0.12 (#1569).
 
-**Today a real-time thread cannot be put above the other ordinary programs.** The highest priority, 32, gives level 30, which every ordinary program has too, so a control loop waits for their turns: in the run below, a loop at SCHED_FIFO 32 beside one busy ordinary program woke late in 226 of 300 periods of 1 ms, by up to 4.1 ms. No program started from the shell or from a package can do better on the same CPU, whatever user runs it, root included: a process gets its levels from the one that starts it, and a spawn can only lower them. A higher top level comes only from a service record of init, which is part of the image, so it takes an image built from source; such a record was not run for this page.
+**Today a real-time thread cannot be put above the other ordinary programs.** The highest priority, 32, gives level 30, which every ordinary program has too, so a control loop waits for their turns: in the run below, a loop at SCHED_FIFO 32 beside one busy ordinary program woke late in 225 of 300 periods of 1 ms, by up to 4.1 ms. No program started from the shell or from a package can do better on the same CPU, whatever user runs it, root included: a process gets its levels from the one that starts it, and a spawn can only lower them. A higher top level comes only from a service record of init, which is part of the image, so it takes an image built from source; such a record was not run for this page.
 
 What helps is control over the other programs: start them lower, or keep them off the loop's CPU (below).
 
@@ -98,9 +98,9 @@ These figures come from an emulator with a virtual clock. They show the order in
 
 | Row | Late periods | Longest lateness |
 |---|---|---|
-| Loop at SCHED_FIFO 10 beside a busy SCHED_OTHER thread | 300 | 399 ms |
-| The recipe beside its own busy logger | 0 | 0.08 ms |
-| The recipe beside a busy ordinary program | 226 | 4.1 ms |
+| Loop at SCHED_FIFO 10 beside a busy SCHED_OTHER thread | 300 | 400 ms |
+| The recipe beside its own busy logger | 0 | 0.04 ms |
+| The recipe beside a busy ordinary program | 225 | 4.1 ms |
 | The same, that program started at SCHED_RR 1 | 0 | 0.04 ms |
 
 The run on two CPUs follows the host's time, where periods of an idle system are late too, so it gives no figures here; it checks that the loop of the recipe is never held for 100 ms. Nothing was run on a board.
