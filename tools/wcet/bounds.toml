@@ -713,7 +713,7 @@ why = "a wait, under OBJ, while another CPU ends a copy of at most 960 bytes of 
 
 [[loop]]
 function = "kernel::channel::message::lift_servers"
-key = "7072aaea0eb99b21a0645923c636e582"
+key = "7965fd9612031a9c67a5b1246225e690"
 review = "kernel/src/channel/message.rs:1185 | add:0x1;add:0x1;add:0x318;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;sub:0x2;sub:0x2;tbnz:0x0;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
 basis = "LIFT_DEPTH"
 bound = 8

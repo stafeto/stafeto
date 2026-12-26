@@ -147,7 +147,10 @@ stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
 can lift a chain, takes `LIFT_WEIGHT` = 3, so a portion holds one lift at most
 and one timer beside it. Chains are never cut. The measured worst portion,
 one timer and a budget with a notification whose lift walks 8 holders,
-takes 3,094 instructions (`budget chain firing ticks`).
+takes 3,068 instructions (`budget chain firing ticks`), and 3,167 when the
+thread also keeps a level that the replenishment looks at again, with a client
+that ended and a queued sender that takes the payment over (`budget review
+chain firing ticks`).
 
 A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
 `DRAIN_BATCH`, and takes threads from the head of the queue while their weights
@@ -160,7 +163,7 @@ wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
 while threads or timers are left. Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,860
+and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
 thread_set_priority runs the same `set_priority` and requeue as the command
