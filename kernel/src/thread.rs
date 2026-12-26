@@ -1522,6 +1522,19 @@ fn prepare_entry(thread: &mut Thread) -> Option<(u64, u64)> {
         .map(|entry| (entry, thread.upcall.entry_sp(thread.regs.sp)))
 }
 
+/// How long the code an entry interrupted runs before the request that waits
+/// at the return of that entry enters again.
+const ENTRY_DELAY_NS: u64 = 5_000;
+
+/// Whether this way to EL0 lets the interrupted code run first
+/// (`upcall::State::skip_once`).
+#[inline(always)]
+fn skips_entry(thread: &mut Thread) -> bool {
+    let long = &thread.long;
+    let long = || long.is_some() && is_call(long);
+    thread.upcall.skip_once(long)
+}
+
 /// `run` for a call that holds a section: the section ends, the bytes of the
 /// message the call delivered go between the buffers, and `next` runs.
 pub fn run_from(section: crate::obj::Section, next: NonNull<Thread>) -> ! {
@@ -1565,14 +1578,18 @@ pub fn run(next: NonNull<Thread>) -> ! {
             // Neither the look nor the entry takes `OBJ`: the thread runs on
             // this CPU alone, so the state of its entry is this CPU's own
             // (syscall::upcall).
-            if thread.upcall.is_pending()
-                && let Some((entry, sp)) = prepare_entry(thread)
-            {
-                thread.regs.elr = entry;
-                thread.regs.sp = sp;
-                // The dispatcher starts a new control flow and leaves the
-                // interrupted indirect branch unfinished. Return restores the old BTYPE.
-                thread.regs.spsr &= !kcore::upcall::BRANCH_TYPE;
+            if thread.upcall.is_pending() {
+                if skips_entry(thread) {
+                    if !cfg!(feature = "break-entry-no-deadline") {
+                        sched::interrupt_within(ENTRY_DELAY_NS);
+                    }
+                } else if let Some((entry, sp)) = prepare_entry(thread) {
+                    thread.regs.elr = entry;
+                    thread.regs.sp = sp;
+                    // The dispatcher starts a new control flow and leaves the
+                    // interrupted indirect branch unfinished. Return restores the old BTYPE.
+                    thread.regs.spsr &= !kcore::upcall::BRANCH_TYPE;
+                }
             }
         }
         // The stretch of the thread at EL0 starts here, and the next entry

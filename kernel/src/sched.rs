@@ -1223,6 +1223,19 @@ pub fn timer_fired() {
     crate::timer::expire(now);
 }
 
+/// This CPU's timer interrupts it `ns` from now at the latest: the deadline
+/// the decision armed stays where it is nearer. Any interrupt brings the
+/// thread that runs back into the kernel, and the next decision arms the timer
+/// anew.
+#[cold]
+#[inline(never)]
+pub fn interrupt_within(ns: u64) {
+    let at = timer::now() + timer::clock().ns_to_ticks(ns);
+    let mut g = local().sched.lock();
+    let at = g.armed.get().map_or(at, |armed| armed.min(at));
+    g.armed.set(&mut VirtualTimer, Some(at));
+}
+
 /// The way out of the kernel (spec 8.1, 7.7): `exit_loop` on the empty
 /// kernel stack, so that neither a portion of cleanup nor the idle wait
 /// depends on how deep the caller was. The caller's stack holds nothing

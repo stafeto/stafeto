@@ -127,6 +127,10 @@ pub struct State {
     /// runs no code between the fault and the entry, so no other entry can
     /// come first).
     faulted: bool,
+    /// The return of an entry left a request pending: the next way to EL0
+    /// that would turn it into an entry lets the interrupted code run first
+    /// (`skip_once`). The thread's own, as `masked`.
+    resume_first: bool,
     /// Immutable creation number for deferred COPY, in the spare bytes
     /// of the thread's entry state to preserve three threads per page.
     #[cfg(feature = "stamps-detail")]
@@ -220,6 +224,7 @@ impl State {
             entering: false,
             faults: false,
             faulted: false,
+            resume_first: false,
             #[cfg(feature = "stamps-detail")]
             stamp_index: u16::MAX,
         }
@@ -237,6 +242,7 @@ impl State {
         self.set_masked(true);
         self.pending.store(false, Ordering::Release);
         self.faulted = false;
+        self.resume_first = false;
         Ok(())
     }
     /// The mask. Relaxed: the owner stores it without a lock, and a request
@@ -407,6 +413,8 @@ impl State {
         self.far = far;
         raise_pending(&self.pending);
         self.faulted = true;
+        // The code that faulted cannot run on.
+        self.resume_first = false;
         true
     }
     /// Whether an entry waits, as the last change under the lock left it.
@@ -415,6 +423,20 @@ impl State {
     #[inline(always)]
     pub fn is_pending(&self) -> bool {
         self.pending.load(Ordering::Relaxed)
+    }
+    /// Whether the way to EL0 that follows the return of an entry lets the
+    /// interrupted code run before the request that waits: once for each such
+    /// return, and only where `prepare` would enter now. The request stays
+    /// pending, so no other request interrupts the thread meanwhile: the
+    /// kernel arms a deadline that brings the thread back in.
+    #[inline(always)]
+    pub fn skip_once(&mut self, long_call: impl FnOnce() -> bool) -> bool {
+        ::core::mem::take(&mut self.resume_first)
+            && self.entry != 0
+            && !self.is_masked()
+            && self.deferred == 0
+            && self.is_pending()
+            && !long_call()
     }
     /// `long_call` says whether the thread is inside a long call; it is asked
     /// only for an entry that would come now.
@@ -490,6 +512,7 @@ impl State {
         }
         self.depth -= 1;
         self.set_masked(false);
+        self.resume_first = self.is_pending() && !cfg!(feature = "break-entry-no-skip");
         Ok(())
     }
 }
@@ -507,6 +530,36 @@ mod tests {
     const ADOPT: UpcallControl = UpcallControl::Adopt;
     const QUERY: UpcallControl = UpcallControl::Query;
     const ESR_DABT: u64 = 0x9200_0004;
+    #[test]
+    fn a_return_with_a_request_lets_the_interrupted_code_run_once() {
+        let mut state = State::new();
+        state.bind(0x1000).unwrap();
+        state.control_basic(ENABLE).unwrap();
+        let enter = |state: &mut State| {
+            assert_eq!(state.prepare(0, 0, 0, || false), Some(0x1000));
+            state.control_basic(TAKE).unwrap();
+        };
+        let skip = |state: &mut State| state.skip_once(|| false);
+        state.request().unwrap();
+        assert!(!skip(&mut state), "an entry with no return before it");
+        enter(&mut state);
+        state.returned().unwrap();
+        assert!(!skip(&mut state), "a return with no request");
+        state.request().unwrap();
+        assert!(!skip(&mut state), "a request that came after the return");
+        enter(&mut state);
+        state.request().unwrap();
+        state.returned().unwrap();
+        assert!(skip(&mut state), "the request made inside the entry");
+        assert!(!skip(&mut state), "a second way to EL0");
+        assert!(state.is_pending(), "the skip dropped the request");
+        enter(&mut state);
+        state.request().unwrap();
+        state.returned().unwrap();
+        assert!(!state.skip_once(|| true), "a long call goes on");
+        assert!(!skip(&mut state), "the long call used the skip up");
+    }
+
     #[test]
     fn a_request_is_deliverable_once_the_entry_is_open() {
         let mut state = State::new();

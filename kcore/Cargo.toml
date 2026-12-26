@@ -49,6 +49,8 @@ break-model-settle = []
 break-cpu-top-bit = []
 # `ReadyQueue::to_head` takes the head out of its level and puts it back.
 break-to-head-alone = []
+# The return of an entry with a request pending lets no code run before the next entry.
+break-entry-no-skip = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []

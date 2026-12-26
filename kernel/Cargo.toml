@@ -272,6 +272,8 @@ break-level-ask-stands = []
 break-ring-every-request = []
 break-ring-equal-level = []
 break-raise-bares-level = ["kcore/break-to-head-alone"]
+break-entry-no-skip = ["kcore/break-entry-no-skip"]
+break-entry-no-deadline = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]
