@@ -411,8 +411,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Doc("docs/levels.md", "| mean | 18.6 percent | 3.5 percent |"),
             },
         ],
-        failing: Some(1310),
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. The analysis has no bound for the switch, and these runs give none (response-analysis).",
+        failing: None,
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The analysis has no bound for the switch, and these runs give none (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",

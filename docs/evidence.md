@@ -23,7 +23,7 @@ How to read it:
 | [service-budgets](#service-budgets) | probe and break |
 | [budget-journal](#budget-journal) | probe and break |
 | [response-analysis](#response-analysis) | probe and break |
-| [switch-response](#switch-response) | **the probe fails** |
+| [switch-response](#switch-response) | probe and break |
 | [switch-frame-wait](#switch-frame-wait) | **no evidence yet** |
 | [service-steps](#service-steps) | probe, no break |
 | [data-step](#data-step) | probe and break |
@@ -163,12 +163,11 @@ The levels of the services form one map with a response-time analysis; the netwo
 The periodic thread of the network switch above the services answers within its period under the load of programs, as measured in QEMU.
 
 - Claimed in: [docs/levels.md](levels.md), "What was measured in QEMU".
-- **The probe fails at present**: [#1310](https://github.com/stafeto/stafeto/issues/1310).
 - Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window, at most two inside it and a bound on the switch's work there), the other runs measure.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
 - Break: `break-switch-rest-load` (`cargo xtask switch-response break-rest-load`). A step of 450 us once a second at rest spends the budget outside a renewal's window.
 - Break: `break-switch-renewal-work` (`cargo xtask switch-response break-renewal`). A step of 450 us more in a renewal's window passes the bound on the switch's work in it.
-- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. The analysis has no bound for the switch, and these runs give none (response-analysis).
+- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The analysis has no bound for the switch, and these runs give none (response-analysis).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
