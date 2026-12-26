@@ -633,7 +633,7 @@ path walks more than the threads or the mappings of one process.
 | Path | What it does | Bound | Instructions under -icount |
 |---|---|---|---|
 | `debug_attach` | the checks, one slot of the channel, one place in the caller's pool of sessions (the pool growth row), one handle, two shell references | constant | not measured |
-| `debug_control` STOP | sets the gate bit, marks the CPUs of the process's mask and rings them (at most `MAX_CPUS` = 8), then starts over until they passed a quiescent point; a CPU outside the mask gets no interrupt and no mark | constant; each entry of the wait is one look at the CPUs of the mask | not measured |
+| `debug_control` STOP | sets the gate bit, marks the CPUs of the process's mask and rings them once the section ends (at most `MAX_CPUS` = 8), then starts over until they passed a quiescent point; a CPU outside the mask gets no interrupt and no mark | constant; each entry of the wait is one look at the CPUs of the mask | not measured |
 | `debug_control` RESUME | clears the event and the gate bit and queues the continuation; with ONLY it takes the named thread from the parked ring; with PASS it stores the class and the address in the thread | constant; the parked threads go in the continuation portions above | not measured |
 | a fault of a debugged process (`debug::fault`) | one section: the pass of the thread, else the event, the gate bit and one notification of the session | constant | not measured |
 | `process_exit` of a debugged process (`debug::holds_exit`) | in the section of the call: the event and the gate bit, and the thread starts its call over | constant | not measured |
@@ -1129,7 +1129,7 @@ with receivers whose wakes put an event in, has a limit of its own, 5,000
 | the stage Close of a channel | 8 units: a head 1, one whose wake puts an event in 3, each handle in transit of a sender 1, counted with its head | `wake close_send` 2,737, `wake close_receive` 2,247 |
 | firing of timers | 4 units (a budget 3, a timer 1) | `fire` 4,421; hold: `wake fire` 3,183 |
 | the continuation of a suspended process | 32 units, as the stage Replies | `wake continuation` 3,129 |
-| freeing of retired objects (`qsbr::reclaim`) | 8 (`RECLAIM_BATCH`) | `obj hold kind ticks: 54` 289 |
+| freeing of retired objects (`qsbr::reclaim`) | 8 (`RECLAIM_BATCH`), one address space among them at most | `obj hold kind ticks: 54` 448; one space 222 with 1 CPU and 312 with 8 marked as running (`hold rows`) |
 | the commands of other CPUs (`cmd::drain`), threads weighed by their flags | 8 units (`DRAIN_BATCH`): an ended thread 1 or 5, a wake 1 or 3, a new level or boost 1, 5 or 8 | 8 ended threads in one section: `drain batch` 1,693; the hold 3,860 at most (one server whose event moves and whose chain is lifted) |
 | `mem_map`, `mem_unmap`, `mem_protect` | the checks one section, a poll, then a section for each chunk of 16 pages (8 with execution, 8 for a lazy object in a `mem_map`), the end of the call in the last; a `mem_map` of a process of more than 16 threads has a section for the buffers after the poll of the first | `map` 3,373, `unmap` 2,862, `protect` 2,891; the longest hold 3,527 |
 | `process_create` | the first portion (the child and its channels) one section, a poll, the second portion one section | 4,847 |

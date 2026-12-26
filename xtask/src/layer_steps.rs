@@ -133,8 +133,8 @@ pub const CHECKS: [&str; 26] = [
     QUIESCE_CHECK,
 ];
 
-/// The check of the rollback that meets steady writes (stafeto#853).
-const QUIESCE_CHECK: &str = "a rollback that meets steady writes ends and the writes go on";
+/// The check of the rollback and the freeze that meet steady writes (stafeto#853, stafeto#1404).
+const QUIESCE_CHECK: &str = "a rollback and a freeze end beside steady writes, which go on";
 
 /// The checks of the stack of layers, which need the copy (they run with it).
 const FROZEN_CHECKS: [&str; 8] = [
@@ -438,6 +438,18 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     {
         return Err(
             "layer-steps: the service held no new job for the rollback (no line `a rollback holds new jobs`)"
+                .into(),
+        );
+    }
+    // The freeze beside the same writers (stafeto#1404).
+    if copy
+        && seal
+        && !lines
+            .iter()
+            .any(|l| l.contains("layerd: a freeze holds new jobs, "))
+    {
+        return Err(
+            "layer-steps: the service held no new job for the freeze (no line `a freeze holds new jobs`)"
                 .into(),
         );
     }
@@ -1784,6 +1796,9 @@ mod tests {
         // Nor does it pass when the service held no job for the rollback of the last check.
         assert!(read_lines(&lines).unwrap_err().contains("held no new job"));
         lines.push("layerd: a rollback holds new jobs, 3 in flight".to_owned());
+        // Nor when it held none for the freeze that follows.
+        assert!(read_lines(&lines).unwrap_err().contains("for the freeze"));
+        lines.push("layerd: a freeze holds new jobs, 2 in flight".to_owned());
         assert!(read_lines(&lines).is_ok());
         lines.remove(3);
         assert!(read_lines(&lines).is_err());

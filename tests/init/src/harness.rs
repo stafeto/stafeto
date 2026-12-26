@@ -15,7 +15,7 @@ pub(crate) use abi::{
 pub(crate) use bootimg::{Part, Program};
 pub(crate) use child::{Checked, Role, marked, x0_alone};
 pub(crate) use core::mem::ManuallyDrop;
-pub(crate) use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+pub(crate) use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 pub(crate) use rt::handle::{
     Any, Channel, Incoming, Interrupt, Memory, Outgoing, Process, Resource, Thread, Timer,
 };
@@ -98,6 +98,29 @@ pub(crate) fn identity() -> ManuallyDrop<Handle<Memory>> {
 /// The copy of the device tree, owned: the one test of it closes it.
 pub(crate) fn take_device_tree() -> Handle<Memory> {
     Handle::from_raw(abi::Handle(INIT[6].swap(0, Relaxed)))
+}
+
+/// Whether the run is on a Raspberry Pi 5, which `find_board` read from the
+/// device tree. The tests take QEMU `virt` otherwise.
+static PI5: AtomicBool = AtomicBool::new(false);
+
+/// Reads which board this is. It runs before the tests, one of which closes
+/// the copy of the device tree.
+pub(crate) fn find_board() -> Outcome {
+    let tree: ManuallyDrop<Handle<Memory>> = kept(6);
+    let size = sys::memory_info(&tree)
+        .map_err(|_| "MEMORY of INIT_DEVICE_TREE failed")?
+        .size;
+    map(&tree, 0, size, WINDOW, Access::Read)?;
+    // SAFETY: the window maps the whole object, read-only, until the unmap below.
+    let bytes = unsafe { core::slice::from_raw_parts(WINDOW as *const u8, size as usize) };
+    let name = b"brcm,bcm2712\0";
+    PI5.store(bytes.windows(name.len()).any(|w| w == name), Relaxed);
+    unmap(WINDOW, size)
+}
+
+pub(crate) fn on_pi5() -> bool {
+    PI5.load(Relaxed)
 }
 
 /// Counter ticks of the counted loop the run starts with (main.rs,

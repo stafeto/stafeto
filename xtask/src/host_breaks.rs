@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
     (
         "pci",
         "break-measure-console",
@@ -383,6 +383,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
     ),
     (
         "netd",
+        "break-conn-scan-whole",
+        "census::tests::a_step_looks_at_one_portion",
+        "a step looked at",
+    ),
+    (
+        "netd",
         "break-net-bytes-consumer",
         "routed::tests::a_frame_of_a_consumer_goes_out_on_its_account_and_the_account_closes",
         "assertion `left == right` failed",
@@ -399,6 +405,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
         "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
         "fails under break-smmu-ignore",
     ),
+    (
+        "proto-init",
+        "break-cwrelay-pause",
+        "relay::tests::the_pauses_before_the_next_try_for_the_user_data",
+        "assertion `left == right` failed",
+    ),
 ];
 
 pub(crate) fn ena_breaks() -> Result<(), String> {
@@ -410,6 +422,7 @@ pub(crate) fn ena_breaks() -> Result<(), String> {
         "virtio-net",
         "firmware-tree",
         "wgd",
+        "proto-init",
     ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
@@ -820,7 +833,7 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
 /// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
 /// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
 /// must fail, words of its failure.
-const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
     (
         "break-debug-any-uid",
         "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
@@ -856,6 +869,61 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
         "debug::tests::four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them",
         "assertion `left == right` failed",
     ),
+    (
+        "break-debug-stop-at-image",
+        "debug::tests::a_marked_image_stands_once_and_an_unmarked_one_never",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-stop-orphan",
+        "debug::tests::a_marked_image_of_an_orphaned_group_runs",
+        "assertion `left == right` failed",
+    ),
+];
+
+/// The breaks of `gdbstub --serial` and of the filter of its line:
+/// (package, feature, the test that must fail).
+const SERIAL_BREAKS: [(&str, &str, &str); 8] = [
+    (
+        "gdbproto",
+        "break-serial-no-barrier",
+        "filter::tests::a_second_copy_after_the_next_command_is_not_its_answer",
+    ),
+    (
+        "gdbproto",
+        "break-serial-resend-at-once",
+        "filter::tests::a_broken_answer_is_asked_for_once_after_a_second",
+    ),
+    (
+        "gdbproto",
+        "break-serial-no-acks",
+        "tests::a_line_that_can_spoil_a_packet_keeps_its_acknowledgements",
+    ),
+    (
+        "gdbstub",
+        "break-serial-idle",
+        "serial::tests::the_limit_counts_only_while_the_program_stands",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-start-runs-on",
+        "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-entry-leaves",
+        "tests::a_program_that_does_not_get_to_its_entry_says_why",
+    ),
+    (
+        "uart",
+        "break-uart-stream-repeats",
+        "output::tests::a_line_of_the_log_writes_no_byte_of_a_stream_twice",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-input-interrupted",
+        "tests::a_hand_over_that_a_signal_broke_off_is_made_again",
+    ),
 ];
 
 pub(crate) fn debug_rule_breaks() -> Result<(), String> {
@@ -866,6 +934,11 @@ pub(crate) fn debug_rule_breaks() -> Result<(), String> {
     for (feature, test, words) in DEBUG_RULE_BREAKS {
         let args = ["-p", PACKAGE, "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
+    }
+    for (package, feature, test) in SERIAL_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, "failed")?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
     Ok(())

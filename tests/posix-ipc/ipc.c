@@ -1272,6 +1272,61 @@ static int many_waits(void) {
     return 0;
 }
 
+/* A child of fork makes as many threads as its parent had and joined: the
+ * stacks of the ended ones are freed before the copy, since nothing in the
+ * child could free them and its quota would pay for them. The parent joins
+ * after the last of them ended, so no later end collects the joined ones. */
+/* Stacks large enough that the quota of the child holds one set of them and
+ * not two. */
+#define ENDED_THREADS 5
+#define ENDED_STACK (512 * 1024)
+static int ended_go, ended_gone;
+
+static void *ended_waiter(void *arg) {
+    (void)arg;
+    /* Pages of the stack that are written are pages the quota pays for. */
+    volatile char used[ENDED_STACK - 64 * 1024];
+    for (size_t at = 0; at < sizeof used; at += 4096) used[at] = 1;
+    while (!__atomic_load_n(&ended_go, __ATOMIC_SEQ_CST)) pause_ms(1);
+    __atomic_fetch_add(&ended_gone, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+
+/* ENDED_THREADS threads alive at once, ended, then joined: how many were
+ * made. */
+static int threads_and_joins(void) {
+    pthread_t threads[ENDED_THREADS];
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0 || pthread_attr_setstacksize(&attr, ENDED_STACK) != 0) return 0;
+    __atomic_store_n(&ended_go, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&ended_gone, 0, __ATOMIC_SEQ_CST);
+    int made = 0;
+    while (made < ENDED_THREADS && pthread_create(&threads[made], &attr, ended_waiter, NULL) == 0) made++;
+    __atomic_store_n(&ended_go, 1, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 1000 && __atomic_load_n(&ended_gone, __ATOMIC_SEQ_CST) < made; i++) pause_ms(1);
+    /* The last of them is past its count: it ends in a moment. */
+    pause_ms(100);
+    for (int i = 0; i < made; i++)
+        if (pthread_join(threads[i], NULL) != 0) return 0;
+    return made;
+}
+
+static int fork_after_joins(void) {
+    CHECK(threads_and_joins() == ENDED_THREADS);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) _exit(threads_and_joins());
+    int status = 0;
+    CHECK(waitpid(pid, &status, 0) == pid);
+    /* Short of memory the child makes fewer, or dies at a page of a stack. */
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != ENDED_THREADS) {
+        printf("posix-ipc: a child of fork could not run the %d threads its parent had joined: status %x\n", ENDED_THREADS, status);
+        fflush(stdout);
+        return 20;
+    }
+    return 0;
+}
+
 static int named_semaphores(void) {
     sem_unlink("/ipc-sem");
     sem_t *s = sem_open("/ipc-sem", O_CREAT | O_EXCL, 0600, 1);
@@ -2242,6 +2297,7 @@ int main(int argc, char **argv) {
     RUN(many_waits);
     RUN(named_semaphores);
     RUN(sem_post_in_handler);
+    RUN(fork_after_joins);
     RUN(semaphore_limits);
     RUN(sem_waiters);
     RUN(named_waits);

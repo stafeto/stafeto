@@ -120,6 +120,9 @@ fn main() {
         if env::var_os("CARGO_FEATURE_BREAK_POLL_LATE").is_some() {
             cc.arg("-DRELAY_BREAK_POLL_LATE");
         }
+        if env::var_os("CARGO_FEATURE_BREAK_FIRST_LIMIT").is_some() {
+            cc.arg("-DRELAY_BREAK_FIRST_LIMIT");
+        }
         if env::var_os("CARGO_FEATURE_BREAK_BUSY").is_some() {
             cc.arg("-DRELAY_BREAK_BUSY");
         }
@@ -131,6 +134,8 @@ fn main() {
             .arg(sysroot.join("include"))
             .arg("-isystem")
             .arg(&headers)
+            .arg("-isystem")
+            .arg(root.join("target/openssl/install/include"))
             .arg("-c")
             .arg(manifest.join(file))
             .arg("-o")

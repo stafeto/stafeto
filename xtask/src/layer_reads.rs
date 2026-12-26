@@ -203,6 +203,10 @@ struct Frozen<'a, 'b, 'c> {
 }
 
 impl Bulk for Frozen<'_, '_, '_> {
+    fn pause(&mut self, _ms: u64) {
+        // The hash jobs that read through this make no commit.
+    }
+
     fn open_lower(&mut self, _: &[u8]) -> R<u32> {
         unused()
     }

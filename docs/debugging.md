@@ -292,13 +292,15 @@ The file `xtask/flaky-probes.txt` lists the probes that fail by chance, one per 
 
 ### What a pull request runs
 
-A pull request is a short tier, and the merge batch (`merge-batch-*`, the merge queue) is the only full gate. `cargo xtask ci-scope` in the job `build` decides, and its log and the step summary of the run print the tier (`short`, `draft` or `full`) and say that the merge batch is the gate. The short tier runs the job `build`, the host group (lint and host tests), the group `kernel` (the kernel boots and init tests), the job `smoke` (`posix-procs`, `net-try` and `data-posix`, about 12 minutes, `SMOKE` in `xtask/src/ci.rs`), the groups its changed paths reach and the probes its diff adds or edits. The map is `GROUP_RULES` in `xtask/src/ci_scope.rs`: the first rule whose prefix starts a changed path decides that path, and a path that no rule names reaches every group. The kernel (`kernel/`, `kcore/`, `karch/`, `kboot/`, `boot/`), `lib/abi/`, `lib/rt/`, init, the pin of relibc (`tools/build-relibc*`), the toolchain files and the workflow run every group once on the request, because a failure there is costly inside a batch; so does the label `full-ci` (read when the run starts: add the label before a push, or re-run the jobs). `xtask/`, `tools/`, `tests/`, `fuzz/`, `Cargo.toml` and `Cargo.lock` reach the host, kernel and smoke jobs only, and the probes of the diff: a changed `xtask/src/<name>.rs` is the probe `<name>` (underscores as hyphens) and the probes that start with it, a changed `tests/<dir>/...` the probes that start with `<dir>`; those that no group of the run holds run in the job `smoke` (`CI_SMOKE_PROBES`). A crate of `lib/` or `proto/` that has no row reaches the groups of the programs that link it, directly or through other crates (`World` in `xtask/src/ci_scope.rs` reads the path dependencies of the workspace manifests, the dev ones left out), plus the host and kernel jobs and the smoke; a crate that so many programs link that every group is among them (`lib/abi`, `lib/rt`, `lib/posix-abi`, anything init links) runs every group. A file of `packages/`, the source of a port and the script `tools/build-<name>.py` reach the package job and the groups of what uses the package, by its recipe (`needs`, `image`, `depends` and `build_depends`, followed to the packages that build on it); a package of the base that every image holds reaches everything. A path no row and no graph explains still runs everything, and the host test `every_crate_service_app_package_and_port_has_a_rule` fails for a service, an app or a crate nothing links that has no row, so a new one cannot slip through. Documents reach the host group only; a service reaches the host group, the kernel boots, the smoke, the six `guests-N` groups and `budgets`, and the network, package, graphics and storage services add or drop the groups and jobs that belong to them. A draft runs `build`, lint and the host tests only (`ready_for_review` runs it again).
+A pull request is a short tier, and the merge batch (`merge-batch-*`, the merge queue) is the only full gate. `cargo xtask ci-scope` in the job `build` decides, and its log and the step summary of the run print the tier (`short`, `draft` or `full`) and say that the merge batch is the gate. The short tier runs the job `build`, the host group (lint and host tests), the group `kernel` (the kernel boots and init tests), the job `smoke` (`posix-procs`, `net-try` and `data-posix`, about 12 minutes, `SMOKE` in `xtask/src/ci.rs`), the groups its changed paths reach and the probes its diff adds or edits. The map is `GROUP_RULES` in `xtask/src/ci_scope.rs`: the first rule whose prefix starts a changed path decides that path, and a path that no rule names reaches every group. The kernel (`kernel/`, `kcore/`, `karch/`, `kboot/`, `boot/`), `lib/abi/`, `lib/rt/`, init, the pin of relibc (`tools/build-relibc*`), the toolchain files and the workflow run every group once on the request, because a failure there is costly inside a batch; so does the label `full-ci` (read when the run starts: add the label before a push, or re-run the jobs). `xtask/`, `tools/`, `tests/`, `fuzz/`, `Cargo.toml` and `Cargo.lock` reach the host, kernel and smoke jobs only, and the probes of the diff: a changed `xtask/src/<name>.rs` is the probe `<name>` (underscores as hyphens) and the probes that start with it, a changed `tests/<dir>/...` the probes that start with `<dir>`; those that no group of the run holds run in the job `smoke` (`CI_SMOKE_PROBES`). A crate of `lib/` or `proto/` that has no row reaches the groups of the programs that link it, directly or through other crates (`World` in `xtask/src/ci_scope.rs` reads the path dependencies of the workspace manifests, the dev ones left out), plus the host and kernel jobs and the smoke; a crate that so many programs link that every group is among them (`lib/abi`, `lib/rt`, `lib/posix-abi`, anything init links) runs every group. A file of `packages/`, the source of a port and the script `tools/build-<name>.py` reach the package job and the groups of what uses the package, by its recipe (`needs`, `image`, `depends` and `build_depends`, followed to the packages that build on it); a package of the base that every image holds reaches everything. A path no row and no graph explains still runs everything, and the host test `every_crate_service_app_package_and_port_has_a_rule` fails for a service, an app or a crate nothing links that has no row, so a new one cannot slip through. Documents reach the host group only; a service reaches the host group, the kernel boots, the smoke, the six `guests-N` groups and `budgets`, and the network, package, graphics and storage services add or drop the groups and jobs that belong to them. A draft runs `build`, lint and the host tests only (`ready_for_review` runs it again). A job that a request adds to `tests/ci/full-run.txt` runs in its own run, drafts included: a probe that the run would leave out joins the job `smoke` (which brings its three fixed probes), and a step brings its group; the scope log says `new in the full run` for each.
 
 The deliberate breaks (`BREAK_FAMILIES`) run for a family when a changed path is one of its own, on the request and in the batch alike; a change of `xtask/`, `tools/` or the workflow reaches every break. The jobs of the matrix receive the choice as `CI_BREAK_FAMILIES` and print the break probes they left out (`BREAKS skipped`). The merge queue and the requests of a merge batch pass `--groups-full`: every group and job, and the breaks of the features their paths can reach. A merge into main starts no run of its own (the batch before it ran on the same tree); the nightly run calls this workflow on main with `--full` (every group, job and break), and a push to a `release-*` branch runs it in full. The matrix starts the longest shares first. `ci` accepts a `skipped` job on a short request only. A change that cannot be read (the base is not fetched) is a full run. The host test `the_merged_requests_of_21_december_cost_less_under_the_short_tier` runs the map over the 29 requests merged on 21 December (`xtask/ci-scope-fixtures.txt`) and prints what each would have cost.
 
-The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 2 days; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. A download has five minutes and three tries (`.github/actions/fetch-build/download.sh`: the first two read the artifact in eight ranges at once, `parts.sh`, the last as one stream), and the archive is read to its end before it is used. A share of `ci` starts it in the background before it installs its packages.
+The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 1 day; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. A download has five minutes and three tries (`.github/actions/fetch-build/download.sh`: the first two read the artifact in eight ranges at once, `parts.sh`, the last as one stream), and the archive is read to its end before it is used. A share of `ci` starts it in the background before it installs its packages.
 
-The job `build` gives every tracked file and directory of its checkout one date before it compiles, and each share sets the same date on its own checkout (`.github/actions/fetch-build/date.sh`), so that Cargo takes the restored build as fresh. The directories matter: a build script that watches one (`lib/datafs` watches `csrc`) reads its date, and a checkout makes it new. When none succeeds the job stops with `the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired`, and no test job builds anything. The job `build` starts from a cache that `.github/workflows/build-cache.yml` saves on main (about 2.9 GiB); pull requests and merge queue runs only restore it and hand their build on by the artifact. That workflow runs on every merge into main and builds only when the key is new: the toolchain, `Cargo.lock`, the build scripts, the version of clang and the sources of the C packages. It builds from an empty tree. A request that changes one of these finds the newest older cache, and the stamps of the build scripts decide what is built again: a new pin of relibc builds relibc and everything that links it, about 20 minutes. The workflow also runs on `merge_group`, so that the merge queue of GitHub can run `ci` on a group of requests.
+The job `build` gives every tracked file and directory of its checkout one date before it compiles, and each share sets the same date on its own checkout (`.github/actions/fetch-build/date.sh`), so that Cargo takes the restored build as fresh. The directories matter: a build script that watches one (`lib/datafs` watches `csrc`) reads its date, and a checkout makes it new. When none succeeds the job stops with `the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired`, and no test job builds anything. The job `build` starts from a cache that `.github/workflows/build-cache.yml` saves on main (about 2.9 GiB); pull requests and merge queue runs only restore it and hand their build on by the artifact. That workflow runs on every merge into main and builds only when the key is new: the toolchain, `Cargo.lock`, the build scripts, the version of clang and the sources of the C packages. It builds from an empty tree. A request that changes one of these finds the newest older cache, and the stamps of the build scripts decide what is built again: a new pin of relibc builds relibc and everything that links it, about 20 minutes. It also saves swtpm and the source archives of the GPL packages there once, so that requests restore them and save no copy of their own. A request that changes the workflow builds as the proof that it works and saves no build cache.
+
+A tree that one run built goes to another under the key of its inputs (`.github/actions/tree-key`), so that the same build is not made twice. The job `build` of `ci` uploads an empty marker `ci-tree-key.<key>` beside `ci-build-tree`. After the merge of a batch, the job `hand` of `build-cache.yml` takes the tree of the batch's run, whose head tree is the tree now on main, and saves it under `ci3h-<key>` in minutes, while the job `save` builds from an empty tree as before. For a request that moves a pin, `gh workflow run build-cache.yml --ref BRANCH` builds its tree and uploads it for one day; the job `build` of a merge batch takes it when its own cache holds no tree of that key. `tools/handed-tree.py` accepts a run of this repository only, never of a fork, by its workflow and event; the stamps still decide what is stale, so a tree that does not fit costs time only; a download that fails leaves the build as it was. Requests and the merge queue restore `ci3h-` caches; a release, the nightly run and a release branch do not.
 
 ## The groups of ci and the nightly run
 
@@ -533,7 +535,100 @@ A program that does not stop, because a CPU does not answer, is reported on the 
 
 Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside two spinning threads on one CPU it takes 12 to 13 s, of which the SSH login alone (`ssh GUEST true`) takes 7 to 8 s.
 
-`cargo xtask debug-probe` runs the whole scenario with a real gdb, in three parts that `cargo xtask debug-probe refusals`, `session` and `ends` run one by one.
+`cargo xtask debug-probe` runs the whole scenario with a real gdb and a real lldb, in five parts that `cargo xtask debug-probe refusals`, `session`, `ends`, `lldb` and `start` run one by one.
+
+A program that stands with no packets from the debugger for 30 minutes is let go: `gdbstub` takes its breakpoints out, the program runs on and `gdbstub` ends with status 1. That includes a breakpoint at which a person thinks for 30 minutes. `--idle SECONDS` (1 to 86400) sets the limit; time in which the program runs does not count.
+
+### A program started under the debugger
+
+```
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub -- PROGRAM ARGS
+```
+
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+
+Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
+
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+
+### With lldb
+
+lldb starts no relay of its own, so give it a local port. With `ncat`:
+
+```
+ncat -l 127.0.0.1 2345 --sh-exec 'ssh ACCOUNT@GUEST doas gdbstub PID'
+```
+
+```
+(lldb) settings set plugin.process.gdb-remote.packet-timeout 60
+(lldb) target create target/libc-so/programs/busybox-utils
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) target modules load --file target/libc-so/programs/busybox-utils --slide 0
+```
+
+Without `target modules load` a breakpoint resolves and is not put into the program. The `lldb` part of the probe runs this session through a relay of its own with the lldb of Xcode on macOS (lldb-2103); ci on Ubuntu installs lldb 23. The `ncat` line was tried by hand on macOS.
+
+### With VS Code
+
+The C/C++ extension drives gdb. This `launch.json` attaches to a running program of the guest:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "stafeto: attach",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/libc-so/programs/busybox-utils",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb-multiarch",
+      "customLaunchSetupCommands": [
+        { "text": "set remotetimeout 60" },
+        { "text": "file ${workspaceFolder}/target/libc-so/programs/busybox-utils" },
+        { "text": "add-symbol-file ${workspaceFolder}/target/libc-so/libc.so -o 0" },
+        { "text": "target remote | ssh ACCOUNT@GUEST doas gdbstub ${input:pid}" }
+      ],
+      "launchCompleteCommand": "None"
+    }
+  ],
+  "inputs": [{ "id": "pid", "type": "promptString", "description": "PID in the guest" }]
+}
+```
+
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
+
+### Over a serial line
+
+At the console of the machine, start the stub in the foreground and then leave the terminal program:
+
+```
+doas gdbstub --serial PID
+```
+
+`gdbstub` passes every byte through while it runs and gives the terminal its mode back when it ends, also on SIGHUP, SIGINT and SIGTERM; after `kill -9` type `stty sane`. Ctrl-C before the first packet of a debugger gives the line up. Leave `set remote interrupt-on-connect` off in gdb. Disconnect gdb before the session ends by the limit: what a gdb that is still connected sends is typed at the shell.
+
+The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
+
+On the Raspberry Pi 5, once the Debug Probe cable is in place (these steps have yet to run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
+
+`cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
+
+### `cargo xtask debug`
+
+One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
+
+```sh
+cargo xtask debug ACCOUNT@GUEST PID                            # over SSH: ssh -T ACCOUNT@GUEST doas gdbstub PID
+cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug --serial /dev/ttyUSB0                        # after `doas gdbstub --serial PID` on the console
+cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
+```
+
+Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. `--exe ELF` names the file, which is checked the same way; a program whose file has another name than the program (an applet of BusyBox) needs it. A dynamic program gets `libc.so` added as well.
+
+gdb is `STAFETO_GDB`, or `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
 
 ## Time stamps of the kernel
 

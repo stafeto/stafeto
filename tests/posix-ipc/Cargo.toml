@@ -13,5 +13,11 @@ name = "posix-ipc"
 test = false
 bench = false
 
+[features]
+# Deliberate breakage (`cargo xtask posix-ipc-break-fork-ended`): a fork copies the stacks of the
+# threads that ended.
+break-fork-copies-ended = ["posix-abi/break-fork-copies-ended"]
+
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
+posix-abi = { path = "../../lib/posix-abi", optional = true }
