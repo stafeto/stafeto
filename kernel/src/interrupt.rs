@@ -66,7 +66,13 @@ pub fn handle(ack: Ack) {
         let close = sched::lpi_arrived();
         #[cfg(feature = "break-lpi-gate-bound-only")]
         let close = irq::lpi_is_bound(intid) && sched::lpi_arrived();
-        // The break: the gate never closes.
+        // The break: the gate never closes. A gate left closed while the LPIs
+        // go on would move the end of its window on with each batch, and the
+        // timer of this CPU would fire without a stop at the first of them.
+        #[cfg(all(feature = "break-lpi-gate-open", feature = "ktest"))]
+        if close {
+            sched::gate_restart(0, crate::arch::timer::now());
+        }
         let close = close && !cfg!(feature = "break-lpi-gate-open");
         #[cfg(feature = "ktest")]
         sched::lpi_counted(close);

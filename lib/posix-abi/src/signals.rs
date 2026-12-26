@@ -1671,9 +1671,13 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     // ends, and no later look asks the kernel about them.
     let mut confirmed = 0u64;
     let mut short_wait = 0u64;
+    // Deliberate breakage `break-core-stop-scan`: the one look for a dumper
+    // comes before the scans, and before the hook of a probe that has a
+    // thread crash in front of the first of them. The stop then goes past
+    // that crash however long its scans take.
+    #[cfg(feature = "break-core-stop-scan")]
+    stand_if_dumping();
     loop {
-        #[cfg(feature = "break-core-stop-scan")]
-        stand_if_dumping();
         #[cfg(feature = "change-probe")]
         races::run(&races::BEFORE_SCAN);
         let mut waiting = false;

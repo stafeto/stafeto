@@ -61,6 +61,12 @@ two for each group that boots probes: each share names its count in an artifact
 
 Save successful job logs as `DIR/RUN/JOB.log` (one directory per run).
 Use `gh api --allow-escape-sequences repos/stafeto/stafeto/actions/jobs/ID/logs > DIR/RUN/JOB.log`.
+A probe builds programs before it boots them, and one cargo build runs at a
+time in a share. `tests/ci/unit-builds.tsv` holds, for each probe, the builds it
+needs with their seconds, and the seconds it takes besides them; the plan counts
+each build once a share, as serial time. `ci-weights DIR --write` renews that
+table too, from the logs of the shares, one directory a run.
+
 Run `cargo xtask ci-weights DIR` to inspect the plan and add `--write` to
 update the weights and the table of times. Each run contributes its median
 successful time per probe. One sample keeps the previous weight and renews the
