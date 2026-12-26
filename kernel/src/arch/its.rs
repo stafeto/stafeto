@@ -1356,8 +1356,8 @@ pub fn gate_holds(limit: u64, lpi: u32, witness: u32, raise: impl FnOnce()) -> b
 }
 
 /// Whether the closed gate holds back `lpi`, which the ITS has delivered. Once
-/// ICC_HPPIR1_EL1 shows it as the highest pending interrupt and the CPU takes
-/// nothing more, the mask holds it. An implementation whose register never
+/// ICC_HPPIR1_EL1 shows it as the highest pending interrupt and an acknowledge
+/// returns nothing, the mask holds it. An implementation whose register never
 /// shows a masked LPI is judged by time: 1 ms and 100 polls with `lpi` not
 /// taken. Such a machine slower than that could pass a mask that does not work.
 #[inline(never)]
@@ -1367,9 +1367,14 @@ fn held_back(lpi: u32) -> bool {
     let mut polls = 0u32;
     while !GATED_CAME.load(Ordering::Acquire) {
         let top = gic::highest_pending() == lpi;
-        crate::interrupt::poll();
+        // An acknowledge judges the pending interrupt against the mask at the
+        // CPU interface itself: ISR_EL1 may still be clear for a moment.
+        let taken = gic::acknowledge();
+        let shown = top && taken.is_none();
+        if let Some(ack) = taken {
+            crate::interrupt::handle(ack);
+        }
         polls += 1;
-        let shown = top && !crate::arch::irq_pending();
         if shown || (polls >= 100 && timer::now() - from >= floor) {
             #[cfg(feature = "its-int")]
             kprintln!(
