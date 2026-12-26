@@ -88,15 +88,15 @@ int main(void) {
 }
 ```
 
-### Locks and streams
-
-The recipe puts the logger at level 1. A mutex the logger shares with the loop can then hold the loop back for as long as any ordinary program is busy: the logger holds the lock and gets no CPU to release it. Make such a mutex with `PTHREAD_PRIO_INHERIT` (`pthread_mutexattr_setprotocol`), so that its holder runs at the level of the loop while the loop waits. Use no stdio in the loop: `puts` in the logger holds the lock of the stream. Neither was run for this page.
-
 The price: the main thread and every thread that inherited SCHED_RR 1 give way to every other ordinary program, and get no CPU while such a program is busy on theirs.
 
 Beside a busy ordinary program on the same CPU the loop waits for that program's turn, up to 4 ms for each ready thread. Where you start that program yourself, start it with SCHED_RR and a low priority (`posix_spawnattr_setschedpolicy` with `POSIX_SPAWN_SETSCHEDULER`), or give the loop a CPU of its own.
 
 `sched_setaffinity` sets the mask of the process: it places the threads made after the call and the programs spawned after it, and a thread that runs stays on its CPU. So set the mask to the loop's CPU just before making the control thread, and set it back afterwards; spawn the other programs while the mask leaves that CPU out. Without a mask the system places the threads of a program on the CPUs by turns, so on a machine with several CPUs a busy thread often has another CPU than the loop. Nothing promises that, and the services of the system and other programs use every CPU too.
+
+### Locks and streams
+
+The recipe puts the logger at level 1. A mutex the logger shares with the loop can then hold the loop back for as long as any ordinary program is busy: the logger holds the lock and gets no CPU to release it. Make such a mutex with `PTHREAD_PRIO_INHERIT` (`pthread_mutexattr_setprotocol`), so that its holder runs at the level of the loop while the loop waits. Use no stdio in the loop: `puts` in the logger holds the lock of the stream. Neither was run for this page.
 
 ## What was run
 
