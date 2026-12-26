@@ -3,14 +3,167 @@
 
 //! Save each successful job with `gh api --allow-escape-sequences
 //! repos/stafeto/stafeto/actions/jobs/ID/logs > DIR/ID.log`.
-//! `cargo xtask ci-weights DIR` reads the saved logs without network access.
+//! `cargo xtask ci-weights DIR` reads the saved logs without network access. From the logs of
+//! the shares, `--write` also renews `tests/ci/unit-builds.tsv`: the `== cargo:` and `== qemu:`
+//! lines before the line of each probe.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
+use super::shares::Builds;
 use super::{GUEST_GROUPS, WEIGHTS, all_boot_names, seconds_with, split_with, weight};
 
 type Samples = BTreeMap<String, Vec<f64>>;
+
+/// A build that took less found its output made: it is no time of the build.
+const BUILT_SECONDS: f64 = 2.0;
+
+/// What a probe takes beside its builds and its guests (the images it writes, the start of its
+/// programs), fitted on the full runs of batches 110 to 112.
+const AROUND_SECONDS: f64 = 4.0;
+
+/// The measures of the table of builds, one value a run in each list.
+#[derive(Default)]
+struct BuildSamples {
+    builds: BTreeMap<String, Vec<f64>>,
+    units: BTreeMap<String, (Vec<f64>, BTreeSet<String>)>,
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    (values[(n - 1) / 2] + values[n / 2]) / 2.0
+}
+
+/// The name of a build: a digest of the command of its `== cargo:` line, the same on any runner.
+fn build_name(command: &str) -> String {
+    let command = command
+        .trim_end()
+        .replace("/home/runner/work/stafeto/stafeto/", "");
+    let mut buf = [0; 64];
+    pkgfmt::sha::hex(&pkgfmt::sha::sha256(command.as_bytes()), &mut buf)[..12].to_owned()
+}
+
+/// The builds and the probes of one run, from the logs of its shares.
+#[derive(Default)]
+struct RunBuilds {
+    builds: BTreeMap<String, Vec<f64>>,
+    units: BTreeMap<String, (f64, BTreeSet<String>)>,
+}
+
+impl RunBuilds {
+    /// The lines of a share between the start and the end of its probes. A probe prints all its
+    /// lines together, before the line that names it.
+    fn collect(&mut self, log: &str) {
+        let mut inside = false;
+        let mut guests = 0.0;
+        let mut builds = BTreeSet::new();
+        for line in log.lines() {
+            if line.contains("== step: share probes") {
+                inside = true;
+            } else if line.contains("== step ok: share probes")
+                || line.contains("== step FAILED: share probes")
+            {
+                inside = false;
+            } else if !inside {
+                continue;
+            } else if let Some((_, row)) = line.split_once("== cargo: ") {
+                if let Some((seconds, command)) = row.split_once(" s: ")
+                    && let Ok(seconds) = seconds.parse::<f64>()
+                {
+                    let name = build_name(command);
+                    if seconds >= BUILT_SECONDS {
+                        self.builds.entry(name.clone()).or_default().push(seconds);
+                    }
+                    builds.insert(name);
+                }
+            } else if let Some((_, row)) = line.split_once("== qemu: wall ") {
+                guests += row
+                    .split_once(" s")
+                    .and_then(|(s, _)| s.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+            } else if let Some((_, row)) = line.split_once("== ok: ") {
+                if let Some((name, _)) = row.rsplit_once(" (")
+                    && !name.starts_with("cargo of ")
+                {
+                    let needs = std::mem::take(&mut builds);
+                    self.units
+                        .insert(name.to_owned(), (guests + AROUND_SECONDS, needs));
+                    guests = 0.0;
+                }
+            } else if line.contains("== FAILED: ") || line.contains("== deferred: ") {
+                builds.clear();
+                guests = 0.0;
+            }
+        }
+    }
+}
+
+impl BuildSamples {
+    fn add(&mut self, run: RunBuilds) {
+        for (name, mut times) in run.builds {
+            self.builds
+                .entry(name)
+                .or_default()
+                .push(median(&mut times));
+        }
+        for (name, (seconds, builds)) in run.units {
+            let unit = self.units.entry(name).or_default();
+            unit.0.push(seconds);
+            // The most builds a run saw: a probe after another may find some made.
+            if builds.len() > unit.1.len() {
+                unit.1 = builds;
+            }
+        }
+    }
+
+    /// The table with a row for each measured probe of `names`; a probe the runs do not hold
+    /// keeps its row of `old`.
+    fn table(mut self, old: &str, names: &[String]) -> String {
+        let old_table = Builds::parse(old);
+        let mut seconds: BTreeMap<String, u32> = self
+            .builds
+            .iter_mut()
+            .map(|(name, times)| (name.clone(), (median(times).round() as u32).max(1)))
+            .collect();
+        let mut units: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
+        for name in names {
+            if let Some((times, builds)) = self.units.get_mut(name) {
+                // A build that no run made costs nothing: the job `build` handed it over.
+                let builds = builds.iter().filter(|b| seconds.contains_key(*b));
+                let run = (median(times).round() as u32).max(1);
+                units.insert(name.clone(), (run, builds.cloned().collect()));
+            } else if let Some((run, builds)) = old_table.units.get(name.as_str()) {
+                for build in builds {
+                    if let Some(&s) = old_table.seconds.get(build) {
+                        seconds.entry((*build).to_owned()).or_insert(s);
+                    }
+                }
+                let builds = builds.iter().map(|b| (*b).to_owned()).collect();
+                units.insert(name.clone(), (*run, builds));
+            }
+        }
+        let mut text: String = old
+            .lines()
+            .take_while(|l| l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        for (name, s) in &seconds {
+            if units.values().any(|u| u.1.contains(name)) {
+                text.push_str(&format!("build\t{name}\t{s}\n"));
+            }
+        }
+        for (name, (run, builds)) in &units {
+            let builds = if builds.is_empty() {
+                "-".to_owned()
+            } else {
+                builds.join(",")
+            };
+            text.push_str(&format!("unit\t{run}\t{builds}\t{name}\n"));
+        }
+        text
+    }
+}
 
 fn collect(log: &str, samples: &mut Samples) {
     for line in log.lines() {
@@ -126,16 +279,24 @@ fn renew(table: &str, samples: &mut Samples) -> String {
     text
 }
 
-fn read_run(dir: &std::path::Path, samples: &mut Samples) -> Result<(), String> {
+fn read_run(
+    dir: &std::path::Path,
+    samples: &mut Samples,
+    builds: &mut BuildSamples,
+) -> Result<(), String> {
     // Retries in one run contribute a single median to the cross-run sample.
     let mut run: Samples = samples.keys().cloned().map(|name| (name, vec![])).collect();
+    let mut run_builds = RunBuilds::default();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.is_file() {
             let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            collect(&String::from_utf8_lossy(&bytes), &mut run);
+            let log = String::from_utf8_lossy(&bytes);
+            collect(&log, &mut run);
+            run_builds.collect(&log);
         }
     }
+    builds.add(run_builds);
     for (name, mut times) in run {
         if !times.is_empty() {
             times.sort_by(f64::total_cmp);
@@ -157,11 +318,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let names = all_boot_names();
     let mut samples: Samples = names.iter().cloned().map(|n| (n, vec![])).collect();
-    read_run(std::path::Path::new(dir), &mut samples)?;
+    let mut builds = BuildSamples::default();
+    read_run(std::path::Path::new(dir), &mut samples, &mut builds)?;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if path.is_dir() {
-            read_run(&path, &mut samples)?;
+            read_run(&path, &mut samples, &mut builds)?;
         }
     }
     let mut updates = BTreeMap::new();
@@ -210,6 +372,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let path = crate::root().join("tests/ci/job-times.tsv");
         let table = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         fs::write(path, renew(&table, &mut samples)).map_err(|e| e.to_string())?;
+        let path = crate::root().join("tests/ci/unit-builds.tsv");
+        let table = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        fs::write(path, builds.table(&table, &names)).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -243,9 +408,35 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_has_the_builds_and_the_guests_of_its_lines() {
+        let log = "\
+T == cargo: 90.0 s: build --package before
+T == step: share probes
+T == cargo: 30.0 s: build --package a
+T == cargo: 0.2 s: build --package handed
+T == qemu: wall 5.0 s cpu 4.0 s
+T == qemu: wall 6.0 s cpu 4.0 s
+T == ok: posix-threads (41.0 s) [1/2]
+T == step ok: share probes (41 s)
+";
+        let mut run = RunBuilds::default();
+        run.collect(log);
+        let mut samples = BuildSamples::default();
+        samples.add(run);
+        let old = "# head\nunit\t7\t-\tkept\n";
+        let names = ["posix-threads".to_owned(), "kept".to_owned()];
+        let a = build_name("build --package a");
+        assert_eq!(
+            samples.table(old, &names),
+            format!("# head\nbuild\t{a}\t30\nunit\t7\t-\tkept\nunit\t15\t{a}\tposix-threads\n")
+        );
+    }
+
+    #[test]
     fn repeated_timings_count_once_per_run() {
         let mut samples = Samples::from([("posix-threads".into(), vec![20.1])]);
-        read_run(&crate::root().join("tests/ci"), &mut samples).unwrap();
+        let mut builds = BuildSamples::default();
+        read_run(&crate::root().join("tests/ci"), &mut samples, &mut builds).unwrap();
         assert_eq!(samples["posix-threads"], [20.1, 10.1]);
         assert_eq!(stats(samples.get_mut("posix-threads").unwrap()), (15, 20.1));
     }
