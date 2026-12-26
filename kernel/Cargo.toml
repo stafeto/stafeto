@@ -166,6 +166,8 @@ break-asid-retire = ["asid-probe"]
 # The way out frees every retired address space it finds in one section
 # (kernel test `a_section_reclaims_one_address_space`).
 break-reclaim-spaces = []
+# The kernel test of the FP switch measures a loop with no save and load.
+break-fp-switch-skipped = []
 # The window of the redistributors stays at the 2 MiB of 8 CPUs, and a walk
 # over a set of CPUs drops the highest one (`cargo xtask smp-32`).
 break-redist-window = ["kboot/break-redist-window"]

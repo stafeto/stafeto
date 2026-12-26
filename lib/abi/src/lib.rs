@@ -657,7 +657,9 @@ pub enum Call {
     /// that no program may have, and for a TPIDRRO_EL0 other than the
     /// thread's. BAD_STATE too for a caller with no message buffer.
     /// ACCESS_DENIED for a session on the caller's own process, and
-    /// INVALID_ARGS for x3 or x4 other than 0.
+    /// INVALID_ARGS for x3 or x4 other than 0. The other bits of x1 are 0
+    /// now; a later kernel may set them, and a reader ignores the ones it
+    /// does not know.
     DebugRegisters = 47,
     /// x0 a session with MANAGE, x1 the action, x2 an address of the process,
     /// x3 a length or a page number.
@@ -761,8 +763,7 @@ impl Call {
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. Number 44 belongs to the watchdog
-/// of services, which comes apart; the next new call after that takes 49.
+/// console_poll, and 35, request_identity. The next new call takes 49.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -1286,7 +1287,8 @@ pub const INFO_PROCESS_TIME: u64 = 14;
 /// the start is user time and the kernel's other work) and in x5 the number
 /// of the CPU the caller runs on. INVALID_ARGS for a CPU past those that
 /// are up or a handle in x0. x6 is the CPU mask of the caller's process
-/// (`process_create` x8): the CPUs its threads may run on.
+/// (`process_create` x8): the CPUs its threads may run on. A later
+/// version may give the times x2 to x4 in steps of up to 1 ms.
 pub const INFO_CPU: u64 = 15;
 /// PROCESS_SHARES takes a process, no rights, and x2 zero. In x1-x3 the limit,
 /// what is charged and what went back to the creator for the thread numbers
@@ -2566,7 +2568,8 @@ pub const fn first_cpus(n: usize) -> u64 {
 pub const THREAD_CPU_SHIFT: u32 = 16;
 
 /// Errors of system calls (spec 12), each with its code in x0; zero means
-/// success.
+/// success. When several errors apply to one call, which of them it returns
+/// is unspecified unless the text of the call says so, and may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     BadHandle,

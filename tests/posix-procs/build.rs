@@ -162,6 +162,10 @@ fn main() {
             u8::from(env::var_os("CARGO_FEATURE_IMAGE_GATES").is_some())
         ))
         .arg(format!(
+            "-DCLOCK_STANDS={}",
+            u8::from(env::var_os("CARGO_FEATURE_CLOCK_STANDS").is_some())
+        ))
+        .arg(format!(
             "-DJOB_CONTROL_PROBE={}",
             u8::from(env::var_os("CARGO_FEATURE_JOBS").is_some())
         ))

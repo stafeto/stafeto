@@ -711,6 +711,16 @@ fn layer_entries_with_listing(listed: usize) -> Vec<LayerEntry> {
     out
 }
 
+/// The volume of `cargo xtask layer-load sealed`: the volume of the measurement
+/// (`layer_measure_entries`) with no mark of deletion in the live layer. The marks leave the table
+/// of the index (`ENTRIES_MAX`, 10,240 places) 43 free places, and the writers of the measurement
+/// would end in ENOSPC.
+pub fn make_layer_sealed_volume(path: &Path, size: u64) -> Result<(), String> {
+    let mut entries = layer_measure_entries();
+    entries.retain(|e| !e.path.contains("/.wh."));
+    make_layer_volume_of(path, size, &entries)
+}
+
 /// The volume of the scale probe (`layer_steps_entries`).
 pub fn make_layer_steps_volume(path: &Path, size: u64) -> Result<(), String> {
     make_layer_volume_of(path, size, &layer_steps_entries())

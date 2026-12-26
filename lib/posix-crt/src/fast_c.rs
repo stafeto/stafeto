@@ -184,6 +184,39 @@ pub unsafe extern "C" fn stafeto_fast_wake_counts(out: *mut u64) {
     }
 }
 
+/// The words of `stafeto_fast_memory` (`enum stafeto_fast_memory_word` of `<stafeto/fast.h>`).
+const MEMORY_WORDS: usize = 11;
+
+/// Writes min(`max`, the count) words of the memory of the process into `words` and returns the
+/// count: the quota, the bytes charged, the user and own pages of the heap, then diagnostics.
+///
+/// # Safety
+/// `words` points to `max` writable `uint64_t`, or `max` is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_fast_memory(words: *mut u64, max: usize) -> usize {
+    let [
+        room,
+        unbacked,
+        free,
+        user,
+        own,
+        places,
+        hidden,
+        grows,
+        longest,
+    ] = posix_abi::allocation::probe_heap();
+    let memory = rt::sys::process_memory(posix_abi::allocation::process());
+    let (quota, used) = memory.map_or((0, 0), |m| (m.quota, m.used));
+    let all: [u64; MEMORY_WORDS] = [
+        quota, used, user, own, room, unbacked, free, places, hidden, grows, longest,
+    ];
+    if max != 0 && !words.is_null() {
+        // SAFETY: the caller's room of `max` words.
+        unsafe { words.copy_from_nonoverlapping(all.as_ptr(), max.min(MEMORY_WORDS)) };
+    }
+    MEMORY_WORDS
+}
+
 /// Tells the network service of frames in the bypass ring.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_fast_kick(count: u32) -> c_int {

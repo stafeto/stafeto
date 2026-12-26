@@ -22,6 +22,10 @@ Subcommands:
   probes  build the programs of tests/posix-so/dyn into
           target/libc-so/probes and check that each bad one has the
           property that makes it bad; fast-echo links libvirtio_net.a.
+  link-break
+          the release library with one probe hook among its exports, into
+          target/libc-so/break/libc.so: the check of the names
+          (`cargo xtask libc-names breaks`) must refuse it.
   vnet    the driver of the Virtio network device for a C program that
           owns the second device (lib/virtio-net with the feature `ffi`) as
           the static library target/libc-so/libvirtio_net.a, with its header
@@ -51,6 +55,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "libc-so"
 SYSROOT = OUT / "sysroot"
 PROBES = OUT / "probes"
+# libc.so with the probe hooks exported: the images of the probes that import one.
+PROBE_LIB = OUT / "probe" / "libc.so"
 STAMP = OUT / "stamp"
 PROBES_STAMP = OUT / "probes-stamp"
 PROGRAMS = OUT / "programs"
@@ -116,9 +122,22 @@ if SENDFILE:
 if TRACE:
     EXTRA["stafeto_trace_point"] = "the glue of the stack's time stamps"
     EXTRA["stafeto_trace_frame"] = "the glue of the stack's time stamps"
-# libc.so's one entry and the probe hook of the layer (3.12.3).
-ENTRY_NAMES = ["stafeto_start", "stafeto_probe_image", "stafeto_fast_probe_crash",
-               "stafeto_probe_watch_builds", "stafeto_probe_heap", "stafeto_probe_native_thread"]
+# libc.so's one entry (3.12.3).
+ENTRY_NAMES = ["stafeto_start"]
+# The hooks of the probes in the layer. probe/libc.so exports them, libc.so keeps them local; both
+# are linked from the same two archives.
+PROBE_HOOKS = ["stafeto_fast_probe_crash", "stafeto_probe_heap", "stafeto_probe_image",
+               "stafeto_probe_native_thread", "stafeto_probe_watch_builds",
+               "stafeto_window_hints_sent"]
+# No name of this shape leaves libc.so, whatever put it on the list.
+PROBE_NAME = re.compile(r"stafeto_(\w+_)?probe_")
+# Headers of openlibm's own sources, and the names in public headers that belong to relibc's
+# own insides: libc.so exports none of them.
+PRIVATE_HEADERS = ("math_private.h", "math_private_openbsd.h")
+PRIVATE_NAMES = re.compile(r"(relibc_(strto|wcsto)\w+|__crypt_des)$")
+# The programs of the images that import a probe hook and are linked here (the others of the
+# probes are those of `probes`).
+PROBE_LINKED = ("fast-layer",)
 # relibc exports this name when its start lays out two static TLS templates; the loader asks
 # for it before it gives a program's PT_TLS to libc.so.
 TLS_MARK = "__stafeto_static_tls_two"
@@ -529,19 +548,22 @@ def export_names(sysroot: Path, plain: Elf) -> dict:
              f"{' '.join(leaked)}")
     words = set()
     for header in (sysroot / "include").rglob("*.h"):
+        if header.name in PRIVATE_HEADERS:
+            continue
         words.update(re.findall(r"[A-Za-z_]\w*", header.read_text(errors="replace")))
     names = {n: "declared in a header" for n in defined & words
-             if not (BREAK_WINDOW_SO and WINDOW_NAMES.match(n))}
+             if not (BREAK_WINDOW_SO and WINDOW_NAMES.match(n))
+             and n not in PROBE_HOOKS and not PRIVATE_NAMES.match(n)}
     for n, why in EXTRA.items():
         names[n] = why
     for n in ENTRY_NAMES:
-        names[n] = "entry or probe hook of libc.so"
+        names[n] = "entry of libc.so"
     if not BREAK_TLS_MARK:
         names[TLS_MARK] = "the loader asks for it"
     for n in defined:
         if HELPER.match(n):
             names.setdefault(n, "compiler helper")
-    missing = sorted(n for n in names if n not in defined)
+    missing = sorted(n for n in [*names, *PROBE_HOOKS] if n not in defined)
     if missing:
         fail(f"names to export are not defined in libc.so: {' '.join(missing)}")
     return names
@@ -554,7 +576,8 @@ def segment_pages(s: dict) -> range:
     return range(s["vaddr"] // PAGE, -(-(s["vaddr"] + s["memsz"]) // PAGE))
 
 
-def check_library(path: Path, names: dict, layer_a: Path, libc_a: Path) -> list:
+def check_library(path: Path, names: dict, layer_a: Path, libc_a: Path,
+                  probe: bool = False) -> list:
     """The checks of 3.12.3; any violation is a Failure. Returns the lines
     of what was checked, for the report."""
     elf = Elf(path)
@@ -619,6 +642,8 @@ def check_library(path: Path, names: dict, layer_a: Path, libc_a: Path) -> list:
     hidden = sorted(n for n in names if n not in exported)
     need(not hidden, f"{len(hidden)} names of the export list are not visible in .dynsym: "
          f"{' '.join(hidden[:20])}")
+    hooks = [] if probe else sorted(n for n in exported if PROBE_NAME.match(n) or n in PROBE_HOOKS)
+    need(not hooks, f"probe hooks are exported: {' '.join(hooks)}")
     extra = sorted(exported - set(names))
     need(not extra, f"{len(extra)} names are exported that the list lacks: {' '.join(extra[:20])}")
     for marker in (str(Path.home()), ".rustup", ".cargo"):
@@ -690,36 +715,56 @@ def raise_helpers(libc_a: Path) -> Path:
     return result
 
 
-def build(source: Path | None) -> None:
+def layer_inputs(source: Path | None) -> tuple[Path, Path, Path]:
+    """relibc's sysroot and the two archives libc.so is made of."""
     OUT.mkdir(parents=True, exist_ok=True)
     sysroot = build_relibc(source)
-    libc_a = sysroot / "lib" / "libc.a"
-    layer_a = build_layer()
+    return sysroot, sysroot / "lib" / "libc.a", build_layer()
+
+
+def link_version(output: Path, libc_a: Path, layer_a: Path, names) -> Path:
+    """libc.so with `names` exported and every other name local, stripped, at `output`."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    script = output.parent / "libc.map"
+    script.write_text("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names))
+                      + " local: *; };\n")
+    link_so(output, libc_a, layer_a, ["-z", "pack-relative-relocs", f"--version-script={script}"])
+    run(llvm("llvm-objcopy"), "--strip-debug", output)
+    return output
+
+
+def raised(sysroot: Path, libc_a: Path, layer_a: Path) -> tuple[Path, Path, dict]:
+    """The archives with the visibility the exports need, and the names libc.so exports."""
+    layer_a, count = raise_visibility(libc_a, layer_a)
+    libc_a = raise_helpers(libc_a)
+    print(f"layer archive: {count} names shared with relibc raised to default visibility")
+    plain = Elf(link_so(OUT / "libc-all.so", libc_a, layer_a, []))
+    return libc_a, layer_a, export_names(sysroot, plain)
+
+
+def build(source: Path | None) -> None:
+    sysroot, libc_a, layer_a = layer_inputs(source)
     # What libc.so is made of: a change of any of it builds it again.
     wanted = build_stamp(libc_a, layer_a, sysroot / "include")
     if (STAMP.exists() and STAMP.read_text() == wanted and (OUT / "libc.so").exists()
+            and PROBE_LIB.exists()
             and (SYSROOT / "lib" / "libc.so").exists() and (SYSROOT / "lib" / "crt1.o").exists()):
         print(f"libc.so is up to date: {SYSROOT / 'lib' / 'libc.so'}")
         return
     STAMP.unlink(missing_ok=True)
-    layer_a, raised = raise_visibility(libc_a, layer_a)
-    libc_a = raise_helpers(libc_a)
-    print(f"layer archive: {raised} names shared with relibc raised to default visibility")
-
-    plain = Elf(link_so(OUT / "libc-all.so", libc_a, layer_a, []))
-    names = export_names(sysroot, plain)
-    script = OUT / "libc.map"
-    script.write_text("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names))
-                      + " local: *; };\n")
-    final = OUT / "libc.so.new"
-    link_so(final, libc_a, layer_a,
-            ["-z", "pack-relative-relocs", f"--version-script={script}"])
-    run(llvm("llvm-objcopy"), "--strip-debug", final)
+    libc_a, layer_a, names = raised(sysroot, libc_a, layer_a)
+    final = link_version(OUT / "libc.so.new", libc_a, layer_a, names)
     notes = check_library(final, names, layer_a, libc_a)
     for line in notes:
         print("check:", line)
     os.replace(final, OUT / "libc.so")
     final = OUT / "libc.so"
+    probe_names = {**names, **{n: "probe hook" for n in PROBE_HOOKS}}
+    link_version(PROBE_LIB, libc_a, layer_a, probe_names)
+    check_library(PROBE_LIB, probe_names, layer_a, libc_a, probe=True)
+    more = exports(PROBE_LIB) - exports(final)
+    if more != set(PROBE_HOOKS) or exports(final) - exports(PROBE_LIB):
+        fail(f"probe/libc.so differs from libc.so by more than the hooks: {sorted(more)}")
 
     # The sysroot: the headers of the static one, libc.so, crt1.o.
     shutil.rmtree(SYSROOT, ignore_errors=True)
@@ -733,6 +778,29 @@ def build(source: Path | None) -> None:
     run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", crt1, "-o", SYSROOT / "lib" / "crt1.o")
     STAMP.write_text(wanted)
     print(f"libc.so ready: {SYSROOT / 'lib' / 'libc.so'}")
+
+
+def link_break(source: Path | None) -> None:
+    sysroot, libc_a, layer_a = layer_inputs(source)
+    libc_a, layer_a, names = raised(sysroot, libc_a, layer_a)
+    link_version(OUT / "break" / "libc.so", libc_a, layer_a, {**names, PROBE_HOOKS[1]: "break"})
+
+
+def exports(library: Path) -> set:
+    return {n for n, is_def, _, vis, _ in Elf(library).dynsym() if is_def and n and vis == 0}
+
+
+def choose_library(program: Path, release: set) -> None:
+    """Writes `<program>.probe-lib` beside a program that imports a probe hook, which tells the
+    image build to put probe/libc.so at /lib/libc.so; fails on any other name libc.so lacks."""
+    marker = program.with_name(program.name + ".probe-lib")
+    marker.unlink(missing_ok=True)
+    lacking = {n for n, is_def, bind, _, _ in Elf(program).dynsym()
+               if n and not is_def and bind == 1} - release
+    if lacking - set(PROBE_HOOKS):
+        fail(f"{program.name} imports names libc.so lacks: {' '.join(sorted(lacking))}")
+    if lacking:
+        marker.write_text("".join(f"{n}\n" for n in sorted(lacking)))
 
 
 # -------------------------------------------------------------------- link
@@ -877,7 +945,7 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
     (work / "unwind.S").write_text(UNWIND_STUB)
     run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", work / "unwind.S", "-o", work / "unwind.o")
     run(llvm("llvm-ar"), "rcs", work / "libgcc_s.a", work / "unwind.o")
-    shutil.copyfile(SYSROOT / "lib" / "libc.so", work / "libc.so")
+    shutil.copyfile(PROBE_LIB, work / "libc.so")
     linker = work / "ld"
     xtask = os.environ.get("STAFETO_XTASK")
     checked = [xtask] if xtask else ["cargo", "xtask"]
@@ -912,7 +980,8 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
 
 def probes_stamp() -> str:
     sources = sorted(SOURCES.glob("*.c")) + sorted(SOURCES.glob("*.rs"))
-    return "\n".join((digest(SYSROOT / "lib" / "libc.so"), digest(SYSROOT / "lib" / "crt1.o"),
+    return "\n".join((digest(SYSROOT / "lib" / "libc.so"), digest(PROBE_LIB),
+                      digest(SYSROOT / "lib" / "crt1.o"),
                       digest(Path(__file__)), digest(VNET), digest(VNET_INCLUDE / "vnet.h"),
                       *(digest(p) for p in sources))) + "\n"
 
@@ -938,7 +1007,8 @@ def build_probes() -> list:
         compile_c(SOURCES / f"{name}.c", work / f"{name}.o", "-mno-outline-atomics")
         # so-hello exports so_exported, which its dl mode looks up by name.
         link_program(PROBES / name, [work / f"{name}.o"],
-                     ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None)
+                     ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None,
+                     library=PROBE_LIB)
         made[name] = "good"
     for name in RUST:
         link_rust(SOURCES / f"{name}.rs", PROBES / name, work / f"{name}-link")
@@ -947,7 +1017,8 @@ def build_probes() -> list:
     # beside libc.so (its memcpy is libc.so's; the library has vnet_copy).
     for name in WITH_VNET:
         compile_c(SOURCES / f"{name}.c", work / f"{name}.o", "-I", VNET_INCLUDE)
-        link_program(PROBES / name, [work / f"{name}.o", VNET], ["--gc-sections", "--strip-debug"])
+        link_program(PROBES / name, [work / f"{name}.o", VNET], ["--gc-sections", "--strip-debug"],
+                     library=PROBE_LIB)
         # The program's own calls of the C library go to libc.so.
         imported = {n for n, is_def, _, _, _ in Elf(PROBES / name).dynsym() if n and not is_def}
         if "memcpy" not in imported:
@@ -992,6 +1063,10 @@ def build_probes() -> list:
     for name in ("bad-interp", "bad-copy", "bad-tls", "bad-tls-size", "bad-needed", "bad-symbol", "bad-ifunc",
                  "bad-pie"):
         made[name] = "bad"
+    release = exports(SYSROOT / "lib" / "libc.so")
+    for name, kind in made.items():
+        if kind == "good":
+            choose_library(PROBES / name, release)
     # Each program has the property its name and its test rest on.
     for name, kind in made.items():
         elf = Elf(PROBES / name)
@@ -1097,7 +1172,8 @@ def build_programs(wanted_names: list) -> list:
         if missing:
             fail(f"{name}: missing {missing[0]}: build its package first")
         stamp = PROGRAMS / f"{name}.stamp"
-        wanted = "\n".join((digest(SYSROOT / "lib" / "libc.so"), digest(SYSROOT / "lib" / "crt1.o"),
+        library = PROBE_LIB if name in PROBE_LINKED else SYSROOT / "lib" / "libc.so"
+        wanted = "\n".join((digest(library), digest(SYSROOT / "lib" / "crt1.o"),
                             digest(Path(__file__)),
                             *((digest(main_of(name)),) if name.startswith("busybox") else ()),
                             *(digest(p) for p in inputs))) + "\n"
@@ -1111,7 +1187,7 @@ def build_programs(wanted_names: list) -> list:
             compile_c(main_of(name), work / f"{name}-main.o")
             objects.insert(0, work / f"{name}-main.o")
         result = link_program(output, objects, ["--gc-sections", *PROGRAM_LINK.get(name, ())],
-                              capture=True)
+                              library=library, capture=True)
         if result.returncode != 0:
             names = sorted(set(re.findall(r"undefined symbol: (\S+)", result.stderr)))
             fail(f"{name}: link failed; undefined: {' '.join(names) or result.stderr[-2000:]}")
@@ -1123,7 +1199,11 @@ def build_programs(wanted_names: list) -> list:
             fast_checks(elf)
         stamp.write_text(wanted)
         built.append(name)
+    release = exports(SYSROOT / "lib" / "libc.so")
     for name in built:
+        choose_library(PROGRAMS / name, release)
+        if name in PROBE_LINKED and not (PROGRAMS / f"{name}.probe-lib").exists():
+            fail(f"{name} is linked against probe/libc.so and imports no probe hook")
         elf = Elf(PROGRAMS / name)
         kinds = Counter(k for _, k, _ in elf.relocations())
         lookups = kinds["GLOB_DAT"] + kinds["JUMP_SLOT"] + kinds["ABS64"]
@@ -1173,11 +1253,13 @@ def main(argv: list) -> None:
     command = argv[0] if argv and not argv[0].startswith("-") else "build"
     rest = argv[1:] if argv and not argv[0].startswith("-") else argv
     try:
+        source = None
+        if "--relibc-source" in rest:
+            source = Path(rest[rest.index("--relibc-source") + 1]).resolve()
         if command == "build":
-            source = None
-            if "--relibc-source" in rest:
-                source = Path(rest[rest.index("--relibc-source") + 1]).resolve()
             build(source)
+        elif command == "link-break":
+            link_break(source)
         elif command == "link":
             if len(rest) < 3 or rest[0] != "-o":
                 sys.exit("usage: build-libc-so.py link -o OUT OBJECT_OR_ARCHIVE...")

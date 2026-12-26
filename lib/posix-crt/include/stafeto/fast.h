@@ -271,6 +271,30 @@ _Static_assert(sizeof(struct stafeto_fast_table) == 8 + 27 * sizeof(void *),
  * table; EBUSY when a table is registered already. */
 int stafeto_fast_register(const struct stafeto_fast_table *table);
 
+/* The indexes of the words of stafeto_fast_memory. The first four keep their meaning: a
+ * program may decide by them. The rest are diagnostics of today's heap: each keeps its index,
+ * new ones are only appended, and any of them may read 0 once the heap has no such number. */
+enum stafeto_fast_memory_word {
+    STAFETO_FAST_MEMORY_QUOTA = 0,       /* the memory quota of the process, bytes */
+    STAFETO_FAST_MEMORY_USED = 1,        /* the bytes charged against it */
+    STAFETO_FAST_MEMORY_USER_PAGES = 2,  /* pages of the heap handed out from chunks */
+    STAFETO_FAST_MEMORY_OWN_PAGES = 3,   /* pages in objects of their own */
+    STAFETO_FAST_MEMORY_ROOM_PAGES = 4,
+    STAFETO_FAST_MEMORY_UNBACKED_PAGES = 5,
+    STAFETO_FAST_MEMORY_FREE_PAGES = 6,
+    STAFETO_FAST_MEMORY_PLACES = 7,      /* places of the kernel's table the heap's map holds */
+    STAFETO_FAST_MEMORY_HIDDEN = 8,      /* entries the map does not show */
+    STAFETO_FAST_MEMORY_GROWS = 9,       /* chunks taken */
+    STAFETO_FAST_MEMORY_GROW_LONGEST_NS = 10,
+    STAFETO_FAST_MEMORY_WORDS = 11,
+};
+
+/* The memory of the process as the layer counts it: writes min(max, count) words into
+ * `words` and returns count, the number of words this library has. It never fails; `words`
+ * may be NULL when max is 0; words 0 and 1 are 0 when the kernel does not tell the quota.
+ * It takes the lock of the heap: no signal handler may call it. */
+size_t stafeto_fast_memory(uint64_t *words, size_t max);
+
 #ifdef __cplusplus
 }
 #endif

@@ -109,6 +109,7 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs kept-break
+lane 0: posix-procs clock-break
 lane 0: posix-procs free
 lane 0: posix-procs fork-stop-break
 lane 0: posix-procs deferred-stop-break
@@ -217,6 +218,7 @@ lane 0: its breaks
 lane 0: seed breaks
 lane 0: cmd queue break
 lane 0: reclaim spaces break
+lane 0: fp switch break
 lane 0: smp 4 stacks
 lane 0: device tree
 lane 0: pi5 ssh

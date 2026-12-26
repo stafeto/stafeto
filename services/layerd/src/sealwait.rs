@@ -6,6 +6,7 @@
 //! its own: a key in the table of the long operations of the service (the sixteen places of the
 //! waiters of the programs, `copy::Waiters`, are another table and stay as they are). The key is
 //! told when the layer is sealed, when its seal failed, or when the layer was removed before it.
+//! Each wait keeps the level of its client, which the hasher is lent while it waits (#1253).
 
 use crate::hashing::SealState;
 use proto_layer as l;
@@ -13,12 +14,13 @@ use proto_layer as l;
 /// The keys of `SEALED` the service holds at once: at most the places of its long operations.
 pub const PLACES: usize = 8;
 
-/// One wait: the session, the key and the layer.
+/// One wait: the session, the key, the layer and the level of the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub label: u64,
     pub key: u64,
     pub layer: u8,
+    pub level: u8,
 }
 
 /// The keys of `SEALED` that wait.
@@ -39,11 +41,17 @@ impl SealWaits {
         }
     }
 
-    /// Holds the key `key` of the session `label` for the layer. False when the table is full.
-    pub fn add(&mut self, label: u64, key: u64, layer: u8) -> bool {
+    /// Holds the key `key` of the session `label` for the layer, for a request at `level`. False
+    /// when the table is full.
+    pub fn add(&mut self, label: u64, key: u64, layer: u8, level: u8) -> bool {
         match self.held.iter_mut().find(|h| h.is_none()) {
             Some(place) => {
-                *place = Some(Wait { label, key, layer });
+                *place = Some(Wait {
+                    label,
+                    key,
+                    layer,
+                    level,
+                });
                 true
             }
             None => false,
@@ -68,6 +76,20 @@ impl SealWaits {
                 *place = None;
             }
         }
+    }
+
+    /// The highest level of the clients that wait. 0 with none. With `break-layerd-sealed-unlent`
+    /// no wait has a level.
+    pub fn level(&self) -> u8 {
+        if cfg!(feature = "break-layerd-sealed-unlent") {
+            return 0;
+        }
+        self.held
+            .iter()
+            .flatten()
+            .map(|w| w.level)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn len(&self) -> usize {

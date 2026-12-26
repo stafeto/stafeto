@@ -54,6 +54,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <stafeto/fast.h>
+
 #define ECHO_PORT 7
 #define PAGE_PORT 80
 #define SCRATCH_PORT 9000
@@ -237,6 +239,13 @@ check_calls(void)
     struct stat st;
     struct iovec iov[2];
     struct epoll_event ev, out[4];
+    uint64_t memory[3] = { 0, 0, 77 };
+
+    /* stafeto_fast_memory: the count for no room, two words with the third untouched. */
+    REQUIRE(stafeto_fast_memory(NULL, 0) == STAFETO_FAST_MEMORY_WORDS);
+    REQUIRE(stafeto_fast_memory(memory, 2) == STAFETO_FAST_MEMORY_WORDS && memory[2] == 77);
+    REQUIRE(memory[STAFETO_FAST_MEMORY_USED] > 0 &&
+            memory[STAFETO_FAST_MEMORY_QUOTA] >= memory[STAFETO_FAST_MEMORY_USED]);
 
     epfd = epoll_create1(0);
     REQUIRE(epfd >= 0);

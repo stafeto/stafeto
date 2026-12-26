@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The protocol of the data file service (services/datafs), proto_wire, version 4. Every number goes
+//! The protocol of the data file service (services/datafs), proto_wire, version 5. Every number goes
 //! low byte first, every call is one request and one reply whose first four bytes are the status.
 //!
 //! Version 3 is the version the POSIX layer of a program speaks: permissions, identity, the times
@@ -85,6 +85,7 @@
 //! | WRITERS (45) | the path | `count` u32 |
 //! | READ_ONLY (46) | the path | none |
 //! | READ_WRITE (47) | the path | none |
+//! | STATS (50) | none; every session | `flags` u32 (mounted 1, space known 2, disk 4), then eight u64: the start of this instance (monotonic ns), bytes read, bytes written, read requests, write requests, bytes used, free and reserved |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
@@ -1287,7 +1288,9 @@ pub fn stats(w: &mut Writer) -> Result<(), Status> {
 /// The reply of STATS after its status: the flags, then eight words. Counts only: no name of a
 /// file, a path or a user. Any program with a session of the data service may ask and reads the
 /// totals of the whole machine. Fields are only appended: a reader takes a longer reply, leaves
-/// the tail and ignores a bit of the flags it does not know, and refuses a shorter one.
+/// the tail and ignores a bit of the flags it does not know, and refuses a shorter one. A later
+/// version may refuse the method with PERMISSION or bring the figures up to date less often: a
+/// reader takes a refusal to mean that there are no figures and goes on without them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// The service has finished its start and has a disk; a disk with no volume mounted is a

@@ -229,7 +229,8 @@ pub extern "C" fn stafeto_windows_fd() -> c_int {
 }
 
 /// `stafeto_window_hints_sent`: how many times this process asked the composition service for a hint
-/// (WAKE) since it started; a count for probes.
+/// (WAKE) since it started. A hook of the probes: probe/libc.so alone exports it, and no header
+/// declares it.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_window_hints_sent() -> u32 {
     window::wakes_sent()

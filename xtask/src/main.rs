@@ -151,6 +151,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_names;
 mod libc_test;
 mod limits;
 mod limits_doc;
@@ -1129,6 +1130,13 @@ const POSIX_DEFERRED_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["pending-open", "names-probe", "break-fork-lock-call"];
+    programs
+};
+/// `posix-procs clock-break`: the work of the stage accounts reads a process clock that
+/// stands still.
+const POSIX_CLOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "clock-stands"];
     programs
 };
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
@@ -2427,6 +2435,7 @@ enum Variant {
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
     TestReclaimSpaces,
+    TestFpSwitchSkipped,
     /// The kernel tests with the redistributor window of 8 CPUs
     /// (`break-redist-window`).
     TestRedistWindow,
@@ -2874,7 +2883,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 235] = [
+    const ALL: [Variant; 236] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2902,6 +2911,7 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
+        Variant::TestFpSwitchSkipped,
         Variant::TestRedistWindow,
         Variant::TestCpuTopBit,
         Variant::TestWaitTopBitEl0,
@@ -3145,6 +3155,7 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
+            Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
             Variant::TestRedistWindow => Some("ktest,break-redist-window"),
             Variant::TestCpuTopBit => Some("ktest,break-cpu-top-bit"),
             Variant::TestWaitTopBitEl0 => Some("ktest,el0-half,break-wait-top-bit"),
@@ -3382,6 +3393,7 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
+            Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
             Variant::TestRedistWindow => "stafeto-ktest-redist-window",
             Variant::TestCpuTopBit => "stafeto-ktest-cpu-top-bit",
             Variant::TestWaitTopBitEl0 => "stafeto-ktest-wait-top-bit-el0",
@@ -3705,6 +3717,7 @@ commands:
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
+  libc-names compare the names libc.so exports with tools/libc-so-names.txt; --update writes the list
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
   kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
@@ -3727,6 +3740,8 @@ commands:
             boot image and from files through the process service
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs clock-break  the probe whose process clock stands still: the check of the
+                           work fails by its name
   posix-procs fork-stop-break
   posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
@@ -4140,6 +4155,9 @@ commands:
   netd-demand [short | break | hvf ceiling|half|flood [--off] [--seconds N] [--rate N] | show FILE]  the sliding maximum of the network switch's demand (issue 1259; a measurement, gates nothing but its own drops): the image of fast-probe switch with netd built with `demand-record` (off in every release image), nginx-fast as the consumer and a load from the host; every activation of the switch thread goes to a ring, `posix-net stat` opens and ends the window and dumps it, and the host makes the sliding windows of 1 and 2 ms; `short` is one CPU under -icount, `break` a ring too short, which must be refused, `hvf` the loads on Apple Silicon (`--off` runs the same load on an image with no record, for the cost)
   switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | break [MODE] | show FILE | all]  the response of the network switch's periodic thread (measurement M1 of issue 752; it reports and gates nothing, and stands in no list of ci): the image of the try-out on QEMU with the network service built with `switch-response`, a consumer of the switch and a stream of datagrams from the host, and phases of 20 s of the guest's clock (quiet, programs at level 31 on the RAM files, the pipes and the terminal unpaced, the same paced at 100 us, quiet again): for each phase the histograms of the periods and of the steps, the longest, the late ones; `one` is one CPU under -icount with no stream (three runs), `one-stream` the same with the stream, `two` two CPUs under MTTCG (two runs, the last phase is the control), `break` puts the switch below the stack and fails unless the probe sees it slower, `show` makes the tables of a console log
   layer-cli [breaks] the command layer in the shell of the image of the try-out on QEMU, over two boots of one blank layered volume: a script runs status, freeze, list, check, rollback, squash and remove (the lines and exit codes are checked), a prefix of a chain id, freeze as user 1000 (exit 1 and the line of the superuser) and bad command lines; between the boots the host changes one byte of a file of the layer the squash made, and boot 2 must exit 1 from `layer check all` with the name of the file and show the layer damaged; with the argument breaks: the command that exits 0 after a difference, which the probe must catch
+  layer-load sealed [FEATURE]
+             measure on one CPU how long a client waits for the seal of a layer while twelve
+             programs write (#1253)
   layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call, the wake of the worker of the data file service, and the wait of a program for a copy up and of a FREEZE for its commit stay within a ratio of the quiet phase (the changes of the level of the worker per second and the cost of one change are told); with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one whose worker stays at 29 with no `rt::lend`, which the probe must fail
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
@@ -4200,6 +4218,8 @@ commands:
   smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
             kernel leaves out a CPU whose stack finds no memory, and the kernel
             tests with the guard page mapped fail the test of the stacks
+  fp-switch-break  run the kernel tests with no save and load of the FP
+                   registers in the measurement of the FP switch: its test fails
   reclaim-break    run the kernel tests with no limit on the address spaces a
                    section of the reclaim frees; the test of that must fail
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
@@ -4349,6 +4369,7 @@ fn main() {
         Some("seed-breaks") => seed_breaks(),
         Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
         Some("reclaim-break") => smp_stacks::reclaim_break(),
+        Some("fp-switch-break") => smp_stacks::fp_switch_break(),
         Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
@@ -4569,6 +4590,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("libc-names") => libc_names::command(&args[1..]),
         Some("kit-probe") => match args.get(1).map(String::as_str) {
             None => posix_net::kit_probe(),
             Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
@@ -4624,6 +4646,9 @@ fn main() {
             qemu::machine(named.as_ref()).and_then(|machine| {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["clock-break"] {
+                    return posix_procs_clock_break(machine);
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
@@ -6946,10 +6971,30 @@ fn write_shared_boot_image(
         if !shared.is_empty() {
             libc_so()?;
         }
+        // The dynamic programs of the image decide which libc.so it holds.
+        let mut linked = Vec::new();
+        for program in &shared {
+            if let Some(path) = rootfs::shared_path(program) {
+                linked.push(target.join("libc-so").join(path));
+            }
+        }
+        for &(_, package, _, features) in programs {
+            if is_dynamic(features) {
+                linked.push(
+                    target
+                        .join("libc-so/programs")
+                        .join(dynamic_name(package, features)?),
+                );
+            }
+        }
         for program in shared {
-            let from = target
-                .join("libc-so")
-                .join(rootfs::shared_path(program).unwrap_or(program));
+            let from = if program == "libc.so" {
+                libc_names::image_library(&target, &linked)
+            } else {
+                target
+                    .join("libc-so")
+                    .join(rootfs::shared_path(program).unwrap_or(program))
+            };
             let elf = image_elf(&target, name, program);
             let why = |e: String| format!("{}: {e}", elf.display());
             if let Some(dir) = elf.parent() {
@@ -10934,7 +10979,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -10963,6 +11008,32 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
+/// the stage accounts at its bound in wall time and fails the check by its name.
+fn posix_procs_clock_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CLOCK_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-clock.img",
+        &POSIX_CLOCK_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the process clock to fail",
+        |line| {
+            line == "posix-procs: the process clock ran 20 ms of work within 10 s gave 0 (Success), expected 1"
+        },
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs clock-break: clock-stands is caught"))
 }
 
 /// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
@@ -15787,6 +15858,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
+        job("posix-procs clock-break", || {
+            posix_procs_clock_break(&qemu::VIRT)
+        }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
@@ -15953,6 +16027,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("seed breaks", seed_breaks),
         job("cmd queue break", smp_stacks::cmd_queue_break),
         job("reclaim spaces break", smp_stacks::reclaim_break),
+        job("fp switch break", smp_stacks::fp_switch_break),
         job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
@@ -16691,7 +16766,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
-        // The same image with the network service that faults on `posix-net crash`: twice, the
+        // The same image with the network service that faults on `fast-echo 7 --crash`: twice, the
         // servers (nginx, nginx-fast, Dropbear) end with the rule of the library and their
         // loops start them again on the new instance (#757). Also in the group `net`; its
         // breaks run in the group `nightly-breaks`.
@@ -21060,6 +21135,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/probe-slow-build",
     "layerd/break-layerd-build-stall-unwatched",
     "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-sealed-unlent",
+    "layerd/break-layerd-beat-drops-lend",
+    "layerd/break-layerd-jobs-unreserved",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
     "layerd/break-layerd-rollback-unsealed",
