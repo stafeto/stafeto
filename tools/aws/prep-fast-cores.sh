@@ -57,7 +57,7 @@ while [ $try -lt 30 ]; do
         [ "$(stat_field "$p" 4)" = "$master" ] || continue
         c=$(stat_field "$p" 39)
         case " $on " in *" $c "*) extra=$p ;; esac
-        [ "$n" -gt 1 ] && [ "$c" = 0 ] && extra=$p
+        [ "$n" -gt 2 ] && [ "$c" = 0 ] && extra=$p
         on="$on $c"
         count=$((count + 1))
     done
