@@ -136,7 +136,9 @@ pub struct State {
     /// The return of an entry left a request pending, and the interrupted
     /// code has its time before the next entry (`skip_entry`): `NO_SKIP`,
     /// `SKIP_UNSTARTED`, or the low bits of the thread's own EL0 ticks at
-    /// which that time is over. The thread's own, as `masked`.
+    /// which that time is over. The thread's own, as `masked`. A handler
+    /// that leaves its entry by a long jump returns none, and the entries
+    /// open by a control call: no time is given then.
     skip_until: u16,
     /// Immutable creation number for deferred COPY, in the spare bytes
     /// of the thread's entry state to preserve three threads per page.

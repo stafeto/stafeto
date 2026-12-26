@@ -13669,6 +13669,12 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "relibc-threads: raise returns after its handler while lower signals keep coming ok",
         ),
         (
+            "break-entry-forgets-note",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
             "break-entry-no-deadline",
             Some(Variant::EntryNoDeadline),
             LIMITS_BEFORE,
@@ -21246,7 +21252,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-limit-no-entry,break-raise-not-owed",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-limit-no-entry,break-raise-not-owed,break-entry-forgets-note",
         "--target",
         PROGRAM_TARGET,
         "--",

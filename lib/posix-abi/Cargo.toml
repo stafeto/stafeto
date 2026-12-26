@@ -70,6 +70,8 @@ break-stack-no-bus = []
 break-limit-no-entry = []
 # A signal a thread sent to itself has no part in the limit of the call.
 break-raise-not-owed = []
+# The entry a call asked for delivers with the limit of an entry and owes nothing.
+break-entry-forgets-note = []
 break-realtime-lazy = []
 # Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
 # asynchronous type that computes alone, as if its type were deferred.

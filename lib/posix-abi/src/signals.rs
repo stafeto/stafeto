@@ -176,6 +176,12 @@ static TKILLED: [AtomicU64; crate::relibc::PLACES + 1] =
 static REPEATS: [[AtomicU8; REALTIME_COUNT]; crate::relibc::PLACES + 1] =
     [const { [const { AtomicU8::new(0) }; REALTIME_COUNT] }; crate::relibc::PLACES + 1];
 const REALTIME_COUNT: usize = 64 - REALTIME_MIN as usize + 1;
+/// For each thread place: a call asked for the thread's next entry, which
+/// delivers for it with its limit and its raised signal (`note_call`). The
+/// thread's own; 0 for none.
+static CALL_NOTES: [AtomicU32; crate::relibc::PLACES + 1] =
+    [const { AtomicU32::new(0) }; crate::relibc::PLACES + 1];
+const NOTED: u32 = 1 << 31;
 /// The bits of the real-time signals in a signal set.
 const REALTIME_BITS: u64 = !0 << (REALTIME_MIN - 1);
 
@@ -2425,6 +2431,53 @@ struct Raised {
 
 const NOTHING_RAISED: Raised = Raised { bit: 0, left: 0 };
 
+/// The next entry of the thread, which the caller asks for with its entries
+/// shut, belongs to a call that owes `raised`.
+fn note_call(block: &Block, raised: Raised) {
+    let signal = if raised.bit == 0 {
+        0
+    } else {
+        raised.bit.trailing_zeros() + 1
+    };
+    CALL_NOTES[block.thread_id as usize]
+        .store(NOTED | raised.left << 8 | signal, Ordering::Relaxed);
+}
+
+/// Whether a call asked for this entry.
+#[inline(always)]
+fn noted_entry(block: &Block) -> bool {
+    CALL_NOTES[block.thread_id as usize].load(Ordering::Relaxed) != 0
+}
+
+/// Takes the note, once, and what the call owes.
+#[cold]
+#[inline(never)]
+fn take_call_note(block: &Block) -> Raised {
+    let word = CALL_NOTES[block.thread_id as usize].swap(0, Ordering::Relaxed);
+    let signal = word & 0xff;
+    Raised {
+        bit: if signal == 0 { 0 } else { 1 << (signal - 1) },
+        left: (word & !NOTED) >> 8,
+    }
+}
+
+/// The entry a call asked for: the call's limit and its raised signal.
+///
+/// # Safety
+/// As for `deliver_signal`.
+#[cold]
+#[inline(never)]
+unsafe fn deliver_for_call(native: *mut upcall::Context) {
+    let raised = take_call_note(own());
+    if cfg!(feature = "break-entry-forgets-note") {
+        // SAFETY: as for this function.
+        unsafe { deliver(native, true) };
+    } else {
+        // SAFETY: as for this function.
+        unsafe { deliver_signal(native, true, CALL_TAKES, None, raised) };
+    }
+}
+
 impl Raised {
     /// The signals a delivery past its limit still takes for this one: the
     /// signal itself and, for a real-time signal, the lower numbers that are
@@ -2460,7 +2513,7 @@ fn deliver_raised(raised: Raised) {
         return;
     }
     // SAFETY: an attached thread outside every critical section.
-    unsafe { deliver_signal(core::ptr::null_mut(), false, None, raised) };
+    unsafe { deliver_signal(core::ptr::null_mut(), false, CALL_TAKES, None, raised) };
 }
 
 /// Delivers an entry that came inside a critical section of the layer, at
@@ -2484,13 +2537,21 @@ unsafe extern "C" fn dispatch(native: *mut upcall::Context, flags: u64) {
     native_stop_probe::entry(own());
     // Inside a critical section of the layer the entry only marks itself
     // deferred; the end of the section delivers it.
+    // The note of a call goes with this entry, whatever the entry does.
     if posix_sync::defer_entry() {
+        take_call_note(own());
         return;
     }
     // An entry that asked for nothing here (the other handler of the same
     // entry, a request that another entry already served) returns with no
     // call of the kernel and no lock.
     if idle(own()) {
+        take_call_note(own());
+        return;
+    }
+    if noted_entry(own()) {
+        // SAFETY: the entry's frame.
+        unsafe { deliver_for_call(native) };
         return;
     }
     // SAFETY: the entry's frame.
@@ -2565,7 +2626,7 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
         unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // SAFETY: the entry's frame.
-    unsafe { deliver_signal(native, true, Some(fault), NOTHING_RAISED) };
+    unsafe { deliver_signal(native, true, ENTRY_TAKES, Some(fault), NOTHING_RAISED) };
 }
 
 /// The entries that went past the fast path of `idle` into `deliver`, for the
@@ -2749,7 +2810,8 @@ impl SignalPreparation {
 #[inline(always)]
 unsafe fn deliver(native: *mut upcall::Context, entered: bool) {
     // SAFETY: as for `deliver_signal`.
-    unsafe { deliver_signal(native, entered, None, NOTHING_RAISED) }
+    let limit = if entered { ENTRY_TAKES } else { CALL_TAKES };
+    unsafe { deliver_signal(native, entered, limit, None, NOTHING_RAISED) }
 }
 
 /// `deliver`, with the synchronous signal of a fault (`forced`) before the
@@ -2759,6 +2821,7 @@ unsafe fn deliver(native: *mut upcall::Context, entered: bool) {
 unsafe fn deliver_signal(
     native: *mut upcall::Context,
     entered: bool,
+    limit: u32,
     mut forced: Option<posix_signals::Fault>,
     mut raised: Raised,
 ) {
@@ -2809,7 +2872,6 @@ unsafe fn deliver_signal(
     } else {
         0
     };
-    let limit = if entered { ENTRY_TAKES } else { CALL_TAKES };
     let mut takes = 0;
     // What the delivery takes: everything up to its limit.
     let mut only = !0;
@@ -2835,6 +2897,11 @@ unsafe fn deliver_signal(
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(
                 block.thread.load(Ordering::Relaxed),
             ));
+            // The entries are shut until this delivery ends, so the entry
+            // asked for here is the next one.
+            if !entered {
+                note_call(block, raised);
+            }
             let _ = sys::thread_upcall_request(&thread);
             break;
         }

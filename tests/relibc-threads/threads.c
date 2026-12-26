@@ -2201,11 +2201,24 @@ static void stream_next(int signal) {
     }
     if (++stream_seen < stream_end) pthread_kill(pthread_self(), SIGUSR1);
 }
+static void stream_next_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    stream_next(signal);
+}
 static volatile int raised_seen;
 static void note_raised(int signal) {
     (void)signal;
     raised_seen++;
 }
+static void note_raised_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    note_raised(signal);
+}
+/* The queued signal of delivery_limits. Every thread of the program blocks it but the one that
+ * takes it, so that a signal of the process has one target. */
+#define QUEUED_SIGNAL (SIGRTMIN + 9)
 static volatile int queued_seen, queued_wrong;
 static void note_queued(int signal, siginfo_t *info, void *context) {
     (void)signal;
@@ -2274,25 +2287,51 @@ static void delivery_limits(void) {
     CHECK(raised_seen == 1);
     stream_wait(2000);
     CHECK(stream_seen == 2000);
+    /* With SA_SIGINFO the call hands its delivery to the thread's own entry. Repeated, so that
+     * the code runs warm. */
+    enum { AGAIN = 100 };
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    action.sa_flags = SA_SIGINFO;
+    action.sa_sigaction = stream_next_info;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_sigaction = note_raised_info;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+    for (int i = 0; i < AGAIN; i++) {
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGTERM) == 0);
+        CHECK(raised_seen == 1);
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    action.sa_flags = 0;
     printf("relibc-threads: raise returns after its handler while lower signals keep coming ok\n");
 
     enum { QUEUED = 32 };
     action.sa_sigaction = note_queued;
     action.sa_flags = SA_SIGINFO;
-    CHECK(sigaction(SIGRTMIN, &action, NULL) == 0);
+    CHECK(sigaction(QUEUED_SIGNAL, &action, NULL) == 0);
     sigset_t one;
-    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGRTMIN) == 0);
-    CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
-    for (int i = 0; i < QUEUED; i++) {
-        union sigval value = {.sival_int = i};
-        CHECK(sigqueue(getpid(), SIGRTMIN, value) == 0);
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, QUEUED_SIGNAL) == 0);
+    for (int again = 0; again < 100; again++) {
+        queued_seen = 0;
+        CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
+        for (int i = 0; i < QUEUED; i++) {
+            union sigval value = {.sival_int = i};
+            CHECK(sigqueue(getpid(), QUEUED_SIGNAL, value) == 0);
+        }
+        CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+        CHECK(queued_seen == QUEUED && queued_wrong == 0);
     }
-    CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
-    CHECK(queued_seen == QUEUED && queued_wrong == 0);
     printf("relibc-threads: 32 queued signals are handled before pthread_sigmask returns, in order ok\n");
 }
 
 int main(void) {
+    /* Before the first thread, which inherits the mask. */
+    sigset_t queued;
+    CHECK(sigemptyset(&queued) == 0 && sigaddset(&queued, QUEUED_SIGNAL) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &queued, NULL) == 0);
     main_thread_at_its_base();
     stack_address();
     CHECK(pthread_attr_init(&small) == 0);
