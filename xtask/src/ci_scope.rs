@@ -286,6 +286,8 @@ const BREAK_FAMILIES: &[Family] = &[
         names: &[
             "net-otel-live",
             "net-wgd",
+            "wgd-burst",
+            "wgd-burst break",
             "net-vpn-data a",
             "net-vpn-data b",
             "net-vpn-data break",

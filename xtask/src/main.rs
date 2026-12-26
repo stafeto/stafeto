@@ -3974,6 +3974,7 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 1 % of its frames. break: a ring of 64, which must refuse more
   wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
                       the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -4864,6 +4865,7 @@ fn main() {
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
         Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
         Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
+        Some("wgd-burst") => net_probe::wgd_burst(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -7434,6 +7436,7 @@ fn write_elf_image(
         || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
+        || name == "boot-wgd-burst.img"
         || name == "boot-wgd-idle.img"
     {
         list.push((
@@ -16675,6 +16678,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
         // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
+        // A burst of 48 frames through the tunnel under -icount: the sending ring of `wgd`
+        // refuses at most 1 % of them. Its break gives the ring 64 places.
+        job("wgd-burst", || net_probe::wgd_burst(&[])),
+        job("wgd-burst break", || {
+            net_probe::wgd_burst(&["break".to_owned()])
+        }),
         job("wgd-idle", || net_probe::wgd_idle(&[])),
         job("wgd-idle break", || {
             net_probe::wgd_idle(&["break".to_owned()])
@@ -21357,6 +21366,7 @@ fn ci_lints() -> Result<(), String> {
         "",
         "restart-probe,session-probe",
         "idle-probe,break-idle-scan",
+        "flood-probe,break-wgd-tx-ring-64",
     ] {
         failed.lint(
             cargo()

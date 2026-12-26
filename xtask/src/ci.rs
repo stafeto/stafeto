@@ -881,6 +881,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-vpn-data break", 169),
     ("net-wgd ready", 11),
     ("net-wgd break-join", 19),
+    ("wgd-burst", 40),
+    ("wgd-burst break", 40),
     ("power button", 5),
     ("init end off", 9),
     ("power button GICv3", 3),

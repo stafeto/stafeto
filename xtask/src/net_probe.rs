@@ -257,14 +257,77 @@ fn wgd_run(
 /// handshake initiations on `wgd` under -icount on one CPU, with an honest peer beside it
 /// (`tools/wgd-flood.py`, `lib/wg/examples/flood.rs`). Rates are per second of guest time.
 pub fn wgd_flood(args: &[String]) -> Result<(), String> {
-    const FLOOD: [ImageProgram; 6] = [
+    wgd_peer_run("boot-wgd-flood.img", &FLOOD, "wgd-flood", args)
+}
+
+/// `cargo xtask wgd-burst [break]`: the peer of `wgd-flood` sends 3 000 echoes of 1 420 bytes in
+/// each second of the guest's clock, 48 back to back, for 8 s under -icount on one CPU, and the
+/// sending ring of `wgd` may refuse at most 1 % of the frames it is given. The verdict counts
+/// frames, so the speed of the host does not enter. `break` gives the ring 64 places
+/// (`break-wgd-tx-ring-64`), and the run must refuse more.
+pub fn wgd_burst(args: &[String]) -> Result<(), String> {
+    const RUN: [&str; 14] = [
+        "--phases",
+        "0:0:0:8000",
+        "--echo",
+        "3000",
+        "--size",
+        "1420",
+        "--burst",
+        "48",
+        "--ring-loss",
+        "1",
+        "--limit",
+        "900",
+        "--shift",
+        "0",
+    ];
+    let run: Vec<String> = RUN.iter().map(|a| (*a).to_owned()).collect();
+    match args {
+        [] => wgd_peer_run("boot-wgd-burst.img", &FLOOD, "wgd-burst", &run),
+        [a] if a == "break" => {
+            match wgd_peer_run("boot-wgd-burst.img", &SHORT_RING, "wgd-burst", &run) {
+                Err(e) => {
+                    let log =
+                        std::fs::read_to_string(crate::target_dir().join("wgd-burst.verdict"))
+                            .unwrap_or_default();
+                    if log.contains("the sending ring refused") && log.contains("more than 1") {
+                        println!("wgd-burst break: caught: {}", log.trim());
+                        Ok(())
+                    } else {
+                        Err(format!("wgd-burst break: failed for another reason: {e}"))
+                    }
+                }
+                Ok(()) => Err("wgd-burst break: a ring of 64 passed the burst".into()),
+            }
+        }
+        _ => Err("usage: cargo xtask wgd-burst [break]".into()),
+    }
+}
+
+/// The programs of the images of `wgd-flood` and `wgd-burst`; `SHORT_RING` is the break of the
+/// latter.
+const FLOOD: [ImageProgram; 6] = flood_programs(&["flood-probe"]);
+const SHORT_RING: [ImageProgram; 6] = flood_programs(&["flood-probe", "break-wgd-tx-ring-64"]);
+const fn flood_programs(wgd: &'static [&'static str]) -> [ImageProgram; 6] {
+    [
         ("init", "init", INIT_STACK_SIZE, &["vpn-public"]),
         RAM,
         RNG,
         ENTROPY,
         ("netd", "netd", NETD_STACK_SIZE, &[]),
-        ("wgd", "wgd", 512 * 1024, &["flood-probe"]),
-    ];
+        ("wgd", "wgd", 512 * 1024, wgd),
+    ]
+}
+
+/// The image `name` of `programs` on QEMU against the peer of `tools/wgd-flood.py` with its
+/// options `args`. `stem` names the console and verdict files.
+fn wgd_peer_run(
+    name: &'static str,
+    programs: &'static [ImageProgram; 6],
+    stem: &str,
+    args: &[String],
+) -> Result<(), String> {
     crate::run_cmd(crate::cargo().args([
         "build",
         "--locked",
@@ -274,9 +337,9 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
         "--example",
         "flood",
     ]))?;
-    let kernel = probe_kernel(&FLOOD)?;
-    let image = build_boot_image("boot-wgd-flood.img", &FLOOD, BOOT_PROFILE)?;
-    let log = crate::target_dir().join("wgd-flood.console");
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let log = crate::target_dir().join(format!("{stem}.console"));
     crate::run_cmd(
         std::process::Command::new("python3")
             .arg(crate::root().join("tools/wgd-flood.py"))
@@ -284,6 +347,8 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
             .arg(crate::target_dir().join("release/examples/flood"))
             .arg("--log")
             .arg(log)
+            .arg("--verdict")
+            .arg(crate::target_dir().join(format!("{stem}.verdict")))
             .args(args)
             .arg("--")
             .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
