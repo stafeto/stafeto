@@ -1218,6 +1218,31 @@ impl Net {
         !self.orphan_queue.is_empty()
     }
 
+    /// What place `i` counts as in the census of connections (`netd::census`): a listening
+    /// description once, whatever its queue holds in LISTEN, and every stream in one of the
+    /// other counted states, the members of a queue and the orphans among them.
+    pub fn census_state(
+        &self,
+        stack: &mut Stack<'static>,
+        i: usize,
+    ) -> Option<netd::census::State> {
+        use netd::census::State as Counted;
+        let sock = &self.socks[i];
+        if self.places.state(i) == State::Free || sock.proto != Proto::Tcp {
+            return None;
+        }
+        if sock.listening && sock.listener == NO_PLACE {
+            return Some(Counted::Listen);
+        }
+        match stack.tcp(sock.handle?).state() {
+            tcp::State::Established => Some(Counted::Established),
+            tcp::State::SynReceived => Some(Counted::SynReceived),
+            tcp::State::CloseWait => Some(Counted::CloseWait),
+            tcp::State::TimeWait => Some(Counted::TimeWait),
+            _ => None,
+        }
+    }
+
     /// The stream of place `i` is aborted: its RST goes out with the next
     /// pass of its group, and the place is free after it. A socket that has
     /// nothing to reset is free at once.

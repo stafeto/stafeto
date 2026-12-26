@@ -92,6 +92,11 @@ mod names_fork;
 extern "C" fn arm_exec_signal(site: u32) {
     posix_abi::signals::arm_exec_signal(site);
 }
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_deferred_request() {
+    posix_abi::signals::arm_deferred_request();
+}
 /// The hooks of the role forkstop (procs.c).
 #[cfg(feature = "names-probe")]
 #[unsafe(no_mangle)]

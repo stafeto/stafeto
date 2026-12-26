@@ -24,6 +24,7 @@ extern void relay_say(const char *line);
 extern void relay_say_level(int who);
 #endif
 extern int relay_open(void);
+extern unsigned relay_config_pause(unsigned tries);
 extern int relay_wait(unsigned timeout_ms, uint32_t *number, uint32_t *length);
 extern const uint8_t *relay_buffer(void);
 extern uint64_t relay_memory_kb(void);
@@ -129,7 +130,8 @@ static int console_line(void *, uint64_t, const uint8_t *, size_t);
  * the program turns out to be off. */
 static enum outcome wait_for_config(int spans, unsigned *bad)
 {
-    time_t began = time(NULL);
+    time_t began = time(NULL), next = began;
+    unsigned tries = 0;
     for (;;) {
         time_t now = time(NULL);
 #ifndef RELAY_BREAK_POLL_LATE
@@ -149,9 +151,13 @@ static enum outcome wait_for_config(int spans, unsigned *bad)
 #endif
         }
 #endif
-        enum outcome o = load_config(&relay, now, spans, bad);
-        if (o != RETRY || now - began > BOOT_WAIT_S)
-            return o;
+        /* A try when its pause is over; the console is read at every turn. */
+        if (now >= next) {
+            enum outcome o = load_config(&relay, now, spans, bad);
+            if (o != RETRY || now - began > BOOT_WAIT_S)
+                return o;
+            next = time(NULL) + relay_config_pause(++tries);
+        }
         sleep(2);
     }
 }
@@ -247,6 +253,8 @@ int main(int argc, char **argv)
         relay_say("cwrelay: the instance has no role, off");
         return 0;
     }
+    if (!relay_trust(&relay))
+        return 1;
     enabled = 1;
     uint32_t number = 0, length = 0;
     time_t metrics_at = 0;

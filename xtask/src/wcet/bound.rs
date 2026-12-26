@@ -3129,6 +3129,7 @@ mod tests {
                 "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
                 "MAX_THREADS" => u64::from(abi::MAX_THREADS),
                 "MAX_CPUS" => cpus,
+                "RECLAIM_BATCH" => kernel("qsbr", "RECLAIM_BATCH"),
                 "MAX_CPUS and RECLAIM_BATCH" => {
                     assert_eq!(cpus, kernel("qsbr", "RECLAIM_BATCH"));
                     cpus
@@ -3226,7 +3227,7 @@ mod tests {
             "the page count is the portion the caller passes (PORTION in kernel/src/process/maps.rs)",
         ),
         (
-            "kernel::syscall::mem::commit_portions 3821416a9cdaadb0929768d462bb3afa",
+            "kernel::syscall::mem::commit_portions a0c3ea63578f7c083d118bb1eff09ddb",
             "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
         ),
         (

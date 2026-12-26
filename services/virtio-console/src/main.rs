@@ -820,13 +820,13 @@ impl Driver {
         }
     }
 
-    fn write_some(&mut self, r: &mut Request<'_>) -> Answer {
+    fn write_some(&mut self, r: &mut Request<'_>, stream: bool) -> Answer {
         let bytes = match WriteRequest::read(r.body()) {
             Ok(request) => request.bytes,
             Err(status) => return Answer::Status(status),
         };
         let State { output, writes, .. } = &mut *self.state;
-        let n = writes.write_some(output, bytes);
+        let n = writes.write_some(output, bytes, stream);
         let reply = WriteReply { written: n as u32 }.write(r.reply());
         self.kick();
         match reply {
@@ -963,6 +963,7 @@ const METHODS: &[u16] = &[
     Method::ReadTake.number(),
     Method::ReadCancel.number(),
     Method::WriteSome.number(),
+    Method::WriteStream.number(),
     Method::Room.number(),
     Method::DrainStart.number(),
     Method::DrainTake.number(),
@@ -980,6 +981,7 @@ const METHODS: &[u16] = &[
     Method::ReadTake.number(),
     Method::ReadCancel.number(),
     Method::WriteSome.number(),
+    Method::WriteStream.number(),
     Method::Room.number(),
     Method::DrainStart.number(),
     Method::DrainTake.number(),
@@ -1022,7 +1024,9 @@ impl Service<HELD> for Driver {
             Some(Method::ReadStart) => self.read_start(r),
             Some(Method::ReadTake) => self.read_take(r, false),
             Some(Method::ReadCancel) => self.read_take(r, true),
-            Some(Method::WriteSome) => self.write_some(r),
+            Some(m @ (Method::WriteSome | Method::WriteStream)) => {
+                self.write_some(r, m == Method::WriteStream)
+            }
             Some(Method::Room) => self.room(r),
             Some(Method::InputFlush) => self.flush_input(r),
             Some(Method::OutputFlush) => self.flush_output(r),

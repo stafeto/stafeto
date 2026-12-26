@@ -670,6 +670,7 @@ fn main(_: u64) -> u64 {
         order_step,
         order_kicked: false,
         holding: false,
+        patience: layerd::queue::Patience::new(),
         jobs: [const { None }; JOBS],
         #[cfg(feature = "steps")]
         job_clock: [(0, 0, false); JOBS],
@@ -1010,6 +1011,8 @@ struct Layerd {
     /// The queue held new jobs at its last step (`quiescing`): the end of the last job asks for the
     /// next step, which starts the order.
     holding: bool,
+    /// How long the FREEZE at the head of the queue has waited for jobs or copies up.
+    patience: layerd::queue::Patience,
     jobs: [Option<Job>; JOBS],
     /// When each job of the table began and how many steps it took (the feature `steps`, for the
     /// measurement of a STAT in the walk of the data file service, #910).
@@ -2492,6 +2495,12 @@ impl Layerd {
         };
         match self.order_go(w.label, w.key, w.level, &w.order) {
             Go::Busy => {
+                if self.patience.spent(&w, &self.held(), uptime_ms()) {
+                    self.queue.pop();
+                    self.queued_refused(&w, l::BUSY);
+                    self.kick_orders();
+                    return;
+                }
                 // The service's own check of all the layers gives way to an order of an operator that
                 // nothing else holds back: its job at the hasher is told to stop (the same path a
                 // CHECK of a session takes to replace it), the layer it had not finished is kept and
@@ -2503,6 +2512,7 @@ impl Layerd {
                 if self.holding && !was_holding && self.has_jobs() {
                     let what = match w.order {
                         layerd::queue::Order::Remove(_) => "remove",
+                        layerd::queue::Order::Freeze { .. } => "freeze",
                         _ => "rollback",
                     };
                     rt::println!(
@@ -2574,8 +2584,8 @@ impl Layerd {
         }
     }
 
-    /// The queue holds new jobs: its first order is a ROLLBACK or a REMOVE that waits for the jobs
-    /// in flight alone (`queue::quiescing`). Both places that take a job ask this and answer
+    /// The queue holds new jobs: its first order is a FREEZE, a ROLLBACK or a REMOVE that waits for
+    /// the jobs in flight alone (`queue::quiescing`). Both places that take a job ask this and answer
     /// STARTING (the cause `Order`), which the programs ask again.
     fn quiescing(&self) -> bool {
         // The deliberate break: no job is ever held for an order.

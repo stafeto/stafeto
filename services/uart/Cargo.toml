@@ -21,6 +21,9 @@ bench = false
 # shows a fault stays inside the driver (spec 13.5); xtask builds the
 # boot image of subproject 1 with it.
 [features]
+# A deliberate break, caught by a host test: a byte stream is written again after a line of
+# the log, as a line of a terminal is.
+break-uart-stream-repeats = []
 mirror = ["dep:trace"]
 break-small-ring = ["mirror", "trace/break-small-ring"]
 break-mirror-terminal = ["mirror"]

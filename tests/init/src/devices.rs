@@ -313,6 +313,51 @@ const HOLE: u64 = 0x0904_0000;
 /// 0x92000010 whole.
 const EXTERNAL: u64 = 0b01_0000;
 
+/// The addresses of the machine that the window tests name.
+struct Places {
+    /// A page of RAM.
+    ram: u64,
+    /// The page of the GIC's distributor.
+    distributor: u64,
+    /// A page with no RAM and no device of the kernel, over which a window
+    /// is made and mapped: the PL031 on QEMU `virt`.
+    window: u64,
+    /// 16 bytes below a page no window may cover.
+    across: u64,
+    /// The page of the console's PL011.
+    console: u64,
+}
+
+fn places() -> Places {
+    if on_pi5() {
+        // BCM2712: nothing is read at `window`, past the SoC's peripherals.
+        Places {
+            ram: 0x20_0000,
+            distributor: 0x10_7FFF_9000,
+            window: 0x20_0000_0000,
+            across: 0x10_7FFF_8FF0,
+            console: 0x10_7D00_1000,
+        }
+    } else {
+        Places {
+            ram: 0x4000_0000,
+            distributor: 0x0800_0000,
+            window: RTC,
+            across: 0x3FFF_FFF0,
+            console: 0x0900_0000,
+        }
+    }
+}
+
+/// The line of a test that needs a device the Raspberry Pi 5 does not have,
+/// and whether this is that board.
+fn skipped(test: &str, device: &str) -> bool {
+    if on_pi5() {
+        rt::println!("SKIP {test}: no {device} on this machine");
+    }
+    on_pi5()
+}
+
 /// A device window over `len` bytes from `addr` through the system
 /// resource.
 fn device_window(addr: u64, len: u64) -> Result<Handle<Memory>, &'static str> {
@@ -335,13 +380,14 @@ fn device_window(addr: u64, len: u64) -> Result<Handle<Memory>, &'static str> {
 /// abi::WINDOW_RIGHTS and no MAP_EXEC.
 fn device_window_create_checks_its_arguments() -> Outcome {
     const N: u16 = Call::DeviceWindowCreate.number();
+    let at = places();
     let gone = closed_handle()?;
     let c = channel(QUIET)?;
     let no_device = copy(&resource(), Rights::DEBUG)?;
     let (resource, page) = (resource().raw().0, PAGE as u64);
     let invalid = [
-        (RTC, 0),
-        (RTC, abi::MAX_MEMORY + page),
+        (at.window, 0),
+        (at.window, abi::MAX_MEMORY + page),
         (u64::MAX - 0x10, 0x20),
         (LOWER_END - page, 2 * page),
     ]
@@ -353,24 +399,24 @@ fn device_window_create_checks_its_arguments() -> Outcome {
         (no_device.raw().0, Error::AccessDenied),
     ]
     .iter()
-    .all(|&(h, e)| x0_alone::<N>(&[h, 0x4000_0000, page, 0], e.code()));
-    let kernel = [0x4000_0000, 0x0800_0000]
+    .all(|&(h, e)| x0_alone::<N>(&[h, at.ram, page, 0], e.code()));
+    let kernel = [at.ram, at.distributor]
         .iter()
         .all(|&addr| x0_alone::<N>(&[resource, addr, page, 0], Error::InvalidArgs.code()));
     let mut x = marked();
-    x[..4].copy_from_slice(&[resource, RTC, page, 0]);
+    x[..4].copy_from_slice(&[resource, at.window, page, 0]);
     // SAFETY: device_window_create only reads its registers.
     let after = unsafe { sys::raw::<N>(x) };
     let made = after[0] == 0 && after[1] != 0 && after[2..] == x[2..];
     // A flag the kernel does not know is the first check (kernel decision llq,
     // 2026-12-18), and WINDOW_WRITE_COMBINE makes a window that MEMORY names.
     let flags = [2, 3, 1 << 63].iter().all(|&f| {
-        x0_alone::<N>(&[gone, RTC, 0, f], Error::InvalidArgs.code())
-            && x0_alone::<N>(&[resource, RTC, page, f], Error::InvalidArgs.code())
+        x0_alone::<N>(&[gone, at.window, 0, f], Error::InvalidArgs.code())
+            && x0_alone::<N>(&[resource, at.window, page, f], Error::InvalidArgs.code())
     });
     let combined = sys::device_window_create(
         &crate::harness::resource(),
-        RTC,
+        at.window,
         page,
         abi::WINDOW_WRITE_COMBINE,
     );
@@ -384,10 +430,12 @@ fn device_window_create_checks_its_arguments() -> Outcome {
     if let Ok(w) = combined {
         close(w)?;
     }
-    let w: Handle<Memory> = Handle::from_raw(abi::Handle(after[1]));
-    let all = sys::handle_duplicate(&w, WINDOW_RIGHTS).map(close);
-    let more = sys::handle_duplicate(&w, WINDOW_RIGHTS | Rights::MAP_EXEC).map(close);
+    // x1 is a handle only when the window was made.
+    let (mut all, mut more) = (Err(Error::BadState), Err(Error::BadState));
     if made {
+        let w: Handle<Memory> = Handle::from_raw(abi::Handle(after[1]));
+        all = sys::handle_duplicate(&w, WINDOW_RIGHTS).map(close);
+        more = sys::handle_duplicate(&w, WINDOW_RIGHTS | Rights::MAP_EXEC).map(close);
         close(w)?;
     }
     close(no_device)?;
@@ -426,13 +474,14 @@ fn device_window_create_checks_its_arguments() -> Outcome {
 /// of RAM touch its first page and fail with INVALID_ARGS; the same bytes
 /// across the end of the PL031's page make a window of two pages.
 fn window_is_checked_by_whole_pages() -> Outcome {
-    let over = sys::device_window_create(&resource(), 0x3FFF_FFF0, 0x20, 0).err();
-    let w = device_window(RTC + 0xFF0, 0x20)?;
+    let at = places();
+    let over = sys::device_window_create(&resource(), at.across, 0x20, 0).err();
+    let w = device_window(at.window + 0xFF0, 0x20)?;
     let size = sys::memory_info(&w).map(|i| i.size);
     close(w)?;
     check(
         over == Some(Error::InvalidArgs),
-        "a window that shares the first page of RAM was made",
+        "a window that shares a page no window may cover was made",
     )?;
     check(
         size == Ok(2 * PAGE as u64),
@@ -447,7 +496,7 @@ fn window_handle_is_a_device_window() -> Outcome {
     reset_results();
     let c = channel(QUIET)?;
     HANDLES[0].store(c.raw().0, Relaxed);
-    let w = device_window(RTC, PAGE as u64)?;
+    let w = device_window(places().window, PAGE as u64)?;
     give(&[copy_raw(&w, WINDOW_RIGHTS)?]);
     let t = spawn(0, handle_client, 0, HIGH, Policy::Fifo)?;
     let mut got = sys::try_receive(&c);
@@ -472,7 +521,7 @@ fn window_handle_is_a_device_window() -> Outcome {
 /// ACCESS_DENIED, since the handle has no MAP_EXEC.
 fn window_maps_read_write_but_never_exec() -> Outcome {
     let page = PAGE as u64;
-    let w = device_window(RTC, page)?;
+    let w = device_window(places().window, page)?;
     let r = sys::mem_map(&own(), &w, 0, page, WINDOW, Access::Read);
     let rw = sys::mem_map(&own(), &w, 0, page, WINDOW + PAGE, Access::ReadWrite);
     let rx = sys::mem_map(&own(), &w, 0, page, WINDOW + 2 * PAGE, Access::ReadExec);
@@ -495,6 +544,9 @@ fn window_maps_read_write_but_never_exec() -> Outcome {
 /// read twice through a window mapped R with loads of 32 bits (rt::mmio),
 /// is not 0 and does not go back.
 fn window_reads_its_device() -> Outcome {
+    if skipped("window_reads_its_device", "PL031") {
+        return Ok(());
+    }
     let page = PAGE as u64;
     let w = device_window(RTC, page)?;
     map(&w, 0, page, WINDOW, Access::Read)?;
@@ -513,7 +565,7 @@ fn window_reads_its_device() -> Outcome {
 /// its mappings now, two, then one.
 fn window_info_counts_its_mappings() -> Outcome {
     let page = PAGE as u64;
-    let w = device_window(RTC, page)?;
+    let w = device_window(places().window, page)?;
     let info = |mappings| {
         Ok(MemoryInfo {
             size: page,
@@ -542,6 +594,12 @@ fn window_info_counts_its_mappings() -> Outcome {
 /// with code, which loads from it (Role::Load): the child ends with a data
 /// abort from EL0 whose fault is external, FAR at the load; init lives on.
 fn window_over_a_hole_faults_only_its_process() -> Outcome {
+    if skipped(
+        "window_over_a_hole_faults_only_its_process",
+        "known hole with an external abort",
+    ) {
+        return Ok(());
+    }
     let page = PAGE as u64;
     let w = device_window(HOLE, page)?;
     let kid = Kid::load(LEAF_QUOTA, 16, LEVEL)?;
@@ -566,9 +624,6 @@ fn window_over_a_hole_faults_only_its_process() -> Outcome {
     }
 }
 
-/// The page of the PL011 of QEMU `virt`, the console's port: a window over
-/// it takes the port from the kernel while the window lives (spec 3.2).
-const CONSOLE: u64 = 0x0900_0000;
 /// The lines of window_over_the_console_sends_debug_write_to_the_log:
 /// xtask finds the second on the console, whole, and not the first.
 const BEHIND: &[u8] = b"log marker: behind the window\n";
@@ -605,9 +660,10 @@ fn drain_log(records: &mut Records) -> Outcome {
     Err("the kernel log did not run dry")
 }
 
-/// A window over the console's page: the port is the log's until it goes.
+/// A window over the page of the console's port: the port is the log's until
+/// the window goes (spec 3.2).
 fn console_window() -> Result<Handle<Memory>, &'static str> {
-    device_window(CONSOLE, PAGE as u64)
+    device_window(places().console, PAGE as u64)
 }
 
 /// Closes a window over the console's page and lets its cleanup run, whose
@@ -1086,6 +1142,9 @@ fn rtc_line(masked: bool) -> Result<IrqInfo, Error> {
 /// meanwhile; the driver clears the alarm, reads the status back and
 /// calls irq_ack, which opens the line, and nothing more comes.
 fn rtc_alarm_comes_as_a_notification() -> Outcome {
+    if skipped("rtc_alarm_comes_as_a_notification", "PL031") {
+        return Ok(());
+    }
     let rtc = Rtc::open()?;
     let b = rtc.bind()?;
     let got = rtc.raise().and_then(|()| rtc.wait());
@@ -1117,6 +1176,9 @@ fn rtc_alarm_comes_as_a_notification() -> Outcome {
 /// comes; irq_ack opens the line, and the alarm comes before the call
 /// returns.
 fn line_stays_masked_until_irq_ack() -> Outcome {
+    if skipped("line_stays_masked_until_irq_ack", "PL031") {
+        return Ok(());
+    }
     let rtc = Rtc::open()?;
     let b = rtc.bind()?;
     let first = rtc.raise().and_then(|()| rtc.wait());
@@ -1148,6 +1210,12 @@ fn line_stays_masked_until_irq_ack() -> Outcome {
 /// its source. irq_ack without the clear gives a second notification at
 /// once; after the clear, the read back and irq_ack, no third comes.
 fn level_line_fires_again_until_its_source_is_cleared() -> Outcome {
+    if skipped(
+        "level_line_fires_again_until_its_source_is_cleared",
+        "PL031",
+    ) {
+        return Ok(());
+    }
     let rtc = Rtc::open()?;
     let b = rtc.bind()?;
     let first = rtc.raise().and_then(|()| rtc.wait());
@@ -1179,6 +1247,9 @@ fn level_line_fires_again_until_its_source_is_cleared() -> Outcome {
 /// channel, and the alarm, never cleared, comes before irq_bind returns and
 /// masks the line.
 fn dead_driver_frees_its_line() -> Outcome {
+    if skipped("dead_driver_frees_its_line", "PL031") {
+        return Ok(());
+    }
     let rtc = Rtc::open()?;
     let kid = Kid::load(RTC_QUOTA, 16, LEVEL)?;
     let heard = kid
@@ -1239,6 +1310,9 @@ fn dead_driver_frees_its_line() -> Outcome {
 /// succeeds all the same, and the alarm, never cleared, comes before it
 /// returns. The old notification still waits in the child's channel.
 fn driver_dying_with_a_queued_alarm_frees_its_line() -> Outcome {
+    if skipped("driver_dying_with_a_queued_alarm_frees_its_line", "PL031") {
+        return Ok(());
+    }
     let rtc = Rtc::open()?;
     let kid = Kid::load(RTC_QUOTA, 16, LEVEL)?;
     let seen = kid

@@ -2383,6 +2383,18 @@ pub(crate) fn probe_exec_signal(site: u32) {
     }
 }
 
+#[cfg(feature = "change-probe")]
+static DEFERRED_REQUEST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// The next delivery outside an entry asks for the calling thread's own entry
+/// once it has put off the entries, as another thread's signal or stop could
+/// at that moment.
+#[cfg(feature = "change-probe")]
+pub fn arm_deferred_request() {
+    DEFERRED_REQUEST.store(true, Ordering::SeqCst);
+}
+
 /// Delivers the calling thread's pending unblocked signals now, with no call
 /// of the kernel; inside a critical section, at its end.
 pub(crate) fn deliver_now() {
@@ -2618,36 +2630,71 @@ fn effective_action(signal: i32) -> Option<SigAction> {
     }
 }
 
-// Local ownership settles before the kernel deferral field is dropped.
+// Local ownership settles before the entries open again.
 struct SignalPreparation {
-    // Fields drop in order: settle local preparation before kernel Resume.
+    // Fields drop in order: settle local preparation before the entries open.
     local: posix_sync::DeliveryPreparation<'static>,
-    _kernel: Option<upcall::DeferredEntry>,
+    _kernel: Option<EntriesShut>,
+}
+
+/// The entries of a delivery outside an entry are masked, as the kernel masks
+/// them for one inside: a request of an entry that comes now waits for the
+/// end, and the delivery's requests to the services block. A deferral would
+/// leave their sends open to interrupts: a pending request ends each at once
+/// (`interrupt_wait` of the kernel), and the loops that send again would not
+/// end.
+struct EntriesShut {
+    enable_after: bool,
+    _deferred: Option<upcall::DeferredEntry>,
+}
+
+impl EntriesShut {
+    fn new() -> Self {
+        if cfg!(feature = "break-delivery-send-defers") {
+            return Self {
+                enable_after: false,
+                _deferred: Some(upcall::defer_entries().expect("signal preparation deferral")),
+            };
+        }
+        Self {
+            enable_after: !upcall::mask().expect("signal preparation mask"),
+            _deferred: None,
+        }
+    }
+}
+
+impl Drop for EntriesShut {
+    fn drop(&mut self) {
+        if self.enable_after {
+            // SAFETY: the entries were open when the delivery began; a
+            // handler may run here as at the end of a deferral.
+            unsafe { upcall::enable() }.expect("signal preparation entries");
+        }
+    }
 }
 
 impl SignalPreparation {
     /// Inside an entry the kernel's mask keeps the next entry out: the
     /// kernel masks the entry when it starts one and the layer masks it
-    /// again after each handler, so the kernel deferral (two calls) is
-    /// taken only outside an entry. `entered` says the caller is an entry.
+    /// again after each handler, so the layer masks it (two calls) only
+    /// outside an entry. `entered` says the caller is an entry.
     fn begin(entered: bool) -> Self {
-        let deferred =
-            (!entered).then(|| upcall::defer_entries().expect("signal preparation deferral"));
+        let shut = (!entered).then(EntriesShut::new);
         let block = own();
         Self {
             local: posix_sync::DeliveryPreparation::begin(block),
-            _kernel: deferred,
+            _kernel: shut,
         }
     }
 
-    fn settle_for_exit(self) -> Option<upcall::DeferredEntry> {
+    fn settle_for_exit(self) -> Option<EntriesShut> {
         let Self { local, _kernel } = self;
         drop(local);
         _kernel
     }
 }
 
-/// Runs deliverable handlers with preparation protected by common deferral.
+/// Runs deliverable handlers, their preparation with the entries shut.
 /// An entered delivery enables nested entries for each user callback and
 /// masks them on return. A null native frame requests a context-aware entry
 /// for SA_SIGINFO handlers.
@@ -2672,6 +2719,11 @@ unsafe fn deliver_signal(
         ENTRY_DELIVERIES.fetch_add(1, Ordering::Relaxed);
     }
     let mut preparation = Some(SignalPreparation::begin(entered));
+    #[cfg(feature = "change-probe")]
+    if !entered && DEFERRED_REQUEST.swap(false, Ordering::SeqCst) {
+        let thread = sys::self_thread_shared().expect("deferred request probe thread");
+        sys::thread_upcall_request(&thread).expect("deferred request probe entry");
+    }
     let block = own();
     // A wait by address of this thread ends first: all that follows may
     // take a lock of the layer, whose wait links the same block, and a
@@ -2752,7 +2804,7 @@ unsafe fn deliver_signal(
                     continue;
                 }
                 posix_signals::DefaultAction::Terminate => {
-                    // Local ownership settles; kernel deferral remains owned
+                    // Local ownership settles; the entries stay shut
                     // until the nonreturning ProcessExit destroys this thread.
                     let _deferred = preparation.take().unwrap().settle_for_exit();
                     let frame = if entered {
@@ -2837,7 +2889,7 @@ unsafe fn deliver_signal(
     unsafe { *errno = saved_errno };
     // Asynchronous cancellation (XSH 2.9.5.1): the entry that
     // `pthread_cancel` asked for outside a section of the layer acts at
-    // once; the deferral of entries stays through the end of the thread.
+    // once; the entries stay shut through the end of the thread.
     if entered && crate::relibc::async_cancel_due() {
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
         crate::relibc::cancel_exit();
