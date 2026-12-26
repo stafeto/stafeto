@@ -528,7 +528,9 @@ pub fn highest_pending() -> u32 {
     let id: u64;
     // SAFETY: reading ICC_HPPIR1_EL1 has no side effects; the caller's CPU
     // has a GICv3, since it has LPIs.
-    unsafe { asm!("mrs {}, icc_hppir1_el1", "isb", out(reg) id, options(nostack, preserves_flags)) };
+    unsafe {
+        asm!("mrs {}, icc_hppir1_el1", "isb", out(reg) id, options(nostack, preserves_flags))
+    };
     // The INTID is bits [23:0].
     id as u32 & 0x00FF_FFFF
 }
