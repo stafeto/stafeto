@@ -22,8 +22,11 @@ rustflags = [
     "-C", "link-arg=-zmax-page-size=4096",
     "-C", "link-arg=-zseparate-loadable-segments",
     "-C", "link-arg=-znorelro",
-    # Erratum 835769, as above.
-    "-C", "target-feature=+fix-cortex-a53-835769",
+    # Erratum 835769, as above. Without `strict-align`, which the target sets: a program reads
+    # and writes a word at any address with one access, for EL0 runs with SCTLR_EL1.A clear
+    # (stafeto#1533). Such an access to a device window faults, so registers go through
+    # rt::mmio. The kernel's target keeps it: its early code runs with the MMU off.
+    "-C", "target-feature=+fix-cortex-a53-835769,-strict-align",
     # ChaCha20 of the VPN service uses the NEON code of its crate, which the crate takes only on
     # this word. Every program builds with NEON and the kernel switches its registers already.
     "--cfg", "chacha20_force_neon",

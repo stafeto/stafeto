@@ -27,6 +27,7 @@ stream step: image variants options
 stream step: image variants base
 stream step: image variants full
 stream step: counter read sites
+stream step: device window gate
 stream step: layer C names
 stream step: interleave
 stream step: cache generation breaks
@@ -235,6 +236,7 @@ lane 0: debug breaks 6
 lane 0: debug breaks 7
 lane 0: suspend continuation
 lane 0: shell level
+lane 0: sctlr cpus
 lane 0: map hold
 lane 2: smp 4 window
 lane 0: smp 4 test breaks
