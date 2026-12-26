@@ -16527,6 +16527,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             "switch-response break-rest-load",
             switch_response::rest_load_break,
         ),
+        // The rest gate names the work of a renewal's window when it passes its bound.
+        job(
+            "switch-response break-renewal",
+            switch_response::renewal_break,
+        ),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
     // boots take about 22 minutes on a host and 55 on a runner of the CI, so a single job would
