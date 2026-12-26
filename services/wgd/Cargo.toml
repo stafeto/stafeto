@@ -40,6 +40,7 @@ wg = { path = "../../lib/wg" }
 vpn-userdata = { path = "../../lib/vpn-userdata" }
 rand_chacha = { version = "0.3", default-features = false }
 zeroize = { version = "1.8", default-features = false }
+zerocopy = { version = "0.8", default-features = false }
 
 [target.'cfg(target_os = "none")'.dependencies]
 abi = { path = "../../lib/abi" }

@@ -2906,6 +2906,7 @@ dependencies = [
  "rt",
  "vpn-userdata",
  "wg",
+ "zerocopy",
  "zeroize",
 ]
 
