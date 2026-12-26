@@ -83,8 +83,15 @@ struct World {
 }
 
 fn world(program: &str) -> Option<World> {
+    // A program that imports a hook of the probes is loaded with probe/libc.so, which the
+    // build marks beside the program.
+    let library = if dir().join(format!("{program}.probe-lib")).exists() {
+        "probe/libc.so"
+    } else {
+        "libc.so"
+    };
     let (lib_file, prog_file) = match (
-        std::fs::read(dir().join("libc.so")),
+        std::fs::read(dir().join(library)),
         std::fs::read(dir().join(program)),
     ) {
         (Ok(l), Ok(p)) => (l, p),
