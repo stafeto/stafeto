@@ -44,6 +44,24 @@ pub(crate) fn reclaim_break() -> Result<(), String> {
     }
 }
 
+/// `cargo xtask fp-switch-break`: the kernel tests with a break that leaves the save and load of the FP
+/// registers out of their measurement: its test fails and no other.
+pub(crate) fn fp_switch_break() -> Result<(), String> {
+    let a = build(Variant::TestFpSwitchSkipped)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == "fp_switch_cost_is_measured" => {
+            println!("fp-switch-break: a switch with no save and load is caught ({why})");
+            Ok(())
+        }
+        [] => Err("the break (no save and load) passed the kernel tests".into()),
+        other => Err(format!("the break failed other tests: {other:?}")),
+    }
+}
+
 /// `cargo xtask smp-stacks`, on four CPUs: the stacks of the other CPUs are
 /// taken from RAM at boot. CPU 1 recurses until its stack overflows (a kernel
 /// built with `cpu1-overflow-probe`): the guard page stops it, and the report

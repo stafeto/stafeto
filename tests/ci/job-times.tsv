@@ -491,6 +491,7 @@
 46	smp-speedup
 26	smp 40 CPUs
 26	reclaim spaces break
+26	fp switch break
 29	suspend continuation
 25	shell level
 51	debug-probe refusals
