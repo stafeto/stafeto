@@ -204,7 +204,9 @@ pub fn build(input: &Input<'_>) -> Result<Vec<u8>, Error> {
     // takes GIC_REGIONS regions in all.
     let ranges = gic.redistributors.len();
     if !(1..GIC_REGIONS).contains(&ranges) {
-        return Err(Error::Unsupported("the count of GIC redistributor ranges"));
+        return Err(Error::Unsupported(
+            "the count of GICR ranges (seven at most)",
+        ));
     }
     b = b.begin(&format!("intc@{:x}", gic.distributor));
     b = strz(b, "compatible", "arm,gic-v3");

@@ -509,7 +509,52 @@ fn every_gicr_range_reaches_the_tree() {
     }
     assert_eq!(run(&m).unwrap().1.gic.unwrap().redistributors, 7);
     m.madt.push(gicr(GICR + 0x800_0000, 0x4_0000));
-    assert!(run(&m).is_err());
+    assert!(matches!(
+        run(&m),
+        Err(Error::Unsupported(
+            "the count of GICR ranges (seven at most)"
+        ))
+    ));
+}
+
+/// Ranges that the kernel cannot map are refused by name: the tables come from
+/// the firmware.
+#[test]
+fn gicr_ranges_out_of_bounds_are_refused() {
+    let refused = |range: Vec<u8>| {
+        let mut m = Machine::qemu();
+        m.madt.push(range);
+        match m.platform() {
+            Err(Error::Unsupported(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        refused(gicr(GICR + 0x100_0000, 0)),
+        "a GICR range of length 0"
+    );
+    for base in [(1 << 48) - 0x2_0000, u64::MAX - 0xffff] {
+        assert_eq!(
+            refused(gicr(base, 0x4_0000)),
+            "a GICR range that ends past the address space"
+        );
+    }
+    // Over the first range, from below and inside it, and over the distributor.
+    for base in [GICR - 0x2_0000, GICR + 0x2_0000, GICD] {
+        assert_eq!(
+            refused(gicr(base, 0x4_0000)),
+            "a GICR range that overlaps another range of the GIC"
+        );
+    }
+    // A GICC base near the end of the address space, with no GICR structure.
+    let mut m = Machine::qemu();
+    m.madt = vec![gicc(0, 1, u64::MAX - 0xffff), gicd(3), its(0, ITS)];
+    assert!(matches!(
+        m.platform(),
+        Err(Error::Unsupported(
+            "a GICC redistributor base past the address space"
+        ))
+    ));
 }
 
 #[test]

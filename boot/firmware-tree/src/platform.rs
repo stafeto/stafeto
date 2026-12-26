@@ -17,6 +17,13 @@ use alloc::vec::Vec;
 /// injection (GICv4) (spec 9, G39).
 const GICR_FRAME_V3: u64 = 0x2_0000;
 const GICR_FRAME_V4: u64 = 0x4_0000;
+/// The end of the physical addresses the kernel maps.
+const ADDRESS_END: u64 = 1 << 48;
+
+/// Whether `len` bytes from `base` end inside the physical address space.
+fn fits(base: u64, len: u64) -> bool {
+    base.checked_add(len).is_some_and(|end| end <= ADDRESS_END)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cpu {
@@ -253,6 +260,11 @@ impl Platform {
                 ));
             }
             // A range for each run of bases a frame apart.
+            if !bases.iter().all(|&b| fits(b, frame)) {
+                return Err(Error::Unsupported(
+                    "a GICC redistributor base past the address space",
+                ));
+            }
             for b in bases {
                 match gic.redistributors.last_mut() {
                     Some((base, len)) if *base + *len == b => *len += frame,
@@ -264,6 +276,28 @@ impl Platform {
             }
             self.warnings
                 .push("GICR range built from the GICC structures");
+        }
+        // The ranges come from the firmware and the kernel maps each.
+        let mut taken = Vec::from([(gic.distributor, 0x1_0000)]);
+        for &(base, len) in &gic.redistributors {
+            if len == 0 {
+                return Err(Error::Unsupported("a GICR range of length 0"));
+            }
+            if !fits(base, len) {
+                return Err(Error::Unsupported(
+                    "a GICR range that ends past the address space",
+                ));
+            }
+            let end = base + len;
+            if taken
+                .iter()
+                .any(|&(b, l)| base < b.saturating_add(l) && b < end)
+            {
+                return Err(Error::Unsupported(
+                    "a GICR range that overlaps another range of the GIC",
+                ));
+            }
+            taken.push((base, len));
         }
         Ok(())
     }

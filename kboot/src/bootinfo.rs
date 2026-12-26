@@ -691,6 +691,20 @@ fn classify(
         if version == GicVersion::V3 && !(1..regs.as_slice().len()).contains(&redistributors) {
             return Err(BootInfoError::BadReg);
         }
+        // The kernel maps each redistributor region: it has a size, ends inside
+        // the physical addresses and lies apart from the regions before it.
+        let all = regs.as_slice();
+        for (i, r) in all.iter().enumerate().skip(1).take(redistributors) {
+            let end = r.base.saturating_add(r.size);
+            if r.size == 0
+                || end > 1 << 48
+                || all[..i]
+                    .iter()
+                    .any(|o| r.base < o.base.saturating_add(o.size) && o.base < end)
+            {
+                return Err(BootInfoError::BadReg);
+            }
+        }
         info.gic = Some(Gic {
             version,
             regs,
@@ -1329,6 +1343,43 @@ mod tests {
         // interface a GICv3 may name.
         assert_eq!(info(&tree(1)).unwrap().gic.unwrap().blocks().count(), 2);
         for wrong in [0, 3] {
+            assert_eq!(info(&tree(wrong)).err(), Some(BootInfoError::BadReg));
+        }
+    }
+
+    #[test]
+    fn redistributor_regions_the_kernel_cannot_map_are_refused() {
+        let tree = |second: (u64, u64)| {
+            let words: Vec<u32> = [(0x0800_0000, 0x1_0000), (0x080A_0000, 0x4_0000), second]
+                .iter()
+                .flat_map(|&(b, s): &(u64, u64)| {
+                    [(b >> 32) as u32, b as u32, (s >> 32) as u32, s as u32]
+                })
+                .collect();
+            Builder::new()
+                .begin("")
+                .cells("#address-cells", &[2])
+                .cells("#size-cells", &[2])
+                .begin("memory@40000000")
+                .prop("device_type", b"memory\0")
+                .cells("reg", &[0, 0x4000_0000, 0, 0x400_0000])
+                .end()
+                .begin("intc@8000000")
+                .prop("compatible", b"arm,gic-v3\0")
+                .cells("#redistributor-regions", &[2])
+                .cells("reg", &words)
+                .end()
+                .end()
+                .finish()
+        };
+        assert!(info(&tree((0x0900_0000, 0x4_0000))).is_ok());
+        for wrong in [
+            (0x0900_0000, 0),
+            ((1 << 48) - 0x2_0000, 0x4_0000),
+            (u64::MAX - 0xffff, 0x4_0000),
+            (0x080C_0000, 0x4_0000),
+            (0x0800_0000, 0x1_0000),
+        ] {
             assert_eq!(info(&tree(wrong)).err(), Some(BootInfoError::BadReg));
         }
     }
