@@ -2,7 +2,7 @@
 
 On Linux every SCHED_FIFO and SCHED_RR priority stands above SCHED_OTHER. Here, in an ordinary program, only priority 32 reaches the level of the ordinary threads, and priorities 1 to 31 stand below them. POSIX leaves this relation to the implementation. The order is planned to change with the series 0.12 (#1569).
 
-**Today a real-time thread cannot be put above the other ordinary programs.** The highest priority, 32, gives level 30, which every ordinary program has too, so a control loop waits for their turns: in the run below, a loop at SCHED_FIFO 32 beside one busy ordinary program woke late in 225 of 300 periods of 1 ms, by up to 4.1 ms. No program started from the shell or from a package can do better on the same CPU, whatever user runs it, root included: a process gets its levels from the one that starts it, and a spawn can only lower them. A higher top level comes only from a service record of init, which is part of the image, so it takes an image built from source; such a record was not run for this page.
+**Today a real-time thread cannot be put above the other ordinary programs.** The highest priority, 32, gives level 30, which every ordinary program has too, so a control loop waits for their turns: in the run below, a loop at SCHED_FIFO 32 beside one busy ordinary program woke late in 225 of 300 periods of 1 ms, by up to 4.1 ms. Through the POSIX calls, no program started from the shell or from a package can do better on the same CPU, whatever user runs it, root included: a process gets its levels from the one that starts it, and a spawn can only lower them. A higher top level comes only from a service record of init, which is part of the image, so it takes an image built from source; such a record was not run for this page.
 
 What helps is control over the other programs: start them lower, or keep them off the loop's CPU (below).
 
@@ -26,6 +26,10 @@ An ordinary program has the top level 30. A greater level runs first; threads of
 - Priorities 1, 2 and 3 share level 1.
 - `mlockall(MCL_CURRENT | MCL_FUTURE)` succeeds; call it before the loop begins.
 - A program cannot put its threads under a budget: SCHED_SPORADIC gives EINVAL.
+
+## What else runs at the loop's level or above it
+
+The services of the system stand at level 32 and above, so they run before the loop. Some of the system's own work can run at level 30 too: the installation of a package, the start of a new program, the layer service once its budget is spent ([levels.md](levels.md)). The loop then waits its turn, as beside a busy program. So on one CPU the recipe gives no bound against the work of the system. This follows from the table of levels and was not run.
 
 ## A control loop beside ordinary work
 
@@ -83,6 +87,10 @@ int main(void) {
     return 0;
 }
 ```
+
+### Locks and streams
+
+The recipe puts the logger at level 1. A mutex the logger shares with the loop can then hold the loop back for as long as any ordinary program is busy: the logger holds the lock and gets no CPU to release it. Make such a mutex with `PTHREAD_PRIO_INHERIT` (`pthread_mutexattr_setprotocol`), so that its holder runs at the level of the loop while the loop waits. Use no stdio in the loop: `puts` in the logger holds the lock of the stream. Neither was run for this page.
 
 The price: the main thread and every thread that inherited SCHED_RR 1 give way to every other ordinary program, and get no CPU while such a program is busy on theirs.
 
