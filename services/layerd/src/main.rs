@@ -672,6 +672,7 @@ fn main(_: u64) -> u64 {
         holding: false,
         patience: layerd::queue::Patience::new(),
         jobs: [const { None }; JOBS],
+        waiting: layerd::jobs::Waiting::new(),
         #[cfg(feature = "steps")]
         job_clock: [(0, 0, false); JOBS],
         next_job: 0,
@@ -1014,6 +1015,8 @@ struct Layerd {
     /// How long the FREEZE at the head of the queue has waited for jobs or copies up.
     patience: layerd::queue::Patience,
     jobs: [Option<Job>; JOBS],
+    /// The sessions a full table of jobs refused (`layerd::jobs::admit`).
+    waiting: layerd::jobs::Waiting,
     /// When each job of the table began and how many steps it took (the feature `steps`, for the
     /// measurement of a STAT in the walk of the data file service, #910).
     #[cfg(feature = "steps")]
@@ -1418,14 +1421,26 @@ impl Layerd {
     /// The place of the table of jobs for a job of the session `label`, or the answer the request
     /// gets: busy (`STARTING`) when the table is full, the session holds its share, or an order holds
     /// new jobs (`quiescing`).
-    fn place_for(&self, label: u64) -> Result<usize, Answer> {
+    fn place_for(&mut self, label: u64, level: u8) -> Result<usize, Answer> {
         if !self.core.walkable() {
             return Err(st(layerd::starting::building()));
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
-        layerd::jobs::admit(&held, label, self.quiescing())
+        self.admit(&held, label, level)
             .map_err(|cause| st(layerd::starting::code(cause)))
+    }
+
+    /// `layerd::jobs::admit` with the state of the loop.
+    fn admit(
+        &mut self,
+        held: &[Option<u64>; JOBS],
+        label: u64,
+        level: u8,
+    ) -> Result<usize, layerd::starting::Cause> {
+        let quiescing = self.quiescing();
+        let now = rt::time::ticks_to_ns(rt::time::now()) / 1_000_000;
+        layerd::jobs::admit(held, label, level, quiescing, &mut self.waiting, now)
     }
 
     /// The request waits as the job in `place`.
@@ -1487,7 +1502,7 @@ impl Layerd {
         }
         let held: [Option<u64>; JOBS] =
             core::array::from_fn(|i| self.jobs[i].as_ref().map(|j| j.label));
-        let place = match layerd::jobs::admit(&held, label, self.quiescing()) {
+        let place = match self.admit(&held, label, r.level()) {
             Ok(place) => place,
             Err(cause) => {
                 if let Stage::Opening(cont) = stage {
@@ -1959,9 +1974,10 @@ impl Layerd {
             wants.order = self.order_level();
         }
         // The level of a thread that served orders stays at the highest of them until the beat of
-        // the service (`maintenance`): the change of a level is a call of the kernel (some thousand
-        // ticks), and the orders of one request after another ask the same level again and again.
-        // An idle thread at a high level takes no time.
+        // the service (`maintenance`), and from the beat on at the highest of the orders still
+        // open: the change of a level is a call of the kernel (some thousand ticks), and the
+        // orders of one request after another ask the same level again and again. An idle thread
+        // at a high level takes no time.
         let posted = self.core.volume.take_posted_levels();
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
@@ -2022,7 +2038,8 @@ impl Layerd {
     }
 
     /// The highest level of the long operations of clients that run: a FREEZE up to the seal of its
-    /// layer, a CHECK, a ROLLBACK, a REMOVE or a SQUASH. 0 with none.
+    /// layer, a CHECK, a ROLLBACK, a REMOVE or a SQUASH, and of the clients that wait for a seal
+    /// with SEALED (a FREEZE answers at its commit). 0 with none.
     fn ops_level(&self) -> u8 {
         let freeze = if self.freeze_op.is_some() {
             self.freeze_level
@@ -2035,7 +2052,7 @@ impl Layerd {
             0
         };
         let layer = self.layer_op.as_ref().map_or(0, |o| o.level);
-        freeze.max(check).max(layer)
+        freeze.max(check).max(layer).max(self.seal_waits.level())
     }
 
     /// The highest level of the change jobs the loop holds. 0 with none.
@@ -3229,7 +3246,7 @@ impl Layerd {
         let Ok(key) = self.ops.start(&mut rec.long, label) else {
             return st(l::BUSY);
         };
-        if !self.seal_waits.add(label, key, layer) {
+        if !self.seal_waits.add(label, key, layer, r.level()) {
             if let Some(rec) = self.sessions[place].as_mut() {
                 self.ops.finish(&mut rec.long, label, key);
             }
@@ -3465,12 +3482,12 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
-        // The beat: the threads that served orders go back to their base level.
+        // The beat: a thread that served orders goes back to the level of the orders it still
+        // owes, and to its base with none.
         if notice.source == abi::Source::Timer
             && (self.data_sticky != 0 || self.changes_sticky != 0)
         {
-            self.data_sticky = 0;
-            self.changes_sticky = 0;
+            [self.data_sticky, self.changes_sticky] = self.core.volume.beat_levels();
             self.lend_sync();
         }
         // The build is watched: READY went to init before it, so nobody else notices a build that
@@ -4308,7 +4325,7 @@ impl Layerd {
                 // the session holds its share, and the walk and the calls are not in the step of
                 // the request.
                 let t_place = layerd::stamps::begin();
-                let place = match self.place_for(label) {
+                let place = match self.place_for(label, r.level()) {
                     Ok(place) => place,
                     Err(answer) => return answer,
                 };
@@ -4693,6 +4710,7 @@ impl Service<0> for Layerd {
         self.queue.drop_label(label);
         self.waiters.drop_owner(label);
         self.seal_waits.drop_label(label);
+        self.waiting.forget(label);
         self.lend_sync();
         if self
             .freeze_cancel
@@ -5099,10 +5117,12 @@ impl Service<0> for Layerd {
 fn answered(label: u64, now: u64, code: u32) {
     if let Some(run) = probe().answered(label, now, said(code)) {
         rt::println!(
-            "layerd: probe-waits: a run of refusals of {} ms (late {} ms, {} ms in all), session {}: {} for an order, {} for the lock, {} others, at {now} ms",
+            "layerd: probe-waits: a run of refusals of {} ms (late {} ms, {} ms in all), window {} ms, accepted {} ms, session {}: {} for an order, {} for the lock, {} others, at {now} ms",
             run.ms,
             run.late,
             run.ms + run.late,
+            run.window,
+            run.accepted,
             label as u16,
             run.order,
             run.lock,

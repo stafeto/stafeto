@@ -151,6 +151,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_names;
 mod libc_test;
 mod limits;
 mod limits_doc;
@@ -620,6 +621,11 @@ const POSIX_THREAD_REST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-
 /// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
 const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-stat-limit-retry", "rounds-rest"]);
+/// `POSIX_THREAD_PROGRAMS` with a break of the placement of threads in the probe.
+const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
+    thread_programs(&["break-threads-stay", "rounds-rest"]);
+const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
+    thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
 const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
@@ -1126,6 +1132,13 @@ const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-lock-call"];
     programs
 };
+/// `posix-procs clock-break`: the work of the stage accounts reads a process clock that
+/// stands still.
+const POSIX_CLOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "clock-stands"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -1231,6 +1244,13 @@ const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
 const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
+    programs
+};
+/// The image of the probe of a control loop beside ordinary work
+/// (tests/sched-recipe): that of the sporadic probe with this program.
+const SCHED_RECIPE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5] = ("posix-procs", "sched-recipe", POSIX_STACK_SIZE, &[]);
     programs
 };
 /// The image of the core file probe (tests/core-probe): the services of the
@@ -1576,7 +1596,8 @@ pub(crate) fn obj_watch_requested() -> bool {
 }
 
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
-/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+/// --all-cpus`, stafeto#1283): the places of nginx-fast's workers for 8 CPUs (init's feature
+/// `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
     std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
 }
@@ -2414,6 +2435,7 @@ enum Variant {
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
     TestReclaimSpaces,
+    TestFpSwitchSkipped,
     /// The kernel tests with the redistributor window of 8 CPUs
     /// (`break-redist-window`).
     TestRedistWindow,
@@ -2544,6 +2566,7 @@ enum Variant {
     WdogNoLastTest,
     WdogFeedRevivesTest,
     WdogNoRightTest,
+    WdogSaysArmedTest,
     WdogOneCpuTest,
     WdogDecideOnlyTest,
     WdogPanicOffBreak,
@@ -2860,7 +2883,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 234] = [
+    const ALL: [Variant; 236] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2888,6 +2911,7 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
+        Variant::TestFpSwitchSkipped,
         Variant::TestRedistWindow,
         Variant::TestCpuTopBit,
         Variant::TestWaitTopBitEl0,
@@ -2948,6 +2972,7 @@ impl Variant {
         Variant::WdogNoLastTest,
         Variant::WdogFeedRevivesTest,
         Variant::WdogNoRightTest,
+        Variant::WdogSaysArmedTest,
         Variant::WdogOneCpuTest,
         Variant::WdogDecideOnlyTest,
         Variant::WdogPanicOffBreak,
@@ -3130,6 +3155,7 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
+            Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
             Variant::TestRedistWindow => Some("ktest,break-redist-window"),
             Variant::TestCpuTopBit => Some("ktest,break-cpu-top-bit"),
             Variant::TestWaitTopBitEl0 => Some("ktest,el0-half,break-wait-top-bit"),
@@ -3190,6 +3216,7 @@ impl Variant {
             Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
             Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
             Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogSaysArmedTest => Some("ktest,break-watchdog-says-armed"),
             Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
             Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
             Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
@@ -3366,6 +3393,7 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
+            Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
             Variant::TestRedistWindow => "stafeto-ktest-redist-window",
             Variant::TestCpuTopBit => "stafeto-ktest-cpu-top-bit",
             Variant::TestWaitTopBitEl0 => "stafeto-ktest-wait-top-bit-el0",
@@ -3426,6 +3454,7 @@ impl Variant {
             Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
             Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
             Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogSaysArmedTest => "stafeto-ktest-wdog-says-armed",
             Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
             Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
             Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
@@ -3604,6 +3633,7 @@ commands:
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
   posix-threads-break-lock-wait a waiter for a lock with deferred entries and a requested one must spin
   posix-threads-break-lock-hook a wait for a lock of the layer that asks which mappings are shared must fault on a second CPU
+  posix-threads-spread-breaks the probe of the threads on 2 CPUs with a placement broken on purpose: both must fail
   posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
@@ -3680,12 +3710,14 @@ commands:
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
   core-probe [breaks]  crash C programs and open their cores on the host
+  sched-recipe a control loop at SCHED_FIFO 32 beside busy ordinary threads and programs, under load
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
+  libc-names compare the names libc.so exports with tools/libc-so-names.txt; --update writes the list
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
   kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
@@ -3708,6 +3740,8 @@ commands:
             boot image and from files through the process service
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs clock-break  the probe whose process clock stands still: the check of the
+                           work fails by its name
   posix-procs fork-stop-break
   posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
@@ -4120,6 +4154,9 @@ commands:
   netd-demand [short | break | hvf ceiling|half|flood [--off] [--seconds N] [--rate N] | show FILE]  the sliding maximum of the network switch's demand (issue 1259; a measurement, gates nothing but its own drops): the image of fast-probe switch with netd built with `demand-record` (off in every release image), nginx-fast as the consumer and a load from the host; every activation of the switch thread goes to a ring, `posix-net stat` opens and ends the window and dumps it, and the host makes the sliding windows of 1 and 2 ms; `short` is one CPU under -icount, `break` a ring too short, which must be refused, `hvf` the loads on Apple Silicon (`--off` runs the same load on an image with no record, for the cost)
   switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | break [MODE] | show FILE | all]  the response of the network switch's periodic thread (measurement M1 of issue 752; it reports and gates nothing, and stands in no list of ci): the image of the try-out on QEMU with the network service built with `switch-response`, a consumer of the switch and a stream of datagrams from the host, and phases of 20 s of the guest's clock (quiet, programs at level 31 on the RAM files, the pipes and the terminal unpaced, the same paced at 100 us, quiet again): for each phase the histograms of the periods and of the steps, the longest, the late ones; `one` is one CPU under -icount with no stream (three runs), `one-stream` the same with the stream, `two` two CPUs under MTTCG (two runs, the last phase is the control), `break` puts the switch below the stack and fails unless the probe sees it slower, `show` makes the tables of a console log
   layer-cli [breaks] the command layer in the shell of the image of the try-out on QEMU, over two boots of one blank layered volume: a script runs status, freeze, list, check, rollback, squash and remove (the lines and exit codes are checked), a prefix of a chain id, freeze as user 1000 (exit 1 and the line of the superuser) and bad command lines; between the boots the host changes one byte of a file of the layer the squash made, and boot 2 must exit 1 from `layer check all` with the name of the file and show the layer damaged; with the argument breaks: the command that exits 0 after a difference, which the probe must catch
+  layer-load sealed [FEATURE]
+             measure on one CPU how long a client waits for the seal of a layer while twelve
+             programs write (#1253)
   layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call, the wake of the worker of the data file service, and the wait of a program for a copy up and of a FREEZE for its commit stay within a ratio of the quiet phase (the changes of the level of the worker per second and the cost of one change are told); with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one whose worker stays at 29 with no `rt::lend`, which the probe must fail
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
@@ -4180,6 +4217,8 @@ commands:
   smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
             kernel leaves out a CPU whose stack finds no memory, and the kernel
             tests with the guard page mapped fail the test of the stacks
+  fp-switch-break  run the kernel tests with no save and load of the FP
+                   registers in the measurement of the FP switch: its test fails
   reclaim-break    run the kernel tests with no limit on the address spaces a
                    section of the reclaim frees; the test of that must fail
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
@@ -4329,6 +4368,7 @@ fn main() {
         Some("seed-breaks") => seed_breaks(),
         Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
         Some("reclaim-break") => smp_stacks::reclaim_break(),
+        Some("fp-switch-break") => smp_stacks::fp_switch_break(),
         Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
@@ -4399,6 +4439,7 @@ fn main() {
         Some("smp-probe") => smp_probes(args.get(1)),
         Some("s5x-hvf") => s5x_last_step(),
         Some("smp-left-out") => smp_left_out(),
+        Some("smp-split-redist") => smp_split_redist(),
         Some("smp-32") => smp_32(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
@@ -4548,6 +4589,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("libc-names") => libc_names::command(&args[1..]),
         Some("kit-probe") => match args.get(1).map(String::as_str) {
             None => posix_net::kit_probe(),
             Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
@@ -4603,6 +4645,9 @@ fn main() {
             qemu::machine(named.as_ref()).and_then(|machine| {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["clock-break"] {
+                    return posix_procs_clock_break(machine);
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
@@ -4674,6 +4719,7 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("sched-recipe") => sched_recipe(),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
             None => core_probe(),
@@ -4692,6 +4738,7 @@ fn main() {
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
+        Some("posix-threads-spread-breaks") => posix_thread_spread_breaks(),
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
         Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
@@ -6922,10 +6969,30 @@ fn write_shared_boot_image(
         if !shared.is_empty() {
             libc_so()?;
         }
+        // The dynamic programs of the image decide which libc.so it holds.
+        let mut linked = Vec::new();
+        for program in &shared {
+            if let Some(path) = rootfs::shared_path(program) {
+                linked.push(target.join("libc-so").join(path));
+            }
+        }
+        for &(_, package, _, features) in programs {
+            if is_dynamic(features) {
+                linked.push(
+                    target
+                        .join("libc-so/programs")
+                        .join(dynamic_name(package, features)?),
+                );
+            }
+        }
         for program in shared {
-            let from = target
-                .join("libc-so")
-                .join(rootfs::shared_path(program).unwrap_or(program));
+            let from = if program == "libc.so" {
+                libc_names::image_library(&target, &linked)
+            } else {
+                target
+                    .join("libc-so")
+                    .join(rootfs::shared_path(program).unwrap_or(program))
+            };
             let elf = image_elf(&target, name, program);
             let why = |e: String| format!("{}: {e}", elf.display());
             if let Some(dir) = elf.parent() {
@@ -7952,6 +8019,41 @@ fn posix_thread_lock_hook_break() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask posix-threads-spread-breaks`: on two CPUs the probe of the threads built with
+/// `break-threads-stay` (every thread on its creator's CPU) stops at the computing threads, and with
+/// `break-realtime-turns` (a thread of real time takes a turn) at the threads of real time.
+fn posix_thread_spread_breaks() -> Result<(), String> {
+    for (feature, image, programs, stage) in [
+        (
+            "break-threads-stay",
+            "boot-posix-threads-stay-break.img",
+            &POSIX_THREAD_STAY_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 471",
+        ),
+        (
+            "break-realtime-turns",
+            "boot-posix-threads-turns-break.img",
+            &POSIX_THREAD_TURNS_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 473",
+        ),
+    ] {
+        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let output = qemu::on_cpus(2, || -> Result<_, String> {
+            let (cmd, kernel) = probe_command(&image, false)?;
+            run_until(
+                cmd,
+                boot_timeout(),
+                Some("init: posix-abi-probe ended"),
+                &kernel.elf,
+            )
+        })?;
+        qemu::expect_marker(&output, stage)
+            .map_err(|e| format!("posix-threads-spread-breaks: {feature} was not caught: {e}"))?;
+        println!("posix-threads-spread-breaks: {feature} is caught");
+    }
+    Ok(())
+}
+
 /// The second boot of the probe of the threads with `break-lock-wait-spin`:
 /// the waiter for the files' lock with deferred entries spins, and the check
 /// of rt (`check-retries`) must stop it.
@@ -8029,6 +8131,30 @@ fn stock_thread_boot(
         qemu::expect_stopped_on(&output, ENDED)
             .map_err(|e| format!("{e}; last lines: {:?}", output.lines.last()))?;
         qemu::expect_marker(&output, "posix-thread-probe: ok")?;
+        qemu::expect_marker(
+            &output,
+            "posix-thread-probe: spread: threads of real time with their creator ok",
+        )?;
+        if !vz {
+            let cpus = qemu::cpus().min(8);
+            qemu::expect_marker(
+                &output,
+                &format!("spread: {cpus} computing threads on {cpus} CPUs ok"),
+            )?;
+        }
+        // The second boot holds the cases that need a second CPU: they must
+        // run where there is one.
+        if !vz && qemu::cpus() > 1 && name == "boot-posix-threads-rest.img" {
+            for case in [
+                "relink: both waiters woke, one CPU and two",
+                "posix-thread-probe: the heap's lock held on a second CPU: taken",
+            ] {
+                qemu::expect_marker(&output, case)?;
+            }
+        }
+        for line in output.lines.iter().filter(|l| l.contains("speed-up")) {
+            println!("{line}");
+        }
         qemu::expect_marker(
             &output,
             "credential-probe: a forged identity does not set the clock",
@@ -10850,7 +10976,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -10879,6 +11005,32 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
+/// the stage accounts at its bound in wall time and fails the check by its name.
+fn posix_procs_clock_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CLOCK_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-clock.img",
+        &POSIX_CLOCK_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the process clock to fail",
+        |line| {
+            line == "posix-procs: the process clock ran 20 ms of work within 10 s gave 0 (Success), expected 1"
+        },
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs clock-break: clock-stands is caught"))
 }
 
 /// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
@@ -12697,7 +12849,12 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// 576. With the follow-ups of the core files (#1333: the frame of a handler with
 /// `SA_SIGINFO` and the wait for the stop of the other threads) it holds one page
 /// more, 589, measured in the full run of batch 104 against 588 on its base.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 13;
+/// With programs' threads on every CPU (#1289) it holds one page more, 590,
+/// measured with `process-steps 4` against 589 on 33a1bd895: the text of the
+/// static `posix-procs` grows by 3,244 bytes and crosses a page boundary,
+/// about 2.1 KiB of it the placement cases of the probe (procs.c) and the rest
+/// the layer. The read-only and writable segments keep their pages.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on.
@@ -13281,6 +13438,57 @@ fn sporadic_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask sched-recipe`: the recipe of docs/real-time-programs.md for a
+/// control loop beside ordinary threads and programs (tests/sched-recipe), on
+/// one CPU and on two, with the row that shows the loop held back without it.
+fn sched_recipe() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&SCHED_RECIPE_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-sched-recipe.img",
+        &SCHED_RECIPE_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    for cpus in [1, 2] {
+        let output = qemu::on_cpus(cpus, || {
+            let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+            cmd.args(qemu::HEADLESS);
+            // Virtual time on one CPU: the lateness is the system's own.
+            if cpus == 1 {
+                cmd.args(qemu::ICOUNT);
+            }
+            run_until(
+                cmd,
+                Duration::from_secs(120),
+                Some("init: posix-procs ended"),
+                &kernel.elf,
+            )
+        })?;
+        for line in output.lines.iter().filter(|l| l.starts_with("recipe: ")) {
+            println!("{line}");
+        }
+        qemu::expect_marker(
+            &output,
+            "init: posix-procs ended: exit code 0, not restarted",
+        )?;
+        qemu::expect_marker(&output, "recipe: ok")?;
+    }
+    println!("sched-recipe: ok");
+    Ok(())
+}
+
+#[cfg(test)]
+mod sched_recipe_tests {
+    /// The program the page shows is the one the probe's build compiles.
+    #[test]
+    fn the_example_of_the_page_is_the_compiled_one() {
+        let read = |path: &str| std::fs::read_to_string(super::root().join(path)).expect(path);
+        let file = read("tests/sched-recipe/example.c");
+        let example = &file[file.find("#include").expect("an include")..];
+        assert!(read("docs/real-time-programs.md").contains(&format!("```c\n{example}```\n")));
+    }
+}
+
 /// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
 /// usual one) and returns its lines and the program its children run.
 fn core_run(
@@ -13442,9 +13650,10 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 23] = [
+const CORE_MARKERS: [&str; 24] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
+    "core-probe: a core replaces a file of its name ok",
     "core-probe: a core within RLIMIT_CORE ok",
     "core-probe: a limit inherited through exec ok",
     "core-probe: core of a process with no memory left ok",
@@ -15611,6 +15820,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-threads", || posix_thread_first(false)),
         job("posix-threads rest", posix_thread_rest),
         job("posix-threads-stat-break", posix_thread_stat_break),
+        job("posix-threads-spread-breaks", posix_thread_spread_breaks),
         job("posix-threads-handler-breaks", posix_thread_handler_breaks),
         job(
             "posix-threads-break-lock-hook",
@@ -15632,6 +15842,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
+        job("sched-recipe", sched_recipe),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -15643,6 +15854,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
+        }),
+        job("posix-procs clock-break", || {
+            posix_procs_clock_break(&qemu::VIRT)
         }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         job("posix-procs fork-stop-break", || {
@@ -15801,6 +16015,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("smp 4 CPU_ON refused", smp_cpu_on),
         job("smp 40 CPUs", smp_left_out),
+        job("smp two redistributor regions", smp_split_redist),
         job("smp 32 CPUs", smp_32),
         job("its int", its_int),
         job("its drop", its_drop),
@@ -15809,6 +16024,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("seed breaks", seed_breaks),
         job("cmd queue break", smp_stacks::cmd_queue_break),
         job("reclaim spaces break", smp_stacks::reclaim_break),
+        job("fp switch break", smp_stacks::fp_switch_break),
         job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
@@ -16541,7 +16757,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
-        // The same image with the network service that faults on `posix-net crash`: twice, the
+        // The same image with the network service that faults on `fast-echo 7 --crash`: twice, the
         // servers (nginx, nginx-fast, Dropbear) end with the rule of the library and their
         // loops start them again on the new instance (#757). Also in the group `net`; its
         // breaks run in the group `nightly-breaks`.
@@ -18392,6 +18608,7 @@ fn measured_tests(
         | Variant::WdogNoLastTest
         | Variant::WdogFeedRevivesTest
         | Variant::WdogNoRightTest
+        | Variant::WdogSaysArmedTest
         | Variant::WdogOneCpuTest
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
@@ -19024,6 +19241,31 @@ fn smp_left_out() -> Result<(), String> {
         return Err("the boot report does not stop at CPU 31".into());
     }
     println!("smp boot with 40 CPUs: 32 up, eight left out, ok");
+    Ok(())
+}
+
+/// `cargo xtask smp-split-redist`: four CPUs whose redistributor frames lie in two regions of
+/// the device tree, named in either order: all four come up and pass the SGI probe, and the boot
+/// names both regions. With the upper region first the boot CPU's frame is in the second.
+fn smp_split_redist() -> Result<(), String> {
+    let a = build(Variant::Normal)?;
+    for swapped in [false, true] {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+        cmd.args(["-smp", &SMP_CPUS.to_string()]);
+        let tree = smp_check::split_redistributor_tree(&cmd, swapped)?;
+        cmd.arg("-dtb").arg(tree);
+        cmd.args(qemu::HEADLESS);
+        let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
+        qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
+        smp_report(&o.lines, SMP_CPUS)?;
+        // QEMU's frames start at 0x80a0000; the second region starts two frames further.
+        let further = if swapped { 0x80a0000u64 } else { 0x80e0000 };
+        qemu::expect_line(
+            &o,
+            &format!("gic        v3 further redistributor {further:#x}"),
+        )?;
+        println!("smp boot with two redistributor regions, swapped {swapped}: ok");
+    }
     Ok(())
 }
 
@@ -20884,6 +21126,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/probe-slow-build",
     "layerd/break-layerd-build-stall-unwatched",
     "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-sealed-unlent",
+    "layerd/break-layerd-beat-drops-lend",
+    "layerd/break-layerd-jobs-unreserved",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
     "layerd/break-layerd-rollback-unsealed",
@@ -21452,7 +21697,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-thread-probe",
         "--features",
-        "cancel-input",
+        "cancel-input,break-threads-stay,break-realtime-turns",
         "--target",
         PROGRAM_TARGET,
         "--",

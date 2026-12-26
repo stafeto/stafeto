@@ -1,0 +1,18 @@
+[package]
+name = "sched-recipe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "A periodic control loop beside ordinary threads and programs, under load"
+build = "build.rs"
+
+[[bin]]
+name = "sched-recipe"
+test = false
+bench = false
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }

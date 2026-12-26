@@ -597,9 +597,13 @@ pub enum Call {
     /// powers off. There is no way back to unarmed, and the right is the
     /// right to reset the machine. INVALID_ARGS for x2 or a period outside
     /// the bounds, then BAD_HANDLE, WRONG_TYPE and ACCESS_DENIED as for any
-    /// lookup. With `stafeto.watchdog=off` on the command line the call
-    /// succeeds and arms nothing. WOULD_BLOCK when the kernel could not store
-    /// the deadline: nothing is armed or fed, and the caller calls again.
+    /// lookup. A call that succeeds returns in x1 whether the watchdog is
+    /// armed. 1: the kernel will ask the firmware to reset a machine that
+    /// goes without another feed (the firmware can refuse). 0: nothing is
+    /// armed, under `stafeto.watchdog=off` on the command line and on a
+    /// machine whose device tree names no PSCI. Other values of x1 are
+    /// reserved. WOULD_BLOCK when the kernel could not store the deadline:
+    /// nothing is armed or fed, and the caller calls again.
     Watchdog = 44,
     /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
     /// priority of the session's notification, from 1 to the caller's
@@ -653,7 +657,9 @@ pub enum Call {
     /// that no program may have, and for a TPIDRRO_EL0 other than the
     /// thread's. BAD_STATE too for a caller with no message buffer.
     /// ACCESS_DENIED for a session on the caller's own process, and
-    /// INVALID_ARGS for x3 or x4 other than 0.
+    /// INVALID_ARGS for x3 or x4 other than 0. The other bits of x1 are 0
+    /// now; a later kernel may set them, and a reader ignores the ones it
+    /// does not know.
     DebugRegisters = 47,
     /// x0 a session with MANAGE, x1 the action, x2 an address of the process,
     /// x3 a length or a page number.
@@ -757,8 +763,7 @@ impl Call {
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. Number 44 belongs to the watchdog
-/// of services, which comes apart; the next new call after that takes 49.
+/// console_poll, and 35, request_identity. The next new call takes 49.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -1282,7 +1287,8 @@ pub const INFO_PROCESS_TIME: u64 = 14;
 /// the start is user time and the kernel's other work) and in x5 the number
 /// of the CPU the caller runs on. INVALID_ARGS for a CPU past those that
 /// are up or a handle in x0. x6 is the CPU mask of the caller's process
-/// (`process_create` x8): the CPUs its threads may run on.
+/// (`process_create` x8): the CPUs its threads may run on. A later
+/// version may give the times x2 to x4 in steps of up to 1 ms.
 pub const INFO_CPU: u64 = 15;
 /// PROCESS_SHARES takes a process, no rights, and x2 zero. In x1-x3 the limit,
 /// what is charged and what went back to the creator for the thread numbers
@@ -1374,7 +1380,7 @@ pub const INFO_MEMORY_PRESENT: u64 = 23;
 /// INVALID_ARGS for every function, as it does for a wrong argument on a machine with MSI; this
 /// kind tells the two apart.
 pub const INFO_MSI: u64 = 24;
-/// DEBUG_EVENT takes a debug session, with no right needed, x2 reserved and
+/// DEBUG_EVENT takes a debug session with MANAGE, x2 reserved and
 /// 0. It returns in x1 the kind of the session's event (DEBUG_EVENT_*), in x2
 /// the number of its thread, in x3 the ESR of a fault or the code of
 /// `process_exit`, in x4 the FAR and in x5 the PC of a fault, and in x6
@@ -1382,14 +1388,14 @@ pub const INFO_MSI: u64 = 24;
 /// The words an event lacks are 0. DEBUG_EVENT_ENDED gives in x2-x5 the
 /// words of `ProcessState`: how the process ended.
 pub const INFO_DEBUG_EVENT: u64 = 25;
-/// DEBUG_THREAD takes a debug session and in x2 a thread number, 0 to begin.
+/// DEBUG_THREAD takes a debug session with MANAGE and in x2 a thread number, 0 to begin.
 /// It returns the thread of the process with the smallest number past x2: in
 /// x1 its number, 0 when there is none, in x2 its state (`ThreadState`
 /// code), in x3 its priority and in x4 its CPU; x5 and x6 are reserved and
 /// 0. The kernel gives the number of a thread that ended to a new one: a
 /// number names one thread only while the process stands.
 pub const INFO_DEBUG_THREAD: u64 = 26;
-/// DEBUG_MAPPING takes a debug session and in x2 an address. It returns the
+/// DEBUG_MAPPING takes a debug session with MANAGE and in x2 an address. It returns the
 /// first mapping of the process that ends past the address: in x1 its first
 /// address, in x2 its pages, 0 when there is none, in x3 its access
 /// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE,
@@ -2562,7 +2568,8 @@ pub const fn first_cpus(n: usize) -> u64 {
 pub const THREAD_CPU_SHIFT: u32 = 16;
 
 /// Errors of system calls (spec 12), each with its code in x0; zero means
-/// success.
+/// success. When several errors apply to one call, which of them it returns
+/// is unspecified unless the text of the call says so, and may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     BadHandle,

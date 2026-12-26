@@ -481,6 +481,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-threads", 95),
     ("posix-threads rest", 35),
     ("posix-threads-stat-break", 55),
+    ("posix-threads-spread-breaks", 60),
     ("posix-threads-handler-breaks", 200),
     ("posix-threads-break-lock-hook", 60),
     ("posix-threads-break-lock-wait", 40),
@@ -497,6 +498,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("core-probe breaks", 60),
     ("relibc-threads", 50),
     ("relibc-threads breaks", 75),
+    ("sched-recipe", 40),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -574,6 +576,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("smp 4 EL2 GICv3", 1),
     ("smp 4 CPU_ON refused", 7),
     ("smp 40 CPUs", 30),
+    ("smp two redistributor regions", 15),
     ("smp 32 CPUs", 300),
     ("smp 4 window", 343),
     ("posix-threads smp 4", 57),
@@ -841,6 +844,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("seed breaks", 39),
     ("cmd queue break", 20),
     ("reclaim spaces break", 20),
+    ("fp switch break", 20),
     ("smp 4 stacks", 30),
     ("device tree", 10),
     ("pi5 ssh", 60),
@@ -1995,7 +1999,10 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     let mut steps = Vec::new();
     // What the other groups need, built once.
     steps.push(step("build", RELIBC, &[], super::relibc));
-    steps.push(step("build", LIBC_SO, &[RELIBC], super::libc_so));
+    steps.push(step("build", LIBC_SO, &[RELIBC], || {
+        super::libc_so()?;
+        super::libc_names::check()
+    }));
     steps.push(step("build", BASE, &[RELIBC], super::busybox_build));
     steps.push(step("build", ADDONS, &[RELIBC, BASE], super::nano_build));
     steps.push(step(

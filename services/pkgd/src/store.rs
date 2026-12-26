@@ -29,6 +29,14 @@ const HEADER: usize = 64;
 const RECORD_SIZE: usize = 256;
 const REPO_SIZE: usize = 64;
 const REPOS_AT: usize = HEADER + RECORDS * RECORD_SIZE;
+/// Where a record holds `number` and `installed`; the break moves both, in
+/// the writer and in the reader together.
+const NUMBER_AT: usize = if cfg!(feature = "break-record-moved") {
+    32
+} else {
+    24
+};
+const INSTALLED_AT: usize = 56 - NUMBER_AT;
 
 pub const SUPER_MAGIC: [u8; 8] = *b"STAFSTOR";
 pub const TABLE_MAGIC: [u8; 8] = *b"STAFTBL1";
@@ -67,6 +75,8 @@ pub enum SuperError {
     BlockSize,
     Blocks,
     Hash,
+    /// A byte of 44..48 or 80..96 is not zero; a use of them takes a new `VERSION`.
+    Reserved,
 }
 
 /// The superblock: where the table is, how long, and its SHA-256.
@@ -111,6 +121,11 @@ impl Superblock {
         }
         if sha256(&bytes[..96])[..] != bytes[96..128] {
             return Err(SuperError::Hash);
+        }
+        // The bytes from 128 on are outside the hash, and a torn write may leave old data there:
+        // they are not looked at.
+        if bytes[44..48].iter().chain(&bytes[80..96]).any(|&b| b != 0) {
+            return Err(SuperError::Reserved);
         }
         let mut table_sha = [0; 32];
         table_sha.copy_from_slice(&bytes[48..80]);
@@ -183,8 +198,8 @@ impl Record {
         out[4..12].copy_from_slice(&self.first.to_le_bytes());
         out[12..16].copy_from_slice(&self.blocks.to_le_bytes());
         out[16..24].copy_from_slice(&self.length.to_le_bytes());
-        out[24..32].copy_from_slice(&self.number.to_le_bytes());
-        out[32..40].copy_from_slice(&self.installed.to_le_bytes());
+        out[NUMBER_AT..NUMBER_AT + 8].copy_from_slice(&self.number.to_le_bytes());
+        out[INSTALLED_AT..INSTALLED_AT + 8].copy_from_slice(&self.installed.to_le_bytes());
         out[40..72].copy_from_slice(&self.sha256);
         out[72..136].copy_from_slice(&self.name);
         out[136..200].copy_from_slice(&self.version);
@@ -198,8 +213,8 @@ impl Record {
         r.first = u64_at(b, 4);
         r.blocks = u32_at(b, 12);
         r.length = u64_at(b, 16);
-        r.number = u64_at(b, 24);
-        r.installed = u64_at(b, 32);
+        r.number = u64_at(b, NUMBER_AT);
+        r.installed = u64_at(b, INSTALLED_AT);
         r.sha256.copy_from_slice(&b[40..72]);
         r.name.copy_from_slice(&b[72..136]);
         r.version.copy_from_slice(&b[136..200]);

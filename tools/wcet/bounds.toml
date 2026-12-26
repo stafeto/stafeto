@@ -786,7 +786,7 @@ why = "the loop of `Clock::ns_to_ticks` (lib/abi/src/time.rs), which steps the e
 [[loop]]
 function = "karch::gic::mask"
 key = "bb595950086a072f686068d3eabce228"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:90 karch/src/gic.rs:381 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:415 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
@@ -794,7 +794,7 @@ why = "polls the register that says the write is done: the write is done at the 
 [[loop]]
 function = "karch::gic::mask"
 key = "22f7b1c4b21032a08aa8e6cc482ded7a"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:90 karch/src/gic.rs:382 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:416 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
@@ -960,7 +960,7 @@ why = "a waiting STOP asks the CPUs that have not marked a point again (`ring_in
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "1871daca3d417f12c4f625aec58ab6e5"
-review = "kernel/src/thread.rs:596 kernel/src/thread.rs:590 kernel/src/thread.rs:354 kernel/src/process/mod.rs:1364 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;init:add:5;init:mov:0xffff;tbz:0x0"
+review = "kernel/src/thread.rs:609 kernel/src/thread.rs:603 kernel/src/thread.rs:367 kernel/src/process/mod.rs:1370 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0;init:add:5;init:mov:0xffff;tbz:0x0"
 basis = "MAX_THREADS"
 bound = 128
 why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX_THREADS = 128"
@@ -968,7 +968,7 @@ why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "c8b62ed33229c9d0d8cf907f0fa5f81d"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;subs:0x1"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;guard:tbnz:0x0;subs:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the first mapping past an address in the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
@@ -976,7 +976,7 @@ why = "DEBUG_MAPPING looks for the first mapping past an address in the table of
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "e8cd4a13d48e3a9fa62c72735441cb99"
-review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16"
+review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the lowest of the mappings past an address: at most abi::MAX_MAPPINGS = 128 entries"
@@ -1782,7 +1782,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "278f89dd7a9673e4a473041f78bd28ef"
+key = "071ee15b6761214fcd0cff3e49e8e800"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1870,7 +1870,7 @@ why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "f3a75f9b76636efb1ec6c35650c96a8c"
+key = "488dc3cd059fe3c861c6e50622198421"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:334 | add:0x1;cmp:0x20;cmp:0x20;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1886,7 +1886,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "6c17c1c4fcb8b91a39d9458e5fe2db0a"
+key = "b01e79da037b7e15a36eb398e602c3be"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:325 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x20;cmp:0x20;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1902,7 +1902,7 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "77f41132aa41be09ca26052cf05a39e7"
+key = "52be07b84dcc0c88ec6a240b5f5ba14c"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:366 kernel/src/smp.rs:342 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32

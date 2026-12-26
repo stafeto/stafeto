@@ -491,6 +491,7 @@
 46	smp-speedup
 26	smp 40 CPUs
 26	reclaim spaces break
+26	fp switch break
 29	suspend continuation
 25	shell level
 51	debug-probe refusals
@@ -507,6 +508,7 @@
 150	host: image variants otel
 90	posix-procs deferred-stop-break
 60	host: debug rule breaks
+60	posix-threads-spread-breaks
 240	net-cwrelay metrics
 185	layer-steps break lines-in-one-step
 148	net-ntp frequency

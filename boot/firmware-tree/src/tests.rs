@@ -480,18 +480,89 @@ fn without_gicr_structures_one_range_comes_from_the_giccs() {
         m.platform().unwrap().gic.unwrap().redistributors,
         [(GICR, 0x8_0000)]
     );
-    // Bases that are not one range, or none at all.
+    // Bases with a gap give a range each; overlapping frames and no base at
+    // all are refused.
     m.madt[1] = gicc(1, 1, GICR + 0x9_0000);
+    assert_eq!(
+        m.platform().unwrap().gic.unwrap().redistributors,
+        [(GICR, 0x4_0000), (GICR + 0x9_0000, 0x4_0000)]
+    );
+    m.madt[1] = gicc(1, 1, GICR + 0x2_0000);
     assert!(matches!(m.platform(), Err(Error::Unsupported(_))));
     m.madt[0] = gicc(0, 1, 0);
     assert!(matches!(m.platform(), Err(Error::Missing(_))));
 }
 
 #[test]
-fn two_gicr_ranges_and_a_gic_that_is_not_v3_or_v4_are_refused() {
+fn every_gicr_range_reaches_the_tree() {
     let mut m = Machine::qemu();
-    m.madt.push(gicr(0x0900_0000, 0x1_0000));
-    assert!(matches!(m.platform(), Err(Error::Unsupported(_))));
+    m.madt.push(gicr(GICR + 0x100_0000, 0x4_0000));
+    let gic = run(&m).unwrap().1.gic.unwrap();
+    let windows: Vec<_> = gic
+        .redistributor_windows()
+        .map(|w| (w.base, w.size))
+        .collect();
+    assert_eq!(windows, [(GICR, 0x20_0000), (GICR + 0x100_0000, 0x4_0000)]);
+    // Seven ranges and the distributor fill GIC_REGIONS; an eighth is refused.
+    for n in 2..7 {
+        m.madt.push(gicr(GICR + 0x100_0000 * n, 0x4_0000));
+    }
+    assert_eq!(run(&m).unwrap().1.gic.unwrap().redistributors, 7);
+    m.madt.push(gicr(GICR + 0x800_0000, 0x4_0000));
+    assert!(matches!(
+        run(&m),
+        Err(Error::Unsupported(
+            "the count of GICR ranges (seven at most)"
+        ))
+    ));
+}
+
+/// Ranges that the kernel cannot map are refused by name: the tables come from
+/// the firmware.
+#[test]
+fn gicr_ranges_out_of_bounds_are_refused() {
+    let refused = |range: Vec<u8>| {
+        let mut m = Machine::qemu();
+        m.madt.push(range);
+        match m.platform() {
+            Err(Error::Unsupported(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        refused(gicr(GICR + 0x100_0000, 0)),
+        "a GICR range of length 0"
+    );
+    assert_eq!(
+        refused(gicr(GICR + 0x100_1000, 0x4_0000)),
+        "a GICR range whose base is not a multiple of 64 KiB"
+    );
+    for base in [(1 << 48) - 0x2_0000, u64::MAX - 0xffff] {
+        assert_eq!(
+            refused(gicr(base, 0x4_0000)),
+            "a GICR range that ends past the address space"
+        );
+    }
+    // Over the first range, from below and inside it, and over the distributor.
+    for base in [GICR - 0x2_0000, GICR + 0x2_0000, GICD] {
+        assert_eq!(
+            refused(gicr(base, 0x4_0000)),
+            "a GICR range that overlaps another range of the GIC"
+        );
+    }
+    // A GICC base near the end of the address space, with no GICR structure.
+    let mut m = Machine::qemu();
+    m.madt = vec![gicc(0, 1, u64::MAX - 0xffff), gicd(3), its(0, ITS)];
+    assert!(matches!(
+        m.platform(),
+        Err(Error::Unsupported(
+            "a GICC redistributor base past the address space"
+        ))
+    ));
+}
+
+#[test]
+fn a_gic_that_is_not_v3_or_v4_is_refused() {
     let mut m = Machine::qemu();
     m.madt[2] = gicd(2);
     assert!(matches!(m.platform(), Err(Error::Unsupported(_))));

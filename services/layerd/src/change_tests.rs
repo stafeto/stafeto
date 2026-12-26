@@ -5537,7 +5537,7 @@ mod hashing_tests {
             core.seal_state_of(&proto_layer::Selector::Number(u32::from(layer))),
             SealState::Wait
         );
-        assert!(waits.add(7, 100, layer));
+        assert!(waits.add(7, 100, layer, 30));
         let mut told = Vec::new();
         waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
         assert!(told.is_empty(), "told before the seal");
@@ -5560,7 +5560,7 @@ mod hashing_tests {
         ready(&mut core);
         let layer = frozen_unsealed(&mut core);
         let mut waits = SealWaits::new();
-        waits.add(7, 100, layer);
+        waits.add(7, 100, layer, 30);
         core.composition = core.composition.removing(1u128 << layer);
         let mut told = Vec::new();
         waits.over(|n| core.seal_state(n), |l, k, r| told.push((l, k, r)));
@@ -5575,7 +5575,7 @@ mod hashing_tests {
         ready(&mut core);
         let layer = frozen_unsealed(&mut core);
         let mut waits = SealWaits::new();
-        waits.add(7, 100, layer);
+        waits.add(7, 100, layer, 30);
         let o = core.seal_wanted().unwrap();
         core.job_started(o.place);
         core.job_ended(&JobEnded {
@@ -5596,18 +5596,100 @@ mod hashing_tests {
     fn the_seal_waits_of_a_session_that_goes_are_dropped() {
         use crate::sealwait::{PLACES, SealWaits};
         let mut waits = SealWaits::new();
-        assert!(waits.add(7, 1, 0));
-        assert!(waits.add(7, 2, 1));
-        assert!(waits.add(8, 3, 0));
+        assert!(waits.add(7, 1, 0, 30));
+        assert!(waits.add(7, 2, 1, 30));
+        assert!(waits.add(8, 3, 0, 30));
         waits.drop_label(7);
         assert_eq!(waits.len(), 1);
         // A key that was cancelled stops waiting, and the table holds PLACES at most.
         assert!(waits.cancel(8, 3));
         assert!(!waits.cancel(8, 3));
         for k in 0..PLACES as u64 {
-            assert!(waits.add(9, k, 0));
+            assert!(waits.add(9, k, 0, 30));
         }
-        assert!(!waits.add(9, 99, 0));
+        assert!(!waits.add(9, 99, 0, 30));
+    }
+
+    #[test]
+    fn a_wait_for_a_seal_lends_until_it_ends_in_any_way() {
+        use crate::lent::{Held, Step, Wants};
+        use crate::sealwait::SealWaits;
+        // What the loop lends from the waits alone: the hasher their highest level, and the
+        // worker the same while a commit of the hasher is busy.
+        fn lent(waits: &SealWaits, held: &mut Held<1>) -> Vec<Step> {
+            let wants = Wants {
+                ops: waits.level(),
+                commit_busy: true,
+                ..Wants::default()
+            };
+            assert_eq!(wants.worker(), [0, 0, 0, waits.level()]);
+            let mut steps = Vec::new();
+            held.sync([wants.hasher()], |s| steps.push(s));
+            steps
+        }
+        for row in [
+            "told",
+            "cancelled",
+            "closed",
+            "read-only commit",
+            "read-only job",
+        ] {
+            let mut world = World::new();
+            let mut core = world.core(volume());
+            ready(&mut core);
+            let layer = frozen_unsealed(&mut core);
+            let mut waits = SealWaits::new();
+            let mut held = Held::<1>::new();
+            assert!(waits.add(7, 100, layer, 30), "{row}");
+            assert_eq!(lent(&waits, &mut held), [Step::Add(30)], "{row}");
+            match row {
+                "told" => seal_ends(&mut core, layer),
+                "cancelled" => assert!(waits.cancel(7, 100)),
+                // The client is gone while the commit is busy: the commit lends nothing.
+                "closed" => waits.drop_label(7),
+                // The volume takes no write any more: of COMPOSITION, or of the hasher.
+                // The volume takes no write any more: the commit of the seal fails, or the job
+                // of the hasher does.
+                "read-only commit" => {
+                    let o = core.seal_wanted().unwrap();
+                    core.job_started(o.place);
+                    let e = run_job(&mut core, &o);
+                    core.job_ended(&e);
+                    assert!(core.write_kind().is_some());
+                    let ended = crate::commit::Ended {
+                        composition: core.composition,
+                        code: proto_layer::IO,
+                        committed: false,
+                        sync_failed: false,
+                        read_only_failed: false,
+                    };
+                    assert!(core.write_done(&ended).is_err());
+                }
+                _ => {
+                    let o = core.seal_wanted().unwrap();
+                    core.job_started(o.place);
+                    core.job_ended(&JobEnded {
+                        place: o.place,
+                        kind: Kind::Seal,
+                        layer: o.layer,
+                        seq: o.seq,
+                        result: JobResult::Failed(proto_layer::IO),
+                        path: [0; PATH_MAX],
+                        path_len: 0,
+                    });
+                }
+            }
+            waits.over(|n| core.seal_state(n), |_, _, _| {});
+            assert!(waits.is_empty(), "{row}");
+            assert_eq!(lent(&waits, &mut held), [Step::Remove(30)], "{row}");
+        }
+        // The highest of the waits is lent, and the next one when it goes.
+        let mut waits = SealWaits::new();
+        let mut held = Held::<1>::new();
+        assert!(waits.add(7, 1, 0, 20) && waits.add(8, 2, 0, 30));
+        assert_eq!(lent(&waits, &mut held), [Step::Add(30)]);
+        waits.drop_label(8);
+        assert_eq!(lent(&waits, &mut held), [Step::Add(20), Step::Remove(30)]);
     }
 
     #[test]

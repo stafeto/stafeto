@@ -3822,6 +3822,55 @@ static int placed_cpus(void) {
     return placed_sleepers();
 }
 
+/* The CPUs of three threads of a child that stands on `home`: every one records its CPU and stays
+ * until all have, and CPU 0 comes third, after the CPUs that are neither 0 nor home. */
+static pthread_barrier_t turns_all_made;
+static int turns_cpu[3];
+static void *turns_thread(void *arg) {
+    int n = (int)(long)arg;
+    turns_cpu[n] = sched_getcpu();
+    pthread_barrier_wait(&turns_all_made);
+    return NULL;
+}
+
+static int turns_child(int home, const cpu_set_t *all) {
+    if (sched_getcpu() != home) return 1;
+    if (sched_setaffinity(0, sizeof *all, all) != 0) return 2;
+    if (pthread_barrier_init(&turns_all_made, NULL, 3) != 0) return 3;
+    pthread_t threads[3];
+    for (long n = 0; n < 3; n++)
+        if (pthread_create(&threads[n], NULL, turns_thread, (void *)n) != 0) return 4;
+    for (int n = 0; n < 3; n++)
+        if (pthread_join(threads[n], NULL) != 0) return 5;
+    if (turns_cpu[0] == 0 || turns_cpu[1] == 0 || turns_cpu[2] != 0) {
+        printf("posix-procs: turns: from CPU %d the threads ran on %d, %d, %d\n", home,
+               turns_cpu[0], turns_cpu[1], turns_cpu[2]);
+        return 6;
+    }
+    return 0;
+}
+
+static int turns_cpus(void) {
+    cpu_set_t all;
+    if (sched_getaffinity(0, sizeof all, &all) != 0) return 1;
+    for (int home = 1; home <= 3; home++) {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(home, &one);
+        if (sched_setaffinity(0, sizeof one, &one) != 0) return 2;
+        pid_t pid = fork();
+        if (pid == 0) _exit(turns_child(home, &all));
+        if (sched_setaffinity(0, sizeof all, &all) != 0) return 3;
+        int status = -1;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 4;
+        if (WEXITSTATUS(status) != 0) {
+            printf("posix-procs: turns: the child at home on CPU %d ended with %d\n", home, WEXITSTATUS(status));
+            return 5;
+        }
+    }
+    return 0;
+}
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -3917,6 +3966,7 @@ static int role(const char *name) {
         return 0;
     }
     if (strcmp(name, "placedcpus") == 0) return placed_cpus();
+    if (strcmp(name, "turnscpus") == 0) return turns_cpus();
     if (strcmp(name, "forkbare") == 0) return fork_bare();
     if (strcmp(name, "forkpool") == 0) return fork_pool();
     if (strcmp(name, "forkfull") == 0) return fork_full();
@@ -4676,7 +4726,13 @@ static void forks(void) {
     run_role("/bin/procs-child", "deferredstop", NULL);
     run_role("/bin/procs-child", "forklock", NULL);
 #endif
-    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) run_role("/bin/procs-child", "placedcpus", NULL);
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) {
+                run_role("/bin/procs-child", "placedcpus", NULL);
+    }
+    /* Three threads fill the turns of exactly four CPUs. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) == 4) {
+        run_role("/bin/procs-child", "turnscpus", NULL);
+    }
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);
     run_role("/bin/procs-child", "forkquota", NULL);

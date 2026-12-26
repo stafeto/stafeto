@@ -426,9 +426,11 @@ pub unsafe fn thread_create_on(
 }
 
 /// watchdog: arms or feeds the watchdog of the machine through the system
-/// resource with WATCHDOG (abi::Call::Watchdog).
-pub fn watchdog(resource: &Handle<Resource>, period_ns: u64) -> Result<(), Error> {
-    call::<{ Call::Watchdog.number() }>(&[resource.raw().0, period_ns, 0]).map(drop)
+/// resource with WATCHDOG (abi::Call::Watchdog). False when the kernel armed
+/// nothing: no reset comes then.
+pub fn watchdog(resource: &Handle<Resource>, period_ns: u64) -> Result<bool, Error> {
+    let x = call::<{ Call::Watchdog.number() }>(&[resource.raw().0, period_ns, 0])?;
+    Ok(x[1] != 0)
 }
 
 /// thread_start: the stopped thread becomes ready; above the caller, it

@@ -82,6 +82,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ("main.rs", "smp_boots", "the boot image of the build"),
     ("main.rs", "smp_boot", "the boot image of the build"),
     ("main.rs", "smp_left_out", "the boot image of the build"),
+    ("main.rs", "smp_split_redist", "the boot image of the build"),
     ("main.rs", "two_gib_boot", "the boot image of the build"),
     ("main.rs", "console_dialog", "the boot image of the build"),
     (

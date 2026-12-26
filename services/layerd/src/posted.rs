@@ -97,6 +97,20 @@ impl<'a, V: Volume> Posted<'a, V> {
         core::mem::take(&mut self.posted_level)
     }
 
+    /// The levels the data thread and the change thread hold from a beat on: for each, the
+    /// highest level of the orders of its table that are not free (`Orders::highest_level`). An
+    /// order posted before the beat and still open keeps lending, so the thread stays at the level
+    /// of the request it owes until the loop takes the answer.
+    pub fn beat_levels(&self) -> [u8; 2] {
+        if cfg!(feature = "break-layerd-beat-drops-lend") {
+            return [0; 2];
+        }
+        [
+            self.orders.highest_level(),
+            self.changes.map_or(0, |(orders, _)| orders.highest_level()),
+        ]
+    }
+
     fn note_level(&mut self) {
         let k = usize::from(self.in_changes && self.changes.is_some());
         self.posted_level[k] = self.posted_level[k].max(self.level);
@@ -666,6 +680,35 @@ mod tests {
             nlink: 1,
         };
         stat.to_bytes().to_vec()
+    }
+
+    #[test]
+    fn the_beat_keeps_the_level_of_an_order_that_is_still_open() {
+        let (data, changes) = (Orders::new(), Orders::new());
+        let mut v = Posted::new(FakeVolume::default(), &data, kick).with_changes(&changes, kick);
+        v.level = 30;
+        v.post_begin(2);
+        assert_eq!(v.stat(b"/a/b"), Err(wait()));
+        v.post_end();
+        v.level = 31;
+        v.post_begin_changes(3);
+        assert_eq!(v.stat(b"/a/c"), Err(wait()));
+        v.post_end();
+        assert_eq!(v.take_posted_levels(), [30, 31]);
+        // The beat comes while each order is posted, and again while its answer waits for the
+        // loop: nothing was posted since the last look, and both threads keep their levels.
+        assert_eq!(v.take_posted_levels(), [0, 0]);
+        assert_eq!(v.beat_levels(), [30, 31], "with the orders posted");
+        serve(&data, &stat_answer(), 0);
+        serve(&changes, &stat_answer(), 0);
+        assert_eq!(v.beat_levels(), [30, 31], "with the answers not taken");
+        v.post_begin(2);
+        v.stat(b"/a/b").unwrap();
+        v.post_end();
+        v.post_begin_changes(3);
+        v.stat(b"/a/c").unwrap();
+        v.post_end();
+        assert_eq!(v.beat_levels(), [0, 0], "with nothing owed");
     }
 
     #[test]

@@ -1593,26 +1593,37 @@ fn check(ok: bool, why: &'static str) -> Result<(), &'static str> {
     if ok { Ok(()) } else { Err(why) }
 }
 
-/// Counter cost of a switch that keeps FP state in registers and one that
-/// stores and restores it. Both loops have the same count and counter reads.
+/// Counter cost of a switch that keeps FP state in registers and of one that
+/// stores and restores it: the line is the measurement, and the check says
+/// that the save and load run at all. Both loops have the same count and
+/// counter reads. They run in turns and each is judged by its smallest turn: a
+/// stop of the machine only adds time.
 fn fp_switch_cost_is_measured(_: &Boot) -> Result<(), &'static str> {
     const ROUNDS: usize = 1_000;
+    const TURNS: usize = 8;
     let mut regs = FpRegs::ZERO;
-    let start = timer::now();
-    for _ in 0..ROUNDS {
-        core::hint::black_box(&mut regs);
+    let (mut no_fp, mut fp) = (u64::MAX, u64::MAX);
+    for _ in 0..TURNS {
+        let start = timer::now();
+        for _ in 0..ROUNDS {
+            core::hint::black_box(&mut regs);
+        }
+        no_fp = no_fp.min(timer::now() - start);
+        let start = timer::now();
+        for _ in 0..ROUNDS {
+            if cfg!(feature = "break-fp-switch-skipped") {
+                core::hint::black_box(&mut regs);
+            } else {
+                crate::arch::user::save_fp(&mut regs);
+                crate::arch::user::load_fp(&regs);
+            }
+        }
+        fp = fp.min(timer::now() - start);
     }
-    let no_fp = timer::now() - start;
-    let start = timer::now();
-    for _ in 0..ROUNDS {
-        crate::arch::user::save_fp(&mut regs);
-        crate::arch::user::load_fp(&regs);
-    }
-    let fp = timer::now() - start;
     kprintln!("fp switch ticks: rounds={ROUNDS} no_fp={no_fp} fp={fp}");
     check(
-        fp >= no_fp,
-        "FP save and load cost less than the control loop",
+        fp > 2 * no_fp,
+        "FP save and load cost no more than twice the control loop",
     )
 }
 
@@ -2256,13 +2267,10 @@ fn boot_stack_linear_map_and_devices_are_not_executable(boot: &Boot) -> Result<(
 }
 
 /// The devices the kernel maps: the PL011 and the GIC's blocks
-/// (bootinfo::Gic::mapped).
+/// (bootinfo::Gic::blocks).
 fn devices(boot: &Boot) -> impl Iterator<Item = Region> {
-    let gic = boot.info.gic.as_ref().map(Gic::mapped);
-    boot.info
-        .uart_pl011
-        .into_iter()
-        .chain(gic.into_iter().flatten())
+    let gic = boot.info.gic.iter().flat_map(Gic::blocks);
+    boot.info.uart_pl011.into_iter().chain(gic)
 }
 
 fn console_is_device_memory(boot: &Boot) -> Result<(), &'static str> {

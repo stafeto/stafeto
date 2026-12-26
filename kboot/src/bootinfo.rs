@@ -7,9 +7,9 @@
 
 use crate::fdt::{Event, Fdt, FdtError, MAX_DEPTH, be32, be64};
 
-/// The bytes at the start of the first redistributor region of a GICv3
-/// that the kernel maps and searches for the redistributor of its CPU
-/// (spec 9) for the redistributor of each CPU it starts: two frames of 128
+/// The bytes at the start of each redistributor region of a GICv3 that the
+/// kernel maps and searches for the redistributor of each CPU it starts
+/// (spec 9): two frames of 128
 /// KiB, or one of 256 KiB with vLPIs, for each of MAX_CPUS CPUs.
 pub const REDISTRIBUTOR_WINDOW: u64 = if cfg!(feature = "break-redist-window") {
     0x20_0000
@@ -111,16 +111,37 @@ pub enum GicVersion {
 /// of its `reg` in the node's order, at least two. A GICv2 has the
 /// distributor, the CPU interface, then maybe the virtual interface
 /// control and the virtual CPU interface; a GICv3 has the distributor,
-/// the redistributor regions, then maybe the GICv2 CPU interface, the
+/// the redistributor regions (`#redistributor-regions` of them, one without
+/// the property), then maybe the GICv2 CPU interface, the
 /// virtual interface control and the virtual CPU interface. Child nodes
 /// (MSI frames, ITS) are other nodes and not part of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gic {
     pub version: GicVersion,
     pub regs: RegionList<GIC_REGIONS>,
+    /// The redistributor regions of a GICv3 among `regs`, after the
+    /// distributor; 0 for a GICv2.
+    pub redistributors: usize,
 }
 
 impl Gic {
+    /// The blocks the kernel maps: those of `mapped`, and on a GICv3 the
+    /// windows of the further redistributor regions.
+    pub fn blocks(&self) -> impl Iterator<Item = Region> + '_ {
+        let further = self.redistributor_windows().skip(1);
+        self.mapped().into_iter().chain(further)
+    }
+
+    /// The first REDISTRIBUTOR_WINDOW bytes of each redistributor region of
+    /// a GICv3, in the node's order; none for a GICv2.
+    pub fn redistributor_windows(&self) -> impl Iterator<Item = Region> + '_ {
+        let regions = self.regs.as_slice().iter().skip(1);
+        regions.take(self.redistributors).map(|r| Region {
+            base: r.base,
+            size: r.size.min(REDISTRIBUTOR_WINDOW),
+        })
+    }
+
     /// The two blocks the kernel maps and drives: the distributor, and the
     /// CPU interface of a GICv2 or the first REDISTRIBUTOR_WINDOW bytes of
     /// the first redistributor region of a GICv3.
@@ -342,6 +363,8 @@ struct Node<'a> {
     child_cells: Cells,
     compatible: &'a [u8],
     reg: &'a [u8],
+    /// `#redistributor-regions` of a GICv3; 1 without the property.
+    redistributor_regions: u32,
     /// `ranges` of a bus: None without the property, empty for an identity map.
     ranges: Option<&'a [u8]>,
     device_type: &'a [u8],
@@ -372,6 +395,7 @@ impl<'a> Node<'a> {
             child_cells: DEFAULT_CELLS,
             compatible: &[],
             reg: &[],
+            redistributor_regions: 1,
             ranges: None,
             device_type: &[],
             status: &[],
@@ -660,7 +684,34 @@ fn classify(
         if regs.as_slice().len() < 2 {
             return Err(BootInfoError::BadReg);
         }
-        info.gic = Some(Gic { version, regs });
+        let redistributors = match version {
+            GicVersion::V2 => 0,
+            GicVersion::V3 => node.redistributor_regions as usize,
+        };
+        if version == GicVersion::V3 && !(1..regs.as_slice().len()).contains(&redistributors) {
+            return Err(BootInfoError::BadReg);
+        }
+        // The kernel maps each redistributor region: its base is a multiple of
+        // 64 KiB (two regions never share a page), it has a size, ends inside
+        // the physical addresses and lies apart from the regions before it.
+        let all = regs.as_slice();
+        for (i, r) in all.iter().enumerate().skip(1).take(redistributors) {
+            let end = r.base.saturating_add(r.size);
+            if r.base % 0x1_0000 != 0
+                || r.size == 0
+                || end > 1 << 48
+                || all[..i]
+                    .iter()
+                    .any(|o| r.base < o.base.saturating_add(o.size) && o.base < end)
+            {
+                return Err(BootInfoError::BadReg);
+            }
+        }
+        info.gic = Some(Gic {
+            version,
+            regs,
+            redistributors,
+        });
     }
     if info.its.is_none() && node.is_compatible("arm,gic-v3-its") {
         info.its = first_region(stack, depth, cells)?.map(|regs| Its {
@@ -741,6 +792,9 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                     }
                     "compatible" => node.compatible = value,
                     "reg" => node.reg = value,
+                    "#redistributor-regions" => {
+                        node.redistributor_regions = be32(value, 0).unwrap_or(0)
+                    }
                     "ranges" => node.ranges = Some(value),
                     "device_type" => node.device_type = value,
                     "status" => node.status = value,
@@ -1247,6 +1301,90 @@ mod tests {
         );
         assert_eq!(i.uart_pl011, Some(region(0x0900_0000, 0x1000)));
         assert_eq!(i.psci, PsciConduit::Hvc);
+    }
+
+    #[test]
+    fn a_gicv3_names_its_redistributor_regions() {
+        let regs = [
+            (0x0800_0000, 0x1_0000),
+            (0x080A_0000, 0x4_0000),
+            (0x0900_0000, 0x200_0000),
+        ];
+        let tree = |count: u32| {
+            let words: Vec<u32> = regs
+                .iter()
+                .flat_map(|&(b, s): &(u64, u64)| [0, b as u32, 0, s as u32])
+                .collect();
+            Builder::new()
+                .begin("")
+                .cells("#address-cells", &[2])
+                .cells("#size-cells", &[2])
+                .begin("memory@40000000")
+                .prop("device_type", b"memory\0")
+                .cells("reg", &[0, 0x4000_0000, 0, 0x400_0000])
+                .end()
+                .begin("intc@8000000")
+                .prop("compatible", b"arm,gic-v3\0")
+                .cells("#redistributor-regions", &[count])
+                .cells("reg", &words)
+                .end()
+                .end()
+                .finish()
+        };
+        let gic = info(&tree(2)).unwrap().gic.unwrap();
+        let windows: Vec<_> = gic.redistributor_windows().collect();
+        assert_eq!(
+            windows,
+            [
+                region(0x080A_0000, 0x4_0000),
+                region(0x0900_0000, REDISTRIBUTOR_WINDOW)
+            ]
+        );
+        assert_eq!(gic.blocks().count(), 3);
+        // Without the property, one region; the rest of `reg` is a GICv2
+        // interface a GICv3 may name.
+        assert_eq!(info(&tree(1)).unwrap().gic.unwrap().blocks().count(), 2);
+        for wrong in [0, 3] {
+            assert_eq!(info(&tree(wrong)).err(), Some(BootInfoError::BadReg));
+        }
+    }
+
+    #[test]
+    fn redistributor_regions_the_kernel_cannot_map_are_refused() {
+        let tree = |second: (u64, u64)| {
+            let words: Vec<u32> = [(0x0800_0000, 0x1_0000), (0x080A_0000, 0x4_0000), second]
+                .iter()
+                .flat_map(|&(b, s): &(u64, u64)| {
+                    [(b >> 32) as u32, b as u32, (s >> 32) as u32, s as u32]
+                })
+                .collect();
+            Builder::new()
+                .begin("")
+                .cells("#address-cells", &[2])
+                .cells("#size-cells", &[2])
+                .begin("memory@40000000")
+                .prop("device_type", b"memory\0")
+                .cells("reg", &[0, 0x4000_0000, 0, 0x400_0000])
+                .end()
+                .begin("intc@8000000")
+                .prop("compatible", b"arm,gic-v3\0")
+                .cells("#redistributor-regions", &[2])
+                .cells("reg", &words)
+                .end()
+                .end()
+                .finish()
+        };
+        assert!(info(&tree((0x0900_0000, 0x4_0000))).is_ok());
+        for wrong in [
+            (0x0900_0000, 0),
+            (0x0900_1000, 0x4_0000),
+            ((1 << 48) - 0x2_0000, 0x4_0000),
+            (u64::MAX - 0xffff, 0x4_0000),
+            (0x080C_0000, 0x4_0000),
+            (0x0800_0000, 0x1_0000),
+        ] {
+            assert_eq!(info(&tree(wrong)).err(), Some(BootInfoError::BadReg));
+        }
     }
 
     #[test]
