@@ -244,6 +244,7 @@ el0_take_loop:
 el0_log_writer:
     mov     x4, x0
     mov     x6, x1
+    mov     x7, #0
 1:  ldr     x2, [x4]
     cbz     x2, 1b
     cmp     x2, #2
@@ -253,6 +254,10 @@ el0_log_writer:
     mov     x1, #2
     mov     x2, #0x0a77
     svc     #CALL_DEBUG_WRITE
+    // The count of the records written, word 1: the record is in the ring.
+    add     x7, x7, #1
+    add     x5, x4, #8
+    stlr    x7, [x5]
     b       1b
 2:  svc     #CALL_THREAD_EXIT
     svc     #SVC_DONE
