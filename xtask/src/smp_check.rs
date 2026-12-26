@@ -360,6 +360,11 @@ fn split_redistributors(blob: &[u8]) -> Result<Vec<u8>, String> {
                 cut = true;
                 b.cells("#redistributor-regions", &[2]).cells("reg", &cells)
             }
+            // QEMU names one region; the count goes beside the new `reg`.
+            Event::Prop {
+                name: "#redistributor-regions",
+                ..
+            } if gic => b,
             Event::Prop { name, value } => b.prop(name, value),
             Event::EndNode => {
                 gic = false;
