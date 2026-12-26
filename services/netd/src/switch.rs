@@ -1401,6 +1401,41 @@ impl Switch {
             .map_or(0, |t| sys::thread_ran(t).unwrap_or(0))
     }
 
+    /// The deliberate break of the bound on the work of a renewal's window: the step that
+    /// would close the window first works until its own time has grown by 100 us over the
+    /// gate's bound for this window (300 us and 15 in 100 of its length, xtask
+    /// `switch_response`), whatever the window holds by itself. The window closes 5 ms later
+    /// with the length taken before the work, so the bound stays and the overruns that follow
+    /// the work count in the window. Some with the instant the window ends at.
+    #[cfg(feature = "break-switch-renewal-work")]
+    fn renewal_work(&self, end: u64) -> Option<u64> {
+        static ENDED: AtomicU64 = AtomicU64::new(0);
+        let ended = ENDED.load(Ordering::Relaxed);
+        if ended != 0 {
+            if end < ended + 5_000_000 {
+                return None;
+            }
+            ENDED.store(0, Ordering::Relaxed);
+            return Some(ended);
+        }
+        if !RENEWAL.due(end) {
+            return None;
+        }
+        let (Some(opened), Some(_)) = (RENEWAL.opened(), self.own.as_ref()) else {
+            return Some(end);
+        };
+        let more = rt::time::ns_to_ticks(400_000 + end.saturating_sub(opened) * 15 / 100);
+        let from = self.own_ticks();
+        // A thread whose run time cannot be read ends the work after 100 ms.
+        let limit = end.saturating_add(100_000_000);
+        while self.own_ticks().saturating_sub(from) < more && now_ns() < limit {
+            core::hint::spin_loop();
+        }
+        RENEWAL.ran(self.own_ticks().saturating_sub(from));
+        ENDED.store(end, Ordering::Relaxed);
+        None
+    }
+
     /// The step has used up its soft share of time: the frames past `SWITCH_BASE` wait for
     /// the next step.
     fn over_soft(&self) -> bool {
@@ -2587,8 +2622,6 @@ impl Stepper for Switch {
         let consumers_before = self.period.total();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
-        #[cfg(feature = "break-switch-renewal-work")]
-        renewal_work();
         netd::wirestats::WIRE.publish(&self.wire);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
         #[cfg(feature = "switch-response")]
@@ -2605,10 +2638,14 @@ impl Stepper for Switch {
             #[cfg(feature = "switch-stamps")]
             LONG.note(self.step_free_at, end);
             self.step_free_at = end;
-            if RENEWAL.due(end)
+            #[cfg(not(feature = "break-switch-renewal-work"))]
+            let closing = RENEWAL.due(end).then_some(end);
+            #[cfg(feature = "break-switch-renewal-work")]
+            let closing = self.renewal_work(end);
+            if let Some(at) = closing
                 && let Some(overruns) = budget_overruns()
             {
-                RENEWAL.close(end, overruns);
+                RENEWAL.close(at, overruns);
             }
             #[cfg(feature = "break-switch-rest-load")]
             rest_load(end);
@@ -2635,23 +2672,6 @@ fn rest_load(end: u64) {
     }
     LAST.store(end, Ordering::Relaxed);
     while now_ns() < end + 450_000 {
-        core::hint::spin_loop();
-    }
-}
-
-/// The deliberate break of the bound on the work of a renewal's window: the first step in each
-/// window holds the thread for 450 us more.
-#[cfg(feature = "break-switch-renewal-work")]
-fn renewal_work() {
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let Some(opened) = RENEWAL.opened() else {
-        return;
-    };
-    if LAST.swap(opened, Ordering::Relaxed) == opened {
-        return;
-    }
-    let began = now_ns();
-    while now_ns() < began + 450_000 {
         core::hint::spin_loop();
     }
 }

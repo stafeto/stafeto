@@ -414,7 +414,9 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   boots of the groups `smp 4`, `posix-threads smp 4`, `posix-procs smp 4` and
   others, `xtask/src/ci.rs`), and HVF and Apple VZ are run by hand with 4 CPUs.
   `ci` also runs the kernel tests once on 32 emulated CPUs
-  (`cargo xtask smp-32`); more than 4 real cores have run no test of the tree.
+  (`cargo xtask smp-32`). On EC2 the checks of several CPUs passed on 1, 2, 4
+  and 8 CPUs of a c6gn.2xlarge (Graviton2, 25 December 2026); more than 8 real
+  cores have run no test of the tree (docs/smp.md, "What has run on EC2").
   Real-time bounds are stated for up to 4 CPUs, and nothing is measured on a
   board, so the bounds of a real-time analysis on several CPUs still wait for
   one (docs/smp.md). The

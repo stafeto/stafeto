@@ -174,13 +174,30 @@ rows.sort()
 # rate, and the connections end one after the other in the same way: the requests of the first
 # and of the last SKIP_US microseconds stay out of every number, and out of the choice of `t0`
 # (the missing requests of the opening would otherwise show as a lag of 30 ms).
+# The opening may stall for longer than SKIP_US. The stall is made of the requests that took
+# 20 to 100 ms from their send: it begins with such a request within SKIP_US of the first
+# request, and takes in every later one that starts within 100 ms of its end so far. The
+# requests of the whole stall stay out, up to 1 s of the run (`skip_head_us`). A request over
+# 100 ms is a lost segment or answer and takes no part.
 skip = int(os.environ.get("SKIP_US", "0"))
 first = rows[0][0] if rows else 0
 last = rows[-1][0] if rows else 0
 
 
+head = skip
+if skip:
+    end = 0
+    for start, _, took in rows:
+        at = start - first
+        if at >= 1000000 or at > (end + 100000 if end else skip):
+            break
+        if 20000 < took <= 100000:
+            end = max(end, at + took)
+    head = max(skip, min(end, 1000000))
+
+
 def inside(start):
-    return skip <= start - first <= last - first - skip
+    return head <= start - first <= last - first - skip
 
 
 step = 1e6 / rate if rate else 0
@@ -228,6 +245,7 @@ report("raw_", raw)
 report("lag_", behind)
 print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
+print("skip_head_us=%d" % head)
 if len(sys.argv) > 3:
     path = sys.argv[3]
     if os.path.exists(path):
@@ -1009,7 +1027,9 @@ impl Run {
         if self.max_gap_us > self.generator_line() {
             m.push("generator");
         }
-        if self.missed_schedule() {
+        if self.server_loss() {
+            m.push("server loss");
+        } else if self.missed_schedule() {
             m.push("schedule");
         }
         if self.switch_overruns.is_some_and(|n| n > 0)
@@ -1028,9 +1048,22 @@ impl Run {
 
     /// Whether the load generator did not send on the schedule of the rate: more than one request
     /// in 100 went out over `LAG_LIMIT_US` late. The server then did not get the asked load, and
-    /// no latency of the run is shown.
+    /// no latency from the send is shown.
     fn missed_schedule(&self) -> bool {
         self.lag_p99_us.is_some_and(|lag| lag > LAG_LIMIT_US)
+    }
+
+    /// Whether the run missed its schedule while the client sent tail loss probes. A request
+    /// or an answer was lost, its connection waited for the probe, and the requests behind it
+    /// left late. The latency from the schedule holds that wait and is shown.
+    fn server_loss(&self) -> bool {
+        let probes = self.wire.get("tcp_client.TcpExtTCPLossProbes");
+        self.missed_schedule() && probes.is_some_and(|p| *p > 0.0)
+    }
+
+    /// Whether the latency from the schedule of the run is hidden.
+    fn schedule_refused(&self) -> bool {
+        self.missed_schedule() && !self.server_loss()
     }
 
     /// The latency from the actual send, in microseconds, unless the run missed its schedule.
@@ -1356,8 +1389,8 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let refused = ["refused"; 5].join(" | ");
     for r in runs {
         let scheduled = Latency([r.p50_us, r.p90_us, r.p99_us, r.p999_us, r.max_us].map(Some));
-        let cells = |latency: &Latency| {
-            if r.missed_schedule() {
+        let cells = |latency: &Latency, hidden: bool| {
+            if hidden {
                 refused.clone()
             } else {
                 latency.md()
@@ -1368,7 +1401,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             "| {} | {} | scheduled | {} | {} | {:.3} |",
             r.system,
             r.round,
-            cells(&scheduled),
+            cells(&scheduled, r.schedule_refused()),
             r.max_gap_us,
             r.generator_line()
         );
@@ -1377,16 +1410,19 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             "| {} | {} | measured | {} | - | - |",
             r.system,
             r.round,
-            cells(&r.measured)
+            cells(&r.measured, r.missed_schedule())
         );
     }
     for (system, p) in pools(runs) {
         // The pool holds the requests of every run, so one run off the schedule spoils it.
-        let missed = runs
-            .iter()
-            .any(|r| r.system == system && r.missed_schedule());
-        for (clock, latency) in [("scheduled", &p.scheduled), ("measured", &p.measured)] {
-            let cells = if missed {
+        let mut of_system = runs.iter().filter(|r| r.system == system);
+        let missed = of_system.clone().any(Run::missed_schedule);
+        let unscheduled = of_system.any(Run::schedule_refused);
+        for (clock, latency, hidden) in [
+            ("scheduled", &p.scheduled, unscheduled),
+            ("measured", &p.measured, missed),
+        ] {
+            let cells = if hidden {
                 refused.clone()
             } else {
                 latency.md()
@@ -1486,7 +1522,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     }
     let _ = writeln!(
         o,
-        "\nLatency is the time `h2load` logged from the actual send; `behind` is how late after its time on the schedule of the rate a request was sent. A run whose generator sent more than one request in 100 over 10 ms late missed its schedule: the server did not get the asked load, the run is marked `schedule` and none of its latencies are shown. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled), `schedule` (it missed its schedule). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is the time `h2load` logged from the actual send; `behind` is how late after its time on the schedule of the rate a request was sent. A run whose generator sent more than one request in 100 over 10 ms late missed its schedule: the server did not get the asked load, the run is marked `schedule` and none of its latencies are shown; with tail loss probes of the client in the run it is marked `server loss` instead and its latency from the schedule is shown. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled), `schedule` (it missed its schedule). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -1531,9 +1567,11 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
     o.push_str("},\n  \"percentile_method\": \"nearest-rank\",\n  \"pooled_all_runs\": {");
     let pooled: Vec<_> = pools(runs)
         .map(|(sys, p)| {
-            let missed = runs.iter().any(|r| r.system == sys && r.missed_schedule());
-            let shown = |latency: &Latency| {
-                if missed {
+            let mut of_system = runs.iter().filter(|r| r.system == sys);
+            let missed = of_system.clone().any(Run::missed_schedule);
+            let unscheduled = of_system.any(Run::schedule_refused);
+            let shown = |latency: &Latency, hidden: bool| {
+                if hidden {
                     "null".to_string()
                 } else {
                     latency.json()
@@ -1542,8 +1580,8 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
             format!(
                 r#""{sys}": {{"count": {}, "scheduled": {}, "measured": {}}}"#,
                 p.count,
-                shown(&p.scheduled),
-                shown(&p.measured)
+                shown(&p.scheduled, unscheduled),
+                shown(&p.measured, missed)
             )
         })
         .collect();
@@ -1563,7 +1601,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .iter()
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
-            let kept = |us: f64| json_num((!r.missed_schedule()).then_some(us));
+            let kept = |us: f64| json_num((!r.schedule_refused()).then_some(us));
             format!(
                 "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_p50_us\": {}, \"lag_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
@@ -1578,7 +1616,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 kept(r.p99_us),
                 kept(r.p999_us),
                 kept(r.max_us),
-                kept(r.raw_p99_us),
+                json_num((!r.missed_schedule()).then_some(r.raw_p99_us)),
                 json_num(r.lag_p50_us),
                 json_num(r.lag_p99_us),
                 r.lag_max_us,
@@ -2836,6 +2874,88 @@ mod tests {
             "{json}"
         );
         assert!(json.contains("\"lag_p99_us\": 10001"), "{json}");
+    }
+
+    #[test]
+    fn a_refused_run_with_loss_probes_is_server_loss_and_shows_its_schedule_latency() {
+        let (meta, mut runs) = fixture();
+        runs.retain(|r| r.system == "stafeto");
+        runs.truncate(1);
+        let run = &mut runs[0];
+        (run.lag_p99_us, run.p99_us, run.raw_p99_us) =
+            (Some(LAG_LIMIT_US + 1.0), 24_928.0, 1_243.0);
+        run.wire
+            .insert("tcp_client.TcpExtTCPLossProbes".into(), 0.0);
+        assert!(run.marks().contains(&"schedule"));
+        assert!(!run.marks().contains(&"server loss"));
+        assert!(report_json(&meta, &runs).contains("\"p99_us\": null"));
+        runs[0]
+            .wire
+            .insert("tcp_client.TcpExtTCPLossProbes".into(), 511.0);
+        assert!(runs[0].marks().contains(&"server loss"));
+        assert!(!runs[0].marks().contains(&"schedule"));
+        let md = report_md(&meta, &runs);
+        assert!(
+            md.contains("| scheduled | ") && md.contains("| 24928 | "),
+            "{md}"
+        );
+        assert!(md.contains("| measured | refused |"), "{md}");
+        let json = report_json(&meta, &runs);
+        assert!(json.contains("\"p99_us\": 24928"), "{json}");
+        assert!(json.contains("\"raw_p99_us\": null"), "{json}");
+    }
+
+    /// Runs the summary over a log of requests (start, time) with the skip of a staggered run.
+    #[test]
+    fn the_skip_at_the_start_ends_with_the_opening_stall() {
+        let Ok(py) = Command::new("python3").arg("--version").output() else {
+            return;
+        };
+        if !py.status.success() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("stafeto-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let head = |slow: &[(u64, u64)]| {
+            let log: String = (0..2000u64)
+                .map(|ms| {
+                    let took = slow.iter().find(|s| s.0 == ms).map_or(1_000, |s| s.1);
+                    format!("{}\t200\t{took}\n", 1_000_000 + ms * 1000)
+                })
+                .collect();
+            std::fs::write(dir.join("lat.tsv"), log).unwrap();
+            let o = Command::new("python3")
+                .args(["-I", "-c", SUMMARY_PY])
+                .arg(dir.join("lat.tsv"))
+                .arg("1000")
+                .env("SKIP_US", "200000")
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let kv = key_values(&String::from_utf8_lossy(&o.stdout));
+            (kv["skip_head_us"].clone(), kv["counted"].clone())
+        };
+        let want = |head: u64, counted: u64| (head.to_string(), counted.to_string());
+        // No stall: the fixed skip at both ends, the last request at 1999 ms.
+        assert_eq!(head(&[]), want(200_000, 1600));
+        // A chain of slow requests from the opening, a lost answer beside it (50 ms, 250 ms),
+        // and one slow request more than 100 ms after its end.
+        let stall = [
+            (0, 40_000),
+            (50, 250_000),
+            (90, 40_000),
+            (180, 60_000),
+            (300, 30_000),
+            (700, 40_000),
+        ];
+        assert_eq!(head(&stall), want(330_000, 1470));
+        // A first slow request after the fixed skip is no opening stall.
+        assert_eq!(head(&[(250, 80_000)]), want(200_000, 1600));
+        // A stall that does not end is cut at 1 s.
+        let long: Vec<(u64, u64)> = (0..30).map(|i| (i * 50, 60_000)).collect();
+        assert_eq!(head(&long), want(1_000_000, 800));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

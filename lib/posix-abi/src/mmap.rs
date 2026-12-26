@@ -226,7 +226,16 @@ pub fn mmap(
     flags: i32,
     file: Option<FileSource>,
 ) -> Result<usize, i32> {
-    mmap0(addr, len, prot, flags, file)
+    let anonymous = file.is_none();
+    let made = mmap0(addr, len, prot, flags, file);
+    // The stacks of threads that ended hold their frames until a thread is made or ends: at
+    // the edge of the quota or of RLIMIT_DATA they go back first, and the call is made once
+    // more. A mapping of an object that is there already takes no frames.
+    if made == Err(ENOMEM) && anonymous && !cfg!(feature = "break-mmap-ended-stack") {
+        crate::relibc::collect();
+        return mmap0(addr, len, prot, flags, None);
+    }
+    made
 }
 
 fn mmap0(
