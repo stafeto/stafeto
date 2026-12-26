@@ -26,6 +26,9 @@ rounds-rest = []
 # Deliberate breakage (`cargo xtask posix-threads-stat-break`): a stat refused for the limit of the path jobs
 # of the RAM file service ends with EMFILE, so the storm of stats of the probe fails.
 break-stat-limit-retry = ["posix-abi/break-stat-limit-retry"]
+# Deliberate breaks of the placement of threads (`cargo xtask posix-threads-spread-breaks`).
+break-threads-stay = ["posix-abi/break-threads-stay"]
+break-realtime-turns = ["posix-abi/break-realtime-turns"]
 # Deliberate breaks (`cargo xtask posix-threads-handler-breaks`): a wait forgets a handler that ran
 # before it blocked.
 break-suspend-late-handled = ["posix-abi/break-suspend-late-handled"]

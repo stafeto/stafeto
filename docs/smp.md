@@ -377,10 +377,10 @@ The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and
   and the first netd instance, is often asleep while processes are made, and a
   worker that landed there ran below the network service. It is taken when it
   is less busy than every other, which marks of images made in the same moment
-  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
-  record, so it costs the same with a hundred processes (`process-steps`
-  places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
-  the mask does not allow that, on the lowest CPU it names.
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads the
+  records of the image and of its parent, so it costs the same with a hundred processes (`process-steps`
+  places on one CPU too, with 248 children live). The threads a POSIX process makes
+  afterwards are placed by its own layer (the next item).
   `sched_setaffinity` writes the mask of its process to its page, within the
   mask the kernel gave the process (EINVAL for a mask with none of those
   CPUs): the kernel moves no thread, so the mask works for the threads made
@@ -409,16 +409,26 @@ The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and
   caller when the mask has it, otherwise to the lowest CPU of the mask, so
   that every thread of a process stays inside it (nothing moves a thread
   after it started). `init` gives each record the mask of the table
-  (`Record::cpus`) cut to the CPUs that are up: the services, the drivers and
-  the processes of the shell stand on `GENERAL_CPUS`, CPUs 0 and 1, and the
-  CPUs 2 and 3 are left for the hard tasks of realtime (`RT_CPUS`, records
-  that the tables do not have yet), where no ordinary process runs. The
-  process service has every CPU, so that it can give a POSIX process the CPUs
+  (`Record::cpus`) cut to the CPUs that are up: the services and the drivers
+  stand on `GENERAL_CPUS`, CPUs 0 and 1, and the processes of the shell on
+  every CPU (`ALL_CPUS`). A record of a task of realtime that needs a CPU of
+  its own names it. The threads a POSIX process makes take the allowed CPUs
+  by turns, in rounds that start after the CPU of the thread that made the
+  first of them (the home CPU), reach CPU 0 after every other CPU but home and
+  end at home (CPU 0 has the shared interrupts and the first netd instance); a thread of SCHED_FIFO,
+  SCHED_RR or SCHED_SPORADIC starts on the CPU of its creator. A thread stays
+  where it started, and a program chooses with `sched_setaffinity` or
+  `taskset`. Two consequences: a thread made as SCHED_OTHER and raised to
+  real time later stays on the CPU of its turn, so priorities no longer order
+  it against its creator on one CPU; and an ordinary thread whose turn falls
+  on a CPU held by an endless SCHED_FIFO thread waits there, since nothing
+  moves it. A program that needs either sets its mask before it makes the
+  threads. The process service has every CPU, so that it can give a POSIX process the CPUs
   of its record: `init` passes the mask in ADOPT, and the service passes
   it explicitly to each child of fork, spawn and exec (an `x8` of 0 would give
-  the child the service's own, every CPU). The test images that need the
-  four CPUs for their load give their POSIX records `ALL_CPUS`. On four
-  CPUs `nproc` in the shell says 2, and `taskset -c 3` is refused.
+  the child the service's own, every CPU). On four CPUs `nproc` in the shell
+  says 4. The bound of response is claimed up to four CPUs (`B4_MAX`); on 8
+  and more the system runs without a claimed bound.
 - **Stack instances of the network service (#615).** `netd` runs one instance of its stack for
   each CPU of its mask, at most four, as a thread above every POSIX process (level 48, the switch
   58). In the normal images the mask is `GENERAL_CPUS`, so the instances stand on CPUs 0 and 1;

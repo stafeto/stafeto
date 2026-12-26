@@ -86,16 +86,21 @@ fn join(id: u64, expected: *mut c_void) -> bool {
 pub(super) fn run() -> bool {
     let release = sys::channel_create(30).expect("once release channel");
     RELEASE.store(release.raw().0, Ordering::Release);
-    // The first runs the routine; the others wait by address.
+    // One runs the routine; the others wait by address. Which one runs it
+    // depends on the CPUs the three are on.
     let ids = [
         create(blocked_worker),
         create(blocked_worker),
         create(blocked_worker),
     ];
-    for &id in &ids[1..] {
-        if !futex_blocked(id) {
-            return failed(50);
-        }
+    let two_wait = poll_until("two waiters of the once routine", || {
+        ids.iter()
+            .filter(|&&id| threads::probe_futex_waiting(id))
+            .count()
+            == 2
+    });
+    if !two_wait {
+        return failed(50);
     }
     sys::notify(&release, 1).expect("release the once routine");
     for id in ids {

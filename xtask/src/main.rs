@@ -620,6 +620,11 @@ const POSIX_THREAD_REST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-
 /// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
 const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-stat-limit-retry", "rounds-rest"]);
+/// `POSIX_THREAD_PROGRAMS` with a break of the placement of threads in the probe.
+const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
+    thread_programs(&["break-threads-stay", "rounds-rest"]);
+const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
+    thread_programs(&["break-realtime-turns", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
 const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
@@ -1576,7 +1581,8 @@ pub(crate) fn obj_watch_requested() -> bool {
 }
 
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
-/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+/// --all-cpus`, stafeto#1283): the places of nginx-fast's workers for 8 CPUs (init's feature
+/// `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
     std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
 }
@@ -3604,6 +3610,7 @@ commands:
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
   posix-threads-break-lock-wait a waiter for a lock with deferred entries and a requested one must spin
   posix-threads-break-lock-hook a wait for a lock of the layer that asks which mappings are shared must fault on a second CPU
+  posix-threads-spread-breaks the probe of the threads on 2 CPUs with a placement broken on purpose: both must fail
   posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
@@ -4692,6 +4699,7 @@ fn main() {
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
+        Some("posix-threads-spread-breaks") => posix_thread_spread_breaks(),
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
         Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
@@ -7952,6 +7960,41 @@ fn posix_thread_lock_hook_break() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask posix-threads-spread-breaks`: on two CPUs the probe of the threads built with
+/// `break-threads-stay` (every thread on its creator's CPU) stops at the computing threads, and with
+/// `break-realtime-turns` (a thread of real time takes a turn) at the threads of real time.
+fn posix_thread_spread_breaks() -> Result<(), String> {
+    for (feature, image, programs, stage) in [
+        (
+            "break-threads-stay",
+            "boot-posix-threads-stay-break.img",
+            &POSIX_THREAD_STAY_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 471",
+        ),
+        (
+            "break-realtime-turns",
+            "boot-posix-threads-turns-break.img",
+            &POSIX_THREAD_TURNS_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 473",
+        ),
+    ] {
+        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let output = qemu::on_cpus(2, || -> Result<_, String> {
+            let (cmd, kernel) = probe_command(&image, false)?;
+            run_until(
+                cmd,
+                boot_timeout(),
+                Some("init: posix-abi-probe ended"),
+                &kernel.elf,
+            )
+        })?;
+        qemu::expect_marker(&output, stage)
+            .map_err(|e| format!("posix-threads-spread-breaks: {feature} was not caught: {e}"))?;
+        println!("posix-threads-spread-breaks: {feature} is caught");
+    }
+    Ok(())
+}
+
 /// The second boot of the probe of the threads with `break-lock-wait-spin`:
 /// the waiter for the files' lock with deferred entries spins, and the check
 /// of rt (`check-retries`) must stop it.
@@ -8029,6 +8072,30 @@ fn stock_thread_boot(
         qemu::expect_stopped_on(&output, ENDED)
             .map_err(|e| format!("{e}; last lines: {:?}", output.lines.last()))?;
         qemu::expect_marker(&output, "posix-thread-probe: ok")?;
+        qemu::expect_marker(
+            &output,
+            "posix-thread-probe: spread: threads of real time with their creator ok",
+        )?;
+        if !vz {
+            let cpus = qemu::cpus().min(8);
+            qemu::expect_marker(
+                &output,
+                &format!("spread: {cpus} computing threads on {cpus} CPUs ok"),
+            )?;
+        }
+        // The second boot holds the cases that need a second CPU: they must
+        // run where there is one.
+        if !vz && qemu::cpus() > 1 && name == "boot-posix-threads-rest.img" {
+            for case in [
+                "relink: both waiters woke, one CPU and two",
+                "posix-thread-probe: the heap's lock held on a second CPU: taken",
+            ] {
+                qemu::expect_marker(&output, case)?;
+            }
+        }
+        for line in output.lines.iter().filter(|l| l.contains("speed-up")) {
+            println!("{line}");
+        }
         qemu::expect_marker(
             &output,
             "credential-probe: a forged identity does not set the clock",
@@ -12697,7 +12764,12 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// 576. With the follow-ups of the core files (#1333: the frame of a handler with
 /// `SA_SIGINFO` and the wait for the stop of the other threads) it holds one page
 /// more, 589, measured in the full run of batch 104 against 588 on its base.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 13;
+/// With programs' threads on every CPU (#1289) it holds one page more, 590,
+/// measured with `process-steps 4` against 589 on 33a1bd895: the text of the
+/// static `posix-procs` grows by 3,244 bytes and crosses a page boundary,
+/// about 2.1 KiB of it the placement cases of the probe (procs.c) and the rest
+/// the layer. The read-only and writable segments keep their pages.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on.
@@ -15611,6 +15683,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-threads", || posix_thread_first(false)),
         job("posix-threads rest", posix_thread_rest),
         job("posix-threads-stat-break", posix_thread_stat_break),
+        job("posix-threads-spread-breaks", posix_thread_spread_breaks),
         job("posix-threads-handler-breaks", posix_thread_handler_breaks),
         job(
             "posix-threads-break-lock-hook",
@@ -21452,7 +21525,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-thread-probe",
         "--features",
-        "cancel-input",
+        "cancel-input,break-threads-stay,break-realtime-turns",
         "--target",
         PROGRAM_TARGET,
         "--",
