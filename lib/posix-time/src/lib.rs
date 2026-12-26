@@ -215,6 +215,10 @@ impl Clock {
         if request.mask & !mask::ALL != 0 {
             return Err(Error::Invalid);
         }
+        // The bits of a status above 15 are not defined; 8 to 15 are read only and ignored.
+        if request.mask & mask::STATUS != 0 && request.status & 0xffff_0000 != 0 {
+            return Err(Error::Invalid);
+        }
         let offsets = [mask::OFFSET, mask::SINGLESHOT, mask::STEP];
         if offsets
             .iter()
@@ -347,6 +351,27 @@ mod tests {
                     Err(Error::Invalid)
                 ));
             }
+        }
+    }
+    #[test]
+    fn adjust_refuses_undefined_status_bits_and_changes_nothing() {
+        let mut c = Clock::starting_at(0, 1_000_000_000, 100).unwrap();
+        let ask = |mask, status| Request {
+            mask,
+            status,
+            rate: 1_000,
+            ..Request::default()
+        };
+        let state = |c: &Clock| (c.anchor.value_ns, c.anchor.monotonic_ns, c.anchor.rate);
+        let before = c;
+        for bit in [1 << 16, 1 << 31] {
+            assert_eq!(
+                c.adjust(ask(mask::STATUS | mask::RATE, bit), 5_000),
+                Err(Error::Invalid)
+            );
+            assert_eq!(state(&c), state(&before));
+            assert!(c.adjust(ask(mask::RATE, bit), 5_000).is_ok());
+            c = before;
         }
     }
     #[test]

@@ -21,7 +21,10 @@
 //! its status alone has 4 bytes of zero after it (`reply`).
 //!
 //! A protocol has one number `VERSION`, and its service takes that version
-//! alone. A new method and a new layout of a method raise the version.
+//! alone. A new method and a new layout of a method raise the version. A
+//! reply documented as growing at its end is the one exception: fields are
+//! appended to it under the same version, a reader takes a longer reply,
+//! leaves the tail and refuses a shorter one.
 //! `packages/methods.txt` records the methods of each version, and a test of
 //! xtask fails for a method that came with no new version. A method changes
 //! the fingerprint of the ABI (`packages/abi.txt`), so it waits for an open

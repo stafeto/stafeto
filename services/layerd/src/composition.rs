@@ -15,8 +15,9 @@
 //!
 //! The first four lines come in this order, once each: `next NN` (two digits) is the number the
 //! next layer gets, `ino N` (decimal, no leading zero) the counter of the numbers of the files the
-//! service creates (below 2^62), `lower` the digest of the lower set at the last freeze (64 hex
-//! digits in lower case) or `-`. Then come the layers, bottom up, one line each:
+//! service creates (below 2^62). The line `lower` is reserved for the digest of the lower set (64
+//! hex digits in lower case) or `-`: `-` means not known, and a reader makes no check then. The
+//! service writes `-`; a reader checks the syntax of the line and drops the value. Then come the layers, bottom up, one line each:
 //! `layer NN <live|frozen|deferred|squash|removing> <sealed|unsealed> <root|-> <chain|-> <parent
 //! NN|-> <ok|damaged> <time> <bytes> <note|->`. A sealed layer has a root and a chain id, an
 //! unsealed one has `-` for both. The parent is the number of a layer on an earlier line (the
@@ -151,7 +152,6 @@ fn after(n: u8) -> u8 {
 pub struct Composition {
     pub next: u8,
     pub ino: u64,
-    pub lower: Option<[u8; 32]>,
     layers: [Layer; MAX_LINES],
     count: usize,
 }
@@ -180,7 +180,6 @@ impl Composition {
         Composition {
             next: 1,
             ino: 1,
-            lower: None,
             layers,
             count: 1,
         }
@@ -638,11 +637,11 @@ impl Composition {
             }
             v
         };
-        let lower = {
+        {
             let l = line(&mut n)?;
             let v = l.strip_prefix(b"lower ").ok_or(Error::Line(n))?;
-            digest(v).ok_or(Error::Field(n))?
-        };
+            digest(v).ok_or(Error::Field(n))?;
+        }
         let mut layers = [NONE; MAX_LINES];
         let mut count = 0;
         let mut live = 0;
@@ -747,7 +746,6 @@ impl Composition {
         Ok(Composition {
             next,
             ino,
-            lower,
             layers,
             count,
         })
@@ -775,9 +773,7 @@ impl Composition {
         put(b"\nino ");
         let mut buf = [0u8; 20];
         put(number(self.ino, &mut buf));
-        put(b"\nlower ");
-        put_digest(&mut put, &self.lower);
-        put(b"\n");
+        put(b"\nlower -\n");
         for l in self.layers() {
             put(b"layer ");
             put(&two(l.number));
@@ -947,7 +943,9 @@ mod tests {
         assert_eq!((l[1].parent, l[2].parent), (Some(3), Some(3)));
         assert!(l[2].damaged);
         assert_eq!(l[2].state, State::Deferred);
-        assert_eq!(render(&c), text.as_bytes());
+        let written = text.replace(&std::format!("lower {}\n", "ab".repeat(32)), "lower -\n");
+        assert_ne!(written, text);
+        assert_eq!(render(&c), written.as_bytes());
     }
 
     #[test]

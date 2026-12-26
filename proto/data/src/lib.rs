@@ -1286,7 +1286,9 @@ pub fn stats(w: &mut Writer) -> Result<(), Status> {
 }
 
 /// The reply of STATS after its status: the flags, then eight words. Counts only: no name of a
-/// file, a path or a user.
+/// file, a path or a user. Any program with a session of the data service may ask and reads the
+/// totals of the whole machine. Fields are only appended: a reader takes a longer reply, leaves
+/// the tail and ignores a bit of the flags it does not know, and refuses a shorter one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// The service has finished its start and has a disk; a disk with no volume mounted is a
@@ -1350,12 +1352,13 @@ impl Stats {
             Status::Ok => {}
             status => return Err(status),
         }
+        // A bit of the flags that is not known may announce appended fields.
         let flags = r.u32()?;
         let mut words = [0; 8];
         for word in &mut words {
             *word = r.u64()?;
         }
-        r.finish()?;
+        // Fields are only appended: the tail of a longer reply is left unread.
         let [
             start_ns,
             read_bytes,
@@ -2142,7 +2145,12 @@ mod tests {
         stats.write(&mut w).unwrap();
         assert_eq!(w.as_bytes().len(), 72);
         assert_eq!(Stats::read(w.as_bytes()), Ok(stats));
-        assert!(Stats::read(&w.as_bytes()[..64]).is_err());
+        let bytes = w.as_bytes();
+        assert_eq!(Stats::read(&bytes[..71]), Err(Status::BadSize));
+        let mut longer = [0; 80];
+        longer[..72].copy_from_slice(bytes);
+        longer[7] |= 0x80;
+        assert_eq!(Stats::read(&longer), Ok(stats));
     }
 
     #[test]
