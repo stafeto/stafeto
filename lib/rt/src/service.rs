@@ -216,6 +216,16 @@ pub struct Config<'a> {
     pub heartbeat: Option<Heartbeat<'a>>,
 }
 
+static NAME_BEATING_THREAD: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// For a service that sends its heartbeats from a thread besides its first one (netd, whose
+/// first thread waits for ever): call it before `run`, and init's line of a silent service
+/// reads the thread that beats.
+pub fn name_beating_thread() {
+    NAME_BEATING_THREAD.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The heartbeat of a service (spec 13.4): a HEARTBEAT request of
 /// proto_init through `to`, at the deadlines t0 + k * period_ns from the
 /// start of `run`.
@@ -1532,7 +1542,7 @@ struct Wire<'a> {
     deadline: u64,
     /// The instant of the last arming, in ns.
     armed_at: u64,
-    /// init answered a heartbeat that named this thread.
+    /// No heartbeat has to name this thread to init any more, or ever.
     named: bool,
 }
 
@@ -1790,7 +1800,7 @@ impl<'a> Beat<'a> {
             priority: h.priority,
             deadline: t0,
             armed_at: 0,
-            named: false,
+            named: !NAME_BEATING_THREAD.load(core::sync::atomic::Ordering::Relaxed),
         };
         wire.arm()?;
         let mut beat = Beat {
@@ -1966,9 +1976,8 @@ impl Beating for Wire<'_> {
     }
 
     fn send(&mut self) -> Result<(), Error> {
-        // Until init has it, a heartbeat brings a handle to the thread that sends it, so that
-        // init's line of a silent service reads that thread. A service's first thread may be
-        // another one (netd's waits for ever).
+        // With `name_beating_thread`, a heartbeat brings a handle to the thread that sends it
+        // until init has one, so that init's line of a silent service reads that thread.
         let me = (!self.named)
             .then(|| sys::self_thread_shared().ok())
             .flatten();

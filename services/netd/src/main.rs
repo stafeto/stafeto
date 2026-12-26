@@ -362,6 +362,8 @@ fn stats(r: &mut Request<'_>) -> Answer {
 }
 
 fn main(_: u64) -> u64 {
+    // The first thread of the network service parks for life; another one beats.
+    rt::service::name_beating_thread();
     netd::wirestats::WIRE.started(rt::time::ticks_to_ns(rt::time::now()));
     #[cfg(feature = "trace")]
     ::trace::set_frequency(rt::time::frequency());
