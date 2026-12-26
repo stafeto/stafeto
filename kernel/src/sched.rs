@@ -268,6 +268,17 @@ pub fn lpi_counted(closed: bool) {
     let mut g = local().sched.lock();
     g.lpis += 1;
     g.lpi_closes += u64::from(closed);
+    LPI_CLOSES_ANYWHERE.fetch_add(u64::from(closed), core::sync::atomic::Ordering::Release);
+}
+
+/// The LPIs that closed a gate, on any CPU: a thread of another CPU reads it
+/// (`lpi_closes_anywhere`).
+#[cfg(feature = "ktest")]
+static LPI_CLOSES_ANYWHERE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "ktest")]
+pub fn lpi_closes_anywhere() -> u64 {
+    LPI_CLOSES_ANYWHERE.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// The LPIs of this CPU that closed its gate (kernel tests).
