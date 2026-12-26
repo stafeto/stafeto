@@ -490,8 +490,8 @@ struct Feed {
     label: u64,
     timer: Handle<Timer>,
     _view: Handle<Channel>,
-    /// The feeds since every service started, which the probe of a hang
-    /// counts.
+    /// The feeds since every service started, which the probes of a hang and of a feed that
+    /// stops count.
     ticks_up: u32,
 }
 
@@ -662,6 +662,20 @@ impl Init {
             println!("init: the probe blocks the main loop");
             let hole = sys::channel_create(1).expect("a channel of the probe");
             let _ = sys::receive(&hole);
+        }
+        // The planted stop of the feed: init goes on serving, so whatever else watches it
+        // (power's hardware watchdog on a Raspberry Pi 5) stays fed.
+        if cfg!(feature = "wdog-no-feed")
+            && let Some(f) = self.feed.as_mut()
+        {
+            f.ticks_up += u32::from(up);
+            if f.ticks_up > 5 {
+                return;
+            }
+            if f.ticks_up == 5 {
+                let ms = now() / 1_000_000;
+                println!("init: the probe feeds the watchdog for the last time at {ms} ms");
+            }
         }
         self.arm_watchdog();
     }

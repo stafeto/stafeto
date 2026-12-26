@@ -212,10 +212,13 @@ fn stuck_for_ever(variant: Variant) -> Result<(), String> {
 /// The line of init's thread of load, and of its main loop that hangs.
 const LOAD_ENDS: &str = "init: the load of the probe ends";
 const BLOCKS: &str = "init: the probe blocks the main loop";
+/// The line of init's last feed (feature `wdog-no-feed`).
+const LAST_FEED: &str = "init: the probe feeds the watchdog for the last time";
 /// The names of the waits for a firing, which a break that keeps the watchdog
 /// quiet ends at.
 const NO_FIRING_IN_WAIT: &str = "a firing after init began to wait";
 const NO_FIRING_IN_LOOP: &str = "a firing after the main loop blocked";
+const NO_FIRING_UNFED: &str = "a firing after the last feed";
 /// The period the probes of init's own feed arm (init's feature `wdog-short`), and a little.
 const PAST_PERIOD: Duration = Duration::from_secs(12);
 /// How long a boot of an image with its services may take.
@@ -319,6 +322,41 @@ fn hung_loop(features: &[&'static str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Init stays alive and stops feeding: the machine starts again. With `stafeto.watchdog=off` it
+/// does not, which ties the reset to the kernel's watchdog.
+fn feed_stops(features: &[&'static str], off: bool) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-unfed.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    if off {
+        cmd.args(["-append", "stafeto.watchdog=off"]);
+    }
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line(LAST_FEED, |l| l.contains(LAST_FEED), WITHIN)?;
+        if off {
+            // Twice the time the armed one is reset after: nothing comes.
+            let _ = run.expect_line("a firing", |l| l.contains(FIRED), 2 * PAST_PERIOD);
+        } else {
+            run.expect_line(NO_FIRING_UNFED, |l| l.contains(FIRED), WITHIN)?;
+            run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        }
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    driven?;
+    if off {
+        quiet_of_the_watchdog(&outcome.lines)?;
+        println!("watchdog: a feed that stops resets nothing with stafeto.watchdog=off");
+    } else {
+        println!("watchdog: an init that stays alive and stops feeding is reset");
+    }
+    Ok(())
+}
+
 /// A table init refuses powers the machine off, once: init arms after it has checked the table.
 fn refused_table(features: &[&'static str]) -> Result<(), String> {
     let programs = with_init(&CYCLE_PROGRAMS, features);
@@ -414,6 +452,8 @@ pub fn probes() -> Result<(), String> {
     under_load(&["wdog-load"])?;
     long_stop(&["wdog-hold-stop", "watchdog"])?;
     hung_loop(&["wdog-hang-loop"])?;
+    feed_stops(&["wdog-no-feed", "wdog-short"], false)?;
+    feed_stops(&["wdog-no-feed", "wdog-short"], true)?;
     refused_table(&["watchdog"])?;
     second_boot_from_disk()
 }
