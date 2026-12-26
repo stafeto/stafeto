@@ -657,7 +657,9 @@ pub enum Call {
     /// that no program may have, and for a TPIDRRO_EL0 other than the
     /// thread's. BAD_STATE too for a caller with no message buffer.
     /// ACCESS_DENIED for a session on the caller's own process, and
-    /// INVALID_ARGS for x3 or x4 other than 0.
+    /// INVALID_ARGS for x3 or x4 other than 0. The other bits of x1 are 0
+    /// now; a later kernel may set them, and a reader ignores the ones it
+    /// does not know.
     DebugRegisters = 47,
     /// x0 a session with MANAGE, x1 the action, x2 an address of the process,
     /// x3 a length or a page number.
@@ -2566,7 +2568,8 @@ pub const fn first_cpus(n: usize) -> u64 {
 pub const THREAD_CPU_SHIFT: u32 = 16;
 
 /// Errors of system calls (spec 12), each with its code in x0; zero means
-/// success.
+/// success. When several errors apply to one call, which of them it returns
+/// is unspecified unless the text of the call says so, and may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     BadHandle,
