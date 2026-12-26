@@ -33,7 +33,7 @@ use crate::mm::phys;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use kboot::bootinfo::BootInfo;
-use kcore::gic::{FIRST_LPI, LPI_PRIORITY};
+use kcore::gic::{FIRST_LPI, LPI_PRIORITY, LPI_WITNESS_PRIORITY};
 use kcore::its::{self, Command};
 use kcore::layout::LINEAR_BASE;
 use kcore::quota::Account;
@@ -1138,9 +1138,16 @@ static SEEN: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX
 #[cfg(feature = "its-int")]
 static SEEN_AT: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::MAX_CPUS];
 
+/// The LPI that `gate_holds` wants held back, and whether it came.
+static GATED: AtomicU64 = AtomicU64::new(0);
+static GATED_CAME: AtomicBool = AtomicBool::new(false);
+
 /// Called by the interrupt handler of any CPU for each LPI.
 pub fn seen(intid: u32) {
     let cpu = cpu::this().index();
+    if u64::from(intid) == GATED.load(Ordering::Relaxed) {
+        GATED_CAME.store(true, Ordering::Release);
+    }
     // A host that takes this CPU away as the LPI arrives (xtask its-drop).
     #[cfg(feature = "its-int-late")]
     if intid == FIRST_LPI + cpu as u32 {
@@ -1191,6 +1198,10 @@ enum Step {
     Device(bool),
     Map,
     Raise,
+    /// The witness of the gate's check: the event after the CPUs', on CPU 0.
+    MapWitness,
+    /// The event of CPU 0 and then the witness's, in this order.
+    RaiseBoth,
 }
 
 #[inline(never)]
@@ -1204,7 +1215,8 @@ fn step_of(what: Step, device: u32, itt_pa: u64, cpus: usize, e: usize) {
     } else {
         e as u16
     };
-    let bits = its::event_bits(cpus as u64);
+    let witness = cpus as u32;
+    let bits = its::event_bits(cpus as u64 + 1);
     match what {
         Step::Device(valid) => run(&[
             Command::mapd(device, itt_pa, bits, valid),
@@ -1216,6 +1228,16 @@ fn step_of(what: Step, device: u32, itt_pa: u64, cpus: usize, e: usize) {
             sync,
         ]),
         Step::Raise => run(&[Command::int(device, ev), sync]),
+        Step::MapWitness => run(&[
+            Command::mapti(device, witness, FIRST_LPI + witness, 0),
+            Command::inv(device, witness),
+            Command::sync(rdbase(0)),
+        ]),
+        Step::RaiseBoth => run(&[
+            Command::int(device, 0),
+            Command::int(device, witness),
+            Command::sync(rdbase(0)),
+        ]),
     }
 }
 
@@ -1277,9 +1299,12 @@ pub fn selftest() {
     // it while its event is mapped.
     // One more try before MSI goes: the timer's part can lose to an interrupt
     // that comes in between.
-    let holds = || gate_holds(limit, FIRST_LPI, || go(Step::Raise, 0));
+    let witness = FIRST_LPI + cpus as u32;
+    set_property(witness, Some(LPI_WITNESS_PRIORITY));
+    go(Step::MapWitness, 0);
+    let holds = || gate_holds(limit, FIRST_LPI, witness, || go(Step::RaiseBoth, 0));
     let gated = arrived & 1 == 0 || holds() || holds();
-    for e in 0..cpus {
+    for e in 0..=cpus {
         set_property(FIRST_LPI + e as u32, None);
     }
     // MAPD with Valid clear drops the device and the events it maps.
@@ -1301,12 +1326,16 @@ fn turn_off() {
     BASE.store(0, Ordering::Relaxed);
 }
 
-/// Whether the closed gate of CPU 0 holds `lpi` back, which `raise` makes
-/// pending, and lets the timer through; the LPI arrives once the gate is open
-/// again. Other interrupts are taken and handled meanwhile: the LPI alone is
-/// judged. The mask is PRIORITY_MASK on return.
+/// Whether the closed gate of CPU 0 holds `lpi` back and lets the timer and
+/// `witness` through; `lpi` arrives once the gate is open again. `raise` makes
+/// `lpi` pending and then `witness`, an LPI of LPI_WITNESS_PRIORITY: the ITS
+/// runs its commands in order, so `lpi` is pending by the time the witness is,
+/// and a gate that lets `lpi` in gives it first, whose priority is higher. The
+/// verdict waits for the witness, however slow the machine. Other interrupts are
+/// taken and handled meanwhile: the two LPIs alone are judged. The mask is
+/// PRIORITY_MASK on return.
 #[inline(never)]
-pub fn gate_holds(limit: u64, lpi: u32, raise: impl FnOnce()) -> bool {
+pub fn gate_holds(limit: u64, lpi: u32, witness: u32, raise: impl FnOnce()) -> bool {
     // What was pending before would answer for the timer below.
     while crate::arch::irq_pending() {
         crate::interrupt::poll();
@@ -1314,17 +1343,15 @@ pub fn gate_holds(limit: u64, lpi: u32, raise: impl FnOnce()) -> bool {
     gic::lpis(false);
     let timer_passes = timer::self_test(0);
     SEEN[0].store(0, Ordering::Release);
+    GATED_CAME.store(false, Ordering::Release);
+    GATED.store(u64::from(lpi), Ordering::Release);
     raise();
-    // The ITS has run INT and its SYNC: the redistributor holds the LPI, and
-    // 10 us are far more than it takes to reach a CPU that lets it in.
-    let from = timer::now();
-    while timer::now() - from < timer::frequency() / 100_000 {
-        crate::interrupt::poll();
-    }
-    let held = SEEN[0].load(Ordering::Acquire) != u64::from(lpi);
+    let witnessed = wait_for(0, witness, timer::now(), limit).is_some();
+    let held = !GATED_CAME.load(Ordering::Acquire);
     gic::lpis(true);
     let arrives = wait_for(0, lpi, timer::now(), limit).is_some();
-    timer_passes && held && arrives
+    GATED.store(0, Ordering::Release);
+    timer_passes && witnessed && held && arrives
 }
 
 /// What the self-test of the ITS prints more with the kernel feature
