@@ -12,8 +12,11 @@
 #       bucket, and both are removed. Exit status 0 only when every step passed. Prints names and
 #       results, no key material.
 #   stafeto-sign resign
-#       Signs again, for each series that holds an anchor, the index the host serves: a new serial
-#       and a new term, the records as they were. The weekly job (a LaunchAgent) runs it.
+#       Signs again, for each supported series that holds an anchor, the index the host serves: a
+#       new serial and a new term, the records as they were. The weekly job (a LaunchAgent) runs it.
+#       The rule of support is the one of tools/pages.py (docs/release.md, "Support of series"), the
+#       dates are those of the tags of the checkout. A series out of support is named in the log
+#       with the day its support ended, gets the list of revocations and keeps its anchor.
 #   stafeto-sign seed <series>
 #       Fills the anchor of a series from the files the host serves, after the index and the list
 #       of revocations are checked against the official roots (`repo --check --official`).
@@ -61,6 +64,8 @@ PKG_S3_ENDPOINT=
 AWS_REGION=
 MIN_CERT_DAYS=35
 
+# Empty: the time of the run. Only the dry run sets it.
+SUPPORT_NOW=
 DRY=0
 case "${1:-}" in
     --dry-run) DRY=1; shift ;;
@@ -290,6 +295,25 @@ get_host() {
 
 # --- resign ----------------------------------------------------------------------
 
+# The series of the anchors, sorted into `keep <series>` and `out <series> <since> <successor>`
+# lines in the file $1 by tools/pages.py of the tree, with the dates of the tags of the checkout.
+support_of_anchors() {
+    local into=$1 tags=$STATE/support-tags anchor_dir series=()
+    for anchor_dir in "$STATE"/anchors/*/; do
+        [ ! -f "${anchor_dir}INDEX" ] || series+=("$(basename "$anchor_dir")")
+    done
+    : >"$into"
+    [ ${#series[@]} -gt 0 ] || return 0
+    if [ "$DRY" = 1 ]; then
+        cp "$SCRATCH/tags" "$tags"
+    else
+        git -C "$SRC_REPO" for-each-ref --format='%(refname:short) %(creatordate:iso-strict)' \
+            'refs/tags/v*' >"$tags" || return 1
+    fi
+    python3 -I "$TREE/tools/pages.py" supported --tags "$tags" --series "${series[@]}" \
+        ${SUPPORT_NOW:+--now "$SUPPORT_NOW"} >"$into"
+}
+
 do_resign() {
     lock
     resign_tree
@@ -297,10 +321,23 @@ do_resign() {
     pick_key
     local out=$STATE/resign-out failed=0 series anchor_dir live found=0
     rm -rf "$out"; mkdir -p "$out"
+    local support=$STATE/support left=()
+    if ! support_of_anchors "$support"; then
+        # Without the rule every series is signed: one signature too many is the safer error.
+        log "resign: the rule of support could not be read, every series is signed"
+        : >"$support"; failed=1
+    fi
     for anchor_dir in "$STATE"/anchors/*/; do
         [ -f "${anchor_dir}INDEX" ] || continue
         found=1
         series=$(basename "$anchor_dir")
+        if grep -q "^out ${series//./\\.} " "$support"; then
+            local since successor
+            read -r _ _ since successor < <(grep "^out ${series//./\\.} " "$support")
+            log "resign $series left out: out of support since $since (30 days after $successor opened)"
+            left+=("$series")
+            continue
+        fi
         live=$out/$series/live
         if ! fetch_live "$series" "$live"; then
             log "resign $series refused: the host does not serve its index"; failed=1; continue
@@ -330,6 +367,14 @@ do_resign() {
         fi
         # The anchor keeps the list that is on the host with the index it holds.
         if [ "$DRY" = 0 ]; then
+            cp "$TREE/keys/revoked" "$TREE/keys/revoked.sig" "$STATE/anchors/$series/"
+        fi
+    done
+    # The list of revocations reaches the series out of support too: only their signature stops.
+    for series in ${left[@]+"${left[@]}"}; do
+        if [ "$DRY" = 0 ]; then
+            put "$TREE/keys/revoked" "$series/$ARCH/revoked" "max-age=300"
+            put "$TREE/keys/revoked.sig" "$series/$ARCH/revoked.sig" "max-age=300"
             cp "$TREE/keys/revoked" "$TREE/keys/revoked.sig" "$STATE/anchors/$series/"
         fi
     done
@@ -491,6 +536,7 @@ dry_resign() {
     series=$(series_of "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC_REPO/Cargo.toml" | head -1)")
     xtask repo demo --out "$FAKE_HOST/$series/$ARCH" --key "$KEY_DIR/stafeto-dry-release-1.key" \
         --cert "$KEY_DIR/stafeto-dry-release-1.cert" --root "$ROOT_PUB" --serial 1 >/dev/null
+    : >"$SCRATCH/tags"
     do_seed "$series"
     rmdir "$STATE/lock"
     # What a release carries from: the index, the list, every package file and the sources.
@@ -513,6 +559,35 @@ $want"
     rmdir "$STATE/lock"
     if do_resign; then die "dry run failed: a changed index was signed"; fi
     log "dry run: resign signed the anchored index and refused a changed copy of it"
+    dry_support "$series"
+}
+
+# The rule of support over two anchors: series 0.0, a copy of the demonstration series $1, whose
+# successor $1 opened on 2030-01-01, is signed a day before the limit and left out a day after it.
+dry_support() {
+    local newer=$1 older=0.0 out=$SCRATCH/support.log
+    cp "$STATE/anchors/$newer/INDEX" "$STATE/anchors/$newer/INDEX.sig" "$FAKE_HOST/$newer/$ARCH/"
+    cp -R "$STATE/anchors/$newer" "$STATE/anchors/$older"
+    cp -R "$FAKE_HOST/$newer" "$FAKE_HOST/$older"
+    echo "v$newer.0 2030-01-01T00:00:00+00:00" >"$SCRATCH/tags"
+    local before after
+    before=$(header_field "$FAKE_HOST/$older/$ARCH/INDEX" serial)
+    rmdir "$STATE/lock"
+    SUPPORT_NOW=2030-01-30T00:00:00+00:00
+    do_resign >"$out" || { cat "$out"; die "dry run failed: resign a day before the limit"; }
+    after=$(header_field "$FAKE_HOST/$older/$ARCH/INDEX" serial)
+    [ "$after" != "$before" ] || { cat "$out"; die "dry run failed: a supported series was left out"; }
+    log "dry run: a day before the limit $older is signed (serial $after)"
+    rmdir "$STATE/lock"
+    SUPPORT_NOW=2030-02-01T00:00:00+00:00
+    do_resign >"$out" || { cat "$out"; die "dry run failed: resign a day after the limit"; }
+    [ "$(header_field "$FAKE_HOST/$older/$ARCH/INDEX" serial)" = "$after" ] \
+        || { cat "$out"; die "dry run failed: a series out of support was signed"; }
+    grep -q "resign $older left out: out of support since 2030-01-31 " "$out" \
+        || { cat "$out"; die "dry run failed: the series left out is not named"; }
+    grep -q "resign $newer serial " "$out" || { cat "$out"; die "dry run failed: the newest series was not signed"; }
+    grep "resign $older left out" "$out"
+    SUPPORT_NOW=
 }
 
 # --- main ------------------------------------------------------------------------

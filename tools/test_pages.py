@@ -336,6 +336,18 @@ class Branch(unittest.TestCase):
         # On 02.12 the windows of 0.3 (to 14.12) and 0.4 (to 16.12) are still open by this rule.
         self.assertEqual(pages.supported(["0.3", "0.4", "0.5", "0.6"], site, day(12, 2)), ["0.3", "0.4", "0.5", "0.6"])
 
+    def test_the_tags_of_a_checkout_give_the_dates_and_what_is_left_out_is_named(self):
+        tags = "v0.8.0 2026-12-13T05:11:40+01:00\nv0.9.0 2026-12-20T21:37:55+01:00\nv0.10.0 2026-12-24T17:45:42+01:00\n"
+        listing = pages.tag_releases(tags)
+        series = ["0.10", "0.8", "0.9"]
+        at = datetime.datetime.fromisoformat
+        self.assertEqual(pages.left_out(series, listing, at("2027-01-19T21:00:00+01:00")), {})
+        out = pages.left_out(series, listing, at("2027-01-19T22:00:00+01:00"))
+        self.assertEqual({k: (since.date().isoformat(), successor) for k, (since, successor) in out.items()},
+                         {"0.8": ("2027-01-19", "0.9")})
+        out = pages.left_out(series, listing, at("2027-06-01T00:00:00+00:00"))
+        self.assertEqual(sorted(out), ["0.8", "0.9"])
+
     def test_the_opening_of_a_series_is_its_earliest_final_release_that_is_published(self):
         now = datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)
         # No v0.6.0 at all: the series opened through v0.6.1.

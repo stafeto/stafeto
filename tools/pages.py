@@ -28,6 +28,8 @@ of stafeto/packages.
   check-addresses every address of the index answers with the size it says
   publish         the index of a release, signed again with a serial above the
                   one on the pages, into the branch
+  supported       which of the series named get a weekly signature, by the dates of the tags
+                  of a checkout: the rule of `weekly`, for tools/sign/stafeto-sign
   weekly          the supported series of series.txt signed again, in one commit;
                   a series out of support leaves series.txt (the policy of
                   `supported`: the newest series, and each older one for 30 days
@@ -552,6 +554,22 @@ def supported(series: list[str], releases: list[dict], now: datetime.datetime) -
     return sorted(kept, key=series_key)
 
 
+def tag_releases(text: str) -> list[dict]:
+    """The tags of a checkout in the shape `opened_at` reads: a line `v<version> <date>` each,
+    as `git for-each-ref --format='%(refname:short) %(creatordate:iso-strict)'` writes them."""
+    return [{"tag_name": tag, "published_at": date}
+            for tag, date in (line.split() for line in text.splitlines() if line.strip())]
+
+
+def left_out(series: list[str], releases: list[dict], now: datetime.datetime) -> dict[str, tuple[datetime.datetime, str]]:
+    """The series `supported` leaves out, each with the moment its support ended and the
+    successor whose opening set that moment."""
+    ordered = sorted(set(series), key=series_key)
+    kept = supported(ordered, releases, now)
+    return {older: (opened_at(successor, releases) + datetime.timedelta(days=SUPPORT_DAYS), successor)
+            for older, successor in zip(ordered, ordered[1:]) if older not in kept}
+
+
 def weekly(pages: Path, revoked: Path, command: str, push: bool, releases: list[dict], anchors: Path,
            now: datetime.datetime | None = None, get=download) -> dict[str, int]:
     everything = listed(pages)
@@ -616,6 +634,10 @@ def main() -> None:
     d.add_argument("--releases", type=Path, required=True)
     n = steps.add_parser("new-files")
     n.add_argument("--dir", type=Path, required=True)
+    s = steps.add_parser("supported")
+    s.add_argument("--series", nargs="+", required=True)
+    s.add_argument("--tags", type=Path, required=True)
+    s.add_argument("--now", help="ISO 8601 with its offset, for a test")
     c = steps.add_parser("check-addresses")
     c.add_argument("--index", type=Path, required=True)
     for name in ("publish", "weekly"):
@@ -635,6 +657,16 @@ def main() -> None:
         go, reason = gate(args.event, args.prerelease, args.tag, args.assets.split(), fetch_text, recorded_series(args.tree))
         print(f"pages: {reason}", file=sys.stderr)
         print(f"go={'true' if go else 'false'}")
+    elif args.step == "supported":
+        now = datetime.datetime.fromisoformat(args.now) if args.now else datetime.datetime.now(datetime.timezone.utc)
+        releases = tag_releases(args.tags.read_text())
+        out = left_out(args.series, releases, now)
+        for series in sorted(set(args.series), key=series_key):
+            if series in out:
+                since, successor = out[series]
+                print(f"out {series} {since:%Y-%m-%d} {successor}")
+            else:
+                print(f"keep {series}")
     elif args.step == "gate-tag":
         try:
             release = json.loads(args.release.read_text() or "{}")
