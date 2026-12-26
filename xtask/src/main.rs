@@ -20262,6 +20262,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-hasher-below-programs",
     "layerd/break-layerd-lend-off",
     "layerd/probe-lend",
+    "layerd/probe-waits",
+    "layerd/break-layerd-commit-long",
     "datafsd/wake-stats",
     "datafsd/break-datafs-worker-at-programs",
     "layerd/break-layerd-whiteout",

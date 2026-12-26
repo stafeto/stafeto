@@ -198,6 +198,7 @@ feature datafsd/break-datafs-worker-at-programs
 feature dynlink/break-relocate-readonly
 feature gdbproto/break-gdb-page
 feature kboot/break-fdt-value-bounds
+feature layerd/break-layerd-commit-long
 feature layerd/break-layerd-freeze-waits-seal
 feature layerd/break-layerd-hasher-below-programs
 feature layerd/break-layerd-lend-off

@@ -214,6 +214,10 @@ pub const WRITERS_PAUSES_MS: [u64; 6] = [2, 4, 8, 16, 32, 64];
 /// there are any.
 fn writers_left<B: Bulk>(bulk: &mut B, root: &[u8]) -> R<u32> {
     let mut left = bulk.writers(root)?;
+    // The deliberate break: the commit holds the lock 2.5 s longer (`cargo xtask layer-load breaks`).
+    if cfg!(feature = "break-layerd-commit-long") {
+        bulk.pause(2_500);
+    }
     for ms in WRITERS_PAUSES_MS {
         // The deliberate break: a short write that has not closed yet refuses the order.
         if left == 0 || cfg!(feature = "break-layerd-writers-at-once") {

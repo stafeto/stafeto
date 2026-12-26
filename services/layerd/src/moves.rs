@@ -14,6 +14,10 @@ use rt::fs::Files;
 use rt::handle::{Channel, Memory, Timer};
 use rt::{Handle, sys};
 
+/// The pauses before WRITERS is asked again, summed since the loop last printed them (milliseconds).
+#[cfg(feature = "hold-lines")]
+pub static PAUSED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The calls of a thread: the sessions, the window, and the two cells of the window.
 pub struct Moves {
     /// The session with the RAM file service (None for the hasher, which reads no lower file).
@@ -164,6 +168,8 @@ impl Bulk for Moves {
         if sys::timer_set(timer, due).is_err() {
             return;
         }
+        #[cfg(feature = "hold-lines")]
+        PAUSED_MS.fetch_add(ms as u32, core::sync::atomic::Ordering::Relaxed);
         // A kick of the loop that comes meanwhile is not lost: the thread looks at the orders before
         // it waits again.
         while sys::clock_now().unwrap_or(due) < due {
