@@ -223,7 +223,7 @@ extern "C" fn relay_console_poll(
     reader.poll(page, &anchor, |ms, _source, text| {
         offer(context, ms, text.as_ptr(), text.len()) != 0
     });
-    state().terminal = page.terminal();
+    state().terminal = reader.terminal(page);
 }
 
 /// The counters of the reader: lines lost (overwritten before they were read, or torn while read),

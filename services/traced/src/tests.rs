@@ -256,14 +256,14 @@ fn calls_in_the_rings_arrive_as_spans_with_parents() {
     // A span is a call of thread 5 on thread 9: the numbers of the threads and the names of
     // their programs, no more.
     let allowed = [
-        "caller.thread",
-        "callee.thread",
-        "thread",
+        "stafeto.caller.thread",
+        "stafeto.callee.thread",
+        "stafeto.thread",
         "process.executable.name",
         "callee.process.executable.name",
-        "process.serial",
-        "caller.process.serial",
-        "callee.process.serial",
+        "stafeto.process.serial",
+        "stafeto.caller.process.serial",
+        "stafeto.callee.process.serial",
     ];
     for s in &r.spans {
         assert!(
@@ -407,9 +407,9 @@ fn each_span_carries_the_name_of_the_program_of_its_thread() {
                 _ => None,
             })
         };
-        assert_eq!(int(call, "caller.process.serial"), Some(1));
-        assert_eq!(int(call, "callee.process.serial"), Some(2));
-        assert_eq!(int(serve, "process.serial"), Some(2));
+        assert_eq!(int(call, "stafeto.caller.process.serial"), Some(1));
+        assert_eq!(int(call, "stafeto.callee.process.serial"), Some(2));
+        assert_eq!(int(serve, "stafeto.process.serial"), Some(2));
     }
     assert_eq!(live.names.unnamed(), 0, "{}", live.line());
 }
