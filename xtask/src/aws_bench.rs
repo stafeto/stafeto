@@ -2817,13 +2817,21 @@ mod tests {
         ];
         let w = allowance_warnings(&meta, std::slice::from_ref(&r));
         assert_eq!(w.len(), 1);
-        assert!(w[0].ends_with("(client.bw_in_allowance_exceeded +12)"), "{}", w[0]);
+        assert!(
+            w[0].ends_with("(client.bw_in_allowance_exceeded +12)"),
+            "{}",
+            w[0]
+        );
         // The smaller baseline of the two types counts, and the ceiling is part of the load.
         r.ena = Vec::new();
         meta.client = "c6g.xlarge".into();
         let w = allowance_warnings(&meta, std::slice::from_ref(&r));
         assert_eq!(w.len(), 1);
-        assert!(w[0].contains("about 3.0 Gbit/s") && w[0].contains("c6g.xlarge"), "{}", w[0]);
+        assert!(
+            w[0].contains("about 3.0 Gbit/s") && w[0].contains("c6g.xlarge"),
+            "{}",
+            w[0]
+        );
     }
 
     #[test]

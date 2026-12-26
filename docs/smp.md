@@ -329,7 +329,7 @@ All runs were in `eu-central-1` on Graviton2, with one thread on each core. The 
 | 25 December | c6gn.2xlarge, 8 | the one-hour storm on `OBJ` (`--obj-soak`) | passed | #786 |
 | 26 December | c6g.2xlarge, 4 | `smp-check --measure` and a 10-minute storm | passed | #1283 |
 | 26 December | c6g.large, 1 and 2 | `nginx-fast` and nginx beside Linux nginx | measured | #1283 |
-| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes | #1283 |
+| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes, at a load above the network baseline of the type ([performance.md](performance.md#network-baseline)) | #1283 |
 
 The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and 32 run under emulation only), the web server beside Linux on 8 CPUs, a rate of message passing beside Linux, the wait for `OBJ` under a web load, and the break of the barrier of the idle switch (#786).
 
