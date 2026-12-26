@@ -24,6 +24,9 @@ rustflags = [
     "-C", "link-arg=-znorelro",
     # Erratum 835769, as above.
     "-C", "target-feature=+fix-cortex-a53-835769",
+    # ChaCha20 of the VPN service uses the NEON code of its crate, which the crate takes only on
+    # this word. Every program builds with NEON and the kernel switches its registers already.
+    "--cfg", "chacha20_force_neon",
 ]
 
 # Host tests on Linux: the crates that link rt carry its `_start` (the
