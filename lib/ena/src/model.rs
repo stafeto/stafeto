@@ -955,12 +955,13 @@ impl Inner {
             return adm::ILLEGAL_PARAMETER;
         }
         // A device with vectors makes no queue before MSI-X is on and its function mask is
-        // clear. This is the order of the BSD driver, and a device may hold a driver to it.
-        if self.vectors[1].is_some() && (!self.msix_on || self.msix_fm) {
+        // clear (the order of the BSD driver, which a device may hold a driver to), and none
+        // without interrupt mode (seen on a c6gn).
+        let interrupt = cmd[adm::CQ_CAPS_1] & adm::CQ_INTERRUPT_MODE != 0;
+        if self.vectors[1].is_some() && (!self.msix_on || self.msix_fm || !interrupt) {
             return adm::UNKNOWN_ERROR;
         }
         self.check_pa(base, "a completion queue");
-        let interrupt = cmd[adm::CQ_CAPS_1] & adm::CQ_INTERRUPT_MODE != 0;
         let vector = u32::from_le_bytes(
             cmd[adm::CQ_MSIX_VECTOR..adm::CQ_MSIX_VECTOR + 4]
                 .try_into()

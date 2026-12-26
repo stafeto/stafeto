@@ -1524,7 +1524,7 @@ impl<P: Platform> Ena<P> {
             Stage::ZeroIo { at: at + 1 }
         } else if self.has_vectors() {
             // The function has MSI-X enabled and its table filled before the first queue is
-            // made, as the vendor's BSD driver does: a c6gn refuses a queue otherwise.
+            // made, as the vendor's BSD driver does.
             Stage::Msix { at: 0 }
         } else {
             Stage::Queues { at: 0 }
@@ -1538,6 +1538,9 @@ impl<P: Platform> Ena<P> {
         let Some(command) = self.command else {
             let pa = |off: usize| self.region.pa + off as u64;
             // MSI-X is on by now when there are vectors (`Stage::Msix` comes first).
+            // A c6gn needs the interrupt mode of the send queue: it refused that queue without
+            // it (admin status 6), with MSI-X on or off, and took both queues in interrupt mode
+            // before MSI-X was on too.
             let msi = self.has_vectors() && self.p.msi(1).is_some();
             match at {
                 0 | 1 => {
