@@ -12,6 +12,7 @@
 //! layouts <64 hex>
 //! loader <64 hex>
 //! protocols <64 hex>
+//! numbers <64 hex>
 //! ```
 //!
 //! Each part is the SHA-256 of sorted lines, which `abi --explain` writes to
@@ -24,7 +25,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const PARTS: [&str; 4] = ["libc", "layouts", "loader", "protocols"];
+pub const PARTS: [&str; 5] = ["libc", "layouts", "loader", "protocols", "numbers"];
 const ROW: usize = 56;
 const NAME: usize = 48;
 
@@ -43,12 +44,12 @@ impl State {
     }
 }
 
-/// The lines of the four parts.
+/// The lines of the five parts.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Parts(pub [Vec<String>; 4]);
+pub struct Parts(pub [Vec<String>; 5]);
 
 impl Parts {
-    pub fn digests(&self) -> [String; 4] {
+    pub fn digests(&self) -> [String; 5] {
         std::array::from_fn(|i| digest(&self.0[i]))
     }
 }
@@ -65,7 +66,7 @@ pub fn digest(lines: &[String]) -> String {
 pub struct File {
     pub series: String,
     pub state: State,
-    pub digests: [String; 4],
+    pub digests: [String; 5],
 }
 
 impl File {
@@ -101,7 +102,7 @@ impl File {
             "frozen" => State::Frozen,
             _ => return Err(bad(3, "the state is open or frozen")),
         };
-        let mut digests: [String; 4] = Default::default();
+        let mut digests: [String; 5] = Default::default();
         for (i, name) in PARTS.iter().enumerate() {
             let d = next(4 + i, name)?;
             if d.len() != 64 || !d.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
@@ -110,7 +111,7 @@ impl File {
             digests[i] = d;
         }
         if lines.next().is_some() {
-            return Err(bad(8, "nothing follows the four parts"));
+            return Err(bad(9, "nothing follows the five parts"));
         }
         Ok(File {
             series,
@@ -139,7 +140,7 @@ pub struct Outcome {
     pub notes: Vec<String>,
 }
 
-fn changed(old: &File, now: &[String; 4]) -> Vec<&'static str> {
+fn changed(old: &File, now: &[String; 5]) -> Vec<&'static str> {
     PARTS
         .iter()
         .zip(old.digests.iter().zip(now))
@@ -158,7 +159,7 @@ fn next_minor(series: &str) -> String {
 /// the series of the version of the workspace and the mode.
 pub fn decide(
     old: Option<&File>,
-    now: &[String; 4],
+    now: &[String; 5],
     series: &str,
     mode: Mode,
     release: bool,
@@ -481,8 +482,16 @@ fn compute(tree: &Path) -> Result<Parts, String> {
         "-p",
         "posix-crt",
     ]))?;
-    let protocols = protocol_lines(&proto_crates(&tree_text, tree))?;
-    Ok(Parts([libc_part, layouts, loader_lines(), protocols]))
+    let crates = proto_crates(&tree_text, tree);
+    let protocols = protocol_lines(&crates)?;
+    let numbers = crate::abi_numbers::numbers_lines(tree, &crates)?;
+    Ok(Parts([
+        libc_part,
+        layouts,
+        loader_lines(),
+        protocols,
+        numbers,
+    ]))
 }
 
 /// The features of posix-crt that libc.so is built with, as the `-F` list of
@@ -532,6 +541,35 @@ pub fn line_diff(before: &[String], after: &[String]) -> Vec<String> {
     let mut out: Vec<String> = a.difference(&b).map(|l| format!("- {l}")).collect();
     out.extend(b.difference(&a).map(|l| format!("+ {l}")));
     out
+}
+
+/// `packages/methods.txt`: `--update` writes it once no protocol's methods changed under the
+/// version it records; `--check` and `--freeze` want it to be that of the sources.
+fn methods_record(tree: &Path, mode: Mode) -> Result<(), String> {
+    let now = crate::abi_numbers::methods_of(tree)?;
+    let path = crate::abi_numbers::file_path(tree);
+    let old = match std::fs::read_to_string(&path) {
+        Ok(text) => crate::abi_numbers::parse(&text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let faults = crate::abi_numbers::unraised(&old, &now);
+    if !faults.is_empty() {
+        return Err(format!("abi: {}", faults.join("; ")));
+    }
+    if old == now {
+        return Ok(());
+    }
+    if mode != Mode::Update {
+        return Err(
+            "abi: packages/methods.txt is not that of the sources; run cargo xtask abi --update"
+                .into(),
+        );
+    }
+    std::fs::write(&path, crate::abi_numbers::render(&now))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("abi: {} written", path.display());
+    Ok(())
 }
 
 /// `cargo xtask abi [--check|--update|--freeze|--explain] [--release] [--no-build]`.
@@ -620,6 +658,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
     }
     let outcome = outcome?;
+    methods_record(&tree, mode)?;
     for n in &outcome.notes {
         println!("{n}");
     }
@@ -639,11 +678,11 @@ mod tests {
         s.iter().map(|x| x.to_string()).collect()
     }
 
-    fn digests(tag: &str) -> [String; 4] {
+    fn digests(tag: &str) -> [String; 5] {
         std::array::from_fn(|i| digest(&lines(&[tag, PARTS[i]])))
     }
 
-    fn file(series: &str, state: State, d: &[String; 4]) -> File {
+    fn file(series: &str, state: State, d: &[String; 5]) -> File {
         File {
             series: series.into(),
             state,
@@ -678,7 +717,7 @@ mod tests {
         let old = file("0.3", State::Open, &digests("a"));
         let out = decide(Some(&old), &digests("b"), "0.3", Mode::Check, false).unwrap();
         assert!(out.write.is_none());
-        assert!(out.notes[0].contains("libc, layouts, loader, protocols changed"));
+        assert!(out.notes[0].contains("libc, layouts, loader, protocols, numbers changed"));
         let same = decide(Some(&old), &digests("a"), "0.3", Mode::Check, false).unwrap();
         assert!(same.notes[0].contains("no change"));
         // One part only is named.

@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 68] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 70] = [
     (
         "pci",
         "break-measure-console",
@@ -98,6 +98,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 68] = [
         "break-llq-no-wmb",
         "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
         "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-conf-unknown-skipped",
+        "config::tests::an_unknown_key_needs_the_mark_to_be_passed_over",
+        "called `Result::unwrap_err()` on an `Ok` value",
+    ),
+    (
+        "netd",
+        "break-conf-dash-restricts",
+        "config::tests::a_restriction_takes_no_mark",
+        "called `Result::unwrap_err()` on an `Ok` value",
     ),
     (
         "netd",

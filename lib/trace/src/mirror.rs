@@ -123,9 +123,34 @@ pub struct Reader {
     pub lost: u64,
     pub malformed: u64,
     pub refused: u64,
+    /// The generation whose terminal bytes `terminal_now` counts, that count, and the sum of
+    /// the generations before it.
+    terminal_generation: u64,
+    terminal_now: u64,
+    terminal_before: u64,
 }
 
 impl Reader {
+    /// The bytes of terminal output counted since the reader began. The page counts from 0
+    /// again after a restart of the console driver; this sum never falls.
+    pub fn terminal(&mut self, page: &Page) -> u64 {
+        let generation = page.generation.load(SeqCst);
+        let bytes = page.terminal();
+        if generation != 0
+            && page.version.load(SeqCst) == VERSION
+            && generation == page.generation.load(SeqCst)
+        {
+            if self.terminal_generation != generation {
+                self.terminal_before = self.terminal_before.saturating_add(self.terminal_now);
+                self.terminal_now = 0;
+                self.terminal_generation = generation;
+            }
+            // A restart under way empties the count before it names the new generation.
+            self.terminal_now = self.terminal_now.max(bytes);
+        }
+        self.terminal_before.saturating_add(self.terminal_now)
+    }
+
     /// Poll at most one ring. The callback receives a private copy and Unix milliseconds.
     pub fn poll(
         &mut self,
@@ -256,4 +281,21 @@ fn overwrite_and_restart() {
         true
     });
     assert_eq!(n, 2);
+}
+
+#[test]
+fn terminal_bytes_add_up_over_restarts_of_the_console_driver() {
+    // SAFETY: Page contains only atomic integers.
+    let page: Page = unsafe { core::mem::zeroed() };
+    let mut reader = Reader::default();
+    assert_eq!(reader.terminal(&page), 0);
+    page.start(0);
+    page.skip(7);
+    assert_eq!(reader.terminal(&page), 7);
+    page.skip(3);
+    assert_eq!(reader.terminal(&page), 10);
+    page.start(1);
+    assert_eq!(reader.terminal(&page), 10);
+    page.skip(4);
+    assert_eq!(reader.terminal(&page), 14);
 }

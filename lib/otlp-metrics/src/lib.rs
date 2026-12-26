@@ -191,6 +191,9 @@ pub struct State {
     services_start: Start,
     volume_start: Start,
     volume_last: [u64; 4],
+    /// When the reporter started, on the monotonic clock: the start of its own counters.
+    own_since: u64,
+    own_start: Start,
 }
 
 impl State {
@@ -215,7 +218,17 @@ impl State {
             unix_ns: 0,
         },
         volume_last: [0; 4],
+        own_since: 0,
+        own_start: Start {
+            instance: 0,
+            unix_ns: 0,
+        },
     };
+
+    /// The reporter started at `mono_ns`; said once, before the first report.
+    pub fn started(&mut self, mono_ns: u64) {
+        self.own_since = mono_ns;
+    }
 }
 
 /// The value of a cumulative series: never below the one sent before.
@@ -624,6 +637,7 @@ pub fn encode(
     };
     // What is kept changes only with a request that fits.
     let mut next = *state;
+    let own_start = next.own_start.of(next.own_since, now).0;
     // ResourceMetrics: resource = 1 { attributes = 1 }, scope_metrics = 2 { scope = 1 { name =
     // 1 }, metrics = 2 }.
     request.message(1, |rm| {
@@ -641,9 +655,14 @@ pub fn encode(
         });
         rm.message(2, |scope| {
             scope.message(1, |s| s.bytes(1, b"cwrelay"));
-            for (name, &value) in names::OWN.iter().zip(own) {
-                metric(scope, (name, ""), Kind::Gauge, now.unix_ns, |p| {
-                    p.point(0, Value::Int(value), &[]);
+            for (&(name, unit, counter), &value) in names::OWN.iter().zip(own) {
+                let (kind, start) = if counter {
+                    (Kind::Counter, own_start)
+                } else {
+                    (Kind::Gauge, 0)
+                };
+                metric(scope, (name, unit), kind, now.unix_ns, |p| {
+                    p.point(start, Value::Int(value), &[]);
                 });
             }
             system(scope, &mut next, now, snapshot);

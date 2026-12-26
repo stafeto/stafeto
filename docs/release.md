@@ -27,7 +27,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 7. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
 8. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
 
-The weekly signature of every series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
+The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
 
 ## Before the tag
 
@@ -212,8 +212,9 @@ The script unpacks a temporary tree and writes headers and libraries to `target/
 The series is `major.minor` of the version. The packages of a series run on
 every system of that series, so `packages/abi.txt` holds the fingerprint of
 what a package can see: the names `libc.so` exports, the layouts and constants
-of its headers, the constants of the loader and the versions of the protocols
-of the POSIX layer. `cargo xtask abi --check` runs in the job `pkg` of `ci`
+of its headers, the constants of the loader, the versions of the protocols
+of the POSIX layer, and the numbers and records of the kernel and of those
+protocols. `cargo xtask abi --check` runs in the job `pkg` of `ci`
 and in `release-build`; from series 0.10 on it also compares the layouts and
 constants of the headers with those of musl 1.2.5 for aarch64
 (`docs/packages.md`). Its file has the state `open` (the series is not
@@ -251,7 +252,9 @@ A series is supported while its index gets the weekly signature (below). The rul
   the roadmap), as in "Versions". A change of the ABI that no goal needs stays in
   `0.N.0-pre.K` while the series is `open`; the series is frozen at `0.N.0` and not before.
 
-The weekly job applies the rule: `tools/pages.py weekly` signs the supported series, writes
+The signer on the Mac applies the same rule to the series it holds an anchor for, with the dates of the
+tags (`docs/release-local.md`, "The weekly signature"). For the pages of GitHub the weekly job applies
+it: `tools/pages.py weekly` signs the supported series, writes
 `series.txt` again without the others, in numeric order (0.9 before 0.10), and names them in
 the message of its commit (`resign 0.5: serial 16, 0.6: serial 17; out of support: 0.3, 0.4`).
 The list of revocations still goes into every series directory on the pages, the ones out of

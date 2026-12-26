@@ -205,7 +205,9 @@ fn run(state: &mut State, at: u64, s: &Snapshot) -> Vec<u8> {
 
 #[test]
 fn names_units_kinds_labels_and_starts() {
-    let body = run(&mut State::default(), 100 * SECOND, &snapshot(2));
+    let mut state = State::default();
+    state.started(30 * SECOND);
+    let body = run(&mut state, 100 * SECOND, &snapshot(2));
     let got = series(&body);
     let boot = 1_700_000_000 * SECOND;
     let check = |key: &str, unit: &str, kind: &str, start: u64, value: f64| {
@@ -341,7 +343,15 @@ fn names_units_kinds_labels_and_starts() {
             bytes,
         );
     }
-    check("cwrelay.source_errors{}", "", "gauge", 0, 14.0);
+    // The reporter's own: a gauge has no start, a counter has that of the reporter.
+    for (i, &(name, unit, counter)) in names::OWN.iter().enumerate() {
+        let (kind, start) = if counter {
+            ("counter", boot + 30 * SECOND)
+        } else {
+            ("gauge", 0)
+        };
+        check(&format!("{name}{{}}"), unit, kind, start, i as f64);
+    }
     // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections, 1 of the flows, 4 of the services and 7 of the data volume.
     assert_eq!(got.len(), 52);
     let rm = inner(&body, 1).remove(0);

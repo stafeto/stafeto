@@ -297,7 +297,7 @@ impl Tool {
         ));
         let text = core::str::from_utf8(&data).map_err(|_| format!("pkg: {}: not text", r.name))?;
         let index =
-            Index::parse(text).map_err(|_| format!("pkg: {}: not a valid index", r.name))?;
+            Index::parse(text).map_err(|e| format!("pkg: {}: not a valid index: {e}", r.name))?;
         let candidates: Vec<Candidate> = index
             .entries()
             .filter_map(|e| Candidate::new(&r.name, &e))
