@@ -694,14 +694,21 @@ link programs (for a package with programs) and `build-depends <name>
   file and every other byte of the image is as it was.
 - `cargo xtask abi [--check|--update|--freeze|--explain] [--release]` keeps the
   fingerprint of the ABI in `packages/abi.txt` (`format 1`, `series`, `state`
-  and four SHA-256 sums). `libc` is the names `libc.so` exports (the size too
+  and five SHA-256 sums). `libc` is the names `libc.so` exports (the size too
   for the objects of data); `layouts` the table that `tools/abi-layouts.c`
   writes when it is compiled for aarch64 with the headers of `libc.so` (sizes,
   alignments, offsets, the values of the constants programs read, and
   `<stafeto/display.h>` and `<stafeto/fast.h>`); `loader` the constants of
   `proto/loader`; `protocols` the `VERSION` of each crate of `proto/` the POSIX
   layer uses and the [system thread limit](smp.md) `abi::SYSTEM_THREADS`
-  that bounds concurrent network callers. `--explain` writes the lines of each part to `target/abi/`. In a
+  that bounds concurrent network callers; `numbers` the public constants,
+  enums and structures of `lib/abi` and of those protocol crates, read from
+  their sources, and the functions of `lib/abi` that lay a record out in
+  registers, so that a number of the kernel, a method number, a moved field
+  and a new layout version of a page each change it. `packages/methods.txt`
+  records the methods of every protocol under its `VERSION`: `--update`
+  refuses a set of methods that changed under the version it has, and a test
+  of xtask holds the file to the sources. `--explain` writes the lines of each part to `target/abi/`. In a
   series that is `open` a change is printed and passes; after `--freeze` a
   change in the series of the version of the workspace fails the check with
   the part named, and the cure is the next minor version and `--update`. A

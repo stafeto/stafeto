@@ -58,6 +58,7 @@ mod service_sample;
 mod wfd_lock_tests;
 
 mod abi_fingerprint;
+mod abi_numbers;
 mod armed;
 mod aws;
 mod aws_otel;
