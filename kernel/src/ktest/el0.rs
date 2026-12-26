@@ -276,6 +276,13 @@ struct El0Test {
 }
 
 const EL0_TESTS: &[El0Test] = &[
+    // First in the list: with `break-wait-top-bit` a later test may wait for
+    // the highest CPU for good.
+    El0Test {
+        name: "a_wait_for_the_highest_cpu_alone_is_reached",
+        start: start_wait_highest,
+        done: done_wait_highest,
+    },
     El0Test {
         name: "suspended_fast_receiver_stays_before_el0",
         start: start_suspended_fast_receiver,
@@ -505,11 +512,6 @@ const EL0_TESTS: &[El0Test] = &[
         name: "a_spent_thread_of_another_cpu_that_ends_is_heard",
         start: start_exit_remote,
         done: done_exit_remote,
-    },
-    El0Test {
-        name: "a_wait_for_the_highest_cpu_alone_is_reached",
-        start: start_wait_highest,
-        done: done_wait_highest,
     },
     El0Test {
         name: "log_wake_a_writer_on_another_cpu_loses_no_wake",

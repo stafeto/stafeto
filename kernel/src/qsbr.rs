@@ -454,6 +454,11 @@ fn ring_in(cpus: u32, epoch: u64) {
     let all = cfg!(feature = "break-debug-kick-all");
     let me = cpu::this().index();
     for other in bits(cpus) {
+        // The feature `break-wait-top-bit` is the negative build: the last
+        // CPU the kernel takes is never rung for a wait.
+        if cfg!(feature = "break-wait-top-bit") && other == crate::arch::cpu::MAX_CPUS - 1 {
+            continue;
+        }
         if other != me && (all || !GRACE.cpu_passed(other, epoch)) {
             #[cfg(feature = "ktest")]
             counts::RINGS[other].fetch_add(1, Relaxed);

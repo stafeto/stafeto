@@ -169,6 +169,7 @@ break-reclaim-spaces = []
 # over a set of CPUs drops the highest one (`cargo xtask smp-32`).
 break-redist-window = ["kboot/break-redist-window"]
 break-cpu-top-bit = ["kcore/break-cpu-top-bit"]
+break-wait-top-bit = []
 break-unmap-local = ["karch/break-unmap-local"]
 # Every CPU writes lines at once, with and without a device window over the console's
 # port, and the machine powers off (xtask smp-console).

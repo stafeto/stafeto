@@ -106,8 +106,12 @@ request, and the board (stage 7) gives it.
 
 Real-time bounds are stated for up to 4 CPUs. The kernel takes 32, and past 4
 it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
-is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). Each hold of
-`OBJ` is judged against `OBJ_HOLD_MAX` at 32 CPUs.
+is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). 32 CPUs are
+checked under emulation alone. The gate that judges each hold of `OBJ` against
+`OBJ_HOLD_MAX` measures on one CPU. No hold has a term for each CPU but the
+reclaim of a space and the walk of a waiting STOP over its CPUs, and with 32
+CPUs marked, measured once on 2026-12-25 with a patched kernel, the longest
+hold was 3,860 instructions.
 
 Each take of `OBJ` waits for at most the holds of the N - 1 other CPUs, so a
 stretch between two polls for an interrupt that runs C instructions and takes
