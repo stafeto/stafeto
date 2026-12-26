@@ -12,8 +12,11 @@
 //!   library, a breakpoint, continue, steps, memory and registers, detach;
 //!   Ctrl-C stops the running program; a gdb that is killed leaves it running
 //!   and no `gdbstub`; last, Ctrl-C stops a loop that makes no system call.
-//! - `ends`: a line that goes silent, a program of five threads, and a program
-//!   that calls `exec` under the debugger.
+//! - `ends`, on two CPUs: a line that goes silent, a program of five threads
+//!   on one CPU and on two, two debuggers at work at once, a fault of an
+//!   attached program and a program that calls `exec` under the debugger.
+//!   After them the case of two CPUs runs on a `gdbstub` that resumes every
+//!   thread where one was asked, and has to fail.
 //! - `lldb`: the session with lldb (`STAFETO_LLDB`, or `lldb`) on the program
 //!   of five threads, through a local port.
 //! - `start`: `gdbstub -- PROGRAM`: the program stands at its first
@@ -28,10 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::debug_image::{IMAGE, programs};
+use crate::debug_image::{IMAGE, PROGRAM, programs};
 use crate::net_ssh::{Client, run_for, run_key};
 use crate::qemu::{self, Forward, Proto};
-use crate::{BOOT_PROFILE, BOOT_TIMEOUT, SERVICES_STARTED, build_boot_image};
+use crate::{BOOT_PROFILE, BOOT_TIMEOUT, ImageProgram, SERVICES_STARTED, build_boot_image};
 
 /// The program under the debugger: it computes, writes `/tmp/tick` and naps
 /// for a second in a `read` of a pipe nothing writes to, so that the logins
@@ -363,7 +366,145 @@ fn ends_part(run: &mut qemu::Run, client: &Client, key: &Path, gdb: &Path) -> Re
     lost_line(run, client, key, &pid)?;
     said(client, key, &format!("kill {pid}"))?;
     threads(client, key, gdb)?;
+    spread(client, key, gdb)?;
+    two_debuggers(client, key, gdb)?;
+    fault(client, key, gdb)?;
     exec(client, key, gdb)
+}
+
+/// Starts `debug-target MODE` as the superuser and waits until it is ready.
+fn target_in(client: &Client, key: &Path, mode: &str, name: &str) -> Result<String, String> {
+    let pid = said(
+        client,
+        key,
+        &format!("doas sh -c 'debug-target {mode} >/tmp/{name} 2>&1 </dev/null & echo $!'"),
+    )?
+    .trim()
+    .to_owned();
+    said(
+        client,
+        key,
+        &format!(
+            "i=0; until grep -q ready /tmp/{name} || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; \
+             grep -q ready /tmp/{name}"
+        ),
+    )?;
+    Ok(pid)
+}
+
+/// The script of a gdb on the `debug-target` that has `pid`, then `body`.
+fn target_script(client: &Client, key: &Path, pid: &str, body: &str) -> String {
+    let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
+    format!(
+        "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
+         file {}\ntarget remote | {}\nset language c\n{body}",
+        program.display(),
+        ssh_line(client, key, &format!("doas gdbstub {pid}")),
+    )
+}
+
+/// What the case of two CPUs says when the other thread was not held.
+const NOT_HELD: &str = "a thread on the other CPU ran while one was stepped";
+
+/// The threads of a program on two CPUs: all stand at a stop, one is stepped
+/// with the other held, and both run again.
+fn spread(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let pid = target_in(client, key, "spread", "spread")?;
+    let counts = "set $a = *(long *)&A_COUNT\nset $b = *(long *)&B_COUNT\n";
+    let body = format!(
+        "info threads\nprintf \"cpus %d %d\\n\", *(int *)&A_CPU, *(int *)&B_CPU\n\
+         set var *(int *)&GO = 1\ntbreak lap_a\ncontinue\ntbreak lap_b\ncontinue\n\
+         {counts}shell sleep 1\n\
+         printf \"all held %d\\n\", *(long *)&A_COUNT == $a && *(long *)&B_COUNT == $b\n\
+         set scheduler-locking on\nstepi\n{counts}tbreak lap_b\ncontinue\n\
+         printf \"others held %d\\n\", *(long *)&A_COUNT == $a\n\
+         printf \"one ran %d\\n\", *(long *)&B_COUNT > $b\n\
+         set scheduler-locking off\nset $a = *(long *)&A_COUNT\ntbreak lap_a\ncontinue\n\
+         printf \"resumed %d\\n\", *(long *)&A_COUNT > $a\ndetach\n"
+    );
+    let script = target_script(client, key, &pid, &body);
+    let text = Gdb::start(gdb, &client.dir, "spread", &script)?.end()?;
+    said(client, key, &format!("doas kill {pid}"))?;
+    in_order(&text, &["5    Thread", "cpus 0 1", "all held 1"])?;
+    if !text.contains("others held 1") {
+        return Err(format!("{NOT_HELD}: {text}"));
+    }
+    in_order(
+        &text,
+        &["others held 1", "one ran 1", "resumed 1", "detached]"],
+    )?;
+    println!(
+        "debug-probe: threads on two CPUs stop, one is stepped with the other held, both go on"
+    );
+    Ok(())
+}
+
+/// Two debuggers on two programs, both standing at once, each on its own.
+fn two_debuggers(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let pids = [
+        target_in(client, key, "wait", "first")?,
+        target_in(client, key, "wait", "second")?,
+    ];
+    let marks = [
+        client.dir.join("stands-first"),
+        client.dir.join("stands-second"),
+    ];
+    let mut sessions = Vec::new();
+    for (i, pid) in pids.iter().enumerate() {
+        let body = format!(
+            "break short_step\ncontinue\nset var *(int *)&GO = {own}\n\
+             shell touch '{}'; until [ -e '{}' ]; do sleep 1; done\ncontinue\n\
+             printf \"mine %d\\n\", *(int *)&GO\ndelete\ndetach\n",
+            marks[i].display(),
+            marks[1 - i].display(),
+            own = 11 + i,
+        );
+        let script = target_script(client, key, pid, &body);
+        let name = ["first-debugger", "second-debugger"][i];
+        let mut session = Gdb::start(gdb, &client.dir, name, &script)?;
+        // One log in at a time: the server holds two of one address that
+        // have not said who they are.
+        stands(&mut session, &marks[i])?;
+        sessions.push(session);
+    }
+    for (i, session) in sessions.into_iter().enumerate() {
+        let text = session.end()?;
+        let mine = format!("mine {}", 11 + i);
+        in_order(
+            &text,
+            &[
+                "hit Breakpoint 1, ",
+                "hit Breakpoint 1, ",
+                &mine,
+                "detached]",
+            ],
+        )?;
+    }
+    said(client, key, &format!("doas kill {}", pids.join(" ")))?;
+    println!("debug-probe: two debuggers work on two programs at once");
+    Ok(())
+}
+
+/// A fault of a program the debugger joined: gdb has it, with the place, and
+/// the program ends by it.
+fn fault(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let pid = target_in(client, key, "fault", "fault")?;
+    // The second stop is the one before the end by a signal, the third
+    // `continue` lets the process go.
+    let body = "set var *(int *)&GO = 1\ncontinue\nbt 1\ncontinue\ncontinue\n";
+    let script = target_script(client, key, &pid, body);
+    let text = Gdb::start(gdb, &client.dir, "fault", &script)?.end()?;
+    in_order(
+        &text,
+        &[
+            "Program received signal SIGSEGV",
+            "fault_here",
+            "Program received signal SIGSEGV",
+            "Program terminated with signal SIGSEGV",
+        ],
+    )?;
+    println!("debug-probe: a fault of an attached program reaches gdb, with its place");
+    Ok(())
 }
 
 /// The lldb of the host: the file `STAFETO_LLDB` names, or `lldb`.
@@ -1132,7 +1273,6 @@ pub fn command(args: &[String]) -> Result<(), String> {
     }) {
         return Ok(());
     }
-    let machine = &qemu::VIRT;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
@@ -1142,14 +1282,89 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = run_key()?;
-    let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
+    // `ends` has threads on two CPUs.
+    let cpus = if wanted("ends") { 2 } else { 1 };
+    with_guest(
+        &kernel.image,
+        programs(),
+        cpus,
+        &dir,
+        &key,
+        |run, client| {
+            if part == Some("hold") {
+                return hold(client, &key);
+            }
+            if wanted("refusals") {
+                refusals_part(client, &key)?;
+            }
+            if let Some(gdb) = &gdb {
+                if wanted("session") {
+                    session_part(run, client, &key, gdb)?;
+                }
+                if wanted("ends") {
+                    ends_part(run, client, &key, gdb)?;
+                }
+                if wanted("start") {
+                    start_part(client, &key, gdb)?;
+                }
+            }
+            match &lldb {
+                Some(lldb) => lldb_part(run, client, &key, lldb),
+                None => Ok(()),
+            }
+        },
+    )?;
+    match &gdb {
+        Some(gdb) if wanted("ends") => {
+            // Deliberate breakage, caught by the case of two CPUs alone.
+            let ran = with_guest(&kernel.image, step_all(), cpus, &dir, &key, |_, client| {
+                spread(client, &key, gdb)
+            });
+            let caught = crate::caught::probe(ran, "break-gdbstub-step-all", NOT_HELD)?;
+            println!("debug-probe: break-gdbstub-step-all is caught ({caught:.80})");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The programs of the debug image with a `gdbstub` that resumes every thread
+/// where one was asked (`break-gdbstub-step-all`).
+fn step_all() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list = programs().to_vec();
+        for program in &mut list {
+            if program.1 == PROGRAM {
+                program.3 = &["break-gdbstub-step-all"];
+            }
+        }
+        list
+    })
+}
+
+/// Boots the debug image of `programs` on `cpus` CPUs, waits for its SSH
+/// server and runs `talk` on it.
+fn with_guest(
+    kernel: &Path,
+    programs: &'static [ImageProgram],
+    cpus: usize,
+    dir: &Path,
+    key: &Path,
+    talk: impl FnOnce(&mut qemu::Run, &Client) -> Result<(), String>,
+) -> Result<(), String> {
+    let machine = &qemu::VIRT;
+    let image = build_boot_image(IMAGE, programs, BOOT_PROFILE)?;
     let port = crate::net_curl::free_tcp_port()?;
     let client = Client {
         port,
-        dir: dir.clone(),
+        dir: dir.to_owned(),
     };
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(machine, kernel, Some(&image));
     cmd.args(qemu::HEADLESS);
+    if cpus > 1 {
+        cmd.args(["-smp", &cpus.to_string()]);
+    }
     cmd.args(qemu::net_on(
         machine,
         &[Forward {
@@ -1163,28 +1378,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
         run.expect("ssh: host key SHA256:", LOGIN_WITHIN)?;
-        listening(&client, &key)?;
-        if part == Some("hold") {
-            return hold(&client, &key);
-        }
-        if wanted("refusals") {
-            refusals_part(&client, &key)?;
-        }
-        if let Some(gdb) = &gdb {
-            if wanted("session") {
-                session_part(&mut run, &client, &key, gdb)?;
-            }
-            if wanted("ends") {
-                ends_part(&mut run, &client, &key, gdb)?;
-            }
-            if wanted("start") {
-                start_part(&client, &key, gdb)?;
-            }
-        }
-        match &lldb {
-            Some(lldb) => lldb_part(&mut run, &client, &key, lldb),
-            None => Ok(()),
-        }
+        listening(&client, key)?;
+        talk(&mut run, &client)
     })();
     let outcome = run.stop();
     if talked.is_err() {
