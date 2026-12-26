@@ -42,6 +42,10 @@
 
 #include <stafeto/window.h>
 
+/* A hook of probe/libc.so: how many hints to wake a poll this process asked the composition
+ * service for. */
+extern uint32_t stafeto_window_hints_sent(void);
+
 #define CHECK(cond)                                                                    \
     do {                                                                               \
         if (!(cond)) {                                                                 \

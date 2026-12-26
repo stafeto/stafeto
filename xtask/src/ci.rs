@@ -1987,7 +1987,10 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     let mut steps = Vec::new();
     // What the other groups need, built once.
     steps.push(step("build", RELIBC, &[], super::relibc));
-    steps.push(step("build", LIBC_SO, &[RELIBC], super::libc_so));
+    steps.push(step("build", LIBC_SO, &[RELIBC], || {
+        super::libc_so()?;
+        super::libc_names::check()
+    }));
     steps.push(step("build", BASE, &[RELIBC], super::busybox_build));
     steps.push(step("build", ADDONS, &[RELIBC, BASE], super::nano_build));
     steps.push(step(
