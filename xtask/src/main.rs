@@ -10684,8 +10684,8 @@ fn posix_procs_fork_break(
 
 /// `cargo xtask posix-procs deferred-stop-break`: a delivery that defers the
 /// entries and then asks the process service never gets its answer once a
-/// request of an entry is pending; the role deferredstop finds it
-/// (`break-delivery-send-defers`).
+/// request of an entry is pending; in the role deferredstop the counter of
+/// repeated calls stops the child (`break-delivery-send-defers`).
 fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
@@ -10699,8 +10699,8 @@ fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let failed = run.expect_line(
-        "the child to repeat its request for good",
-        |line| line == "posix-procs: deferred stop: the child repeats its request for good",
+        "the counter to stop the child that repeats its request",
+        |line| line == "a call was asked again 1000 times under deferred entries",
         PROCS_TIMEOUT,
     );
     let outcome = run.stop();
