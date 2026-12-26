@@ -105,6 +105,9 @@ pub struct Instance {
     /// The first thread init starts; None for a POSIX process, which the
     /// process service starts.
     thread: Option<Handle<Thread>>,
+    /// The thread that sends the heartbeats, as the first of them named it; the lines of a
+    /// silence read it in place of `thread` when it is here.
+    beats: Option<Handle<Thread>>,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -127,6 +130,7 @@ impl Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
+            beats: None,
             label: spawned.label,
             giver: spawned.giver,
             dma,
@@ -187,6 +191,23 @@ impl Drop for Instance {
         if cfg!(debug_assertions) && !self.released {
             panic!("an instance dropped outside init's worker");
         }
+    }
+}
+
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
+struct RanSince<'a>(&'a Init);
+
+impl fmt::Display for RanSince<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let init = self.0;
+        for (place, record) in table::table().iter().enumerate() {
+            let now = init.ran_ns(place).unwrap_or(0);
+            let ran = now.saturating_sub(init.nudged_ran[place]) / MS;
+            if ran > 0 {
+                write!(f, " {} {ran} ms", record.name)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -452,6 +473,8 @@ pub struct Init {
     /// the room of init is short, so a silence finds the note of its own record unless another
     /// record's first miss came between.
     nudged: Option<(usize, Nudged)>,
+    /// What each record's process had run at that nudge, ns.
+    nudged_ran: [u64; MAX_RECORDS],
     /// The job the worker does and those that wait.
     jobs: Jobs,
     /// The process service's ADOPT that waits for a POSIX process.
@@ -562,6 +585,7 @@ impl Init {
             programs,
             entries: [Entry::NEW; MAX_RECORDS],
             nudged: None,
+            nudged_ran: [0; MAX_RECORDS],
             jobs: Jobs::new(),
             adoption: None,
             started: 0,
@@ -1223,6 +1247,18 @@ impl Init {
     /// sleep of each CPU, for the line of the silence that may follow.
     fn nudge_and_note(&mut self, place: usize) {
         let (cpus, up, _) = read_cpus();
+        for (p, ran) in self
+            .nudged_ran
+            .iter_mut()
+            .enumerate()
+            .take(table::table().len())
+        {
+            *ran = self.entries[p]
+                .held
+                .running()
+                .and_then(|instance| sys::process_time(&instance.process).ok())
+                .map_or(0, |ticks| time::ticks_to_ns(ticks));
+        }
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
@@ -1244,7 +1280,7 @@ impl Init {
         let thread = self.entries[place]
             .held
             .running()
-            .and_then(|instance| instance.thread.as_ref())?;
+            .and_then(|instance| instance.beats.as_ref().or(instance.thread.as_ref()))?;
         let before = time::now();
         let reading = sys::thread_place(thread, &self.resource).ok()?;
         Some(PlaceReading {
@@ -2018,6 +2054,7 @@ impl Init {
         Ok(Instance {
             process: watched,
             thread: None,
+            beats: None,
             label: ticket,
             giver,
             dma: [const { None }; table::MAX_DMA],
@@ -2131,6 +2168,19 @@ impl Init {
             late_count: late.1,
         };
         self.print_look(place, "silent service", Some(moment), true);
+        let named = self.entries[place]
+            .held
+            .running()
+            .is_some_and(|instance| instance.beats.is_some());
+        println!(
+            "init: the thread above {}; run since the nudge:{}",
+            if named {
+                "sends the heartbeats"
+            } else {
+                "is the service's first"
+            },
+            RanSince(self)
+        );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
             self.print_look(driver, "console driver", None, false);
@@ -2144,7 +2194,7 @@ impl Init {
         let thread = self.entries[place]
             .held
             .running()
-            .and_then(|instance| instance.thread.as_ref())
+            .and_then(|instance| instance.beats.as_ref().or(instance.thread.as_ref()))
             .and_then(|thread| {
                 let info = sys::thread_info(thread).ok()?;
                 let (ran, preempts) = sys::thread_ran_preempts(thread).ok()?;
@@ -2528,8 +2578,11 @@ impl Init {
         Some(time::ticks_to_ns(ran))
     }
 
-    /// Whether the thread of the instance at `place` that runs its loop waits for a reply: the
-    /// state AWAITING_REPLY. A thread that cannot be read does not.
+    /// Whether the first thread of the instance at `place` waits for a reply: the state
+    /// AWAITING_REPLY. A thread that cannot be read does not. The first thread beats in every
+    /// service but the network one, whose first thread parks for life. The thread of netd that
+    /// beats makes no CONNECT after its REGISTER, and a CONNECT of another of its threads leaves
+    /// the beat going, so no pause of netd's watchdog is needed.
     fn loop_awaits_reply(&self, place: usize) -> bool {
         self.entries[place]
             .held
@@ -3009,9 +3062,13 @@ impl Init {
     /// service tells the wait for init from the preemption after the answer
     /// by the counter.
     fn heartbeat(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
-        if r.body().finish().is_err() {
+        if r.body().finish().is_err() || r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
+        let beats = match r.handles.len() {
+            0 => None,
+            _ => r.handles.take::<Thread>(0).ok(),
+        };
         let entry = &mut self.entries[place];
         let registered = !table::table()[place].is_client() && entry.state == State::Running;
         if !registered {
@@ -3019,6 +3076,9 @@ impl Init {
                 w.refuse();
             }
             return refuse(Error::BadState);
+        }
+        if let (Some(beats), Some(instance)) = (beats, entry.held.running_mut()) {
+            instance.beats = Some(beats);
         }
         let at = now();
         #[cfg(feature = "break-heartbeat-refuse")]

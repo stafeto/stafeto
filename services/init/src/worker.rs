@@ -1364,7 +1364,14 @@ fn budgets(
         }
         let budget = match place.filter(|_| overrun::reports(record.name)) {
             Some(place) => noticed(resource, overrun::label(place, index), b)?,
-            None => sys::budget_create(resource, u32::from(b.cpu), b.c_ns, b.t_ns, b.low)?,
+            None => {
+                let budget = sys::budget_create(resource, u32::from(b.cpu), b.c_ns, b.t_ns, b.low)?;
+                // The lines of a silence tell this budget too.
+                if let Some(place) = place {
+                    keep_copy(place * table::START_DATA_MAX + index, &budget);
+                }
+                budget
+            }
         };
         #[cfg(feature = "table-service-budget")]
         observed::keep(record.name, index, &budget);
@@ -1447,6 +1454,17 @@ mod observed {
 static KEPT: [AtomicU64; init::overrun::SLOTS] =
     [const { AtomicU64::new(0) }; init::overrun::SLOTS];
 
+/// Keeps a copy of `budget` at `at` of `KEPT`, in place of the one of an instance before.
+/// A copy that cannot be made leaves the lines without the kernel's count.
+fn keep_copy(at: usize, budget: &Handle<Budget>) {
+    if let (Ok(copy), Some(kept)) = (sys::handle_duplicate(budget, Rights::NONE), KEPT.get(at)) {
+        let old = kept.swap(copy.into_raw().0, Ordering::AcqRel);
+        if old != 0 {
+            drop(Handle::<Budget>::from_raw(abi::Handle(old)));
+        }
+    }
+}
+
 /// What the kernel says of the latest budget of the record at `place` under its budget `index`,
 /// when init has it. A copy that the worker closes at that moment gives an error and None.
 pub fn kernel_budget(place: usize, index: usize) -> Option<abi::BudgetInfo> {
@@ -1478,16 +1496,8 @@ fn noticed(
     let notice = sys::handle_label(&channel, Rights::NOTIFY, label, b.low)?;
     let budget =
         sys::budget_create_with_notice(resource, u32::from(b.cpu), b.c_ns, b.t_ns, b.low, &notice)?;
-    // A copy that cannot be made leaves the line without the kernel's count.
-    if let (Some((place, index)), Ok(copy)) = (
-        overrun::decode(label),
-        sys::handle_duplicate(&budget, Rights::NONE),
-    ) && let Some(kept) = KEPT.get(place * table::START_DATA_MAX + index)
-    {
-        let old = kept.swap(copy.into_raw().0, Ordering::AcqRel);
-        if old != 0 {
-            drop(Handle::<Budget>::from_raw(abi::Handle(old)));
-        }
+    if let Some((place, index)) = overrun::decode(label) {
+        keep_copy(place * table::START_DATA_MAX + index, &budget);
     }
     Ok(budget)
 }

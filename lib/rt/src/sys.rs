@@ -2054,11 +2054,23 @@ fn reply_of(x: Regs) -> Result<Reply, Error> {
 /// the levels above its own (`service::preempted`: term I of its response
 /// time, no limit). A reply with no counter, or one out of the span of the
 /// send, counts whole as the wait for init.
-pub(crate) fn send_beat(channel: &Handle<Channel>, bytes: &[u8]) -> Result<Reply, Error> {
-    let args = message_regs(channel.raw().0, bytes, &[], 0)?;
+pub(crate) fn send_beat(
+    channel: &Handle<Channel>,
+    bytes: &[u8],
+    me: Option<Handle<Thread>>,
+) -> Result<Reply, Error> {
+    let named = me.as_ref().map(|me| [abi::Handle(me.raw().0)]);
+    let handles = named.as_ref().map_or(&[][..], |h| &h[..]);
+    let args = message_regs(channel.raw().0, bytes, handles, 0)?;
     #[cfg(feature = "step-stats")]
     let began = crate::time::now();
     let sent = call::<{ Call::Send.number() }>(&args);
+    // A handle the call moved is no longer this thread's; one it left stays and closes here.
+    if let Some(me) = me
+        && !sent.is_err_and(|error| error.keeps_handles())
+    {
+        core::mem::forget(me);
+    }
     #[cfg(feature = "step-stats")]
     let ended = crate::time::now();
     let reply = match sent.and_then(reply_of) {

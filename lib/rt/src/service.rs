@@ -1532,6 +1532,8 @@ struct Wire<'a> {
     deadline: u64,
     /// The instant of the last arming, in ns.
     armed_at: u64,
+    /// init answered a heartbeat that named this thread.
+    named: bool,
 }
 
 /// What the heartbeat's decision needs of the world, so that the decision
@@ -1788,6 +1790,7 @@ impl<'a> Beat<'a> {
             priority: h.priority,
             deadline: t0,
             armed_at: 0,
+            named: false,
         };
         wire.arm()?;
         let mut beat = Beat {
@@ -1963,11 +1966,19 @@ impl Beating for Wire<'_> {
     }
 
     fn send(&mut self) -> Result<(), Error> {
-        let outcome = sys::send_beat(self.to, &Method::Heartbeat.header().bytes());
+        // Until init has it, a heartbeat brings a handle to the thread that sends it, so that
+        // init's line of a silent service reads that thread. A service's first thread may be
+        // another one (netd's waits for ever).
+        let me = (!self.named)
+            .then(|| sys::self_thread_shared().ok())
+            .flatten();
+        let names = me.is_some();
+        let outcome = sys::send_beat(self.to, &Method::Heartbeat.header().bytes(), me);
         let answered = outcome.as_ref().is_ok_and(|reply| {
             let mut buffer = [0; MESSAGE_MAX];
             answered_ok(reply.bytes(&mut buffer))
         });
+        self.named |= names && answered;
         LAST_BEAT_ANSWERED.store(answered, core::sync::atomic::Ordering::Release);
         outcome.map(drop)
     }
