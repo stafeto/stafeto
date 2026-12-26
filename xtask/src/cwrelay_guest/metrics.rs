@@ -364,6 +364,28 @@ fn shape(r: &Report, volume: bool) -> Result<usize, String> {
             want.push((space(state), "By", "gauge"));
         }
     }
+    // The reporter's figures about itself are not of the system: their number is not counted
+    // below.
+    let own = [
+        ("sent", "{request}", "counter"),
+        ("refused", "{request}", "counter"),
+        ("partial", "{request}", "counter"),
+        ("retries", "{retry}", "counter"),
+        ("dropped", "{line}", "counter"),
+        ("refreshes", "{refresh}", "counter"),
+        ("circuits", "{opening}", "counter"),
+        ("console_lost", "{line}", "counter"),
+        ("console_malformed", "{line}", "counter"),
+        ("console_refused", "{line}", "counter"),
+        ("console_terminal_bytes", "By", "counter"),
+        ("source_errors", "{error}", "counter"),
+        ("cpu_ms", "ms", "counter"),
+        ("rss_kb", "KiBy", "gauge"),
+        ("log_lines_queued", "{line}", "gauge"),
+    ];
+    for (name, unit, kind) in own {
+        want.push((format!("cwrelay.{name}{{}}"), unit, kind));
+    }
     for (key, unit, kind) in &want {
         match r.series.get(key) {
             Some(p)
@@ -381,10 +403,10 @@ fn shape(r: &Report, volume: bool) -> Result<usize, String> {
         .keys()
         .filter(|k| !k.starts_with("cwrelay.") && !k.starts_with("stafeto.service."))
         .count();
-    if cpus == 0 || system != want.len() {
+    let expected = want.len() - own.len();
+    if cpus == 0 || system != expected {
         return Err(format!(
-            "{system} series of the system, {} expected: {:?}",
-            want.len(),
+            "{system} series of the system, {expected} expected: {:?}",
             r.series.keys()
         ));
     }

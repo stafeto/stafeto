@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The file `meta` of a package: UTF-8 text, one `key value` line per key,
-//! exactly these keys in this order, each once. A list with no members is
-//! written `-`. No other key, no other order, no empty value, no space at
-//! the end of a line, a newline at the end of the file, 512 bytes a line.
+//! these keys in this order, each once. A list with no members is written
+//! `-`. No other key without a mark, no other order, no empty value, no
+//! space at the end of a line, a newline at the end of the file, 512 bytes a
+//! line. After any line may stand optional lines `?key value`
+//! (docs/packages.md, "Optional fields").
 //!
 //! ```text
 //! name doomgeneric
@@ -26,7 +28,7 @@
 //! ```
 
 use crate::Error;
-use crate::text::{Lines, decimal, field, names_ok};
+use crate::text::{Fields, Lines, OPTIONAL, Optional, Refused, decimal, field, names_ok};
 
 pub const LINE_MAX: usize = 512;
 /// `meta` is at most this long.
@@ -112,20 +114,41 @@ impl<'a> Meta<'a> {
     pub fn parse(text: &'a str) -> Result<Meta<'a>, Error> {
         let mut lines = Lines::new(text, LINE_MAX);
         let mut values = [""; 16];
+        let mut optional = Optional::new(Fields {
+            plain: &KEYS,
+            optional: OPTIONAL,
+        });
+        let mut size_at = 0;
+        let skip = |optional: &mut Optional<'a>, lines: &mut Lines<'a>| {
+            optional
+                .skip(lines)
+                .map_err(|Refused::Line(n)| Error::BadMeta(n))
+        };
         for (slot, key) in values.iter_mut().zip(KEYS) {
             let (n, line) = match lines.next_line() {
                 Ok(Some(l)) => l,
                 Ok(None) => return Err(Error::BadMeta(lines.number() + 1)),
                 Err(n) => return Err(Error::BadMeta(n)),
             };
-            let v = field(line, key)
-                .filter(|v| valid(key, v))
-                .ok_or(Error::BadMeta(n))?;
+            let v = field(line, key).filter(|v| valid(key, v)).ok_or_else(|| {
+                match optional.unknown(line) {
+                    Some(name) => Error::UnknownField(n, name),
+                    None => Error::BadMeta(n),
+                }
+            })?;
             *slot = v;
+            size_at = n;
+            skip(&mut optional, &mut lines)?;
         }
         match lines.next_line() {
             Ok(None) => {}
-            Ok(Some((n, _))) | Err(n) => return Err(Error::BadMeta(n)),
+            Ok(Some((n, line))) => {
+                return Err(match optional.unknown(line) {
+                    Some(name) => Error::UnknownField(n, name),
+                    None => Error::BadMeta(n),
+                });
+            }
+            Err(n) => return Err(Error::BadMeta(n)),
         }
         let [
             name,
@@ -161,7 +184,7 @@ impl<'a> Meta<'a> {
             recipe,
             commit,
             relibc,
-            size: decimal(size).ok_or(Error::BadMeta(16))?,
+            size: decimal(size).ok_or(Error::BadMeta(size_at))?,
         })
     }
 
@@ -260,7 +283,6 @@ mod tests {
         swapped.swap(2, 3);
         assert_eq!(line_of(&(swapped.join("\n") + "\n")), 3);
         // An unknown key, an empty value, a trailing space, no final newline.
-        assert_eq!(line_of(&good.replace("release 1", "relase 1")), 3);
         assert_eq!(line_of(&good.replace("release 1\n", "release \n")), 3);
         assert_eq!(line_of(&good.replace("release 1\n", "release 1 \n")), 3);
         assert_eq!(line_of(good.trim_end()), 16);
@@ -270,7 +292,6 @@ mod tests {
         );
         assert_eq!(line_of(&good.replace("release 1", "release 01")), 3);
         assert_eq!(line_of(&good.replace("arch aarch64", "arch x86")), 4);
-        assert_eq!(line_of(&(good.clone() + "extra 1\n")), 17);
         assert_eq!(
             line_of(&good.replace(
                 "name doomgeneric",
@@ -281,6 +302,68 @@ mod tests {
         assert_eq!(
             line_of(&good.replace("relibc pin-0a1b2c3d", "relibc pin-0A1B2C3D")),
             15
+        );
+    }
+
+    fn unknown(text: &str) -> (u32, alloc::string::String) {
+        match Meta::parse(text) {
+            Err(Error::UnknownField(n, name)) => (n, name.as_str().into()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_optional_line_is_skipped_and_one_without_the_mark_is_refused() {
+        let good = sample().to_text().unwrap();
+        let middle = good.replace("release 1\n", "release 1\n?later some words\n");
+        assert_eq!(Meta::parse(&middle), Ok(sample()));
+        let end = good.clone() + "?later 1\n?other 2\n?test-field yes\n";
+        assert_eq!(Meta::parse(&end), Ok(sample()));
+        assert_eq!(
+            unknown(&middle.replace("?later", "later")),
+            (4, "later".into())
+        );
+        assert_eq!(unknown(&(good.clone() + "extra 1\n")), (17, "extra".into()));
+        assert_eq!(
+            unknown(&good.replace("release 1", "relase 1")),
+            (3, "relase".into())
+        );
+    }
+
+    #[test]
+    fn mistakes_in_optional_lines_are_refused() {
+        let good = sample().to_text().unwrap();
+        let refused = |tail: &str| match Meta::parse(&(good.clone() + tail)) {
+            Err(Error::BadMeta(n)) => n,
+            other => panic!("{tail}: {other:?}"),
+        };
+        // A field written without the mark takes none.
+        assert_eq!(refused("?size 1\n"), 17);
+        // One key twice, known or not.
+        assert_eq!(refused("?later 1\n?later 2\n"), 18);
+        for bad in [
+            "?Later 1\n",
+            "?la_ter 1\n",
+            "? 1\n",
+            "?abcdefghijklmnopqrstuvwxyz0123456 1\n",
+            "?later\n",
+            "?later \n",
+            "?later  1\n",
+            "?test-field maybe\n",
+        ] {
+            assert_eq!(refused(bad), 17, "{bad}");
+        }
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| alloc::format!("?k{i} 1\n"))
+                .collect::<alloc::string::String>()
+        };
+        assert_eq!(Meta::parse(&(good.clone() + &many(16))), Ok(sample()));
+        assert_eq!(refused(&many(17)), 33);
+        // No file starts with one.
+        assert_eq!(
+            Meta::parse(&alloc::format!("?later 1\n{good}")),
+            Err(Error::BadMeta(1))
         );
     }
 }

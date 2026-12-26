@@ -38,7 +38,7 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
   batches under the 1 MiB rule.
 - Metrics: every `metrics` seconds one OTLP request with the figures of the system (CPU time,
   memory, processes, threads, uptime, the traffic of the wire; the table is in
-  `docs/aws-monitoring.md`) and its own counters as gauges (`cwrelay.*`), with the instance id as
+  `docs/aws-monitoring.md`) and its own figures (`cwrelay.*`, counters but two gauges), with the instance id as
   `service.instance.id` and `host.id`. `src/system.rs` collects, `lib/otlp-metrics` encodes. Two
   console lines follow: `cwrelay: metrics ...` (size, time to collect, processes, sources that
   did not answer) and `cwrelay: stat ...`.
