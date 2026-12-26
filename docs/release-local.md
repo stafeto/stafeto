@@ -113,8 +113,16 @@ no key.
 
 ## The weekly signature
 
-Every series with an anchor is signed again each Monday at 05:17, so that the index lives on with a
-new serial and a new term (it lives 30 days). Install the program and the job as the owner's user:
+Every supported series with an anchor is signed again each Monday at 05:17, so that the index lives on
+with a new serial and a new term (it lives 30 days). The rule is the one of `supported` in
+`tools/pages.py` (`docs/release.md`, "Support of series"): the newest series, and each older one until
+30 days after its successor opened. The signer reads the day of the opening from the tags of the
+checkout, the earliest `v<successor>.<patch>`; GitHub holds no release for some series, and the tags
+hold all of them. A series whose successor has no tag stays. For a series out of support the log says
+`resign <series> left out: out of support since <date> (30 days after <successor> opened)`; its index
+runs out by itself, the list of revocations still reaches it, and its anchor stays. When the rule
+cannot be read (the tree of `main` lacks the step `supported`), every series is signed and the job
+exits with 1. Install the program and the job as the owner's user:
 
     install -d ~/.local/libexec ~/.local/state/stafeto-sign
     install -m 0755 tools/sign/stafeto-sign ~/.local/libexec/stafeto-sign
@@ -126,7 +134,8 @@ Run it by hand, and read the log:
     launchctl kickstart -k gui/$(id -u)/org.stafeto.resign
     tail -n 20 ~/.local/state/stafeto-sign/resign.log
 
-A good week writes one line per series: `resign <series> serial <N> expires <date>`. A refused series
+A good week writes one line per series: `resign <series> serial <N> expires <date>`, or the line of a
+series left out. A refused series
 writes `resign <series> refused: <reason>` and the job exits with 1. Read the log once a week and
 check the date of `expires`.
 
@@ -172,7 +181,8 @@ record alone; no signed record changes.
     tools/sign/stafeto-sign --dry-run check
 
 The dry run makes a throwaway root and release key in a temporary directory, signs a demonstration
-repository, signs it again, shows that a changed index is refused, and deletes the directory. It
+repository, signs it again, shows that a changed index is refused, signs an older series a day before
+the end of its support and leaves it out a day after, and deletes the directory. It
 builds `xtask` from the checkout the script lives in. `release` prints the commands and runs none of
 them, and `check` says what it would do. Set no tag before the first two have passed.
 

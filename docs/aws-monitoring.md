@@ -109,13 +109,21 @@ A counter is a cumulative, monotonic sum with a start time; a sum is cumulative 
 | `system.network.packet.dropped` | `{packet}` | counter | `network.interface.name` = eth0; `network.io.direction` | Frames that went nowhere. |
 | `system.network.connection.count` | `{connection}` | gauge | `network.transport` = tcp; `network.connection.state` = listen, established, syn_received, close_wait, time_wait | TCP sockets of the network service's own stack in that state, now. |
 | `stafeto.network.flow.count` | `{flow}` | gauge | none | TCP flows in the table of the network switch, now. It is 0 while the switch holds none: in a guest where only the service's own stack had connections it stayed 0. |
-| `cwrelay.sent`, `.refused`, `.retries`, `.dropped`, `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.console_lost`, `.console_malformed`, `.console_refused`, `.console_terminal_bytes`, `.rss_kb`, `.cpu_ms` | none | gauge | none | The reporter's own counters. |
+| `cwrelay.sent`, `.refused`, `.partial` | `{request}` | counter | none | Requests the endpoint took, refused, or took in part. |
+| `cwrelay.retries` | `{retry}` | counter | none | Requests sent again. |
+| `cwrelay.dropped`, `.console_lost`, `.console_malformed`, `.console_refused` | `{line}` | counter | none | Log lines that were given up. |
+| `cwrelay.refreshes` | `{refresh}` | counter | none | Fetches of new credentials. |
+| `cwrelay.circuits` | `{opening}` | counter | none | Times the circuit to the endpoint opened. |
+| `cwrelay.console_terminal_bytes` | `By` | counter | none | Bytes of terminal output, which the log stream leaves out. |
+| `cwrelay.cpu_ms` | `ms` | counter | none | CPU time of the reporter. |
+| `cwrelay.log_lines_queued` | `{line}` | gauge | none | Log lines waiting to be sent. |
+| `cwrelay.rss_kb` | `KiBy` | gauge | none | Memory charged to the reporter. |
 | `stafeto.service.restarts` | `{restart}` | counter | `stafeto.service.name` | Restarts init scheduled for a service since boot, for every service init restarts. |
 | `stafeto.service.budget.overruns` | `{overrun}` | counter | `stafeto.service.name` | Overruns of the CPU time budgets of a service since boot, for every service with a budget whose overruns init counts. |
 | `system.disk.io` | `By` | counter | `system.device.name` = datadisk; `disk.io.direction` = read, write | Bytes to and from the data volume. |
 | `system.disk.operations` | `{operation}` | counter | `system.device.name` = datadisk; `disk.io.direction` | Requests to the disk service that succeeded. |
 | `system.filesystem.usage` | `By` | gauge | `system.device.name` = datadisk; `system.filesystem.mountpoint` = /data; `system.filesystem.state` = used, free, reserved | The space of the data volume; the three states add up to its size. |
-| `cwrelay.source_errors` | none | gauge | none | Times a source of the figures did not answer. |
+| `cwrelay.source_errors` | `{error}` | counter | none | Times a source of the figures did not answer. |
 
 The OpenTelemetry semantic conventions have `system.memory.usage`, `system.process.count`, `system.network.connection.count`, `system.filesystem.usage` and the thread count as UpDownCounter (a cumulative sum that is not monotonic). They go as gauges: the CloudWatch endpoint took reports with such sums as partial success and showed no series for them (seen on an instance; the reason it gave was not read).
 

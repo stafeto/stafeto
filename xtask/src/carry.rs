@@ -322,6 +322,16 @@ pub fn load(
             ),
         ));
     }
+    // The new index is written from the fields this tree knows, so an
+    // optional line of the published one would be lost under a new signature.
+    // A field added to the format is added to the writer before it goes here.
+    if let Some(line) = text.lines().find_map(|l| l.strip_prefix('?')) {
+        let key = line.split(' ').next().unwrap_or(line);
+        return Err(fail(
+            "INDEX",
+            format!("the optional field `{key}` is not known to this tree, which would drop it"),
+        ));
+    }
     let remote = base.starts_with("https://");
     let mut entries = Vec::new();
     for e in index.entries() {
@@ -1109,29 +1119,7 @@ pub(crate) mod tests {
             serial: 7,
             expires: 5000,
         };
-        let text = index::write(&header, &entries).unwrap();
-        let block = Block::sign(
-            &RELEASE,
-            Kind::Index,
-            text.len() as u64,
-            sha::sha256(text.as_bytes()),
-            1000,
-            n("t-release"),
-            Some(
-                Certificate::issue(
-                    &ROOT,
-                    n("t-root"),
-                    n("t-release"),
-                    sig::public_key(&RELEASE),
-                    PURPOSE_PACKAGES,
-                    0,
-                    4_000_000_000,
-                )
-                .to_bytes(),
-            ),
-        );
-        std::fs::write(dir.join("INDEX"), &text).unwrap();
-        std::fs::write(dir.join("INDEX.sig"), block.to_bytes()).unwrap();
+        write_index(&dir, &index::write(&header, &entries).unwrap());
         let revocations: Vec<Revocation> = revoked_keys
             .iter()
             .map(|(k, since)| Revocation {
@@ -1152,6 +1140,42 @@ pub(crate) mod tests {
         std::fs::write(dir.join("revoked"), &list).unwrap();
         std::fs::write(dir.join("revoked.sig"), rblock.to_bytes()).unwrap();
         dir
+    }
+
+    /// `INDEX` of `dir` with the text `text`, signed by the release key.
+    fn write_index(dir: &Path, text: &str) {
+        let block = Block::sign(
+            &RELEASE,
+            Kind::Index,
+            text.len() as u64,
+            sha::sha256(text.as_bytes()),
+            1000,
+            n("t-release"),
+            Some(
+                Certificate::issue(
+                    &ROOT,
+                    n("t-root"),
+                    n("t-release"),
+                    sig::public_key(&RELEASE),
+                    PURPOSE_PACKAGES,
+                    0,
+                    4_000_000_000,
+                )
+                .to_bytes(),
+            ),
+        );
+        std::fs::write(dir.join("INDEX"), text).unwrap();
+        std::fs::write(dir.join("INDEX.sig"), block.to_bytes()).unwrap();
+    }
+
+    #[test]
+    fn an_optional_field_the_tree_does_not_know_stops_the_carry() {
+        let a = "a".repeat(64);
+        let dir = repository("optional", &[("alpha", "1.0", "1", &a, "t-release")], &[]);
+        let text = std::fs::read_to_string(dir.join("INDEX")).unwrap();
+        write_index(&dir, &text.replace("serial 7\n", "serial 7\n?later 1\n"));
+        let err = load(&base(&dir), "0.2", &fetch, &[root()], &Policy::default()).unwrap_err();
+        assert!(err.contains("`later`"), "{err}");
     }
 
     fn base(dir: &Path) -> String {

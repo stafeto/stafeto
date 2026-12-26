@@ -199,7 +199,7 @@ come from the single-CPU tests, waits and latencies from HVF.
 
 The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. The end of the window stands among the deadlines of the CPU's timers (`kcore::timer::Levels::hold`), so the decision of the scheduler and the fast path of send arm the timer for it with no step of their own. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
 
-What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. A load of 64 connections on this type can be above its network baseline ([performance.md](performance.md#network-baseline)), and this text records no allowance counter for those two runs. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
 
 What the limit leaves open:
 
@@ -224,6 +224,13 @@ Measured on 25 December 2026 at commit 40066cfdf with `cargo xtask smp-measure h
 | S5 on CPU 0 under a call storm of the others | 35 ticks | 35 ticks |
 | local call under the storm | 102 ticks | 116 ticks |
 | wait for `OBJ`, share of kernel time under the storm, 2 / 4 CPUs | 12.5 % / 53.0 % | 13.8 % / 50.3 % |
+
+The two S5x rows again on 26 December 2026, at commit 826176301, with `cargo xtask s5x-hvf` on a host with no other build or guest. The gate takes a run in which both rows are under their limits; on GICv3 the first run had the lower row at 63 ticks against 61, the second passed. GICv2 has no limit and one run.
+
+| Row | GICv3, run 1 | GICv3, run 2 | GICv3 limit | GICv2 |
+| --- | --- | --- | --- | --- |
+| S5x, target in WFI, 26 December | 215 ticks | 193 ticks | 219 ticks | 371 ticks |
+| S5x, target behind a lower thread, 26 December | 63 ticks | 54 ticks | 61 ticks | 254 ticks |
 
 The figures of the last row that stood here before (23.2 % on 4 CPUs) and the shares the console reports of EC2 printed for #1283, were too low: the counters took the sleep of an idle CPU for kernel time (#1332).
 
@@ -329,7 +336,7 @@ All runs were in `eu-central-1` on Graviton2, with one thread on each core. The 
 | 25 December | c6gn.2xlarge, 8 | the one-hour storm on `OBJ` (`--obj-soak`) | passed | #786 |
 | 26 December | c6g.2xlarge, 4 | `smp-check --measure` and a 10-minute storm | passed | #1283 |
 | 26 December | c6g.large, 1 and 2 | `nginx-fast` and nginx beside Linux nginx | measured | #1283 |
-| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes | #1283 |
+| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes, at a load above the network baseline of the type ([performance.md](performance.md#network-baseline)) | #1283 |
 
 The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and 32 run under emulation only), the web server beside Linux on 8 CPUs, a rate of message passing beside Linux, the wait for `OBJ` under a web load, and the break of the barrier of the idle switch (#786).
 

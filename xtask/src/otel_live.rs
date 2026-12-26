@@ -241,18 +241,18 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
         return Err("the third request is not the first again, byte for byte".to_owned());
     }
     let allowed = [
-        "netd.lane",
-        "netd.mark",
-        "netd.begin",
-        "netd.dispatch.thread",
-        "caller.thread",
-        "callee.thread",
-        "thread",
+        "stafeto.netd.lane",
+        "stafeto.netd.mark",
+        "stafeto.netd.begin",
+        "stafeto.netd.dispatch.thread",
+        "stafeto.caller.thread",
+        "stafeto.callee.thread",
+        "stafeto.thread",
         "process.executable.name",
         "callee.process.executable.name",
-        "process.serial",
-        "caller.process.serial",
-        "callee.process.serial",
+        "stafeto.process.serial",
+        "stafeto.caller.process.serial",
+        "stafeto.callee.process.serial",
     ];
     let mut calls = 0;
     let mut named = std::collections::BTreeSet::new();
@@ -423,17 +423,20 @@ pub fn match_truth(
                 })
             };
             let ends = [
-                ("process.serial", "process.executable.name"),
-                ("caller.process.serial", "process.executable.name"),
-                ("callee.process.serial", "callee.process.executable.name"),
+                ("stafeto.process.serial", "process.executable.name"),
+                ("stafeto.caller.process.serial", "process.executable.name"),
+                (
+                    "stafeto.callee.process.serial",
+                    "callee.process.executable.name",
+                ),
             ];
             // The serve has its own serial and name; a call has two ends, the caller's name
             // under the plain key and the callee's under its own.
             for (serial_key, name_key) in ends {
-                if serial_key == "process.serial" && s.name != "ipc.serve" {
+                if serial_key == "stafeto.process.serial" && s.name != "ipc.serve" {
                     continue;
                 }
-                if serial_key != "process.serial" && s.name != "ipc.call" {
+                if serial_key != "stafeto.process.serial" && s.name != "ipc.call" {
                     continue;
                 }
                 let (Some(serial), Some(name)) = (int(serial_key), text(name_key)) else {
@@ -480,16 +483,20 @@ pub fn long_lived_named(
         let request = otlp::decode::request(body).map_err(|_| "a body does not decode")?;
         for s in &request.spans {
             let keys: &[(&str, &str, &str)] = match s.name.as_str() {
-                "ipc.serve" => &[("thread", "process.serial", "process.executable.name")],
+                "ipc.serve" => &[(
+                    "stafeto.thread",
+                    "stafeto.process.serial",
+                    "process.executable.name",
+                )],
                 "ipc.call" => &[
                     (
-                        "caller.thread",
-                        "caller.process.serial",
+                        "stafeto.caller.thread",
+                        "stafeto.caller.process.serial",
                         "process.executable.name",
                     ),
                     (
-                        "callee.thread",
-                        "callee.process.serial",
+                        "stafeto.callee.thread",
+                        "stafeto.callee.process.serial",
                         "callee.process.executable.name",
                     ),
                 ],
@@ -812,18 +819,18 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                         _ => None,
                     })
                 };
-                let lane = number(child, "netd.lane")
+                let lane = number(child, "stafeto.netd.lane")
                     .filter(|n| (0..2).contains(n))
                     .ok_or("invalid netd lane")?;
-                let mark = number(child, "netd.mark").ok_or("missing netd mark")?;
-                let begin = number(child, "netd.begin").ok_or("missing netd begin")?;
+                let mark = number(child, "stafeto.netd.mark").ok_or("missing netd mark")?;
+                let begin = number(child, "stafeto.netd.begin").ok_or("missing netd begin")?;
                 if !marks.contains(&(lane, mark, begin)) {
                     return Err(format!(
                         "no netd producer mark for lane {lane} request {mark} at {begin}"
                     ));
                 }
-                let thread =
-                    number(child, "netd.dispatch.thread").ok_or("missing dispatch thread")?;
+                let thread = number(child, "stafeto.netd.dispatch.thread")
+                    .ok_or("missing dispatch thread")?;
                 if lanes.insert(lane, thread).is_some_and(|old| old != thread)
                     || lanes
                         .iter()
@@ -833,7 +840,7 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                 }
                 if !spans.iter().any(|p| {
                     p.name == "ipc.serve"
-                        && number(p, "thread") == Some(thread)
+                        && number(p, "stafeto.thread") == Some(thread)
                         && Some(p.span_id) == child.parent
                         && p.trace_id == child.trace_id
                         && p.start_unix_ns <= child.start_unix_ns
@@ -1020,7 +1027,7 @@ mod tests {
 
     fn body_named(service: &str, pairs: usize, attrs: bool, caller: &str, callee: &str) -> Vec<u8> {
         let a = [
-            ("caller.thread", otlp::Value::Int(5)),
+            ("stafeto.caller.thread", otlp::Value::Int(5)),
             ("process.executable.name", otlp::Value::Text(caller)),
             ("callee.process.executable.name", otlp::Value::Text(callee)),
         ];
@@ -1124,8 +1131,8 @@ mod tests {
                 [
                     ("process.executable.name", otlp::Value::Text("httpd")),
                     ("callee.process.executable.name", otlp::Value::Text(name)),
-                    ("caller.process.serial", otlp::Value::Int(77)),
-                    ("callee.process.serial", otlp::Value::Int(*serial)),
+                    ("stafeto.caller.process.serial", otlp::Value::Int(77)),
+                    ("stafeto.callee.process.serial", otlp::Value::Int(*serial)),
                 ]
             })
             .collect();
@@ -1134,7 +1141,7 @@ mod tests {
             .map(|(serial, name)| {
                 [
                     ("process.executable.name", otlp::Value::Text(name)),
-                    ("process.serial", otlp::Value::Int(*serial)),
+                    ("stafeto.process.serial", otlp::Value::Int(*serial)),
                 ]
             })
             .collect();
@@ -1203,8 +1210,8 @@ mod tests {
             let attributes: Vec<Vec<otlp::Attribute<'_>>> = ends
                 .iter()
                 .map(|(thread, serial, name)| {
-                    let mut a = vec![("thread", otlp::Value::Int(*thread))];
-                    a.extend(serial.map(|s| ("process.serial", otlp::Value::Int(s))));
+                    let mut a = vec![("stafeto.thread", otlp::Value::Int(*thread))];
+                    a.extend(serial.map(|s| ("stafeto.process.serial", otlp::Value::Int(s))));
                     a.extend(name.map(|n| ("process.executable.name", otlp::Value::Text(n))));
                     a
                 })

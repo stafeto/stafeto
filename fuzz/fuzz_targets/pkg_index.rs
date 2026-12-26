@@ -5,7 +5,8 @@
 //!
 //! No panic. An index that parses has `len` entries, names strictly ascending (so unique), every
 //! entry found again by its name, its dependency list read without a panic, and it is the text the
-//! writer gives for the header and the entries: the format has one spelling.
+//! writer gives for the header and the entries: the format has one spelling, apart from the
+//! optional lines, which the writer of this tree has none of.
 
 #![no_main]
 
@@ -32,5 +33,9 @@ fuzz_target!(|data: &[u8]| {
     }
     assert!(index.find("").is_none() || entries.iter().any(|e| e.name.is_empty()));
     let again = write(&index.header, &entries).expect("the writer takes what the reader gave");
-    assert_eq!(again, text, "one spelling");
+    let plain: String = text
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with('?'))
+        .collect();
+    assert_eq!(again, plain, "one spelling");
 });

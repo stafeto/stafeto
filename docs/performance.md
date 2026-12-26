@@ -4,6 +4,18 @@ On a 5,349-byte file, nginx-fast with three opt-in ENA settings exceeded the Lin
 
 The source is the December 18-20 measurement report `2026-12-18-parity-step1.md`. The section labels below identify the experiments. The setup in Step 1 and Step 7 used c6g.medium, one vCPU, MTU 9001 and 64 connections. The client measured both servers in the same session. The ceiling measures throughput under saturation. The latency tests scheduled requests at a fixed rate. CPU time is in microseconds per response.
 
+## Network baseline
+
+EC2 gives an instance type a baseline bandwidth and lets it send and receive more for a time on network credits. Above the baseline it may queue or drop packets, and the ENA statistics count that (`bw_in_allowance_exceeded`, `bw_out_allowance_exceeded`). The baseline of c6g.medium, the type of every figure on this page, is 0.5 Gbit/s, for the client and for both servers. A 5,349-byte answer takes about 5.6 KB on the wire, so the 36,700 requests a second of the half-load runs are about 1.7 Gbit/s and ceilings of 74,000 to 97,000 requests a second are about 3.3 to 4.3 Gbit/s, from 3 to 9 times the baseline. stafeto and Linux ran under this same condition, on one instance type, with one client, in the same sessions.
+
+The client's inbound counter was read around each half-load round. It was the only allowance counter of the client that rose.
+
+- The half-load table below (December 20, 16 rounds: four a system for each of the two worker policies): with the default policy it rose in 3 of 4 stafeto rounds and 1 of 4 Linux rounds, and with grouped sending in 1 of 4 rounds of each system, by 2 to 5 events a round.
+- The sendfile sessions of December 19: 3 of 6 stafeto rounds and 2 of 6 Linux rounds.
+- The half-load rounds of the two sessions behind the 80,861 and 89,295 ceilings: both stafeto rounds and one of the two Linux rounds.
+
+The counters of the Linux server's interface stayed at zero in these sessions, save 8 outbound events in one round of December 20. The last reading of the stafeto server's console in each session was zero. No counter was read around any closed-loop ceiling run, so none of the ceiling figures on this page has one.
+
 ## Ceiling
 
 Step 6a, end-of-round wake, December 19:

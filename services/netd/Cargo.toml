@@ -109,6 +109,13 @@ break-zc-checks-twice = []
 break-idle-no-fence = []
 # The ring of a consumer holds 32 frames at the device (the switch runs its pass again and again while frames wait for a completion).
 break-zc-fly-small = []
+# The keys of experiments of /etc/netd.conf, `zcpad` and `pairbells`: only the private images of
+# the measurement have them (`cargo xtask aws image --zc-pad`); any other service passes over them.
+tx-experiments = []
+# Deliberate breaks of the host tests (`cargo xtask ena-breaks`): a key the service does not know
+# is passed over without the dash; a key that restricts takes the dash.
+break-conf-unknown-skipped = []
+break-conf-dash-restricts = []
 break-zc-pad-wait = []
 break-zc-pad-oldest = []
 probe-zc-pad = ["probe", "profile"]

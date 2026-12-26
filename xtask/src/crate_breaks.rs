@@ -349,6 +349,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "mirror::terminal_replay_stays_private",
         "assertion `left == right` failed\n  left: [(42, Service, [112, 114, 105, 118, 97, 116, 101]),",
     ),
+    // pkgfmt
+    (
+        "pkgfmt/break-optional-mark",
+        "meta::tests::mistakes_in_optional_lines_are_refused",
+        "?size 1\n: Ok(Meta {",
+    ),
     // vpn-userdata
     (
         "vpn-userdata/break-duplicate-key",
