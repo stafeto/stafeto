@@ -22,6 +22,7 @@ use child::{
 };
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use kboot::bootinfo::MAX_CPUS;
 use proto_wire::Status;
 use rt::handle::{Any, Channel, Memory, Outgoing, Process, Resource, Thread, Timer};
 use rt::service::{self, Answer, Config, Heartbeat, Request, Service, Session};
@@ -46,8 +47,13 @@ static HELD: [AtomicU64; HELD_MAX] = [const { AtomicU64::new(0) }; HELD_MAX];
 /// The stacks of the helper threads of a role.
 static STACKS: [Stack<8192>; 2] = [const { Stack::new() }; 2];
 
-/// The stacks of the spinning threads of Role::SmpSpin, which call nothing.
-static SPIN_STACKS: [Stack<512>; 7] = [const { Stack::new() }; 7];
+/// The stacks of the spinning threads of Role::SmpSpin, which call nothing:
+/// those of CPUs 1 to 7 are in the image, those of further CPUs in an object
+/// the child makes, so that the image of every child stays as small as the
+/// quotas of the tests count on.
+static SPIN_STACKS: [Stack<SPIN_STACK>; IMAGE_SPINNERS] = [const { Stack::new() }; IMAGE_SPINNERS];
+const SPIN_STACK: usize = 512;
+const IMAGE_SPINNERS: usize = 7;
 
 /// The role of the start data with its words and the handles that came
 /// under child::NAMES. The child holds the handles until it ends; the
@@ -615,11 +621,26 @@ fn spinners(s: &Start, cpus: usize, priority: u8) -> bool {
 /// `spinners` with a thread of its own function.
 fn spinners_at(s: &Start, cpus: usize, priority: u8, entry: extern "C" fn(u64) -> !) -> bool {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    for cpu in 1..cpus.min(8) {
+    let cpus = cpus.min(MAX_CPUS);
+    let further = cpus.saturating_sub(1 + IMAGE_SPINNERS);
+    if further != 0 {
+        let size = (further * SPIN_STACK).next_multiple_of(PAGE as usize) as u64;
+        let Ok(stacks) = sys::mem_create(size) else {
+            return false;
+        };
+        if sys::mem_map(&own, &stacks, 0, size, SCRATCH, Access::ReadWrite).is_err() {
+            return false;
+        }
+    }
+    for cpu in 1..cpus {
         let mut x = [0; 10];
         x[0] = own.raw().0;
         x[1] = entry as *const () as u64;
-        x[2] = SPIN_STACKS[cpu - 1].top() as u64;
+        x[2] = if cpu <= IMAGE_SPINNERS {
+            SPIN_STACKS[cpu - 1].top() as u64
+        } else {
+            (SCRATCH + (cpu - IMAGE_SPINNERS) * SPIN_STACK) as u64
+        };
         x[3] = cpu as u64;
         x[4] = priority.into();
         x[5] = Policy::Fifo as u64 | ((cpu as u64 + 1) << abi::THREAD_CPU_SHIFT);
@@ -798,7 +819,7 @@ const TIMED_STACK: usize = 2 * PAGE as usize;
 /// Role::SmpTimed.
 fn smp_timed(s: &Start, threads: usize, priority: u8, cpus: usize) -> u64 {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    if threads > 8 || !(2..=8).contains(&cpus) {
+    if threads > 8 || !(2..=MAX_CPUS).contains(&cpus) {
         return FAILED;
     }
     let Ok(stacks) = sys::mem_create(threads as u64 * TIMED_STACK as u64) else {

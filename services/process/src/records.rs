@@ -27,6 +27,7 @@
 //! held, and its index and generation are not given again (XBD 4.17:
 //! neither a PID nor a group's number is reused while the group lives).
 
+use crate::placing::MAX_CPUS;
 use proto_process::{
     Create, Credentials, End, INIT_PID, Label, Place, RECORDS, SPAWN_SETPGROUP, SPAWN_SETSID,
     Selector, WCONTINUED, WEXITED, WSTOPPED, WaitResult,
@@ -206,6 +207,11 @@ pub struct Record<P> {
     /// The placement window (its start, `Processes::window_at`) whose mark
     /// the placement of the image put on `cpu` left.
     pub placed_in: u64,
+    /// Its live children that `Processes::place` put on each CPU: the
+    /// placement spreads the children of one parent over the CPUs. Kept by
+    /// `Records::set_cpu` and `Records::exited`, with no walk over the
+    /// children.
+    pub kin: [u8; MAX_CPUS],
     /// The CPUs its process runs on (kernel spec 8, process_create x8):
     /// the record of init's table for a process init knows, and the
     /// parent's for a child of fork or spawn; exec keeps it. Every process
@@ -473,6 +479,41 @@ impl<P> Records<P> {
         record.placed.then_some(usize::from(record.cpu))
     }
 
+    /// The main thread of the live record `index` stands on `cpu` from now
+    /// on: the count of the parent's children moves with it.
+    pub fn set_cpu(&mut self, index: usize, cpu: u8) {
+        let old = self.placed_cpu(index);
+        let Some(record) = self.get_mut(index) else {
+            return;
+        };
+        (record.cpu, record.placed) = (cpu, true);
+        // A zombie has left its parent's count (`exited`).
+        let parent = record
+            .parent_index
+            .filter(|_| !matches!(record.state, State::Zombie(_)));
+        if let Some(parent) = parent.and_then(|p| self.get_mut(usize::from(p))) {
+            if let Some(old) = old {
+                parent.kin[old] -= 1;
+            }
+            parent.kin[usize::from(cpu)] += 1;
+        }
+    }
+
+    /// The live placed siblings of the image of the record `index` on each
+    /// CPU, the record itself left out; all zero without a parent (a record
+    /// of init's table, an orphan).
+    pub fn kin(&self, index: usize) -> [u8; MAX_CPUS] {
+        let parent = self.get(index).and_then(|r| r.parent_index);
+        let Some(parent) = parent.and_then(|p| self.get(usize::from(p))) else {
+            return [0; MAX_CPUS];
+        };
+        let mut kin = parent.kin;
+        if let Some(own) = self.placed_cpu(index) {
+            kin[own] -= 1;
+        }
+        kin
+    }
+
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Record<P>> {
         self.records.get_mut(index)?.as_mut()
     }
@@ -672,6 +713,7 @@ impl<P> Records<P> {
             cpu: 0,
             placed: false,
             placed_in: 0,
+            kin: [0; MAX_CPUS],
             cpus: parent.map_or(0, |p| self.records[p].as_ref().unwrap().cpus),
             children_ticks: 0,
             carried_kernel: 0,
@@ -1018,7 +1060,15 @@ impl<P> Records<P> {
         }
         let record = self.records[index].as_mut().expect("an ended record");
         record.children = 0;
+        record.kin = [0; MAX_CPUS];
         let (mark, was_zombie) = (record.mark, matches!(record.state, State::Zombie(_)));
+        // It is no live child of its parent's any more.
+        let counted = record.parent_index.filter(|_| record.placed && !was_zombie);
+        let cpu = usize::from(record.cpu);
+        if let Some(parent) = counted {
+            let parent = self.records[usize::from(parent)].as_mut();
+            parent.expect("a parent").kin[cpu] -= 1;
+        }
         if !was_zombie {
             self.give_up_place(mark);
         }
@@ -1319,6 +1369,90 @@ pub struct ExitPlace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every record's `kin` is the count of its live placed children.
+    fn counted(t: &Records<u32>) {
+        for parent in 0..RECORDS {
+            let Some(record) = t.get(parent) else {
+                continue;
+            };
+            let mut count = [0; crate::placing::MAX_CPUS];
+            for child in t.children(parent) {
+                let child = t.get(child).unwrap();
+                if child.placed && !matches!(child.state, State::Zombie(_)) {
+                    count[usize::from(child.cpu)] += 1;
+                }
+            }
+            assert_eq!(record.kin, count, "record {parent}");
+        }
+    }
+
+    fn index(label: Label) -> usize {
+        usize::from(label.index)
+    }
+
+    #[test]
+    fn kin_follows_a_child_through_exec_end_and_reuse_of_its_record() {
+        let mut t = Records::<u32>::new();
+        let root = add(&mut t).unwrap();
+        let (a, b) = (child(&mut t, root), child(&mut t, root));
+        t.set_cpu(index(a), 1);
+        t.set_cpu(index(b), 1);
+        counted(&t);
+        // The sibling on CPU 1, without the image itself.
+        assert_eq!(t.kin(index(a))[1], 1);
+        // Exec places the same record again.
+        t.set_cpu(index(a), 2);
+        counted(&t);
+        assert_eq!((t.kin(index(a))[1], t.kin(index(b))[2]), (1, 1));
+        // A zombie counts no more, before the parent waits for it.
+        t.exited(index(a), End::Exited(0));
+        counted(&t);
+        assert_eq!(t.get(index(root)).unwrap().kin[2], 0);
+        t.reap(index(a));
+        let again = child(&mut t, root);
+        assert_eq!(index(again), index(a));
+        assert_eq!(t.get(index(again)).unwrap().kin, [0; MAX_CPUS]);
+        t.set_cpu(index(again), 3);
+        counted(&t);
+    }
+
+    #[test]
+    fn the_children_of_a_parent_that_ended_have_no_kin() {
+        let mut t = Records::<u32>::new();
+        let root = add(&mut t).unwrap();
+        let middle = child(&mut t, root);
+        let (a, b) = (child(&mut t, middle), child(&mut t, middle));
+        t.set_cpu(index(middle), 1);
+        t.set_cpu(index(a), 2);
+        t.set_cpu(index(b), 3);
+        t.exited(index(middle), End::Exited(0));
+        counted(&t);
+        // Orphans are the service's: none counts for the grandparent, none
+        // sees the other.
+        assert_eq!(t.get(index(root)).unwrap().kin, [0; MAX_CPUS]);
+        assert_eq!(t.kin(index(a)), [0; MAX_CPUS]);
+        t.exited(index(a), End::Exited(0));
+        counted(&t);
+    }
+
+    #[test]
+    fn a_double_fork_leaves_the_grandchild_outside_the_counts() {
+        let mut t = Records::<u32>::new();
+        let server = add(&mut t).unwrap();
+        let middle = child(&mut t, server);
+        t.set_cpu(index(middle), 1);
+        let daemon = child(&mut t, middle);
+        t.set_cpu(index(daemon), 2);
+        // While the middle process lives, the grandchild is its child only.
+        assert_eq!(t.get(index(server)).unwrap().kin[1..3], [1, 0]);
+        counted(&t);
+        t.exited(index(middle), End::Exited(0));
+        t.set_cpu(index(daemon), 3);
+        counted(&t);
+        assert_eq!(t.get(index(server)).unwrap().kin, [0; MAX_CPUS]);
+        assert_eq!(t.kin(index(daemon)), [0; MAX_CPUS]);
+    }
 
     #[test]
     fn the_placed_cpu_is_the_one_asked_for_and_none_before_a_placement() {
