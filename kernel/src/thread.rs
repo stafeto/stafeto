@@ -1524,7 +1524,11 @@ fn prepare_entry(thread: &mut Thread) -> Option<(u64, u64)> {
 
 /// How long the code an entry interrupted runs, in its own time at EL0,
 /// before the request that waits at the return of that entry enters again.
-const ENTRY_DELAY_NS: u64 = 5_000;
+const ENTRY_DELAY_NS: u64 = if cfg!(feature = "break-entry-no-window") {
+    0
+} else {
+    5_000
+};
 
 /// Whether this way to EL0 lets the interrupted code run first
 /// (`upcall::State::skip_entry`), and if so the ticks to interrupt it after.

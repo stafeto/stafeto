@@ -285,6 +285,8 @@ break-ring-equal-level = []
 break-raise-bares-level = ["kcore/break-to-head-alone"]
 break-entry-no-skip = ["kcore/break-entry-no-skip"]
 break-entry-no-deadline = []
+# The window of the interrupted code is 0 long.
+break-entry-no-window = []
 break-entry-skip-once = ["kcore/break-entry-skip-once"]
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
