@@ -1109,6 +1109,13 @@ const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
     programs
 };
+/// `posix-procs deferred-stop-break`: a delivery outside an entry that sends
+/// with the entries deferred.
+const POSIX_DEFERRED_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-delivery-send-defers"];
+    programs
+};
 /// `posix-procs fork-lock-break`: a call on a file lock runs outside a section of the layer.
 const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
@@ -3560,6 +3567,7 @@ commands:
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
   posix-procs fork-stop-break
+  posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
                            before it asks for the entry
   posix-procs fork-lock-break
@@ -4449,6 +4457,9 @@ fn main() {
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
                 }
+                if args[1..] == ["deferred-stop-break"] {
+                    return posix_procs_deferred_stop_break(machine);
+                }
                 if args[1..] == ["fork-lock-break"] {
                     return posix_procs_fork_lock_break(machine);
                 }
@@ -5096,7 +5107,42 @@ fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// The line of a cargo build that took `took`: the seconds (the wait for cargo's lock of the
+/// target directory among them), the words of the command from the subcommand on, which name the
+/// packages, the features and the profile (none named: `dev`), and in brackets the variables set
+/// for it. None for every other command.
+fn cargo_build_line(cmd: &Command, took: Duration) -> Option<String> {
+    if Path::new(cmd.get_program()).file_stem()? != "cargo" {
+        return None;
+    }
+    let words: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+    if !matches!(words.first()?.as_ref(), "build" | "rustc") {
+        return None;
+    }
+    let set: Vec<String> = cmd
+        .get_envs()
+        .filter_map(|(name, value)| {
+            Some(format!(
+                "{}={}",
+                name.to_string_lossy(),
+                value?.to_string_lossy()
+            ))
+        })
+        .collect();
+    let set = if set.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", set.join(" "))
+    };
+    Some(format!(
+        "== cargo: {:.1} s: {}{set}",
+        took.as_secs_f64(),
+        words.join(" ")
+    ))
+}
+
 fn run_cmd(cmd: &mut Command) -> Result<(), String> {
+    let began = std::time::Instant::now();
     // A job that keeps its output (out.rs) keeps the command's too.
     let status = if out::capturing() {
         let output = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
@@ -5106,6 +5152,9 @@ fn run_cmd(cmd: &mut Command) -> Result<(), String> {
     } else {
         cmd.status().map_err(|e| format!("{cmd:?}: {e}"))?
     };
+    if let Some(line) = cargo_build_line(cmd, began.elapsed()) {
+        println!("{line}");
+    }
     if status.success() {
         Ok(())
     } else {
@@ -10490,7 +10539,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -10572,6 +10621,33 @@ fn posix_procs_fork_break(
         symbolize::backtrace(&outcome.lines, &kernel.elf);
         failed.map(|_| println!("{caught}"))
     })
+}
+
+/// `cargo xtask posix-procs deferred-stop-break`: a delivery that defers the
+/// entries and then asks the process service never gets its answer once a
+/// request of an entry is pending; the role deferredstop finds it
+/// (`break-delivery-send-defers`).
+fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_DEFERRED_STOP_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-deferred-stop.img",
+        &POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the child to repeat its request for good",
+        |line| line == "posix-procs: deferred stop: the child repeats its request for good",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed
+        .map(|_| println!("posix-procs deferred-stop-break: break-delivery-send-defers is caught"))
 }
 
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
@@ -10873,6 +10949,9 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
         "posix-procs: a wait survives a park of a stop",
         "posix-procs: a park with a request pending blocks",
         "posix-procs: a fork stops a thread that waits for the table of threads",
+        "posix-procs: an exec stops a process whose fork waits for the allocator",
+        "posix-procs: an exec stops a process whose fork waits for the functions of exit",
+        "posix-procs: an exec stops a process that makes a thread while the allocator is held",
         // Pipes (5e): within a process and across fork.
         "posix-procs: pipes within a process and across fork",
         // The signals of the shell and setpgid of a child of fork (5e).
@@ -15223,6 +15302,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
         }),
+        job("posix-procs deferred-stop-break", || {
+            posix_procs_deferred_stop_break(&qemu::VIRT)
+        }),
         job("posix-procs fork-lock-break", || {
             posix_procs_fork_lock_break(&qemu::VIRT)
         }),
@@ -16041,6 +16123,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay first", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[5])
+        }),
+        job("net-cwrelay metrics", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[6])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -20153,11 +20238,14 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-identity-keep",
     "init/break-vpn-fresh-key",
     "init/break-no-start-watch",
+    "init/break-status-write",
+    "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
     "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
+    "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
     "posix-abi/rtbench",
     "init/cost",
@@ -20240,12 +20328,15 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-frozen-no-mark",
     "layerd/break-layerd-frozen-copy-source",
     "layerd/break-layerd-freeze-writers",
+    "layerd/break-layerd-writers-at-once",
     "layerd/break-layerd-verity-descriptor",
     "layerd/break-layerd-manifest-order",
     "layerd/break-layerd-hash-in-loop",
     "layerd/break-layerd-check-no-read",
     "layerd/break-layerd-frozen-link-exdev",
     "layerd/break-layerd-no-quiesce",
+    "layerd/break-layerd-freeze-admits",
+    "layerd/break-layerd-freeze-patient",
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
@@ -20891,11 +20982,23 @@ fn ci_kernel_lints() -> Result<(), String> {
     failed.lint(cargo().args([
         "clippy",
         "--package",
+        "uart",
+        "--lib",
+        "--tests",
+        "--features",
+        "break-uart-stream-repeats",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
         "gdbstub",
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
         "--",
         "-D",
         "warnings",

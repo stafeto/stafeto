@@ -539,7 +539,7 @@ fn stack_operations(t: &mut Checks, names: &Handle<Channel>) {
         }
         code => t.fail(name, format_args!("the removal ended with {code}")),
     }
-    let name = "a rollback that meets steady writes ends and the writes go on";
+    let name = "a rollback and a freeze end beside steady writes, which go on";
     match super::quiesce::run() {
         Ok(()) => t.ok(name),
         Err(why) => t.fail(name, format_args!("{why}")),

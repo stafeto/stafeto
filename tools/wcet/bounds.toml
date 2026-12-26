@@ -1135,7 +1135,7 @@ why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 byte
 
 [[loop]]
 function = "kernel::memory::fill"
-key = "3cb6453d2ef06e54c09957e381210c96"
+key = "93e2d542739349dc99d504932c128bb9"
 review = "kernel/src/memory.rs:297 | cmp:0x5;cmp:0x8;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x9;init:add:3;post:ldr:#0x8;post:stp:#0x10;sub:0x1;subs:0x2;tbnz:0x4;tst:0x8"
 basis = "FRAMES_PER_SECTION + 2"
 bound = 8
@@ -1143,7 +1143,7 @@ why = "the frames one portion of an object of pages takes: FRAMES_PER_SECTION = 
 
 [[loop]]
 function = "kernel::memory::fill"
-key = "691ff5ae23925ae71a40a7fff251f283"
+key = "7aa51fdafa54f59fa0930de5c545a68d"
 review = "kernel/src/mm/phys.rs:295 kernel/src/mm/phys.rs:249 kernel/src/mm/phys.rs:232 kernel/src/memory.rs:300 | guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x8;guard:cmp:0x9;guard:tbnz:0x4;guard:tst:0x8"
 basis = "PAGE_SIZE / 512"
 bound = 8
@@ -1151,7 +1151,7 @@ why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks 
 
 [[loop]]
 function = "kernel::memory::fill"
-key = "029ccb3af054ccfb97b05cea17eb0168"
+key = "3d9458e7f7985e8c4780f31f5e580dd9"
 review = "core/src/iter/adapters/step_by.rs:446 core/src/iter/adapters/step_by.rs:59 kernel/src/mm/phys.rs:253 kernel/src/mm/phys.rs:232 kernel/src/memory.rs:300 | guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x9;guard:tbnz:0x4;post:stp:#0x10;subs:0x2"
 basis = "PAGE_SIZE / 16"
 bound = 256
@@ -1159,7 +1159,7 @@ why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::fill"
-key = "6c29f435e88f780610ee53390b7dd973"
+key = "140c37fa13a24d16aa63736ee9dcc9bc"
 review = "kernel/src/mm/phys.rs:321 kernel/src/mm/phys.rs:249 kernel/src/mm/phys.rs:232 kernel/src/memory.rs:300 | guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x8;guard:cmp:0x9;guard:tbnz:0x4;guard:tst:0x8"
 basis = "PAGE_SIZE / 64"
 bound = 64
@@ -1167,7 +1167,7 @@ why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 byte
 
 [[loop]]
 function = "kernel::memory::fill"
-key = "a94250e83cf1846bc9780122e4b2d480"
+key = "63a0c85bf2da9fc58ecf48f639f61fdb"
 review = "kcore/src/pagelist.rs:49 kcore/src/pagelist.rs:120 kernel/src/memory.rs:302 | add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x8;add:3;add:3;ands:0x1ff;cmp:0x2;cmp:0x201;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x9;guard:tbnz:0x0"
 basis = "CREATE_PORTION + 2"
 bound = 8
@@ -1367,7 +1367,7 @@ why = "the handles of one portion of the stage Handles, each let go at the level
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "66f20333de9ed804ed73add5664f914a"
+key = "8268b413f49b81d108195960cb94c9b1"
 review = "kcore/src/notify.rs:76 kernel/src/process/teardown.rs:594 kernel/src/sched.rs:1053 kernel/src/process/teardown.rs:587 kernel/src/process/teardown.rs:446 kernel/src/cleanup.rs:389 | add:0x1;add:0x1;add:0x318;add:0x486;add:0x60;add:4;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::remove;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;cmp:0x20;cmp:0x60;cmp:0x8;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:add:0x318;tbz:0x0"
 basis = "REPLIES_PORTION + 1"
 bound = 33
@@ -1413,7 +1413,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-key = "6995eb570873ae9d9bac16a0811ab472"
+key = "fc3141a7c1c9844d82093f2fe2ac5a50"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/arch/its.rs:1004 | add:0x1;add:0x1;add:0x90;cmp:0x20;tbnz:0x7"
 basis = "POLLS + 1"
 bound = 33
@@ -1781,7 +1781,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "bf143e8be5b6f8aa5ab07235f9cd949b"
+key = "0ef53cf5bd0f593daf5a81702970f9f0"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8

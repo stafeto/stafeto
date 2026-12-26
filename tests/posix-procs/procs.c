@@ -127,7 +127,9 @@
  * nanosleep, one in sigsuspend and one in waitpid go on across forks with
  * no EINTR of theirs, and the forked child has no child; a fork waits for
  * relibc's allocator lock a thread holds while its mapping sleeps in the
- * layer. BusyBox ash from its file runs `/bin/ls /etc && exit
+ * layer; an exec that fails stops a process whose fork waits for the
+ * allocator or for the list of the functions of exit, and one that makes a
+ * thread while the allocator is held (#1421). BusyBox ash from its file runs `/bin/ls /etc && exit
  * 3`, which forks.
  *
  * Stage pipes (5e): the pipe service through pipe and pipe2. Within the
@@ -3150,6 +3152,88 @@ static int fork_malloc(void) {
 }
 
 
+/* Roles forkexec, atexitexec and createexec, forced orders of a stop
+ * against the locks of relibc (#1421). A thread holds a lock while its
+ * mapping sleeps, a second one wants that lock under the lock of relibc's
+ * table of threads (a fork, or the start of a thread), and then a third
+ * one runs an exec that fails: its stop parks the holder and waits for
+ * every thread to leave relibc's section. */
+static void *hold_allocator(void *arg) {
+    (void)arg;
+    stafeto_probe_mmap_sleep(200000);
+    free(malloc(1024 * 1024));
+    __atomic_store_n(&slow_returned, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static void exit_nothing(void) {}
+/* The list of the functions of exit grows under its lock, and one of its
+ * growths is the mapping that sleeps. */
+static void *hold_atexit_list(void *arg) {
+    (void)arg;
+    stafeto_probe_mmap_sleep(200000);
+    for (int i = 0; i < 1000000 && !stafeto_probe_mmap_sleep_entered(); i++) atexit(exit_nothing);
+    __atomic_store_n(&slow_returned, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static int stopping_exec_error;
+static void *stopping_exec(void *arg) {
+    (void)arg;
+    if (slow_wait(NULL)) return NULL;
+    pause_ms(50);
+    fork_trace("stopping-exec-before", -1, 0);
+    char *argv[] = {"data", NULL};
+    char *env[] = {NULL};
+    execve("/bin/data", argv, env);
+    stopping_exec_error = errno;
+    fork_trace("stopping-exec-return", -1, stopping_exec_error);
+    return NULL;
+}
+static int fork_against_stop(void *(*holds)(void *), const char *what) {
+    pthread_t holder, execer;
+    expect("the holder", pthread_create(&holder, NULL, holds, NULL), 0);
+    expect("the execer", pthread_create(&execer, NULL, stopping_exec, NULL), 0);
+    expect("the mapping slept", slow_wait(NULL), 0);
+    fork_trace("stopped-fork-before", -1, 0);
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    fork_trace("stopped-fork-return", -1, pid);
+    expect("a fork against a stop", pid > 0, 1);
+    if (pid > 0) reap(what, pid, 0, 0);
+    expect("join the holder", pthread_join(holder, NULL), 0);
+    expect("join the execer", pthread_join(execer, NULL), 0);
+    expect("the exec while forking", stopping_exec_error, EACCES);
+    if (!failures) printf("posix-procs: an exec stops a process whose fork waits for %s\n", what);
+    return failures;
+}
+
+static volatile int idle_stop;
+static void *idle_until_stop(void *arg) {
+    while (!idle_stop) pause_ms(5);
+    return arg;
+}
+static int create_against_stop(void) {
+    /* Enough threads that a table that allocates would do so for the next
+     * one. */
+    pthread_t idle[9], holder, execer, made;
+    for (int i = 0; i < 9; i++)
+        expect("an idle thread", pthread_create(&idle[i], NULL, idle_until_stop, NULL), 0);
+    expect("the holder", pthread_create(&holder, NULL, hold_allocator, NULL), 0);
+    expect("the execer", pthread_create(&execer, NULL, stopping_exec, NULL), 0);
+    expect("the mapping slept", slow_wait(NULL), 0);
+    fork_trace("stopped-create-before", -1, 0);
+    int created = pthread_create(&made, NULL, idle_until_stop, NULL);
+    fork_trace("stopped-create-return", -1, created);
+    expect("a thread made against a stop", created, 0);
+    idle_stop = 1;
+    if (!created) expect("join the made thread", pthread_join(made, NULL), 0);
+    for (int i = 0; i < 9; i++) expect("join an idle thread", pthread_join(idle[i], NULL), 0);
+    expect("join the holder", pthread_join(holder, NULL), 0);
+    expect("join the execer", pthread_join(execer, NULL), 0);
+    expect("the exec while a thread starts", stopping_exec_error, EACCES);
+    if (!failures) printf("posix-procs: an exec stops a process that makes a thread while the allocator is held\n");
+    return failures;
+}
+
 /* Role forkspin: a thread that spins with no call at all, at the forker's
  * level and with the default policy (SCHED_OTHER, round robin with its
  * quantum), lets a fork stop it: the quantum ends its turn, its entry
@@ -3663,6 +3747,7 @@ static int role(const char *name) {
     if (strcmp(name, "armed") == 0) return steps_armed();
 #if NAMES_PROBE
     if (strcmp(name, "forkstop") == 0) return fork_stop_role();
+    if (strcmp(name, "deferredstop") == 0) return deferred_stop_role();
     if (strcmp(name, "forklock") == 0) return fork_lock_role();
     if (strcmp(name, "names") == 0) return names_role();
 #endif
@@ -3727,6 +3812,9 @@ static int role(const char *name) {
     if (strcmp(name, "forktable") == 0) return fork_table();
     if (strcmp(name, "forkspin") == 0) return fork_spin();
     if (strcmp(name, "forkmalloc") == 0) return fork_malloc();
+    if (strcmp(name, "forkexec") == 0) return fork_against_stop(hold_allocator, "the allocator");
+    if (strcmp(name, "atexitexec") == 0) return fork_against_stop(hold_atexit_list, "the functions of exit");
+    if (strcmp(name, "createexec") == 0) return create_against_stop();
     if (strcmp(name, "forkmany") == 0) return fork_many();
     if (strcmp(name, "pipefork") == 0) return pipe_fork();
     if (strcmp(name, "setpgidfork") == 0) return setpgid_fork();
@@ -4467,6 +4555,7 @@ static void forks(void) {
 #endif
 #if NAMES_PROBE
     run_role("/bin/procs-child", "forkstop", NULL);
+    run_role("/bin/procs-child", "deferredstop", NULL);
     run_role("/bin/procs-child", "forklock", NULL);
 #endif
     run_role("/bin/procs-child", "forkthreads", NULL);
@@ -4479,6 +4568,9 @@ static void forks(void) {
     run_role("/bin/procs-child", "forktable", NULL);
     run_role("/bin/procs-child", "forkspin", NULL);
     run_role("/bin/procs-child", "forkmalloc", NULL);
+    run_role("/bin/procs-child", "forkexec", NULL);
+    run_role("/bin/procs-child", "atexitexec", NULL);
+    run_role("/bin/procs-child", "createexec", NULL);
     run_role("/bin/procs-child", "forkmany", NULL);
     /* A parent that dies in the window of its fork leaves nothing: its
      * loading child and that child's loader go, and the pool is whole. */

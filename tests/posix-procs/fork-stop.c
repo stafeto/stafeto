@@ -15,6 +15,8 @@ size_t stafeto_probe_block(void);
 void stafeto_probe_stop_window(size_t block, void (*hook)(void));
 void stafeto_probe_hold_actions(unsigned *held, unsigned long long us);
 
+void stafeto_probe_deferred_request(void);
+
 static sem_t stop_ready, stop_go;
 static size_t stop_block;
 static unsigned stop_held, stop_hooked, stop_seen;
@@ -150,6 +152,39 @@ static int fork_stop_role(void) {
     if (pthread_join(waiter, NULL)) bad = 7;
     printf("posix-procs: fork stop: %ld CPUs, hook ran %u times, lock held in it %u, result %d\n",
            sysconf(_SC_NPROCESSORS_ONLN), stop_hooked, stop_seen, bad);
+    fflush(stdout);
+    return bad;
+}
+
+/* Role deferredstop: a request of an entry comes while a delivery outside an
+ * entry has the entries put off, and the delivery then asks the process
+ * service (the default action of SIGTSTP). The send must not be ended for the
+ * request: the entry cannot run there, and the send would repeat for good. */
+static int deferred_stop_role(void) {
+    pid_t child = fork();
+    if (child == 0) {
+        if (setpgid(0, 0) || signal(SIGTSTP, SIG_DFL) == SIG_ERR) _exit(8);
+        stafeto_probe_deferred_request();
+        raise(SIGTSTP);
+        _exit(7);
+    }
+    if (child < 0) return 1;
+    int status = 0;
+    unsigned long long end = stop_ms() + 5000;
+    pid_t got = 0;
+    while ((got = waitpid(child, &status, WNOHANG | WUNTRACED)) == 0 && stop_ms() < end)
+        pause_ms(5);
+    int bad = 0;
+    if (got == 0) {
+        printf("posix-procs: deferred stop: the child repeats its request for good\n");
+        bad = 2;
+        kill(child, SIGKILL);
+    } else if (got != child || !WIFSTOPPED(status) || kill(child, SIGCONT)) {
+        bad = 3;
+    }
+    if (waitpid(child, &status, 0) != child || (!bad && (!WIFEXITED(status) || WEXITSTATUS(status) != 7)))
+        bad = bad ? bad : 4;
+    printf("posix-procs: deferred stop: result %d\n", bad);
     fflush(stdout);
     return bad;
 }

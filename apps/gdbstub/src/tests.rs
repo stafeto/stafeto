@@ -468,10 +468,41 @@ fn pumped(reads: &[Result<&[u8], i32>], taken: usize) -> Vec<Vec<u8>> {
         },
         |piece| {
             handed.push(piece.to_vec());
-            handed.len() < taken
+            if handed.len() < taken {
+                Ok(())
+            } else {
+                Err(32)
+            }
+        },
+    )
+    .ok();
+    handed
+}
+
+#[test]
+fn a_hand_over_that_a_signal_broke_off_is_made_again() {
+    let mut reads = [Ok::<&[u8], i32>(b"a"), Ok(b"b"), Ok(b"")].into_iter();
+    let mut broken = 2;
+    let mut handed = Vec::new();
+    let done = line::pump(
+        |piece| {
+            let next = reads.next().expect("a read after the end of the line");
+            next.map(|bytes| {
+                piece[..bytes.len()].copy_from_slice(bytes);
+                bytes.len()
+            })
+        },
+        |piece| {
+            if broken > 0 {
+                broken -= 1;
+                return Err(line::EINTR);
+            }
+            handed.push(piece.to_vec());
+            Ok(())
         },
     );
-    handed
+    assert_eq!(done, Ok(()));
+    assert_eq!(handed, [b"a".to_vec(), b"b".to_vec(), Vec::new()]);
 }
 
 #[test]

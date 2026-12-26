@@ -11,7 +11,8 @@
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
 use otlp_metrics::{
-    CPUS, Connections, Cpu, Memory, Net, Now, Processes, Resource, Said, Snapshot, State, names,
+    CPUS, Connections, Cpu, Memory, Net, Now, Processes, Resource, Said, Service, Snapshot, State,
+    names,
 };
 
 /// The body of one report.
@@ -136,6 +137,27 @@ fn network(s: &mut Snapshot) -> bool {
     true
 }
 
+/// Init's figures of its services, from the page init maps read-only; false for a page that is
+/// not ready or has another layout.
+fn services(s: &mut Snapshot) -> bool {
+    use proto_init::status;
+    // SAFETY: init maps the page read-only before this program starts; every field is an atomic.
+    let page = unsafe { &*(status::AT as *const status::Page) };
+    let mut cells = [status::Service::default(); status::CELLS];
+    let Some(count) = page.read(&mut cells) else {
+        return false;
+    };
+    for (out, cell) in s.services.iter_mut().zip(&cells[..count]) {
+        *out = Service {
+            name: cell.name,
+            restarts: cell.restarts,
+            overruns: cell.overruns,
+        };
+    }
+    s.service_count = count.min(s.services.len());
+    true
+}
+
 /// Collects the figures and writes the request: `own` is the reporter's counters but the last,
 /// `source_errors`, which this side keeps; `unix_ns` the calendar time now.
 #[unsafe(no_mangle)]
@@ -151,7 +173,7 @@ extern "C" fn relay_metrics(
     let began = rt::time::now();
     kept.snapshot = Snapshot::NEW;
     let s = &mut kept.snapshot;
-    for answered in [cpus(s), processes(s), network(s)] {
+    for answered in [cpus(s), processes(s), network(s), services(s)] {
         kept.source_errors += u64::from(!answered);
     }
     let ended = rt::time::now();
