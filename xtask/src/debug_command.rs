@@ -477,6 +477,10 @@ fn matches(stub: &mut Stub, image: &Image) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Where under `target` the programs of the system are built: those on
+/// libc.so, and the native ones. The copies that probes make lie elsewhere.
+const PLACES: [&str; 2] = ["libc-so/programs", "aarch64-unknown-none/release"];
+
 /// The files under `dir` whose name is `name` or starts with it.
 fn named(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -498,11 +502,13 @@ fn named(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The file under `dir` named after `name` whose code the program's memory
+/// The file of the system's programs under `dir` named after `name` whose code the program's memory
 /// holds: one with symbols before one without, then the newest.
 fn find(stub: &mut Stub, dir: &Path, name: &str) -> Result<Option<(PathBuf, Image)>, String> {
     let mut paths = Vec::new();
-    named(dir, name, &mut paths);
+    for place in PLACES {
+        named(&dir.join(place), name, &mut paths);
+    }
     let mut files: Vec<(bool, bool, SystemTime, PathBuf, Image)> = paths
         .into_iter()
         .filter_map(|path| {
@@ -543,6 +549,7 @@ struct Files {
 fn files(stub: &mut Stub, under: &Path, exe: Option<&Path>) -> Result<Files, String> {
     let path = stub.program()?;
     let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+    eprintln!("debug: looking under target for the file of {path}");
     let differ = |what: &str| {
         format!(
             "{what} for {path} on the device: the code in its memory is another build's; \
@@ -565,9 +572,14 @@ fn files(stub: &mut Stub, under: &Path, exe: Option<&Path>) -> Result<Files, Str
         },
     };
     let library = if found.dynamic {
-        let library = find(stub, under, "libc.so")?.map(|(path, _)| path);
+        let library = under.join("libc-so/libc.so");
+        let held = std::fs::read(&library).ok().and_then(|file| image(&file));
+        let library = match held {
+            Some(held) if matches(stub, &held)? => Some(library),
+            _ => None,
+        };
         if library.is_none() {
-            eprintln!("debug: no libc.so under target holds the code at the program's library");
+            eprintln!("debug: target/libc-so/libc.so has other code than the program's library");
         }
         library
     } else {
