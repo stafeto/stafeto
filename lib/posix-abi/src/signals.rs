@@ -182,6 +182,9 @@ const REALTIME_COUNT: usize = 64 - REALTIME_MIN as usize + 1;
 static CALL_NOTES: [AtomicU32; crate::relibc::PLACES + 1] =
     [const { AtomicU32::new(0) }; crate::relibc::PLACES + 1];
 const NOTED: u32 = 1 << 31;
+/// The notes of all threads that are not taken: every entry looks at this word
+/// alone, which is 0 while no call asked for an entry.
+static CALL_NOTES_OUT: AtomicU32 = AtomicU32::new(0);
 /// The bits of the real-time signals in a signal set.
 const REALTIME_BITS: u64 = !0 << (REALTIME_MIN - 1);
 
@@ -312,6 +315,9 @@ pub(crate) fn reset_taken_before_live(id: u64) {
     clear_taken(&TAKEN[id as usize]);
     CLAIMING[id as usize].store(0, Ordering::Relaxed);
     TKILLED[id as usize].store(0, Ordering::Relaxed);
+    if CALL_NOTES[id as usize].swap(0, Ordering::Relaxed) != 0 {
+        CALL_NOTES_OUT.fetch_sub(1, Ordering::Relaxed);
+    }
     for repeats in &REPEATS[id as usize] {
         repeats.store(0, Ordering::Relaxed);
     }
@@ -2439,42 +2445,51 @@ fn note_call(block: &Block, raised: Raised) {
     } else {
         raised.bit.trailing_zeros() + 1
     };
-    CALL_NOTES[block.thread_id as usize]
-        .store(NOTED | raised.left << 8 | signal, Ordering::Relaxed);
-}
-
-/// Whether a call asked for this entry.
-#[inline(always)]
-fn noted_entry(block: &Block) -> bool {
-    CALL_NOTES[block.thread_id as usize].load(Ordering::Relaxed) != 0
-}
-
-/// Takes the note, once, and what the call owes.
-#[cold]
-#[inline(never)]
-fn take_call_note(block: &Block) -> Raised {
-    let word = CALL_NOTES[block.thread_id as usize].swap(0, Ordering::Relaxed);
-    let signal = word & 0xff;
-    Raised {
-        bit: if signal == 0 { 0 } else { 1 << (signal - 1) },
-        left: (word & !NOTED) >> 8,
+    let word = NOTED | raised.left << 8 | signal;
+    if CALL_NOTES[block.thread_id as usize].swap(word, Ordering::Relaxed) == 0 {
+        CALL_NOTES_OUT.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-/// The entry a call asked for: the call's limit and its raised signal.
+/// Takes the thread's note, once, and what the call owes; `None` without one.
+#[cold]
+#[inline(never)]
+fn take_call_note(block: &Block) -> Option<Raised> {
+    let word = CALL_NOTES[block.thread_id as usize].swap(0, Ordering::Relaxed);
+    if word == 0 {
+        return None;
+    }
+    CALL_NOTES_OUT.fetch_sub(1, Ordering::Relaxed);
+    let signal = word & 0xff;
+    Some(Raised {
+        bit: if signal == 0 { 0 } else { 1 << (signal - 1) },
+        left: (word & !NOTED) >> 8,
+    })
+}
+
+/// Drops the note of an entry that delivers nothing.
+#[inline(always)]
+fn drop_call_note(block: &Block) {
+    if CALL_NOTES_OUT.load(Ordering::Relaxed) != 0 {
+        take_call_note(block);
+    }
+}
+
+/// An entry while some thread's note is out: the thread's own gives the call's
+/// limit and its raised signal.
 ///
 /// # Safety
 /// As for `deliver_signal`.
 #[cold]
 #[inline(never)]
-unsafe fn deliver_for_call(native: *mut upcall::Context) {
-    let raised = take_call_note(own());
-    if cfg!(feature = "break-entry-forgets-note") {
+unsafe fn deliver_noted(native: *mut upcall::Context) {
+    match take_call_note(own()) {
         // SAFETY: as for this function.
-        unsafe { deliver(native, true) };
-    } else {
+        Some(raised) if !cfg!(feature = "break-entry-forgets-note") => unsafe {
+            deliver_signal(native, true, CALL_TAKES, None, raised)
+        },
         // SAFETY: as for this function.
-        unsafe { deliver_signal(native, true, CALL_TAKES, None, raised) };
+        _ => unsafe { deliver(native, true) },
     }
 }
 
@@ -2489,6 +2504,30 @@ impl Raised {
             self.bit | pending & REALTIME_BITS & (self.bit - 1)
         }
     }
+}
+
+/// Whether a delivery that took its limit takes one more for `raised`: the
+/// raised signal, or a lower real-time number that goes before it, once each.
+/// `skip` is what the delivery leaves pending: `held` before this first says
+/// yes.
+#[cold]
+#[inline(never)]
+fn takes_one_more(block: &Block, held: u64, skip: &mut u64, raised: &mut Raised) -> bool {
+    let open = thread_pending(block) & !block.mask.load(Ordering::SeqCst) & !held;
+    if raised.left == 0 || open & raised.bit == 0 {
+        return false;
+    }
+    if *skip == held {
+        *skip |= !raised.also_takes(open);
+    }
+    let eligible = open & !*skip;
+    let next = eligible.isolate_lowest_one();
+    if next == raised.bit {
+        raised.left -= 1;
+    } else {
+        *skip |= next;
+    }
+    true
 }
 
 /// Delivers the calling thread's pending unblocked signals now, with no call
@@ -2539,19 +2578,19 @@ unsafe extern "C" fn dispatch(native: *mut upcall::Context, flags: u64) {
     // deferred; the end of the section delivers it.
     // The note of a call goes with this entry, whatever the entry does.
     if posix_sync::defer_entry() {
-        take_call_note(own());
+        drop_call_note(own());
         return;
     }
     // An entry that asked for nothing here (the other handler of the same
     // entry, a request that another entry already served) returns with no
     // call of the kernel and no lock.
     if idle(own()) {
-        take_call_note(own());
+        drop_call_note(own());
         return;
     }
-    if noted_entry(own()) {
+    if CALL_NOTES_OUT.load(Ordering::Relaxed) != 0 {
         // SAFETY: the entry's frame.
-        unsafe { deliver_for_call(native) };
+        unsafe { deliver_noted(native) };
         return;
     }
     // SAFETY: the entry's frame.
@@ -2626,7 +2665,7 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
         unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // SAFETY: the entry's frame.
-    unsafe { deliver_signal(native, true, ENTRY_TAKES, Some(fault), NOTHING_RAISED) };
+    unsafe { deliver_signal(native, true, ENTRY_TAKES + 1, Some(fault), NOTHING_RAISED) };
 }
 
 /// The entries that went past the fast path of `idle` into `deliver`, for the
@@ -2872,26 +2911,21 @@ unsafe fn deliver_signal(
     } else {
         0
     };
-    let mut takes = 0;
-    // What the delivery takes: everything up to its limit.
-    let mut only = !0;
-    let mut stopped_short = false;
+    // The takes the limit still allows, and what the delivery leaves pending.
+    let mut budget = limit;
+    let mut skip = held;
     loop {
-        if takes >= limit {
-            let open = thread_pending(block) & !block.mask.load(Ordering::SeqCst) & !held;
-            if raised.left == 0 || open & raised.bit == 0 {
-                stopped_short = true;
+        if budget == 0 {
+            if !takes_one_more(block, held, &mut skip, &mut raised) {
                 break;
             }
-            if only == !0 {
-                only = raised.also_takes(open);
-            }
+            budget = 1;
         }
         if preparation.as_ref().unwrap().local.take_deferred() {
             route();
         }
         let old_mask = block.mask.load(Ordering::SeqCst);
-        if native.is_null() && next_wants_context(block, held | !only) {
+        if native.is_null() && next_wants_context(block, skip) {
             // A handler with SA_SIGINFO gets the interrupted context: the
             // thread's own entry (one call) delivers it with its frame.
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(
@@ -2908,11 +2942,11 @@ unsafe fn deliver_signal(
         let fault = forced.take();
         let taken = match fault {
             Some(fault) => effective_action(fault.signal).map(|a| (fault.signal, a, None, 0)),
-            None => take(block, held | !only),
+            None => take(block, skip),
         };
         let Some((signal, action, from_process, ticket)) = taken else {
-            if only != !0 {
-                stopped_short = true;
+            if skip != held {
+                budget = 0;
                 break;
             }
             if preparation.as_ref().unwrap().local.take_deferred() {
@@ -2926,16 +2960,7 @@ unsafe fn deliver_signal(
             }
             break;
         };
-        if fault.is_none() {
-            takes += 1;
-            let bit = posix_signals::bit(signal).expect("valid signal");
-            if from_process.is_none() && bit == raised.bit {
-                raised.left = raised.left.saturating_sub(1);
-            } else if only != !0 {
-                // A lower number goes before the raised one once.
-                only &= !bit;
-            }
-        }
+        budget -= 1;
         let handler = action.handler;
         if handler == DEFAULT {
             match posix_signals::default_action(signal) {
@@ -3031,6 +3056,7 @@ unsafe fn deliver_signal(
     }
     // The mark of an entry deferred meanwhile is this delivery's to take, and
     // a delivery that stops at its limit passes it on to the next entry.
+    let stopped_short = budget == 0;
     let deferred = stopped_short && preparation.as_ref().unwrap().local.take_deferred();
     block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
