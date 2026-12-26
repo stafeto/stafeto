@@ -218,8 +218,14 @@ fn unaligned_loads_read_the_right_values() -> Outcome {
     let (uncached, _) = sys::mem_create_contiguous(2 * page, true, &resource())
         .map_err(|_| "an uncached mem_create failed")?;
     for (m, wrong) in [
-        (normal, "an unaligned load of normal memory read other bytes"),
-        (uncached, "an unaligned load of uncached memory read other bytes"),
+        (
+            normal,
+            "an unaligned load of normal memory read other bytes",
+        ),
+        (
+            uncached,
+            "an unaligned load of uncached memory read other bytes",
+        ),
     ] {
         map(&m, 0, 2 * page, WINDOW, Access::ReadWrite)?;
         let byte = |i: usize| (i as u8).wrapping_mul(7).wrapping_add(3);

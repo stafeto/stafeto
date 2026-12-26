@@ -2102,6 +2102,9 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "counter read sites", &[], || {
         super::disasm::check_counter_read_sites(&super::root())
     }));
+    steps.push(step("host", "device window gate", &[], || {
+        super::window_gate::check(&super::root())
+    }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])

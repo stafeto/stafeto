@@ -249,6 +249,7 @@ mod wcet;
 mod wfc;
 mod wfd;
 mod window;
+mod window_gate;
 mod window_so;
 mod wl_pair;
 mod workflows;
@@ -21578,10 +21579,10 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 13);
-        assert_eq!(test_init_faults(true, 1), 12);
-        assert_eq!(test_init_faults(false, 2), 18);
-        assert_eq!(test_init_faults(false, 4), 20);
-        assert_eq!(test_init_faults(false, 8), 24);
+        assert_eq!(test_init_faults(false, 1), 15);
+        assert_eq!(test_init_faults(true, 1), 14);
+        assert_eq!(test_init_faults(false, 2), 20);
+        assert_eq!(test_init_faults(false, 4), 22);
+        assert_eq!(test_init_faults(false, 8), 26);
     }
 }
