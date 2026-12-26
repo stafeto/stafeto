@@ -994,6 +994,9 @@ pub fn twin(name: &str) -> &str {
     if name == crate::debug_image::IMAGE {
         return crate::net_ssh::IMAGE;
     }
+    if name == crate::debug_image::PI5_IMAGE {
+        return crate::pi5::SHELL_NET_IMAGE;
+    }
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
@@ -1106,6 +1109,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let list = if crate::switch_response::is_image(image)
         || image == crate::pi5::GEM_IMAGE
         || image == crate::debug_image::IMAGE
+        || image == crate::debug_image::PI5_IMAGE
     {
         image
     } else {
@@ -3897,7 +3901,20 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
     }
-    if image == crate::debug_image::IMAGE {
+    // The debug image of the board ends its run by itself: a system with no
+    // link to the network is then back without its console.
+    if image == crate::debug_image::PI5_IMAGE {
+        files.push(of(
+            "/etc/wdog-limit",
+            0o644,
+            ROOT,
+            Source::Bytes("wdog-limit", crate::pi5::limit_file()),
+        ));
+    }
+    if image == crate::debug_image::IMAGE
+        || image == crate::debug_image::PI5_IMAGE
+        || (image == "boot-aws.img" && crate::debug_image::ec2_requested())
+    {
         files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
         files.push(file("/bin/debug-target", 0o755, ROOT, "debug-target"));
         keep_alive(&mut files);

@@ -1730,6 +1730,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         if aws_otel::requested() {
             aws_otel::add(&mut programs);
         }
+        if debug_image::ec2_requested() {
+            programs = debug_image::ec2(&programs);
+        }
         programs
     }
 }
@@ -3941,6 +3944,8 @@ commands:
   debug-run [--key FILE] [--ssh PORT] [--serial PORT]
             boot the debug image in QEMU: SSH on PORT (2222), the console here
             or on a TCP port as a serial line
+  pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]
+            the files of the boot partition of a Raspberry Pi 5 with the debugger
   debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
@@ -21040,6 +21045,7 @@ fn ci_lints() -> Result<(), String> {
     for features in [
         "watchdog",
         "unarmed-mark",
+        "debugger-mark",
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",

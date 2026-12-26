@@ -516,7 +516,7 @@ MMU is enabled at the physical address: `breakpoint set -a 0x40200000`.
 
 ## A running program
 
-The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either, and no image for the card of a Raspberry Pi 5 or for AWS holds them yet: the debugger runs in QEMU. The superuser debugs one program by its PID.
+The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either. There is one for QEMU, one for the Raspberry Pi 5 and one for EC2 (below). The superuser debugs one program by its PID.
 
 ### The debug image
 
@@ -540,6 +540,20 @@ Host stafeto
 ```
 
 `ssh stafeto` then opens a shell, and `ps` there lists the programs with their PIDs.
+
+### On a Raspberry Pi 5
+
+```sh
+cargo xtask pi5 --debug --key ~/.ssh/stafeto.pub
+```
+
+This writes `stafeto-kernel.img`, `stafeto-initrd.img`, `stafeto-cmdline.txt` and `tryboot.txt` into `target/pi5-debug`: the network image of the board with the debugger and with the key on its command line, so the key is of the kind `ssh-ed25519`. Copy the four files to the first partition of the card under their names and run `reboot "0 tryboot"` in the board's own system, which keeps its files ([pi5-boot.md](pi5-boot.md)). The board boots stafeto once. It returns to its own system at the next reset, and by itself after an hour (`--limit SECONDS`, 0 for no limit).
+
+SSH and the gdb commands are those below, with the address of the board and port 22; the boot log on the serial console names the address. The serial line is the debug UART at 115200 8N1 (`/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux). Close the terminal program before gdb opens the line.
+
+### On EC2
+
+`cargo xtask aws image --debugger` builds and registers a private image of your account that holds the debugger. `aws release` refuses its disk. SSH takes the key of the instance's metadata, as with a released image, into the account `user`, and the gdb commands are those below. On a t4g.small, with gdb 17 on macOS over SSH, it was tried on a shell (attach, backtrace, registers, a breakpoint, detach) and on a program started under `gdbstub`, whose output came before the message of its end.
 
 ### gdb over SSH
 
@@ -628,7 +642,7 @@ The C/C++ extension drives gdb. This `launch.json` attaches to a running program
 }
 ```
 
-For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. This configuration is untested in VS Code itself. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
 
 ### Over a serial line
 
@@ -665,7 +679,7 @@ cargo xtask debug --serial /dev/ttyUSB0                        # after `gdbstub 
 cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
 ```
 
-Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
+Before gdb starts, the command asks the stub for the name of the program, looks among the built programs (`target/libc-so/programs` and `target/aarch64-unknown-none/release`) for the files of that name and takes the one whose code is the code in the program's memory. For any other file, name it with `--exe`. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
 
 gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
 

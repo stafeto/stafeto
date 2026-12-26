@@ -77,16 +77,19 @@ pub enum Mark {
     DebugOtel,
     /// An image built with `--no-watchdog`.
     Unarmed,
+    /// The image of `aws image --debugger`.
+    Debugger,
 }
 
 impl Mark {
-    const ALL: [Mark; 2] = [Mark::DebugOtel, Mark::Unarmed];
+    const ALL: [Mark; 3] = [Mark::DebugOtel, Mark::Unarmed, Mark::Debugger];
 
     /// The bytes on the disk.
     pub fn bytes(self) -> &'static [u8] {
         match self {
             Mark::DebugOtel => MARK,
             Mark::Unarmed => crate::armed::MARK,
+            Mark::Debugger => crate::debug_image::MARK,
         }
     }
 
@@ -95,6 +98,7 @@ impl Mark {
         match self {
             Mark::DebugOtel => "the debug image (`aws image --otel`)",
             Mark::Unarmed => "an image built with --no-watchdog",
+            Mark::Debugger => "the image of the debugger (`aws image --debugger`)",
         }
     }
 }

@@ -2707,6 +2707,12 @@ pub const ALL_TABLES: &[&[Record]] = &[
 #[used]
 pub static DEBUG_OTEL_MARK: [u8; 18] = *b"stafeto-debug-otel";
 
+/// The bytes that only an init built with the feature `debugger-mark` carries: `cargo xtask aws
+/// release` refuses a disk that holds them.
+#[cfg(feature = "debugger-mark")]
+#[used]
+pub static DEBUGGER_MARK: [u8; 21] = *b"stafeto-debug-gdbstub";
+
 /// The bytes that only an init built with the feature `unarmed-mark` carries, an init that
 /// `--no-watchdog` left unarmed in an image that ships: its disk is refused like the debug one.
 #[cfg(feature = "unarmed-mark")]
