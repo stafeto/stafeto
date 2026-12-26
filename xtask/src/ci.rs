@@ -706,6 +706,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break hash-in-loop", 225),
     ("layer-steps break commit-budgeted", 249),
     ("layer-steps break no-quiesce", 220),
+    ("layer-steps break lines-in-one-step", 230),
     // The three faults (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together, in
     // the nightly run.
     ("layer-load", 205),
