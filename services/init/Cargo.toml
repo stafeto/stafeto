@@ -108,6 +108,9 @@ watchdog = []
 # `--no-watchdog` on an image that ships: init carries the mark `stafeto-debug-no-watchdog`, and
 # no disk with it is published (xtask/src/armed.rs).
 unarmed-mark = []
+# `cargo xtask aws image --debugger`: init carries the mark `stafeto-debug-gdbstub`, and no disk
+# with it is published.
+debugger-mark = []
 # The probes of the feed (xtask watchdog): a period of 10 s; a thread of init at level 57 that
 # spins for longer than the period; a stop of the system held for 15 s; a main loop that blocks
 # 3 s after the arming.
@@ -342,7 +345,6 @@ break-identity-keep = []
 # `cargo xtask efi-identity break-key`) fail.
 break-vpn-fresh-key = ["vpn-public"]
 # The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
-vpn-one-cpu = ["table-vpn"]
 # The probe of the stop of the VPN image (xtask vpn-writes): init stops the system when the instance
 # of `wgd` has ended for the second time.
 vpn-stop-probe = ["vpn-public"]

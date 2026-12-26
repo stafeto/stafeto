@@ -1105,11 +1105,20 @@ pub const NET_PROBE_TABLE: &[Record] = if cfg!(feature = "net-passes") {
     ]
 };
 
-/// The probe of the flood runs on one CPU: its budgets stand on CPU 0 (feature `vpn-one-cpu`).
-#[cfg(feature = "vpn-one-cpu")]
-const WGD_CPU: u8 = 0;
-#[cfg(not(feature = "vpn-one-cpu"))]
-const WGD_CPU: u8 = 1;
+const VPN_NETD_BUDGETS: &[Budget] = &[
+    Budget::of("switch", levels::NETD_SWITCH_VPN.budget()),
+    Budget::of("stack0", levels::NETD_STACK0_VPN.budget()),
+];
+
+/// The network service of the VPN image: the image runs on one CPU, so the service has one
+/// instance there, with the rows `netd-switch-vpn` and `netd-stack0-vpn`.
+pub const fn vpn_netd(netd: Record) -> Record {
+    Record {
+        budgets: VPN_NETD_BUDGETS,
+        cpus: 0b0001,
+        ..netd
+    }
+}
 
 pub const WGD: Record = Record {
     name: "wgd",
@@ -1124,22 +1133,10 @@ pub const WGD: Record = Record {
     handle_limit: 64,
     connects: &[NET_SERVICE, "entropy"],
     restart: Restart::Always,
-    cpus: 1 << WGD_CPU,
+    cpus: 0b0001,
     budgets: &[
-        Budget::of(
-            "data",
-            levels::Budget {
-                cpu: WGD_CPU,
-                ..levels::WGD_DATA.budget()
-            },
-        ),
-        Budget::of(
-            "shake",
-            levels::Budget {
-                cpu: WGD_CPU,
-                ..levels::WGD_SHAKE.budget()
-            },
-        ),
+        Budget::of("data", levels::WGD_DATA.budget()),
+        Budget::of("shake", levels::WGD_SHAKE.budget()),
     ],
     ..PROBE
 };
@@ -1148,7 +1145,7 @@ pub const VPN_TABLE: &[Record] = &[
     super::ramfs::RAM_LEGACY,
     super::entropy::RNG,
     super::entropy::ENTROPY,
-    NETD,
+    vpn_netd(NETD),
     WGD,
 ];
 

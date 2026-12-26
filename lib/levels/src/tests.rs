@@ -56,6 +56,8 @@ fn a_service_below_its_budget_works_at_low_or_one() {
         &NETD_SWITCH,
         &NETD_STACK0,
         &NETD_STACK1,
+        &NETD_SWITCH_VPN,
+        &NETD_STACK0_VPN,
         &DATAFS_WORKER,
         &LAYERD_HASHER,
     ] {
@@ -174,7 +176,7 @@ fn the_switch_stands_above_every_service_but_init() {
     for r in TABLE {
         let own = matches!(
             r.name,
-            "netd-switch" | "netd-switch-frame" | "netd-stack0" | "netd-stack1"
+            "netd-switch" | "netd-switch-frame" | "netd-switch-vpn" | "netd-stack0" | "netd-stack1"
         ) || r.name.starts_with("netd-stack");
         if own || r.name == "init" {
             continue;
@@ -198,6 +200,8 @@ fn the_switch_stands_above_every_service_but_init() {
     assert_eq!(NETD_STACK0.level, NETD_STACK1.level);
     assert_eq!(NETD_STACK0_FRAME.level, NETD_STACK0.level);
     assert_eq!(NETD_STACK1_FRAME.level, NETD_STACK0.level);
+    assert_eq!(NETD_SWITCH_VPN.level, NETD_SWITCH.level);
+    assert_eq!(NETD_STACK0_VPN.level, NETD_STACK0.level);
     assert_eq!(NETD_STACK0.ceiling, NETD_SWITCH.level);
     assert!(NETD_SWITCH.level > NETD_STACK0.level);
     // The entropy service stands at the stack's level (a call at start-up counts), its driver one
@@ -248,7 +252,7 @@ fn the_services_stand_above_the_programs() {
 
 #[test]
 fn the_consumer_share_and_the_wire_reserve_fit_the_switch_budget() {
-    for r in [&NETD_SWITCH, &NETD_SWITCH_FRAME] {
+    for r in [&NETD_SWITCH, &NETD_SWITCH_FRAME, &NETD_SWITCH_VPN] {
         let c = r.budget().c_ns;
         let share = consumer_share_ns(Some(c));
         assert!(

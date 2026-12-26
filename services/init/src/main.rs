@@ -53,8 +53,8 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // stack is 80 KiB. What grows with the records and is used by the main thread alone lies in
 // statics (the counts of the overruns, the stamps of the boot timeline). Twelve names in each
 // giver (the windows of MSI-X) add 1 088 bytes: the largest build, `aws-otel` with 18 records, is
-// 29 144 bytes (27 552 without it). The limit is 29 KiB, which allows 58 and leaves 22 KiB for
-// the frames.
+// 29 536 bytes. The limit is 29 KiB, which allows 160 more and
+// leaves 22 KiB for the frames.
 const _: () = assert!(core::mem::size_of::<serve::Init>() <= 29 * 1024);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the

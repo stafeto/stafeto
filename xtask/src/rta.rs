@@ -167,7 +167,11 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
 /// (`services/netd/src/ena_switch.rs`, `gem_switch.rs`) and the sweep of its tables
 /// (`make_switch_tables`).
 fn plain_timers(name: &str) -> Option<u64> {
-    matches!(name, "netd-switch" | "netd-switch-frame").then_some(2)
+    matches!(
+        name,
+        "netd-switch" | "netd-switch-frame" | "netd-switch-vpn"
+    )
+    .then_some(2)
 }
 
 /// The most portions of firing until the replenishment of a server is served, with `timers`
@@ -535,10 +539,12 @@ fn service_set(records: &[Record]) -> Result<Vec<&'static str>, String> {
                 (_, "switch" | "stack0" | "stack1") => {
                     let normal = format!("netd-{}", b.name);
                     let frame = format!("{normal}-frame");
+                    let vpn = format!("{normal}-vpn");
                     levels::TABLE
                         .iter()
                         .find(|row| {
-                            (row.name == normal || row.name == frame) && row.budget == Some(budget)
+                            [&normal, &frame, &vpn].iter().any(|n| row.name == **n)
+                                && row.budget == Some(budget)
                         })
                         .ok_or_else(|| format!("unknown network budget {b:?}"))?
                         .name
@@ -565,6 +571,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     for (label, records) in [
         ("frame", table::frame::TABLE),
         ("layered", table::aws::TABLE_LAYERED),
+        ("aws-vpn", table::aws::VPN_TABLE),
         ("qemu-layered", table::aws::QEMU_TABLE_LAYERED),
     ] {
         sets.entry(service_set(records)?)

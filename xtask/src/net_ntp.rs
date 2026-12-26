@@ -12,7 +12,9 @@
 //! publishes: with the check of the counter no reading goes back, and without it
 //! (the feature `break-publish-late`) the program must see one. The publications
 //! run twice: under changes of the rates at 500 ppm, and under changes of the
-//! phase offset of the loop, which slews at 125 000 ppm.
+//! phase offset of the loop, which slews at 125 000 ppm. The absolute waits have a break
+//! of libc.so (the feature `break-sleep-once-converted`, `net-ntp waits-once`): a sleep
+//! that converts its deadline once, without the slew, ends before its time.
 //!
 //! Two phases look at what `ntpd` takes from its servers: `majority` (the first
 //! setting of the clock with two and three servers) and `replies` (packets that
@@ -21,6 +23,7 @@
 //! (`build-busybox.py --ntpd-break`), where each must fail.
 
 use std::net::UdpSocket;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,8 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::net_wget::{capture, step};
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
-    build_script, busybox_build, nano_build, net, probe_kernel, qemu, relibc, root, run_cmd,
-    symbolize,
+    build_script, busybox_build, libc_so, nano_build, net, probe_kernel, qemu, relibc, root,
+    run_cmd, symbolize,
 };
 
 /// What the server answers.
@@ -795,6 +798,73 @@ fn broken(name: &str, caught: &str) -> Result<(), String> {
     }
 }
 
+/// The feature of libc.so that converts the deadline of an absolute sleep once.
+const BREAK_SLEEP: &str = "break-sleep-once-converted";
+/// What `net-ntp waits-once` says when the waits under the slew saw the break.
+const SEEN: &str = "net-ntp: the sleep that converts its deadline once ended early under the slew";
+
+/// The absolute waits on a libc.so with `BREAK_SLEEP`: the sleep under the slew ends before its
+/// time, and no other wait is wrong.
+fn waits_once() -> Result<(), String> {
+    build_all()?;
+    libc_so()?;
+    boot(Build::Normal, |run| {
+        run.send("ntp-watch waits")?;
+        let within = Duration::from_secs(150);
+        let slewed = run.expect_line(
+            "the sleep under the slew",
+            |l| l.contains("ntp-watch: slew nanosleep ended "),
+            within,
+        )?;
+        if !slewed.contains("slew nanosleep ended -") {
+            return Err(format!("the sleep under the slew ended in time: {slewed}"));
+        }
+        let done = run.expect_line(
+            "the end of the waits",
+            |l| l.contains("ntp-watch: waits done, "),
+            within,
+        )?;
+        if !done.contains("waits done, 1 wrong") {
+            return Err(format!("another wait was wrong too: {done}"));
+        }
+        println!("{SEEN}: {}", slewed.trim());
+        Ok(())
+    })
+}
+
+/// `waits_once` in a child run of this command, so that the builder of libc.so takes the break
+/// from the environment; libc.so is built again as it was at the end.
+fn broken_sleep() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = Command::new(&exe)
+        .args(["net-ntp", "waits-once"])
+        .env("STAFETO_LAYER_EXTRA_FEATURES", BREAK_SLEEP)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let restored = Command::new(&exe)
+        .arg("libc-so")
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !restored.success() {
+        return Err("net-ntp breaks: libc.so was not built again".to_owned());
+    }
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    match text.lines().find(|l| l.starts_with(SEEN)) {
+        Some(line) if out.status.success() => {
+            println!("{line}");
+            Ok(())
+        }
+        _ => {
+            let lines: Vec<&str> = text.lines().collect();
+            Err(format!(
+                "net-ntp breaks: {BREAK_SLEEP} was not seen by the waits: {:#?}",
+                &lines[lines.len().saturating_sub(30)..]
+            ))
+        }
+    }
+}
+
 pub fn breaks() -> Result<(), String> {
     build_all()?;
     run_cmd(build_script(root().join("tools/build-busybox.py")).arg("--ntpd-break"))?;
@@ -821,6 +891,7 @@ pub fn breaks() -> Result<(), String> {
         }
         Ok(())
     })?;
+    broken_sleep()?;
     println!("net-ntp breaks passed");
     Ok(())
 }
@@ -861,13 +932,14 @@ fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
     })
 }
 
-const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
+const USAGE: &str = "usage: cargo xtask net-ntp [breaks | waits-once | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
         [mode] if mode == "build" => built(),
+        [mode] if mode == "waits-once" => waits_once(),
         [mode] if mode == "first" => first(),
         [mode] if mode == "far" => far(),
         [mode] if mode == "rest" => rest(),

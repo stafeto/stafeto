@@ -13,7 +13,8 @@
 //!   written and read back, a pause, a step with the PC compared, Ctrl-C and
 //!   detach, with the text of the line still given to the person;
 //! - a short session with gdb on the bare line while it is quiet;
-//! - a session of `cargo xtask debug` over the line and one over SSH;
+//! - a session of `cargo xtask debug` over the line, one that joins a line cut
+//!   while the program ran, and one over SSH;
 //! - Ctrl-C before the first packet gives the line up, and SIGTERM ends
 //!   `gdbstub`;
 //! - no limit while the program runs, and after the line is cut the limit
@@ -502,6 +503,26 @@ fn the_command(
     let port = console.port(false)?;
     debug(vec!["--serial".into(), format!("127.0.0.1:{port}").into()])?;
     console.ended(None, 0, &mode)?;
+    // The line is cut while the program runs, and the command joins it again.
+    console.gdbstub("", pid)?;
+    let program = target();
+    let mut lost = console.connect(
+        gdb,
+        &client.dir,
+        "lost",
+        &program,
+        true,
+        "echo running\\n\ncontinue\n",
+    )?;
+    lost.says("running")?;
+    std::thread::sleep(Duration::from_secs(2));
+    *console.line.lock().unwrap() = None;
+    let _ = lost.child.kill();
+    let _ = lost.child.wait();
+    let port = console.port(false)?;
+    debug(vec!["--serial".into(), format!("127.0.0.1:{port}").into()])?;
+    console.ended(None, 0, &mode)?;
+    println!("debug-serial: a line cut while the program ran is joined again");
     let ssh = client.command("user", Some(key), true);
     let mut words = vec!["--".into(), ssh.get_program().to_owned()];
     words.extend(ssh.get_args().map(ToOwned::to_owned));
@@ -628,6 +649,7 @@ pub fn command() -> Result<(), String> {
         println!("{}", console.text());
         let passed = console.passed.lock().unwrap();
         let from = passed.len().saturating_sub(SHOWN);
+        crate::debug_probe::print_packets(&dir);
         println!("the last pieces through the filter:");
         for line in &passed[from..] {
             println!("{line}");

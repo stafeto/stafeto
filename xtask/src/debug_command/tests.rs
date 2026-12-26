@@ -126,12 +126,15 @@ impl Built {
             crate::unique_id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("incremental")).unwrap();
+        for place in ["incremental", "aarch64-unknown-none/release", "probes"] {
+            std::fs::create_dir_all(dir.join(place)).unwrap();
+        }
         Built(dir)
     }
 
+    /// A file where the programs of the system are built.
     fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.join("aarch64-unknown-none/release").join(name);
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -194,6 +197,9 @@ fn the_program_and_its_file_by_the_memory_of_the_device() {
         built.file("debug-target-stripped", &program(AT, &code(None), false));
         let right = built.file("debug-target", &program(AT, &code(None), true));
         built.file("debug-target-other", &program(AT, &code(Some(312)), true));
+        // A copy that a probe made is newer and lies outside the search.
+        let copy = built.0.join("probes/debug-target");
+        std::fs::write(copy, program(AT, &code(None), true)).unwrap();
         let found = files(&mut stub, &built.0, None).unwrap();
         assert_eq!(found.program, right, "serial {serial}");
         assert_eq!(found.library, None);

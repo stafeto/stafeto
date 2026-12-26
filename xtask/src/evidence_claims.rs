@@ -228,7 +228,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             from: From::Run("cargo xtask budget-hog"),
         }],
         failing: None,
-        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder that runs out in the step of a notification while a second one heads the queue above a request leaves that request waiting for the replenishment (#1433).",
+        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder that runs out in the step of a notification while a second one heads the queue above a request leaves that request waiting for the replenishment when the channel records no sender that still waits (docs/levels.md).",
     },
     Claim {
         id: "service-budgets",

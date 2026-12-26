@@ -1520,6 +1520,27 @@ mod tests {
     }
 
     #[test]
+    fn a_send_completion_that_spends_the_message_leaves_the_receive_side_to_wake() {
+        // A device whose queue of sending interrupts on the pair's vector (a c6gn).
+        let mut r = rig_with(|s| s.refuse_polling_cq = Some(ena::admin::UNKNOWN_ERROR));
+        let pair = |r: &Rig| r.model.fired().iter().filter(|f| f.1 == 6).count();
+        assert!(!r.wire.settle(&r.lane.rings()));
+        r.send(1);
+        assert_eq!(pair(&r), 1, "the completion of sending raises the vector");
+        r.model.inject(&arp(1));
+        assert_eq!(pair(&r), 1, "masked: the frame brings no message");
+        assert!(
+            r.wire.settle(&r.lane.rings()),
+            "the look after the unmask finds the frame"
+        );
+        r.step();
+        r.lane.rx_ready.pop();
+        assert!(!r.wire.settle(&r.lane.rings()));
+        r.model.inject(&arp(2));
+        assert_eq!(pair(&r), 2, "unmasked, the next frame raises the vector");
+    }
+
+    #[test]
     fn a_reset_takes_the_buffers_of_sending_back_and_regives_the_ones_of_receiving() {
         let mut r = rig();
         // Two frames of the stack are in the device's queue, one buffer of

@@ -11,6 +11,7 @@ datagrams by those markers, so the rates are rates of guest time whatever the sp
 
 import argparse
 import base64
+import re
 import select
 import socket
 import struct
@@ -168,6 +169,10 @@ def main():
                     pending += chunk
                     while b"\n" in pending:
                         message, pending = pending.split(b"\n", 1)
+                        # A long line comes in pieces, each with a header (lib/console-line): a mark, three
+                        # bytes of the line's number and one of the length. The headers go, so that the
+                        # public key is whole.
+                        message = re.sub(rb"[\x1c\x1e\x1f]...[\x40-\x7b]", b"", message)
                         text = message.decode(errors="replace").strip()
                         if args.verbose:
                             print(text, flush=True)

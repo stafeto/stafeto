@@ -42,6 +42,8 @@ The columns:
 | `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
+| `netd-switch-vpn` | 58 | 58 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 30 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
@@ -55,8 +57,8 @@ The columns:
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
-| `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
-| `wgd-shake` | 36 | 44 | - | 2000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `wgd-data` | 44 | 44 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `wgd-shake` | 36 | 44 | - | 5500 | 50000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
@@ -70,10 +72,17 @@ The levels of the programs are 1 to 31 (the shell stands at 30). The `free` leve
 
 The budget of `wgd-shake` is sized for a core that runs at least three instructions in a
 nanosecond (`SPEEDUP` in `services/wgd/src/admit.rs`; Neoverse N1 is estimated at 2.5 to 3.5
-and has not been measured). The admission of handshake work refills its credit at the share of
-the CPU that the budget grants and holds one whole handshake. On a slower core the work needs
-more than the budget: the thread runs at level 1 until the budget is replenished and the work
-waits for it. The measurement of the speed on the hardware replaces the estimate.
+and has not been measured). The admission refills its credit at 8.75 % of the CPU and holds one
+whole handshake, so the budget holds what the pools hold at the start of a period and what they
+refill in it. The period is 50 ms so that the held part costs a small share. On a slower core the
+work needs more than the budget: the thread runs at level 1 until the budget is replenished, and
+the work waits for it. The measurement of the speed on the hardware
+replaces the estimate.
+
+The VPN image runs on one CPU. All its budgets stand on CPU 0: the console driver 1.5 %, the RAM
+files 5 %, the switch of the network service 30 %, its stack thread 2 %, `wgd-data` 22 % and
+`wgd-shake` 11 %. The sum is 71.5 %, 74.5 % with the reserve of the CPU. The split between the
+switch and `wgd-data` is a starting value: the two together take at most 52 %.
 
 ### The power service (`power`, level 45)
 
@@ -132,18 +141,20 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
 | `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
 | `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
+| `netd-stack0-vpn` | 0 | 1590560 | - | - | no deadline | 0 | - | - | 2220560 |
 | `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
 | `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
 | `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
+| `netd-switch-vpn` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
 | `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
 | `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - | 15211560 |
 | `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - | 11366560 |
 | `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
-| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - | 1321560 |
-| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - | 8345560 |
+| `wgd-data` | 0 | 2110560 | - | - | no deadline | 0 | - | - | 2839560 |
+| `wgd-shake` | 0 | 17390560 | - | - | no deadline | 0 | - | - | 27070560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->
@@ -304,7 +315,7 @@ Left out of the numbers, as in the rest of this page: the cost of the context sw
 
 Under web load, `datafs` (100 us per 10 ms) and `pipe` (75 us per 5 ms) repeatedly exhaust their `serve` budgets: in one run `init` reported cumulative kernel counts of 4,025 and 1,486 overruns respectively.
 
-A thread that runs out waits for its replenishment whether it is ready or waits for something else: the kernel arms the event of its budget each time the budget goes to the background. A client that runs out inside `send` waits for its reply at `low` until that replenishment, which gives it its level back and lifts the server that works for it, or the holder of the channel it queues in, along the chain (kernel, `channel::requeue`). Its response time includes that wait, at most T of its own budget plus the overrun. Replenishments that fall due together at one level come one portion of cleanup each. A sender that queues behind the holder of a channel leaves its level with the holder at once, whether or not the holder has budget left. A holder that then runs out goes on at that level until its reply or its next receive, so the sender waits for at most the rest of one step of the holder and never for the holder's replenishment. One case stays open (stafeto#1433): a holder that takes a notification while a second notification heads the queue above a request takes no level from that request until it is the head, so its sender may wait for the holder's replenishment. The work on a request is a loan to the client of that request; the work on a notification is a loan to the highest sender in the queue.
+A thread that runs out waits for its replenishment whether it is ready or waits for something else: the kernel arms the event of its budget each time the budget goes to the background. A client that runs out inside `send` waits for its reply at `low` until that replenishment, which gives it its level back and lifts the server that works for it, or the holder of the channel it queues in, along the chain (kernel, `channel::requeue`). Its response time includes that wait, at most T of its own budget plus the overrun. Replenishments that fall due together at one level come one portion of cleanup each. A sender that queues behind the holder of a channel leaves its level with the holder at once, whether or not the holder has budget left. A holder that then runs out goes on at that level until its reply or its next receive, so the sender waits for at most the rest of one step of the holder and never for the holder's replenishment. A holder that takes a notification while a second one heads the queue takes the level of the one sender the channel records: the highest of the requests that queued, or the request a take brought to the head. That sender pays for the level. One case stays open: when the recorded sender has left (served or withdrawn) while a notification stands at the head, the other queued requests give no level until the next request queues or a request is the head at a take, so their senders may wait for the holder's replenishment. The work on a request is a loan to the client of that request; the work on a notification is a loan to the highest sender in the queue.
 
 For a window of l ticks the conditional analysis charges each interfering server ceil((l + J) / T) times C. Loans require separate accounting. A loan is the work a server does for a client above `low`: once the server has spent its own budget it works for the client at the client's level until its reply, and the debt goes to the client's budget afterwards (`take_loan`, `owe`). In 0.10.0 that debt is charged in full only up to 2C: whatever goes beyond it costs the client about two periods at most, so the budget of a client does not bound the work of the services it asks for. In a measurement on QEMU a client with a budget of 200 us in each 2 ms, whose requests took 5 ms each, held 59 % of the CPU at its level or above, where its budget allows 10 %. After the repair a debt is paid at the rate of the budget, C for each T, up to 32 periods for one wait. A longer debt costs 32 periods, so a client whose requests take more than about 32 C of a server's work can take more than C / T. Below that limit the client and the work lent to it take C / T of the CPU over a long run, and the client works at `low` for about S_srv / C periods after a long request. A client with a budget that sends a request in the window adds up to one request of its server's work, S_srv, on top of that to what the levels above `low` take in l. The loan stops at a server with no budget: it runs at its own level, `settle_loan` of the kernel returns at once for it, and no budget pays its work. The requests of a client are limited by the client's own budget, so the work such a server does in one period is at most (C / C_send) times S_srv, with C_send the cost of one send. The response-time analysis counts that work as ordinary work above the level that has no budget (rule 6.6).
 

@@ -13,7 +13,7 @@ use super::{
 use crate::arch::{gic, timer};
 use crate::boot::Boot;
 use abi::{Call, Error};
-use kcore::gic::{LPI_BATCH, LPI_GATE_MASK, PRIORITY_MASK, SGI_PING};
+use kcore::gic::{LPI_BATCH, LPI_GATE_MASK, LPI_WITNESS_PRIORITY, PRIORITY_MASK, SGI_PING};
 
 /// Raises the LPI of event 0 of the test's device.
 fn raise() {
@@ -126,14 +126,39 @@ pub fn lpi_gate_counts_unbound(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
-/// The boot's check of the mask judges the LPI alone: an SGI that comes while
-/// the gate is closed is taken meanwhile and does not turn MSI off.
+/// The boot's check of the mask judges its two LPIs alone: an SGI that comes
+/// while the gate is closed is taken meanwhile and does not turn MSI off. The
+/// witness is event 1 of the device, at the witness's priority.
 pub fn lpi_gate_boot_check_takes_other_interrupts(_: &Boot) -> Result<(), &'static str> {
-    with_event(|_, _, _, lpi| {
-        let holds = arch::its::gate_holds(timer::frequency(), lpi, || {
+    if !arch::its::present() {
+        return Ok(());
+    }
+    with_caller(|c| {
+        let (r, h, copy) = resource_and_channel(c)?;
+        let m = c.created(Call::MsiCreate.number(), &[r.0, RID, 2])?;
+        let mut bindings = [h; 2];
+        let mut lpis = [0; 2];
+        for event in 0..2 {
+            let x = c.call(Call::IrqBind.number(), &[m.0, event, copy.0, 20, 0, 0]);
+            check(x[0] == 0, "irq_bind of an event failed")?;
+            bindings[event as usize] = Handle(x[1]);
+            lpis[event as usize] = irq_info_of(c, Handle(x[1]))?.lpi_number as u32;
+        }
+        let [lpi, witness] = lpis;
+        arch::its::set_property(witness, Some(LPI_WITNESS_PRIORITY));
+        let pos = arch::its::send(&[kcore::its::Command::inv(RID as u32, 1)]);
+        arch::its::wait(pos, "INV");
+        let holds = arch::its::gate_holds(timer::frequency(), lpi, witness, || {
             gic::send_sgi(0, SGI_PING);
             raise();
+            let pos = arch::its::send(&[kcore::its::Command::int(RID as u32, 1)]);
+            arch::its::wait(pos, "INT");
         });
+        sched::gate_restart(0, 0);
+        for handle in [bindings[1], bindings[0], m, copy, h, r] {
+            c.close(handle)?;
+        }
+        cleanup::drain();
         check(holds, "another interrupt read as a mask that does not hold")
     })
 }

@@ -14,9 +14,10 @@
 //!    `/index.html`, an HTTP/1.0 GET from `std::net::TcpStream` (what `curl
 //!    -s http://127.0.0.1:PORT/index.html` sends); each body is the page of
 //!    the image, byte for byte (its SHA-256 is that of `/www/index.html`).
-//! 2. UDP with the host: `net-sock ADDRESS udp-echo 7` answers a datagram
+//! 2. UDP with the host: `net-sock ADDRESS udp-echo 7` answers the datagrams
 //!    sent to the forwarded port, and `net-sock ADDRESS udp-send 10.0.2.2
-//!    PORT TEXT` sends one that xtask receives.
+//!    PORT TEXT` sends one that xtask receives and answers. Each keeps its
+//!    socket until the host says that the datagram came.
 //! 3. `net-sock ADDRESS`: every check of tests/posix-so/dyn/net-sock.c.
 //! 4. `kill` of `httpd`, a new `httpd` on the same port (the connections of
 //!    the first one are in TIME-WAIT; it sets SO_REUSEADDR) and one request.
@@ -539,7 +540,20 @@ fn udp(
             String::from_utf8_lossy(&echoed)
         ));
     }
-    run.expect("net-sock: udp echo ok", DIALOG_STEP)?;
+    // The guest keeps its socket until it hears that the echo came: a socket closed before the
+    // stack sent it loses the datagram in the image of break-udp-close-drop, ahead of the check
+    // that the break is for.
+    let told = Instant::now();
+    loop {
+        socket
+            .send_to(b"net-udp-done", target)
+            .map_err(|e| format!("udp send: {e}"))?;
+        match run.expect("net-sock: udp echo ok", Duration::from_millis(500)) {
+            Ok(()) => break,
+            Err(_) if told.elapsed() < DIALOG_STEP => {}
+            Err(e) => return Err(e),
+        }
+    }
     let listener = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
     listener
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -552,7 +566,7 @@ fn udp(
     run.send(&format!(
         "net-sock {address} udp-send 10.0.2.2 {port} net-udp"
     ))?;
-    let (n, _) = listener.recv_from(&mut buf).map_err(|e| {
+    let (n, guest) = listener.recv_from(&mut buf).map_err(|e| {
         // The wire's last frames say whether the datagram left the guest.
         let wire = std::fs::read(capture)
             .map(|b| crate::fast_switch::pcap_timeline(&b))
@@ -570,6 +584,9 @@ fn udp(
             String::from_utf8_lossy(&buf[..n])
         ));
     }
+    listener
+        .send_to(b"ack", guest)
+        .map_err(|e| format!("udp send: {e}"))?;
     run.expect("net-sock: udp send ok", DIALOG_STEP)?;
     run.expect("# ", DIALOG_STEP)
 }

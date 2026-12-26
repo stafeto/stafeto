@@ -484,10 +484,11 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 11] = [
+pub const PARTS: [(&str, Part); 12] = [
     ("budget-breaks probes", probe_breaks),
     ("budget-breaks kernels", kernel_breaks_first),
     ("budget-breaks kernels 2", kernel_breaks_second),
+    ("budget-breaks kernels 3", kernel_breaks_third),
     (HOST_PARTS[0], host_breaks_kcore),
     (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
@@ -583,15 +584,21 @@ fn probe_breaks() -> Result<(), String> {
 }
 
 /// The kernel tests of the level of a process on each kernel with a break.
-/// The rows of `kernel_breaks` that its first part takes.
+/// The rows of `kernel_breaks` that its first part takes, and its second: the third takes the
+/// rest. Three parts of about the same number of kernel builds, `weight_breaks` among the third.
 const KERNEL_BREAKS_FIRST: usize = 14;
+const KERNEL_BREAKS_SECOND: usize = 13;
 
 fn kernel_breaks_first() -> Result<(), String> {
     kernel_breaks(0, KERNEL_BREAKS_FIRST)
 }
 
 fn kernel_breaks_second() -> Result<(), String> {
-    kernel_breaks(KERNEL_BREAKS_FIRST, usize::MAX)?;
+    kernel_breaks(KERNEL_BREAKS_FIRST, KERNEL_BREAKS_SECOND)
+}
+
+fn kernel_breaks_third() -> Result<(), String> {
+    kernel_breaks(KERNEL_BREAKS_FIRST + KERNEL_BREAKS_SECOND, usize::MAX)?;
     weight_breaks()
 }
 
@@ -667,6 +674,26 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             Variant::PayerOverServingTest,
             "a_queued_sender_leaves_the_server_of_the_holder_named",
             "a queued sender named over the server of the holder",
+        ),
+        (
+            Variant::ReliftUnderNoticeTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a holder that takes a notification above a notification leaves the queued request without its level",
+        ),
+        (
+            Variant::AskerNoPayerTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a level from under a notification that nobody pays for",
+        ),
+        (
+            Variant::AskerNotNextTest,
+            "a_request_left_behind_a_served_one_gives_its_level",
+            "a request that a take brings to the head and no channel records",
+        ),
+        (
+            Variant::PassPayerNoAskerTest,
+            "a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender",
+            "a payer that leaves under a notification and passes the payment to nobody",
         ),
         (
             Variant::LiftNoRiseTest,

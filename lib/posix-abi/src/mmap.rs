@@ -620,6 +620,10 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
     // policy in the attributes (kernel decision lazy, 2026-12-21).
     let realtime = !cfg!(feature = "break-realtime-lazy") && crate::sched::next_is_realtime();
     let whole = crate::resources::locked_future() || realtime;
+    if whole && !cfg!(feature = "break-lock-ended-stack") {
+        // The stacks of threads that ended give their frames back first.
+        crate::relibc::collect();
+    }
     let hot = if cfg!(feature = "break-stack-top-cold") {
         0
     } else if whole {
@@ -779,7 +783,8 @@ fn commit_lazy(address: Option<usize>, limit: u64) -> Result<(), i32> {
         }
         let commit = |piece: &posix_map::Piece| {
             let object = state.map.object(piece.object());
-            if !object.lazy {
+            // A stack that a thread has left takes no frames with the rest.
+            if !object.lazy || (address.is_none() && state.dead_stack(piece.object())) {
                 return Ok(());
             }
             rt::sys::mem_commit(

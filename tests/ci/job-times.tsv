@@ -4,7 +4,8 @@
 # The rows of `dist-licenses`, `kernel: timing boots`, `doom-probe` and the six parts of `Open
 # POSIX tests` hold the highest time of the full runs 51865932382, 51883967366, 51892653196 and
 # 51903826117 of 25 and 26 December 2026. Those of `layer-steps break lines-in-one-step` and
-# `net-ntp frequency` are of the first attempt of 51903826117.
+# `net-ntp frequency` are of the first attempt of 51903826117. Those of `budget-breaks kernels 2`
+# and `3` are half the 716 s of the two as one unit in run 51914789573.
 # The rows of `net-cwrelay on`, `metrics` and `restart`, whose boots changed since, are estimates
 # from the development machine until a full run measures them.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
@@ -471,7 +472,8 @@
 232	net-ntp rest
 354	net-cwrelay traced
 362	watchdog breaks kernel
-436	budget-breaks kernels 2
+360	budget-breaks kernels 2
+360	budget-breaks kernels 3
 24	kernel: posix-so tls-break
 20	kernel: posix-so tls-mark
 122	host: image variants aws

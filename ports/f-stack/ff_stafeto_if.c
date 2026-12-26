@@ -584,6 +584,57 @@ tx_flush(void)
  * a thousand connections falls due in one clock tick), and the device takes
  * them as it runs. A queue that did not move within the wait is left alone
  * for the rest of the pass and drops what comes. */
+/* Counts a frame that found no room to be sent. `ip` holds the first `len`
+ * bytes of its IP packet. `tx_full_data` leaves out the segments of TCP that
+ * carry no byte of data (a bare ACK, SYN, FIN or RST): the stack sends lost
+ * data again only at a timer, or on the word of the peer's ACKs, and a bare
+ * segment is mostly made good by the next one. STAFETO_FAST_BREAK_TX_CLASS is
+ * the deliberate break of `fast-probe switch txfull`: every frame counts as
+ * bare. */
+static void
+count_full(const uint8_t *ip, unsigned len)
+{
+    static int broken = -1;
+    unsigned header;
+
+    stats.tx_full++;
+    if (broken < 0)
+        broken = getenv("STAFETO_FAST_BREAK_TX_CLASS") != NULL;
+    if (broken)
+        return;
+    if (len >= 20 && ip[0] >> 4 == 4 && ip[9] == 6) {
+        header = (unsigned)(ip[0] & 15) * 4;
+        if (header >= 20 && len >= header + 13 &&
+            (unsigned)(ip[2] << 8 | ip[3]) == header + (unsigned)(ip[header + 12] >> 4) * 4)
+            return;
+    }
+    stats.tx_full_data++;
+}
+
+/* The same for a frame still in the stack's chain of buffers: its headers may
+ * lie in more than one of them. */
+static void
+count_full_chain(void *m)
+{
+    uint8_t head[ETH + 60 + 20];
+    void *cur = m;
+    void *data;
+    unsigned len;
+    unsigned have = 0;
+
+    while (cur != NULL && have < sizeof(head)) {
+        ff_next_mbuf(&cur, &data, &len);
+        if (len > sizeof(head) - have)
+            len = sizeof(head) - have;
+        memcpy(head + have, data, len);
+        have += len;
+    }
+    if (have >= ETH && head[12] == 0x08 && head[13] == 0x00)
+        count_full(head + ETH, have - ETH);
+    else
+        count_full(head, 0);
+}
+
 static int
 tx_queue(uint32_t buf, uint32_t len)
 {
@@ -607,8 +658,8 @@ tx_queue(uint32_t buf, uint32_t len)
                 tx_stalled = 1;
         }
         if (queued != 0) {
+            count_full(to + ETH, len - ETH);
             vnet_rx_return(buf);
-            stats.tx_full++;
             return -1;
         }
         stats.tx_waited++;
@@ -694,7 +745,7 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
                 stats.tx_waited++;
         }
         if (to == NULL) {
-            stats.tx_full++;
+            count_full_chain(m);
             ff_mbuf_free(m);
             return ff_ENOBUFS;
         }
@@ -823,7 +874,7 @@ ff_stafeto_loop_tx(void *m, int total)
         to = vnet_port_tx_cell();
     }
     if (to == NULL) {
-        stats.tx_full++;
+        count_full(ip, header + 20);
         ff_mbuf_free(m);
         return 1;
     }

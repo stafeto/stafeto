@@ -93,6 +93,10 @@ fn lock_limit() -> Result<u64, i32> {
 pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
     let limit = lock_limit()?;
     if current {
+        // The stacks of threads that ended give their frames back first.
+        if !cfg!(feature = "break-lock-ended-stack") {
+            crate::relibc::collect();
+        }
         crate::mmap::commit_current(limit)?;
     }
     LOCK_FUTURE.store(future, Ordering::Relaxed);
