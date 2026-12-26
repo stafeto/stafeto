@@ -41,7 +41,8 @@ bounded, and how to measure them.
   tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
   block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
   and a GICv3 takes a CPU that has a redistributor frame in the window the
-  kernel maps and, unless both ends have the range selector of SGIs (RSS), an
+  kernel maps (the EFI loader refuses a machine whose redistributors lie in
+  several ranges, #1487) and, unless both ends have the range selector of SGIs (RSS), an
   Aff0 below 16. The boot log says `N CPUs left out` with the reason
   (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
@@ -109,7 +110,9 @@ it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
 is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). 32 CPUs are
 checked under emulation alone. The gate that judges each hold of `OBJ` against
 `OBJ_HOLD_MAX` measures on one CPU. No hold has a term for each CPU but the
-reclaim of a space and the walk of a waiting STOP over its CPUs, and with 32
+reclaim of a space, the walk of a waiting STOP over its CPUs and a new ASID
+generation (it walks the CPUs, at most `MAX_CPUS` steps; 2,750 instructions
+with the span at 32), and with 32
 CPUs marked, measured once on 2026-12-25 with a patched kernel, the longest
 hold was 3,860 instructions.
 
@@ -121,7 +124,11 @@ and B_N is the largest of these over the stretches, and B + (N - 1) *
 commands other CPUs posted, which the CPU takes in the turn of its SGI (a batch
 of at most 8 threads by weight, `cmd::drain`), and C_copy the wait for the copy of
 a message another CPU is making, at most one copy of 960 bytes of that CPU:
-no measurement of either number is recorded yet. The measuring images count k from the tickets of the lock: `cargo
+no measurement of either number is recorded yet. Two parts of a stretch grow
+with N outside `OBJ` and stand in no term above: the rings sent once `OBJ` is
+free, up to N - 1 of them (C_ring, unmeasured; its gate measures on one CPU,
+where there are no rings), and the N marks of the quiescent period read on the
+way out (`Grace::oldest`). The measuring images count k from the tickets of the lock: `cargo
 xtask kernel-test 512M icount` prints the longest stretch for each k
 (`OBJ takes`) and for each kind of section (`obj takes of kind`), B_2, B_4,
 B_8, and fails B + 3 * `OBJ_HOLD_MAX` above `B4_MAX` and B_4 with the takes
