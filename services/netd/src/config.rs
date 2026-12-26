@@ -121,6 +121,12 @@ impl Settings {
         self.buffers_line.unwrap_or(BUFFERS_MAX)
     }
 
+    /// For a kind of device that has no consumers of the switch yet: takes the line `switch N`
+    /// away, so that the service goes on without them, and says how many it asked for.
+    pub fn drop_switch(&mut self) -> Option<u8> {
+        self.switch.take().filter(|&n| n > 0)
+    }
+
     /// The consumers of the switch; 0 is no switch.
     pub fn consumers(&self) -> u8 {
         self.switch.unwrap_or(0)
@@ -777,6 +783,16 @@ mod tests {
         ] {
             assert_eq!(fault(line), (1, Reason::DashRefused), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_kind_without_consumers_drops_the_switch_line() {
+        let mut settings = parse(b"address 10.0.2.15/24\nswitch 8\njumbo 1\n").unwrap();
+        assert_eq!(settings.drop_switch(), Some(8));
+        assert_eq!((settings.consumers(), settings.jumbo()), (0, false));
+        assert!(settings.address.is_some());
+        assert_eq!(settings.drop_switch(), None);
+        assert_eq!(parse(b"switch 0\n").unwrap().drop_switch(), None);
     }
 
     #[test]

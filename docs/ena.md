@@ -211,4 +211,4 @@ A line is a key, blanks and a value; an empty line and a line that starts with `
 
 A key with a leading dash (`-key value`) may be unknown to the release that reads the file: that line is passed over with one line of the log and the rest of the file holds. A known key with the dash applies as without it. `address`, `address1`, `gateway`, `dns`, `buffers` and `handover` take no dash, since a mistyped one would leave the machine more open than the file says. A later release writes its new tuning keys with the dash, so that an earlier release starts its network with the same file.
 
-`zcpad` and `pairbells` are keys of experiments: a service built without the feature `tx-experiments` passes over them with a line of the log.
+`zcpad` and `pairbells` are keys of experiments: a service built without the feature `tx-experiments` passes over them with a line of the log. On a device that has no consumers of the switch yet (the Raspberry Pi 5), `switch N` gives one line of the log and the network stays up.
