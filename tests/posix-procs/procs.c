@@ -3705,6 +3705,54 @@ static int execloop_role(void) {
 
 #include "fork-stop.c"
 
+/* On four CPUs and more: a child made while every CPU sleeps does not take
+ * CPU 0, which the network service shares, and three children that compute
+ * stand on three CPUs. A child is reaped before the next is made, so that its
+ * mark is gone, and the pause lets the load of the last one out of the
+ * window. The status of the child is its CPU. */
+static int placed_cpus(void) {
+    enum { ROUNDS = 16, BUSY = 3 };
+    int on_boot = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        pause_ms(100);
+        pid_t pid = fork();
+        if (pid == 0) _exit(sched_getcpu());
+        int status = -1;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 1;
+        if (WEXITSTATUS(status) == 0) on_boot++;
+    }
+    if (on_boot != 0) {
+        printf("posix-procs: placement: %d of %d children of an idle parent on CPU 0\n", on_boot, ROUNDS);
+        return 2;
+    }
+    int ends[2];
+    if (pipe(ends) != 0) return 3;
+    pid_t busy[BUSY];
+    unsigned long taken = 0;
+    for (int i = 0; i < BUSY; i++) {
+        busy[i] = fork();
+        if (busy[i] == 0) {
+            char cpu = (char)sched_getcpu();
+            if (write(ends[1], &cpu, 1) != 1) _exit(1);
+            for (;;) __asm__ volatile("");
+        }
+        char cpu = -1;
+        if (busy[i] < 0 || read(ends[0], &cpu, 1) != 1) return 4;
+        taken |= 1UL << cpu;
+    }
+    for (int i = 0; i < BUSY; i++) {
+        int status = -1;
+        if (kill(busy[i], SIGKILL) != 0 || waitpid(busy[i], &status, 0) != busy[i]) return 5;
+    }
+    close(ends[0]);
+    close(ends[1]);
+    if (__builtin_popcountl(taken) != BUSY) {
+        printf("posix-procs: placement: three busy children on the CPUs %#lx\n", taken);
+        return 6;
+    }
+    return 0;
+}
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -3799,6 +3847,7 @@ static int role(const char *name) {
         }
         return 0;
     }
+    if (strcmp(name, "placedcpus") == 0) return placed_cpus();
     if (strcmp(name, "forkbare") == 0) return fork_bare();
     if (strcmp(name, "forkpool") == 0) return fork_pool();
     if (strcmp(name, "forkfull") == 0) return fork_full();
@@ -4558,6 +4607,7 @@ static void forks(void) {
     run_role("/bin/procs-child", "deferredstop", NULL);
     run_role("/bin/procs-child", "forklock", NULL);
 #endif
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) run_role("/bin/procs-child", "placedcpus", NULL);
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);
     run_role("/bin/procs-child", "forkquota", NULL);
