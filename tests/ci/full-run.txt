@@ -439,7 +439,7 @@ lane 0: net-ntp
 lane 0: net-ntp far
 lane 0: net-ntp rest
 lane 0: net-ntp frequency
-lane 3: net-ntp breaks
+lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on
