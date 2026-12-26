@@ -1564,6 +1564,13 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the counters of `OBJ` under load (`cargo xtask aws image
+/// --obj-watch`): the kernel with `smp-measure` and the program that has it print its counts
+/// (tests/obj-watch) in the place of the power button's service.
+pub(crate) fn obj_watch_requested() -> bool {
+    std::env::var("STAFETO_OBJ_WATCH").as_deref() == Ok("1")
+}
+
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
 /// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
@@ -1610,6 +1617,12 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                     &["table-aws", "layered-root", "pc-capture", "timeline"]
                 }
                 (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
+                (true, true, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "cost", "obj-watch"]
+                }
+                (true, false, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "obj-watch"]
+                }
                 (false, _, true) => panic!("the image of the profile has the layered root"),
                 (true, true, false) => &["table-aws", "layered-root", "cost"],
                 (true, false, false) => &["table-aws", "layered-root"],
@@ -1680,6 +1693,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
         } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
+        } else if obj_watch_requested() {
+            programs.push(("obj-watch", "obj-watch", SVC_STACK_SIZE, &[]));
         } else {
             programs.push(("power", "power", 32 * 1024, &[]));
         }
@@ -1796,6 +1811,8 @@ fn debug_part(n: usize) -> Result<(), String> {
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
         *pkg == "pc-capture"
+            || *pkg == "obj-watch"
+            || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
             || features.contains(&"wake-latency")
             || features.contains(&"timeline")
@@ -16402,6 +16419,16 @@ fn host_tests() -> Result<(), String> {
         "table-aws,aws-otel",
         "the_debug_tables",
     ]))?;
+    // The table of the image of the counters of `OBJ` (`aws image --obj-watch`).
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-aws,layered-root,obj-watch",
+        "the_obj_watch_table",
+    ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
@@ -20066,6 +20093,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "console-flood",
     "pc-probe",
     "pc-capture",
+    "obj-watch",
     "wake-latency",
     "rp1-probe",
     "rp1",
