@@ -587,11 +587,11 @@ A program that stands with no packets from the debugger for 30 minutes is let go
 (gdb) target remote | ssh stafeto doas gdbstub -- PROGRAM ARGS
 ```
 
-The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`. Its standard output and standard error are one pipe of `gdbstub`, which sends what the program writes to the debugger inside the protocol (`O` packets), all of it before the reply that says the program stands or has ended. A program that buffers by `isatty` therefore prints late. While the program stands, its output waits in the pipe. A program without a slash is looked for in `PATH`.
 
 Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
 
-Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. `gdbstub` then stays until no writer of the pipe is left and passes the output to its standard error; what standard error no longer takes is dropped. After the end of the program `gdbstub` ends at once, and a child of the program that writes later gets `EPIPE`. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
 
 ### With lldb
 
