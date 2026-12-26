@@ -181,6 +181,35 @@ pub struct Table {
 }
 
 impl Table {
+    /// Reads the entries of the copy `read` took again and passes every used one to `see`, the
+    /// ones past the first `KEPT` as well. `NoTable` when the entries no longer have the checksum
+    /// that was checked: what `see` was given is then worth nothing.
+    pub fn entries<D: Device>(
+        &self,
+        dev: &mut D,
+        mut see: impl FnMut(Partition),
+    ) -> Result<(), Error> {
+        let crc = walk_entries(dev, self.entries_lba, |index, entry| {
+            if let Some(partition) = partition(index, entry) {
+                see(partition);
+            }
+        })?;
+        if crc != self.entries_crc {
+            return Err(Error::NoTable);
+        }
+        Ok(())
+    }
+
+    /// Whether the backup copy the primary one names reads as valid and holds other entries than
+    /// the primary. False for a table that was read from a backup.
+    pub fn backup_differs<D: Device>(&self, dev: &mut D) -> Result<bool, Error> {
+        if self.from_backup {
+            return Ok(false);
+        }
+        let backup = read_copy(dev, self.alternate, self.last)?;
+        Ok(backup.is_some_and(|b| b.entries_crc != self.entries_crc))
+    }
+
     /// The first partition of the type, if any.
     pub fn find(&self, kind: &Guid) -> Option<Partition> {
         self.parts
@@ -265,6 +294,26 @@ fn walk_entries<D: Device>(
     Ok(crc)
 }
 
+/// The partition of the 128 bytes of an entry, or None for an empty one (a type of zeros).
+fn partition(index: u32, entry: &[u8]) -> Option<Partition> {
+    if entry[..16].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut name = [0u16; 36];
+    for (i, unit) in name.iter_mut().enumerate() {
+        *unit = u16::from_le_bytes([entry[56 + 2 * i], entry[57 + 2 * i]]);
+    }
+    Some(Partition {
+        kind: entry[..16].try_into().expect("sixteen bytes"),
+        unique: entry[16..32].try_into().expect("sixteen bytes"),
+        first: le64(entry, 32),
+        last: le64(entry, 40),
+        attributes: le64(entry, 48),
+        name,
+        index,
+    })
+}
+
 /// Reads the header at `lba` and the entries it names; None when anything is wrong with them.
 fn read_copy<D: Device>(dev: &mut D, lba: u64, last: u64) -> Result<Option<Table>, Error> {
     let mut sector = [0u8; SECTOR];
@@ -318,36 +367,28 @@ fn read_copy<D: Device>(dev: &mut D, lba: u64, last: u64) -> Result<Option<Table
     disk.copy_from_slice(&sector[56..72]);
     let mut parts = [None; KEPT];
     let (mut kept, mut total) = (0, 0);
+    // A partition that does not lie inside the usable sectors makes the table unusable.
+    let mut outside = false;
     let crc = walk_entries(dev, entries_lba, |index, entry| {
-        if entry[..16].iter().all(|&b| b == 0) {
+        let Some(partition) = partition(index, entry) else {
             return;
-        }
+        };
         total += 1;
+        if kept < KEPT || !cfg!(feature = "break-gpt-kept-only") {
+            outside |= partition.first > partition.last
+                || partition.first < first_usable
+                || partition.last > last_usable;
+        }
         if kept < KEPT {
-            let mut name = [0u16; 36];
-            for (i, unit) in name.iter_mut().enumerate() {
-                *unit = u16::from_le_bytes([entry[56 + 2 * i], entry[57 + 2 * i]]);
-            }
-            parts[kept] = Some(Partition {
-                kind: entry[..16].try_into().expect("sixteen bytes"),
-                unique: entry[16..32].try_into().expect("sixteen bytes"),
-                first: le64(entry, 32),
-                last: le64(entry, 40),
-                attributes: le64(entry, 48),
-                name,
-                index,
-            });
+            parts[kept] = Some(partition);
             kept += 1;
         }
     })?;
     if crc != le32(&sector, 88) {
         return Ok(None);
     }
-    // A partition that does not lie inside the usable sectors makes the table unusable.
-    for p in parts.iter().flatten() {
-        if p.first > p.last || p.first < first_usable || p.last > last_usable {
-            return Ok(None);
-        }
+    if outside {
+        return Ok(None);
     }
     Ok(Some(Table {
         disk,

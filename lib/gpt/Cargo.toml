@@ -17,3 +17,6 @@ bench = false
 # `break-datafs-relocate-order`: the moved backup is announced by the primary header before it is there.
 break-datafs-gpt-order = []
 break-datafs-relocate-order = []
+# `cargo xtask crate-breaks`: only the entries `Table::parts` keeps are held inside the usable
+# sectors (lib/sd-window catches it).
+break-gpt-kept-only = []
