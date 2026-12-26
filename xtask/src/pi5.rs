@@ -213,6 +213,31 @@ pub const RELEASE_FILES: [&str; 7] = [
 /// Builds the image of the release and writes `RELEASE_FILES` into `dir`, which is made anew. The
 /// image takes no MAC address at its build. `release-build` and `pi5 --release-image` use it.
 pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
+    network_boot_files(dir, SHELL_NET_IMAGE, shell_net_programs(), CMDLINE)?;
+    for (file, from) in [("README.md", None)]
+        .into_iter()
+        .chain(RELEASE_NOTICES.map(|(file, from)| (file, Some(from))))
+    {
+        let bytes = match from {
+            Some(from) => {
+                std::fs::read(crate::root().join(from)).map_err(|e| format!("{from}: {e}"))?
+            }
+            None => RELEASE_README.as_bytes().to_vec(),
+        };
+        std::fs::write(dir.join(file), bytes)
+            .map_err(|e| format!("{}: {e}", dir.join(file).display()))?;
+    }
+    Ok(())
+}
+
+/// Builds a network image of the board and writes the four files of the boot partition into
+/// `dir`, which is made anew.
+fn network_boot_files(
+    dir: &std::path::Path,
+    image: &str,
+    programs: &'static [ImageProgram],
+    cmdline: &str,
+) -> Result<(), String> {
     // SAFETY: no other thread of this process reads the environment; xtask is one thread here.
     unsafe { std::env::remove_var("STAFETO_PI5_MAC") };
     relibc()?;
@@ -232,18 +257,70 @@ pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
     let kernel = build(Variant::Pi5)?;
     write(KERNEL_NAME, &read(&kernel.image)?)?;
     // Written from the package files as they are now (see `base_image::rebuild_image`).
-    let initrd = crate::write_boot_image(SHELL_NET_IMAGE, shell_net_programs(), BOOT_PROFILE)?;
+    let initrd = crate::write_boot_image(image, programs, BOOT_PROFILE)?;
     crate::armed::require(&initrd)?;
     write(INITRD_NAME, &read(&initrd)?)?;
-    write(CMDLINE_NAME, CMDLINE.as_bytes())?;
+    write(CMDLINE_NAME, cmdline.as_bytes())?;
     write(
         "tryboot.txt",
         tryboot_txt(WATCHDOG_MAX, false, true).as_bytes(),
-    )?;
-    write("README.md", RELEASE_README.as_bytes())?;
-    for (file, from) in RELEASE_NOTICES {
-        write(file, &read(&crate::root().join(from))?)?;
+    )
+}
+
+/// The seconds after which the debug image ends its run, unless `--limit` says otherwise.
+const DEBUG_LIMIT: u32 = 3600;
+
+/// The command line of the debug image: with the key SSH lets in, of which
+/// init takes an `ssh-ed25519` line.
+fn debug_cmdline(key: Option<&str>) -> Result<String, String> {
+    let Some(text) = key else {
+        return Ok(CMDLINE.to_owned());
+    };
+    let line = crate::debug_image::key_line(text)?;
+    match line.split(' ').collect::<Vec<_>>()[..] {
+        ["ssh-ed25519", blob, ..] => Ok(format!("{CMDLINE} stafeto.ssh_key=ssh-ed25519 {blob}")),
+        _ => Err("pi5: the board takes a key of the kind ssh-ed25519".into()),
     }
+}
+
+/// `cargo xtask pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]`: the boot partition's
+/// files of the debug image, with SSH for the key in FILE and the serial line of the console.
+fn debug(args: &[String]) -> Result<(), String> {
+    let usage = "pi5: cargo xtask pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]";
+    let mut key = None;
+    let mut limit = DEBUG_LIMIT;
+    let mut out = target_dir().join("pi5-debug");
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--debug" => {}
+            "--key" => {
+                let file = words.next().ok_or(usage)?;
+                key = Some(std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?);
+            }
+            "--limit" => limit = words.next().and_then(|n| n.parse().ok()).ok_or(usage)?,
+            "--out" => out = PathBuf::from(words.next().ok_or(usage)?),
+            _ => return Err(usage.into()),
+        }
+    }
+    crate::local_relibc::refuse()?;
+    let cmdline = debug_cmdline(key.as_deref())?;
+    if key.is_none() {
+        println!("pi5: no --key: SSH of this image lets nobody in, the serial console does");
+    }
+    LIMIT_FILE
+        .set(limit_bytes(limit))
+        .map_err(|_| "pi5: the limit is set twice")?;
+    network_boot_files(
+        &out,
+        crate::debug_image::PI5_IMAGE,
+        crate::debug_image::pi5_programs(),
+        &cmdline,
+    )?;
+    println!("pi5: files in {}", out.display());
+    println!(
+        "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
+    );
     Ok(())
 }
 
@@ -467,6 +544,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut fixed_clock = false;
     let mut break_init = false;
     let mut break_power = false;
+    if args.iter().any(|a| a == "--debug") {
+        return debug(args);
+    }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
         crate::low_lpi::refuse("pi5 --release-image")?;
@@ -1153,6 +1233,17 @@ fn files_lost(kernel: &Artifacts) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_line_of_the_debug_image_holds_the_key() {
+        assert_eq!(debug_cmdline(None), Ok(CMDLINE.to_owned()));
+        assert_eq!(
+            debug_cmdline(Some("ssh-ed25519 AAAA me@host\n")),
+            Ok(format!("{CMDLINE} stafeto.ssh_key=ssh-ed25519 AAAA"))
+        );
+        assert!(debug_cmdline(Some("ssh-rsa AAAA me@host")).is_err());
+        assert!(debug_cmdline(Some("no public key")).is_err());
+    }
 
     #[test]
     fn tryboot_txt_names_the_files_the_address_and_the_watchdog() {

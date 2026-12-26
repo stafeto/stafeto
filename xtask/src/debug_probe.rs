@@ -161,6 +161,9 @@ impl Gdb {
         let file = dir.join(format!("{name}.gdb"));
         let said = dir.join(format!("{name}.log"));
         let fail = |e: std::io::Error| format!("{name}: {e}");
+        // The packets of the session, printed with a failure.
+        let packets = dir.join(format!("{name}.{PACKETS}"));
+        let script = format!("set remotelogfile {}\n{script}", packets.display());
         std::fs::File::create(&file)
             .and_then(|mut f| f.write_all(script.as_bytes()))
             .map_err(fail)?;
@@ -176,8 +179,9 @@ impl Gdb {
         Ok(Gdb { child, said })
     }
 
+    /// What gdb has said so far.
     pub(crate) fn text(&self) -> String {
-        std::fs::read_to_string(&self.said).unwrap_or_default()
+        read_said(&self.said)
     }
 
     /// Waits until the output holds `what`.
@@ -212,6 +216,45 @@ impl Gdb {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+
+/// The text of the log `file`. A log holds whatever bytes a debugger and a
+/// program wrote, and one that cannot be read is told as such: an empty text
+/// would say that the debugger said nothing.
+fn read_said(file: &Path) -> String {
+    match std::fs::read(file) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => format!("(the log {} cannot be read: {e})", file.display()),
+    }
+}
+
+/// The end of the name of a file of packets.
+const PACKETS: &str = "packets";
+
+/// The last packets of each session of gdb whose files are in `dir`.
+pub(crate) fn print_packets(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        println!("no packets: {} cannot be read", dir.display());
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == PACKETS))
+        .collect();
+    files.sort();
+    for file in files {
+        println!("the last packets of {}:", file.display());
+        println!("{}", last_lines(&read_said(&file), 30));
+    }
+}
+
+/// The files of one part of the probe. `ci` runs parts side by side in one
+/// tree, and each empties its directory before it boots: no part's directory
+/// holds another's.
+fn part_dir(part: Option<&str>) -> PathBuf {
+    crate::target_dir()
+        .join("debug-probe")
+        .join(part.unwrap_or("all"))
 }
 
 /// The lines of `said` hold each of `wanted`, in this order.
@@ -624,13 +667,13 @@ impl Lldb {
     fn says(&mut self, what: &str) -> Result<(), String> {
         let until = Instant::now() + SESSION_WITHIN;
         loop {
-            let text = std::fs::read_to_string(&self.said).unwrap_or_default();
+            let text = read_said(&self.said);
             if let Some(at) = text.get(self.seen..).and_then(|rest| rest.find(what)) {
                 self.seen += at + what.len();
                 return Ok(());
             }
             if Instant::now() >= until || self.child.try_wait().is_ok_and(|s| s.is_some()) {
-                let packets = std::fs::read_to_string(&self.packets).unwrap_or_default();
+                let packets = read_said(&self.packets);
                 return Err(format!(
                     "lldb did not say {what:?}: {text}\nits last packets:\n{}",
                     last_lines(&packets, 40)
@@ -1278,7 +1321,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     crate::net_build()?;
     crate::relibc()?;
     let kernel = crate::probe_kernel(programs())?;
-    let dir = crate::target_dir().join("debug-probe");
+    let dir = part_dir(part);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = run_key()?;
@@ -1386,6 +1429,57 @@ fn with_guest(
         for line in &outcome.lines {
             println!("{line}");
         }
+        print_packets(&dir);
     }
     talked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part that empties its directory while another runs takes nothing
+    /// from it.
+    #[test]
+    fn no_part_of_the_probe_holds_the_directory_of_another() {
+        let dirs: Vec<PathBuf> = PARTS
+            .iter()
+            .map(|p| part_dir(Some(p)))
+            .chain([part_dir(None), part_dir(Some("hold"))])
+            .collect();
+        for (i, a) in dirs.iter().enumerate() {
+            for (j, b) in dirs.iter().enumerate() {
+                assert!(i == j || !b.starts_with(a), "{a:?} holds {b:?}");
+            }
+        }
+    }
+
+    /// A shell script in place of gdb, started as gdb is.
+    fn stand_in(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("debug-probe-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("stand-in");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, program)
+    }
+
+    #[test]
+    fn a_byte_that_is_no_text_leaves_the_words_of_gdb() {
+        let (dir, program) = stand_in("bytes", r"printf 'Breakpoint 1, \377 here\n'");
+        let session = Gdb::start(&program, &dir, "bytes", "").unwrap();
+        let said = session.end().unwrap();
+        assert!(said.starts_with("Breakpoint 1, "), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_is_gone_is_told_and_not_read_as_silence() {
+        let (dir, program) = stand_in("gone", r#"echo words; rm "$(dirname "$0")/gone.log""#);
+        let session = Gdb::start(&program, &dir, "gone", "").unwrap();
+        let said = session.end().unwrap();
+        assert!(said.contains("cannot be read"), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

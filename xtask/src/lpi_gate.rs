@@ -20,7 +20,8 @@ fn lpi_flood() -> Result<(), String> {
 /// the limit on the rate of LPIs: the gate that never closes and the LPIs with
 /// no binding left out of the count fail a test of each half of the kernel
 /// tests, the fast path of send that forgets the gate fails its test, LPIs
-/// at the priority of the lines make the boot turn MSI off, and the walk of the
+/// at the priority of the lines and a check that finds the mask open make the
+/// boot turn MSI off, and the walk of the
 /// timers that forgets the end of a closed gate, and the one that keeps it after
 /// it came, fail host tests.
 pub fn run() -> Result<(), String> {
@@ -48,12 +49,17 @@ pub fn run() -> Result<(), String> {
         }
     }
     let line = "its off: the priority mask does not hold LPIs";
-    let a = build(Variant::LpiGatePriority)?;
-    let mut cmd = qemu::command(&qemu::VIRT_ITS, &a.image, Some(&a.boot_image));
-    cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
-    qemu::expect_stopped_on(&o, line)?;
-    println!("lpi-gate: the break of the priority is caught at boot");
+    for (variant, broken) in [
+        (Variant::LpiGatePriority, "the priority"),
+        (Variant::LpiGateMask, "the mask"),
+    ] {
+        let a = build(variant)?;
+        let mut cmd = qemu::command(&qemu::VIRT_ITS, &a.image, Some(&a.boot_image));
+        cmd.args(qemu::HEADLESS);
+        let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
+        qemu::expect_stopped_on(&o, line)?;
+        println!("lpi-gate: the break of {broken} is caught at boot");
+    }
     for feature in ["break-levels-drop-held", "break-levels-keep-held"] {
         crate::caught::host_break(
             &["-p", "kcore", "--features", feature],
