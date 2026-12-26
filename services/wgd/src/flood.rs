@@ -151,7 +151,9 @@ impl Probe {
         true
     }
 
-    pub fn report(&mut self, now: u64) {
+    /// The line of the second; `ring` is the sending ring's frames taken, frames refused and
+    /// highest fill since the start.
+    pub fn report(&mut self, now: u64, ring: (u32, u32, u32)) {
         if now < self.report_at {
             return;
         }
@@ -177,6 +179,7 @@ impl Probe {
             self.backlog_sum,
             self.backlog_n
         );
+        rt::print!(" tx={}/{}/{}", ring.0, ring.1, ring.2);
         rt::print!(" dmax={} bins=", self.delay_max);
         for (i, n) in self.bins.iter().enumerate().filter(|(_, n)| **n != 0) {
             rt::print!("{i}:{n},");

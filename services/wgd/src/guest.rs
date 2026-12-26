@@ -27,10 +27,18 @@ mod idle;
 
 const RING: usize = 0x10_0000_0000;
 const CONFIG: usize = proto_init::VPN_ADDRESS;
+/// The rings shared with the network service. The sending ring holds a burst that arrives while
+/// the service is away for one of its periods (`break-wgd-tx-ring-64`: too short for that).
 const L: sw::Layout = sw::Layout {
     rx_slots: 256,
-    tx_slots: 64,
+    tx_slots: if cfg!(feature = "break-wgd-tx-ring-64") {
+        64
+    } else {
+        256
+    },
 };
+/// The shortest time between two lines about the sending ring.
+const RING_LINE_NS: u64 = 60_000_000_000;
 const LEVEL: u8 = levels::WGD_MAIN.level;
 
 fn main(_: u64) -> u64 {
@@ -174,7 +182,12 @@ fn run() -> Result<()> {
         fill: L.rx_slots,
         head: 0,
         gate,
+        refused: 0,
+        most: 0,
     };
+    // What the last line about the sending ring said, and when the next may come.
+    let mut said = (0, 0);
+    let mut say_at = 0;
     for i in 0..L.rx_slots {
         store(L.fill_entry(i), i);
     }
@@ -260,7 +273,7 @@ fn run() -> Result<()> {
             if probe.due(now, &mut marker) {
                 ring.transmit(&marker)?;
             }
-            probe.report(now);
+            probe.report(now, (ring.head, ring.refused, ring.most));
         }
         if now >= arp_at {
             let mut arp = [0u8; 42];
@@ -272,6 +285,18 @@ fn run() -> Result<()> {
             arp[38..].copy_from_slice(&gateway);
             ring.transmit(&arp)?;
             arp_at = now + 5_000_000_000;
+        }
+        if now >= say_at {
+            if say_at != 0 && said != (ring.refused, ring.most) {
+                said = (ring.refused, ring.most);
+                rt::println!(
+                    "wgd: sending ring refused {} frames, highest fill {} of {}",
+                    ring.refused,
+                    ring.most,
+                    L.tx_slots
+                );
+            }
+            say_at = now + RING_LINE_NS;
         }
         #[cfg(feature = "idle-probe")]
         idle.lap(1);
@@ -530,6 +555,9 @@ struct Ring {
     fill: u32,
     head: u32,
     gate: Handle<Channel>,
+    /// The frames the full sending ring did not take, and the most it held.
+    refused: u32,
+    most: u32,
 }
 fn load(offset: usize) -> u32 {
     // SAFETY: all counters and slot words are aligned inside the mapped layout.
@@ -571,9 +599,12 @@ impl Ring {
         Ok(Some(n))
     }
     fn transmit(&mut self, frame: &[u8]) -> Result<()> {
-        if self.head.wrapping_sub(load(sw::TX_TAIL)) >= L.tx_slots {
+        let used = self.head.wrapping_sub(load(sw::TX_TAIL));
+        if used >= L.tx_slots {
+            self.refused = self.refused.wrapping_add(1);
             return Ok(());
         }
+        self.most = self.most.max(used + 1);
         if frame.len() > sw::FRAME_MAX {
             return Err("TX size");
         }

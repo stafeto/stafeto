@@ -569,6 +569,7 @@ impl Routed {
         let mut progressed = true;
         let mut blocked = false;
         let mut spent = false;
+        let mut capped = false;
         while budget > 0 && progressed {
             progressed = false;
             for k in 0..MAX_CONSUMERS {
@@ -586,6 +587,9 @@ impl Routed {
                 if books::blocked(usize::from(self.inflight[c]), cap, wire.tx_free())
                     || wire.tx_free() < self.need(c)
                 {
+                    capped |= self.tables.consumers[c]
+                        .as_ref()
+                        .is_some_and(|x| x.ring.tx_waiting());
                     blocked = true;
                     continue;
                 }
@@ -685,6 +689,9 @@ impl Routed {
         self.budget_hit = spent;
         if spent {
             stats.budget_waits.fetch_add(1, Relaxed);
+        }
+        if capped {
+            stats.cap_waits.fetch_add(1, Relaxed);
         }
         self.next_c = (self.next_c + 1) % MAX_CONSUMERS as u8;
         // Frames that wait for a buffer or a share of the queue do not make the switch run
@@ -1795,6 +1802,27 @@ mod tests {
         }
         assert_eq!(r.wire.counts().tx_dropped, 0);
         assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A frame that waits because the pool has no buffer of sending is a wait for the queue;
+    /// a wait for the next period is counted apart.
+    #[test]
+    fn a_frame_that_waits_for_the_queue_of_sending_is_counted_apart_from_a_wait_for_the_period() {
+        let mut r = rig();
+        r.step();
+        let mut held = Vec::new();
+        while let Some(n) = r.wire.tx_alloc() {
+            held.push(n);
+        }
+        r.send(2, &ip_frame(ME, PEER, 17, &[0; 16]), sw::TX_FLAGS);
+        r.step();
+        assert_eq!(r.stats.cap_waits.load(Relaxed), 1);
+        assert_eq!(r.stats.budget_waits.load(Relaxed), 0);
+        for n in held {
+            r.wire.tx_release(n);
+        }
+        r.step();
+        assert_eq!(r.stats.cap_waits.load(Relaxed), 1);
     }
 
     #[test]

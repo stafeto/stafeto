@@ -160,12 +160,12 @@ pub(super) fn reply_receive(thread: NonNull<Thread>, a: &Args) {
     // The reply is a stretch of its own, as a portion of a long call is: the
     // poll for an interrupt follows it. With one pending the call starts over
     // at its `svc` (the interrupt is taken on the way out, and the thread goes
-    // on with its receive when it runs, `Long::Receive`); otherwise the
-    // receive follows at once, and the thread does not leave the kernel
-    // between the two. The deliberate break always starts over.
+    // on with its receive when it runs, `Long::Receive`); otherwise the receive
+    // follows at once, and the thread does not leave the kernel between the
+    // two. The break always starts over; a forced poll of the tests goes first.
     cleanup::count_portion(entry);
     sched::entry_polled();
-    if cfg!(feature = "break-reply-receive-split") || arch::irq_pending() || forced_poll() {
+    if cfg!(feature = "break-reply-receive-split") || forced_poll() || arch::irq_pending() {
         return super::restart(thread);
     }
     sched::entry_started();

@@ -514,3 +514,4 @@
 148	net-ntp frequency
 90	switch-response break-renewal quiet
 320	switch-response break-renewal control
+40	kernel tests 512M trace

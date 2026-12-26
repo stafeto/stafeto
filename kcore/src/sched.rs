@@ -791,6 +791,11 @@ enum Leave {
     Exit,
 }
 
+/// A budget that leaves its thread ends the thread's activation (`unbind_budget`,
+/// `exit`). The break: the stint is closed as if the thread was preempted, and
+/// what it used stays in the head of the queue.
+const LEAVING_RETURNS: bool = !cfg!(feature = "break-budget-unbind-no-return");
+
 /// What the kernel does next, from a decision.
 pub enum Decision<T> {
     /// This thread runs.
@@ -1638,25 +1643,27 @@ impl<T: Schedulable> Scheduler<T> {
         }
         // SAFETY: the caller's promise.
         unsafe {
-            let ended = Self::unbind(t, now, state == State::Running);
+            let ended = Self::unbind(t, now, state);
             node(t).state = State::Dead;
             ended
         }
     }
 
-    /// The budget of `t` leaves it: the stint that runs, when `running`, is
-    /// closed and charged, the loan is taken (the kernel pays it), and the
-    /// replenishment event goes. The thread has no budget. Returns the server
-    /// and the loan; the kernel drops its reference to the budget.
+    /// The budget of `t`, which was in the state `was`, leaves it: the stint
+    /// that runs is closed and charged, what a thread that runs or is ready
+    /// used comes back a period after its activation, the loan is taken (the
+    /// kernel pays it), and the replenishment event goes. The thread has no
+    /// budget. Returns the server and the loan; the kernel drops its reference
+    /// to the budget.
     ///
     /// # Safety
     /// `t` is alive, and no borrow of its node is alive.
     #[inline(always)]
-    unsafe fn unbind(t: NonNull<T>, now: u64, running: bool) -> Option<(NonNull<Server>, u64)> {
+    unsafe fn unbind(t: NonNull<T>, now: u64, was: State) -> Option<(NonNull<Server>, u64)> {
         // SAFETY: the caller's promise.
         unsafe { node(t) }.server?;
         // SAFETY: as above; `t` has a budget.
-        unsafe { Self::settle_budget(t, now, running) }
+        unsafe { Self::settle_budget(t, now, was) }
     }
 
     /// `unbind` for a thread that has a budget, out of line: a thread with
@@ -1666,11 +1673,7 @@ impl<T: Schedulable> Scheduler<T> {
     /// As for `unbind`; `t` has a budget.
     #[inline(never)]
     #[cold]
-    unsafe fn settle_budget(
-        t: NonNull<T>,
-        now: u64,
-        running: bool,
-    ) -> Option<(NonNull<Server>, u64)> {
+    unsafe fn settle_budget(t: NonNull<T>, now: u64, was: State) -> Option<(NonNull<Server>, u64)> {
         // SAFETY: the caller's promise; the budget lives while `t` has it.
         unsafe {
             let mut server = node(t).server?;
@@ -1678,12 +1681,16 @@ impl<T: Schedulable> Scheduler<T> {
             // The break: the stint that runs is not charged, as it was before
             // the exit settled the budget like an unbind.
             #[cfg(not(feature = "break-budget-exit-no-charge"))]
-            if running {
-                let loan = node(t).client > s.low();
-                s.stop(now, false, loan);
+            match was {
+                State::Running => {
+                    let loan = node(t).client > s.low();
+                    s.stop(now, LEAVING_RETURNS, loan);
+                }
+                State::Ready if LEAVING_RETURNS => s.set_aside(now),
+                _ => {}
             }
             #[cfg(feature = "break-budget-exit-no-charge")]
-            let _ = (running, now);
+            let _ = (was, now);
             let lent = s.take_loan(now, false);
             if let Some(at) = s.event_off() {
                 T::budget_event(t, at);
@@ -1693,11 +1700,11 @@ impl<T: Schedulable> Scheduler<T> {
         }
     }
 
-    /// The thread `t` gets the budget `server`, which no thread has: its
-    /// capacity is whole from `now`, and the thread no longer works under
-    /// the cap `free` gave it. A running thread's time counts from here. `t`
-    /// stays in the list it was in, moved to the level it now has. BAD_STATE
-    /// for a thread that has a budget or ended.
+    /// The thread `t` gets the budget `server`, which no thread has: it
+    /// activates it at `now` with what has come back by then, and the thread
+    /// no longer works under the cap `free` gave it. A running thread's time
+    /// counts from here. `t` stays in the list it was in, moved to the level
+    /// it now has. BAD_STATE for a thread that has a budget or ended.
     ///
     /// # Safety
     /// `t` is alive; `server` is alive until `unbind` (`exit`) and is
@@ -1765,9 +1772,17 @@ impl<T: Schedulable> Scheduler<T> {
             if n.state == State::Dead {
                 return Err(Error::BadState);
             }
+            // The thread's activation of this budget ends here, as at a
+            // block: what it used comes back a period after the activation.
+            // A thread that waits used nothing since its block; its usage may
+            // be a debt, which the next wake settles (`Server::owe`).
             #[cfg(not(feature = "break-budget-unbind-no-charge"))]
-            if n.state == State::Running {
-                Self::with_server(t, Op::Stop(false), now);
+            match n.state {
+                State::Running => {
+                    Self::with_server(t, Op::Stop(LEAVING_RETURNS), now);
+                }
+                State::Ready if LEAVING_RETURNS => server.as_mut().set_aside(now),
+                _ => {}
             }
             // The stint is closed: what the budget lent stands in `lent`.
             let lent = server.as_mut().take_loan(now, false);
@@ -4202,7 +4217,227 @@ mod tests {
         // SAFETY: the server is the world's.
         let server = unsafe { server.as_ref() };
         assert_eq!(server.ran(), MS);
-        assert_eq!(server.usage(), MS);
+        assert_eq!(server.usage(), 0);
+        assert_eq!(server.queue(), returned(MS, 4 * MS, 10 * MS));
+    }
+
+    /// A microsecond in ticks.
+    const US: u64 = MS / 1000;
+
+    /// The budget of `t` leaves it and comes back in one section, as
+    /// thread_bind_budget with x2 does (kernel/src/sched.rs).
+    fn rebind(w: &mut World, t: NonNull<Fake>, now: u64) {
+        w.now = now;
+        // SAFETY: the world keeps its threads and budgets alive; the server is
+        // bound to no thread between the two calls.
+        unsafe {
+            let (server, _) = w.s.unbind_budget(t, 30, now).unwrap();
+            w.s.bind(t, server, now).unwrap();
+        }
+    }
+
+    /// The server of `t`.
+    fn server_of<'a>(t: NonNull<Fake>) -> &'a Server {
+        // SAFETY: the world keeps its budgets while the tests read them.
+        unsafe { node(t).server().unwrap().as_ref() }
+    }
+
+    fn pieces(s: &Server) -> u64 {
+        s.queue().iter().map(|r| r.amount).sum()
+    }
+
+    /// A thread binds its budget for a short pass of work, gives it up and
+    /// sleeps for a long pause. What a pass used comes back a period after
+    /// it, so no pass finds less than the whole budget.
+    #[test]
+    fn short_stints_between_rebinds_and_long_pauses_give_no_overrun() {
+        let (c, t, pass) = (5500 * US, 50 * MS, 785 * US);
+        let mut w = World::new();
+        let hog = w.thread('h', 50, FIFO);
+        w.budget(hog, c, t, 1);
+        w.start(hog);
+        assert_eq!(w.pick(0), 'h');
+        // SAFETY: the world keeps its threads and budgets alive.
+        let (server, _) = unsafe { w.s.unbind_budget(hog, 30, 0) }.unwrap();
+        for i in 0..110 {
+            let now = i * 1000 * MS;
+            w.events(now);
+            // SAFETY: the server is the world's, bound to no thread.
+            unsafe { w.s.bind(hog, server, now) }.unwrap();
+            let left = server_of(hog).capacity(now);
+            assert_eq!(left, c, "the used time came back before pass {i}");
+            w.tick(now + pass);
+            w.now = now + pass;
+            // SAFETY: the world keeps its threads and budgets alive.
+            unsafe { w.s.unbind_budget(hog, 30, now + pass) }.unwrap();
+            // SAFETY: as above.
+            let used = unsafe { server.as_ref() };
+            assert_eq!(used.overruns(), 0, "no overrun at pass {i}");
+            w.block();
+            w.now = now + 1000 * MS;
+            w.wake(hog);
+            assert_eq!(w.pick(w.now), 'h');
+        }
+    }
+
+    /// The queue of a budget `c` for each `t`, activated at 0, after `used`
+    /// ticks of it came back at its end.
+    fn returned(used: u64, c: u64, t: u64) -> [crate::budget::Replenishment; 2] {
+        use crate::budget::Replenishment;
+        [
+            Replenishment {
+                time: used,
+                amount: c - used,
+            },
+            Replenishment {
+                time: t,
+                amount: used,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_thread_that_was_preempted_before_its_budget_left_gets_the_used_time_back() {
+        let (c, t) = (4 * MS, 10 * MS);
+        let mut w = World::new();
+        let low = w.thread('l', 20, FIFO);
+        w.budget(low, c, t, 1);
+        w.start(low);
+        assert_eq!(w.pick(0), 'l');
+        let high = w.thread('h', 50, FIFO);
+        w.now = MS;
+        w.start(high);
+        assert_eq!(w.pick(MS), 'h');
+        rebind(&mut w, low, 2 * MS);
+        let s = server_of(low);
+        assert_eq!((s.usage(), s.ran()), (0, MS));
+        // The bind at 2 ms is the next activation: it dates what is left.
+        let mut queue = returned(MS, c, t);
+        queue[0].time = 2 * MS;
+        assert_eq!(
+            s.queue(),
+            queue,
+            "the preempted thread's used time comes back"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_ends_leaves_a_budget_that_gets_its_used_time_back() {
+        let (c, t) = (4 * MS, 10 * MS);
+        for preempted in [false, true] {
+            let mut w = World::new();
+            let a = w.thread('a', 20, FIFO);
+            w.budget(a, c, t, 1);
+            w.start(a);
+            assert_eq!(w.pick(0), 'a');
+            if preempted {
+                let high = w.thread('h', 50, FIFO);
+                w.now = MS;
+                w.start(high);
+                assert_eq!(w.pick(MS), 'h');
+            }
+            // SAFETY: the world keeps its threads and budgets alive.
+            let (server, _) = unsafe { w.s.exit(a, MS) }.unwrap();
+            // SAFETY: as above.
+            let s = unsafe { server.as_ref() };
+            assert_eq!(s.usage(), 0, "preempted: {preempted}");
+            assert_eq!(s.queue(), returned(MS, c, t), "preempted: {preempted}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_thread_that_loses_its_budget_keeps_its_debt() {
+        let (c, t) = (4 * MS, 10 * MS);
+        let mut w = World::new();
+        let a = w.thread('a', 20, FIFO);
+        w.budget(a, c, t, 1);
+        w.start(a);
+        assert_eq!(w.pick(0), 'a');
+        w.now = MS;
+        w.block();
+        // The server that served the request hands its work to the client.
+        // SAFETY: the world keeps its budgets; no other borrow is alive.
+        unsafe { node(a).server().unwrap().as_mut() }.owe(2 * MS, false);
+        // SAFETY: as above.
+        let (server, _) = unsafe { w.s.unbind_budget(a, 30, 2 * MS) }.unwrap();
+        // SAFETY: as above.
+        let s = unsafe { server.as_ref() };
+        assert_eq!(s.usage(), 2 * MS, "the debt stays for the next wake");
+        assert_eq!(pieces(s), c);
+    }
+
+    /// The thread that always wants the CPU, alone, rebinds every `every`
+    /// steps (0: at random times, and it waits at random times): it never
+    /// runs at its own level for more than the bound of a window.
+    fn rebinding_stays_within_the_budget(every: u64, seed: u64) {
+        let (c, t, step) = (2 * MS, 10 * MS, MS / 10);
+        let (c_steps, t_steps) = (c / step, t / step);
+        let mut w = World::new();
+        let hog = w.thread('h', 50, FIFO);
+        w.budget(hog, c, t, 1);
+        w.start(hog);
+        let mut x = seed;
+        let mut random = move |n: u64| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (x >> 33) % n
+        };
+        let mut own = Vec::new();
+        let mut asleep = false;
+        for i in 0..6000 {
+            let now = i * step;
+            w.events(now);
+            if asleep && random(4 * t_steps / 10) == 0 {
+                w.now = now;
+                w.wake(hog);
+                asleep = false;
+            }
+            if !asleep {
+                w.tick(now);
+                let again = if every > 0 {
+                    i % every == 0
+                } else {
+                    random(7) == 0
+                };
+                if again {
+                    rebind(&mut w, hog, now);
+                    w.pick(now);
+                }
+                if every == 0 && random(23) == 0 {
+                    w.now = now;
+                    w.block();
+                    asleep = true;
+                }
+            }
+            own.push(u64::from(!asleep && !node(hog).is_demoted()));
+            let s = server_of(hog);
+            assert_eq!(pieces(s), c, "the pieces hold the budget at step {i}");
+            assert!(s.queue().len() <= crate::budget::MAX_REPLENISHMENTS);
+        }
+        for periods in 1..=5 {
+            let l = (periods * t_steps) as usize;
+            let most = own.windows(l).map(|w| w.iter().sum::<u64>()).max().unwrap();
+            assert!(
+                most <= periods * c_steps + 1,
+                "every {every}, seed {seed}: {most} steps in {periods} periods"
+            );
+        }
+        let all: u64 = own.iter().sum();
+        assert!(
+            all > 20 * c_steps,
+            "every {every}, seed {seed}: it ran {all} steps"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_rebinds_in_a_loop_gains_no_time() {
+        for every in [1, 2, 3, 7, 19, 101] {
+            rebinding_stays_within_the_budget(every, 1);
+        }
+        for seed in 1..200 {
+            rebinding_stays_within_the_budget(0, seed);
+        }
     }
 
     #[test]
@@ -4671,7 +4906,8 @@ mod tests {
         // SAFETY: the server is the world's, bound to no thread.
         let server = unsafe { server.as_ref() };
         assert_eq!(server.ran(), MS, "the last stint is the budget's");
-        assert_eq!(server.usage(), MS);
+        assert_eq!(server.usage(), 0);
+        assert_eq!(server.queue(), returned(MS, 4 * MS, 10 * MS));
         assert!(!node(a).has_budget() && node(a).state() == State::Dead);
         // SAFETY: the world keeps its threads alive; only the event is read.
         assert_eq!(unsafe { a.as_ref() }.event, None);

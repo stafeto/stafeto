@@ -7081,8 +7081,10 @@ fn with_log_binding(
             &[stats.0, abi::LOG_LINE, copy.0, 20, 0, 0],
         );
         let result = made.and_then(|b| {
+            crate::log::pause_trace(true);
             crate::log::pass_all();
             let result = body(c, h, b);
+            crate::log::pause_trace(false);
             // A test may close the binding itself.
             let _ = process::close_handle(c.process, b, CAUSE);
             result
@@ -13539,6 +13541,7 @@ fn with_holder_under(
             channel::receive(r, channel, true).map_err(|_| "the receiver did not wait")?;
             thread::start(t).map_err(|_| "a thread did not start")?;
             pick(t)?;
+            super::drop_stale_signal()?;
             let sent = channel::send(
                 t,
                 Via::Channel(channel),
@@ -13819,6 +13822,7 @@ pub fn reply_receive_takes_the_queued_request_at_its_level(_: &Boot) -> Result<(
         let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
         x[0] = h.token;
         x[1] = 0;
+        super::drop_stale_signal()?;
         syscall::dispatch(h.r, Call::ReplyReceive.number());
         // SAFETY: as above.
         let (r, t) = unsafe { (h.r.as_ref(), h.t.as_ref()) };
@@ -14644,7 +14648,8 @@ pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'stati
 /// thread at 63 is picked between them, ahead of the portions left.
 pub fn a_thread_at_63_runs_between_the_firings_of_budgets(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 10;
-    const C: u64 = 6_250;
+    // 100 us of the counter, under the 125 us of the tick below.
+    let c_ticks = timer::frequency() / 10_000;
     let counts = (thread::in_use(), crate::budget::in_use());
     let c = Caller::new()?;
     let mut threads = [None; timers::FIRE_PORTION + 1];
@@ -14654,7 +14659,7 @@ pub fn a_thread_at_63_runs_between_the_firings_of_budgets(_: &Boot) -> Result<()
             let t = thread::create(c.process, USER_VA, USER_VA, 0, LEVEL, Policy::Fifo)
                 .map_err(|_| "no thread")?;
             threads[i] = Some(t);
-            let b = crate::budget::create(c.process, 0, C, 10 * C, 1, 4, None)
+            let b = crate::budget::create(c.process, 0, c_ticks, 10 * c_ticks, 1, 4, None)
                 .map_err(|_| "no budget")?;
             budgets[i] = Some(b);
             crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;

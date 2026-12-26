@@ -13,7 +13,8 @@
 //!
 //! Arguments: the service's public key in hex, the phases `g:u:r:ms[:f[:s[:t[:a]]]],...` (`f` a right MAC1 with a wrong MAC2, `s` frames with a right MAC1 from the honest address, `t` the same with a wrong MAC2, `a` frames a second in all from eight real addresses that prove themselves) (rates in datagrams
 //! per second of guest time, the length of the phase in milliseconds of guest time), the rate
-//! of the honest echo per second and the number of flood sources.
+//! of the honest echo per second, the number of flood sources, the bytes of an echo and the
+//! number of echoes in a burst.
 //!
 //! Lines in: `T <ns>` and `D <hex>` (a datagram of the service). Lines out: `H <hex>` (honest
 //! datagram), `F <kind> <source> <hex>` (flood datagram) and `P ...` (phase events).
@@ -79,6 +80,8 @@ fn main() {
     // The length of the echo's inner packet: the IP and UDP headers and a payload of at least 16.
     let size: usize = args.get(5).map_or(44, |s| s.parse().expect("size"));
     assert!((44..=1420).contains(&size), "a size of 44 to 1420");
+    // The echoes wait until this many are due and leave back to back.
+    let burst: f64 = args.get(6).map_or(1.0, |s| s.parse().expect("burst"));
     let mut rng = ChaCha20Rng::from_seed(entropy());
     let mut honest = Honest {
         peer: Peer::new([1; 32], public, [0; 32]),
@@ -298,7 +301,8 @@ fn main() {
         }
         // The honest echo.
         echo_carry += echo_rate as f64 * dt as f64 / 1e9;
-        while echo_carry >= 1.0 {
+        let due = echo_carry >= burst;
+        while due && echo_carry >= 1.0 {
             echo_carry -= 1.0;
             let mut payload = Vec::with_capacity(size - 28);
             payload.extend_from_slice(b"FLD1");

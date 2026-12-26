@@ -36,6 +36,10 @@ pub struct Stats {
     pub left: AtomicU32,
     /// Steps that found a consumer's entries waiting for the next period (the budget spent).
     pub budget_waits: AtomicU32,
+    /// The passes that left a frame in a consumer's ring because the consumer held its share of
+    /// the queue of sending, or the pool had no buffer (the ENA kind; a wait for the next period
+    /// is `budget_waits`).
+    pub cap_waits: AtomicU32,
     /// Frames of TCP the device completes the sum of, frames of the wire whose sum the device
     /// checked (and the stack or consumer need not), and frames whose sum the switch completed
     /// in software for a device without the offload.
@@ -84,6 +88,7 @@ impl Stats {
             looped: AtomicU32::new(0),
             left: AtomicU32::new(0),
             budget_waits: AtomicU32::new(0),
+            cap_waits: AtomicU32::new(0),
             sum_tx: AtomicU32::new(0),
             sum_rx: AtomicU32::new(0),
             sum_soft: AtomicU32::new(0),
