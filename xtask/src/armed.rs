@@ -192,11 +192,12 @@ mod tests {
             true,
             false,
         ),
-        // The callers of this builder refuse the switch: `build` and `pi5 --release-image`.
+        // The builder of the board's images: of the release, whose callers refuse the switch
+        // (`build` and `pi5 --release-image`), and of the debug image.
         (
             "pi5.rs",
             include_str!("pi5.rs"),
-            "pub fn release_boot_files(",
+            "fn network_boot_files(",
             false,
             true,
         ),
@@ -218,6 +219,11 @@ mod tests {
 
     #[test]
     fn every_publishing_command_holds_the_guard() {
+        // The release of the board comes to the check through its builder.
+        let source = include_str!("pi5.rs");
+        let release = &source[source.find("pub fn release_boot_files(").expect("release")..];
+        let release = &release[..release.find("\n}\n").expect("the end of the function")];
+        assert!(release.contains("network_boot_files("), "{release}");
         for (file, source, head, refuses, requires) in PUBLISHING {
             let body = &source[source.find(head).expect(head)..];
             let body = &body[..body.find("\n}\n").expect("the end of the function")];
