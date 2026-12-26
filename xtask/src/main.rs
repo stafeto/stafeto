@@ -13617,7 +13617,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
 /// its stack lazy), with `break-lock-ended-stack` (`mlockall` takes frames for the stack of a thread
-/// that was joined), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// that was joined), with `break-mmap-ended-stack` (a mapping at the limit
+/// does not take the stacks of joined threads back), and with `break-async-cancel` (a request of cancellation does not reach a thread
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
@@ -13642,6 +13643,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-lock-ended-stack",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
+        ),
+        (
+            "break-mmap-ended-stack",
+            "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
+            "relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok",
         ),
         (
             "break-async-cancel",
@@ -21290,7 +21296,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack",
         "--target",
         PROGRAM_TARGET,
         "--",
