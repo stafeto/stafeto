@@ -35,6 +35,10 @@ break-no-unmask = []
 break-msix-data = []
 # A doorbell outside the window of BAR 0 is taken as it comes.
 break-doorbell-window = []
+# The queue of completions of sending that a device refused in polling mode is not asked for again,
+# or is asked for with interrupts at once (`cargo xtask ena-breaks`).
+break-cq-no-fallback = []
+break-cq-interrupt-first = []
 break-head-zero = []
 break-msix-order = []
 break-rx-continuation = []
