@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The protocol of the data file service (services/datafs), proto_wire, version 4. Every number goes
+//! The protocol of the data file service (services/datafs), proto_wire, version 5. Every number goes
 //! low byte first, every call is one request and one reply whose first four bytes are the status.
 //!
 //! Version 3 is the version the POSIX layer of a program speaks: permissions, identity, the times
@@ -85,6 +85,7 @@
 //! | WRITERS (45) | the path | `count` u32 |
 //! | READ_ONLY (46) | the path | none |
 //! | READ_WRITE (47) | the path | none |
+//! | STATS (50) | none; every session | `flags` u32 (mounted 1, space known 2, disk 4), then eight u64: the start of this instance (monotonic ns), bytes read, bytes written, read requests, write requests, bytes used, free and reserved |
 //!
 //! `uid` and `gid` of CHOWN and FCHOWN equal to `UID_KEEP` (u32::MAX) mean "leave as is". `atime`
 //! and `mtime` of UTIMENS and FUTIMENS take `UTIME_NOW` (the present moment, read by the service)
