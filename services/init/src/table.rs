@@ -53,9 +53,15 @@ pub const MSIX_WINDOW: &str = "msix";
 pub const MSIX_PBA_WINDOW: &str = "msixpba";
 
 /// Whether init makes this window for the start data, so that it takes no room in the reply to
-/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
+/// REGISTER: a write-combined window, or one the walk of the functions places over an MSI-X
+/// table or its pending bit array. The kind of the window decides, and its name is the
+/// service's own: a record's `At::Fixed` window called `msix` goes in the reply.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
+    w.write_combine
+        || matches!(
+            w.at,
+            At::MsixTable { .. } | At::MsixPba { .. } | At::MsixFound
+        )
 }
 
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
@@ -428,6 +434,8 @@ pub enum At {
         id: u32,
         index: u8,
     },
+    /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
+    MsixFound,
 }
 
 impl Window {
