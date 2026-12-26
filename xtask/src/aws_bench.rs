@@ -463,6 +463,9 @@ measure() {
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
   python3 /root/summary.py /tmp/lat.tsv $RATE "$POOL/$sys"
+  # The requests that took over 20 ms from their send, as start:microseconds, the first 3000 of
+  # them: whether they come together on many connections or alone shows in their overlap.
+  awk '$3 > 20000 {n++; if (n <= 3000) s = s $1 ":" $3 ";"} END {print "slow_count=" n + 0; print "slow_requests=" s}' /tmp/lat.tsv
   [ -s /tmp/lat.tsv ] || echo "h2load_says=$(tail -n 5 /tmp/h2.out | tr '\n' ' ')"
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
