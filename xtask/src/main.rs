@@ -16564,7 +16564,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
-        // The same image with the network service that faults on `posix-net crash`: twice, the
+        // The same image with the network service that faults on `fast-echo 7 --crash`: twice, the
         // servers (nginx, nginx-fast, Dropbear) end with the rule of the library and their
         // loops start them again on the new instance (#757). Also in the group `net`; its
         // breaks run in the group `nightly-breaks`.

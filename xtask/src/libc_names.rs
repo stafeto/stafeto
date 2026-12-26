@@ -192,6 +192,37 @@ mod tests {
         assert!(listed(&text).contains(&"stafeto_start"));
     }
 
+    /// The images that a debugger or a user takes hold the release libc.so: none of their
+    /// programs imports a hook of the probes. A debugger reads the symbols of
+    /// target/libc-so/libc.so, which have other addresses than those of probe/libc.so.
+    #[test]
+    fn debug_and_net_images_hold_no_program_of_a_hook() {
+        for image in [
+            crate::debug_image::IMAGE,
+            crate::debug_image::PI5_IMAGE,
+            crate::net_ssh::IMAGE,
+            crate::net::IMAGE,
+        ] {
+            let files = crate::rootfs::files_of(image);
+            let hooked: Vec<&str> = crate::rootfs::sources(&files)
+                .iter()
+                .filter_map(crate::rootfs::Source::program)
+                .filter(|p| HOOKED.contains(p))
+                .collect();
+            assert!(hooked.is_empty(), "{image}: {hooked:?}");
+        }
+    }
+
+    /// The programs that import a hook of the probes (the marks `.probe-lib` of the build).
+    const HOOKED: [&str; 6] = [
+        "fast-echo",
+        "fast-layer",
+        "so-image",
+        "so-tls",
+        "so-tls-rs",
+        "window-poll",
+    ];
+
     /// Only the programs of `rootfs::SHARED` and `fast-layer` are linked against probe/libc.so:
     /// none of them is in a shipped image.
     #[test]

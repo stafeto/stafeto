@@ -184,6 +184,12 @@ pub fn posix_net_file() -> RootFile {
     file("/bin/posix-net", 0o755, ROOT, "posix-net")
 }
 
+/// The program of the fault of `net-try restart` (`fast-echo 7 --crash`): it imports a hook of the
+/// probes, so its image takes probe/libc.so.
+pub fn fast_echo_file() -> RootFile {
+    file("/bin/fast-echo", 0o755, ROOT, "fast-echo")
+}
+
 /// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
 /// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
 /// script of the phases, which takes the file of the script of the measurement.
