@@ -1257,7 +1257,7 @@ impl Init {
                 .held
                 .running()
                 .and_then(|instance| sys::process_time(&instance.process).ok())
-                .map_or(0, |ticks| time::ticks_to_ns(ticks));
+                .map_or(0, time::ticks_to_ns);
         }
         self.nudge(place);
         let at_us = now() / 1000;
