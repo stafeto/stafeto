@@ -16029,6 +16029,287 @@ pub fn a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender(
     })
 }
 
+/// Posts into a second slot of the holder's channel, a session of its service
+/// at `level`: it stays queued after the channel's own slot is taken.
+fn second_notification(h: &Holder, level: u8) -> Result<(), &'static str> {
+    let s = session::create(h.service, h.channel, 7, level).map_err(|_| "no session for a slot")?;
+    let posted = session::notify(s, 1, CAUSE);
+    // SAFETY: the reference `create` handed out goes; the queued slot holds
+    // the session.
+    unsafe { session::unref(s, CAUSE) };
+    posted.map_err(|_| "no notification")
+}
+
+/// The holder takes the notification of the channel's own slot, at 48, with
+/// one at 44 left at the head of the queue.
+fn takes_a_notification_over_another(h: &Holder) -> Result<(), &'static str> {
+    channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+    second_notification(h, 44)?;
+    channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")
+}
+
+/// The request that `h.r` holds, its token in x11, is answered.
+fn answers_the_taken(h: &Holder) -> Result<(), &'static str> {
+    // SAFETY: the test holds the thread, which does not run.
+    let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+    x[0] = x[11];
+    x[1] = 0;
+    syscall::dispatch(h.r, Call::Reply.number());
+    // SAFETY: as above.
+    check(
+        unsafe { h.r.as_ref() }.regs.x[0] == 0,
+        "the reply to a taken request failed",
+    )
+}
+
+/// A request queued at 40 stands under a notification when the holder takes
+/// the one above it: the holder runs out in that step and goes on at 40, and
+/// the sender of the request pays (stafeto#1433).
+pub fn a_request_under_a_notification_leaves_its_level_to_the_holder(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            check(
+                level_of(h.r) == 40,
+                "a request under a notification did not leave its level to the holder",
+            )?;
+            check(
+                charges(h, b2),
+                "the sender under a notification did not pay for its level",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The same with the queued sender on another CPU: the holder reads it in the
+/// section of `OBJ` as it waits, takes its level and charges it.
+pub fn a_sender_of_another_cpu_under_a_notification_leaves_its_level(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            thread::pretend_cpu(t2, crate::smp::cpus() - 1);
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            let kept = level_of(h.r) == 40;
+            let paid = charges(h, b2);
+            thread::pretend_cpu(t2, 0);
+            check(
+                kept,
+                "a sender of another CPU under a notification left no level",
+            )?;
+            check(paid, "a sender of another CPU did not pay")
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The same between the halves of `reply_receive`, with a notification at the
+/// head at the reply.
+pub fn a_reply_under_a_notification_keeps_the_lift_of_a_queued_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, SERVER_C, 48, |h, others| {
+        h.demote()?;
+        give_channel(h);
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which does not run.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        holder_precedes_a_lower_thread(h, others)?;
+        check(
+            level_of(h.r) == 40,
+            "the reply left the holder below the request under a notification",
+        )
+    })
+}
+
+/// Of two queued requests the higher is the one a holder of a notification
+/// works for. Once its sender ends, its number names nobody and the level
+/// goes at the replenishment.
+pub fn a_holder_under_a_notification_works_for_the_higher_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        let t3 = *others[1].insert(running_at(h.client, 30)?);
+        h.queue(t3)?;
+        h.reply()?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "the holder did not take the level of the higher request",
+        )?;
+        others[0] = None;
+        end_sender(t2);
+        fire_replenishment(server_budget(h)?)?;
+        check(
+            kept_level(h) == 0,
+            "a level of a sender that ended stayed after the replenishment",
+        )
+    })
+}
+
+/// A number recorded in the channel whose thread waits in a send into another
+/// channel gives no level.
+pub fn a_recorded_sender_that_waits_elsewhere_gives_no_level(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        h.reply()?;
+        let other = channel::create(h.service, FIRE_LEVEL).map_err(|_| "no channel")?;
+        let t3 = *others[0].insert(running_at(h.client, 40)?);
+        let sent = channel::send(
+            t3,
+            Via::Channel(other),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        // SAFETY: the reference `create` handed out goes; the wait of `t3`
+        // holds the channel.
+        unsafe { channel::release(other, Rights::NONE, CAUSE) };
+        check(sent == Ok(None), "a send into another channel did not wait")?;
+        // SAFETY: the test holds the thread; the section is the test's.
+        sched::locked(|_| unsafe { channel::pretend_asker(h.channel, t3) });
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "a sender of another channel gave the holder its level",
+        )
+    })
+}
+
+/// A request that a take brought to the head is recorded: the request below
+/// the one served gives its level under a notification.
+pub fn a_request_left_behind_a_served_one_gives_its_level(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t1 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t1)?;
+        let t2 = *others[1].insert(running_at(h.client, 30)?);
+        h.queue(t2)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "no request was taken")?;
+        answers_the_taken(h)?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 30,
+            "the request behind a served one did not give its level",
+        )
+    })
+}
+
+/// With the queued request served, notifications alone leave the holder at
+/// its low.
+pub fn a_served_request_leaves_no_level_under_a_notification(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "no request was taken")?;
+        answers_the_taken(h)?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "notifications alone left the holder above its low",
+        )
+    })
+}
+
+/// Notifications keep coming over three periods of the holder's budget while a
+/// request stays queued: the level stays and its sender pays each time.
+pub fn a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            for _ in 0..3 {
+                pick(h.r)?;
+                h.run_out_of(WHOLE_C)?;
+                check(level_of(h.r) == 40, "the holder lost the level in a stream")?;
+                check(charges(h, b2), "the queued sender did not pay in a stream")?;
+                fire_replenishment(server_budget(h)?)?;
+                check(kept_level(h) == 40, "a replenishment dropped a paid level")?;
+                channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+                channel::receive(h.r, h.channel, false).map_err(|_| "no notification taken")?;
+            }
+            Ok(())
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The payer leaves with a notification at the head and a second sender
+/// queued: the recorded one takes the payment over.
+pub fn a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        // Made while nothing above 40 is ready, so that it runs.
+        let (t3, b3) = paying_sender(h, 40)?;
+        others[1] = Some(t3);
+        let result = (|| {
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            h.queue(t3)?;
+            others[0] = None;
+            end_sender(t2);
+            check(
+                charges(h, b3),
+                "the recorded sender did not take the payment",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b3, CAUSE) };
+        result
+    })
+}
+
 /// The level a queued sender left stays when the sender goes, and the next
 /// `receive` of the holder ends it, also one that finds nothing.
 pub fn a_receive_ends_the_level_of_a_sender_that_is_gone(_: &Boot) -> Result<(), &'static str> {
