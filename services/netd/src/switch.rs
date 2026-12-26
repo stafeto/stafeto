@@ -619,6 +619,9 @@ pub struct Switch {
     run_first: bool,
     /// The measurement of the periods (`netd::periodtrace`): the accumulator, what woke the next
     /// step (0 for none: the thread went on), and the work the present step did.
+    /// What woke the next step, for the record around a renewal (`netd::renewal_record`).
+    #[cfg(feature = "switch-renewal-record")]
+    rr_wake: u8,
     #[cfg(feature = "switch-period-trace")]
     pt_acc: netd::periodtrace::Acc,
     #[cfg(feature = "switch-period-trace")]
@@ -720,6 +723,24 @@ pub static BUDGET: AtomicU64 = AtomicU64::new(0);
 /// The window of a renewal of the neighbour entries (`netd::renewal`).
 #[cfg(feature = "switch-response")]
 pub static RENEWAL: netd::renewal::Window = netd::renewal::Window::new();
+
+/// The budget of the switch thread as the kernel tells it now.
+#[cfg(feature = "switch-renewal-record")]
+pub fn budget_now() -> netd::renewal_record::Budget {
+    let raw = BUDGET.load(Ordering::Relaxed);
+    if raw == 0 {
+        return netd::renewal_record::Budget::default();
+    }
+    let budget = Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw));
+    sys::budget_info(&budget).map_or_else(
+        |_| netd::renewal_record::Budget::default(),
+        |i| netd::renewal_record::Budget {
+            overruns: i.overruns,
+            left: i.left,
+            pending: i.pending,
+        },
+    )
+}
 
 /// The overruns of the switch thread's budget so far, as the kernel counts them; none for a
 /// switch with no budget.
@@ -888,6 +909,8 @@ impl Switch {
             step_free_at: 0,
             #[cfg(feature = "switch-budget-state")]
             run_first: false,
+            #[cfg(feature = "switch-renewal-record")]
+            rr_wake: 0,
             #[cfg(feature = "switch-period-trace")]
             pt_acc: netd::periodtrace::Acc::new(),
             #[cfg(feature = "switch-period-trace")]
@@ -1380,6 +1403,54 @@ impl Switch {
             pending: info.map_or(0, |i| i.pending),
         };
         self.pt_acc.step(note, &PERIOD_TRACE);
+    }
+
+    /// The start of a step while a record takes steps: what `record_end` needs.
+    #[cfg(feature = "switch-renewal-record")]
+    fn record_begin(&mut self) -> Option<netd::renewal_record::Step> {
+        use netd::renewal_record as rr;
+        let cause = core::mem::take(&mut self.rr_wake);
+        let start = now_ns();
+        if rr::rest_due(start) {
+            rr::open(rr::REST, start, budget_now());
+        }
+        if !rr::taking(rr::RENEWAL) && !rr::taking(rr::REST) {
+            return None;
+        }
+        if rr::read_unmeasured() {
+            let began = rt::time::now();
+            let _ = budget_now();
+            let _ = budget_now();
+            rr::set_read_ticks(rt::time::now().saturating_sub(began));
+        }
+        Some(rr::Step {
+            start,
+            cause: cause.into(),
+            rx: self.wire.rx_packets,
+            tx: self.wire.tx_packets,
+            before: budget_now(),
+            ..rr::Step::default()
+        })
+    }
+
+    #[cfg(feature = "switch-renewal-record")]
+    fn record_end(&mut self, step: Option<netd::renewal_record::Step>, end: u64, own: u64) {
+        use netd::renewal_record as rr;
+        let Some(mut step) = step else {
+            return;
+        };
+        step.own = own;
+        step.rx = self.wire.rx_packets - step.rx;
+        step.tx = self.wire.tx_packets - step.tx;
+        step.after = budget_now();
+        for which in [rr::RENEWAL, rr::REST] {
+            if rr::taking(which) {
+                rr::add(which, &step);
+            }
+        }
+        if rr::taking(rr::REST) && rr::rest_over(end) {
+            rr::close(rr::REST, end);
+        }
     }
 
     /// The ticks the thread has run, its own time without the waits, for the record of the
@@ -2557,6 +2628,8 @@ impl Stepper for Switch {
         }
         #[cfg(feature = "switch-period-trace")]
         let consumers_before = self.period.total();
+        #[cfg(feature = "switch-renewal-record")]
+        let record = self.record_begin();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
         netd::wirestats::WIRE.publish(&self.wire);
@@ -2574,10 +2647,14 @@ impl Stepper for Switch {
             #[cfg(feature = "switch-stamps")]
             LONG.note(self.step_free_at, end);
             self.step_free_at = end;
+            #[cfg(feature = "switch-renewal-record")]
+            self.record_end(record, end, own);
             if RENEWAL.due(end)
                 && let Some(overruns) = budget_overruns()
             {
                 RENEWAL.close(overruns);
+                #[cfg(feature = "switch-renewal-record")]
+                netd::renewal_record::close(netd::renewal_record::RENEWAL, end);
             }
             #[cfg(feature = "break-switch-rest-load")]
             rest_load(end);
@@ -2713,6 +2790,18 @@ extern "C" fn run(_: u64) -> ! {
                     {
                         switch.run_first = true;
                     }
+                }
+                #[cfg(feature = "switch-renewal-record")]
+                {
+                    switch.rr_wake = match source {
+                        abi::Source::Timer => 1,
+                        abi::Source::Interrupt => 2,
+                        abi::Source::Unlabeled => 7,
+                        _ if label == crate::TX => 3,
+                        _ if label == crate::RX => 4,
+                        _ if label == crate::BACK => 5,
+                        _ => 6,
+                    };
                 }
                 #[cfg(feature = "switch-period-trace")]
                 {

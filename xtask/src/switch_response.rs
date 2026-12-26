@@ -682,6 +682,8 @@ struct Rig {
     image: std::path::PathBuf,
     /// The image has the time stamps: the run asks for the dump after its phases.
     stamps: bool,
+    /// The image of `renewal` (#1310): the run has four quiet phases and nothing else.
+    renewal: bool,
 }
 
 /// Whether the image has the time stamps of the kernel, and the step that freezes their rings.
@@ -734,7 +736,30 @@ fn prepare_image(name: &str, programs: Vec<ImageProgram>, stamps: Stamps) -> Res
         kernel,
         image,
         stamps: stamps != Stamps::No,
+        renewal: false,
     })
+}
+
+/// The quiet phases of one run of `renewal`: each holds one renewal of the neighbour entries.
+const RENEWAL_PHASES: [Phase; 4] = [Phase::Quiet; 4];
+
+/// `renewal [N]`, a diagnosis of #1310: N runs of the mode `one` on the image whose switch
+/// records its steps around a renewal and in 5 ms of rest (`netd::renewal_record`). A run has
+/// four quiet phases; the loads, the control, `aligned` and the gate are left out.
+fn renewal_records(count: usize) -> Result<(), String> {
+    let mut programs = programs_of(false, Stamps::No);
+    for p in programs.iter_mut().filter(|p| p.1 == "netd") {
+        let mut features = p.3.to_vec();
+        features.push("switch-renewal-record");
+        p.3 = Box::leak(features.into_boxed_slice());
+    }
+    let mut rig = prepare_image("boot-switch-renewal.img", programs, Stamps::No)?;
+    rig.renewal = true;
+    for n in 1..=count {
+        println!("switch-response renewal: run {n}");
+        run_once(&rig, Mode::One, false)?;
+    }
+    Ok(())
 }
 
 /// A free UDP port of the host.
@@ -1044,7 +1069,12 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             first.max_us()
         );
         let mut phases = Vec::new();
-        for phase in PHASES {
+        let listed: &[Phase] = if rig.renewal {
+            &RENEWAL_PHASES
+        } else {
+            &PHASES
+        };
+        for &phase in listed {
             match phase.pace() {
                 None => {
                     run.send(&format!("kill -USR2 {reporter}"))?;
@@ -1079,7 +1109,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             );
             phases.push((phase, report));
         }
-        let aligned = if matches!(mode, Mode::One | Mode::Two) && !rig.stamps {
+        let aligned = if matches!(mode, Mode::One | Mode::Two) && !rig.stamps && !rig.renewal {
             Some(run_aligned(&mut run, reporter, mode)?)
         } else {
             None
@@ -1087,12 +1117,14 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
         if rig.stamps {
             ask_dump(&mut run, reporter)?;
         }
-        run.send(METADATA_ASK)?;
-        run.expect_line(
-            "the answer of the metadata address",
-            |l| l.contains("swr-meta-2"),
-            STEP_WITHIN,
-        )?;
+        if !rig.renewal {
+            run.send(METADATA_ASK)?;
+            run.expect_line(
+                "the answer of the metadata address",
+                |l| l.contains("swr-meta-2"),
+                STEP_WITHIN,
+            )?;
+        }
         Ok((phases, aligned))
     })();
     let sent = flood.take().map_or(0, Flood::finish);
@@ -1693,6 +1725,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
         Some("break-rest-load") => rest_load_break(),
+        Some("renewal") => renewal_records(count(&args[1..], 1)?),
         Some("aligned-gate") => crate::switch_gate::command(&args[1..]),
         Some("stamps") => stamps(count(&args[1..], 1)?, Stamps::Long),
         Some("stamps-short") => stamps(count(&args[1..], 1)?, Stamps::Short),

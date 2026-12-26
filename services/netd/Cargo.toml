@@ -146,6 +146,9 @@ break-demand-ring-small = ["demand-record"]
 # (the kernel feature `stamps`, init's `bench-stamps` gives the resource) and the report dumps the window of that step from CPU 0 (kdump.rs),
 # for the measurement that names what holds the CPU in a long step (`cargo xtask switch-response stamps`). Off in every release image.
 switch-stamps = ["switch-response"]
+# `switch-renewal-record`: the diagnosis of #1310. The steps of the switch thread in the window of a renewal of the neighbour
+# entries and in 5 ms of rest, with the budget's state around each, printed with the report. Off in every release image.
+switch-renewal-record = ["switch-response"]
 # `switch-budget-state`: with `switch-response`, the step of the switch thread that took longest in wall time in a phase is reported with its own
 # time and what the kernel says of the thread's budget at its end (`object_info(BUDGET)`), to tell a wait at the low level from a wait for work.
 switch-budget-state = ["switch-response"]

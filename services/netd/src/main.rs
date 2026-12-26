@@ -2177,6 +2177,12 @@ impl Driver<'_> {
         #[cfg(feature = "switch-response")]
         if self.asked == 0 {
             switch::RENEWAL.open(now_ns(), switch::budget_overruns().unwrap_or(0));
+            #[cfg(feature = "switch-renewal-record")]
+            netd::renewal_record::open(
+                netd::renewal_record::RENEWAL,
+                now_ns(),
+                switch::budget_now(),
+            );
         }
         let sent = self
             .inst
@@ -2601,6 +2607,15 @@ impl Driver<'_> {
         // A window still open ends with this report's count.
         switch::RENEWAL.close(overruns);
         let (renewals, renewal_spent) = switch::RENEWAL.take();
+        #[cfg(feature = "switch-renewal-record")]
+        {
+            use netd::renewal_record as rr;
+            rr::close(rr::RENEWAL, now_ns());
+            rr::close(rr::REST, now_ns());
+            rr::print(seq.into(), rr::RENEWAL);
+            rr::print(seq.into(), rr::REST);
+            rr::ask_rest(now_ns());
+        }
         for kind in 0..KINDS {
             let snap = switch::RESPONSE.take(kind);
             let mut head = Line::new();
