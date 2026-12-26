@@ -1651,9 +1651,10 @@ impl<T: Schedulable> Scheduler<T> {
 
     /// The budget of `t`, which was in the state `was`, leaves it: the stint
     /// that runs is closed and charged, what a thread that runs or is ready
-    /// used comes back a period after its activation, the loan is taken (the kernel pays it), and the
-    /// replenishment event goes. The thread has no budget. Returns the server
-    /// and the loan; the kernel drops its reference to the budget.
+    /// used comes back a period after its activation, the loan is taken (the
+    /// kernel pays it), and the replenishment event goes. The thread has no
+    /// budget. Returns the server and the loan; the kernel drops its reference
+    /// to the budget.
     ///
     /// # Safety
     /// `t` is alive, and no borrow of its node is alive.
@@ -1700,10 +1701,10 @@ impl<T: Schedulable> Scheduler<T> {
     }
 
     /// The thread `t` gets the budget `server`, which no thread has: it
-    /// activates it at `now` with what has come back by then, and the thread no longer works under
-    /// the cap `free` gave it. A running thread's time counts from here. `t`
-    /// stays in the list it was in, moved to the level it now has. BAD_STATE
-    /// for a thread that has a budget or ended.
+    /// activates it at `now` with what has come back by then, and the thread
+    /// no longer works under the cap `free` gave it. A running thread's time
+    /// counts from here. `t` stays in the list it was in, moved to the level
+    /// it now has. BAD_STATE for a thread that has a budget or ended.
     ///
     /// # Safety
     /// `t` is alive; `server` is alive until `unbind` (`exit`) and is
@@ -4220,8 +4221,7 @@ mod tests {
         assert_eq!(server.queue(), returned(MS, 4 * MS, 10 * MS));
     }
 
-    /// A microsecond less than a half, in ticks: the unit of the tests of a
-    /// rebind.
+    /// A microsecond in ticks.
     const US: u64 = MS / 1000;
 
     /// The budget of `t` leaves it and comes back in one section, as
