@@ -254,10 +254,112 @@ fn the_closed_loop_stays_bounded_with_noise_and_a_growing_poll() {
     }
 }
 
+/// What goes wrong on the way to the server: a sample whose answer is late (its number, the round
+/// trip, all of it on one side), a shift of the offset from a second on (a jump of the guest's
+/// clock, or with `server` a change to a server that stands elsewhere), and round trips at the
+/// edge of the gate with the whole error one way and then the other.
+#[derive(Clone, Copy, Default)]
+struct Faults {
+    late: Option<(u32, i64)>,
+    shift: Option<(u64, i64)>,
+    server: bool,
+    edge: bool,
+}
+
+/// The measurement of the frequency that stafeto's ntpd adds (`NTPD_MEASURE` in
+/// tools/build-busybox.py), rule for rule, in ns of the calendar.
+#[derive(Default)]
+struct Measure {
+    seen: bool,
+    done: bool,
+    server: u32,
+    span: u64,
+    gained: i128,
+    intervals: u32,
+    last: Option<u64>,
+    first_delay: i64,
+    last_delay: i64,
+}
+
+impl Measure {
+    /// The frequency to set, when the sample at `mono` ends a measurement. `rest` is what is left
+    /// of the offset ordered last, `rate` the frequency since the last sample.
+    fn sample(
+        &mut self,
+        mono: u64,
+        offset: i64,
+        delay: i64,
+        server: u32,
+        rest: i64,
+        rate: i64,
+    ) -> Option<i64> {
+        const WINDOW: u64 = 300 * SECOND;
+        const NEAR: i64 = 4 * MS;
+        if !self.seen {
+            (self.seen, self.done) = (true, rate != 0);
+        }
+        if self.done {
+            return None;
+        }
+        let whole = offset != 0 && offset.abs() < 500 * MS;
+        if server != self.server || !whole {
+            self.last = None;
+        }
+        self.server = server;
+        if let Some(last) = self.last {
+            let dt = mono - last;
+            let moved =
+                i128::from(offset - rest) + ((i128::from(rate) * i128::from(dt)) >> RATE_SHIFT);
+            let outlier = self.span > 0 && {
+                let span = i128::from(self.span);
+                let off = moved - self.gained * i128::from(dt) / span;
+                let bound = i128::from((self.last_delay + delay) / 2)
+                    + i128::from(dt)
+                        * (i128::from((self.first_delay + self.last_delay) / 2) * 100_000 + span)
+                        / (span * 100_000);
+                off.abs() > bound
+            };
+            if outlier {
+                self.last = None;
+            } else {
+                self.span += dt;
+                self.gained += moved;
+                self.intervals += 1;
+            }
+        }
+        if self.last.is_some() {
+            self.last = Some(mono);
+        } else {
+            (self.span, self.gained, self.intervals) = (0, 0, 0);
+            if whole && delay < NEAR {
+                (self.first_delay, self.last) = (delay, Some(mono));
+            }
+        }
+        self.last_delay = delay;
+        // Both ends together bound the error to 3 ppm of the span.
+        if self.span >= WINDOW
+            && self.intervals >= 3
+            && i128::from((self.first_delay + delay) / 2) <= i128::from(self.span) * 3 / 1_000_000
+        {
+            let rate = ((self.gained << RATE_SHIFT) / i128::from(self.span)) as i64;
+            if rate.abs() > 500 * PPM {
+                self.last = None;
+                (self.span, self.gained, self.intervals) = (0, 0, 0);
+                return None;
+            }
+            self.done = true;
+            return Some(rate);
+        }
+        None
+    }
+}
+
 /// What `ntpd_loop` saw: greatest offsets in ns past 15 min, past 6 h and past 24 h, the
 /// frequency left in thousandths of a ppm, the count of steps and whether a reading of the
 /// calendar was below the one before.
 struct Days {
+    /// The error of the frequency the measurement set, in thousandths of a ppm.
+    set: Option<i64>,
     steps: usize,
     went_back: bool,
     past_15m: i64,
@@ -273,6 +375,10 @@ struct Days {
 /// offset); the constant is the poll exponent less four, and one less for an offset of twice
 /// the jitter; the offset sent is within 500 ms.
 fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
+    ntpd_path(behind, drift, noise, end, Faults::default())
+}
+
+fn ntpd_path(behind: i64, drift: i64, noise: i64, end: u64, faults: Faults) -> Days {
     let (mut d, mut anchor) = (Discipline::new(), Anchor::default());
     let mut rng = Noise(0x1234_5678_9abc_def1);
     let hour = 3600 * SECOND;
@@ -286,6 +392,7 @@ fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
     let (mut jitter, mut last) = (0.002f64, 0.0f64);
     let mut hold: Option<u32> = None;
     let mut days = Days {
+        set: None,
         steps: 0,
         went_back: false,
         past_15m: 0,
@@ -294,14 +401,27 @@ fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
         left: 0,
     };
     let (mut sent, mut read) = (0, i128::MIN);
-    // The measurement of the frequency that stafeto's ntpd adds (`NTPD_MEASURE` in
-    // tools/build-busybox.py): the noise bounds half the round trip.
-    let near = 2 * noise < 4 * MS;
-    let (mut span, mut gained, mut from) = (0u64, 0i128, None::<u64>);
-    let (mut measured, mut running) = (false, false);
+    let mut measure = Measure::default();
     while mono < end * SECOND {
-        let mut offset =
-            (server(mono) - anchor.realtime_ns(mono).unwrap()) as i64 + rng.next(noise);
+        // The round trip is at least twice the error it brought.
+        let error = rng.next(noise);
+        let mut delay = (2 * error.abs()).max(MS / 5);
+        let mut offset = (server(mono) - anchor.realtime_ns(mono).unwrap()) as i64 + error;
+        let shifted = faults.shift.is_some_and(|(at, _)| mono >= at * SECOND);
+        if let (Some((_, by)), true) = (faults.shift, shifted) {
+            offset += by;
+        }
+        if let Some((_, trip)) = faults.late.filter(|(n, _)| *n == sent) {
+            (delay, offset) = (trip, offset + trip / 2);
+        }
+        if faults.edge {
+            delay = NEAR_EDGE;
+            offset += if mono < 150 * SECOND {
+                -delay / 2
+            } else {
+                delay / 2
+            };
+        }
         let seconds = offset as f64 / 1e9;
         let step = seconds.abs() > 1.0;
         let mut ratio = 0;
@@ -337,23 +457,14 @@ fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
         if held {
             request.status |= status::FREQHOLD;
         }
-        if !measured {
-            let rest = d.state(anchor, mono).offset;
-            if let (Some(last), false) = (from, step) {
-                let dt = mono - last;
-                span += dt;
-                gained += i128::from(offset - rest)
-                    + ((i128::from(anchor.rate) * i128::from(dt)) >> RATE_SHIFT);
-            }
-            if span >= 300 * SECOND && near {
-                request.mask |= mask::RATE;
-                request.rate = ((gained << RATE_SHIFT) / i128::from(span)) as i64;
-                measured = true;
-            }
-            if running || near {
-                running = true;
-                from = (!step && offset.abs() < 500 * MS).then_some(mono);
-            }
+        let from = u32::from(faults.server && shifted);
+        let rest = d.state(anchor, mono).offset;
+        let seen = if step { 0 } else { offset };
+        if let Some(rate) = measure.sample(mono, seen, delay, from, rest, anchor.rate) {
+            request.mask |= mask::RATE;
+            request.rate = rate;
+            request.status |= status::FREQHOLD;
+            days.set = Some(((rate + drift * PPM) * 1000) / PPM);
         }
         adjust(&mut d, &mut anchor, request, mono);
         if !step {
@@ -392,6 +503,66 @@ fn the_loop_of_ntpd_settles_at_every_drift_up_to_500_ppm() {
             assert!(found.past_6h < 80 * MS, "{what:?}");
             assert!(found.past_24h < 10 * MS + 3 * noise, "{what:?}");
             assert!(found.left.abs() < 1000, "{what:?}");
+        }
+    }
+}
+
+/// The round trip of `Faults::edge`, under the gate by a little.
+const NEAR_EDGE: i64 = 3_900_000;
+
+/// A sample that misleads must not end in the frequency: whatever is set stays within 5 ppm of
+/// the drift.
+#[test]
+fn a_measurement_is_not_misled_by_a_late_answer_a_jump_or_another_server() {
+    let none = Faults::default();
+    let cases = [
+        (
+            "a step and a late answer",
+            2000 * MS,
+            Faults {
+                late: Some((1, 100 * MS)),
+                ..none
+            },
+        ),
+        (
+            "a jump of 0.1 s",
+            0,
+            Faults {
+                shift: Some((200, 100 * MS)),
+                ..none
+            },
+        ),
+        (
+            "a jump of 0.9 s",
+            0,
+            Faults {
+                shift: Some((200, 900 * MS)),
+                ..none
+            },
+        ),
+        (
+            "a server 10 ms away",
+            0,
+            Faults {
+                shift: Some((200, 10 * MS)),
+                server: true,
+                ..none
+            },
+        ),
+        ("round trips at the gate", 0, Faults { edge: true, ..none }),
+    ];
+    for (name, behind, faults) in cases {
+        for drift in [-50, 1, 50] {
+            let found = ntpd_path(behind, drift, 0, 6 * 3600, faults);
+            let set = found
+                .set
+                .unwrap_or_else(|| panic!("{name} {drift}: nothing set"));
+            assert!(set.abs() <= 5000, "{name} {drift}: {set}");
+            assert!(
+                found.left.abs() <= 5000,
+                "{name} {drift}: left {}",
+                found.left
+            );
         }
     }
 }

@@ -229,44 +229,72 @@ NTPD_RECV_FROM = """	{
 NTPD_UPDATE = "\trc = adjtimex(&tmx);\n\tif (rc < 0)\n"
 NTPD_MEASURE = """	{
 		/* What the server's clock gained over the calendar: the offset beyond
-		 * what was left of the last one ordered, and the rate applied. A round
-		 * trip under 4 ms at both ends bounds the error of the two offsets. */
-		static double span, gained, last_time;
-		static int done, running, window;
+		 * what was left of the last one ordered, and the rate applied, over
+		 * intervals of one server with no step and no jump between. The two
+		 * round trips at the ends bound the error of the figure. */
+		static peer_t *from;
+		static double span, gained, last_time, first_delay, last_delay;
+		static int done, intervals, window;
 		struct timex now;
-
-		if (!window) {
-			const char *set = getenv("NTPD_FREQUENCY_SECONDS");
-
-			window = set && atoi(set) > 0 ? atoi(set) : 300;
-		}
+		double delay = p->p_raw_delay;
 
 		memset(&now, 0, sizeof(now));
 		if (adjtimex(&now) < 0)
 			bb_simple_perror_msg_and_die("adjtimex");
-		if (!running && now.freq != 0)
-			done = 1;
-		if (!done) {
-			double dt = recv_time - last_time;
+		if (!window) {
+			const char *set = getenv("NTPD_FREQUENCY_SECONDS");
 
-			if (last_time != 0 && offset != 0) {
-				span += dt;
-				gained += offset - now.offset / 1e6 + now.freq / 65536e6 * dt;
+			window = set && atoi(set) > 0 ? atoi(set) : 300;
+			done = now.freq != 0;
+		}
+		if (!done) {
+			int whole = offset != 0 && fabs(offset) < SLEW_THRESHOLD;
+
+			if (p != from || !whole)
+				last_time = 0;
+			from = p;
+			if (last_time != 0) {
+				double dt = recv_time - last_time;
+				double moved = offset - now.offset / 1e6 + now.freq / 65536e6 * dt;
+
+				/* An interval further from the others than the round
+				 * trips allow is a jump of the clock. */
+				if (span > 0 && fabs(moved - gained * dt / span) > (last_delay + delay) / 2
+						+ dt * ((first_delay + last_delay) / 2 / span + 0.00001))
+					last_time = 0;
+				else {
+					span += dt;
+					gained += moved;
+					intervals++;
+				}
 			}
-			if (span >= window && p->lastpkt_delay < 0.004) {
+			if (last_time != 0) {
+				last_time = recv_time;
+			} else {
+				span = gained = 0;
+				intervals = 0;
+				if (whole && delay < 0.004) {
+					first_delay = delay;
+					last_time = recv_time;
+				}
+			}
+			last_delay = delay;
+			/* The ends bound the error to 3 ppm of a span of 300 s. */
+			if (span >= window && intervals >= 3
+					&& (first_delay + delay) / 2 <= span * 0.0009 / window) {
 				double freq = gained / span;
 
-				tmx.modes |= ADJ_FREQUENCY;
-				if (fabs(freq) > 0.0005)
-					freq = freq < 0 ? -0.0005 : 0.0005;
-				tmx.freq = (long)(freq * 65536e6);
-				done = 1;
-			}
-			/* An offset sent short of the whole (a step, the limit of the
-			 * slew) leaves the next interval out. */
-			if (running || p->lastpkt_delay < 0.004) {
-				running = 1;
-				last_time = offset != 0 && fabs(offset) < SLEW_THRESHOLD ? recv_time : 0;
+				if (fabs(freq) > 0.0005) {
+					last_time = 0;
+					span = gained = 0;
+					intervals = 0;
+				} else {
+					tmx.modes |= ADJ_FREQUENCY;
+					tmx.freq = (long)(freq * 65536e6);
+					/* The loop adds nothing on top of the measured figure. */
+					tmx.status |= STA_FREQHOLD;
+					done = 1;
+				}
 			}
 		}
 	}
