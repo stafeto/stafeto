@@ -352,10 +352,6 @@ int stafeto_windows_wait(uint64_t timeout_ns, uint32_t *bits);
  *   EIO             the kernel refused the channel. */
 int stafeto_windows_fd(void);
 
-/* How many times this process asked the composition service for a hint to wake a poll on the
- * descriptor above (one for each thread that waits on it first): a count for probes. */
-uint32_t stafeto_window_hints_sent(void);
-
 /* Waits until a buffer of `mask` (a mask of STAFETO_WINDOW_BUFFER(k) bits) is
  * free by the library's account, at most timeout_ns nanoseconds (0 looks
  * without waiting, UINT64_MAX waits with no limit), and gives in *free (null

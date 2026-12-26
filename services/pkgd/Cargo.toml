@@ -38,6 +38,9 @@ host = ["proto-pkg/alloc", "pkgfmt/write"]
 # `probe-many-trees`: a clone is charged to the session that made it, with `PER_CLIENT`, as if each
 # client were a tree of its own (xtask pkg-slot: one tree cannot fill the table).
 probe-many-trees = []
+# `number` and `installed` of a record change places in the writer and the reader: the
+# digest of the table moves (`cargo xtask crate-breaks`).
+break-record-moved = []
 # `break-no-reserve`: no place of the tables of sessions and clones is kept for the root, so that
 # a client that fills the table stops the verification of a set-ID start (xtask pkg-slot breaks).
 break-no-reserve = []

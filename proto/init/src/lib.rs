@@ -92,7 +92,10 @@
 //!
 //! HEARTBEAT: a service tells init that it lives (spec 13.4); PING: a round
 //! trip to init, for bench (spec 13.6). The request of each is the header
-//! alone. The reply to PING is its status alone. The reply to HEARTBEAT that
+//! alone. A HEARTBEAT may also bring one handle, to the thread that sends it
+//! (`rt::service::name_beating_thread`, until init has answered one that
+//! did): init's line of a silent service then reads that thread. The reply to
+//! PING is its status alone. The reply to HEARTBEAT that
 //! is no refusal (`heartbeat_reply`) is its status 0 and the counter of the
 //! clock at the moment init answered, 12 bytes:
 //!

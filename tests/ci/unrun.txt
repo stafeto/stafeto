@@ -118,6 +118,9 @@ command vpn-boot-data-imds
 command pkg-repro
 command release-pack --packages-only
 
+[as libc_names::check] the step `libc.so` of the group `build` calls the function of the command
+command libc-names
+
 [as ::posix_abi_boots ::posix_orphans] its jobs call the functions of the command
 command posix-abi
 
@@ -194,6 +197,9 @@ command otel-live
 
 [as users::probe] its jobs call the functions of the command
 command users
+
+[measurement] its bounds are times on an emulated CPU that follow the load of the host; the host tests of layerd catch its breaks (issue 1253)
+command layer-load sealed ARGS
 
 [nightly] it runs in the nightly run alone, which is switched off (finding of issue 1341)
 command fuzz

@@ -184,6 +184,32 @@ pub fn posix_net_file() -> RootFile {
     file("/bin/posix-net", 0o755, ROOT, "posix-net")
 }
 
+/// The files of `cargo xtask layer-load sealed`: those of the probe of the layer service under
+/// load, with the script of the wait for a seal in place of the script of the phases.
+pub fn layer_sealed_files() -> Vec<RootFile> {
+    let mut files = layer_load_files();
+    for f in files.iter_mut() {
+        if f.path == "/etc/rc.d/layer-time" {
+            *f = of(
+                "/etc/rc.d/layer-time",
+                0o755,
+                ROOT,
+                Source::Bytes(
+                    "layer-sealed-rc",
+                    include_bytes!("../../tools/rc/layer-sealed"),
+                ),
+            );
+        }
+    }
+    files
+}
+
+/// The program of the fault of `net-try restart` (`fast-echo 7 --crash`): it imports a hook of the
+/// probes, so its image takes probe/libc.so.
+pub fn fast_echo_file() -> RootFile {
+    file("/bin/fast-echo", 0o755, ROOT, "fast-echo")
+}
+
 /// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
 /// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
 /// script of the phases, which takes the file of the script of the measurement.
@@ -2503,6 +2529,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-fork-stop.img",
     "boot-posix-procs-deferred-stop.img",
     "boot-posix-procs-fork-lock.img",
+    "boot-posix-procs-clock.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -3397,6 +3424,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-fork-stop.img"
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
+        | "boot-posix-procs-clock.img"
         | "boot-sporadic.img"
         | "boot-sched-recipe.img"
         | "boot-posix-jobs.img"
@@ -4837,6 +4865,7 @@ mod tests {
                 "boot-posix-procs-fork-stop.img" => &crate::POSIX_FORK_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-deferred-stop.img" => &crate::POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
                 "boot-posix-procs-fork-lock.img" => &crate::POSIX_FORK_LOCK_BREAK_PROGRAMS,
+                "boot-posix-procs-clock.img" => &crate::POSIX_CLOCK_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }

@@ -1,4 +1,10 @@
 # Functions that relibc's headers declare and libc.so does not export, written by
 # `cargo xtask abi --musl --bless`; a function that joins them fails the check.
+__crypt_des
 __sigsetjmp_tail
+relibc_strtod
+relibc_strtof
+relibc_strtold_out
+relibc_wcstod
+relibc_wcstof
 statfs
