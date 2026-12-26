@@ -175,6 +175,7 @@
 87	cpus-dialog smp 4
 21	posix-cancel-input
 77	fast-probe
+77	fast-probe break-look
 114	fast-nginx
 22	image-gates
 53	posix-lock-queue-core
