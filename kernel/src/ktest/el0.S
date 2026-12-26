@@ -1105,11 +1105,13 @@ el0_flood_driver:
     b       1b
 
 // svc #SVC_FLOOD with x0 over and over until the word at x1 is set or the
-// counter reaches x2; the call writes x0 alone. The end of the flood is the
-// sender's own: the thread that sets the word may get no CPU under it.
+// counter reaches x2; then the word at x3 is set. The call writes x0, and x2
+// when the flood has done its work. The end of the flood is the sender's own:
+// the thread that sets the word at x1 may get no CPU under it.
 .global el0_flood
 el0_flood:
     mov     x19, x0
+    mov     x20, x3
 1:  mov     x0, x19
     svc     #SVC_FLOOD
     ldr     x3, [x1]
@@ -1118,19 +1120,25 @@ el0_flood:
     mrs     x3, cntvct_el0
     cmp     x3, x2
     b.lo    1b
-2:  svc     #CALL_THREAD_EXIT
+2:  mov     x3, #1
+    str     x3, [x20]
+    svc     #CALL_THREAD_EXIT
 
-// Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
-// x2 (the last count of the counter) and ends.
+// Adds 1 to the word at x0 until the word at x3 is set or the counter reaches
+// x1, then sets the word at x2 (the last count of the counter) and ends.
 .global el0_flood_judge
 el0_flood_judge:
-1:  ldr     x3, [x0]
-    add     x3, x3, #1
-    str     x3, [x0]
+1:  ldr     x4, [x0]
+    add     x4, x4, #1
+    str     x4, [x0]
+    ldr     x5, [x3]
+    cbnz    x5, 2f
     isb
     mrs     x4, cntvct_el0
     cmp     x4, x1
     b.lo    1b
+2:  isb
+    mrs     x4, cntvct_el0
     str     x4, [x2]
     svc     #SVC_DONE
 
