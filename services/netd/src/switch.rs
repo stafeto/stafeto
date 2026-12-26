@@ -548,6 +548,10 @@ pub struct Switch {
     consumers_before: usize,
     /// The consumer whose frames come first in the next step.
     next_c: u8,
+    /// The end of the hold of each consumer's TX ring, on the scale of the period in ns; 0 for
+    /// none (`switch-tx-hold`).
+    #[cfg(feature = "switch-tx-hold")]
+    held_until: [u64; MAX_CONSUMERS],
     /// The instances (bit k for instance k) the step put a frame in the ring of, to be woken
     /// at its end.
     passed: u8,
@@ -628,6 +632,10 @@ pub struct Switch {
     #[cfg(feature = "switch-period-trace")]
     pt_entries: u32,
 }
+
+/// The hold of `switch-tx-hold`.
+#[cfg(feature = "switch-tx-hold")]
+const TX_HOLD_NS: u64 = 100_000_000;
 
 /// The records of the response of the switch thread's periods, which the service's main thread
 /// reads when CONFIG asks (`netd::response`).
@@ -901,6 +909,8 @@ impl Switch {
             settle_until: 0,
             consumers_before: 0,
             next_c: 0,
+            #[cfg(feature = "switch-tx-hold")]
+            held_until: [0; MAX_CONSUMERS],
             passed: 0,
             instances,
             turn: lane_rules::Turn::new(),
@@ -1644,10 +1654,28 @@ impl Switch {
                 let Some(x) = t.consumers[c].as_mut() else {
                     continue;
                 };
+                // Test build: a ring is left alone for `TX_HOLD_NS` from the pass that found it
+                // drained, so that a burst of a consumer meets a full ring.
+                #[cfg(feature = "switch-tx-hold")]
+                {
+                    let now = rt::time::ticks_to_ns(clock);
+                    if self.held_until[c] == 0 {
+                        self.held_until[c] = now + TX_HOLD_NS;
+                    }
+                    if now < self.held_until[c] {
+                        blocked = true;
+                        continue;
+                    }
+                }
                 let began = clock;
                 match x.ring.take_tx(&mut self.scratch) {
                     // Only `take_tx_zc` of the ENA kind gives frames of cells.
-                    Tx::Empty | Tx::Cells(_) => {}
+                    Tx::Empty | Tx::Cells(_) => {
+                        #[cfg(feature = "switch-tx-hold")]
+                        {
+                            self.held_until[c] = 0;
+                        }
+                    }
                     Tx::Refused => {
                         x.ring.refused = x.ring.refused.wrapping_add(1);
                         progressed = true;

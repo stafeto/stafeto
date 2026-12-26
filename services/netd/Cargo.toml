@@ -119,6 +119,9 @@ ena-break-exit = []
 break-would-block = []
 # Deliberate break (`cargo xtask budget-breaks`): the service takes no budget from its start data, so its threads run unbound at their own levels.
 break-budget-unbound = []
+# Test build (`cargo xtask fast-probe switch txfull`): the switch leaves a consumer's TX ring alone
+# for 20 ms after it found the ring drained, so that a round of answers finds it full.
+switch-tx-hold = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the offset of the capability is left aside, and the table is taken at 0x2000.
 break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
