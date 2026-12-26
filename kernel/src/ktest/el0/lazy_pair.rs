@@ -18,7 +18,7 @@
 //!   restored maps it.
 //!
 //! A sweep of rounds that misses an order is repeated on fresh pages (at most `SWEEPS` sweeps
-//! and 5 s). The next sweep waits twice as long on the side whose late arrival is the missing
+//! and 5 s). The next sweep waits four times as long on the side whose late arrival is the missing
 //! order (`widen`), so that the offsets find their range on a machine where one of the two
 //! steps takes far longer than the other.
 //!
@@ -97,7 +97,7 @@ const MAX_ROUNDS: usize = 512;
 const UNIT: u64 = 16;
 const SPAN: u64 = 256;
 /// The most `STRETCH` grows to.
-const MAX_STRETCH: u64 = 64;
+const MAX_STRETCH: u64 = 256;
 /// The words of the shared page: the failure code, the round each side reached, the waits of the
 /// unmapper and its results (the program reads the same places).
 const FAILURE: usize = 1;
@@ -196,7 +196,7 @@ fn complete(kind: Kind, rounds: usize) -> bool {
 }
 
 /// An order is missing after `rounds` rounds: the side that has to come late for it waits
-/// twice as long from here on. An unmap that met no busy entry alone moves nothing: that order
+/// four times as long from here on. An unmap that met no busy entry alone moves nothing: that order
 /// lies between the other two, which the same offsets reach.
 fn widen(kind: Kind, rounds: usize) {
     let n = tally(kind, rounds);
@@ -208,7 +208,7 @@ fn widen(kind: Kind, rounds: usize) {
     };
     for (stretch, late) in STRETCH.iter().zip(late) {
         if late {
-            stretch.store((stretch.load(Relaxed) * 2).min(MAX_STRETCH), Relaxed);
+            stretch.store((stretch.load(Relaxed) * 4).min(MAX_STRETCH), Relaxed);
         }
     }
 }
