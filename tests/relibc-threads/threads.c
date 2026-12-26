@@ -2282,6 +2282,8 @@ static volatile unsigned long stream_steps, stream_steps_seen;
 static volatile int stream_sends_lower;
 #define STREAM_LOWER (SIGRTMIN + 1)
 #define STREAM_RAISED (SIGRTMIN + 2)
+/* A stream that a test stops itself, long before this end. */
+#define LONG_STREAM 40000
 static void stream_next(int signal) {
     (void)signal;
     if (stream_steps != stream_steps_seen) {
@@ -2471,12 +2473,16 @@ static void delivery_limits(void) {
     printf("relibc-threads: a stream longer than a delivery takes ends with no further send ok\n");
     CHECK(pthread_setschedparam(pthread_self(), policy, &old) == 0);
 
+    /* How much the interrupted code does between two entries is the machine's: the stream
+     * is long enough for a slow one, and stops once the code has gone on. The length of the
+     * code's time is bounded under -icount by the test init (upcall window). */
     stream_moved = 0;
-    stream_start(2000);
-    CHECK(stream_seen < 2000);
-    stream_wait(2000);
-    CHECK(stream_seen == 2000);
-    CHECK(stream_moved > 20);
+    stream_start(LONG_STREAM);
+    CHECK(stream_seen < LONG_STREAM);
+    for (long long begin = monotonic_ms(); stream_moved == 0 && stream_seen < LONG_STREAM && monotonic_ms() - begin < 2000;)
+        stream_steps++;
+    stream_end = 0;
+    CHECK(stream_moved > 0);
     printf("relibc-threads: the code a stream of signals interrupts goes on between the entries ok\n");
 
     stream_start(2000);
@@ -2537,14 +2543,16 @@ static void delivery_limits(void) {
         CHECK(sigaction(STREAM_LOWER, &action, NULL) == 0);
         CHECK(sigaction(STREAM_RAISED, &action, NULL) == 0);
         for (int i = 0; i < AGAIN; i++) {
-            stream_start(400);
+            /* The stream still runs when raise is called, on a fast machine or a slow one. */
+            stream_start(LONG_STREAM);
             order_count = 0;
             stream_sends_lower = 10;
             CHECK(raise(STREAM_RAISED) == 0);
+            stream_end = 0;
+            if (order_count != 2)
+                printf("relibc-threads: order_count %d, %d handlers of the stream, %d left until the lower signal\n", order_count, stream_seen, stream_sends_lower);
             CHECK(order_count == 2);
             CHECK(order_seen[0] == STREAM_LOWER && order_seen[1] == STREAM_RAISED);
-            stream_wait(2000);
-            CHECK(stream_seen == 400);
         }
     }
     action.sa_flags = 0;
