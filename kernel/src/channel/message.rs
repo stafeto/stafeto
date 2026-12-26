@@ -275,6 +275,18 @@ unsafe fn take_request(
         let Some(Wait::Send(via)) = (*client.as_ptr()).waits else {
             unreachable!("a request whose thread does not send");
         };
+        // A request that the take brought to the head may stand below every
+        // one recorded before it: it is the one to remember.
+        #[cfg(not(feature = "break-asker-not-next"))]
+        {
+            let q = queue(c, k.s);
+            if !q.has_receivers()
+                && let Some(next) = q.head()
+                && let Owner::Thread(next) = (*next.as_ptr()).owner()
+            {
+                (*c.as_ptr()).asker = u32::from(thread::index(next));
+            }
+        }
         if let Err(e) = fit {
             (*client.as_ptr()).waits = None;
             syscall::set_result(client, Err(e));
@@ -505,6 +517,7 @@ unsafe fn meet(
         let slot = thread::slot(t);
         (*slot.as_ptr()).set_priority(t.as_ref().priority());
         let Some(r) = queue(via.channel(), k.s).send(slot) else {
+            record_asker(k, via.channel(), t);
             (*t.as_ptr()).waits = Some(Wait::Send(via));
             via.hold();
             return None;
@@ -513,6 +526,49 @@ unsafe fn meet(
         (*r.as_ptr()).waits = None;
         accept(k, r, t, via, desc);
         Some(r)
+    }
+}
+
+/// The sender `c` records (`Channel::asker`) while its number still names a
+/// thread that waits in send into `c`: a stale or reused number names
+/// nobody. O(1).
+///
+/// # Safety
+/// `c` is alive; `k` is the locked scheduler, under OBJ.
+unsafe fn asker(k: &Locked<'_>, c: NonNull<Channel>) -> Option<NonNull<Thread>> {
+    // SAFETY: the caller's promise; a taken number names a live thread, and
+    // the wait of a sender holds its channel.
+    unsafe {
+        let t = k.tokens.thread(u16::try_from((*c.as_ptr()).asker).ok()?)?;
+        let Some(Wait::Send(via)) = (*t.as_ptr()).waits else {
+            return None;
+        };
+        (via.channel() == c).then_some(t)
+    }
+}
+
+/// Records `t` in `c`, as a number that was reused would.
+///
+/// # Safety
+/// As `asker`; `t` is alive and holds its number.
+#[cfg(feature = "ktest")]
+pub unsafe fn pretend_asker(c: NonNull<Channel>, t: NonNull<Thread>) {
+    // SAFETY: the caller's promise; only the field is written.
+    unsafe { (*c.as_ptr()).asker = u32::from(thread::index(t)) };
+}
+
+/// `t` queued a request in `c`: it is recorded (`Channel::asker`) unless the
+/// one recorded still waits at a higher level. On equal levels the later one
+/// stays queued longer. O(1).
+///
+/// # Safety
+/// As `asker`; `t` is alive and holds its number.
+unsafe fn record_asker(k: &Locked<'_>, c: NonNull<Channel>, t: NonNull<Thread>) {
+    // SAFETY: the caller's promise; a recorded sender waits, so it is alive.
+    unsafe {
+        if asker(k, c).is_none_or(|old| t.as_ref().priority() >= old.as_ref().priority()) {
+            (*c.as_ptr()).asker = u32::from(thread::index(t));
+        }
     }
 }
 
@@ -685,7 +741,8 @@ unsafe fn live_payer(k: &Locked<'_>, t: NonNull<Thread>) -> Option<(NonNull<Thre
 /// most. Three cases drop a level that a sender still waits behind, until the
 /// next event of the queue: the client of a request ended and the senders
 /// left had queued before the request was accepted; a notification stands
-/// at the head when the payer goes; or the holder made a send of its own,
+/// at the head when the payer goes and the channel records no sender that
+/// still waits (`asker`); or the holder made a send of its own,
 /// after which the word names the thread that serves it (`served_by`), so
 /// the sender named for a request is lost, one that queues during that wait
 /// is not recorded, and a holder of a notification stops being one. The holder
@@ -728,7 +785,8 @@ pub unsafe fn review_level(k: &mut Locked<'_>, t: NonNull<Thread>, now: u64) {
 
 /// The sender `t` left the queue of `c`: when it was the one named to pay for
 /// the holder of `c`, the sender of the request now at the head takes its
-/// place, or nobody.
+/// place; with a notification at the head, the sender the channel records
+/// (`asker`); otherwise nobody.
 ///
 /// # Safety
 /// `c` is alive, `t` holds its number; `k` is the locked scheduler, under OBJ.
@@ -756,6 +814,11 @@ unsafe fn pass_payer(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>
         if !q.has_receivers()
             && let Some(slot) = q.head()
             && let Owner::Thread(next) = (*slot.as_ptr()).owner()
+        {
+            thread::set_payer(holder, next);
+        } else if !q.has_receivers()
+            && !cfg!(feature = "break-pass-payer-no-asker")
+            && let Some(next) = asker(k, c)
         {
             thread::set_payer(holder, next);
         } else {
@@ -815,10 +878,16 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64) {
 /// a budget and still waits in `c`; it is bounded by one step of the holder.
 /// After a notification, and between the halves of `reply_receive`, the
 /// record ends with the next receive of `t`; the reply to a request ends the
-/// record of its holder. A top level whose head is a notification leaves
-/// nothing: a server whose budget is gone serves a notification at its `low`,
-/// and a request below that head is recorded once it is the head. A queue of
-/// waiting receivers leaves nothing either.
+/// record of its holder.
+///
+/// With a notification at the head the level is that of the sender the
+/// channel records (`asker`), at that sender's own level, and the sender pays
+/// for it: the level of a notification is never taken, and a server whose
+/// budget is gone serves a notification at its `low` when no request is
+/// recorded. One sender is recorded: when it left (served or withdrawn) while
+/// a notification stood at the head, the other queued requests leave no level
+/// until the next request queues or a request becomes the head at a take. A
+/// queue of waiting receivers leaves nothing.
 /// The stamp (build feature `stamps`) marks a transition that raised `t`. One
 /// look at the top of the queue (a count of leading zeros), and one write.
 /// Under OBJ, on the CPU of `t`, which runs.
@@ -838,8 +907,17 @@ unsafe fn relift(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>, ki
         }
         let Some(top) = q.top() else { return };
         let Some(slot) = q.head() else { return };
-        let Owner::Thread(sender) = (*slot.as_ptr()).owner() else {
-            return;
+        // With a notification at the head the sender is the one the channel
+        // records, at its own level, which its slot stands at.
+        let (sender, top, under) = match (*slot.as_ptr()).owner() {
+            Owner::Thread(sender) => (sender, top, false),
+            _ => {
+                if cfg!(feature = "break-relift-under-notice") {
+                    return;
+                }
+                let Some(sender) = asker(k, c) else { return };
+                (sender, sender.as_ref().priority(), true)
+            }
         };
         #[cfg(feature = "break-relift-notice")]
         if kind == abi::STAMP_HOLDER_NOTICE {
@@ -855,7 +933,9 @@ unsafe fn relift(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>, ki
             return;
         }
         hold_notice(t, c);
-        thread::set_payer(t, sender);
+        if !(under && cfg!(feature = "break-asker-no-payer")) {
+            thread::set_payer(t, sender);
+        }
         let level = t.as_ref().priority();
         sched::expect_in_place(k, t, top, ceiling(t));
         if t.as_ref().priority() > level {

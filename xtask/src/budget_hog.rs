@@ -669,6 +669,26 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a queued sender named over the server of the holder",
         ),
         (
+            Variant::ReliftUnderNoticeTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a holder that takes a notification above a notification leaves the queued request without its level",
+        ),
+        (
+            Variant::AskerNoPayerTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a level from under a notification that nobody pays for",
+        ),
+        (
+            Variant::AskerNotNextTest,
+            "a_request_left_behind_a_served_one_gives_its_level",
+            "a request that a take brings to the head and no channel records",
+        ),
+        (
+            Variant::PassPayerNoAskerTest,
+            "a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender",
+            "a payer that leaves under a notification and passes the payment to nobody",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",

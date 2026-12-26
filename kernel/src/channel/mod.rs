@@ -57,6 +57,8 @@ mod source;
 pub use message::LIFT_STEPS;
 #[cfg(feature = "ktest")]
 pub use message::hold_notice;
+#[cfg(feature = "ktest")]
+pub use message::pretend_asker;
 pub use message::review_level;
 pub use message::{
     Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, requeue_after_command,
@@ -113,6 +115,12 @@ pub struct Channel {
     /// this channel (`message::holder`).
     server: u32,
     token: u64,
+    /// The number of a thread that queued a request here, or NO_SERVER: a
+    /// hint for a holder that takes a notification while a notification
+    /// heads the queue (`message::asker`), checked at each use. Written when
+    /// a request queues at or above the level of the one recorded
+    /// (`message::meet`) and when a request becomes the head at a take.
+    asker: u32,
     /// The process whose pool of channels holds it, and whose shell it
     /// holds.
     payer: NonNull<Process>,
@@ -161,6 +169,7 @@ pub fn create_with(
         cause: 0,
         server: NO_SERVER,
         token: 0,
+        asker: NO_SERVER,
         payer,
         cleanup: Item::new(),
     };
