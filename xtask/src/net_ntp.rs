@@ -55,6 +55,9 @@ struct Server {
     mode: Arc<AtomicU8>,
     /// Microseconds added to the host's time.
     offset: Arc<AtomicI64>,
+    /// Parts in 10^6 by which its time runs faster than the host's, counted
+    /// from its start.
+    rate: Arc<AtomicI64>,
     queries: Arc<AtomicUsize>,
     /// Milliseconds before an answer goes.
     delay: Arc<AtomicU64>,
@@ -70,6 +73,8 @@ impl Server {
         let offset = Arc::new(AtomicI64::new(0));
         let queries = Arc::new(AtomicUsize::new(0));
         let delay = Arc::new(AtomicU64::new(0));
+        let rate = Arc::new(AtomicI64::new(0));
+        let (r, started) = (rate.clone(), Instant::now());
         let answers = Arc::new(AtomicUsize::new(usize::MAX));
         let limit = answers.clone();
         let other = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("the other port: {e}"))?;
@@ -91,7 +96,10 @@ impl Server {
                     SILENT => continue,
                     OLD => Duration::from_secs(OLD_SECONDS),
                     _ => {
-                        let micros = now.as_micros() as i64 + o.load(Ordering::SeqCst);
+                        let gained = started.elapsed().as_micros() as i64
+                            * r.load(Ordering::SeqCst)
+                            / 1_000_000;
+                        let micros = now.as_micros() as i64 + o.load(Ordering::SeqCst) + gained;
                         Duration::from_micros(micros.max(0) as u64)
                     }
                 };
@@ -111,6 +119,7 @@ impl Server {
             port,
             mode,
             offset,
+            rate,
             queries,
             delay,
             answers,
@@ -602,6 +611,20 @@ fn far_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     Ok(())
 }
 
+/// A server whose time runs 50 parts in 10^6 fast: the daemon measures the
+/// frequency over its first five minutes and sets it. The loop alone holds the
+/// frequency for eleven updates or more and learns it over hours.
+fn frequency_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    set_once(run, server)?;
+    server.rate.store(50, Ordering::SeqCst);
+    start_daemon(run)?;
+    wait_log(run, r"clock drift:[45][0-9]\.", Duration::from_secs(600))?;
+    for line in capture(run, "grep 'update from' /tmp/ntpd.log", "log", DIALOG_STEP)? {
+        println!("net-ntp: {line}");
+    }
+    stop_daemon(run)
+}
+
 fn rest_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     set_once(run, server)?;
     let back = publication(run)?;
@@ -676,6 +699,15 @@ pub fn rest() -> Result<(), String> {
     let server = Server::start()?;
     boot(Build::Normal, |run| rest_scenarios(run, &server))?;
     println!("net-ntp rest passed");
+    Ok(())
+}
+
+/// The frequency of a server that runs fast (a boot of its own).
+pub fn frequency() -> Result<(), String> {
+    build_all()?;
+    let server = Server::start()?;
+    boot(Build::Normal, |run| frequency_scenarios(run, &server))?;
+    println!("net-ntp frequency passed");
     Ok(())
 }
 
@@ -782,7 +814,7 @@ fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
     })
 }
 
-const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | majority | replies | cost [hvf] | publish [hvf]]";
+const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
@@ -792,6 +824,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [mode] if mode == "first" => first(),
         [mode] if mode == "far" => far(),
         [mode] if mode == "rest" => rest(),
+        [mode] if mode == "frequency" => frequency(),
         [mode] if mode == "majority" || mode == "replies" => phase(mode),
         [mode] if mode == "cost" || mode == "publish" => measure(mode, &qemu::VIRT),
         [mode, hvf] if (mode == "cost" || mode == "publish") && hvf == "hvf" => {

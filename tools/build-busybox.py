@@ -67,7 +67,7 @@ UNWIND_CFLAGS = ("-fasynchronous-unwind-tables", "-mllvm", "-enable-machine-outl
 PIC = "-fPIC"
 # BusyBox's main becomes applets_main: the probe's own C main, which relibc
 # calls, chooses the applet and its arguments.
-PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps ntpd-limits names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
+PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps ntpd-limits ntpd-frequency names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
 
 
 def relibc_commit() -> str:
@@ -223,6 +223,49 @@ NTPD_RECV_FROM = """	{
 		}
 	}
 """
+# The frequency of the clock by measurement, once, for a daemon that finds it
+# zero. BusyBox holds the frequency for its first updates and the loop then
+# learns it over hours; RFC 5905 measures it at start from two offsets.
+NTPD_UPDATE = "\trc = adjtimex(&tmx);\n\tif (rc < 0)\n"
+NTPD_MEASURE = """	{
+		/* What the server's clock gained over the calendar: the offset beyond
+		 * what was left of the last one ordered, and the rate applied. A round
+		 * trip under 4 ms at both ends bounds the error of the two offsets. */
+		static double span, gained, last_time;
+		static int done, running;
+		struct timex now;
+
+		memset(&now, 0, sizeof(now));
+		if (adjtimex(&now) < 0)
+			bb_simple_perror_msg_and_die("adjtimex");
+		if (!running && now.freq != 0)
+			done = 1;
+		if (!done) {
+			double dt = recv_time - last_time;
+
+			if (last_time != 0 && offset != 0) {
+				span += dt;
+				gained += offset - now.offset / 1e6 + now.freq / 65536e6 * dt;
+			}
+			if (span >= 300 && p->lastpkt_delay < 0.004) {
+				double freq = gained / span;
+
+				tmx.modes |= ADJ_FREQUENCY;
+				if (fabs(freq) > 0.0005)
+					freq = freq < 0 ? -0.0005 : 0.0005;
+				tmx.freq = (long)(freq * 65536e6);
+				done = 1;
+			}
+			/* An offset sent short of the whole (a step, the limit of the
+			 * slew) leaves the next interval out. */
+			if (running || p->lastpkt_delay < 0.004) {
+				running = 1;
+				last_time = offset != 0 && fabs(offset) < SLEW_THRESHOLD ? recv_time : 0;
+			}
+		}
+	}
+""" + NTPD_UPDATE
+
 NTPD_ANSWER = "\t\t/* Somebody else's packet */\n\t\treturn;\n\t}\n"
 NTPD_SERVER_MODE = NTPD_ANSWER + """	if ((msg.m_status & MODE_MASK) != MODE_SERVER) {
 		bb_error_msg("reply from %s is no server's answer: left out", p->p_dotted);
@@ -241,6 +284,7 @@ def patch_ntpd(path: Path, broken: bool) -> None:
     replace(path, NTPD_DUPLICATE, NTPD_DUPLICATE_PORT)
     replace(path, NTPD_RAND, NTPD_COOKIE)
     replace(path, NTPD_INCLUDE, NTPD_INCLUDES)
+    replace(path, NTPD_UPDATE, NTPD_MEASURE)
     if not broken:
         replace(path, NTPD_RECV, NTPD_RECV_FROM)
         replace(path, NTPD_ANSWER, NTPD_SERVER_MODE)

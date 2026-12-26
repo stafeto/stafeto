@@ -294,6 +294,11 @@ fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
         left: 0,
     };
     let (mut sent, mut read) = (0, i128::MIN);
+    // The measurement of the frequency that stafeto's ntpd adds (`NTPD_MEASURE` in
+    // tools/build-busybox.py): the noise bounds half the round trip.
+    let near = 2 * noise < 4 * MS;
+    let (mut span, mut gained, mut from) = (0u64, 0i128, None::<u64>);
+    let (mut measured, mut running) = (false, false);
     while mono < end * SECOND {
         let mut offset =
             (server(mono) - anchor.realtime_ns(mono).unwrap()) as i64 + rng.next(noise);
@@ -331,6 +336,24 @@ fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
         let mut request = ntpd(micros * 1000, constant);
         if held {
             request.status |= status::FREQHOLD;
+        }
+        if !measured {
+            let rest = d.state(anchor, mono).offset;
+            if let (Some(last), false) = (from, step) {
+                let dt = mono - last;
+                span += dt;
+                gained += i128::from(offset - rest)
+                    + ((i128::from(anchor.rate) * i128::from(dt)) >> RATE_SHIFT);
+            }
+            if span >= 300 * SECOND && near {
+                request.mask |= mask::RATE;
+                request.rate = ((gained << RATE_SHIFT) / i128::from(span)) as i64;
+                measured = true;
+            }
+            if running || near {
+                running = true;
+                from = (!step && offset.abs() < 500 * MS).then_some(mono);
+            }
         }
         adjust(&mut d, &mut anchor, request, mono);
         if !step {
@@ -374,22 +397,20 @@ fn the_loop_of_ntpd_settles_at_every_drift_up_to_500_ppm() {
 }
 
 /// #1444: a clock half a second off at the start (770 ms is the offset of the boot measured on
-/// EC2) is slewed there without overshoot of the frequency. With a true oscillator it is within
-/// 10 ms after 15 minutes and stays there. With 50 ppm of drift ntpd holds the frequency for its
-/// first 26 samples and then learns it slowly, as with no offset at all: 25 ms from 15 minutes
-/// on, 10 ms after a day.
+/// EC2) is slewed there without overshoot of the frequency, and a constant drift of 50 ppm or
+/// less is measured over the first five minutes: within 10 ms from 15 minutes on. The loop
+/// alone holds the frequency for its first updates and is 23 ms off at 50 ppm.
 #[test]
 fn an_offset_of_half_a_second_is_gone_within_fifteen_minutes() {
-    for behind in [-770 * MS, -500 * MS, 500 * MS, 770 * MS] {
-        for drift in [-50, 0, 50] {
-            for noise in [0, MS / 10] {
+    for behind in [-770 * MS, -500 * MS, 0, 360 * MS, 500 * MS, 770 * MS] {
+        for drift in [-50, -20, -5, 0, 5, 20, 50] {
+            for noise in [0, MS / 10, MS] {
                 let found = ntpd_loop(behind, drift, noise, 48 * 3600);
                 let what = (behind / MS, drift, noise, found.past_15m, found.past_24h);
                 std::println!("ntpd loop {what:?}");
                 assert_eq!(found.steps, 0, "{what:?}");
                 assert!(!found.went_back, "{what:?}");
-                let bound = if drift == 0 { 10 * MS } else { 25 * MS };
-                assert!(found.past_15m <= bound, "{what:?}");
+                assert!(found.past_15m <= 10 * MS, "{what:?}");
                 assert!(found.past_24h <= 10 * MS, "{what:?}");
             }
         }
