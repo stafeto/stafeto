@@ -29,6 +29,8 @@ pub mod host;
 #[cfg(test)]
 mod commit_tests;
 #[cfg(test)]
+mod format_pins_tests;
+#[cfg(test)]
 mod receipts_tests;
 #[cfg(test)]
 mod seq_tests;
