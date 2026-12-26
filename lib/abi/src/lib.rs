@@ -1282,7 +1282,8 @@ pub const INFO_PROCESS_TIME: u64 = 14;
 /// the start is user time and the kernel's other work) and in x5 the number
 /// of the CPU the caller runs on. INVALID_ARGS for a CPU past those that
 /// are up or a handle in x0. x6 is the CPU mask of the caller's process
-/// (`process_create` x8): the CPUs its threads may run on.
+/// (`process_create` x8): the CPUs its threads may run on. A later
+/// version may give the times x2 to x4 in steps of up to 1 ms.
 pub const INFO_CPU: u64 = 15;
 /// PROCESS_SHARES takes a process, no rights, and x2 zero. In x1-x3 the limit,
 /// what is charged and what went back to the creator for the thread numbers

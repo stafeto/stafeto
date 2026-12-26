@@ -1288,7 +1288,9 @@ pub fn stats(w: &mut Writer) -> Result<(), Status> {
 /// The reply of STATS after its status: the flags, then eight words. Counts only: no name of a
 /// file, a path or a user. Any program with a session of the data service may ask and reads the
 /// totals of the whole machine. Fields are only appended: a reader takes a longer reply, leaves
-/// the tail and ignores a bit of the flags it does not know, and refuses a shorter one.
+/// the tail and ignores a bit of the flags it does not know, and refuses a shorter one. A later
+/// version may refuse the method with PERMISSION or bring the figures up to date less often: a
+/// reader takes a refusal to mean that there are no figures and goes on without them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     /// The service has finished its start and has a disk; a disk with no volume mounted is a
