@@ -17,7 +17,7 @@ use crate::packet::{Framer, Input, digit};
 use crate::reply::Reply;
 use crate::target::{CHUNK_MAX, Fault, PAGE, Registers, Resume, Stop, Target};
 use crate::xfer::{Window, target_description};
-use crate::{BREAKPOINTS_MAX, PACKET_MAX, arm, signal};
+use crate::{BREAKPOINTS_MAX, DRAIN_MAX, OUTPUT_PIECE, PACKET_MAX, arm, signal};
 
 /// The steps inside one short loop after which the other threads run.
 const LOOP_STEPS: u32 = 16;
@@ -318,10 +318,7 @@ impl Server {
         if self.core.done || self.core.run == Run::Stopped {
             return;
         }
-        self.core.out.start();
-        self.core.out.byte(b'O');
-        self.core.out.hex(text);
-        self.core.send(link);
+        self.core.console(text, link);
     }
 
     /// The line to the debugger is lost: the breakpoints come out and the
@@ -601,6 +598,7 @@ impl Core {
         link: &mut dyn FnMut(&[u8]),
     ) -> Result<(), Fault> {
         if let Some((kind, value)) = self.ended {
+            self.drain(target, link);
             self.gone(kind, value, link);
             return Ok(());
         }
@@ -842,6 +840,39 @@ impl Core {
         true
     }
 
+    /// An `O` packet of `text`, at most [`OUTPUT_PIECE`] bytes of it.
+    fn console(&mut self, text: &[u8], link: &mut dyn FnMut(&[u8])) {
+        self.out.start();
+        self.out.byte(b'O');
+        self.out.hex(text.get(..OUTPUT_PIECE).unwrap_or(text));
+        self.send(link);
+    }
+
+    /// Sends what the program wrote and the debugger has not been told, ahead
+    /// of a reply of a stop or an end: at most [`DRAIN_MAX`] bytes, so that a
+    /// writer that goes on does not hold the reply back.
+    fn drain<T: Target>(&mut self, target: &mut T, link: &mut dyn FnMut(&[u8])) {
+        // Deliberate breakage `break-gdb-output-late`: the reply goes
+        // first.
+        if cfg!(feature = "break-gdb-output-late") {
+            return;
+        }
+        let mut piece = [0; OUTPUT_PIECE];
+        let mut sent = 0;
+        while sent < DRAIN_MAX {
+            let room = (DRAIN_MAX - sent).min(OUTPUT_PIECE);
+            let Some(into) = piece.get_mut(..room) else {
+                break;
+            };
+            let n = target.output(into);
+            let Some(wrote) = into.get(..n).filter(|wrote| !wrote.is_empty()) else {
+                break;
+            };
+            self.console(wrote, link);
+            sent += n;
+        }
+    }
+
     fn stopped<T: Target>(&mut self, stop: Stop, target: &mut T, link: &mut dyn FnMut(&[u8])) {
         let plain = |signal, thread| Report {
             signal,
@@ -859,6 +890,7 @@ impl Core {
             }
             return;
         }
+        self.drain(target, link);
         match stop {
             Stop::Trap { thread } => {
                 let mut r = Registers::default();

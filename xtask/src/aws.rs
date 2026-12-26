@@ -232,7 +232,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image --otel [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
-       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace | --obj-watch] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws image --smp-check [--measure | --obj-soak] [--session S]
        xtask aws image --smp-speedup [--session S]
        xtask aws boot --ami AMI [--type T] [--cores N] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
@@ -240,7 +240,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--no-linux | --no-stafeto --page-file F] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--no-linux | --no-stafeto --page-file F] [--wake-counts] [--obj-watch] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        bench --sizes 1k,10k,256k [--datafs] runs separate staggered pairs on port 8080
        xtask aws clean --session S [--keep-image | --override-released]
@@ -2744,10 +2744,14 @@ fn image(args: &[String]) -> Result<(), String> {
         return Err("choose one trace phase".into());
     }
     if crate::profile_requested()
+        || crate::obj_watch_requested()
         || crate::wake_requested()
         || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1")
     {
-        return Err("select a private capture explicitly with --profile, --trace or --wake".into());
+        return Err(
+            "select a private capture explicitly with --profile, --trace, --wake or --obj-watch"
+                .into(),
+        );
     }
     low_limit_image(args)?;
     // The image of the runs on 1 to 8 cores (`aws bench --cores`): private, bench-only.
@@ -2939,6 +2943,14 @@ fn image(args: &[String]) -> Result<(), String> {
             std::env::set_var("STAFETO_JUMBO", "1");
         }
     }
+    // The image of the counters of `OBJ` under load: the kernel with `smp-measure` and the program
+    // that has it print its counts while CPU 0 has load (`obj_watch_requested`).
+    let obj_watch = args.iter().any(|a| a == "--obj-watch");
+    if obj_watch {
+        obj_watch_allows(args, crate::layered_root())?;
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var("STAFETO_OBJ_WATCH", "1") };
+    }
     let its_align = args.iter().any(|a| a == "--its-align-4k");
     let its_int = its_align || args.iter().any(|a| a == "--its-int");
     // A disk built before: registered as it is, nothing is built.
@@ -2964,6 +2976,8 @@ fn image(args: &[String]) -> Result<(), String> {
     }
     let variant = if timeline || otel {
         Variant::Stamps
+    } else if obj_watch {
+        Variant::SmpMeasure
     } else if profile {
         Variant::StampsPc
     } else if marks {
@@ -3007,6 +3021,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "layered"
     } else if wake {
         "wake"
+    } else if obj_watch {
+        "obj-watch"
     } else if profile {
         "profile"
     } else if args.iter().any(|a| a == "--lpi-window-1ms") {
@@ -3062,6 +3078,36 @@ fn image(args: &[String]) -> Result<(), String> {
     );
     // The id goes to a file the next command reads: the log shows it redacted.
     std::fs::write(s.dir.join(format!("ami-{flavour}.txt")), &ami).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What goes with `aws image --obj-watch`: the settings of a measurement, on a fresh layered root,
+/// with no other capture, no other kernel and no publication.
+fn obj_watch_allows(args: &[String], layered_root: bool) -> Result<(), String> {
+    let refused = [
+        "--public",
+        "--publish",
+        "--disk",
+        "--layered",
+        "--profile",
+        "--trace",
+        "--trace-half",
+        "--wake",
+        "--otel",
+        "--marks",
+        "--its-int",
+        "--its-align-4k",
+        "--ack-reads",
+        "--tpm-probe",
+    ];
+    if let Some(a) = args.iter().find(|a| refused.contains(&a.as_str())) {
+        return Err(format!(
+            "--obj-watch is a private image of the bench: {a} does not go with it"
+        ));
+    }
+    if !layered_root {
+        return Err("--obj-watch takes the layered root".into());
+    }
     Ok(())
 }
 
@@ -6477,5 +6523,31 @@ if now >= stamp.timestamp():
         }
         assert!(check_cores("c6g.4xlarge", 12).is_ok() && check_cores("c6g.4xlarge", 17).is_err());
         assert!(check_cores("c6g.8xlarge", 32).is_ok() && check_cores("c6g.8xlarge", 33).is_err());
+    }
+
+    #[test]
+    fn the_image_of_the_counters_of_obj_is_private_and_alone() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let settings = [
+            "--obj-watch",
+            "--all-cpus",
+            "--cost",
+            "--llq",
+            "--zc",
+            "--txsum",
+        ];
+        assert!(obj_watch_allows(&args(&settings), true).is_ok());
+        for other in [
+            "--public",
+            "--publish",
+            "--disk",
+            "--profile",
+            "--wake",
+            "--trace",
+        ] {
+            let refused = obj_watch_allows(&args(&["--obj-watch", other]), true);
+            assert!(refused.unwrap_err().contains(other), "{other}");
+        }
+        assert!(obj_watch_allows(&args(&["--obj-watch"]), false).is_err());
     }
 }

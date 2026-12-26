@@ -10,6 +10,7 @@
 use crate::program::complain;
 use core::ffi::{CStr, c_char, c_int};
 use gdbstub::elf;
+use gdbstub::output::Pipe;
 use libc_ffi as c;
 use proto_process::Method;
 use proto_wire::{Reader, Writer};
@@ -31,6 +32,7 @@ struct Passwd {
 unsafe extern "C" {
     fn fork() -> c_int;
     fn execv(path: *const c_char, argv: *const *mut c_char) -> c_int;
+    fn pipe(ends: *mut c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn setpgid(pid: c_int, group: c_int) -> c_int;
     fn setuid(uid: u32) -> c_int;
@@ -53,6 +55,8 @@ pub struct Started {
     pub pid: i32,
     /// Where its first instruction is.
     pub entry: u64,
+    /// The reading end of the pipe it writes its output to.
+    pub output: c_int,
 }
 
 struct Path([u8; PATH_MAX]);
@@ -164,15 +168,30 @@ fn stop_at_image() -> bool {
     Reader::new(reply.bytes(&mut buffer)).u32() == Ok(0)
 }
 
+/// Copies what waits in the pipe at `fd` to standard error: what the child
+/// said, when there is no debugger to take it.
+pub fn show(fd: c_int) {
+    let mut pipe = Pipe::new(fd);
+    let mut piece = [0; 256];
+    while let Some(n @ 1..) = pipe.take(&mut piece) {
+        crate::program::write(2, &piece[..n]);
+    }
+}
+
 /// The child: its own group, the line of the debugger out of its reach, the
-/// account, and the program.
-fn child(path: &Path, argv: *const *mut c_char, account: Option<&Passwd>) -> ! {
+/// account, and the program, which writes to the pipe at `output`.
+fn child(path: &Path, argv: *const *mut c_char, account: Option<&Passwd>, output: c_int) -> ! {
     // SAFETY: calls on the child's own descriptors and group.
     let ready = unsafe {
         let null = c::open(c"/dev/null".as_ptr(), c::O_RDONLY);
-        // Standard output carries the protocol: the program's goes to
-        // standard error.
-        let ready = setpgid(0, 0) == 0 && null >= 0 && c::dup2(null, 0) == 0 && c::dup2(2, 1) == 1;
+        // Standard output carries the protocol, and standard error runs
+        // beside it: the program writes to the pipe, whose bytes the stub
+        // puts into the protocol.
+        let ready = setpgid(0, 0) == 0
+            && null >= 0
+            && c::dup2(null, 0) == 0
+            && c::dup2(output, 1) == 1
+            && c::dup2(output, 2) == 2;
         for fd in 3..DESCRIPTORS {
             c::close(fd);
         }
@@ -209,12 +228,22 @@ pub unsafe fn start(argv: *const *mut c_char, root: bool) -> Result<Started, &'s
     }
     let entry = entry_of(&path)?;
     let account = if root { None } else { Some(account()?) };
+    let mut ends = [-1; 2];
+    // SAFETY: two writable descriptors.
+    if unsafe { pipe(ends.as_mut_ptr()) } != 0 {
+        return Err("no pipe for the program's output");
+    }
+    let [output, input] = ends;
     // SAFETY: the process has one thread.
     let pid = unsafe { fork() };
     if pid == 0 {
-        child(&path, argv, account);
+        child(&path, argv, account, input);
     }
+    // SAFETY: the descriptors are this function's own.
+    unsafe { c::close(input) };
     if pid < 0 {
+        // SAFETY: as above.
+        unsafe { c::close(output) };
         return Err("no process for the program");
     }
     let mut status = 0;
@@ -225,12 +254,14 @@ pub unsafe fn start(argv: *const *mut c_char, root: bool) -> Result<Started, &'s
             break;
         }
         if waited < 0 && c::errno() != EINTR {
+            show(output);
             return Err("the program is lost");
         }
     }
     // WIFSTOPPED.
     if status & 0xFF != 0x7F {
+        show(output);
         return Err("the program did not start");
     }
-    Ok(Started { pid, entry })
+    Ok(Started { pid, entry, output })
 }

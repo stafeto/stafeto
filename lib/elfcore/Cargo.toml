@@ -7,5 +7,10 @@ repository.workspace = true
 license = "MIT"
 description = "Writer of ELF core files of an AArch64 process, and the lines that carry one over a console"
 
+[features]
+# Deliberate breakage: the notes of the code identities take the types that
+# Linux gives the registers (`cargo xtask core-probe breaks`).
+break-core-note-type = []
+
 [lib]
 bench = false

@@ -224,6 +224,8 @@ fn release() {
     if early {
         released();
     }
+    #[cfg(feature = "smp-measure")]
+    let counted;
     #[cfg(feature = "measure")]
     {
         let held = crate::arch::timer::now_unordered().wrapping_sub(SINCE.load(Relaxed));
@@ -233,11 +235,15 @@ fn release() {
             BY_KIND[kind].store(held, Relaxed);
         }
         #[cfg(feature = "smp-measure")]
-        crate::smpm::held(kind, held);
+        {
+            counted = (kind, held);
+        }
         named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::held(counted.0, counted.1);
     #[cfg(feature = "break-detail-obj-inside")]
     if early {
         send_owed();
@@ -354,6 +360,7 @@ pub fn abandon() {
 pub const TAKES_KEPT: usize = 16;
 
 #[cfg(feature = "measure")]
+#[cfg_attr(feature = "smp-measure", repr(align(128)))]
 struct Stretch {
     /// The counter when the stretch began, 0 when none is open.
     since: AtomicU64,

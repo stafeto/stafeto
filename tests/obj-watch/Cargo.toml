@@ -1,0 +1,17 @@
+[package]
+name = "obj-watch"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The counters of OBJ under load: windows of the kernel's smp-measure count on the console"
+
+[[bin]]
+name = "obj-watch"
+test = false
+bench = false
+
+[dependencies]
+rt = { path = "../../lib/rt" }
+pcfold = { path = "../../lib/pcfold" }

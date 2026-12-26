@@ -573,11 +573,11 @@ A program that stands with no packets from the debugger for 30 minutes is let go
 (gdb) target remote | ssh stafeto doas gdbstub -- PROGRAM ARGS
 ```
 
-The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`. Its standard output and standard error are one pipe of `gdbstub`, which sends what the program writes to the debugger inside the protocol (`O` packets), all of it before the reply that says the program stands or has ended. A program that buffers by `isatty` therefore prints late. While the program stands, its output waits in the pipe. A program without a slash is looked for in `PATH`.
 
 Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
 
-Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. `gdbstub` then stays until no writer of the pipe is left and passes the output to its standard error; what standard error no longer takes is dropped. After the end of the program `gdbstub` ends at once, and a child of the program that writes later gets `EPIPE`. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
 
 ### With lldb
 
@@ -652,6 +652,8 @@ Over SSH, the server asks the silent client three times, 15 seconds apart, then 
 
 A serial line has nobody to notice the cut. `gdbstub` keeps the console: for as long as the program runs, and up to the idle limit once it stands. Start gdb again on the same line. With `cargo xtask debug --serial` there is nothing else to do; with bare gdb, give `set remote interrupt-on-connect on` before `target remote`, which stops a program that was running. `detach` then gives the console back.
 
+After a `detach` from a program that `gdbstub -- PROGRAM` started, `gdbstub` stays in the foreground of the console until the program closes its output. Ctrl-Z and `bg` give the shell back. Ctrl-C ends `gdbstub` and with it the program's output: the program's next write ends it.
+
 ### `cargo xtask debug`
 
 One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
@@ -665,7 +667,7 @@ cargo xtask debug --serial 127.0.0.1:4000                      # a serial line t
 
 Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
 
-gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
+gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
 
 ## Time stamps of the kernel
 

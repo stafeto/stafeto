@@ -359,3 +359,40 @@ fn the_notes_give_the_library_and_the_code_identities() {
         .collect();
     assert_eq!(codes, [(NT_PROGRAM_CODE, 5, 6), (NT_LIBRARY_CODE, 7, 8)]);
 }
+
+/// A debugger may read a note by its type whoever owns it: gdb takes the first
+/// note of type 2 for the vector registers. No note of stafeto in a written
+/// core has a type of Linux: those are the small numbers (the general and the
+/// vector registers, the process, the auxiliary vector, the register sets of
+/// each machine) and three words.
+#[test]
+fn no_note_of_stafeto_has_a_type_a_debugger_knows() {
+    let info = Info {
+        program_code: Some(CodeId { crc: 5, len: 6 }),
+        library_code: Some(CodeId { crc: 7, len: 8 }),
+        ..INFO
+    };
+    let mut runs = [Run::default(); 16];
+    let mut page = [0; PAGE];
+    let mut sink = Vector(Vec::new(), usize::MAX);
+    let room = Room {
+        runs: &mut runs,
+        page: &mut page,
+        limit: u64::MAX,
+    };
+    write(&info, &Fake, room, &mut sink).unwrap();
+    let own: Vec<u32> = parsed_notes(&sink.0)
+        .into_iter()
+        .filter(|(owner, ..)| owner != b"CORE" && owner != b"LINUX")
+        .map(|(_, kind, _)| kind)
+        .collect();
+    assert_eq!(own.len(), 2);
+    // NT_FILE, NT_PRXFPREG, NT_SIGINFO.
+    let words = [0x4649_4c45, 0x46e6_2b7f, NT_SIGINFO];
+    for kind in own {
+        assert!(
+            kind >= 0x1000 && !words.contains(&kind),
+            "note type {kind:#x}"
+        );
+    }
+}

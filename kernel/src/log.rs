@@ -49,10 +49,12 @@ use core::sync::atomic::{AtomicBool, fence};
 pub use kcore::log::Ring;
 use kcore::log::{BootLog, Chunks, Source, merge_unseen};
 
-/// The records of the ring: 64 of 80 bytes, 5 120 bytes of .bss.
-#[cfg(not(feature = "trace"))]
+/// The records of the ring: 64 of 80 bytes, 5 120 bytes of .bss. 256 with `trace`, and with
+/// `smp-measure`, whose report is one debug_write of some sixty records that nothing drains
+/// while it is made.
+#[cfg(not(any(feature = "trace", feature = "smp-measure")))]
 pub const LOG_RECORDS: usize = 64;
-#[cfg(feature = "trace")]
+#[cfg(any(feature = "trace", feature = "smp-measure"))]
 pub const LOG_RECORDS: usize = 256;
 
 /// The records of the boot log: 128 of 80 bytes, 10 240 bytes of .bss, one for

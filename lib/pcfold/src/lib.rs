@@ -27,6 +27,8 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+pub mod watch;
+
 /// A sample as it is folded: the key `cpu << 32 | process << 16 | thread` and the address.
 pub type Rec = [u64; 2];
 

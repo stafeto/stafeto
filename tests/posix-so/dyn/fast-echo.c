@@ -34,7 +34,13 @@
  *                             the device's interrupt wakes it in time; a UDP
  *                             datagram that starts with `RACE` makes the
  *                             owner stay away from the queue for 200 ms
- *                             before it turns the interrupts on
+ *                             before it turns the interrupts on; its echo
+ *                             goes out after the last look at the queue
+ *                             before that, so what the sender sends next
+ *                             comes while the owner is away
+ *   fast-echo PORT --break-look  (with `--idle`) a deliberate breakage: the
+ *                             owner back from that absence waits without
+ *                             looking at the queue again
  *   fast-echo PORT --crash    ask the network service of the probe's image
  *                             to fault (`crash sent`), claiming nothing
  *
@@ -84,6 +90,13 @@ static unsigned long wait_ns = WAIT_NS;
  * when asked, once, before it turns the interrupts on. */
 static int idle_mode;
 static int race_gap;
+/* The echo of the `RACE` datagram, held until the owner has looked at its
+ * queue for the last time: the sender gets it once the owner is away. */
+static uint32_t race_echo = VNET_NONE;
+static uint16_t race_echo_length;
+/* `--break-look`, a deliberate breakage: the owner that comes back waits at
+ * once, without the look at the queue after it turned the interrupts on. */
+static int break_look;
 
 static void fail(const char *what)
 {
@@ -165,6 +178,14 @@ static void arp_reply(const uint8_t *f)
 	send_copy(r, sizeof r, &sent);
 }
 
+static void send_echo(uint32_t buf, uint16_t length)
+{
+	if (vnet_tx(buf, length) != 0)
+		vnet_rx_return(buf);
+	else
+		echoed++;
+}
+
 /* The same frame back to its sender: the hardware and IP addresses swapped,
  * and the ports of UDP, or the type of an ICMP echo request made a reply. */
 static void echo(const uint8_t *f, uint32_t len, unsigned header, int icmp)
@@ -195,12 +216,15 @@ static void echo(const uint8_t *f, uint32_t len, unsigned header, int icmp)
 		memcpy(l4 + 2, f + ETH + header, 2);
 	}
 	vnet_fill_sums(r, total);
-	if (vnet_tx(buf, (uint16_t)total) != 0)
-		vnet_rx_return(buf);
-	else
-		echoed++;
-	if (idle_mode && !icmp && be16(f + ETH + 2) >= header + 8 + 4 && memcmp(f + ETH + header + 8, "RACE", 4) == 0)
+	if (idle_mode && !icmp && be16(f + ETH + 2) >= header + 8 + 4 && memcmp(f + ETH + header + 8, "RACE", 4) == 0) {
+		if (race_echo != VNET_NONE)
+			vnet_rx_return(race_echo);
+		race_echo = buf;
+		race_echo_length = (uint16_t)total;
 		race_gap = 1;
+		return;
+	}
+	send_echo(buf, (uint16_t)total);
 }
 
 /* What the service's interface of the second device may get from the wire:
@@ -381,14 +405,21 @@ static int run(void)
 		if (!waiting) {
 			/* Interrupts on, then a look at the queue once more: a frame
 			 * that came in between brings no interrupt. */
-			if (race_gap) {
+			int away = race_gap;
+			if (away) {
+				/* The queue was empty just now, so what the echo
+				 * brings comes while the owner is away. */
+				send_echo(race_echo, race_echo_length);
+				race_echo = VNET_NONE;
+				vnet_tx_kick();
 				struct timespec gap = { 0, RACE_GAP_NS };
 				nanosleep(&gap, NULL);
 				race_gap = 0;
 			}
 			vnet_notify(1);
 			waiting = 1;
-			continue;
+			if (!(away && break_look))
+				continue;
 		}
 		uint32_t bits = 0;
 		if (poll_fd >= 0)
@@ -421,6 +452,15 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	port = (uint16_t)atoi(argv[1]);
+	for (int i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--break-look") == 0) {
+			break_look = 1;
+			for (int j = i; j + 1 < argc; j++)
+				argv[j] = argv[j + 1];
+			argc--;
+			break;
+		}
+	}
 	for (int i = 2; i + 1 < argc; i++) {
 		if (strcmp(argv[i], "--idle") == 0) {
 			wait_ns = (unsigned long)atoi(argv[i + 1]) * 1000000ul;

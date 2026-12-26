@@ -378,10 +378,10 @@ fn lldb() -> Result<PathBuf, String> {
 
 /// The local port lldb connects to, with `gdbstub` behind it over `ssh`: one
 /// connection, taken once `gdbstub` has attached. lldb has no `target remote |`.
-fn relay(client: &Client, key: &Path, pid: &str) -> Result<(u16, Child), String> {
+fn relay(client: &Client, key: &Path, words: &str) -> Result<(u16, Child), String> {
     let mut ssh = client.command("user", Some(key), true);
     ssh.args(["-o", "LogLevel=ERROR"])
-        .arg(format!("doas gdbstub {pid}"))
+        .arg(format!("doas gdbstub {words}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -554,6 +554,31 @@ fn lldb_part(run: &mut qemu::Run, client: &Client, key: &Path, lldb: &Path) -> R
     let _ = ssh.wait();
     talked?;
     println!("debug-probe: lldb attaches, breaks, steps, reads, interrupts and detaches");
+    lldb_output(client, key, lldb)?;
+    Ok(())
+}
+
+/// A program started under lldb: its output comes in `O` packets, before the
+/// end of the program.
+fn lldb_output(client: &Client, key: &Path, lldb: &Path) -> Result<(), String> {
+    let program = crate::target_dir().join("libc-so/programs/busybox-utils");
+    let (port, mut ssh) = relay(client, key, "-- id")?;
+    let talked = (|| {
+        let mut lldb = Lldb::start(lldb, &client.dir)?;
+        lldb.command("settings set plugin.process.gdb-remote.packet-timeout 60")?;
+        lldb.answers(
+            &format!("target create {}", program.display()),
+            "Current executable set",
+        )?;
+        lldb.answers(&format!("gdb-remote 127.0.0.1:{port}"), "stopped")?;
+        lldb.answers("continue", "uid=1000(user)")?;
+        lldb.says("exited with status = 0")?;
+        lldb.command("quit")
+    })();
+    let _ = ssh.kill();
+    let _ = ssh.wait();
+    talked?;
+    println!("debug-probe: a program started under lldb says its output before its end");
     Ok(())
 }
 
@@ -875,7 +900,7 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let script = start_script(
         client,
         key,
-        "sh -c 'echo ran >/tmp/started'",
+        "sh -c 'echo out; echo ran >/tmp/started'",
         &format!(
             "printf \"pc %lx\\n\", $pc\nshell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
              detach\n",
@@ -903,7 +928,36 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     if !text.contains("(wheel)") {
         return Err(format!("the groups of the account: {text}"));
     }
-    println!("debug-probe: a started program runs as the account of doas, its output beside gdb's");
+    println!(
+        "debug-probe: a started program runs as the account of doas, its output before its end"
+    );
+
+    // Output past the pipe and past a packet, from a program that ends at
+    // once: every line comes, and before the end.
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'i=1; while [ $i -le 4000 ]; do echo $i; i=$((i+1)); done'",
+        "continue\n",
+    );
+    let text = Gdb::start(gdb, &client.dir, "start-long", &script)?.end()?;
+    in_order(&text, &["\n3999\n4000\n", "exited normally"])?;
+    let lines = text.lines().filter(|l| l.parse::<u32>().is_ok()).count();
+    if lines != 4000 {
+        return Err(format!("{lines} lines of 4000: {text}"));
+    }
+    println!("debug-probe: long output comes whole before the end");
+
+    // The words of a program that dies come before the signal that ends it.
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'echo dying >&2; kill -ABRT $$'",
+        "continue\n",
+    );
+    let text = Gdb::start(gdb, &client.dir, "start-abort", &script)?.end()?;
+    in_order(&text, &["dying", "SIGABRT"])?;
+    println!("debug-probe: the last words of a program come before its signal");
 
     // A debugger that goes before the first continue takes the program with
     // it.
@@ -924,7 +978,7 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let script = start_script(
         client,
         key,
-        "sh -c 'echo x >/tmp/ran; sleep 5; echo x >/tmp/still'",
+        "sh -c 'echo x >/tmp/ran; sleep 5; echo on; echo x >/tmp/still'",
         "continue\n",
     );
     let mut session = Gdb::start(gdb, &client.dir, "start-on", &script)?;
@@ -942,6 +996,19 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         "i=0; until [ -s /tmp/still ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; test -s /tmp/still",
     )?;
     println!("debug-probe: a line lost before the first continue ends the program, after it not");
+
+    // A write to the line fails before its end has been read: the reader of
+    // `gdbstub`'s output goes and the input stays open. The program prints
+    // on to its end.
+    said(
+        client,
+        key,
+        "rm -f /tmp/alive; (printf '$vCont;c#a8'; sleep 20) | doas gdbstub -- sh -c \
+         'i=0; while [ $i -lt 8 ]; do echo $i; echo $i >/tmp/alive; sleep 1; i=$((i+1)); done' \
+         2>/dev/null | head -c 20 >/dev/null; grep -qx 7 /tmp/alive",
+    )?;
+    no_gdbstub(client, key)?;
+    println!("debug-probe: a program that prints goes on after its debugger's line breaks");
 
     // The idle limit is a lost line too: before the first resume the program
     // is ended, after it the program runs on, and `gdbstub` says which.

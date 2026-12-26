@@ -598,6 +598,9 @@ fn release_refuses_private_capture_programs() {
             release_programs_check(&[("capture", "pc-capture", SVC_STACK_SIZE, features)]).is_err()
         );
     }
+    assert!(release_programs_check(&[("obj-watch", "obj-watch", SVC_STACK_SIZE, &[])]).is_err());
+    let table: &[&str] = &["table-aws", "obj-watch"];
+    assert!(release_programs_check(&[("init", "init", INIT_STACK_SIZE, table)]).is_err());
     release_programs_check(aws_programs()).unwrap();
 }
 

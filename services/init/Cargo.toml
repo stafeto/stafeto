@@ -156,6 +156,10 @@ pc-capture = ["cost"]
 # record of tests/wake-latency takes the place of the power button's service, with no report of the
 # CPU time (no `cost`), which would print in the middle of a phase.
 wake-latency = []
+# `obj-watch`: the image of the counters of `OBJ` under load (`cargo xtask aws image --obj-watch`, a
+# kernel with `smp-measure`): the record of tests/obj-watch takes the place of the power button's
+# service in the table of EC2.
+obj-watch = []
 timeline = ["dep:trace"]
 uart-mirror = ["dep:trace"]
 break-small-ring = ["uart-mirror", "trace/break-small-ring"]

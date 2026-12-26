@@ -451,13 +451,19 @@ pub fn spent_text(spent: u64, snap: &Snapshot, out: &mut impl Write) {
     );
 }
 
-/// The line of the renewals of the neighbour entries since the last report and of the overruns
-/// their windows hold (`netd::renewal`), after the same prefix: `timer renewals N renewalspent M`.
-pub fn renewals_text(renewals: u32, spent: u64, out: &mut impl Write) {
+/// The line of the renewals of the neighbour entries since the last report and of what their
+/// windows hold (`netd::renewal`), after the same prefix:
+/// `timer renewals N renewalspent M renewalus L renewalown W`, L the length of the windows and W
+/// the own time of the switch in them (`own_ns`), both in us.
+pub fn renewals_text(held: &crate::renewal::Held, own_ns: u64, out: &mut impl Write) {
     let _ = write!(
         out,
-        "{} renewals {renewals} renewalspent {spent}",
-        NAMES[TIMER]
+        "{} renewals {} renewalspent {} renewalus {} renewalown {}",
+        NAMES[TIMER],
+        held.renewals,
+        held.spent,
+        held.length_ns / 1_000,
+        own_ns / 1_000
     );
 }
 

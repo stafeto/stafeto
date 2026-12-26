@@ -9,6 +9,17 @@ use crate::{Kernel, event};
 use abi::Error;
 use gdbproto::{Registers, Server, Stop, Target};
 
+/// What became of a piece of the program's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forward {
+    /// The debugger has what waited.
+    Sent,
+    /// The program stands: the pipe keeps its output.
+    Held,
+    /// No more output comes.
+    Over,
+}
+
 pub struct Session<K> {
     server: Server,
     pub stub: Stub<K>,
@@ -161,6 +172,32 @@ impl<K: Kernel> Session<K> {
         } else {
             self.input(bytes, link);
         }
+    }
+
+    /// The program's pipe has something to read while it runs: one `O` packet
+    /// of it. A program that stands keeps its output in the pipe, for a
+    /// debugger takes none then; the next stop or end drains it.
+    pub fn forward(&mut self, link: &mut dyn FnMut(&[u8])) -> Forward {
+        if !self.stub.running {
+            return Forward::Held;
+        }
+        let mut piece = [0; gdbproto::OUTPUT_PIECE];
+        match self.stub.kernel.output(&mut piece) {
+            None => Forward::Over,
+            Some(0) => Forward::Sent,
+            Some(n) => {
+                self.server.console(&piece[..n.min(piece.len())], link);
+                Forward::Sent
+            }
+        }
+    }
+
+    /// Whether the debugger left a started program, which may run on with the
+    /// stub's pipe as its output: the stub stays then and passes it on.
+    pub fn leaves_output(&self) -> bool {
+        // Deliberate breakage `break-gdbstub-output-dropped`: the stub ends
+        // at once, and the program's next write ends it.
+        !cfg!(feature = "break-gdbstub-output-dropped") && self.stub.started && self.stub.detached
     }
 
     /// The kernel told of the session: an event waits, or the process is gone.

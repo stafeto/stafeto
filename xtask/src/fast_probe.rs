@@ -331,6 +331,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let (steps, rest) = match args.first().map(String::as_str) {
         Some("steps") => (true, &args[1..]),
         Some("crash") => return crash(&args[1..]),
+        Some("break-look") => return break_look(),
         Some("layer") => return crate::fast_layer::command(&args[1..]),
         Some("nginx") => return crate::fast_nginx::command(&args[1..]),
         Some("scale") => return crate::fast_scale::command(&args[1..]),
@@ -353,6 +354,26 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
+    probe_of(machine, steps, false)
+}
+
+/// What the probe says of an owner that did not look at its queue again.
+const NOT_LOOKED_AGAIN: &str = "the queue was not looked at again";
+
+/// `cargo xtask fast-probe break-look`: the probe with an owner that waits without a second look
+/// at its queue after it stayed away; the datagram that came meanwhile must be reported.
+pub fn break_look() -> Result<(), String> {
+    match probe_of(&qemu::VIRT, false, true) {
+        Err(e) if e.contains(NOT_LOOKED_AGAIN) => {
+            println!("fast-probe break-look: the lost look is caught: {e}");
+            Ok(())
+        }
+        Err(e) => Err(e),
+        Ok(()) => Err("fast-probe break-look: the lost look was not caught".to_owned()),
+    }
+}
+
+fn probe_of(machine: &'static qemu::Machine, steps: bool, break_look: bool) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -452,7 +473,8 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         // A second program waits for the device (its refused tries leave
         // their departures on its channel); the owner killed: the device
         // comes back, and goes to the one that waits.
-        run.send(&format!("fast-echo {PORT} --retry --idle 1000 &"))?;
+        let lost = if break_look { "--break-look " } else { "" };
+        run.send(&format!("fast-echo {PORT} --retry {lost}--idle 1000 &"))?;
         expect_all(&mut run, &["fast-echo: retry busy"], within)?;
         let killed_at = Instant::now();
         run.send("kill -9 %1")?;
@@ -517,7 +539,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
                 let missed = echo_time(&socket, b"sent while the owner is away")?;
                 if missed > RACE_ECHO_WITHIN {
                     return Err(format!(
-                        "the echo of a datagram that came while the owner was away took {} ms (wanted {} ms at most): the queue was not looked at again",
+                        "the echo of a datagram that came while the owner was away took {} ms (wanted {} ms at most): {NOT_LOOKED_AGAIN}",
                         missed.as_millis(),
                         RACE_ECHO_WITHIN.as_millis()
                     ));
