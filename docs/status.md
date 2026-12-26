@@ -2,7 +2,7 @@
 
 The README gives the short picture; this page keeps the details of each part of the system and its known limits. The size of the kernel and the number of system calls are those of this tree. A measurement whose section names no step or date of its own is from `main` after #847 (3 December 2026). `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
-**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 32 CPUs and is tested on 4 in QEMU (32 under emulation only); real-time bounds are stated for up to 4. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 32 CPUs and is tested on 4 in QEMU (32 under emulation only); real-time bounds are stated for up to 4. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026, their indexes expire on 30 December 2026, and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -218,7 +218,7 @@ file of `/dev/shm`.
 **Real time and timers.** The kernel counts the ticks every thread has run, which
 `getrusage`, `times` and the CPU-time clocks report. `SCHED_FIFO` and
 `SCHED_RR` run at priorities 1 to 32, `sched_*` and `pthread_*sched*` set them,
-and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`.
+and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`. A real-time priority does not by itself put a thread above ordinary ones: in a program whose top level is 30, `SCHED_OTHER` runs at level 30, which is also priority 32, so a `SCHED_FIFO` or `SCHED_RR` thread of priority 1 to 31 runs below a busy ordinary thread of its CPU and may get no time there, unlike on Linux (#1568; the order of the levels is to be decided for 0.12.0, #1569).
 `PTHREAD_PRIO_INHERIT` mutexes pass priority along chains up to depth 8 and
 report a cycle with `EDEADLK`; `PTHREAD_PRIO_PROTECT` uses ceilings. POSIX
 timers, `alarm` and `sigqueue` live in the process service, and faults reach
@@ -239,7 +239,7 @@ another size). A thread that is to meet deadlines takes all its frames at once
 under `mlockall(MCL_FUTURE)` or with an explicit `SCHED_FIFO` or `SCHED_RR`
 policy, and a touch the quota cannot pay for is SIGBUS. The libuv work pool
 (four stacks of 8 MiB) and 16 Rust threads of 2 MiB run under the normal quota.
-One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The <!-- claim:lazy-touch -->
+One touch took a median of 208 ns on HVF and at most 15.8 us (one run on the development Mac, one CPU; the date is not recorded). The <!-- claim:lazy-touch -->
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
@@ -312,7 +312,7 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are not in 0.9.0: they wait for a second volume format (#777 to #779).
+are in no release up to 0.10.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
@@ -373,9 +373,8 @@ SSH as `user` with `doas`; the notes say what a launcher meets and which root th
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
-has nine known issues); by that rule the weekly signature drops them at the
-first run after 14 December (0.3) and 16 December (0.4), and the pages list
-them until then (`docs/release.md`, "Support of series").
+has nine known issues); their indexes expire on 30 December 2026
+(`docs/release.md`, "Support of series").
 
 **Graphics.** The composition service (`services/compositor`) draws up to
 sixteen windows with damage lists and a frame clock on the screen of 640 by 400 of the
@@ -392,10 +391,11 @@ in: `memfd` with seals and `mremap`, `eventfd`, `timerfd`, `signalfd`, `flock`, 
 and shared memory in `SCM_RIGHTS`, and libwayland builds against the C library with no stand-in
 (the probe `wl-pair`). weston is not in an image ([wayland.md](wayland.md)).
 
-**Tests.** `kcore` has 547 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
+**Tests.** `kcore` has more than 600 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
 kernel tests, the EL0 test `init` and the guest probes, and `cargo xtask hvf`
-runs the set on Apple silicon. The full `ci` runs on a developer's Mac before each
-merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and are not the gate.
+runs the set on Apple silicon. A batch of merges and a release take the
+full run of GitHub Actions, and a tag needs a green full run on its commit
+([ci.md](ci.md), [release.md](release.md)).
 
 **Known limits.**
 
@@ -428,6 +428,17 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   levels below the budgets is not promised in the series 0.10. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
+  Its Ethernet driver does not notice a receiver that stopped without an
+  error; the network stays silent until `netd` restarts (#1236).
+- The network sends no IP fragments: a UDP datagram of more than 1,472 bytes
+  is `EMSGSIZE` (#1235).
+- `/data` holds files and directories: `symlink` and `mkfifo` are refused
+  with `EPERM` (#1143), and hard links are refused too (#1174).
+- Near its quota, a touch of a page on one CPU while `mem_commit` runs over it
+  on another can end in SIGBUS (#1159).
+- `nginx-fast`: in runs on 4 CPUs of a c6g.xlarge (26 December 2026) some
+  requests waited about 100 ms (#1473); HTTP/2 with many streams can stop, and
+  as a proxy to 127.0.0.1 it can hang (#790).
 - `fork` copies everything the layer maps, with no copy on write (about
   70 us a MiB on HVF); mappings made past the
   layer are not in the copy, and a program that `init` starts itself gets
