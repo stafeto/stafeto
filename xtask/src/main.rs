@@ -650,6 +650,8 @@ const fn posix_thread_break_programs(features: &'static [&'static str]) -> [Imag
 }
 const POSIX_THREAD_LOCK_HOOK_PROGRAMS: [ImageProgram; 9] =
     posix_thread_break_programs(&["break-lock-hook"]);
+const POSIX_THREAD_LOCK_WAIT_PROGRAMS: [ImageProgram; 9] =
+    posix_thread_break_programs(&["break-lock-wait-spin", "rounds-rest"]);
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -3449,6 +3451,7 @@ commands:
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
+  posix-threads-break-lock-wait a waiter for a lock with deferred entries and a requested one must spin
   posix-threads-break-lock-hook a wait for a lock of the layer that asks which mappings are shared must fault on a second CPU
   posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
@@ -3466,6 +3469,7 @@ commands:
   posix-files-steps measure full RAM dispatches across credential refresh
   posix-data-steps measure paid data cleanup and full mapping dispatches
   posix-abi run a C main against Rust POSIX and verify thread-local errno
+  posix-abi-strict the POSIX image of posix-abi built with debug assertions must boot with no panic
   posix-input verify file progress during blocking console reads
   posix-input-vz verify file progress during Virtio console reads on Apple VZ
   posix-interrupt verify live IPC interruption and Rust POSIX EINTR on UART
@@ -4526,8 +4530,10 @@ fn main() {
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
+        Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
+        Some("posix-abi-strict") => posix_abi_strict(),
         Some("posix-shared") => posix_shared_probe(),
         Some("posix-input") => posix_input_probe(false),
         Some("posix-input-vz") => posix_input_probe(true),
@@ -7476,6 +7482,30 @@ fn posix_abi_boots() -> Result<(), String> {
     qemu::expect_stopped_on(&output, "posix-tls-probe: ok")
 }
 
+/// The image of the probe of the POSIX layer built in the strict build
+/// (`checked`): there a BAD_HANDLE from a typed call or a drop and a debug
+/// assertion of the layer and of its services panic, and no line may say so.
+/// The other boots of the POSIX images build with `--release`.
+fn posix_abi_strict() -> Result<(), String> {
+    let kernel = probe_kernel(&POSIX_ABI_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-abi-strict.img",
+        &POSIX_ABI_PROGRAMS,
+        TEST_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    const ENDED: &str = "init: posix-abi-probe ended: exit code 0, not restarted";
+    let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
+    qemu::expect_stopped_on(&output, ENDED)?;
+    qemu::expect_marker(&output, "posix-abi-probe: ok")?;
+    if let Some(line) = output.lines.iter().find(|l| l.contains("panicked at")) {
+        return Err(format!("posix-abi-strict: a program panicked: {line}"));
+    }
+    println!("posix-abi-strict: the POSIX image boots in the strict build");
+    Ok(())
+}
+
 /// The command of a run of the kernel that ships with the boot image
 /// `image`: on Apple VZ when `vz` (vz::command), in QEMU headless
 /// otherwise; and the kernel's artifacts.
@@ -7636,6 +7666,27 @@ fn posix_thread_lock_hook_break() -> Result<(), String> {
         return Err("posix-threads-break-lock-hook: break-lock-hook was not caught".to_owned());
     };
     println!("posix-threads-break-lock-hook: break-lock-hook is caught: {fault}");
+    Ok(())
+}
+
+/// The second boot of the probe of the threads with `break-lock-wait-spin`:
+/// the waiter for the files' lock with deferred entries spins, and the check
+/// of rt (`check-retries`) must stop it.
+fn posix_thread_lock_wait_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-lock-wait-break.img",
+        &POSIX_THREAD_LOCK_WAIT_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    run_until(
+        cmd,
+        boot_timeout(),
+        Some("a call was asked again 1000 times under deferred entries"),
+        &kernel.elf,
+    )
+    .map_err(|why| format!("posix-threads-break-lock-wait: not caught: {why}"))?;
+    println!("posix-threads-break-lock-wait: break-lock-wait-spin is caught");
     Ok(())
 }
 
@@ -15242,6 +15293,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ext4ro", ext4ro_probe),
         job("ramfs", ramfs_probe),
         job("posix-abi", posix_abi_boots),
+        job("posix-abi-strict", posix_abi_strict),
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_first(false)),
         job("posix-threads rest", posix_thread_rest),
@@ -15250,6 +15302,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(
             "posix-threads-break-lock-hook",
             posix_thread_lock_hook_break,
+        ),
+        job(
+            "posix-threads-break-lock-wait",
+            posix_thread_lock_wait_break,
         ),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
@@ -20821,7 +20877,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",

@@ -181,6 +181,84 @@ fn files_lock_and_stack(fd: i32) -> bool {
     true
 }
 
+static WAITER: AtomicUsize = AtomicUsize::new(0);
+static WAITS: AtomicUsize = AtomicUsize::new(0);
+static DEFERRED_DONE: AtomicUsize = AtomicUsize::new(0);
+/// The waits a waiter for a lock may start: the one before the request of
+/// the signal, the one the request ends, the one that sleeps to the wake.
+const DEFERRED_WAITS: usize = 8;
+
+fn count_waits() {
+    if ffi::pthread_self() as usize == WAITER.load(Ordering::SeqCst) {
+        WAITS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn no_probe() {}
+
+/// dup with the entries deferred in the kernel, as a turn of a lock call
+/// takes the files' lock, while main holds that lock.
+unsafe extern "C" fn deferred_dupper(_: *mut c_void) -> *mut c_void {
+    let fd = FD.load(Ordering::SeqCst) as i32;
+    WAITER.store(ffi::pthread_self() as usize, Ordering::SeqCst);
+    let Ok(deferred) = rt::upcall::defer_entries() else {
+        return ptr::null_mut();
+    };
+    let copy = unsafe { ffi::dup(fd) };
+    let handled = HANDLED.load(Ordering::SeqCst);
+    drop(deferred);
+    // The signal came during the wait and was held to here.
+    if copy >= 0
+        && handled == 0
+        && HANDLED.load(Ordering::SeqCst) == 1
+        && unsafe { ffi::close(copy) } == 0
+    {
+        DEFERRED_DONE.store(1, Ordering::SeqCst);
+    }
+    ptr::null_mut()
+}
+
+/// A waiter for a lock of the layer whose entries are deferred sleeps with
+/// a requested entry: it starts a bounded number of waits while the holder
+/// sleeps, and its handler runs after the deferral.
+fn deferred_waiter() -> bool {
+    let action = SigAction {
+        handler: counted as *const () as u64,
+        mask: 0,
+        flags: 0,
+    };
+    if unsafe { api::sigaction(SIGUSR1, &action, ptr::null_mut()) } != 0 {
+        return failed(705);
+    }
+    HANDLED.store(0, Ordering::SeqCst);
+    posix_sync::set_probe(count_waits);
+    let pause = Timespec {
+        tv_sec: 0,
+        tv_nsec: 5_000_000,
+    };
+    let mut id = 0;
+    let mut created = false;
+    abi::shared::probe_hold(|| {
+        created = unsafe {
+            ffi::pthread_create(&mut id, ptr::null(), Some(deferred_dupper), ptr::null_mut())
+        } == 0;
+        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+        let _ = ffi::pthread_kill(id, SIGUSR1);
+        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+    });
+    let joined = created && unsafe { ffi::pthread_join(id, ptr::null_mut()) } == 0;
+    posix_sync::set_probe(no_probe);
+    let waits = WAITS.load(Ordering::SeqCst);
+    rt::println!(
+        "heap-lock-probe: a waiter for the files' lock with deferred entries and a requested one started {waits} waits"
+    );
+    if !joined || DEFERRED_DONE.load(Ordering::SeqCst) != 1 || waits == 0 || waits > DEFERRED_WAITS
+    {
+        return failed(706);
+    }
+    true
+}
+
 static HELD: AtomicUsize = AtomicUsize::new(0);
 /// How long the holder keeps the heap's lock.
 const HOLD_NS: u64 = 50_000_000;
@@ -302,7 +380,7 @@ pub(super) fn run() -> bool {
             return failed(694);
         }
     }
-    if !files_lock_and_stack(fd) {
+    if !files_lock_and_stack(fd) || !deferred_waiter() {
         return false;
     }
     if ERRORS.load(Ordering::SeqCst) != 0
