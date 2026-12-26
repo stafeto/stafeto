@@ -3892,6 +3892,48 @@ pub fn upcall_request_waits_for_the_reply(_: &Boot) -> Result<(), &'static str> 
     })
 }
 
+/// thread_upcall_request of a thread of another CPU interrupts that CPU
+/// with the request that raises its `pending`: a thousand requests before
+/// the entry send one interrupt, and the first request after an entry sends
+/// the next (spec 8.1, 11). Ends at once on a machine with one CPU.
+pub fn upcall_requests_ring_the_cpu_of_their_target_once(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_reply_wait(true, |w| {
+        let here = crate::arch::cpu::this().index();
+        let other = usize::from(here == 0);
+        let rung = || crate::idle::RUNG[other].load(core::sync::atomic::Ordering::Relaxed);
+        let ask = || {
+            // SAFETY: the test holds the client.
+            let result = unsafe { sched::request_upcall(w.t, CAUSE) };
+            crate::cmd::flush_posted();
+            result
+        };
+        // The client waits for its reply: a request leaves its wait alone.
+        thread::pretend_cpu(w.t, other);
+        let before = rung();
+        let mut refused = false;
+        for _ in 0..1000 {
+            refused |= ask().is_err();
+        }
+        let first = rung().wrapping_sub(before);
+        // SAFETY: as above; the thread does not run.
+        let upcall = unsafe { &mut (*w.t.as_ptr()).upcall };
+        let entered = upcall.prepare(USER_VA as u64, 0, 0, || false).is_some();
+        refused |= ask().is_err();
+        let next = rung().wrapping_sub(before).wrapping_sub(first);
+        thread::pretend_cpu(w.t, here);
+        check(!refused, "a request was refused")?;
+        check(
+            first == 1,
+            "a thousand requests did not ring the CPU of their target once",
+        )?;
+        check(entered, "no entry took the request")?;
+        check(next == 1, "a request after an entry rang no CPU")
+    })
+}
+
 /// The priority of the thread `t`, which the test holds.
 fn level_of(t: NonNull<Thread>) -> u8 {
     // SAFETY: the test holds the thread.

@@ -2880,10 +2880,23 @@ enum Variant {
     /// A level asked by another CPU that stands over the thread's own newer
     /// one (`break-level-ask-stands`): the test of the two must catch it.
     LevelAskStandsTest,
+    /// Every request for an entry interrupts the CPU of its target
+    /// (`break-ring-every-request`).
+    RingEveryRequestTest,
+    /// A raise of a queued object to its own level interrupts the CPU of its
+    /// queue (`break-ring-equal-level`).
+    RingEqualLevelTest,
+    /// A raise of a queued object to its own level takes the only item of
+    /// that level out and puts it back (`break-raise-bares-level`).
+    RaiseBaresLevelTest,
+    /// The probe kernel that enters again at the return of an entry (`break-entry-no-skip`).
+    EntryNoSkip,
+    /// The probe kernel that skips that entry and arms no deadline (`break-entry-no-deadline`).
+    EntryNoDeadline,
 }
 
 impl Variant {
-    const ALL: [Variant; 236] = [
+    const ALL: [Variant; 241] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3120,6 +3133,11 @@ impl Variant {
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
+        Variant::RingEveryRequestTest,
+        Variant::RingEqualLevelTest,
+        Variant::RaiseBaresLevelTest,
+        Variant::EntryNoSkip,
+        Variant::EntryNoDeadline,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3338,6 +3356,11 @@ impl Variant {
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
+            Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
+            Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
+            Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
+            Variant::EntryNoSkip => Some("keep-pieces,break-entry-no-skip"),
+            Variant::EntryNoDeadline => Some("keep-pieces,break-entry-no-deadline"),
         }
     }
 
@@ -3569,6 +3592,11 @@ impl Variant {
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
+            Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
+            Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
+            Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",
+            Variant::EntryNoSkip => "stafeto-entry-no-skip",
+            Variant::EntryNoDeadline => "stafeto-entry-no-deadline",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -13886,44 +13914,101 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    // The kernel's rule for the time of the interrupted code, on the host.
+    caught::host_break(
+        &[
+            "-p",
+            "kcore",
+            "--lib",
+            "--features",
+            "break-entry-skip-once",
+        ],
+        "upcall::tests::the_interrupted_code_has_its_own_time_before_the_next_entry",
+        "preempted before its time: the entry came",
+    )?;
+    println!("relibc-threads breaks: break-entry-skip-once is caught");
     relibc()?;
-    for (feature, before, row) in [
+    const STREAM: &str =
+        "relibc-threads: a stream longer than a delivery takes ends with no further send ok";
+    const GOES_ON: &str =
+        "relibc-threads: the code a stream of signals interrupts goes on between the entries ok";
+    const LIMITS_BEFORE: &str =
+        "relibc-threads: a thread above its creator does not wait for the creator ok";
+    // A break of the layer is a feature of the probe's program, a break of the kernel is its
+    // variant.
+    for (feature, kernel_break, before, row) in [
         (
             "break-stack-top-cold",
+            None,
             "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
             "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
         ),
         (
             "break-stack-no-bus",
+            None,
             "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
             "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
         ),
         (
             "break-realtime-lazy",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
         ),
         (
             "break-lock-ended-stack",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
         ),
         (
             "break-mmap-ended-stack",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
             "relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok",
         ),
         (
             "break-async-cancel",
+            None,
             "relibc-threads: a spin lock held below its waiter is waited for",
             "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
+        ),
+        ("break-limit-no-entry", None, LIMITS_BEFORE, STREAM),
+        (
+            "break-raise-not-owed",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
+            "break-entry-forgets-note",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
+            "break-entry-no-deadline",
+            Some(Variant::EntryNoDeadline),
+            LIMITS_BEFORE,
+            STREAM,
+        ),
+        (
+            "break-entry-no-skip",
+            Some(Variant::EntryNoSkip),
+            STREAM,
+            GOES_ON,
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
         let mut programs = RELIBC_THREADS_PROGRAMS;
-        programs[4].3 = features;
+        if kernel_break.is_none() {
+            programs[4].3 = features;
+        }
         let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
-        let kernel = probe_kernel(programs)?;
+        let kernel = match kernel_break {
+            Some(variant) => build(variant)?,
+            None => probe_kernel(programs)?,
+        };
         let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
@@ -21616,7 +21701,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack,break-limit-no-entry,break-raise-not-owed,break-entry-forgets-note",
         "--target",
         PROGRAM_TARGET,
         "--",
