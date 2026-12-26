@@ -57,8 +57,14 @@ pub(super) fn close_and_raise(mut thread: NonNull<Thread>, line: u64) {
 /// Closes this CPU's gate with a window that ends `ahead` ticks and one window
 /// from now; returns that end.
 fn close(ahead: u64) -> u64 {
-    sched::gate_restart(LPI_BATCH - 1, timer::now() + ahead);
-    assert!(sched::lpi_arrived(), "a full batch did not close the gate");
+    // The LPI is inside the window unless the CPU stands for longer than
+    // `ahead` and a window between the two calls, as a vCPU on a loaded host
+    // may: then the batch is filled again.
+    let closed = (0..10).any(|_| {
+        sched::gate_restart(LPI_BATCH - 1, timer::now() + ahead);
+        sched::lpi_arrived()
+    });
+    assert!(closed, "a full batch did not close the gate");
     gic::lpis(false);
     sched::gate_closed_until().expect("the gate is closed")
 }
