@@ -107,6 +107,12 @@ pub const SPSR_NZCV: u64 = 0xF << 28;
 
 #[cfg(test)]
 mod tests {
+    /// Alignment checks stay off: the programs are built without `strict-align` (stafeto#1533).
+    #[test]
+    fn el0_runs_without_alignment_checks() {
+        assert_eq!(super::SCTLR_EL1 & (1 << 1), 0, "SCTLR_EL1.A is set");
+    }
+
     use super::*;
 
     #[test]

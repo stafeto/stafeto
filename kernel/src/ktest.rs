@@ -3023,6 +3023,16 @@ fn system_registers_open_el0(_: &Boot) -> Result<(), &'static str> {
         registers::sctlr_el1() == SCTLR_EL1,
         "SCTLR_EL1 is not the value for programs at EL0",
     )?;
+    // The other CPUs (`cargo xtask sctlr-cpus` runs this with several).
+    let others = (1..MAX_CPUS).map(crate::smp::sctlr).filter(|&v| v != 0);
+    check(
+        others.clone().count() == crate::smp::cpus() - 1,
+        "a CPU left no SCTLR_EL1 to compare",
+    )?;
+    check(
+        others.clone().all(|v| v == SCTLR_EL1),
+        "SCTLR_EL1 of another CPU is not the value for programs at EL0",
+    )?;
     check(
         registers::cpacr_el1() == CPACR_EL1,
         "FP and SIMD instructions trap",
@@ -4700,3 +4710,13 @@ fn virtual_time_counts_instructions() -> Result<(), &'static str> {
         "the run is not under -icount: the counter does not count instructions",
     )
 }
+
+/// The marker of `xtask`'s check of the built kernel (`disasm::kernel_marker`, stafeto#1533).
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn stafeto_align_marker(bytes: &[u8; 8]) -> u64 {
+    u64::from_le_bytes(*bytes)
+}
+
+#[used]
+static KEEP_ALIGN_MARKER: extern "C" fn(&[u8; 8]) -> u64 = stafeto_align_marker;

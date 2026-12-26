@@ -2544,6 +2544,9 @@ enum Variant {
     /// The kernel tests with the shell of an ended process queued at the level
     /// of its last reference alone (`cargo xtask shell-level`).
     TestShellLevel,
+    /// The kernel tests with a CPU that keeps the SCTLR_EL1 of head.S (`cargo xtask
+    /// sctlr-cpus`).
+    TestSecondarySctlr,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2822,7 +2825,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 228] = [
+    const ALL: [Variant; 229] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2925,6 +2928,7 @@ impl Variant {
         Variant::TestRefundTwice,
         Variant::TestSuspendContinuation,
         Variant::TestShellLevel,
+        Variant::TestSecondarySctlr,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -3165,6 +3169,7 @@ impl Variant {
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestSuspendContinuation => Some("ktest,break-suspend-continuation"),
             Variant::TestShellLevel => Some("ktest,break-shell-level"),
+            Variant::TestSecondarySctlr => Some("ktest,break-secondary-sctlr"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
@@ -3391,6 +3396,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestSuspendContinuation => "stafeto-ktest-suspend-continuation",
             Variant::TestShellLevel => "stafeto-ktest-shell-level",
+            Variant::TestSecondarySctlr => "stafeto-ktest-secondary-sctlr",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
@@ -4291,6 +4297,7 @@ fn main() {
         Some("debug-breaks") => debug_breaks::run(args.get(1).map(String::as_str)),
         Some("suspend-continuation") => suspend_continuation(),
         Some("shell-level") => shell_level(),
+        Some("sctlr-cpus") => sctlr_cpus(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -5557,6 +5564,24 @@ fn shell_level() -> Result<(), String> {
     }
 }
 
+/// `cargo xtask sctlr-cpus`: the kernel tests on four CPUs, where each CPU's SCTLR_EL1 is the
+/// value for programs at EL0; with a CPU that keeps the one of head.S the test that compares
+/// them fails (stafeto#1533).
+fn sctlr_cpus() -> Result<(), String> {
+    const CAUGHT: &str = "system_registers_open_el0";
+    qemu::on_cpus(SMP_CPUS, || kernel_tests(&qemu::VIRT, Variant::Test))?;
+    match qemu::on_cpus(SMP_CPUS, || {
+        kernel_tests(&qemu::VIRT, Variant::TestSecondarySctlr)
+    }) {
+        Err(why) if why.contains(CAUGHT) => {
+            println!("sctlr-cpus: the break is caught: {CAUGHT}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err(format!("the break passed the kernel tests ({CAUGHT})")),
+    }
+}
+
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
 /// 2026-12-21 fails the test that names it.
 /// Whether the failure of the kernel tests `why` names `test` with one of `words` as its
@@ -6320,6 +6345,9 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     }
     disasm::erratum_835769(&elf, &llvm_tool("llvm-objdump")?)?;
     disasm::erratum_843419(&elf)?;
+    if variant == Variant::Test {
+        disasm::kernel_marker(&elf, &llvm_tool("llvm-objdump")?)?;
+    }
     run_cmd(
         Command::new(llvm_tool("llvm-objcopy")?)
             .args(["-O", "binary"])
@@ -7025,6 +7053,9 @@ fn write_elf_image(
         let why = |e: String| format!("{}: {e}", elf.display());
         disasm::erratum_835769(elf, &objdump)?;
         disasm::erratum_843419(elf)?;
+        if *file == "init" {
+            disasm::program_marker(elf, &objdump)?;
+        }
         if let Some(stack) = static_stack(file) {
             check_static_elf(elf, stack)?;
         }
@@ -15722,6 +15753,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("debug breaks 7", || debug_breaks::run(Some("7"))),
         job("suspend continuation", suspend_continuation),
         job("shell level", shell_level),
+        job("sctlr cpus", sctlr_cpus),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         // Two faults of the test init that its tests must fail (`smp-test-breaks`).
@@ -18275,6 +18307,7 @@ fn measured_tests(
         | Variant::TestDebug(_)
         | Variant::TestSuspendContinuation
         | Variant::TestShellLevel
+        | Variant::TestSecondarySctlr
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
