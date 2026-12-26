@@ -753,7 +753,7 @@ fn renewal_records(count: usize) -> Result<(), String> {
         features.push("switch-renewal-record");
         p.3 = Box::leak(features.into_boxed_slice());
     }
-    let mut rig = prepare_image("boot-switch-renewal.img", programs, Stamps::No)?;
+    let mut rig = prepare_image(IMAGE, programs, Stamps::No)?;
     rig.renewal = true;
     for n in 1..=count {
         println!("switch-response renewal: run {n}");
