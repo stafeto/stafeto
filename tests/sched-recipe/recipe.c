@@ -221,6 +221,10 @@ int main(int argc, char **argv) {
     }
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     printf("recipe: %ld CPUs, main level %u\n", cpus, recipe_level());
+    /* The system places the threads of a program on the CPUs by turns. The rows
+     * are about threads that share one, so all of them stay on CPU 0; the row
+     * apart, the last, uses both. */
+    if (cpus > 1) use_cpus(0, 0);
 
     row("idle", 10, -1, 0, 1);
     table();

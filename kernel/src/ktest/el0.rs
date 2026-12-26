@@ -2894,9 +2894,8 @@ fn start_watchdog_after_hand_off(f: &mut Fixture) -> Result<(), &'static str> {
     set_args(client, &[send, REQUEST_LEN, REQUEST_WORD]);
     f.ends[1] = true;
     calls::watchdog::expect_no_firing_yet(true);
-    assert!(crate::watchdog::feed(
-        arch::timer::clock().ns_to_ticks(40_000_000)
-    ));
+    let armed = crate::watchdog::feed(arch::timer::clock().ns_to_ticks(40_000_000));
+    assert!(armed == Some(true));
     Ok(())
 }
 

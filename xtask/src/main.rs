@@ -2557,6 +2557,7 @@ enum Variant {
     WdogNoLastTest,
     WdogFeedRevivesTest,
     WdogNoRightTest,
+    WdogSaysArmedTest,
     WdogOneCpuTest,
     WdogDecideOnlyTest,
     WdogPanicOffBreak,
@@ -2873,7 +2874,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 234] = [
+    const ALL: [Variant; 235] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2961,6 +2962,7 @@ impl Variant {
         Variant::WdogNoLastTest,
         Variant::WdogFeedRevivesTest,
         Variant::WdogNoRightTest,
+        Variant::WdogSaysArmedTest,
         Variant::WdogOneCpuTest,
         Variant::WdogDecideOnlyTest,
         Variant::WdogPanicOffBreak,
@@ -3203,6 +3205,7 @@ impl Variant {
             Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
             Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
             Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogSaysArmedTest => Some("ktest,break-watchdog-says-armed"),
             Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
             Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
             Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
@@ -3439,6 +3442,7 @@ impl Variant {
             Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
             Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
             Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogSaysArmedTest => "stafeto-ktest-wdog-says-armed",
             Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
             Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
             Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
@@ -18529,6 +18533,7 @@ fn measured_tests(
         | Variant::WdogNoLastTest
         | Variant::WdogFeedRevivesTest
         | Variant::WdogNoRightTest
+        | Variant::WdogSaysArmedTest
         | Variant::WdogOneCpuTest
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota

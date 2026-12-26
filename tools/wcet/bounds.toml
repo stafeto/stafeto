@@ -960,7 +960,7 @@ why = "a waiting STOP asks the CPUs that have not marked a point again (`ring_in
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "1871daca3d417f12c4f625aec58ab6e5"
-review = "kernel/src/thread.rs:596 kernel/src/thread.rs:590 kernel/src/thread.rs:354 kernel/src/process/mod.rs:1364 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;init:add:5;init:mov:0xffff;tbz:0x0"
+review = "kernel/src/thread.rs:609 kernel/src/thread.rs:603 kernel/src/thread.rs:367 kernel/src/process/mod.rs:1370 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0;init:add:5;init:mov:0xffff;tbz:0x0"
 basis = "MAX_THREADS"
 bound = 128
 why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX_THREADS = 128"
@@ -968,7 +968,7 @@ why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "c8b62ed33229c9d0d8cf907f0fa5f81d"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;subs:0x1"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/filter.rs:165 core/src/iter/adapters/map.rs:128 core/src/iter/traits/iterator.rs:2707 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;ccmp:0x0;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:12;guard:cmp:16;guard:tbnz:0x0;subs:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the first mapping past an address in the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
@@ -976,7 +976,7 @@ why = "DEBUG_MAPPING looks for the first mapping past an address in the table of
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "e8cd4a13d48e3a9fa62c72735441cb99"
-review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16"
+review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the lowest of the mappings past an address: at most abi::MAX_MAPPINGS = 128 entries"
