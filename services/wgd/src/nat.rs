@@ -12,13 +12,23 @@ const ICMP: u8 = 1;
 pub(crate) fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
-fn sum(bytes: &[u8]) -> u32 {
-    let (pairs, tail) = bytes.as_chunks::<2>();
-    pairs
+/// The one's complement sum of the big-endian 16-bit words of `bytes`, an odd last byte padded
+/// with zero, folded into 16 bits. It adds little-endian 32-bit words and swaps the two bytes of
+/// the result, which gives the same sum (RFC 1071, 2) and lets the compiler add several words at
+/// a time.
+pub(crate) fn sum(bytes: &[u8]) -> u32 {
+    let (words, tail) = bytes.as_chunks::<4>();
+    let mut total: u64 = words
         .iter()
-        .map(|p| u32::from(u16::from_be_bytes(*p)))
-        .sum::<u32>()
-        + u32::from(tail.first().copied().unwrap_or(0)) * 256
+        .map(|w| u64::from(u32::from_le_bytes(*w)))
+        .sum();
+    for (i, byte) in tail.iter().enumerate() {
+        total += u64::from(*byte) << (8 * i);
+    }
+    while total > 65535 {
+        total = (total & 65535) + (total >> 16);
+    }
+    u32::from((total as u16).swap_bytes())
 }
 fn complement(mut s: u32) -> u16 {
     while s > 65535 {
