@@ -1017,7 +1017,10 @@ pub fn probe(machine: &'static qemu::Machine, kind: Kind) -> Result<(), String> 
         https: crate::net_curl::free_tcp_port()?,
     };
     let address: SocketAddr = ([127, 0, 0, 1], ports.http).into();
-    let dir = crate::target_dir().join("fast-nginx");
+    // `ci` runs the three kinds side by side: each has a folder of its own.
+    let dir = crate::target_dir()
+        .join("fast-nginx")
+        .join(image_of(kind).trim_end_matches(".img"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tls = Tls {
