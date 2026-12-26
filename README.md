@@ -149,6 +149,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/boot-timeline.md](docs/boot-timeline.md) | the stamps of a start, its timeline on QEMU, and the time to SSH against Linux on EC2 |
 | [docs/aws-monitoring.md](docs/aws-monitoring.md) | what an AWS instance reports with no agent (status checks, recovery, console output, a reboot alarm), the CloudFormation stack for the role and log groups, and the opt-in `cwrelay` reporter |
 | [docs/performance.md](docs/performance.md) | paired HTTP results on one vCPU, CPU cost and tail latency |
+| [docs/vpn-bench.md](docs/vpn-bench.md) | WireGuard throughput and packet loss on one AWS vCPU |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
 | [docs/debugging.md](docs/debugging.md) | debugging hangs and crashes |
