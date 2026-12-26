@@ -12,10 +12,11 @@
  * failure prints `net-sock: NAME failed: WHAT errno N` and the exit code is 1.
  * The commands for the host:
  *
- *   udp-echo PORT              waits for one datagram on 0.0.0.0:PORT, sends
- *                              it back to its sender, prints `net-sock: udp
- *                              echo ok`
- *   udp-send ADDR PORT TEXT    sends TEXT as one datagram
+ *   udp-echo PORT              sends each datagram on 0.0.0.0:PORT back to
+ *                              its sender until one is `net-udp-done`, then
+ *                              prints `net-sock: udp echo ok`
+ *   udp-send ADDR PORT TEXT    sends TEXT as one datagram and waits for the
+ *                              answer `ack`
  *   udp-linger ADDR PORT       a datagram to ADDR, where no host answers ARP,
  *                              then `close`, and from a child to the address
  *                              below ADDR, then `_exit`: PORT and PORT+1 are
@@ -1009,9 +1010,17 @@ static int udp_echo(int port)
 	char buf[800];
 	check = "udp-echo";
 	REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == 0);
-	ssize_t n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&from, &len);
-	REQUIRE(n > 0);
-	REQUIRE(sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&from, len) == n);
+	/* The socket stays open until the peer says that it has the echo: a
+	 * datagram that send() accepted may still wait for the step of the
+	 * stack. */
+	for (;;) {
+		ssize_t n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&from, &len);
+		REQUIRE(n > 0);
+		if (n == 12 && memcmp(buf, "net-udp-done", 12) == 0)
+			break;
+		REQUIRE(sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&from, len) == n);
+		len = sizeof from;
+	}
 	printf("net-sock: udp echo ok\n");
 	return 0;
 }
@@ -1022,6 +1031,11 @@ static int udp_send(const char *ip, int port, const char *text)
 	struct sockaddr_in a = at(parse(ip), port);
 	check = "udp-send";
 	REQUIRE(sendto(fd, text, strlen(text), 0, (struct sockaddr *)&a, sizeof a) == (ssize_t)strlen(text));
+	/* Open until the peer answers that the datagram came. */
+	struct pollfd p = { fd, POLLIN, 0 };
+	char answer[8];
+	REQUIRE(poll(&p, 1, 20000) == 1);
+	REQUIRE(recv(fd, answer, sizeof answer, 0) == 3 && memcmp(answer, "ack", 3) == 0);
 	printf("net-sock: udp send ok\n");
 	return 0;
 }

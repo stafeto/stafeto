@@ -1609,17 +1609,22 @@ fn unmap(address: usize, length: usize) {
 
 /// A new thread's first instructions: the stack holds what relibc pushed
 /// for its clone (the shim, then its arguments, 64 bytes); the shim never
-/// returns.
+/// returns. The unwind table says that this frame has no caller, which ends
+/// every backtrace of the thread here.
 #[unsafe(naked)]
 extern "C" fn thread_entry(_id: u64) -> ! {
     core::arch::naked_asm!(
+        ".cfi_startproc",
+        ".cfi_undefined x30",
         "ldp x8, x0, [sp], #16",
         "ldp x1, x2, [sp], #16",
         "ldp x3, x4, [sp], #16",
         "ldr x5, [sp], #16",
         "mov x29, xzr",
         "mov x30, xzr",
-        "br x8",
+        "blr x8",
+        "brk #1",
+        ".cfi_endproc",
     )
 }
 

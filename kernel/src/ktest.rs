@@ -1232,6 +1232,42 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::the_next_queued_sender_takes_the_payment_over,
     ),
     (
+        "a_request_under_a_notification_leaves_its_level_to_the_holder",
+        calls::a_request_under_a_notification_leaves_its_level_to_the_holder,
+    ),
+    (
+        "a_sender_of_another_cpu_under_a_notification_leaves_its_level",
+        calls::a_sender_of_another_cpu_under_a_notification_leaves_its_level,
+    ),
+    (
+        "a_reply_under_a_notification_keeps_the_lift_of_a_queued_request",
+        calls::a_reply_under_a_notification_keeps_the_lift_of_a_queued_request,
+    ),
+    (
+        "a_holder_under_a_notification_works_for_the_higher_request",
+        calls::a_holder_under_a_notification_works_for_the_higher_request,
+    ),
+    (
+        "a_recorded_sender_that_waits_elsewhere_gives_no_level",
+        calls::a_recorded_sender_that_waits_elsewhere_gives_no_level,
+    ),
+    (
+        "a_request_left_behind_a_served_one_gives_its_level",
+        calls::a_request_left_behind_a_served_one_gives_its_level,
+    ),
+    (
+        "a_served_request_leaves_no_level_under_a_notification",
+        calls::a_served_request_leaves_no_level_under_a_notification,
+    ),
+    (
+        "a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for",
+        calls::a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for,
+    ),
+    (
+        "a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender",
+        calls::a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender,
+    ),
+    (
         "a_queued_sender_pays_for_a_request_whose_client_ended",
         calls::a_queued_sender_pays_for_a_request_whose_client_ended,
     ),

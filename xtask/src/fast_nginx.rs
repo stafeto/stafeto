@@ -81,6 +81,7 @@ pub const VZ_STEPS_IMAGE: &str = "boot-fast-nginx-vz-steps.img";
 pub const SWITCH_IMAGE: &str = "boot-fast-switch.img";
 pub const SWITCH_STEPS_IMAGE: &str = "boot-fast-switch-steps.img";
 pub const SWITCH_UNBOUND_IMAGE: &str = "boot-fast-switch-unbound.img";
+pub const SWITCH_HELD_IMAGE: &str = "boot-fast-switch-held.img";
 pub const SWITCH_VZ_IMAGE: &str = "boot-fast-switch-vz.img";
 
 /// The settings of the package.
@@ -247,7 +248,7 @@ fn with_tls(base: &str) -> String {
         let text = crate::nginx_probe::replaced(
             base,
             "worker_shutdown_timeout 5s;\n",
-            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\nenv STAFETO_FAST_BREAK_NO_IRQ;\nenv STAFETO_FAST_FLUSH_EVERY;\nenv STAFETO_FAST_ROUND_US;\nenv STAFETO_FAST_BREAK_ROUND_IGNORED;\n",
+            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\nenv STAFETO_FAST_BREAK_NO_IRQ;\nenv STAFETO_FAST_FLUSH_EVERY;\nenv STAFETO_FAST_ROUND_US;\nenv STAFETO_FAST_BREAK_ROUND_IGNORED;\nenv STAFETO_FAST_BREAK_TX_CLASS;\n",
         );
         crate::nginx_probe::replaced(
             &text,
@@ -303,6 +304,8 @@ pub enum Kind {
     SwitchSteps,
     /// The switch with the deliberate break `break-budget-unbound` (`cargo xtask budget-breaks`).
     SwitchUnbound,
+    /// The switch that holds a consumer's TX ring (`switch-tx-hold`, `fast-probe switch txfull`).
+    SwitchHeld,
     /// The switch on Apple VZ (the measurement of F1 through the switch builds it).
     #[allow(dead_code)]
     SwitchVz,
@@ -311,7 +314,8 @@ pub enum Kind {
 /// The programs of the image: those of the image with the network and both
 /// devices, init's table for the program, and `nginx-fast`.
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LISTS: [std::sync::OnceLock<Vec<ImageProgram>>; 10] = [
+    static LISTS: [std::sync::OnceLock<Vec<ImageProgram>>; 11] = [
+        std::sync::OnceLock::new(),
         std::sync::OnceLock::new(),
         std::sync::OnceLock::new(),
         std::sync::OnceLock::new(),
@@ -334,6 +338,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
         Kind::SwitchSteps => 7,
         Kind::SwitchVz => 8,
         Kind::SwitchUnbound => 9,
+        Kind::SwitchHeld => 10,
     };
     LISTS[at].get_or_init(|| {
         let vz = matches!(kind, Kind::Vz | Kind::VzSteps | Kind::SwitchVz);
@@ -345,7 +350,9 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
         };
         let table: &'static [&'static str] = match kind {
             Kind::SwitchVz => &["table-fast-switch-vz"],
-            Kind::Switch | Kind::SwitchSteps | Kind::SwitchUnbound => &["table-fast-switch"],
+            Kind::Switch | Kind::SwitchSteps | Kind::SwitchUnbound | Kind::SwitchHeld => {
+                &["table-fast-switch"]
+            }
             Kind::Scale => &["table-fast-switch-scale"],
             _ if vz => &["table-fast-nginx-vz"],
             _ => &["table-fast-nginx"],
@@ -357,6 +364,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 ("netd", Kind::Steps | Kind::SwitchSteps) => program.3 = &["steps"],
                 ("netd", Kind::Switch | Kind::Scale) => program.3 = &["probe"],
                 ("netd", Kind::SwitchUnbound) => program.3 = &["probe", "break-budget-unbound"],
+                ("netd", Kind::SwitchHeld) => program.3 = &["probe", "switch-tx-hold"],
                 // The calls of the file service are counted and printed (step 3, `calls`).
                 ("ramfs", Kind::Plain) => program.3 = &["profile"],
                 _ => {}
@@ -413,6 +421,7 @@ fn image_of(kind: Kind) -> &'static str {
         Kind::Switch => SWITCH_IMAGE,
         Kind::SwitchSteps => SWITCH_STEPS_IMAGE,
         Kind::SwitchUnbound => SWITCH_UNBOUND_IMAGE,
+        Kind::SwitchHeld => SWITCH_HELD_IMAGE,
         Kind::SwitchVz => SWITCH_VZ_IMAGE,
     }
 }

@@ -58,6 +58,7 @@ break-windows-fd-kept-on-fork = ["window", "posix-abi/break-windows-fd-kept-on-f
 break-windows-owner-kept = ["window", "posix-abi/break-windows-owner-kept"]
 break-windows-sent-kept = ["window", "posix-abi/break-windows-sent-kept"]
 break-windows-hint-always = ["window", "posix-abi/break-windows-hint-always"]
+break-sleep-once-converted = ["posix-abi/break-sleep-once-converted"]
 break-session-swept-once = ["layer", "posix-abi/break-session-swept-once"]
 break-gone-since = ["layer", "posix-abi/break-gone-since"]
 break-outer-restart-nested-clears = ["layer", "posix-abi/break-outer-restart-nested-clears"]

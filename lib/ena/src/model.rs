@@ -86,6 +86,9 @@ pub struct Scenario {
     /// The device takes the frames of the queue of sending and holds their completions (a
     /// stuck queue) until `Model::release_held` or the next reset, which cures it.
     pub lose_tx_completions: bool,
+    /// The device refuses a completion queue asked for without interrupt mode, with this status
+    /// (a c6gn and its queue of sending).
+    pub refuse_polling_cq: Option<u8>,
 }
 
 // Check an unfragmented IPv4 TCP segment independently of TX metadata.
@@ -124,6 +127,7 @@ impl Default for Scenario {
     fn default() -> Scenario {
         Scenario {
             error_status: None,
+            refuse_polling_cq: None,
             answer_delay_ns: 0,
             no_keep_alive: false,
             reset_never_ends: false,
@@ -254,6 +258,8 @@ pub struct Inner {
     pub table_apart: bool,
     /// Words of BAR 0 the driver reached where a table apart is not.
     pub table_strays: u32,
+    /// Each CREATE_CQ entry as it came, the refused ones too.
+    cq_asked: Vec<[u8; adm::ENTRY]>,
     /// The addresses and data the driver can take from the owner: vector 0 and 1.
     pub vectors: [Option<(u64, u32)>; 2],
     /// Each vector's mask: raised by an interrupt, lowered by the driver's write.
@@ -359,6 +365,7 @@ impl Model {
             msix_on: false,
             msix_fm: false,
             msix_ctl: Vec::new(),
+            cq_asked: Vec::new(),
             zero_head_db: false,
             window_len: u64::MAX,
             table_apart: false,
@@ -390,6 +397,11 @@ impl Model {
     /// A region besides the driver's, which the device may address (the buffers).
     pub fn add_region(&self, r: Region) {
         self.0.borrow_mut().extra.push(r);
+    }
+
+    /// The entries of CREATE_CQ in the order they came.
+    pub fn cq_asked(&self) -> Vec<[u8; adm::ENTRY]> {
+        self.0.borrow().cq_asked.clone()
     }
 
     /// The owner's vectors: what `Platform::msi` answers.
@@ -912,6 +924,9 @@ impl Inner {
         };
         out[adm::ACQ_COMMAND..][..2].copy_from_slice(&shown.to_le_bytes());
         let mut status = adm::SUCCESS;
+        if opcode == adm::CREATE_CQ {
+            self.cq_asked.push(*cmd);
+        }
         if let Some((op, st)) = self.scenario.error_status
             && op == opcode
         {
@@ -956,6 +971,11 @@ impl Inner {
         }
         self.check_pa(base, "a completion queue");
         let interrupt = cmd[adm::CQ_CAPS_1] & adm::CQ_INTERRUPT_MODE != 0;
+        if let Some(status) = self.scenario.refuse_polling_cq
+            && !interrupt
+        {
+            return status;
+        }
         let vector = u32::from_le_bytes(
             cmd[adm::CQ_MSIX_VECTOR..adm::CQ_MSIX_VECTOR + 4]
                 .try_into()
