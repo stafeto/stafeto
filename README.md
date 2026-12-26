@@ -70,7 +70,7 @@ The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) a
 
 **Next**
 
-- A public VPN image (#886). [DECISION: whether to announce a measurement of the VPN against Linux here again. Up to 0.10.0 the line read "The VPN image and its measurement against Linux, then a decision on publishing it."]
+- A public VPN image (#886). Its tunnel is slower than that of Linux: on one AWS vCPU Linux carried 37 % more ([the measurement](docs/releases/0.11.0.md#the-vpn-tunnel-beside-linux)).
 - The open items of the milestone 0.12.0 in the tracker.
 - Real-time evidence and the steps held under B, the kernel audits, and the tail of the latency at half load, where Linux still has the lower p99 ([paired measurements and limits](docs/performance.md)).
 - Storage: the choice of a second volume format (#751) and the layer service.
