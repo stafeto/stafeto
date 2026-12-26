@@ -30,13 +30,14 @@ use crate::{
     word,
 };
 use abi::{Access, Rights};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use gem::inbound::Window;
 use gem::phy::{self, Duplex, Link};
 use gem::ring::{BUFFER_LEN, Layout, Rings};
 use gem::up::{self, Setup, Speed};
 use gem_hw::{BridgeRegs, HwMem, Regs};
-use netd::ring::NET_PAGES;
+use netd::gemwatch::{Rx, RxSeen, RxWatch};
+use netd::ring::{NET_PAGES, RX_AHEAD};
 use proto_init::ServiceArgs;
 use rt::handle::{Channel, Interrupt, Memory};
 use rt::service::{Config, Heartbeat};
@@ -435,6 +436,10 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     let mut shown = link;
     let mut totals = Totals::default();
     let mut tick = 0u64;
+    let mut watch = RxWatch::default();
+    // The frames taken and the restarts made, as the look before found them.
+    let (mut taken_before, mut restarts_before) = (0, 0);
+    let mut status = (0, 0);
     loop {
         let deadline = time::ticks_to_ns(time::now()) + TICK_NS;
         let _ = sys::timer_set(&beat_timer, deadline);
@@ -453,6 +458,57 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 // The switch thread arms its timer again, or sees that it need not.
                 let _ = sys::notify(&wake_switch, 1);
             }
+            // The registers of the statistics clear on read: this is their one reader.
+            let mut arrived = 0;
+            if shown != Link::Down {
+                let st = up::stats(&mut watch_regs);
+                totals.tx += u64::from(st.tx_frames);
+                totals.rx += u64::from(st.rx_frames);
+                for (sum, add) in totals.errors.iter_mut().zip(st.errors) {
+                    *sum += u64::from(add);
+                }
+                status = (st.txsr, st.rxsr);
+                // Frames received, and those refused for want of a buffer or overrun.
+                arrived =
+                    u64::from(st.rx_frames) + u64::from(st.errors[12]) + u64::from(st.errors[13]);
+            }
+            let load = |cell: &AtomicU64| cell.load(Ordering::Relaxed);
+            let taken = load(&gem_switch::WIRE[0]) + load(&gem_switch::WIRE[2]);
+            let restarts =
+                gem_switch::FAULTS.iter().map(load).sum::<u64>() + load(&gem_switch::SILENCES);
+            let at = time::ticks_to_ns(time::now());
+            if restarts != restarts_before {
+                watch.restarted(at);
+            }
+            let verdict = watch.look(
+                at,
+                RxSeen {
+                    link_up: shown != Link::Down,
+                    arrived,
+                    taken: taken - taken_before,
+                    room: lane.rx_ready.len() < RX_AHEAD,
+                    can_ask: netd::published::ADDRESS
+                        .read()
+                        .1
+                        .is_some_and(|r| r.gateway.is_some()),
+                },
+            );
+            (taken_before, restarts_before) = (taken, restarts);
+            match verdict {
+                Rx::Fine => {}
+                Rx::Ask => {
+                    netd::gemwatch::ASK_PEER.store(true, Ordering::Release);
+                    lane.wake_stack(crate::TX);
+                }
+                Rx::Stuck => {
+                    gem_switch::RX_STUCK.store(true, Ordering::Release);
+                    let _ = sys::notify(&wake_switch, 1);
+                }
+                Rx::Silent(seconds) => {
+                    gem_switch::RX_SILENT.store(seconds.max(1), Ordering::Release);
+                    let _ = sys::notify(&wake_switch, 1);
+                }
+            }
         }
         if cfg!(feature = "probe-gem-cycle")
             && tick >= CYCLE_TICKS
@@ -462,19 +518,13 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
             return crate::CYCLED;
         }
         if tick.is_multiple_of(STATS_EVERY) && shown != Link::Down {
-            let st = up::stats(&mut watch_regs);
-            totals.tx += u64::from(st.tx_frames);
-            totals.rx += u64::from(st.rx_frames);
-            for (sum, add) in totals.errors.iter_mut().zip(st.errors) {
-                *sum += u64::from(add);
-            }
             let errors: u64 = totals.errors.iter().sum();
             rt::println!(
                 "net: gem controller tx {} rx {} errors {errors}, txsr {:#x} rxsr {:#x}",
                 totals.tx,
                 totals.rx,
-                st.txsr,
-                st.rxsr
+                status.0,
+                status.1
             );
             let w = |i: usize| gem_switch::WIRE[i].load(Ordering::Relaxed);
             rt::println!(
@@ -494,6 +544,13 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 f(1),
                 f(2),
                 gem_switch::KICKS.load(Ordering::Relaxed)
+            );
+            rt::println!(
+                "net: gem receive stuck {} silence {} asked {} answered {}",
+                f(3),
+                gem_switch::SILENCES.load(Ordering::Relaxed),
+                watch.asks,
+                watch.answers
             );
             rt::println!(
                 "net: gem mode {} irq {} spurious {} timer {} missed {} wakes {} busy-us {}",

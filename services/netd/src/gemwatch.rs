@@ -9,6 +9,10 @@
 use crate::ring::RX_AHEAD;
 use gem::regs::{IXR_HRESP, IXR_TXERR};
 
+/// The first thread asks the stack to send one ARP request to the gateway (`Rx::Ask`); the
+/// stack's next step of sending takes it.
+pub static ASK_PEER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// The looks with frames waiting and no interrupt since the look before after which the switch
 /// thread polls.
 pub const MISSED_MAX: u32 = 3;
@@ -135,15 +139,18 @@ pub enum Fault {
     Send,
     /// The transmitter made no progress.
     Stalled,
+    /// Frames arrive and none leaves the receive ring.
+    RxStuck,
 }
 
 impl Fault {
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 4;
     pub fn name(self) -> &'static str {
         match self {
             Fault::Bus => "bus error (HRESP)",
             Fault::Send => "failed frame of sending",
             Fault::Stalled => "stopped transmitter",
+            Fault::RxStuck => "frames arrive and none leaves the ring",
         }
     }
 }
@@ -269,6 +276,154 @@ impl Recovery {
         let fault = self.owed.take()?;
         self.last = now;
         Some(fault)
+    }
+}
+
+/// The silence after which the peer is asked for, the looks that ask, and the time the last of
+/// them has for its answer: a restart follows 13 s after the last frame of a peer that answered
+/// before.
+pub const ASK_AFTER_NS: u64 = 10_000_000_000;
+pub const ASKS: u32 = 3;
+const ASK_STEP_NS: u64 = 1_000_000_000;
+/// The silence before the first restart when no question was ever answered on this link: with no
+/// gateway, no address, or a peer that answers nothing there is no evidence of a fault.
+pub const UNPROVEN_NS: u64 = 60_000_000_000;
+/// The least time between two restarts for silence, doubled after each up to `SILENCE_MAX_NS`;
+/// a frame received brings the least back.
+pub const SILENCE_GAP_NS: u64 = 60_000_000_000;
+pub const SILENCE_MAX_NS: u64 = 3_600_000_000_000;
+/// A question and its answer: a frame that arrives within this time of a question answers it.
+const ANSWER_NS: u64 = 1_500_000_000;
+
+/// What one look at the receiving side saw since the look before.
+#[derive(Clone, Copy, Debug)]
+pub struct RxSeen {
+    pub link_up: bool,
+    /// Frames the controller counted: received, refused for want of a buffer, or overrun.
+    pub arrived: u64,
+    /// Frames the switch took off the ring.
+    pub taken: u64,
+    /// Whether the stack has room for a frame: with `RX_AHEAD` frames waiting the switch takes
+    /// none off the ring.
+    pub room: bool,
+    /// Whether a question can be asked: there is an address and a gateway.
+    pub can_ask: bool,
+}
+
+/// What the watch asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rx {
+    Fine,
+    /// Send one ARP request to the gateway.
+    Ask,
+    /// Frames arrive and none leaves the ring: a fault.
+    Stuck,
+    /// No frame for this many seconds: restart the receiver. It may be a quiet network, so this
+    /// is no fault and ends nothing.
+    Silent(u64),
+}
+
+/// The watch of the receiving side. A receiver that stopped with no error leaves a server with
+/// nothing to answer, so the watch asks the gateway when the line falls silent.
+#[derive(Default)]
+pub struct RxWatch {
+    /// The link was up at the look before.
+    up: bool,
+    /// The last look at which a frame arrived or was taken, or at which the watch began anew.
+    heard: u64,
+    /// A look found frames that arrived and none taken.
+    pending: bool,
+    /// The questions of the burst going on or done, and the time of the last one.
+    asked: u32,
+    asked_at: u64,
+    /// A question was answered since the link came up.
+    answered: bool,
+    /// The restarts for silence since a frame arrived, and the time of the last one.
+    restarts: u32,
+    restarted_at: Option<u64>,
+    /// Questions and answers since the start.
+    pub asks: u64,
+    pub answers: u64,
+}
+
+impl RxWatch {
+    /// The path was restarted, by this watch or for a fault: the looks begin anew.
+    pub fn restarted(&mut self, now: u64) {
+        self.heard = now;
+        self.pending = false;
+        self.asked = 0;
+    }
+
+    /// One look at `now` (ns), about once a second.
+    pub fn look(&mut self, now: u64, seen: RxSeen) -> Rx {
+        if !seen.link_up || !self.up {
+            self.up = seen.link_up;
+            self.answered = false;
+            self.restarts = 0;
+            self.restarted(now);
+            return Rx::Fine;
+        }
+        if seen.arrived != 0 || seen.taken != 0 {
+            if self.asked != 0 && now.saturating_sub(self.asked_at) <= ANSWER_NS {
+                self.answered = true;
+                self.answers += 1;
+            }
+            self.heard = now;
+            self.asked = 0;
+            self.restarts = 0;
+        }
+        let room = seen.room || cfg!(feature = "break-gem-rx-room");
+        if seen.taken == 0 && room && self.pending {
+            self.pending = false;
+            return Rx::Stuck;
+        }
+        self.pending = seen.arrived != 0 && seen.taken == 0 && room;
+        if seen.arrived != 0 || seen.taken != 0 {
+            return Rx::Fine;
+        }
+        self.silence(now, seen.can_ask)
+    }
+
+    fn silence(&mut self, now: u64, can_ask: bool) -> Rx {
+        let quiet = now.saturating_sub(self.heard);
+        let need = if cfg!(feature = "break-gem-rx-fault") {
+            ASK_AFTER_NS
+        } else if self.answered {
+            ASK_AFTER_NS + u64::from(ASKS) * ASK_STEP_NS
+        } else {
+            UNPROVEN_NS
+        };
+        let gap = (SILENCE_GAP_NS << self.restarts.saturating_sub(1).min(6)).min(SILENCE_MAX_NS);
+        let due = match self.restarted_at {
+            Some(at) if !cfg!(feature = "break-gem-rx-unlimited") => {
+                (self.heard + need).max(at + gap)
+            }
+            _ => self.heard + need,
+        };
+        if now >= due {
+            self.restarts = self.restarts.saturating_add(1);
+            self.restarted_at = Some(now);
+            return Rx::Silent(quiet / 1_000_000_000);
+        }
+        if !can_ask || cfg!(feature = "break-gem-rx-no-ask") {
+            return Rx::Fine;
+        }
+        // A burst of questions after `ASK_AFTER_NS` of silence, and one more before a restart
+        // that comes long after it.
+        let burst = u64::from(ASKS) * ASK_STEP_NS;
+        let early = quiet >= ASK_AFTER_NS && self.asked < ASKS;
+        let before_restart =
+            due.saturating_sub(now) <= burst && now.saturating_sub(self.asked_at) > burst;
+        if before_restart && self.asked == ASKS {
+            self.asked = 0;
+        }
+        if early || (before_restart && self.asked < ASKS) {
+            self.asked += 1;
+            self.asked_at = now;
+            self.asks += 1;
+            return Rx::Ask;
+        }
+        Rx::Fine
     }
 }
 
@@ -433,6 +588,161 @@ mod tests {
         assert!(!restarts.take(WINDOW_NS - 1));
         assert!(restarts.take(WINDOW_NS));
         assert!(!restarts.take(WINDOW_NS));
+    }
+
+    const S: u64 = 1_000_000_000;
+
+    /// A receiving side looked at once a second. `frames` gives what arrives and is taken at a
+    /// second, from the questions asked so far; gives the seconds of the verdicts.
+    struct Line {
+        watch: RxWatch,
+        now: u64,
+        asks: Vec<u64>,
+        silent: Vec<u64>,
+        stuck: Vec<u64>,
+    }
+
+    impl Line {
+        fn new() -> Line {
+            Line {
+                watch: RxWatch::default(),
+                now: 0,
+                asks: Vec::new(),
+                silent: Vec::new(),
+                stuck: Vec::new(),
+            }
+        }
+
+        fn second(&mut self, arrived: u64, taken: u64, room: bool, can_ask: bool) -> Rx {
+            self.now += S;
+            let verdict = self.watch.look(
+                self.now,
+                RxSeen {
+                    link_up: true,
+                    arrived,
+                    taken,
+                    room,
+                    can_ask,
+                },
+            );
+            match verdict {
+                Rx::Ask => self.asks.push(self.now / S),
+                Rx::Silent(_) => self.silent.push(self.now / S),
+                Rx::Stuck => self.stuck.push(self.now / S),
+                Rx::Fine => {}
+            }
+            verdict
+        }
+
+        /// `seconds` with nothing but what `answer` gives back for the question of the second
+        /// before.
+        fn quiet(&mut self, seconds: u64, answer: bool, can_ask: bool) {
+            let mut owed = false;
+            for _ in 0..seconds {
+                let n = u64::from(owed && answer);
+                owed = self.second(n, n, true, can_ask) == Rx::Ask;
+            }
+        }
+    }
+
+    #[test]
+    fn frames_that_stay_on_the_ring_restart_the_path_after_two_looks() {
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.second(5, 0, true, true);
+        assert_eq!(line.stuck, []);
+        assert_eq!(line.second(0, 0, true, true), Rx::Stuck);
+    }
+
+    #[test]
+    fn a_stack_with_no_room_is_no_stuck_ring() {
+        // Catches break-gem-rx-room.
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        for _ in 0..30 {
+            line.second(5, 0, false, true);
+        }
+        assert_eq!((line.stuck.len(), line.silent.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_frame_taken_at_the_next_look_is_no_stuck_ring() {
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.second(1, 0, true, true);
+        line.second(0, 1, true, true);
+        line.second(0, 0, true, true);
+        assert_eq!(line.stuck, []);
+    }
+
+    #[test]
+    fn a_quiet_network_with_an_answering_gateway_is_never_restarted() {
+        // Catches break-gem-rx-no-ask and break-gem-rx-fault.
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.quiet(3600, true, true);
+        assert_eq!(line.silent, []);
+        assert!(
+            line.asks.len() >= 300 && line.asks.len() <= 360,
+            "{}",
+            line.asks.len()
+        );
+    }
+
+    #[test]
+    fn a_quiet_network_with_no_answer_is_restarted_ever_more_rarely() {
+        // Catches break-gem-rx-unlimited.
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.quiet(1000, false, true);
+        assert_eq!(line.silent, [61, 121, 241, 481, 961]);
+        assert_eq!(line.asks[..3], [11, 12, 13]);
+    }
+
+    #[test]
+    fn a_receiver_that_dies_after_an_answer_is_restarted_in_thirteen_seconds() {
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.quiet(30, true, true);
+        let last = line.watch.heard / S;
+        line.quiet(500, false, true);
+        assert_eq!(line.silent[0], last + 13);
+        assert!(
+            line.silent.windows(2).all(|w| w[1] - w[0] >= 60),
+            "{:?}",
+            line.silent
+        );
+        assert!(line.silent.iter().filter(|&&s| s < last + 600).count() <= 4);
+    }
+
+    #[test]
+    fn a_receiver_dead_from_the_start_is_restarted_after_a_minute() {
+        // A server that sends nothing is caught as well: the watch asks, and no frame it sends
+        // counts.
+        let mut line = Line::new();
+        line.quiet(62, false, false);
+        assert_eq!(line.silent, [61]);
+        assert_eq!(line.asks, []);
+    }
+
+    #[test]
+    fn a_link_that_went_down_starts_anew() {
+        let mut line = Line::new();
+        line.second(1, 1, true, true);
+        line.quiet(30, true, true);
+        line.watch.look(
+            line.now + S,
+            RxSeen {
+                link_up: false,
+                arrived: 0,
+                taken: 0,
+                room: true,
+                can_ask: true,
+            },
+        );
+        line.now += S;
+        line.quiet(40, false, true);
+        assert_eq!(line.silent, []);
     }
 
     #[test]

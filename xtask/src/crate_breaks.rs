@@ -256,6 +256,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: 256",
     ),
     (
+        "netd/break-gem-rx-fault",
+        "gemwatch::tests::a_receiver_dead_from_the_start_is_restarted_after_a_minute",
+        "assertion `left == right` failed\n  left: [11]",
+    ),
+    (
+        "netd/break-gem-rx-no-ask",
+        "gemwatch::tests::a_quiet_network_with_an_answering_gateway_is_never_restarted",
+        "assertion `left == right` failed\n  left: [61, 121",
+    ),
+    (
+        "netd/break-gem-rx-room",
+        "gemwatch::tests::a_stack_with_no_room_is_no_stuck_ring",
+        "assertion `left == right` failed\n  left: (15, 0)",
+    ),
+    (
+        "netd/break-gem-rx-unlimited",
+        "gemwatch::tests::a_receiver_dead_from_the_start_is_restarted_after_a_minute",
+        "assertion `left == right` failed\n  left: [61, 62]",
+    ),
+    (
         "netd/break-gem-send-ends",
         "gemwatch::tests::failed_sends_never_end_the_service_and_the_other_faults_keep_their_limit",
         "a failed send ended the service at 8",

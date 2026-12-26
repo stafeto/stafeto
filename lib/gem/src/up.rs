@@ -347,6 +347,13 @@ impl Up {
         Ok(())
     }
 
+    /// Turns receiving off behind the driver's back, until the next restart: the probe of a
+    /// receiver that stopped (`probe-gem-faults` of netd).
+    pub fn stop_receiving(&mut self, bus: &mut impl Bus) {
+        self.netctl &= !NETCTL_RXEN;
+        bus.write(NETCTL, self.netctl);
+    }
+
     /// The causes of the interrupt, cleared by writing them back. The read comes first in the
     /// handling: its answer does not pass the descriptor writes the controller posted before
     /// (the ordering of PCIe). 0 is a spurious interrupt.
