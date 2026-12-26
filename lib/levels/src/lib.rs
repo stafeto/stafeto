@@ -418,13 +418,14 @@ pub const NETD_STACK1_FRAME: Row = row(
     "services/init/src/table/frame.rs",
 );
 /// The switch thread in the VPN image, which runs on one CPU beside the tunnel service. The
-/// split between it and `wgd-data` is a starting value inside 53.5 % of the CPU.
+/// split between it and `wgd-data` follows the instructions each takes for a packet in an emulator,
+/// inside 53.5 % of the CPU with the stack thread.
 pub const NETD_SWITCH_VPN: Row = row(
     "netd-switch-vpn",
     NETD_SWITCH.level,
     NETD_SWITCH.level,
     0,
-    budget(0, 300, T1, 1),
+    budget(0, 220, T1, 1),
     How::Fixed,
     NET_T,
 );
@@ -587,7 +588,7 @@ pub const WGD_DATA: Row = row(
     44,
     44,
     0,
-    budget(0, 220, T1, 1),
+    budget(0, 300, T1, 1),
     How::Fixed,
     NET_T,
 );
