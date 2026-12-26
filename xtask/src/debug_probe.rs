@@ -492,6 +492,7 @@ fn two_debuggers(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> 
         client.dir.join("stands-first"),
         client.dir.join("stands-second"),
     ];
+    unused(&[&marks[0], &marks[1]])?;
     let mut sessions = Vec::new();
     for (i, pid) in pids.iter().enumerate() {
         let body = format!(
@@ -974,6 +975,7 @@ fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
     let mark = client.dir.join("standing");
     let killed = client.dir.join("killed");
+    unused(&[&mark, &killed])?;
     let script = format!(
         "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
          file {}\ntarget remote | {}\nset language c\ninfo threads\nbreak short_step\n\
@@ -1044,6 +1046,15 @@ fn entry_of(file: &Path) -> Result<u64, String> {
 }
 
 /// Waits until `gdb` has made the file `mark`.
+/// Refuses marks a session is about to wait for that are there already: a run
+/// in the directory of an earlier one is no evidence.
+fn unused(marks: &[&Path]) -> Result<(), String> {
+    match marks.iter().find(|mark| mark.exists()) {
+        Some(mark) => Err(format!("{} is left from an earlier run", mark.display())),
+        None => Ok(()),
+    }
+}
+
 fn stands(gdb: &mut Gdb, mark: &Path) -> Result<(), String> {
     let until = Instant::now() + SESSION_WITHIN;
     while !mark.exists() {
