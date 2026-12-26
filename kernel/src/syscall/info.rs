@@ -107,14 +107,14 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
 /// DEBUG_EVENT: x2 reserved; the session's event and state.
 fn debug_event(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[2])?;
-    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
     Ok(Values::new(&crate::debug::event(s).to_words()))
 }
 
 /// DEBUG_THREAD: the thread of the debugged process with the smallest number
 /// past x2. O(1): the list of threads has at most abi::MAX_THREADS.
 fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
-    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
     let target = crate::debug::target(s);
     let Some((n, t)) = process::next_thread(target, a[2]) else {
         return Ok(Values::new(&[0; 6]));
@@ -133,7 +133,7 @@ fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 /// DEBUG_MAPPING: the first mapping of the debugged process that ends past
 /// x2. O(1): the table has abi::MAX_MAPPINGS entries.
 fn debug_mapping(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
-    let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
+    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
     let found = process::next_mapping(crate::debug::target(s), a[2]);
     let words = found.map_or([0; 6], |(start, pages, access, object)| {
         let kind = if memory::is_window(object) || memory::is_write_combined(object) {
