@@ -19226,9 +19226,9 @@ const SOUND_PAIRS: qemu::Stage<'static> = qemu::Stage {
     until: IDLE_PAIRS_DONE,
     within: Duration::from_secs(60),
 };
-/// The whole test init of a sound probe kernel that must come through the pairs: 20 to 30 s on a
-/// quiet host, and more than 60 s on one that lowers its clock. The limit of the pairs finds the
-/// hang, so this one leaves a slow host room.
+/// The whole test init of a probe kernel that runs the pairs: 20 to 30 s on a quiet host, and more
+/// than 60 s on one that lowers its clock. The limit of the pairs finds the hang, so this one leaves
+/// a slow host room.
 const PAIRS_BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 /// The limit of the whole test init on several CPUs, a guard against a hang: 35 to 51 s on a
 /// runner of ci, and past 60 s there on a slow one.
@@ -19406,7 +19406,12 @@ fn idle_probe_run(variant: Variant) -> Result<qemu::Outcome, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
     cmd.args(["-smp", &SMP_CPUS.to_string()]);
     cmd.args(qemu::HEADLESS);
-    let o = qemu::run_until_staged(cmd, TEST_TIMEOUT, Some(IDLE_IRQ_DONE), Some(IDLE_PAIRS))?;
+    let o = qemu::run_until_staged(
+        cmd,
+        PAIRS_BOOT_TIMEOUT,
+        Some(IDLE_IRQ_DONE),
+        Some(IDLE_PAIRS),
+    )?;
     symbolize::backtrace(&o.lines, &a.elf);
     Ok(o)
 }

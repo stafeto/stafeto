@@ -106,17 +106,19 @@ pub fn ring(to: usize) {
     // the threads are visible to the poller that sees the bell.
     #[cfg(not(feature = "break-idle-bell"))]
     let old = IDLE[to].0.fetch_or(BELL, Ordering::Release);
-    // The deliberate break: the look at POLLING and the write of BELL are
-    // two steps, and the poller may leave and sleep between them.
+    // The deliberate break, once armed: the look at POLLING and the write of
+    // BELL are two steps, and the poller may leave and sleep between them.
     #[cfg(feature = "break-idle-bell")]
-    let old = {
+    let old = if probe::armed() {
         let old = IDLE[to].0.load(Ordering::Acquire);
-        if old & POLLING != 0 && probe::armed() {
+        if old & POLLING != 0 {
             let until = arch::timer::now() + 2 * arch::timer::frequency() / 1000;
             while arch::timer::now() < until {}
         }
         IDLE[to].0.fetch_or(BELL, Ordering::Release);
         old
+    } else {
+        IDLE[to].0.fetch_or(BELL, Ordering::Release)
     };
     let sgi = old & POLLING == 0;
     crate::stamps::sgi_sent(to, sgi);
