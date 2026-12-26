@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 65] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
     (
         "pci",
         "break-measure-console",
@@ -405,6 +405,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 65] = [
         "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
         "fails under break-smmu-ignore",
     ),
+    (
+        "proto-init",
+        "break-cwrelay-pause",
+        "relay::tests::the_pauses_before_the_next_try_for_the_user_data",
+        "assertion `left == right` failed",
+    ),
 ];
 
 pub(crate) fn ena_breaks() -> Result<(), String> {
@@ -416,6 +422,7 @@ pub(crate) fn ena_breaks() -> Result<(), String> {
         "virtio-net",
         "firmware-tree",
         "wgd",
+        "proto-init",
     ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
@@ -876,7 +883,7 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 8] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -906,6 +913,16 @@ const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
         "gdbstub",
         "break-gdbstub-entry-leaves",
         "tests::a_program_that_does_not_get_to_its_entry_says_why",
+    ),
+    (
+        "uart",
+        "break-uart-stream-repeats",
+        "output::tests::a_line_of_the_log_writes_no_byte_of_a_stream_twice",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-input-interrupted",
+        "tests::a_hand_over_that_a_signal_broke_off_is_made_again",
     ),
 ];
 

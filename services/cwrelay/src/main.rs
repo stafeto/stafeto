@@ -90,6 +90,12 @@ extern "C" fn relay_say(line: *const c_char) {
     );
 }
 
+/// The seconds before the next try for the user data after `tries` tries with no answer.
+#[unsafe(no_mangle)]
+extern "C" fn relay_config_pause(tries: c_uint) -> c_uint {
+    relay::config_pause_s(tries)
+}
+
 /// Takes the channel `traced` hands its batches on; 1 when init gave one, 0 when not.
 #[unsafe(no_mangle)]
 extern "C" fn relay_open() -> c_int {

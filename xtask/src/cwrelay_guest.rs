@@ -105,6 +105,9 @@ pub enum Kind {
     /// The console feed on, and the driver ends with a fault when a client writes the marker
     /// `crash-uart-2` (feature `restart-probe`): init starts it again.
     Restart,
+    /// `Restart` with init counting no restart on its status page (a deliberate break of the
+    /// check of that page).
+    BreakSilent,
 }
 
 impl Kind {
@@ -119,6 +122,7 @@ impl Kind {
             Kind::BreakDelta => "boot-cwrelay-delta.img",
             Kind::BreakSum => "boot-cwrelay-sum.img",
             Kind::Restart => "boot-cwrelay-restart.img",
+            Kind::BreakSilent => "boot-cwrelay-silent.img",
             Kind::BreakFloor => "boot-cwrelay-floor.img",
             Kind::BreakHog => "boot-cwrelay-hog.img",
             Kind::BreakFirst => "boot-cwrelay-limit.img",
@@ -127,7 +131,7 @@ impl Kind {
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 12]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 13]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -142,6 +146,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakHog,
             Kind::BreakFirst,
             Kind::Restart,
+            Kind::BreakSilent,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {
@@ -160,6 +165,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
                 Kind::Traced => &["live-ring", "table-net-relay-traced", "net-rc"],
+                Kind::BreakSilent => &["table-net-relay", "net-rc", "break-restart-silent"],
                 Kind::BreakFloor => &["table-net-relay", "net-rc", "break-cwrelay-floor"],
                 Kind::BreakHog => &["table-net-relay", "net-rc", "break-cwrelay-hog"],
             };
@@ -179,7 +185,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             if !matches!(kind, Kind::Plain | Kind::Early) {
                 crate::console_feed(&mut programs);
             }
-            if kind == Kind::Restart {
+            if matches!(kind, Kind::Restart | Kind::BreakSilent) {
                 for program in programs.iter_mut().filter(|p| p.0 == "uart") {
                     program.3 = &["mirror", "restart-probe"];
                 }
@@ -462,13 +468,14 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
-pub const PARTS: [&[&str]; 6] = [
+pub const PARTS: [&[&str]; 7] = [
     &["off", "binary", "early", "plain"],
     &["on"],
     &["slow", "ring", "poll"],
     &["restart", "load"],
     &["boot-log-break", "traced", "delta", "sum"],
     &["first"],
+    &["metrics"],
 ];
 
 /// The boots `boots` of the probe, a job of `ci`.
@@ -490,7 +497,7 @@ fn run(
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|first|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|first|boot-log-break|on|metrics|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -518,6 +525,9 @@ fn run(
     if wanted("on") {
         on(machine, k, e, &mirror()?)?;
     }
+    if wanted("metrics") {
+        system_figures(machine, k, e, &mirror()?)?;
+    }
     if wanted("slow") {
         slow_start(machine, k, e, &mirror()?, "slow")?;
     }
@@ -534,7 +544,8 @@ fn run(
         metrics::sum_break(machine, k, e, &of(Kind::BreakSum)?)?;
     }
     if wanted("restart") {
-        driver_restart(machine, k, e, &of(Kind::Restart)?)?;
+        driver_restart(machine, k, e, &of(Kind::Restart)?, false)?;
+        driver_restart(machine, k, e, &of(Kind::BreakSilent)?, true)?;
     }
     if wanted("load") {
         load::share(machine, k, e, &mirror()?)?;
@@ -910,6 +921,7 @@ fn driver_restart(
     kernel: &Path,
     elf: &Path,
     image: &Path,
+    silent: bool,
 ) -> Result<(), String> {
     let fake = Fake::start("restart", Some(USER_DATA_ON.as_bytes()))?;
     let mut run = boot(machine, kernel, image, &fake)?;
@@ -959,6 +971,23 @@ fn driver_restart(
             return Err(format!(
                 "after the restart the stream holds {interrupted} interruptions, {banners} banners and {boot_lines} lines of the boot log, 1 of each expected"
             ));
+        }
+        match (metrics::restarted(&fake, &mut run), silent) {
+            (Ok(()), false) => {
+                println!(
+                    "net-cwrelay: init's page counts one restart of the driver and no other ok"
+                )
+            }
+            (Err(why), true) if why.contains("uart restarted 0 times") => {
+                println!("net-cwrelay: the break break-restart-silent is caught: {why}");
+                return Ok(());
+            }
+            (Ok(()), true) => {
+                return Err(
+                    "the page counted the restart in the break break-restart-silent".into(),
+                );
+            }
+            (Err(why), _) => return Err(why),
         }
         println!(
             "net-cwrelay: a restart of the driver is told once, and the lines of the boot do not come again ok"
@@ -1136,6 +1165,34 @@ fn traced_run(
         Ok(())
     })();
     finish(run, elf, &fake, result, "traced")
+}
+
+/// The figures of the system in the metrics: a boot of its own, so that no one boot of a run
+/// holds all the waits for reports.
+fn system_figures(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let at = |what: &str| println!("net-cwrelay: {what} ok");
+    let fake = Fake::start("metrics", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        run.expect("# ", DIALOG_STEP)?;
+        // The markers of `capture` hold the shell variable `S`.
+        run.send("S=ok")?;
+        metrics::check(&mut run, &fake, &at)?;
+        metrics::no_partial(&fake, &mut run)?;
+        at("no request of the figures was taken in part");
+        Ok(())
+    })();
+    finish(run, elf, &fake, result, "metrics")
 }
 
 /// Boot 4: the block, the three kinds, the secrets, the dead endpoint.
@@ -1368,8 +1425,6 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
             .next()
             .unwrap_or("")
     ));
-
-    metrics::check(run, fake, &at)?;
 
     // The dead endpoint.
     let before = wait_stats(run, "two stat lines", STEP_WITHIN, |s| s.len() >= 2)?;

@@ -35,7 +35,7 @@ env:
   QEMU_VERSION: "11.1.2"
 
 # `build` builds once what the groups need and hands it over as an artifact of
-# the run (`ci-build-tree`, a tar compressed with zstd, kept 2 days), so that a
+# the run (`ci-build-tree`, a tar compressed with zstd, kept 1 day), so that a
 # rerun of failed jobs finds it whenever it still exists; the cache of the
 # build job, saved on main by build-cache.yml, speeds the build up. The jobs and steps of
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,
@@ -85,7 +85,14 @@ jobs:
         with:
           build-qemu: "true"
 
+      # The key of the tree (build-cache.yml saves under it), before anything is built.
+      - uses: ./.github/actions/tree-key
+        id: tree
+
+      # `ci3h-` caches hold trees that another run handed over (build-cache.yml): a request and
+      # the merge queue take them, a release and every other run do not.
       - name: Restore caches
+        id: cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -95,8 +102,30 @@ jobs:
             target
           key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
           restore-keys: |
+            ${{ steps.tree.outputs.key }}
+            ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-{0}', steps.tree.outputs.key) || '' }}
             ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
+            ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-ci3-{0}-{1}-', runner.arch, hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py')) || '' }}
+            ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-ci3-{0}-', runner.arch) || '' }}
             ci3-${{ runner.arch }}-
+
+      # A request that moves a pin may have built its tree already, by a dispatched run of
+      # build-cache.yml on its branch: a merge batch takes it in place of building it again.
+      - name: Look for a tree handed over
+        id: handed
+        if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-batch-'))) && steps.cache.outputs.cache-matched-key != steps.tree.outputs.key && steps.cache.outputs.cache-matched-key != format('ci3h-{0}', steps.tree.outputs.key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.tree.outputs.key }}
+        run: python3 tools/handed-tree.py --key "$KEY" --from dispatch --dir "$RUNNER_TEMP/handed"
+
+      # The restored tree goes first: the runner has no room for both.
+      - name: Unpack the tree handed over
+        if: steps.handed.outputs.found == 'true'
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/target"
+          tar -I zstd -xf "$RUNNER_TEMP/handed/build.tar.zst" -C /
+          rm -rf "$RUNNER_TEMP/handed"
 
       - name: Install the pinned toolchain
         run: rustup toolchain install
@@ -106,7 +135,7 @@ jobs:
       - name: Fetch locked workspace dependencies for all targets
         run: cargo fetch --locked
 
-      # The tier: a pull request is the short tier (a draft: host only, the label `full-ci`: every
+      # The tier: a pull request is the short tier (a draft: host and the new jobs, the label `full-ci`: every
       # group); a merge batch and the merge queue run every group and narrow the breaks only; every
       # other event (the nightly run, a release branch) is full. A change that cannot be read (a
       # base that is not fetched) runs everything.
@@ -127,10 +156,13 @@ jobs:
             if [ "$DRAFT" = true ]; then mode=--draft; fi
             if [ "$FULL_CI_LABEL" = true ]; then mode=--groups-full; fi
           fi
-          if [ "$mode" = --full ] || [ "$mode" = --draft ]; then
-            cargo xtask ci-scope $mode
+          # A draft reads the base too: a job that is new in tests/ci/full-run.txt runs in it.
+          if [ "$mode" = --full ]; then
+            cargo xtask ci-scope --full
           elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
             cargo xtask ci-scope $mode --base "$BASE_SHA"
+          elif [ "$mode" = --draft ]; then
+            cargo xtask ci-scope --draft
           else
             cargo xtask ci-scope --full
           fi
@@ -138,39 +170,9 @@ jobs:
       - name: cargo xtask ci --group build
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
 
-      # The same paths as the cache, the members relative to the root of the
-      # file system so that the groups unpack them in place. The tar keeps
-      # the times, modes and links that Cargo and the build scripts judge by;
-      # the archive is compressed once here and stored as is.
+      # The same paths as the cache (.github/actions/fetch-build/pack.sh).
       - name: Pack the build for the groups
-        run: |
-          mkdir -p "$RUNNER_TEMP/ci-build-tree"
-          # The registry cache stays in: without the .crate files Cargo downloads
-          # every crate again in every job.
-          # A tree that this run did not make (no git dependency, so no
-          # ~/.cargo/git) is left out: tar fails on a missing member.
-          members=()
-          for tree in "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.rustup/toolchains" "$GITHUB_WORKSPACE/target"; do
-            if [ -e "$tree" ]; then
-              du -sh "$tree"
-              members+=("${tree#/}")
-            fi
-          done
-          du -sh "$GITHUB_WORKSPACE"/target/* || true
-          # Left out, about 0.8 GB of the 2.4 GB of the archive: the sources of dEQP (the lists
-          # of its cases stay), the source archives whose builds are stamped (a build whose stamp
-          # is stale downloads its own again and checks the digest) and the toolchain `stable` that
-          # the image of the runner already holds. The archive of Mesa stays in: a test of the
-          # tools applies the patches to it.
-          tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" \
-            --exclude='*/.rustup/toolchains/stable-*' \
-            --exclude='*/target/deqp-src/cts' \
-            --exclude='*/target/libcxx-src/*.tar.xz' \
-            --exclude='*/target/lvgl-src/*.tar.gz' \
-            --exclude='*/target/openssl/*.tar.gz' \
-            -C / "${members[@]}"
-          ls -l "$RUNNER_TEMP/ci-build-tree"
-          du -sh "$RUNNER_TEMP/ci-build-tree/build.tar.zst"
+        run: .github/actions/fetch-build/pack.sh "$RUNNER_TEMP/ci-build-tree"
 
       - name: Hand the build to the groups
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -178,9 +180,24 @@ jobs:
           name: ci-build-tree
           path: ${{ runner.temp }}/ci-build-tree/build.tar.zst
           compression-level: 0
-          retention-days: 2
+          retention-days: 1
           overwrite: true
           if-no-files-found: error
+
+      # The marker by which build-cache.yml on main finds this tree once the batch is merged.
+      - name: Name the key of the tree
+        env:
+          KEY: ${{ steps.tree.outputs.key }}
+        run: echo "$KEY" > "$RUNNER_TEMP/tree-key"
+
+      - name: Mark the tree with its key
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-tree-key.${{ steps.tree.outputs.key }}
+          path: ${{ runner.temp }}/tree-key
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Collect logs
         if: failure()

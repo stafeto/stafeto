@@ -278,7 +278,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # __stafeto_static_tls_two and the TLS modules of dl_iterate_phdr (#1080); branch loader-tls.
 # The two lines merged; tagged pin-c43353cc.
 # sem_post on a named semaphore takes no lock (#1217); tagged pin-c11ff7b1.
-COMMIT = "c11ff7b1818c0bb3be47f8fd0284c189c5098d53"
+# No thread in the section of the table of threads waits for a lock of a thread outside one (#1421);
+# tagged pin-8a250db1.
+COMMIT = "8a250db192cdae373f2dd54594bfddb3951a757b"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
@@ -331,12 +333,13 @@ def output(*args, cwd=None, env=None) -> str:
 
 def clean_env() -> dict:
     """The environment without what the cargo that runs xtask set: the
-    workspace's toolchain and flags must not reach relibc's build."""
+    workspace's toolchain and flags must not reach relibc's build. `CARGO_PROFILE_*` goes too:
+    the stamp does not see it, so relibc comes from the profile of its source tree alone."""
     env = dict(os.environ)
     for name in list(env):
         if name in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTDOC", "RUSTFLAGS",
                     "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR",
-                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith("CARGO_PKG_"):
+                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith(("CARGO_PKG_", "CARGO_PROFILE_")):
             del env[name]
     return env
 
