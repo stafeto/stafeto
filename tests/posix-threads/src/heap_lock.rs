@@ -187,16 +187,10 @@ static DEFERRED_DONE: AtomicUsize = AtomicUsize::new(0);
 /// The waits a waiter for a lock may start: the one before the request of
 /// the signal, the one the request ends, the one that sleeps to the wake.
 const DEFERRED_WAITS: usize = 8;
-const SPINNING: usize = 1000;
 
 fn count_waits() {
     if ffi::pthread_self() as usize == WAITER.load(Ordering::SeqCst) {
-        let waits = WAITS.fetch_add(1, Ordering::SeqCst) + 1;
-        // Here, since a waiter that spins may keep the holder off the CPU
-        // and no later line would come.
-        if waits == SPINNING {
-            rt::println!("heap-lock-probe: FAIL the waiter with deferred entries spins");
-        }
+        WAITS.fetch_add(1, Ordering::SeqCst);
     }
 }
 

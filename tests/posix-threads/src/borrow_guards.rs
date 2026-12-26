@@ -31,6 +31,9 @@ unsafe extern "C" fn dispatch() {
 }
 fn simple() -> bool {
     let gate = sys::channel_create(10).unwrap();
+    // Before the deferrals: a sleep under them with a requested entry spins.
+    // The places are main's and this thread's.
+    let _ = settled(2);
     let outer = upcall::defer_entries().unwrap();
     let inner = upcall::defer_entries().unwrap();
     poke();
@@ -43,14 +46,12 @@ fn simple() -> bool {
     }
     let process =
         Handle::<rt::handle::Process>::borrowed(rt::abi::Handle(PROCESS.load(Ordering::Acquire)));
-    let _ = settle();
     let handles = sys::process_handles(&process).unwrap().live;
     let moved = sys::channel_create(10).unwrap();
     match sys::send_handles(&gate, b"not queued", [moved.erase()]) {
         Err(refused) if refused.error == Error::Interrupted && refused.back.is_none() => (),
         _ => return failed(341),
     }
-    let _ = settle();
     if sys::process_handles(&process).unwrap().live != handles
         || sys::send(&gate, b"inline") != Err(Error::Interrupted)
         || sys::send(&gate, &[0x55; 80]) != Err(Error::Interrupted)

@@ -56,7 +56,7 @@ posix-abi = { path = "../../lib/posix-abi", optional = true }
 proto-fs = { path = "../../proto/fs", optional = true }
 proto-init = { path = "../../proto/init", optional = true }
 proto-wire = { path = "../../proto/wire", optional = true }
-rt = { path = "../../lib/rt" }
+rt = { path = "../../lib/rt", features = ["check-retries"] }
 proto-process = { path = "../../proto/process", optional = true }
 proto-loader = { path = "../../proto/loader", optional = true }
 posix-fs = { path = "../../lib/posix-fs", optional = true }

@@ -7676,8 +7676,8 @@ fn posix_thread_lock_hook_break() -> Result<(), String> {
 }
 
 /// The second boot of the probe of the threads with `break-lock-wait-spin`:
-/// the waiter for the files' lock with deferred entries must say that it
-/// spins.
+/// the waiter for the files' lock with deferred entries spins, and the check
+/// of rt (`check-retries`) must stop it.
 fn posix_thread_lock_wait_break() -> Result<(), String> {
     let image = build_boot_image(
         "boot-posix-threads-lock-wait-break.img",
@@ -7688,7 +7688,7 @@ fn posix_thread_lock_wait_break() -> Result<(), String> {
     run_until(
         cmd,
         boot_timeout(),
-        Some("heap-lock-probe: FAIL the waiter with deferred entries spins"),
+        Some("a call was asked again 1000 times under deferred entries"),
         &kernel.elf,
     )
     .map_err(|why| format!("posix-threads-break-lock-wait: not caught: {why}"))?;

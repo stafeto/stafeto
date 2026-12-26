@@ -38,7 +38,7 @@ posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-fs = { path = "../../lib/posix-fs" }
 posix-crt = { path = "../../lib/posix-crt" }
 libc-ffi = { path = "../libc-ffi" }
-rt = { path = "../../lib/rt", features = ["count-calls"] }
+rt = { path = "../../lib/rt", features = ["count-calls", "check-retries"] }
 posix-sync = { path = "../../lib/posix-sync" }
 posix-clock = { path = "../../lib/posix-clock" }
 posix-thread = { path = "../../lib/posix-thread" }

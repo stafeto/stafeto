@@ -397,6 +397,8 @@ pub fn defer_entries() -> Result<DeferredEntry, Error> {
 impl Drop for DeferredEntry {
     fn drop(&mut self) {
         control(UpcallControl::Resume).expect("balanced current-thread entry deferral");
+        #[cfg(feature = "check-retries")]
+        crate::retries::resumed();
     }
 }
 
