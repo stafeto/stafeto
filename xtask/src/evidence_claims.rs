@@ -536,6 +536,26 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 ),
             },
             Record {
+                what: "S5x, target in WFI, GICv3 runs 1 and 2 / GICv2, at 826176301",
+                value: "215 and 193 (limit 219) / 371 ticks",
+                date: Some("2026-12-26"),
+                machine: "HVF on an M4 host, 4 CPUs (virtualized)",
+                from: From::Doc(
+                    "docs/smp.md",
+                    "| S5x, target in WFI, 26 December | 215 ticks | 193 ticks | 219 ticks | 371 ticks |",
+                ),
+            },
+            Record {
+                what: "S5x, target behind a lower thread, GICv3 runs 1 and 2 / GICv2, at 826176301",
+                value: "63 and 54 (limit 61) / 254 ticks",
+                date: Some("2026-12-26"),
+                machine: "HVF on an M4 host, 4 CPUs (virtualized)",
+                from: From::Doc(
+                    "docs/smp.md",
+                    "| S5x, target behind a lower thread, 26 December | 63 ticks | 54 ticks | 61 ticks | 254 ticks |",
+                ),
+            },
+            Record {
                 what: "call to a service on another CPU",
                 value: "217 / 492 ticks",
                 date: Some("2026-12-25"),

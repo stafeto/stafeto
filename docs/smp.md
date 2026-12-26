@@ -225,6 +225,13 @@ Measured on 25 December 2026 at commit 40066cfdf with `cargo xtask smp-measure h
 | local call under the storm | 102 ticks | 116 ticks |
 | wait for `OBJ`, share of kernel time under the storm, 2 / 4 CPUs | 12.5 % / 53.0 % | 13.8 % / 50.3 % |
 
+The two S5x rows again on 26 December 2026, at commit 826176301, with `cargo xtask s5x-hvf` on a host with no other build or guest. The gate takes a run in which both rows are under their limits; on GICv3 the first run had the lower row at 63 ticks against 61, the second passed. GICv2 has no limit and one run.
+
+| Row | GICv3, run 1 | GICv3, run 2 | GICv3 limit | GICv2 |
+| --- | --- | --- | --- | --- |
+| S5x, target in WFI, 26 December | 215 ticks | 193 ticks | 219 ticks | 371 ticks |
+| S5x, target behind a lower thread, 26 December | 63 ticks | 54 ticks | 61 ticks | 254 ticks |
+
 The figures of the last row that stood here before (23.2 % on 4 CPUs) and the shares the console reports of EC2 printed for #1283, were too low: the counters took the sleep of an idle CPU for kernel time (#1332).
 
 ## What the storm says about `OBJ`
