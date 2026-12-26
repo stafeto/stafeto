@@ -639,6 +639,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a reply between the halves that takes the level of a waiting receiver",
         ),
         (
+            Variant::UnboostKeepsClientTest,
+            "a_receive_ends_the_level_of_a_sender_that_is_gone",
+            "a receive that leaves the level of a sender that is gone",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",

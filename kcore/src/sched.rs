@@ -1416,7 +1416,9 @@ impl<T: Schedulable> Scheduler<T> {
         let level = unsafe {
             let n = node(t);
             n.boost = 0;
-            n.client = 0;
+            if !cfg!(feature = "break-unboost-keeps-client") {
+                n.client = 0;
+            }
             n.effective()
         };
         // SAFETY: the caller's promise.

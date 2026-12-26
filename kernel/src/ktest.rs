@@ -1211,6 +1211,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder,
     ),
     (
+        "a_receive_ends_the_level_of_a_sender_that_is_gone",
+        calls::a_receive_ends_the_level_of_a_sender_that_is_gone,
+    ),
+    (
         "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
         calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
     ),

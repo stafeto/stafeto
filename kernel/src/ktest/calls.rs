@@ -15999,6 +15999,41 @@ pub fn a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender(
     })
 }
 
+/// The level a queued sender left stays when the sender goes, and the next
+/// `receive` of the holder ends it, also one that finds nothing.
+pub fn a_receive_ends_the_level_of_a_sender_that_is_gone(_: &Boot) -> Result<(), &'static str> {
+    // The notification's level is under the sender's, which therefore runs
+    // and sends while the holder works at it.
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        h.reply()?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        // SAFETY: the test holds the thread, and its reference goes here.
+        unsafe {
+            sched::exit(t2, CAUSE);
+            thread::release(t2, CAUSE);
+        }
+        others[0] = None;
+        cleanup::drain();
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out did not take the level of the sender that is gone",
+        )?;
+        check(
+            channel::receive(h.r, h.channel, false) == Err(Error::WouldBlock),
+            "the receive found something in the channel",
+        )?;
+        check(
+            level_of(h.r) == 1,
+            "a receive did not end the level of the sender that is gone",
+        )
+    })
+}
+
 /// The reply of the first half of `reply_receive` ends the boost while a
 /// sender at 40 queues and the holder still has its budget: the holder takes
 /// that level when its budget ends between the halves.

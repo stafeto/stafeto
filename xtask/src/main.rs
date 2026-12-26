@@ -2648,6 +2648,9 @@ enum Variant {
     /// receive (`break-relift-receiver`): the kernel test of a service of two
     /// threads must catch it.
     ReliftReceiverTest,
+    /// An unboost that leaves the client's level (`break-unboost-keeps-client`):
+    /// the kernel test of a receive after the sender went must catch it.
+    UnboostKeepsClientTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2757,7 +2760,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 215] = [
+    const ALL: [Variant; 216] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2940,6 +2943,7 @@ impl Variant {
         Variant::QueueExpectDemotedOnlyTest,
         Variant::OweNoPayerTest,
         Variant::ReliftReceiverTest,
+        Variant::UnboostKeepsClientTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3137,6 +3141,7 @@ impl Variant {
             Variant::QueueExpectDemotedOnlyTest => Some("ktest,break-queue-expect-demoted-only"),
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
             Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
+            Variant::UnboostKeepsClientTest => Some("ktest,break-unboost-keeps-client"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3352,6 +3357,7 @@ impl Variant {
             Variant::QueueExpectDemotedOnlyTest => "stafeto-ktest-queue-expect-demoted-only",
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
             Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
+            Variant::UnboostKeepsClientTest => "stafeto-ktest-unboost-keeps-client",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
