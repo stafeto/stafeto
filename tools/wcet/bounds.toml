@@ -2016,32 +2016,32 @@ obj = "yes"
 [[open]]
 function = "kernel::channel::message::send"
 key = "ad2f324c9655c940a28f8fb7fa7eeaee"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:326 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:326"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:338 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:338"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "2e719ee8a400cbb8ecee97ef2dd71b7f"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:326 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:326"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:338 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:338"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "ad2f324c9655c940a28f8fb7fa7eeaee:2"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:332 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:332"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:344 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:344"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "2e719ee8a400cbb8ecee97ef2dd71b7f:2"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:332 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:332"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:344 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:344"
 path = "Send (4)"
 obj = "yes"
 

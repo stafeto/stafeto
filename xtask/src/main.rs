@@ -2718,6 +2718,18 @@ enum Variant {
     /// The kernel tests with `break-payer-over-serving`: `a_queued_sender_leaves_the_server_of_the_holder_named` must
     /// catch it.
     PayerOverServingTest,
+    /// The kernel tests with `break-relift-under-notice`: `a_request_under_a_notification_leaves_its_level_to_the_holder` must
+    /// catch it.
+    ReliftUnderNoticeTest,
+    /// The kernel tests with `break-asker-no-payer`: `a_request_under_a_notification_leaves_its_level_to_the_holder` must
+    /// catch it.
+    AskerNoPayerTest,
+    /// The kernel tests with `break-asker-not-next`: `a_request_left_behind_a_served_one_gives_its_level` must
+    /// catch it.
+    AskerNotNextTest,
+    /// The kernel tests with `break-pass-payer-no-asker`: `a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender` must
+    /// catch it.
+    PassPayerNoAskerTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2827,7 +2839,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 229] = [
+    const ALL: [Variant; 233] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3024,6 +3036,10 @@ impl Variant {
         Variant::PayerNotPassedTest,
         Variant::RequestHolderNoPayerTest,
         Variant::PayerOverServingTest,
+        Variant::ReliftUnderNoticeTest,
+        Variant::AskerNoPayerTest,
+        Variant::AskerNotNextTest,
+        Variant::PassPayerNoAskerTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3233,6 +3249,10 @@ impl Variant {
             Variant::PayerNotPassedTest => Some("ktest,break-payer-not-passed"),
             Variant::RequestHolderNoPayerTest => Some("ktest,break-request-holder-no-payer"),
             Variant::PayerOverServingTest => Some("ktest,break-payer-over-serving"),
+            Variant::ReliftUnderNoticeTest => Some("ktest,break-relift-under-notice"),
+            Variant::AskerNoPayerTest => Some("ktest,break-asker-no-payer"),
+            Variant::AskerNotNextTest => Some("ktest,break-asker-not-next"),
+            Variant::PassPayerNoAskerTest => Some("ktest,break-pass-payer-no-asker"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3460,6 +3480,10 @@ impl Variant {
             Variant::PayerNotPassedTest => "stafeto-ktest-payer-not-passed",
             Variant::RequestHolderNoPayerTest => "stafeto-ktest-request-holder-no-payer",
             Variant::PayerOverServingTest => "stafeto-ktest-payer-over-serving",
+            Variant::ReliftUnderNoticeTest => "stafeto-ktest-relift-under-notice",
+            Variant::AskerNoPayerTest => "stafeto-ktest-asker-no-payer",
+            Variant::AskerNotNextTest => "stafeto-ktest-asker-not-next",
+            Variant::PassPayerNoAskerTest => "stafeto-ktest-pass-payer-no-asker",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
