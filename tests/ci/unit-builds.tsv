@@ -202,7 +202,6 @@ build	40963e08b6d4	26
 build	40c8236f39cd	6
 build	416fc63ac00d	15
 build	419a3b62ebf0	7
-build	41ef7ca49d71	19
 build	4254340b9628	22
 build	42985d08f962	24
 build	42c85560af15	27
@@ -272,7 +271,6 @@ build	55bad516052a	25
 build	55bb1acedb4d	31
 build	55bd62a3620c	12
 build	568e8bf5c73d	29
-build	56cf3872bc15	17
 build	5757320d6b68	24
 build	57a438bc153a	27
 build	57ad88b615f7	25
@@ -304,7 +302,6 @@ build	62403f4aa330	7
 build	631900b476ba	3
 build	6327cc719640	31
 build	637bc98b5c53	34
-build	6396ee2712ea	8
 build	647409d20193	34
 build	64788685f327	14
 build	64f202098d03	23
@@ -323,7 +320,6 @@ build	698f18e93f0b	20
 build	69f231b5f8ae	28
 build	6a0517c8bc1a	8
 build	6a2b8570f4d0	12
-build	6a956bc65e7b	16
 build	6b0a768d9387	29
 build	6b533cc98839	7
 build	6b983356530d	23
@@ -348,7 +344,6 @@ build	71da707cd5a7	5
 build	7208ab0dfabf	5
 build	724ed342eee7	13
 build	725508ca1eab	19
-build	72d5a0e06476	5
 build	737efdec3783	3
 build	74371026119d	12
 build	743fbd002d4a	15
@@ -402,7 +397,6 @@ build	82b3aad899aa	12
 build	82c0cc9ff3f0	26
 build	82e2fdde6ff0	5
 build	8352dd3fbf7c	14
-build	8379f6b3d8fe	19
 build	848626a641a8	12
 build	852c444f8248	14
 build	856e29cd037e	14
@@ -446,13 +440,11 @@ build	926d28995670	39
 build	92abe37ee04a	24
 build	9311845f08e7	14
 build	9321cd75a828	3
-build	9335954768d2	8
 build	93c42f5ad60e	28
 build	93c8de71ac0d	14
 build	93e6e6cc0cce	12
 build	93f7fd282e4f	10
 build	949ca1078025	15
-build	961baf0f9b2a	17
 build	96dd74babac2	8
 build	96f72f079c7a	17
 build	96fa74f23e1c	5
@@ -573,7 +565,6 @@ build	bf7394e9d616	23
 build	bfb614fc28c3	10
 build	bff8034ef6ae	5
 build	c0321ed4cc46	5
-build	c06856e1e74f	5
 build	c077ec662777	5
 build	c0bf7294170b	29
 build	c0d39cd125dc	5
@@ -733,11 +724,9 @@ build	ff61ce38b85c	34
 build	ff9951dbacdc	8
 unit	4	532003fdffb1	ash
 unit	50	df7852c97fb1	ash-dialog
-unit	4	df7852c97fb1	ash-shell-exit
 unit	5	-	bad boot images
 unit	4	3d0830c58670,f40e10d3c8cb	bad tables
 unit	28	df7852c97fb1	bash-dialog
-unit	4	df7852c97fb1	bash-shell-exit
 unit	5	f80b222e443e	blk-faults
 unit	5	f80b222e443e	blk-probe
 unit	5	f80b222e443e	blk-probe GICv3
@@ -746,8 +735,6 @@ unit	4	-	boot 512M GICv2
 unit	4	-	boot 512M GICv3
 unit	4	-	boot EL2 GICv2
 unit	4	-	boot EL2 GICv3
-unit	4	-	budget-breaks host tests
-unit	4	-	budget-breaks host tests 2
 unit	8	1dfbd34645a8,4732f35bd848	budget-breaks journal
 unit	14	039e584c97fa,175716c78136,1e71024a4cbb,24d2fc806e4d,2de47f21dbf3,30dd2e96911f,3f5c4f40eb4c,46f7dbf9ce3f,4ff6a326cce7,532038595d43,9bc6f2d28d4f,ab26c604da24,bf7394e9d616,f04ea1b07bba	budget-breaks kernels
 unit	26	0ad0fd548498,1e900f28922e,23eb1967f390,28e69a423708,46e482b1bfe8,5757320d6b68,57ad88b615f7,5fad05ceb959,6dc4a6eb8f59,7617cfb7ad92,80a148d8d448,9d2b91325257,a093e29409f7,b03ea58909ed,b9d69b2c3a44,bcd017164c72,c0bf7294170b,d8f8049579b4,ec801f5eac7b	budget-breaks kernels 2
@@ -801,7 +788,6 @@ unit	14	261dfd585196	debug-probe lldb
 unit	16	261dfd585196	debug-probe refusals
 unit	38	261dfd585196	debug-probe session
 unit	37	261dfd585196	debug-probe start
-unit	4	261dfd585196	debug-serial
 unit	112	82b3aad899aa,93e6e6cc0cce,fb3caf5dfb27	deqp-smoke
 unit	38	43eed908e863,4c900ad5f393	desk-probe
 unit	5	87e619d18c86	desk-probe --api
@@ -854,7 +840,6 @@ unit	7	-	init tests 2G icount
 unit	7	-	init tests 512M icount
 unit	8	198c9b376ff1,49bdeeccbd0b,cb5a6638378c	init-wait
 unit	26	2b05b76ecc5c,e0328d20bc70	input-probe
-unit	4	-	its breaks
 unit	8	06fee63c1f9f,25a00546cf26,f8a4ecb443b3	its drop
 unit	6	2614380ade71,d00463809c45	its int
 unit	5	5eb5476d8e74,822f668b0869	its lpis
@@ -984,17 +969,11 @@ unit	43	5491f31e9dc0,e219cf65bdc3,f37d926d0fbd	net-try walk
 unit	23	35dfce74d539,9c0ec518a27e	net-vpn-data a
 unit	13	35dfce74d539,9c0ec518a27e	net-vpn-data b
 unit	155	8d928696d5a2,9c0ec518a27e	net-vpn-data break
-unit	4	5b1dc20cd7a5,8379f6b3d8fe,9335954768d2	net-wgd
-unit	4	5b1dc20cd7a5,9335954768d2,c06856e1e74f	net-wgd break
-unit	4	5b1dc20cd7a5,72d5a0e06476,961baf0f9b2a	net-wgd break-join
-unit	4	56cf3872bc15,5b1dc20cd7a5,9335954768d2	net-wgd break-methods
-unit	4	5b1dc20cd7a5,72d5a0e06476,8379f6b3d8fe	net-wgd ready
 unit	35	51503c0e6c8f	net-wget
 unit	4	b9be64cc71e9	never-policy
 unit	94	33de0b6bc324	never-policy breaks
 unit	31	0bac7b278ac7	nginx-probe cache
 unit	33	4f5822fb0a1f	nginx-probe cache break
-unit	4	3d0830c58670,4742df7cc2b2,4c2b30d459e7,b93671eb081e,e6fa6aa08e0b,f40e10d3c8cb,fe179851df7a	no u128 division
 unit	34	06fee63c1f9f,5491f31e9dc0,6b0a768d9387,a2ada99e09d6	nvme-persist
 unit	23	5491f31e9dc0,6b0a768d9387,746eb32f1a7f	nvme-persist breaks
 unit	38	1b1fb368d4df,5491f31e9dc0	nvme-persist key
@@ -1007,8 +986,6 @@ unit	11	05440b835191,5491f31e9dc0,b503cd10d079	nvme-persist stop-handlers breaks
 unit	36	5491f31e9dc0,7b6d055d0023	nvme-persist upgrade
 unit	4	-	panic log
 unit	10	2d9f70d2d250,5b60dabb1e29,ccf51802f46d	pc-breaks
-unit	4	-	pc-identity
-unit	4	6396ee2712ea	pc-identity break
 unit	7	2d9f70d2d250,bfb614fc28c3	pc-profile
 unit	4	d5ac4c6ce049	pci-walk
 unit	35	807fed6fd5a3,8ab1f3625ab9	pi5 ssh
@@ -1118,7 +1095,6 @@ unit	7	-	service tests 512M
 unit	7	-	service tests GICv3
 unit	5	-	service-budget
 unit	5	a1833fe8d27f	shell level
-unit	4	-	shipping init
 unit	33	068f34adf96a,2f5ff7c4b39c,7c16d391350d	smp 32 CPUs
 unit	4	e89dc2de2c45	smp 4 CPU_ON refused
 unit	4	-	smp 4 EL2 GICv2
@@ -1142,22 +1118,18 @@ unit	4	e7a6deccf125	stack overflow
 unit	21	13f8d6e362f0,2acaaf444312,2dfa23192c36,2f52675cf0e3,3ae2cf45f2bf,3eac755e42ac,3ef72367143b,6b0a768d9387,8d447ddfb4cd,96dd74babac2,9d86df60deeb,c227e27e7dba,c96a2ed4b3c1,de6f43936da6,ff9951dbacdc	store-crash
 unit	18	1588b38e8da6,3ef72367143b,6b0a768d9387	store-probe
 unit	23	14bb8f21e5b2,6b0a768d9387	store-probe steps
-unit	4	3d0830c58670,4742df7cc2b2,4c2b30d459e7,b93671eb081e,e6fa6aa08e0b,f40e10d3c8cb,fe179851df7a	strict panic
 unit	4	ac38a542698a	suspend continuation
 unit	64	0379febe7ffa	svc-break-start-watch
 unit	24	8d3653e14fe1	switch-probe
 unit	418	b9d8df0b22f5	switch-response break-rest-load
-unit	4	-	test build symbols
 unit	4	473a39984cfa	trace dialog 512M
 unit	6	71da707cd5a7,787feacc22cb	tty
 unit	14	712655b8714b	users
 unit	7	0bae0cb44c0e	vi-dialog
-unit	4	41ef7ca49d71,61d171440cbb,9c0ec518a27e	vpn image plan
 unit	23	44fc4405195d,61d171440cbb,698f18e93f0b,96fa74f23e1c	vpn writes
 unit	27	44fc4405195d,698f18e93f0b,96fa74f23e1c,a9a91cd2b610	vpn writes break
 unit	46	7dd4c17c292b,9c0ec518a27e	vpn-data break kill
 unit	78	1927cb463a5f,35dfce74d539,3ccaa370e4e9,9c0ec518a27e	vpn-data c
-unit	4	5b1dc20cd7a5,6a956bc65e7b,9335954768d2	vpn-key break
 unit	160	263049e203c8,278f1c2939e6,748bb4b67de0,9a6abd9163d8,b2c1bd67e056,b7023f70c205,bdb5cafe6137,ce0252549774,db52db0f7743	watchdog breaks
 unit	73	003ad91f03e9,033013a42870,15568816c3b9,3d88113574e3,4df22a729da5,6d54e4c883ad,7df4a42dc56f,882551280c96,9ed4785d06c0,b15a608e59a6,b7023f70c205,c0321ed4cc46,dc589294c9af,e20ba976e593,e8fbd841f223	watchdog breaks kernel
 unit	116	1ec49d5227f5,2684bcbc8a35,341bd3f3ae4d,3d88113574e3,4df22a729da5,5491f31e9dc0,775e0cd4dddc,8995247b0d34,8b1c2da4f74c,9321cd75a828,97a9383925d4,b7023f70c205,db52db0f7743,ff001466af9f	watchdog probe

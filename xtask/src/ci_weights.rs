@@ -56,7 +56,7 @@ impl RunBuilds {
     /// lines together, before the line that names it.
     fn collect(&mut self, log: &str) {
         let mut inside = false;
-        let mut guests = 0.0;
+        let mut guests = None;
         let mut builds = BTreeSet::new();
         for line in log.lines() {
             if line.contains("== step: share probes") {
@@ -78,22 +78,26 @@ impl RunBuilds {
                     builds.insert(name);
                 }
             } else if let Some((_, row)) = line.split_once("== qemu: wall ") {
-                guests += row
-                    .split_once(" s")
-                    .and_then(|(s, _)| s.parse::<f64>().ok())
-                    .unwrap_or(0.0);
+                if let Some((s, _)) = row.split_once(" s")
+                    && let Ok(s) = s.parse::<f64>()
+                {
+                    *guests.get_or_insert(0.0) += s;
+                }
             } else if let Some((_, row)) = line.split_once("== ok: ") {
                 if let Some((name, _)) = row.rsplit_once(" (")
                     && !name.starts_with("cargo of ")
                 {
                     let needs = std::mem::take(&mut builds);
-                    self.units
-                        .insert(name.to_owned(), (guests + AROUND_SECONDS, needs));
-                    guests = 0.0;
+                    // With no line of a guest the rest of the probe's time is unknown (host
+                    // tests, a guest whose time is not printed): it keeps its whole time.
+                    if let Some(guests) = guests.take() {
+                        self.units
+                            .insert(name.to_owned(), (guests + AROUND_SECONDS, needs));
+                    }
                 }
             } else if line.contains("== FAILED: ") || line.contains("== deferred: ") {
                 builds.clear();
-                guests = 0.0;
+                guests = None;
             }
         }
     }
@@ -417,6 +421,8 @@ T == cargo: 0.2 s: build --package handed
 T == qemu: wall 5.0 s cpu 4.0 s
 T == qemu: wall 6.0 s cpu 4.0 s
 T == ok: posix-threads (41.0 s) [1/2]
+T == cargo: 3.0 s: build --package host
+T == ok: kept (100.0 s) [2/2]
 T == step ok: share probes (41 s)
 ";
         let mut run = RunBuilds::default();
