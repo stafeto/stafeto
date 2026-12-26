@@ -490,8 +490,8 @@ struct Feed {
     label: u64,
     timer: Handle<Timer>,
     _view: Handle<Channel>,
-    /// The feeds since every service started, which the probes of a hang and of a feed that
-    /// stops count.
+    /// The feeds since every service started, which the probe of a hang counts; the probe of
+    /// a feed that stops sets it at its last feed.
     ticks_up: u32,
 }
 
@@ -640,7 +640,12 @@ impl Init {
         if let Err(e) = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS)) {
             println!("init: the watchdog is not fed: {e:?}");
         }
-        if let Err(e) = sys::timer_set(&own.timer, now() + feed::INTERVAL_NS) {
+        let at = now();
+        let mut next = at + feed::INTERVAL_NS;
+        if cfg!(feature = "wdog-no-feed") && at < feed::LAST_FEED_AT_NS {
+            next = next.min(feed::LAST_FEED_AT_NS);
+        }
+        if let Err(e) = sys::timer_set(&own.timer, next) {
             println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
         }
     }
@@ -668,11 +673,11 @@ impl Init {
         if cfg!(feature = "wdog-no-feed")
             && let Some(f) = self.feed.as_mut()
         {
-            f.ticks_up += u32::from(up);
-            if f.ticks_up > 5 {
+            if f.ticks_up > 0 {
                 return;
             }
-            if f.ticks_up == 5 {
+            if up && now() >= feed::LAST_FEED_AT_NS {
+                f.ticks_up = 1;
                 let ms = now() / 1_000_000;
                 println!("init: the probe feeds the watchdog for the last time at {ms} ms");
             }

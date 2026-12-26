@@ -115,8 +115,8 @@ wdog-short = ["watchdog"]
 wdog-load = ["wdog-short"]
 wdog-hold-stop = ["wdog-short"]
 wdog-hang-loop = ["wdog-short"]
-# init stays alive and feeds no more, five feeds after every service started (xtask watchdog, and
-# a run on a board with the shipped period).
+# init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
+# run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]
 break-wdog-no-retry = []
 break-wdog-low-slot = ["wdog-load"]

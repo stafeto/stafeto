@@ -336,7 +336,8 @@ fn feed_stops(features: &[&'static str], off: bool) -> Result<(), String> {
     }
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let driven = (|| {
-        run.expect_line(LAST_FEED, |l| l.contains(LAST_FEED), WITHIN)?;
+        // The last feed comes at four periods of uptime (init::feed::LAST_FEED_AT_NS).
+        run.expect_line(LAST_FEED, |l| l.contains(LAST_FEED), BOOT)?;
         if off {
             // Twice the time the armed one is reset after: nothing comes.
             let _ = run.expect_line("a firing", |l| l.contains(FIRED), 2 * PAST_PERIOD);
