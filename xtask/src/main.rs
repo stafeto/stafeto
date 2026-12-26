@@ -2214,10 +2214,11 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// the port (spec 7.9): the child with no code of
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
-/// that faults and of a load through a device window on a hole. The child
+/// that faults, of a load through a device window on a hole and the two of
+/// `unaligned_load_in_a_device_window_faults`. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 13;
+const CHILD_FAULTS: usize = 15;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -2262,7 +2263,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 284;
+const INIT_TESTS: u32 = 286;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -7053,7 +7054,8 @@ fn write_elf_image(
         let why = |e: String| format!("{}: {e}", elf.display());
         disasm::erratum_835769(elf, &objdump)?;
         disasm::erratum_843419(elf)?;
-        if *file == "init" {
+        // The init service; the test images run another program under the same name.
+        if elf.file_name().is_some_and(|n| n == "init") {
             disasm::program_marker(elf, &objdump)?;
         }
         if let Some(stack) = static_stack(file) {
