@@ -51,6 +51,9 @@ const READ: u64 = 1024;
 /// What is compared first, and over a serial line the size of each piece of
 /// the samples of the code.
 const HEAD: usize = 1024;
+
+/// How much of the program's memory is read before it is compared.
+const PORTION: usize = 16 * 1024;
 const SAMPLE: usize = 256;
 const SAMPLES: usize = 16;
 
@@ -461,9 +464,14 @@ fn matches(stub: &mut Stub, image: &Image) -> Result<bool, String> {
         if size == 0 {
             continue;
         }
-        let device = stub.memory(image.address + at as u64, size)?;
-        if device.as_deref() != image.code.get(at..at + size) {
-            return Ok(false);
+        // In portions: a file of another build is refused at its first
+        // difference, with the rest of its code unread.
+        for from in (at..at + size).step_by(PORTION) {
+            let len = PORTION.min(at + size - from);
+            let device = stub.memory(image.address + from as u64, len)?;
+            if device.as_deref() != image.code.get(from..from + len) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -504,7 +512,10 @@ fn find(stub: &mut Stub, dir: &Path, name: &str) -> Result<Option<(PathBuf, Imag
             Some((image.symbols, exact, made, path, image))
         })
         .collect();
-    files.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
+    // Among files alike, the one nearer to the top: the build of the image
+    // lies above the copies that probes make.
+    let depth = |path: &Path| std::cmp::Reverse(path.components().count());
+    files.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, depth(&a.3), a.2)));
     // Copies of one build have the same code, which is compared once.
     let mut refused: Vec<(u64, Vec<u8>)> = Vec::new();
     for (_, _, _, path, image) in files {
