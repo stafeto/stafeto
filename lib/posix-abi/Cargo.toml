@@ -74,6 +74,9 @@ break-realtime-lazy = []
 # `mlockall` takes frames for the stack of a thread that was joined, and
 # `pthread_create` does not collect first (`cargo xtask relibc-threads breaks`).
 break-lock-ended-stack = []
+# A mapping that finds no room does not collect the ended threads and try again
+# (`cargo xtask relibc-threads breaks`).
+break-mmap-ended-stack = []
 # Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
 # asynchronous type that computes alone, as if its type were deferred.
 break-async-cancel = []

@@ -186,15 +186,27 @@ fn run(s: &Start) -> u64 {
             // SAFETY: the load is the fault the role exists for; its address
             // goes to mark FAULT_AT first.
             unsafe {
-                core::arch::asm!(
-                    "adr {t}, 2f",
-                    "str {t}, [{at}]",
-                    "2: ldr {t}, [{a}]",
-                    t = out(reg) _,
-                    at = in(reg) at,
-                    a = in(reg) a[0],
-                    options(nostack),
-                )
+                if a[1] == 4 {
+                    core::arch::asm!(
+                        "adr {t}, 2f",
+                        "str {t}, [{at}]",
+                        "2: ldr {t:w}, [{a}]",
+                        t = out(reg) _,
+                        at = in(reg) at,
+                        a = in(reg) a[0],
+                        options(nostack),
+                    )
+                } else {
+                    core::arch::asm!(
+                        "adr {t}, 2f",
+                        "str {t}, [{at}]",
+                        "2: ldr {t}, [{a}]",
+                        t = out(reg) _,
+                        at = in(reg) at,
+                        a = in(reg) a[0],
+                        options(nostack),
+                    )
+                }
             };
             NO_FAULT
         }
