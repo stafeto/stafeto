@@ -182,15 +182,21 @@ static void accounts(void) {
     times(&after);
     /* The child computed 50 ms in EL0, and started and ended in the kernel:
      * its user time is at least the 50 ms, and its system time (how much,
-     * the host decides) is counted apart from it, so that the two add up
-     * to the time of the children (a tick of 10 ms each way). */
+     * the host decides, a fraction of a tick on a fast one) is counted apart
+     * from it, in microseconds by getrusage and in ticks of 10 ms by times(). */
+    long long system_us = (children.ru_stime.tv_sec - none.ru_stime.tv_sec) * 1000000LL
+                          + children.ru_stime.tv_usec - none.ru_stime.tv_usec;
     long user = (long)(after.tms_cutime - before.tms_cutime);
     long system = (long)(after.tms_cstime - before.tms_cstime);
-    if (user < 4 || system < 1)
-        printf("posix-procs: accounts: the child ran 50 ms in EL0: cutime grew %ld ticks of 10 ms, cstime %ld\n",
-               user, system);
+    long long apart = system * 10000LL - system_us;
+    if (user < 4 || system_us <= 0 || apart > 10000 || apart < -10000)
+        printf("posix-procs: accounts: the child ran 50 ms in EL0: cutime grew %ld ticks of 10 ms, cstime %ld, "
+               "ru_stime %lld us\n",
+               user, system, system_us);
     expect("times() counts the child's user time (cutime grew at least 4 ticks of 10 ms)", user >= 4, 1);
-    expect("times() counts the child's system time apart (cstime grew)", system >= 1, 1);
+    expect("getrusage counts the child's system time apart (ru_stime grew)", system_us > 0, 1);
+    expect("times() counts the child's system time apart (cstime within a tick of ru_stime)",
+           apart <= 10000 && apart >= -10000, 1);
     long long counted = (long long)(user + system) * 10000;
     expect("times() splits the time of the children as getrusage counts it (within 3 ticks)",
            counted + 30000 >= children_after - children_before && counted <= children_after - children_before + 30000, 1);
