@@ -19429,127 +19429,181 @@ fn smp_asid(only: Option<&str>) -> Result<(), String> {
     if only == Some("probe") {
         return Ok(());
     }
-    // The words of the last column are the proof of a row that `ci` runs: only they catch the
-    // break, since a slow machine ends a run at its limit too. The rows of HVF, which no runner
-    // has, take any run that does not pass.
-    let breaks = [
+    // Each row is caught by its words alone (stafeto#1255): a slow machine ends a run at its
+    // limit, and under HVF one test fails with the sound kernel (qemu::HOLE_TEST).
+    let breaks: [(Variant, &qemu::Machine, &str, AsidProof); 6] = [
         (
             Variant::UnmapLocal,
             &qemu::VIRT,
             "unmap",
-            Some("TEST smp_unmap_reaches_a_thread_on_another_cpu FAIL"),
+            AsidProof::stop(&["TEST smp_unmap_reaches_a_thread_on_another_cpu FAIL"]),
         ),
         (
             Variant::AsidNoReserved,
             &qemu::HVF_V3,
             "reserved ASID",
-            None,
+            AsidProof::stop(&["released while free"]),
         ),
-        (Variant::AsidNoFlush, &qemu::HVF_V3, "deferred flush", None),
-        (Variant::AsidNoAside, &qemu::HVF_V3, "aside1is", None),
+        (
+            Variant::AsidNoFlush,
+            &qemu::HVF_V3,
+            "deferred flush",
+            AsidProof::pages(),
+        ),
+        (
+            Variant::AsidNoAside,
+            &qemu::HVF_V3,
+            "aside1is",
+            AsidProof::pages(),
+        ),
         (
             Variant::AsidEarly,
             &qemu::VIRT,
             "the period before aside1is",
-            Some("still holds the tables of a space whose ASID goes"),
+            AsidProof::stop(&[ASID_HELD]),
         ),
         (
             Variant::AsidEarly,
             &qemu::HVF_V3,
             "the period before aside1is",
-            None,
+            AsidProof::stop(&[ASID_HELD]),
         ),
     ];
     for (variant, m, what, proof) in breaks {
         if m.is_hvf() && hvf.is_err() {
             continue;
         }
-        smp_asid_break(variant, m, what, proof)?;
+        smp_asid_break(variant, m, what, &proof)?;
     }
     Ok(())
 }
 
+/// The words of the kernel that stops on tables a CPU still holds.
+const ASID_HELD: &str = "still holds the tables of a space whose ASID goes";
+
+/// What the run of a break of `smp_asid` has to say.
+struct AsidProof {
+    /// A line of the run that holds one of these catches the break.
+    words: &'static [&'static str],
+    /// The test the words come from, when a run may stop before its verdict and says nothing
+    /// then: without the deferred flush or `aside1is` init reads stale translations too, and
+    /// the kernel stops on the fault of init in some runs before the test ends.
+    test: Option<&'static str>,
+}
+
+/// What a run of a break of `smp_asid` shows.
+#[derive(Debug, PartialEq)]
+enum AsidRun {
+    /// The line with the words of the proof.
+    Caught(String),
+    /// The run ended before anything could say the words.
+    Again,
+    Missed,
+}
+
+impl AsidProof {
+    /// Words that no run stops short of: a test's line, or the kernel's as it stops.
+    fn stop(words: &'static [&'static str]) -> Self {
+        AsidProof { words, test: None }
+    }
+
+    /// The test of the pages of processes across generations, with each of its three reasons: a
+    /// child reads another one's page, or ends before it asks for its start data or some other
+    /// way on a stale translation of its own code.
+    fn pages() -> Self {
+        AsidProof {
+            words: &[
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID",
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL the child did not ask for its start data",
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a child of the ASID probe ended some other way",
+            ],
+            test: Some("smp_processes_keep_their_pages_across_asid_generations"),
+        }
+    }
+
+    fn judge(&self, lines: &[String]) -> AsidRun {
+        if let Some(line) = lines
+            .iter()
+            .find(|l| self.words.iter().any(|w| l.contains(w)))
+        {
+            return AsidRun::Caught(line.clone());
+        }
+        // The probe kernel that lets an ASID go while a CPU holds the tables stops at the first
+        // process that ends so, which may be before the probes began.
+        let reached = lines.iter().any(|l| l == "smp: the ASID probe starts")
+            || lines.iter().any(|l| l.contains(ASID_HELD))
+            || qemu::parse_report(lines).done.is_some();
+        let silent = self.test.is_some_and(|test| {
+            let line = format!("TEST {test} ");
+            !lines.iter().any(|l| l.starts_with(&line))
+        });
+        if !reached || silent {
+            AsidRun::Again
+        } else {
+            AsidRun::Missed
+        }
+    }
+}
+
 /// The test init on `m` with `variant`'s kernel, which has one deliberate
-/// break: Ok when a probe of SMP stage 5 fails or the kernel stops, Err when
-/// the run passes. A run that stops before the probes began (the flake of
-/// the stage 4 test of a boost under HVF, which stops the kernel in about one
-/// run in ten, also without the stage 5 change) says nothing and is repeated.
+/// break: Ok when a run says the words of `proof`, Err when a run ends
+/// without them after it could have said them. A run that stops earlier says
+/// nothing and is repeated: before the probes began (the flake of the stage 4
+/// test of a boost under HVF, which stops the kernel in about one run in ten,
+/// also without the stage 5 change), or before the verdict of the test of
+/// `proof`.
 fn smp_asid_break(
     variant: Variant,
     m: &qemu::Machine,
     what: &str,
-    proof: Option<&str>,
+    proof: &AsidProof,
 ) -> Result<(), String> {
     let a = build(variant)?;
     let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
-    let probes = [
-        "smp_processes_keep_their_pages_across_asid_generations",
-        "smp_unmap_reaches_a_thread_on_another_cpu",
-        "smp_asid_of_a_process_that_ended_is_clean_on_every_cpu",
-    ];
-    for _ in 0..SMP_ASID_TRIES {
+    for _ in 0..SMP_ASID_BREAK_TRIES {
         let mut cmd = qemu::command(m, &a.image, Some(&image));
         cmd.args(["-smp", &SMP_CPUS.to_string()]);
         cmd.args(qemu::HEADLESS);
-        let o = match proof {
+        let o = if m.is_hvf() {
+            run_until(cmd, TEST_TIMEOUT, None, &a.elf)?
+        } else {
             // The run ends at the line of the proof, so its limit only guards against a hang.
-            Some(words) => qemu::run_until_found(cmd, SMP_TEST_TIMEOUT, words, |_| false)?,
-            None => run_until(cmd, TEST_TIMEOUT, None, &a.elf)?,
+            qemu::run_until_found(cmd, SMP_TEST_TIMEOUT, proof.words[0], |_| false)?
         };
-        let r = qemu::parse_report(&o.lines);
-        let reached = o.lines.iter().any(|l| l == "smp: the ASID probe starts");
-        // The probe kernel that lets an ASID go while a CPU holds the tables
-        // stops at the first process that ends so, which may be before the
-        // probes began.
-        let held = o.lines.iter().any(|l| l.contains("still holds the tables"));
-        if r.done.is_none() && !reached && !held {
-            println!("smp asid: a run stopped before the probes began, again");
-            continue;
-        }
-        if let Some(words) = proof {
-            if o.lines.iter().any(|l| l.contains(words)) {
+        match proof.judge(&o.lines) {
+            AsidRun::Caught(line) => {
                 println!(
-                    "smp asid: the kernel without {what} is caught on {}: {words:?}",
+                    "smp asid: the kernel without {what} is caught on {}: {line:?}",
                     m.name
                 );
                 return Ok(());
             }
-            return Err(format!(
-                "no {words:?} from the kernel without {what} on {}: the run failed {:?}",
-                m.name, r.failed
-            ));
+            AsidRun::Again => {
+                println!("smp asid: a run stopped before its proof could come, again");
+            }
+            AsidRun::Missed => {
+                return Err(format!(
+                    "no {:?} from the kernel without {what} on {}: the run failed {:?}",
+                    proof.words,
+                    m.name,
+                    qemu::parse_report(&o.lines).failed
+                ));
+            }
         }
-        // A break shows as a failed probe, as another test that reads the
-        // wrong page, or as a kernel that stops once the probes began; the
-        // one test that fails under HVF without any break does not count.
-        let caught = r
-            .failed
-            .iter()
-            .any(|(name, _)| probes.contains(&name.as_str()) || name != qemu::HOLE_TEST)
-            || r.done.is_none()
-            || held;
-        if !caught {
-            return Err(format!(
-                "no probe caught the kernel without {what} on {}: the run failed {:?}",
-                m.name, r.failed
-            ));
-        }
-        println!(
-            "smp asid: the kernel without {what} is caught on {}: failed {:?}, counted {:?}",
-            m.name,
-            r.failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
-            r.done
-        );
-        return Ok(());
     }
     Err(format!(
-        "the kernel without {what} on {} stopped before the probes in each of {SMP_ASID_TRIES} runs",
+        "the kernel without {what} on {} stopped before its proof in each of {SMP_ASID_BREAK_TRIES} runs",
         m.name
     ))
 }
 
 /// How often `smp_asid` repeats a run that stops before its probes.
 const SMP_ASID_TRIES: usize = 4;
+
+/// How often `smp_asid_break` repeats a run that says nothing. Of 20 runs on HVF without the
+/// deferred flush the test of the pages gave its verdict in 7, so 24 runs miss it once in some
+/// thirty thousand; a run that stops early takes 2 s.
+const SMP_ASID_BREAK_TRIES: usize = 24;
 
 /// `init_tests_in` that repeats a run which stops before the probes began,
 /// as `smp_asid_break` does: the stage 4 flake under HVF.
@@ -21548,5 +21602,69 @@ mod test_init_faults_tests {
         assert_eq!(test_init_faults(false, 2), 18);
         assert_eq!(test_init_faults(false, 4), 20);
         assert_eq!(test_init_faults(false, 8), 24);
+    }
+}
+#[cfg(test)]
+mod asid_proof_tests {
+    use super::{ASID_HELD, AsidProof, AsidRun};
+
+    fn run(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    const HOLE: &str = "TEST window_over_a_hole_faults_only_its_process FAIL the child read the hole and did not fault";
+    const BEGAN: &str = "smp: the ASID probe starts";
+    const WRONG: &str = "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID";
+
+    /// The failure that HVF shows with the sound kernel catches no break (stafeto#1490), before
+    /// a kernel that stops and before a run that ends.
+    #[test]
+    fn the_hole_of_hvf_catches_no_break() {
+        let stopped = run(&[
+            HOLE,
+            BEGAN,
+            "KERNEL PANIC: panicked at kernel/src/x.rs:1:1:",
+        ]);
+        let ended = run(&[HOLE, BEGAN, "TESTS DONE total=2 failed=1"]);
+        for proof in [
+            AsidProof::stop(&["released while free"]),
+            AsidProof::stop(&[ASID_HELD]),
+        ] {
+            assert_eq!(proof.judge(&stopped), AsidRun::Missed);
+            assert_eq!(proof.judge(&ended), AsidRun::Missed);
+        }
+        assert_eq!(AsidProof::pages().judge(&stopped), AsidRun::Again);
+    }
+
+    #[test]
+    fn a_break_is_caught_by_its_words() {
+        let stopped = run(&[HOLE, BEGAN, "ASID 13 released while free"]);
+        assert_eq!(
+            AsidProof::stop(&["released while free"]).judge(&stopped),
+            AsidRun::Caught("ASID 13 released while free".into())
+        );
+        assert_eq!(
+            AsidProof::pages().judge(&run(&[HOLE, BEGAN, WRONG])),
+            AsidRun::Caught(WRONG.into())
+        );
+    }
+
+    /// The test of the pages that passes, or fails for another reason, is a break nobody caught;
+    /// a run that stops before its verdict or before the probes is repeated.
+    #[test]
+    fn a_run_without_a_verdict_is_repeated() {
+        let pages = AsidProof::pages();
+        for verdict in [
+            "TEST smp_processes_keep_their_pages_across_asid_generations ok",
+            "TEST smp_processes_keep_their_pages_across_asid_generations FAIL no memory",
+        ] {
+            assert_eq!(pages.judge(&run(&[BEGAN, verdict])), AsidRun::Missed);
+        }
+        let init = "init terminated by a fault: ESR=0x82000007 FAR=0x278b70 ELR=0x278b70";
+        assert_eq!(pages.judge(&run(&[BEGAN, init])), AsidRun::Again);
+        assert_eq!(
+            AsidProof::stop(&["released while free"]).judge(&run(&["KERNEL PANIC: x"])),
+            AsidRun::Again
+        );
     }
 }
