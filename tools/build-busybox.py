@@ -232,8 +232,14 @@ NTPD_MEASURE = """	{
 		 * what was left of the last one ordered, and the rate applied. A round
 		 * trip under 4 ms at both ends bounds the error of the two offsets. */
 		static double span, gained, last_time;
-		static int done, running;
+		static int done, running, window;
 		struct timex now;
+
+		if (!window) {
+			const char *set = getenv("NTPD_FREQUENCY_SECONDS");
+
+			window = set && atoi(set) > 0 ? atoi(set) : 300;
+		}
 
 		memset(&now, 0, sizeof(now));
 		if (adjtimex(&now) < 0)
@@ -247,7 +253,7 @@ NTPD_MEASURE = """	{
 				span += dt;
 				gained += offset - now.offset / 1e6 + now.freq / 65536e6 * dt;
 			}
-			if (span >= 300 && p->lastpkt_delay < 0.004) {
+			if (span >= window && p->lastpkt_delay < 0.004) {
 				double freq = gained / span;
 
 				tmx.modes |= ADJ_FREQUENCY;

@@ -611,14 +611,21 @@ fn far_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     Ok(())
 }
 
-/// A server whose time runs 50 parts in 10^6 fast: the daemon measures the
-/// frequency over its first five minutes and sets it. The loop alone holds the
-/// frequency for eleven updates or more and learns it over hours.
+/// A server whose time runs 200 parts in 10^6 fast: the daemon measures the
+/// frequency over its first minute (`NTPD_FREQUENCY_SECONDS`, 300 s without it)
+/// and sets it. The loop alone holds the frequency for eleven updates or more
+/// and learns it over hours. A minute and round trips of 4 ms at most leave the
+/// figure within 40 parts in 10^6.
 fn frequency_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     set_once(run, server)?;
-    server.rate.store(50, Ordering::SeqCst);
-    start_daemon(run)?;
-    wait_log(run, r"clock drift:[45][0-9]\.", Duration::from_secs(600))?;
+    server.rate.store(200, Ordering::SeqCst);
+    run.send("NTPD_FREQUENCY_SECONDS=60 /bin/busybox ntpd -n -dd > /tmp/ntpd.log 2>&1 & N=$!")?;
+    run.expect("# ", DIALOG_STEP)?;
+    wait_log(
+        run,
+        r"clock drift:\(1[6-9]\|2[0-3]\)[0-9]\.",
+        Duration::from_secs(240),
+    )?;
     for line in capture(run, "grep 'update from' /tmp/ntpd.log", "log", DIALOG_STEP)? {
         println!("net-ntp: {line}");
     }

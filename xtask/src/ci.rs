@@ -906,7 +906,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-ntp", 250),
     ("net-ntp far", 320),
     ("net-ntp rest", 180),
-    ("net-ntp frequency", 450),
+    ("net-ntp frequency", 180),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
