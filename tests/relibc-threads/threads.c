@@ -2261,8 +2261,105 @@ static void stream_wait(long long ms) {
     long long begin = monotonic_ms();
     while (stream_seen < stream_end && monotonic_ms() - begin < ms) stream_steps++;
 }
+/* Twenty signals of different numbers, pending together in a delivery that an entry brought. */
+static const int many[] = {SIGHUP,  SIGINT,  SIGQUIT, SIGILL,  SIGTRAP, SIGABRT, SIGBUS,
+                           SIGFPE,  SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM, SIGCHLD,
+                           SIGVTALRM, SIGPROF, SIGSYS, SIGURG,  SIGXCPU, SIGXFSZ};
+enum { MANY = sizeof many / sizeof many[0] };
+static volatile int many_runs[64], many_count, many_wrong, many_last, many_jump_at;
+static sigjmp_buf many_back;
+static void note_many(int signal) {
+    if (signal < many_last) many_wrong++;
+    many_last = signal;
+    many_runs[signal]++;
+    if (++many_count == many_jump_at) siglongjmp(many_back, 1);
+}
+/* Blocked while the handler of SIGUSR1 runs: its raises are pending together at its return. */
+static void raise_many(int signal) {
+    (void)signal;
+    for (int i = 0; i < MANY; i++) raise(many[i]);
+}
+static void *sends_usr1(void *arg) {
+    sleep_ms(2);
+    CHECK(pthread_kill((pthread_t)arg, SIGUSR1) == 0);
+    return NULL;
+}
+static void many_signals(int jump_at) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = note_many;
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    for (int i = 0; i < MANY; i++) CHECK(sigaddset(&action.sa_mask, many[i]) == 0);
+    for (int i = 0; i < MANY; i++) CHECK(sigaction(many[i], &action, NULL) == 0);
+    action.sa_handler = raise_many;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    for (int again = 0; again < 20; again++) {
+        memset((void *)many_runs, 0, sizeof many_runs);
+        many_count = many_wrong = many_last = 0;
+        many_jump_at = jump_at;
+        pthread_t sender;
+        if (sigsetjmp(many_back, 1) == 0) {
+            CHECK(pthread_create(&sender, &small, sends_usr1, (void *)pthread_self()) == 0);
+        }
+        /* No call of the program: what the entry leaves comes by itself. */
+        long long begin = monotonic_ms();
+        while (many_count < MANY && monotonic_ms() - begin < 2000) {}
+        CHECK(many_count == MANY);
+        for (int i = 0; i < MANY; i++) CHECK(many_runs[many[i]] == 1);
+        /* The lowest number goes first, and a delivery that stops changes nothing of it. */
+        if (!jump_at) CHECK(many_wrong == 0);
+        CHECK(pthread_join(sender, NULL) == 0);
+    }
+    action.sa_handler = SIG_DFL;
+    for (int i = 0; i < MANY; i++) CHECK(sigaction(many[i], &action, NULL) == 0);
+}
+static void suspends_in_a_stream(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    CHECK(sigemptyset(&action.sa_mask) == 0 && sigaddset(&action.sa_mask, SIGHUP) == 0);
+    action.sa_handler = stream_next;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_handler = note_raised;
+    CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+    sigset_t hup, open, now;
+    CHECK(sigemptyset(&hup) == 0 && sigaddset(&hup, SIGHUP) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &hup, &open) == 0);
+    CHECK(sigdelset(&open, SIGHUP) == 0);
+    for (int i = 0; i < 100; i++) {
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGHUP) == 0 && raised_seen == 0);
+        CHECK(sigsuspend(&open) == -1 && errno == EINTR);
+        CHECK(raised_seen == 1);
+        CHECK(pthread_sigmask(SIG_SETMASK, NULL, &now) == 0 && sigismember(&now, SIGHUP));
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &hup, NULL) == 0);
+    action.sa_handler = SIG_DFL;
+    CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+}
+static void *computes_in_a_stream(void *arg) {
+    CHECK(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL) == 0);
+    stream_start(1 << 30);
+    for (;;) stream_steps++;
+    return arg;
+}
+static void cancels_in_a_stream(void) {
+    for (int i = 0; i < 20; i++) {
+        pthread_t thread;
+        void *value;
+        stream_seen = 0;
+        CHECK(pthread_create(&thread, &small, computes_in_a_stream, NULL) == 0);
+        while (stream_seen < 200) sleep_ms(1);
+        CHECK(pthread_cancel(thread) == 0);
+        CHECK(pthread_join(thread, &value) == 0 && value == PTHREAD_CANCELED);
+    }
+}
+
 /* A delivery takes a bounded number of signals, and the code an entry interrupted runs before the
- * next one. */
+ * next one. Each part is a stage of the watchdog. */
 static void delivery_limits(void) {
     struct sigaction action;
     memset(&action, 0, sizeof action);
@@ -2302,6 +2399,7 @@ static void delivery_limits(void) {
     CHECK(raised_seen == 1);
     stream_wait(2000);
     CHECK(stream_seen == 2000);
+    stage = 17;
     /* With SA_SIGINFO the call hands its delivery to the thread's own entry. Repeated, so that
      * the code runs warm. */
     enum { AGAIN = 100 };
@@ -2321,6 +2419,7 @@ static void delivery_limits(void) {
         CHECK(stream_seen == 400);
     }
     action.sa_flags = 0;
+    stage = 18;
     /* SA_SIGINFO on the raised signal alone: the call runs the stream itself and hands over at
      * the raised signal, past its limit. */
     CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
@@ -2335,6 +2434,7 @@ static void delivery_limits(void) {
         stream_wait(2000);
         CHECK(stream_seen == 400);
     }
+    stage = 19;
     /* A lower real-time number that comes while the call raises a higher one goes first. */
     for (int info = 0; info < 2; info++) {
         action.sa_flags = 0;
@@ -2365,6 +2465,21 @@ static void delivery_limits(void) {
     action.sa_flags = 0;
     printf("relibc-threads: raise returns after its handler while lower signals keep coming ok\n");
 
+    stage = 20;
+    many_signals(0);
+    printf("relibc-threads: twenty signals pending in an entry are all handled, lowest first ok\n");
+    /* The eighth handler of the delivery is the seventh of the twenty. */
+    stage = 21;
+    many_signals(7);
+    printf("relibc-threads: after siglongjmp out of the eighth handler the rest come ok\n");
+    stage = 22;
+    suspends_in_a_stream();
+    printf("relibc-threads: sigsuspend in a stream of signals handles its signal and returns ok\n");
+    stage = 23;
+    cancels_in_a_stream();
+    printf("relibc-threads: asynchronous cancellation ends a thread in a stream of signals ok\n");
+
+    stage = 24;
     enum { QUEUED = 32 };
     action.sa_sigaction = note_queued;
     action.sa_flags = SA_SIGINFO;
