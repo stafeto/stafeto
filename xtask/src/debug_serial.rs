@@ -649,6 +649,7 @@ pub fn command() -> Result<(), String> {
         println!("{}", console.text());
         let passed = console.passed.lock().unwrap();
         let from = passed.len().saturating_sub(SHOWN);
+        crate::debug_probe::print_packets(&dir);
         println!("the last pieces through the filter:");
         for line in &passed[from..] {
             println!("{line}");
