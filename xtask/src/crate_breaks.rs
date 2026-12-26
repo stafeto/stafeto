@@ -300,6 +300,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // posix-process-service
     (
+        "posix-process-service/break-list-full-ticks",
+        "listing::tests::another_process_is_read_in_whole_hundredths",
+        "assertion `left == right` failed",
+    ),
+    (
         "posix-process-service/break-rejoin-always-bump",
         "rejoin::tests::a_repeated_register_of_a_live_instance_starts_nothing",
         "assertion `left == right` failed\n  left: (4, 0)",
