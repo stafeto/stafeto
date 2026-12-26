@@ -13446,8 +13446,8 @@ fn core_probe_breaks() -> Result<(), String> {
     println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
     let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-    if !passed("core-probe: core of a program with libc.so ok")
-        || !passed("core-probe: check failed")
+    if !passed("core-probe: core of a crash beside the end of a fork ok")
+        || !passed("core-probe: 1 threads in the core with no memory left")
         || passed("core-probe: core of a process with no memory left ok")
     {
         return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
@@ -13488,7 +13488,7 @@ fn core_probe_breaks() -> Result<(), String> {
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
-            "core-probe: check failed",
+            "core-probe: 1 threads in the core beside a fork",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
