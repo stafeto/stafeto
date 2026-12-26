@@ -711,6 +711,29 @@ mod tests {
     }
 
     #[test]
+    fn optional_lines_keep_their_bytes() {
+        let old = signing(&REL, "t-release", NOW * 2);
+        let (text, _) = index(&old);
+        let text = text
+            .replace("serial 5\n", "serial 5\n?later of the header\n")
+            .replace("name b\n", "name b\n?later of an entry\n");
+        let sig = Block::sign(
+            &old.seed,
+            Kind::Index,
+            text.len() as u64,
+            sha::sha256(text.as_bytes()),
+            NOW - DAY,
+            old.key,
+            old.certificate,
+        )
+        .to_bytes();
+        let (new_text, _) = go(text.as_bytes(), &sig, &[], &old, &term(6)).unwrap();
+        assert!(new_text.contains("\n?later of the header\n"), "{new_text}");
+        let records = |t: &str| t.split_once("\n\n").unwrap().1.to_string();
+        assert_eq!(records(&new_text), records(&text));
+    }
+
+    #[test]
     fn a_new_signer_signs_the_same_records() {
         let old = signing(&REL, "t-release-2026", NOW * 2);
         let (text, sig) = index(&old);

@@ -29,12 +29,50 @@
 //! ```
 //!
 //! The notes in brackets are not in the file. A line is at most 1 024 bytes.
+//! After any line of the header or of an entry may stand optional lines
+//! `?key value` (docs/packages.md, "Optional fields").
 
 use crate::meta::list;
-use crate::text::{Lines, decimal, field, names_ok, package_name};
+use crate::text::{
+    Fields, Lines, OPTIONAL, Optional, Refused, decimal, field, names_ok, package_name,
+};
 use crate::{Error, time};
 
 pub const LINE_MAX: usize = 1024;
+const HEADER_KEYS: [&str; 6] = [
+    "format",
+    "repository",
+    "series",
+    "arch",
+    "serial",
+    "expires",
+];
+const ENTRY_KEYS: [&str; 12] = [
+    "name", "version", "provides", "depends", "needs", "license", "size", "sha256", "recipe",
+    "file", "source", "summary",
+];
+
+/// The optional lines of a block whose fields are `keys`.
+fn block<'a>(keys: &'static [&'static str]) -> Optional<'a> {
+    Optional::new(Fields {
+        plain: keys,
+        optional: OPTIONAL,
+    })
+}
+
+fn skip<'a>(optional: &mut Optional<'a>, lines: &mut Lines<'a>) -> Result<(), Error> {
+    optional
+        .skip(lines)
+        .map_err(|Refused::Line(n)| Error::BadIndex(n))
+}
+
+/// The refusal of line `n`, which is not the one its block needs.
+fn refused(optional: &Optional<'_>, n: u32, line: &str) -> Error {
+    match optional.unknown(line) {
+        Some(name) => Error::UnknownField(n, name),
+        None => Error::BadIndex(n),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header<'a> {
@@ -104,80 +142,106 @@ fn version_ok(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._+~-".contains(&c))
 }
 
-/// Reads one entry; the cursor stops after its last line.
-fn read_entry<'a>(lines: &mut Lines<'a>) -> Result<Entry<'a>, Error> {
-    let bad = Error::BadIndex;
-    // The next line of the entry, if it carries `key`.
-    fn take<'a>(lines: &mut Lines<'a>, key: &str, optional: bool) -> Result<Option<&'a str>, u32> {
-        let mut peek = lines.clone();
-        match peek.next_line()? {
-            Some((n, line)) => match field(line, key) {
-                Some(v) => {
-                    *lines = peek;
-                    Ok(Some(v))
-                }
-                None if optional && !line.is_empty() => {
-                    // Another key may follow; an empty line or a mismatch of
-                    // a required key is the caller's error.
-                    Ok(None)
-                }
-                None => Err(n),
-            },
-            None => Err(peek.number() + 1),
+/// The lines of one entry, its optional lines among them.
+struct Reader<'l, 'a> {
+    lines: &'l mut Lines<'a>,
+    optional: Optional<'a>,
+    /// The line of the field read last.
+    last: u32,
+}
+
+impl<'a> Reader<'_, 'a> {
+    /// The next field of the entry, if it carries `key`; the optional lines
+    /// behind it are taken with it.
+    fn take(&mut self, key: &str, may_be_left_out: bool) -> Result<Option<&'a str>, Error> {
+        let mut peek = self.lines.clone();
+        let Some((n, line)) = peek.next_line().map_err(Error::BadIndex)? else {
+            return Err(Error::BadIndex(peek.number() + 1));
+        };
+        match field(line, key) {
+            Some(v) => {
+                *self.lines = peek;
+                self.last = n;
+                skip(&mut self.optional, self.lines)?;
+                Ok(Some(v))
+            }
+            // Another key may follow; an empty line or a mismatch of a
+            // required key is the caller's error.
+            None if may_be_left_out && !line.is_empty() => Ok(None),
+            None => Err(refused(&self.optional, n, line)),
         }
     }
-    let need = |lines: &mut Lines<'a>, key| -> Result<&'a str, Error> {
-        take(lines, key, false)
-            .map_err(bad)?
-            .ok_or(bad(lines.number()))
-    };
-    let maybe = |lines: &mut Lines<'a>, key| take(lines, key, true).map_err(bad);
 
-    let name = need(lines, "name")?;
-    let line_of = |l: &Lines| l.number();
+    fn need(&mut self, key: &str) -> Result<&'a str, Error> {
+        self.take(key, false)?.ok_or(Error::BadIndex(self.last))
+    }
+
+    fn maybe(&mut self, key: &str) -> Result<Option<&'a str>, Error> {
+        self.take(key, true)
+    }
+}
+
+/// Reads one entry; the cursor stops after its last line. After the entry
+/// comes an empty line or the end.
+fn read_entry<'a>(lines: &mut Lines<'a>) -> Result<Entry<'a>, Error> {
+    let bad = Error::BadIndex;
+    let mut r = Reader {
+        lines,
+        optional: block(&ENTRY_KEYS),
+        last: 0,
+    };
+
+    let name = r.need("name")?;
     if !package_name(name) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let version = need(lines, "version")?;
+    let version = r.need("version")?;
     if !version_ok(version) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let provides = maybe(lines, "provides")?;
+    let provides = r.maybe("provides")?;
     if provides.is_some_and(|v| !names_ok(v) || v == "-") {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let depends = maybe(lines, "depends")?;
+    let depends = r.maybe("depends")?;
     if depends.is_some_and(|v| !names_ok(v) || v == "-") {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let needs = maybe(lines, "needs")?;
+    let needs = r.maybe("needs")?;
     if needs.is_some_and(|v| {
         !v.split(' ')
             .all(|w| matches!(w, "display" | "input" | "net"))
     }) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let license = need(lines, "license")?;
-    let size = decimal(need(lines, "size")?).ok_or(bad(line_of(lines)))?;
-    let sha256 = need(lines, "sha256")?;
+    let license = r.need("license")?;
+    let size = decimal(r.need("size")?).ok_or(bad(r.last))?;
+    let sha256 = r.need("sha256")?;
     if !hex64(sha256) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let recipe = need(lines, "recipe")?;
+    let recipe = r.need("recipe")?;
     if !hex64(recipe) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let file = need(lines, "file")?;
+    let file = r.need("file")?;
     if !location(file) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let source = maybe(lines, "source")?;
+    let source = r.maybe("source")?;
     if source.is_some_and(|v| !location(v)) {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
     }
-    let summary = need(lines, "summary")?;
+    let summary = r.need("summary")?;
     if summary.len() > 80 || !summary.is_ascii() {
-        return Err(bad(line_of(lines)));
+        return Err(bad(r.last));
+    }
+    // What follows the entry: nothing, or the empty line before the next.
+    let mut peek = r.lines.clone();
+    if let Some((n, line)) = peek.next_line().map_err(bad)?
+        && !line.is_empty()
+    {
+        return Err(refused(&r.optional, n, line));
     }
     Ok(Entry {
         name,
@@ -199,42 +263,46 @@ impl<'a> Index<'a> {
     pub fn parse(text: &'a str) -> Result<Index<'a>, Error> {
         let bad = Error::BadIndex;
         let mut lines = Lines::new(text, LINE_MAX);
-        let head = |lines: &mut Lines<'a>, key: &str| -> Result<&'a str, Error> {
-            match lines.next_line().map_err(bad)? {
-                Some((n, l)) => field(l, key).ok_or(bad(n)),
-                None => Err(bad(lines.number() + 1)),
-            }
+        let mut optional = block(&HEADER_KEYS);
+        // The value of the next field of the header and the number of its line.
+        let mut head = |lines: &mut Lines<'a>, key: &str| -> Result<(&'a str, u32), Error> {
+            let Some((n, line)) = lines.next_line().map_err(bad)? else {
+                return Err(bad(lines.number() + 1));
+            };
+            let value = field(line, key).ok_or_else(|| refused(&optional, n, line))?;
+            skip(&mut optional, lines)?;
+            Ok((value, n))
         };
-        if head(&mut lines, "format")? != "1" {
-            return Err(bad(1));
+        let (format, n) = head(&mut lines, "format")?;
+        if format != "1" {
+            return Err(bad(n));
         }
-        let repository = head(&mut lines, "repository")?;
+        let (repository, n) = head(&mut lines, "repository")?;
         if !repository_ok(repository) {
-            return Err(bad(2));
+            return Err(bad(n));
         }
-        let series = head(&mut lines, "series")?;
+        let (series, n) = head(&mut lines, "series")?;
         if !series
             .split_once('.')
             .is_some_and(|(a, b)| decimal(a).is_some() && decimal(b).is_some())
         {
-            return Err(bad(3));
+            return Err(bad(n));
         }
-        let arch = head(&mut lines, "arch")?;
+        let (arch, n) = head(&mut lines, "arch")?;
         if arch != "aarch64" {
-            return Err(bad(4));
+            return Err(bad(n));
         }
-        let serial = decimal(head(&mut lines, "serial")?).ok_or(bad(5))?;
-        let expires = time::parse(head(&mut lines, "expires")?).ok_or(bad(6))?;
+        let (serial, n) = head(&mut lines, "serial")?;
+        let serial = decimal(serial).ok_or(bad(n))?;
+        let (expires, n) = head(&mut lines, "expires")?;
+        let expires = time::parse(expires).ok_or(bad(n))?;
         match lines.next_line().map_err(bad)? {
             Some((_, "")) => {}
-            Some((n, _)) => return Err(bad(n)),
-            None => return Err(bad(7)),
+            Some((n, line)) => return Err(refused(&optional, n, line)),
+            None => return Err(bad(lines.number() + 1)),
         }
-        let body_at = text
-            .split_inclusive('\n')
-            .take(7)
-            .map(str::len)
-            .sum::<usize>();
+        // The entries start where the header's optional lines let them.
+        let body = lines.rest();
         let mut count = 0;
         let mut previous: Option<&str> = None;
         loop {
@@ -275,7 +343,7 @@ impl<'a> Index<'a> {
                 serial,
                 expires,
             },
-            body: &text[body_at..],
+            body,
             count,
         })
     }
@@ -457,6 +525,90 @@ mod tests {
         assert_eq!(refused(&text.replacen("sha256 0123", "sha256 ABCD", 1)), 15);
         let long = alloc::format!("{}summary {}\n", &text[..text.len() - 18], "x".repeat(1030));
         assert_eq!(refused(&long), 28);
+    }
+
+    /// `text` with `lines` behind the first line that starts with `after`.
+    fn behind(text: &str, after: &str, lines: &str) -> String {
+        let at = text.find(after).unwrap();
+        let end = at + text[at..].find('\n').unwrap() + 1;
+        alloc::format!("{}{lines}{}", &text[..end], &text[end..])
+    }
+
+    #[test]
+    fn unknown_optional_lines_are_skipped_in_every_block() {
+        let plain = sample();
+        let mut text = behind(&plain, "format ", "?head-first 1\n");
+        text = behind(&text, "expires ", "?head-last some words\n?test-field no\n");
+        // In the middle of an entry, before a field that may be left out, at
+        // the end of an entry and at the end of the file.
+        text = behind(&text, "version ", "?middle 1\n");
+        text = behind(&text, "summary ", "?end 1\n");
+        text = behind(&text, "name freedoom", "?middle 1\n");
+        text.push_str("?end 1\n");
+        let want = Index::parse(&plain).unwrap();
+        let got = Index::parse(&text).unwrap();
+        assert_eq!(got.header, want.header);
+        assert_eq!(got.len(), 2);
+        assert!(got.entries().eq(want.entries()));
+        assert_eq!(got.find("freedoom"), want.find("freedoom"));
+    }
+
+    #[test]
+    fn an_unknown_line_without_the_mark_is_refused_by_name() {
+        let text = sample();
+        for (after, line) in [("serial ", 6), ("version ", 10), ("summary ", 20)] {
+            match Index::parse(&behind(&text, after, "later 1\n")) {
+                Err(Error::UnknownField(n, name)) => {
+                    assert_eq!((n, name.as_str()), (line, "later"));
+                }
+                other => panic!("{after}: {other:?}"),
+            }
+        }
+        match Index::parse(&(text.clone() + "later 1\n")) {
+            Err(Error::UnknownField(_, name)) => assert_eq!(name.as_str(), "later"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn mistakes_in_optional_lines_of_an_index_are_refused() {
+        let text = sample();
+        for after in ["serial ", "version ", "summary "] {
+            for bad in [
+                "?size 1\n?serial 1\n",
+                "?a 1\n?a 1\n",
+                "?A 1\n",
+                "?a\n",
+                "?test-field maybe\n",
+            ] {
+                // A field of the other kind of block is unknown here.
+                let bad = match (after, bad) {
+                    ("serial ", "?size 1\n?serial 1\n") => "?serial 1\n",
+                    (_, "?size 1\n?serial 1\n") => "?size 1\n",
+                    _ => bad,
+                };
+                assert!(
+                    matches!(
+                        Index::parse(&behind(&text, after, bad)),
+                        Err(Error::BadIndex(_))
+                    ),
+                    "{after}: {bad}"
+                );
+            }
+        }
+        // Seventeen in one block; sixteen in each of two are fine.
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| alloc::format!("?k{i} 1\n"))
+                .collect::<String>()
+        };
+        assert_eq!(refused(&behind(&text, "version ", &many(17))), 26);
+        let two = behind(&behind(&text, "version ", &many(16)), "serial ", &many(16));
+        assert!(Index::parse(&two).is_ok());
+        // No entry starts with one.
+        assert!(
+            Index::parse(&text.replace("\n\nname freedoom", "\n\n?a 1\nname freedoom")).is_err()
+        );
     }
 
     #[test]

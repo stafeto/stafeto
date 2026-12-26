@@ -30,6 +30,12 @@ pub enum Fault {
     BadSignature,
     /// The index or the list is malformed at this line.
     Malformed(u32),
+    /// The index brings a field this program does not know and that is not
+    /// marked optional.
+    UnknownField {
+        line: u32,
+        name: String,
+    },
     /// The header names another repository, series or architecture.
     Header {
         field: &'static str,
@@ -69,6 +75,9 @@ impl Fault {
             Fault::OutsideTerm => "signed outside the term of its certificate".into(),
             Fault::BadSignature => "bad signature".into(),
             Fault::Malformed(line) => format!("not a valid index or list (line {line})"),
+            Fault::UnknownField { line, name } => {
+                format!("unknown field `{name}` in the index (line {line})")
+            }
             Fault::Header { field, found, own } => {
                 let whose = if *field == "repository" {
                     "this repository"
@@ -183,6 +192,10 @@ pub fn index(
     let text = core::str::from_utf8(data).map_err(|_| Fault::Malformed(1))?;
     let parsed = Index::parse(text).map_err(|e| match e {
         Error::BadIndex(n) => Fault::Malformed(n),
+        Error::UnknownField(line, name) => Fault::UnknownField {
+            line,
+            name: name.as_str().to_string(),
+        },
         _ => Fault::Malformed(1),
     })?;
     let head = parsed.header;
