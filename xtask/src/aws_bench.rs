@@ -388,6 +388,8 @@ ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/n
 hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; fi; }
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
 ena_remote() { if [ "$1" = "$STAF" ]; then return; fi; $SSH "ec2-user@$1" 'ethtool -S "$(ip -o route show to default | awk "{print \$5; exit}")"' 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
+# The allowance counters of the client: the time in milliseconds and each counter's value.
+allowance_line() { echo "$(date +%s%3N) $(ena_local | sed 's/_allowance_exceeded//' | tr '\n' ' ')"; }
 TCP_COUNTERS='TcpRetransSegs TcpExtTCPTimeouts TcpExtTCPLossProbes'
 tcp_keys() { awk '$1 !~ /^#/ && NF >= 2 {print $1 "=" $2}'; }
 tcp_local() { nstat -az $TCP_COUNTERS 2> /dev/null | tcp_keys; }
@@ -479,8 +481,10 @@ measure() {
   cores_of $host > /tmp/cores.o0
   own_cores > /tmp/own.o0
   mark $host "$sys $round open begin"
+  local ap; ( while :; do allowance_line; sleep 1; done ) > /tmp/allowance.sec & ap=$!
   rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t$THREADS -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
+  kill $ap; wait $ap; allowance_line >> /tmp/allowance.sec
   mark $host "$sys $round open end"
   own_cores > /tmp/own.o1
   s1=$(stat_of $host | busy_of)
@@ -503,6 +507,9 @@ measure() {
   # The requests that took over 20 ms from their send, as start:microseconds, the first 3000 of
   # them: whether they come together on many connections or alone shows in their overlap.
   awk '$3 > 20000 {n++; if (n <= 3000) s = s $1 ":" $3 ";"} END {print "slow_count=" n + 0; print "slow_requests=" s}' /tmp/lat.tsv
+  # The lost answers, over 100 ms, as start:microseconds, and the counters once a second.
+  awk '$3 > 100000 {n++; if (n <= 1000) s = s $1 ":" $3 ";"} END {print "lost_count=" n + 0; print "lost_requests=" s}' /tmp/lat.tsv
+  echo "allowance_seconds=$(tr '\n' ';' < /tmp/allowance.sec)"
   [ -s /tmp/lat.tsv ] || echo "h2load_says=$(tail -n 5 /tmp/h2.out | tr '\n' ' ')"
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
@@ -657,6 +664,147 @@ struct Pool {
     measured: Latency,
 }
 
+/// The answers of an open-loop run that took over 100 ms, and the allowance counters of the
+/// client as it read them once a second during the load.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Lost {
+    count: u64,
+    /// The time each was sent, in microseconds since the epoch, and the microseconds it took;
+    /// the first 1000 of them.
+    requests: Vec<(u64, u64)>,
+    /// The time in milliseconds since the epoch and the value of each counter then.
+    samples: Vec<(u64, Vec<(String, i64)>)>,
+}
+
+impl Lost {
+    /// The record of a run, or none for a record of an older client.
+    fn read(kv: &BTreeMap<String, String>) -> Option<Lost> {
+        let count = kv.get("lost_count")?.parse().ok()?;
+        let entries = |key: &str| {
+            kv.get(key)
+                .map_or("", String::as_str)
+                .split(';')
+                .map(str::trim)
+                .filter(|e| !e.is_empty())
+        };
+        let requests = entries("lost_requests")
+            .filter_map(|e| {
+                let (at, us) = e.split_once(':')?;
+                Some((at.parse().ok()?, us.parse().ok()?))
+            })
+            .collect();
+        let samples = entries("allowance_seconds")
+            .filter_map(|e| {
+                let mut words = e.split_whitespace();
+                let at = words.next()?.parse().ok()?;
+                let counters = words
+                    .filter_map(|w| {
+                        let (name, v) = w.split_once('=')?;
+                        Some((name.to_string(), v.parse().ok()?))
+                    })
+                    .collect();
+                Some((at, counters))
+            })
+            .collect();
+        Some(Lost {
+            count,
+            requests,
+            samples,
+        })
+    }
+
+    /// The counters that rose from the last reading before a request was sent to the first one
+    /// after its answer, or none when there is no reading to compare.
+    fn rose_around(&self, at_us: u64, took_us: u64) -> Option<String> {
+        let (sent, done) = (at_us / 1000, (at_us + took_us) / 1000);
+        let before = self.samples.iter().rev().find(|(t, _)| *t <= sent);
+        let before = before.or_else(|| self.samples.first())?;
+        let after = self.samples.iter().find(|(t, _)| *t >= done);
+        let after = after.or_else(|| self.samples.last())?;
+        let rose: Vec<String> = after
+            .1
+            .iter()
+            .filter_map(|(name, v)| {
+                let (_, old) = before.1.iter().find(|(n, _)| n == name)?;
+                (v > old).then(|| format!("{name} +{}", v - old))
+            })
+            .collect();
+        Some(if rose.is_empty() {
+            "none".to_string()
+        } else {
+            rose.join(", ")
+        })
+    }
+
+    fn json(&self) -> String {
+        let requests: Vec<String> = self
+            .requests
+            .iter()
+            .map(|(at, us)| format!("[{at}, {us}]"))
+            .collect();
+        let samples: Vec<String> = self
+            .samples
+            .iter()
+            .map(|(at, counters)| {
+                let mut o = format!("{{\"ms\": {at}");
+                for (name, v) in counters {
+                    let _ = write!(o, ", {}: {v}", json_str(name));
+                }
+                o + "}"
+            })
+            .collect();
+        format!(
+            "{{\"count\": {}, \"requests\": [{}], \"allowance_seconds\": [{}]}}",
+            self.count,
+            requests.join(", "),
+            samples.join(", ")
+        )
+    }
+}
+
+/// The most lost answers of a run the report lists; `bench.json` has the rest.
+const LOST_LISTED: usize = 50;
+
+/// The lost answers of the runs, each with its time beside the client's allowance counters.
+fn lost_md(runs: &[Run]) -> String {
+    let lossy: Vec<(&Run, &Lost)> = runs
+        .iter()
+        .filter_map(|r| Some((r, r.lost.as_ref().filter(|l| l.count > 0)?)))
+        .collect();
+    if lossy.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "\n## Lost answers\n\nAnswers of the open-loop runs that took over 100 ms. `sent at` counts from the first reading of the client's allowance counters in the run; they are read once a second, and the last column names those that rose from the reading before the request was sent to the one after its answer.\n\n| system | round | sent at s | took ms | client counters that rose |\n|---|---|---|---|---|\n",
+    );
+    for (r, lost) in lossy {
+        let first_ms = lost.samples.first().map(|s| s.0);
+        for &(at, us) in lost.requests.iter().take(LOST_LISTED) {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {:.1} | {} |",
+                r.system,
+                r.round,
+                opt(first_ms.map(|f| at as f64 / 1e6 - f as f64 / 1e3), 2),
+                us as f64 / 1000.0,
+                lost.rose_around(at, us)
+                    .unwrap_or_else(|| "not read".into())
+            );
+        }
+        let listed = lost.requests.len().min(LOST_LISTED) as u64;
+        if lost.count > listed {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} more | | |",
+                r.system,
+                r.round,
+                lost.count - listed
+            );
+        }
+    }
+    o
+}
+
 /// One run: a system, a round, and what the client measured.
 #[derive(Debug, Clone, PartialEq)]
 struct Run {
@@ -696,6 +844,7 @@ struct Run {
     /// The `*allowance_exceeded` counters of the client and of the server (a stafeto server has
     /// none to read), as `side.name` and the change in the run.
     ena: Vec<(String, i64)>,
+    lost: Option<Lost>,
     /// What the wire carried in the run, from the counters of the NIC and of the interrupts the
     /// client read: `eth_client.<name>` and `eth_server.<name>` (the `ethtool -S` counters that
     /// changed; the stafeto server has none), `irq_client` and `irq_server` (the interrupts of the
@@ -914,6 +1063,7 @@ fn parse_run(text: &str) -> Result<Run, String> {
             .get("ceiling_requests")
             .and_then(|v| v.split_whitespace().next()?.parse().ok()),
         ena,
+        lost: Lost::read(&kv),
         wire: kv
             .iter()
             .filter(|(k, _)| {
@@ -1095,8 +1245,10 @@ const BASELINE_GBPS: [(&str, f64); 12] = [
 const ANSWER_HEAD_BYTES: f64 = 290.0;
 
 /// The warnings about EC2's network allowance: a run in which an `*allowance_exceeded` counter
-/// rose, and a load above the baseline of the server's or the client's type. The load is the
-/// bits of the answers at the highest rate of the runs, the closed-loop ceilings among them.
+/// rose, a load above the baseline of the server's or the client's type, and lost answers that the
+/// allowance does not explain. The load is the bits of the answers at the highest rate of the
+/// runs, the closed-loop ceilings among them; for the lost answers of a run it is the rate of its
+/// open loop.
 fn allowance_warnings(meta: &Meta, runs: &[Run]) -> Vec<String> {
     let mut o = Vec::new();
     for r in runs {
@@ -1128,6 +1280,24 @@ fn allowance_warnings(meta: &Meta, runs: &[Run]) -> Vec<String> {
         if load > gbps {
             o.push(format!(
                 "up to {rate:.0} answers a second of {bytes:.0} bytes are about {load:.1} Gbit/s, above the {gbps} Gbit/s baseline of {ty}: EC2 may hold traffic back"
+            ));
+        }
+        for r in runs {
+            let load = r.rate * (bytes + ANSWER_HEAD_BYTES) * 8.0 / 1e9;
+            let count = r.lost.as_ref().map_or(0, |l| l.count);
+            // Counters that were not read say nothing.
+            let still = !r.ena.is_empty() && r.ena.iter().all(|(_, v)| *v == 0);
+            if count == 0 || load >= gbps || !still {
+                continue;
+            }
+            let sides = if r.ena.iter().any(|(k, _)| k.starts_with("server.")) {
+                "no allowance counter of either side moved"
+            } else {
+                "no allowance counter of the client moved (those of a stafeto server are on its console, the `ena: eni` lines)"
+            };
+            o.push(format!(
+                "{} round {}: {count} answers took over 100 ms at about {load:.2} Gbit/s, below the {gbps} Gbit/s baseline of {ty}, and {sides}",
+                r.system, r.round
             ));
         }
     }
@@ -1665,7 +1835,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .collect();
             let kept = |us: f64| json_num((!r.schedule_refused()).then_some(us));
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_p50_us\": {}, \"lag_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_p50_us\": {}, \"lag_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"lost\": {}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -1693,6 +1863,7 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 json_str(&r.client_ceiling_cpu_busy),
                 json_str(&r.client_open_cpu_busy),
                 ena.join(", "),
+                r.lost.as_ref().map_or("null".to_string(), Lost::json),
                 wire.join(", "),
                 marks.join(", ")
             )
@@ -2600,6 +2771,7 @@ fn run_pair(
                 }
             }));
         }
+        md.push_str(&lost_md(&runs));
         md.push_str(&empty_runs_md(&bad));
         for w in allowance_warnings(&meta, &runs) {
             eprintln!("bench: warning: {w}");
@@ -2832,6 +3004,58 @@ mod tests {
             "{}",
             w[0]
         );
+    }
+
+    /// Lines of the records of the runs of 2026-12-26 (c6g.xlarge, the client's counters read
+    /// once a second), with the times moved to the readings around them.
+    const LOST_RECORD: &str = "lost_count=2\nlost_requests=1798285161000000:243487;1798285162900000:246388;\nallowance_seconds=1798285160764 bw_in=100 bw_out=0 pps=0 ;1798285161771 bw_in=1634 bw_out=0 pps=0 ;1798285162779 bw_in=1634 bw_out=0 pps=0 ;1798285163787 bw_in=1634 bw_out=0 pps=0 ;\n";
+
+    #[test]
+    fn lost_answers_are_listed_beside_the_counters_of_their_second() {
+        let lost = Lost::read(&key_values(LOST_RECORD)).unwrap();
+        assert_eq!(lost.count, 2);
+        assert_eq!(lost.requests[0], (1_798_285_161_000_000, 243_487));
+        assert_eq!(lost.samples.len(), 4);
+        let (_, runs) = fixture();
+        assert_eq!(lost_md(&runs), "");
+        let mut r = runs[0].clone();
+        r.lost = Some(lost);
+        let md = lost_md(std::slice::from_ref(&r));
+        assert!(md.contains("| 0.24 | 243.5 | bw_in +1534 |"), "{md}");
+        assert!(md.contains("| 2.14 | 246.4 | none |"), "{md}");
+        r.lost.as_mut().unwrap().count = 9;
+        assert!(lost_md(std::slice::from_ref(&r)).contains("| 7 more |"));
+        assert!(Lost::read(&key_values("count=1\n")).is_none());
+    }
+
+    #[test]
+    fn lost_answers_below_the_baseline_with_still_counters_are_warned_about() {
+        let (mut meta, runs) = fixture();
+        meta.machine = "c6g.xlarge".into();
+        meta.client = "c6g.xlarge".into();
+        meta.plan.insert("bytes".into(), "4380".into());
+        let mut r = runs[0].clone();
+        r.rate = 20_000.0;
+        r.ceiling = 20_000.0;
+        r.lost = Lost::read(&key_values(LOST_RECORD));
+        r.ena = vec![("client.bw_in_allowance_exceeded".into(), 0)];
+        let w = allowance_warnings(&meta, std::slice::from_ref(&r));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("2 answers took over 100 ms at about 0.75 Gbit/s")
+                && w[0].contains("of the client moved"),
+            "{}",
+            w[0]
+        );
+        // A counter that rose, counters not read, and a load above the baseline each say less.
+        r.ena = vec![("client.bw_in_allowance_exceeded".into(), 3)];
+        assert_eq!(allowance_warnings(&meta, std::slice::from_ref(&r)).len(), 1);
+        r.ena = Vec::new();
+        assert!(allowance_warnings(&meta, std::slice::from_ref(&r)).is_empty());
+        r.ena = vec![("client.bw_in_allowance_exceeded".into(), 0)];
+        r.rate = 200_000.0;
+        let w = allowance_warnings(&meta, std::slice::from_ref(&r));
+        assert!(w.iter().all(|w| !w.contains("took over")), "{w:?}");
     }
 
     #[test]
@@ -3664,6 +3888,8 @@ mod tests {
         // The log of the latencies is made anew for each run, the stafeto clock is 100 Hz, and the
         // ceiling keeps its own output and reads /proc/stat around it.
         assert!(client.contains("rm -f /tmp/lat.tsv\n  h2load"));
+        assert!(client.contains("allowance_line; sleep 1; done ) > /tmp/allowance.sec"));
+        assert!(client.contains("echo \"allowance_seconds=") && client.contains("\"lost_count=\""));
         assert!(client.contains("if [ \"$1\" = \"$STAF\" ]; then echo 100;"));
         assert!(client.contains("> /tmp/ceil.out 2>&1"));
         assert!(client.contains("echo \"ceiling_busy_ticks=$((c1 - c0))\""));

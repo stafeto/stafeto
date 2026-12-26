@@ -6,7 +6,7 @@ The source is the December 18-20 measurement report `2026-12-18-parity-step1.md`
 
 ## Network baseline
 
-EC2 gives an instance type a baseline bandwidth and lets it send and receive more for a time on network credits. Above the baseline it may queue or drop packets, and the ENA statistics count that (`bw_in_allowance_exceeded`, `bw_out_allowance_exceeded`). The baseline of c6g.medium, the type of every figure on this page, is 0.5 Gbit/s, for the client and for both servers. A 5,349-byte answer takes about 5.6 KB on the wire, so the 36,700 requests a second of the half-load runs are about 1.7 Gbit/s and ceilings of 74,000 to 97,000 requests a second are about 3.3 to 4.3 Gbit/s, from 3 to 9 times the baseline. stafeto and Linux ran under this same condition, on one instance type, with one client, in the same sessions.
+EC2 gives an instance type a baseline bandwidth and lets it send and receive more for a time on network credits. Above the baseline it may queue or drop packets, and the ENA statistics count that (`bw_in_allowance_exceeded`, `bw_out_allowance_exceeded`). The baseline of c6g.medium, the type of every figure in the tables of this page, is 0.5 Gbit/s, for the client and for both servers. A 5,349-byte answer takes about 5.6 KB on the wire, so the 36,700 requests a second of the half-load runs are about 1.7 Gbit/s and ceilings of 74,000 to 97,000 requests a second are about 3.3 to 4.3 Gbit/s, from 3 to 9 times the baseline. stafeto and Linux ran under this same condition, on one instance type, with one client, in the same sessions.
 
 The client's inbound counter was read around each half-load round. It was the only allowance counter of the client that rose.
 
@@ -15,6 +15,8 @@ The client's inbound counter was read around each half-load round. It was the on
 - The half-load rounds of the two sessions behind the 80,861 and 89,295 ceilings: both stafeto rounds and one of the two Linux rounds.
 
 The counters of the Linux server's interface stayed at zero in these sessions, save 8 outbound events in one round of December 20. The last reading of the stafeto server's console in each session was zero. No counter was read around any closed-loop ceiling run, so none of the ceiling figures on this page has one.
+
+Lost answers at a larger type (December 26): on c6g.xlarge, nginx-fast at 200,000 requests a second with a 4.4 KB page sends about 7.5 Gbit/s, above the network baseline of the instance (1.25 Gbit/s). In 15 boots at this load, between 0 and 97 answers in a million per boot took longer than 100 ms; the 189 whose times were recorded took 240 to 250 ms, which fits a lost segment that is sent again by timer. At the same request rate with a 100-byte page (0.64 Gbit/s), none of 36 million answers took longer than 100 ms. The cause of the losses is not known ([#1473](https://github.com/stafeto/stafeto/issues/1473)).
 
 ## Ceiling
 
