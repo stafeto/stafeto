@@ -117,6 +117,47 @@ static void clock_is_cpu_time(void) {
     if (!(since - cpu < 15000000LL)) printf("posix-procs: clock() %lld ns, CPU clock %lld ns\n", since, cpu);
 }
 
+/* The process clock as the work below reads it. The break `clock-stands`
+ * answers the first value for ever. */
+static long long work_clock(void) {
+    long long now = cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
+#if CLOCK_STANDS
+    static long long first = -1;
+    if (first < 0) first = now;
+    now = first;
+#endif
+    return now;
+}
+
+/* The clocks of the process and of the thread run with the work. The work
+ * goes on until the process clock has advanced 20 ms: other programs take
+ * the processor in any interval of wall time, so a fixed interval says
+ * nothing about the CPU time in it. The bound of 10 s ends the work when the
+ * clock does not advance. The wall clock is read around both CPU clocks, so
+ * neither of them may have advanced more than it. */
+static void clocks_run_with_work(long long *process_after, long long *thread_after) {
+    long long wall = cpu_ns(CLOCK_MONOTONIC);
+    long long process_before = work_clock();
+    long long thread_before = cpu_ns(CLOCK_THREAD_CPUTIME_ID);
+    expect("the CPU-time clocks read", process_before >= 0 && thread_before >= 0, 1);
+    volatile unsigned long sink = 1;
+    while (work_clock() - process_before < 20000000LL && cpu_ns(CLOCK_MONOTONIC) - wall < 10000000000LL) {
+        for (int i = 0; i < 10000; i++) sink = sink * 2862933555777941757UL + 3037000493UL;
+    }
+    *process_after = work_clock();
+    *thread_after = cpu_ns(CLOCK_THREAD_CPUTIME_ID);
+    wall = cpu_ns(CLOCK_MONOTONIC) - wall;
+    long long process = *process_after - process_before;
+    long long thread = *thread_after - thread_before;
+    int before = failures;
+    expect("the process clock ran 20 ms of work within 10 s", process >= 20000000LL, 1);
+    expect("the thread clock ran at least 15 ms of that work", thread >= 15000000LL, 1);
+    /* 1 ms for the steps of the counters. */
+    expect("neither CPU clock ran past the wall clock", process <= wall + 1000000LL && thread <= wall + 1000000LL, 1);
+    if (failures != before)
+        printf("posix-procs: accounts: process %lld ns, thread %lld ns, wall %lld ns\n", process, thread, wall);
+}
+
 /* The same as a user without privilege: a rise to a real-time policy by
  * posix_spawn is EPERM and nothing is made. */
 static void spawned_scheduling_refused(void) {
@@ -136,18 +177,8 @@ static void spawned_scheduling_refused(void) {
 static void accounts(void) {
     clock_is_cpu_time();
     spawned_scheduling_refused();
-    /* The clocks of the process and of the thread run with the work. */
-    long long process_before = cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
-    long long thread_before = cpu_ns(CLOCK_THREAD_CPUTIME_ID);
-    expect("the CPU-time clocks read", process_before >= 0 && thread_before >= 0, 1);
-    long long wall = cpu_ns(CLOCK_MONOTONIC);
-    while (cpu_ns(CLOCK_MONOTONIC) - wall < 20000000LL) {}
-    long long process_after = cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
-    long long thread_after = cpu_ns(CLOCK_THREAD_CPUTIME_ID);
-    expect("the process clock ran at least 15 ms in 20 ms of work",
-           process_after - process_before >= 15000000LL, 1);
-    expect("the thread clock ran at least 15 ms in 20 ms of work",
-           thread_after - thread_before >= 15000000LL, 1);
+    long long process_after, thread_after;
+    clocks_run_with_work(&process_after, &thread_after);
     clockid_t own;
     expect("clock_getcpuclockid of the caller", clock_getcpuclockid(0, &own), 0);
     expect("its clock reads", cpu_ns(own) >= process_after, 1);
