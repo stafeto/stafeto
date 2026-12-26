@@ -1408,8 +1408,8 @@ fn check_layers(table: &[Record]) -> Result<(), TableError<'static>> {
 /// records above level 32, `LOW_BUDGET_SHARE_MAX_PPM` for those at 2 to 32), so
 /// that the levels below the budgets keep the rest.
 fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
-    let mut ppm = [0u64; 8];
-    let mut low_ppm = [0u64; 8];
+    let mut ppm = [0u64; kboot::bootinfo::MAX_CPUS];
+    let mut low_ppm = [0u64; kboot::bootinfo::MAX_CPUS];
     for r in table {
         for (i, b) in r.budgets.iter().enumerate() {
             let own = Name::new(b.name.as_bytes()).is_ok()
@@ -2995,6 +2995,33 @@ mod tests {
                 .collect();
             assert!(check_budgets(&moved).is_ok());
         }
+    }
+
+    /// A budget may stand on every CPU the kernel takes, and on no CPU above them.
+    #[test]
+    fn a_budget_stands_on_any_cpu_of_the_kernel() {
+        let record = *all_tables()
+            .into_iter()
+            .flatten()
+            .find(|r| r.log)
+            .expect("the record of the console driver");
+        let on = |cpu: usize| {
+            let budgets: Vec<Budget> = record
+                .budgets
+                .iter()
+                .map(|b| Budget {
+                    cpu: cpu as u8,
+                    ..*b
+                })
+                .collect();
+            assert!(!budgets.is_empty());
+            let mut r = record;
+            r.budgets = Box::leak(budgets.into_boxed_slice());
+            check_budgets(&[r]).is_ok()
+        };
+        assert!(on(8));
+        assert!(on(kboot::bootinfo::MAX_CPUS - 1));
+        assert!(!on(kboot::bootinfo::MAX_CPUS));
     }
 
     /// A record of `nvme-blk` named `datadisk` always says which volume it may serve: a kind byte of
@@ -6294,7 +6321,12 @@ mod tests {
             [budget("slow", 0, 100_000, abi::MAX_PERIOD_NS + 1)],
             [budget("a-name-over-sixteen-bytes", 0, 100_000, 1_000_000)],
             [budget("console", 0, 100_000, 1_000_000)],
-            [budget("cpu", 8, 100_000, 1_000_000)],
+            [budget(
+                "cpu",
+                kboot::bootinfo::MAX_CPUS as u8,
+                100_000,
+                1_000_000,
+            )],
         ];
         for bad in &BAD {
             assert_eq!(
