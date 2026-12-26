@@ -172,8 +172,12 @@ command image-variants
 [as net_ec2_key::probe] its jobs call the functions of the command
 command net-ec2-key
 
-[as net_ntp::first net_ntp::far net_ntp::rest net_ntp::breaks] its jobs call the functions of the command
+[as net_ntp::first net_ntp::far net_ntp::rest net_ntp::server_breaks net_ntp::publication_breaks net_ntp::sleep_breaks] its jobs call the functions of the command
 command net-ntp
+
+[as switch_response::rest_load_break switch_response::renewal_break] the jobs take one rest phase each
+command switch-response break-rest-load
+command switch-response break-renewal
 
 [as watchdog_probe::init_breaks watchdog_probe::kernel_breaks] its jobs call the functions of the command
 command watchdog breaks

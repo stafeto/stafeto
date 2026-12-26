@@ -250,6 +250,7 @@ mod wcet;
 mod wfc;
 mod wfd;
 mod window;
+mod window_gate;
 mod window_so;
 mod wl_pair;
 mod workflows;
@@ -2218,10 +2219,11 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// the port (spec 7.9): the child with no code of
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
-/// that faults and of a load through a device window on a hole. The child
+/// that faults, of a load through a device window on a hole and the two of
+/// `unaligned_load_in_a_device_window_faults`. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 13;
+const CHILD_FAULTS: usize = 15;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -2266,7 +2268,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 284;
+const INIT_TESTS: u32 = 286;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2550,6 +2552,9 @@ enum Variant {
     /// The kernel tests with the shell of an ended process queued at the level
     /// of its last reference alone (`cargo xtask shell-level`).
     TestShellLevel,
+    /// The kernel tests with a CPU that keeps the SCTLR_EL1 of head.S (`cargo xtask
+    /// sctlr-cpus`).
+    TestSecondarySctlr,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2840,7 +2845,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 233] = [
+    const ALL: [Variant; 234] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2944,6 +2949,7 @@ impl Variant {
         Variant::TestRefundTwice,
         Variant::TestSuspendContinuation,
         Variant::TestShellLevel,
+        Variant::TestSecondarySctlr,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -3189,6 +3195,7 @@ impl Variant {
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestSuspendContinuation => Some("ktest,break-suspend-continuation"),
             Variant::TestShellLevel => Some("ktest,break-shell-level"),
+            Variant::TestSecondarySctlr => Some("ktest,break-secondary-sctlr"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
@@ -3420,6 +3427,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestSuspendContinuation => "stafeto-ktest-suspend-continuation",
             Variant::TestShellLevel => "stafeto-ktest-shell-level",
+            Variant::TestSecondarySctlr => "stafeto-ktest-secondary-sctlr",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
@@ -3968,7 +3976,7 @@ commands:
             with their serves as children, after a 503 twice; `breaks` runs
             three images with a deliberate fault of `traced`, each must fail
   debug-probe [refusals|session|ends|lldb|start|hold]
-            attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
+            attach the host's gdb (STAFETO_GDB, gdb-multiarch, aarch64-elf-gdb, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
   debug-image [--key FILE]  build the debug image (boot-debug.img), SSH for the public key in FILE
@@ -4327,6 +4335,7 @@ fn main() {
         Some("debug-breaks") => debug_breaks::run(args.get(1).map(String::as_str)),
         Some("suspend-continuation") => suspend_continuation(),
         Some("shell-level") => shell_level(),
+        Some("sctlr-cpus") => sctlr_cpus(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -5594,6 +5603,24 @@ fn shell_level() -> Result<(), String> {
     }
 }
 
+/// `cargo xtask sctlr-cpus`: the kernel tests on four CPUs, where each CPU's SCTLR_EL1 is the
+/// value for programs at EL0; with a CPU that keeps the one of head.S the test that compares
+/// them fails (stafeto#1533).
+fn sctlr_cpus() -> Result<(), String> {
+    const CAUGHT: &str = "system_registers_open_el0";
+    qemu::on_cpus(SMP_CPUS, || kernel_tests(&qemu::VIRT, Variant::Test))?;
+    match qemu::on_cpus(SMP_CPUS, || {
+        kernel_tests(&qemu::VIRT, Variant::TestSecondarySctlr)
+    }) {
+        Err(why) if why.contains(CAUGHT) => {
+            println!("sctlr-cpus: the break is caught: {CAUGHT}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err(format!("the break passed the kernel tests ({CAUGHT})")),
+    }
+}
+
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
 /// 2026-12-21 fails the test that names it.
 /// Whether the failure of the kernel tests `why` names `test` with one of `words` as its
@@ -6357,6 +6384,9 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     }
     disasm::erratum_835769(&elf, &llvm_tool("llvm-objdump")?)?;
     disasm::erratum_843419(&elf)?;
+    if variant == Variant::Test {
+        disasm::kernel_marker(&elf, &llvm_tool("llvm-objdump")?)?;
+    }
     run_cmd(
         Command::new(llvm_tool("llvm-objcopy")?)
             .args(["-O", "binary"])
@@ -7082,6 +7112,10 @@ fn write_elf_image(
         let why = |e: String| format!("{}: {e}", elf.display());
         disasm::erratum_835769(elf, &objdump)?;
         disasm::erratum_843419(elf)?;
+        // The init service; the test images run another program under the same name.
+        if elf.file_name().is_some_and(|n| n == "init") {
+            disasm::program_marker(elf, &objdump)?;
+        }
         if let Some(stack) = static_stack(file) {
             check_static_elf(elf, stack)?;
         }
@@ -13640,7 +13674,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
 /// its stack lazy), with `break-lock-ended-stack` (`mlockall` takes frames for the stack of a thread
-/// that was joined), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// that was joined), with `break-mmap-ended-stack` (a mapping at the limit
+/// does not take the stacks of joined threads back), and with `break-async-cancel` (a request of cancellation does not reach a thread
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
@@ -13665,6 +13700,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-lock-ended-stack",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
+        ),
+        (
+            "break-mmap-ended-stack",
+            "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
+            "relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok",
         ),
         (
             "break-async-cancel",
@@ -15798,6 +15838,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("debug breaks 7", || debug_breaks::run(Some("7"))),
         job("suspend continuation", suspend_continuation),
         job("shell level", shell_level),
+        job("sctlr cpus", sctlr_cpus),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         // Two faults of the test init that its tests must fail (`smp-test-breaks`).
@@ -16417,7 +16458,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-ntp frequency", net_ntp::frequency),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
-        job("net-ntp breaks", net_ntp::breaks),
+        job("net-ntp breaks", net_ntp::server_breaks),
+        job("net-ntp publication breaks", net_ntp::publication_breaks),
+        job("net-ntp sleep breaks", net_ntp::sleep_breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -16635,16 +16678,21 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             fast_switch::probe(fast_switch::Scenario::TxFull)
         }),
         job("fast-switch-txfull break", fast_switch::txfull_break),
-        // The rest gate of `switch-response one` names an overrun outside a renewal's window.
-        job(
-            "switch-response break-rest-load",
-            switch_response::rest_load_break,
-        ),
+        // The rest gate of `switch-response one` names an overrun outside a renewal's window, in
+        // the quiet phase and in the one after the loads.
+        job("switch-response break-rest-load quiet", || {
+            switch_response::rest_load_break(switch_response::Rest::Quiet)
+        }),
+        job("switch-response break-rest-load control", || {
+            switch_response::rest_load_break(switch_response::Rest::Control)
+        }),
         // The rest gate names the work of a renewal's window when it passes its bound.
-        job(
-            "switch-response break-renewal",
-            switch_response::renewal_break,
-        ),
+        job("switch-response break-renewal quiet", || {
+            switch_response::renewal_break(switch_response::Rest::Quiet)
+        }),
+        job("switch-response break-renewal control", || {
+            switch_response::renewal_break(switch_response::Rest::Control)
+        }),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
     // boots take about 22 minutes on a host and 55 on a runner of the CI, so a single job would
@@ -18358,6 +18406,7 @@ fn measured_tests(
         | Variant::TestDebug(_)
         | Variant::TestSuspendContinuation
         | Variant::TestShellLevel
+        | Variant::TestSecondarySctlr
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -21313,7 +21362,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -21487,7 +21536,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted,break-gdb-output-late,break-gdbstub-output-dropped",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted,break-gdb-output-late,break-gdbstub-output-dropped,break-gdbstub-step-all",
         "--",
         "-D",
         "warnings",
@@ -21687,11 +21736,11 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 13);
-        assert_eq!(test_init_faults(true, 1), 12);
-        assert_eq!(test_init_faults(false, 2), 18);
-        assert_eq!(test_init_faults(false, 4), 20);
-        assert_eq!(test_init_faults(false, 8), 24);
+        assert_eq!(test_init_faults(false, 1), 15);
+        assert_eq!(test_init_faults(true, 1), 14);
+        assert_eq!(test_init_faults(false, 2), 20);
+        assert_eq!(test_init_faults(false, 4), 22);
+        assert_eq!(test_init_faults(false, 8), 26);
     }
 }
 #[cfg(test)]
