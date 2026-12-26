@@ -66,6 +66,10 @@ break-mlock-no-commit = []
 # real time keeps the pages of its stack lazy, at its creation and when it goes to a real-time policy.
 break-stack-top-cold = []
 break-stack-no-bus = []
+# A delivery that stops at its limit asks for no entry.
+break-limit-no-entry = []
+# A signal a thread sent to itself has no part in the limit of the call.
+break-raise-not-owed = []
 break-realtime-lazy = []
 # Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
 # asynchronous type that computes alone, as if its type were deferred.

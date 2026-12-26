@@ -1321,7 +1321,7 @@ fn send_to_thread(id: u64, signal: i32, tkill: bool) -> i32 {
             0
         };
         if signal == SIGSTOP {
-            return Ok(false);
+            return Ok(None);
         }
         // A signal ignored by default that the target thread blocks stays
         // pending on it, for sigwait or a later change of its action
@@ -1333,7 +1333,10 @@ fn send_to_thread(id: u64, signal: i32, tkill: bool) -> i32 {
         if core::ptr::eq(block, own()) {
             if let Some((_, false)) = action {
                 if bit & REALTIME_BITS != 0 && repeat_queued(block, signal) {
-                    return Ok(false);
+                    let counter =
+                        &REPEATS[block.thread_id as usize][(signal - REALTIME_MIN) as usize];
+                    let left = 1 + u32::from(counter.load(Ordering::SeqCst));
+                    return Ok(Some(Raised { bit, left }));
                 }
                 let mine = &TKILLED[block.thread_id as usize];
                 if tkill {
@@ -1342,17 +1345,21 @@ fn send_to_thread(id: u64, signal: i32, tkill: bool) -> i32 {
                     mine.fetch_and(!bit, Ordering::SeqCst);
                 }
                 assign(own(), signal, ticket, false);
-                return Ok(true);
+                return Ok(Some(if cfg!(feature = "break-raise-not-owed") {
+                    NOTHING_RAISED
+                } else {
+                    Raised { bit, left: 1 }
+                }));
             }
-            return Ok(false);
+            return Ok(None);
         }
         send(block, native, bit, action, ticket);
-        Ok(false)
+        Ok(None)
     });
     match deliver {
         Err(code) | Ok(Err(code)) => return code,
-        Ok(Ok(true)) => deliver_now(),
-        Ok(Ok(false)) => {}
+        Ok(Ok(Some(raised))) => deliver_raised(raised),
+        Ok(Ok(None)) => {}
     }
     0
 }
@@ -2399,9 +2406,46 @@ pub fn arm_deferred_request() {
     DEFERRED_REQUEST.store(true, Ordering::SeqCst);
 }
 
+/// The signals a delivery takes before it stops: one that an entry brought,
+/// which holds up the code the entry interrupted, and one that a call makes
+/// (raise, pthread_sigmask, sigsuspend, the end of a section), which takes a
+/// full queue of real-time signals. What stays pending and unblocked comes with
+/// the next entry, which the delivery asks for.
+const ENTRY_TAKES: u32 = 8;
+const CALL_TAKES: u32 = 64;
+
+/// The occurrences of the signal that the calling thread sent to itself whose
+/// handlers run before the call returns (raise, pthread_kill): the bit of the
+/// signal and how many of its occurrences wait, none for another delivery.
+#[derive(Clone, Copy)]
+struct Raised {
+    bit: u64,
+    left: u32,
+}
+
+const NOTHING_RAISED: Raised = Raised { bit: 0, left: 0 };
+
+impl Raised {
+    /// The signals a delivery past its limit still takes for this one: the
+    /// signal itself and, for a real-time signal, the lower numbers that are
+    /// pending now, which go first (XSH 2.4.1).
+    fn also_takes(self, pending: u64) -> u64 {
+        if self.bit & REALTIME_BITS == 0 {
+            self.bit
+        } else {
+            self.bit | pending & REALTIME_BITS & (self.bit - 1)
+        }
+    }
+}
+
 /// Delivers the calling thread's pending unblocked signals now, with no call
 /// of the kernel; inside a critical section, at its end.
 pub(crate) fn deliver_now() {
+    deliver_raised(NOTHING_RAISED);
+}
+
+/// `deliver_now` for a signal the calling thread sent to itself.
+fn deliver_raised(raised: Raised) {
     if posix_sync::defer_entry() {
         return;
     }
@@ -2416,7 +2460,7 @@ pub(crate) fn deliver_now() {
         return;
     }
     // SAFETY: an attached thread outside every critical section.
-    unsafe { deliver(core::ptr::null_mut(), false) };
+    unsafe { deliver_signal(core::ptr::null_mut(), false, None, raised) };
 }
 
 /// Delivers an entry that came inside a critical section of the layer, at
@@ -2521,7 +2565,7 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
         unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // SAFETY: the entry's frame.
-    unsafe { deliver_signal(native, true, Some(fault)) };
+    unsafe { deliver_signal(native, true, Some(fault), NOTHING_RAISED) };
 }
 
 /// The entries that went past the fast path of `idle` into `deliver`, for the
@@ -2705,7 +2749,7 @@ impl SignalPreparation {
 #[inline(always)]
 unsafe fn deliver(native: *mut upcall::Context, entered: bool) {
     // SAFETY: as for `deliver_signal`.
-    unsafe { deliver_signal(native, entered, None) }
+    unsafe { deliver_signal(native, entered, None, NOTHING_RAISED) }
 }
 
 /// `deliver`, with the synchronous signal of a fault (`forced`) before the
@@ -2716,6 +2760,7 @@ unsafe fn deliver_signal(
     native: *mut upcall::Context,
     entered: bool,
     mut forced: Option<posix_signals::Fault>,
+    mut raised: Raised,
 ) {
     marks::mark(3);
     #[cfg(feature = "thread-probe")]
@@ -2764,12 +2809,27 @@ unsafe fn deliver_signal(
     } else {
         0
     };
+    let limit = if entered { ENTRY_TAKES } else { CALL_TAKES };
+    let mut takes = 0;
+    // What the delivery takes: everything up to its limit.
+    let mut only = !0;
+    let mut stopped_short = false;
     loop {
+        if takes >= limit {
+            let open = thread_pending(block) & !block.mask.load(Ordering::SeqCst) & !held;
+            if raised.left == 0 || open & raised.bit == 0 {
+                stopped_short = true;
+                break;
+            }
+            if only == !0 {
+                only = raised.also_takes(open);
+            }
+        }
         if preparation.as_ref().unwrap().local.take_deferred() {
             route();
         }
         let old_mask = block.mask.load(Ordering::SeqCst);
-        if native.is_null() && next_wants_context(block, held) {
+        if native.is_null() && next_wants_context(block, held | !only) {
             // A handler with SA_SIGINFO gets the interrupted context: the
             // thread's own entry (one call) delivers it with its frame.
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(
@@ -2781,9 +2841,13 @@ unsafe fn deliver_signal(
         let fault = forced.take();
         let taken = match fault {
             Some(fault) => effective_action(fault.signal).map(|a| (fault.signal, a, None, 0)),
-            None => take(block, held),
+            None => take(block, held | !only),
         };
         let Some((signal, action, from_process, ticket)) = taken else {
+            if only != !0 {
+                stopped_short = true;
+                break;
+            }
             if preparation.as_ref().unwrap().local.take_deferred() {
                 route();
                 continue;
@@ -2795,6 +2859,16 @@ unsafe fn deliver_signal(
             }
             break;
         };
+        if fault.is_none() {
+            takes += 1;
+            let bit = posix_signals::bit(signal).expect("valid signal");
+            if from_process.is_none() && bit == raised.bit {
+                raised.left = raised.left.saturating_sub(1);
+            } else if only != !0 {
+                // A lower number goes before the raised one once.
+                only &= !bit;
+            }
+        }
         let handler = action.handler;
         if handler == DEFAULT {
             match posix_signals::default_action(signal) {
@@ -2888,6 +2962,9 @@ unsafe fn deliver_signal(
         }
         block.mask.store(restore_mask, Ordering::SeqCst);
     }
+    // The mark of an entry deferred meanwhile is this delivery's to take, and
+    // a delivery that stops at its limit passes it on to the next entry.
+    let deferred = stopped_short && preparation.as_ref().unwrap().local.take_deferred();
     block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
     unsafe { *errno = saved_errno };
@@ -2901,6 +2978,18 @@ unsafe fn deliver_signal(
     // After the cancellation: a thread that ends here runs its cleanup
     // handlers with its wait ended.
     posix_sync::resume_wait(abandoned);
+    // Signals that stay pending and unblocked come with the next entry. The
+    // mask is the restored one here, and a sender that publishes after this
+    // look sees it open and asks for the entry itself.
+    if stopped_short && !cfg!(feature = "break-limit-no-entry") {
+        let open = !block.mask.load(Ordering::SeqCst);
+        if deferred || (thread_pending(block) & !held | process_pending()) & open != 0 {
+            let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(
+                block.thread.load(Ordering::Relaxed),
+            ));
+            let _ = sys::thread_upcall_request(&thread);
+        }
+    }
     drop(preparation);
 }
 /// What `deliver_signal` hands to a handler with SA_SIGINFO.
