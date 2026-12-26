@@ -15569,9 +15569,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             init_tests_on(&qemu::VIRT_EL2_V3, false, SMP_CPUS).map(drop)
         }),
         // Guests that run on several CPUs at once, on four beside their runs
-        // on one: the threads of the pthread probe (2 x 10^4 handoffs on
-        // several CPUs), the processes (limit 180 s), the threads of relibc,
-        // the locks of the layer and the RAM file system. Not here
+        // on one: the threads of the pthread probe, the processes (limit
+        // 180 s), the threads of relibc, the locks of the layer and the RAM
+        // file system. Not here
         // (docs/smp.md): the probes of the shell and of the services whose
         // watchdogs a boot that TCG makes slow on four CPUs (the
         // invalidations of the TLB reach every CPU, each one stops them all)
