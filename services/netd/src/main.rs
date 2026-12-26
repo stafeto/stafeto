@@ -2599,8 +2599,8 @@ impl Driver<'_> {
         let drops = dropped.wrapping_sub(before);
         let spent = overruns.wrapping_sub(ran_out);
         // A window still open ends with this report's count.
-        switch::RENEWAL.close(overruns);
-        let (renewals, renewal_spent) = switch::RENEWAL.take();
+        switch::RENEWAL.close(now_ns(), overruns);
+        let held = switch::RENEWAL.take();
         for kind in 0..KINDS {
             let snap = switch::RESPONSE.take(kind);
             let mut head = Line::new();
@@ -2617,7 +2617,11 @@ impl Driver<'_> {
                 netd::response::spent_text(spent, &snap, &mut text);
                 rt::println!("netd: switch response seq {seq} {}", text.text());
                 let mut text = Line::new();
-                netd::response::renewals_text(renewals, renewal_spent, &mut text);
+                netd::response::renewals_text(
+                    &held,
+                    rt::time::ticks_to_ns(held.own_ticks),
+                    &mut text,
+                );
                 rt::println!("netd: switch response seq {seq} {}", text.text());
             }
             if kind == netd::response::STEP {

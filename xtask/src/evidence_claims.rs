@@ -342,7 +342,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask switch-response",
             ci: false,
-            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window), the other runs measure.",
+            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window, at most two inside it and a bound on the switch's work there), the other runs measure.",
             anchor: ("xtask/src/switch_response.rs", "pub fn command"),
         }],
         breaks: &[
@@ -362,6 +362,16 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 caught: "A step of 450 us once a second at rest spends the budget outside a renewal's window.",
                 manifest: "services/netd/Cargo.toml",
                 used: ("xtask/src/switch_response.rs", "\"break-switch-rest-load\""),
+            },
+            Break {
+                feature: "break-switch-renewal-work",
+                command: "cargo xtask switch-response break-renewal",
+                caught: "A step of 450 us more in a renewal's window passes the bound on the switch's work in it.",
+                manifest: "services/netd/Cargo.toml",
+                used: (
+                    "xtask/src/switch_response.rs",
+                    "\"break-switch-renewal-work\"",
+                ),
             },
         ],
         records: &[
