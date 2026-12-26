@@ -4,7 +4,7 @@
 //! The stub over a kernel of two pages of code and their copies.
 
 use crate::line;
-use crate::session::{NotAtEntry, Session, run_to_entry};
+use crate::session::{Forward, NotAtEntry, Session, run_to_entry};
 use crate::target::Stub;
 use crate::{Kernel, PAGE, elf, event};
 use abi::{DEBUG_COPIES, DebugEvent, DebugMapping, Error, UPCALL_CONTEXT_SIZE};
@@ -37,6 +37,12 @@ struct Fake {
     ends: std::rc::Rc<std::cell::Cell<u32>>,
     /// What a resume brings: the next event.
     next: Vec<DebugEvent>,
+    /// What waits in the program's pipe.
+    pipe: Vec<u8>,
+    /// Whether no writer of the pipe is left.
+    closed: bool,
+    /// A writer that fills the pipe again as fast as it is read.
+    flood: bool,
 }
 
 fn fake() -> Fake {
@@ -59,6 +65,9 @@ fn fake() -> Fake {
         killed: 0,
         ends: Default::default(),
         next: Vec::new(),
+        pipe: Vec::new(),
+        closed: false,
+        flood: false,
     }
 }
 
@@ -77,6 +86,17 @@ impl Fake {
 }
 
 impl Kernel for Fake {
+    fn output(&mut self, into: &mut [u8]) -> Option<usize> {
+        if self.flood {
+            into.fill(b'y');
+            return Some(into.len());
+        }
+        let n = into.len().min(self.pipe.len());
+        into[..n].copy_from_slice(&self.pipe[..n]);
+        self.pipe.drain(..n);
+        (n > 0 || !self.closed).then_some(n)
+    }
+
     fn registers(
         &mut self,
         _thread: u64,
@@ -648,4 +668,154 @@ fn a_program_that_cannot_be_attached_is_ended_if_the_stub_started_it() {
         assert!(Session::attach(s).is_err());
         assert_eq!(count.get(), killed);
     }
+}
+
+/// The payloads of the packets of `told`, in order.
+fn payloads(told: &str) -> Vec<String> {
+    told.split('$')
+        .skip(1)
+        .filter_map(|p| p.split_once('#').map(|(payload, _)| payload.to_owned()))
+        .collect()
+}
+
+/// The bytes the `O` packets of `payloads` carry.
+fn carried(payloads: &[String]) -> Vec<u8> {
+    payloads
+        .iter()
+        .filter(|p| p.starts_with('O') && *p != "OK")
+        .flat_map(|p| {
+            let hex = &p[1..];
+            assert!(hex.len() % 2 == 0 && p.len() <= gdbproto::PACKET_MAX, "{p}");
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// A program the stub started, which the debugger has let run.
+fn running() -> Session<Fake> {
+    let mut stub = stub();
+    stub.started = true;
+    let mut session = Session::attach(stub).unwrap();
+    say(&mut session, &packet("vCont;c"));
+    session
+}
+
+/// The event that ends the program with `code`.
+fn ends(session: &mut Session<Fake>, code: u64) {
+    session.stub.kernel.event = DebugEvent {
+        kind: abi::DEBUG_EVENT_ENDED,
+        thread: 1,
+        syndrome: code,
+        ..DebugEvent::default()
+    };
+}
+
+#[test]
+fn the_output_goes_before_the_end() {
+    let mut session = running();
+    session.stub.kernel.pipe = b"last words\n".to_vec();
+    ends(&mut session, 0);
+    let told = payloads(&notice(&mut session));
+    assert_eq!(told.last().unwrap(), "W00", "{told:?}");
+    assert_eq!(carried(&told), b"last words\n");
+    assert_eq!(told.len(), 2, "{told:?}");
+}
+
+#[test]
+fn the_output_goes_before_a_stop_and_a_kill() {
+    for (kind, syndrome, reply) in [
+        (abi::DEBUG_EVENT_FAULT, 0x3Cu64 << 26, "T05"),
+        (abi::DEBUG_EVENT_ENDED, 0x109, "X09"),
+    ] {
+        let mut session = running();
+        session.stub.kernel.pipe = b"panic\n".to_vec();
+        session.stub.kernel.event = DebugEvent {
+            kind,
+            thread: if kind == abi::DEBUG_EVENT_ENDED { 1 } else { 4 },
+            syndrome,
+            ..DebugEvent::default()
+        };
+        let told = payloads(&notice(&mut session));
+        assert_eq!(carried(&told[..told.len() - 1]), b"panic\n", "{told:?}");
+        assert!(told.last().unwrap().starts_with(reply), "{told:?}");
+    }
+}
+
+#[test]
+fn the_output_of_a_program_that_stands_waits_for_the_resume() {
+    let mut stub = stub();
+    stub.started = true;
+    let mut session = Session::attach(stub).unwrap();
+    session.stub.kernel.pipe = b"held".to_vec();
+    let mut told = Vec::new();
+    let forward = session.forward(&mut |bytes| told.extend_from_slice(bytes));
+    assert_eq!(forward, Forward::Held);
+    assert!(told.is_empty() && session.stub.kernel.pipe == b"held");
+    say(&mut session, &packet("vCont;c"));
+    let forward = session.forward(&mut |bytes| told.extend_from_slice(bytes));
+    assert_eq!(forward, Forward::Sent);
+    let told = payloads(core::str::from_utf8(&told).unwrap());
+    assert_eq!(carried(&told), b"held");
+    session.stub.kernel.closed = true;
+    assert_eq!(session.forward(&mut |_| {}), Forward::Over);
+}
+
+#[test]
+fn a_program_that_ended_while_it_stood_is_heard_at_the_resume() {
+    let mut stub = stub();
+    stub.started = true;
+    let mut session = Session::attach(stub).unwrap();
+    session.stub.kernel.pipe = b"before the kill".to_vec();
+    ends(&mut session, 0x109);
+    assert_eq!(notice(&mut session), "");
+    let told = payloads(&say(&mut session, &packet("vCont;c")));
+    assert_eq!(carried(&told), b"before the kill", "{told:?}");
+    assert!(told.last().unwrap().starts_with("X09"), "{told:?}");
+}
+
+#[test]
+fn a_writer_that_goes_on_does_not_hold_the_reply_back() {
+    let mut session = running();
+    session.stub.kernel.flood = true;
+    ends(&mut session, 0);
+    let told = payloads(&notice(&mut session));
+    assert_eq!(told.last().unwrap(), "W00");
+    assert_eq!(carried(&told).len(), gdbproto::DRAIN_MAX);
+}
+
+#[test]
+fn long_output_with_zero_bytes_is_split_and_whole() {
+    // Past one packet, with zero bytes and no line end.
+    let wrote: Vec<u8> = (0..gdbproto::DRAIN_MAX).map(|i| (i % 7) as u8).collect();
+    let mut session = running();
+    session.stub.kernel.pipe = wrote.clone();
+    let mut told = Vec::new();
+    // One packet for each piece: an interrupt is read between two.
+    let forward = session.forward(&mut |bytes| told.extend_from_slice(bytes));
+    assert_eq!(forward, Forward::Sent);
+    let first = payloads(core::str::from_utf8(&told).unwrap());
+    assert_eq!(first.len(), 1);
+    assert_eq!(carried(&first).len(), gdbproto::OUTPUT_PIECE);
+    let stop = payloads(&say(&mut session, &[3]));
+    assert!(stop.last().unwrap().starts_with("T02"), "{stop:?}");
+    let mut all = carried(&first);
+    all.extend(carried(&stop));
+    assert_eq!(all, wrote);
+}
+
+#[test]
+fn a_detach_leaves_the_output_to_the_stub() {
+    let mut session = running();
+    assert!(!session.leaves_output());
+    say(&mut session, &[3]);
+    say(&mut session, &packet("D"));
+    assert!(session.leaves_output());
+    let mut ended = running();
+    ends(&mut ended, 0);
+    notice(&mut ended);
+    ended.hang_up();
+    assert!(!ended.leaves_output());
 }

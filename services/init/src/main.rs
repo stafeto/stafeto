@@ -109,6 +109,7 @@ fn main(_: u64) -> u64 {
             // Nothing sends to this channel: init waits for ever and every
             // CPU is idle.
             let channel = sys::channel_create(1).expect("a channel of the probe");
+            println!("init: the probe waits for ever");
             let _ = sys::receive(&channel);
         }
         if cfg!(feature = "wdog-arm-panic") {

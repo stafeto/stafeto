@@ -919,6 +919,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("power button seen break", 21),
     ("random breaks", 37),
     ("switch-probe", 19),
+    ("switch-response break-renewal", 300),
     ("switch-response break-rest-load", 300),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
