@@ -16,7 +16,7 @@ use super::*;
 /// Whether the threads of a program take the CPUs by turns, the layout of
 /// #1289 (#1337): the gates on 2 and 4 CPUs hold once it is so. Without it
 /// the ratios are printed and stay near 1; `--gate` holds them anyway.
-const LAYOUT_BY_TURNS: bool = false;
+const LAYOUT_BY_TURNS: bool = true;
 
 const PROGRAMS: [ImageProgram; 7] = {
     let mut programs = RELIBC_THREADS_PROGRAMS;
