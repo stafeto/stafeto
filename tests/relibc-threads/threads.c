@@ -125,13 +125,37 @@ static void table_rounds(void) {
 /* B: threads end while signals come; a joiner reads a TCB that is not freed. */
 static volatile int usr1;
 static void count_usr1(int signal) { (void)signal; usr1++; }
-static volatile int ending, stop;
+static volatile int ending, stop, steps;
 /* Runs until told to stop, letting the sender run (one level, FIFO). */
 static void *ends_soon(void *arg) {
-    while (!stop) sched_yield();
+    while (!stop) {
+        steps++;
+        sched_yield();
+    }
     ending = 1;
     return arg;
 }
+static long long now_ns(void);
+/* SIGUSR1 to a thread, or to the process for a detached thread that may have ended. */
+static void send_usr1(pthread_t thread, int to_process) {
+    if (to_process)
+        CHECK(kill(getpid(), SIGUSR1) == 0);
+    else
+        CHECK(pthread_kill(thread, SIGUSR1) == 0);
+}
+/* The sender waits for a step of the target's own loop before the next signal: nothing promises a
+ * thread a step of its own between two deliveries of a signal that is sent in a tight loop, and a
+ * wait for the handler alone lets the next signal come while the delivery still runs. Out of its
+ * loop the target makes no step, and a signal goes every millisecond while it leaves. */
+static void send_and_wait(pthread_t thread, int to_process) {
+    int seen = steps;
+    send_usr1(thread, to_process);
+    long long deadline = now_ns() + 1000000;
+    do {
+        sched_yield();
+    } while (steps == seen && now_ns() < deadline);
+}
+
 static void wake(int signal) { (void)signal; }
 static void open_watchdog(void) {
     struct sigaction action, before;
@@ -156,29 +180,17 @@ static void exits_under_signals(const char *takes) {
         pthread_t thread;
         ending = stop = 0;
         CHECK(pthread_create(&thread, &small, ends_soon, (void *)42L) == 0);
-        for (int i = 0; i < 20; i++) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
-            sched_yield();
-        }
+        for (int i = 0; i < 20; i++) send_and_wait(thread, 0);
         /* It leaves while signals keep coming, until its joiner has it. */
         stop = 1;
-        while (!ending) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
-            sched_yield();
-        }
-        for (int i = 0; i < 50; i++) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
-            sched_yield();
-        }
+        while (!ending) send_and_wait(thread, 0);
+        for (int i = 0; i < 50; i++) send_and_wait(thread, 0);
         void *value;
         CHECK(pthread_join(thread, &value) == 0 && value == (void *)42L);
         ending = stop = 0;
         CHECK(pthread_create(&thread, &small, ends_soon, NULL) == 0);
         CHECK(pthread_detach(thread) == 0);
-        for (int i = 0; i < 20; i++) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
-            sched_yield();
-        }
+        for (int i = 0; i < 20; i++) send_and_wait(thread, 0);
         /* The ID of a detached thread is dead once the thread ends (XSH 2.9.2), and another
          * thread's end may free its memory at any time after that. The signals of the leaving
          * go to the process, which the caller has blocked. With the watchdog closed the leaving
@@ -190,14 +202,8 @@ static void exits_under_signals(const char *takes) {
         sigaddset(&usr, SIGUSR1);
         CHECK(pthread_sigmask(SIG_BLOCK, &usr, &before) == 0);
         stop = 1;
-        while (!ending) {
-            CHECK(kill(getpid(), SIGUSR1) == 0);
-            sched_yield();
-        }
-        for (int i = 0; i < 50; i++) {
-            CHECK(kill(getpid(), SIGUSR1) == 0);
-            sched_yield();
-        }
+        while (!ending) send_and_wait(thread, 1);
+        for (int i = 0; i < 50; i++) send_and_wait(thread, 1);
         CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
     }
     /* A thread that ended and is not joined keeps its TCB while another
@@ -221,6 +227,46 @@ static void exits_under_signals(const char *takes) {
     else
         CHECK(usr1 > 0);
     printf("relibc-threads: joinable and detached threads end under signals (the process's taken by %s), %d handled\n", takes, usr1);
+}
+
+/* Measures threads that leave while another thread of the program sends SIGUSR1 as fast as it
+ * can, and judges no time. Each exit gets at most 1.5 s of signals, which keeps the run bounded.
+ * Returns 1 when the thread was not out of its loop by then. */
+static int leave_under_tight_loop(pthread_t thread, int to_process) {
+    long long deadline = now_ns() + 1500000000;
+    stop = 1;
+    for (int after = 0; (!ending || after++ < 50) && now_ns() < deadline;) {
+        send_usr1(thread, to_process);
+        sched_yield();
+    }
+    int outlasted = !ending;
+    while (!ending) sched_yield();
+    return outlasted;
+}
+static void exits_under_a_tight_loop(void) {
+    enum { ROUNDS = 5 };
+    int outlasted = 0;
+    long long start = now_ns();
+    for (int round = 0; round < ROUNDS; round++) {
+        pthread_t thread;
+        ending = stop = 0;
+        CHECK(pthread_create(&thread, &small, ends_soon, (void *)42L) == 0);
+        outlasted += leave_under_tight_loop(thread, 0);
+        void *value;
+        CHECK(pthread_join(thread, &value) == 0 && value == (void *)42L);
+        ending = stop = 0;
+        CHECK(pthread_create(&thread, &small, ends_soon, NULL) == 0);
+        CHECK(pthread_detach(thread) == 0);
+        sigset_t usr, before;
+        sigemptyset(&usr);
+        sigaddset(&usr, SIGUSR1);
+        CHECK(pthread_sigmask(SIG_BLOCK, &usr, &before) == 0);
+        outlasted += leave_under_tight_loop(thread, 1);
+        CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+    }
+    long long took = now_ns() - start;
+    printf("relibc-threads: exits under a tight loop of signals: %d rounds in %lld.%03lld s, %d exits outlasted the signals\n",
+           ROUNDS, took / 1000000000, took / 1000000 % 1000, outlasted);
 }
 
 /* C: the objects of synchronization on four threads. */
@@ -2217,6 +2263,8 @@ int main(void) {
     stage = 2;
     exits_under_signals("the leaving thread");
     stage = 16;
+    exits_under_a_tight_loop();
+    stage = 17;
     open_watchdog();
     exits_under_signals("the watchdog");
     stage = 3;
