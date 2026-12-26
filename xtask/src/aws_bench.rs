@@ -277,6 +277,10 @@ struct Setup {
     /// `--obj-watch`: the client marks the console of the stafeto server where each load begins
     /// and ends, for the counters of `OBJ` (the image of `aws image --obj-watch`).
     obj_watch: bool,
+    /// `--long-ceiling`, and always with `--obj-watch`: the ceiling load lasts 30 s, so that a
+    /// whole window of the counters lies inside it; a run without them that is set beside one
+    /// with them takes the same length.
+    long_ceiling: bool,
 }
 
 /// The user data that carries the client's `script`: the script itself passes `USER_DATA_MAX`
@@ -327,7 +331,7 @@ fn client_script(
 exec 2>/dev/null
 O=/dev/console
 shutdown -h +@MINUTES@
-STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; THREADS=@THREADS@; SHARE=@SHARE@; STAGGER=@STAGGER@
+STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=@CSECS@; CONNS=@CONNS@; THREADS=@THREADS@; SHARE=@SHARE@; STAGGER=@STAGGER@
 FIXED=@FIXED@
 export SKIP_US=0; [ "$STAGGER" = 1 ] && export SKIP_US=200000
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
@@ -521,6 +525,7 @@ exit 0
     .replace("@NOLIN@", if setup.no_linux { "1" } else { "0" })
     .replace("@NOSTAF@", if setup.no_stafeto { "1" } else { "0" })
     .replace("@PAGEMAX@", &PAGE_RECORD_MAX.to_string())
+    .replace("@CSECS@", if setup.long_ceiling { "30" } else { "15" })
     .replace("@OBJWATCH@", if setup.obj_watch { "1" } else { "0" })
     .replace("@PREP@", &setup.prep_b64)
     .replace("@PLACED@", if setup.cores.is_some() && setup.stafeto_port == 8080 {
@@ -1959,6 +1964,9 @@ fn run_pair(
         no_linux: args.iter().any(|a| a == "--no-linux"),
         no_stafeto,
         obj_watch: args.iter().any(|a| a == "--obj-watch"),
+        long_ceiling: args
+            .iter()
+            .any(|a| a == "--obj-watch" || a == "--long-ceiling"),
     };
     let obj_watch = setup.obj_watch;
     if obj_watch
@@ -2688,6 +2696,7 @@ mod tests {
                     no_linux,
                     no_stafeto: false,
                     obj_watch: false,
+                    long_ceiling: false,
                 },
             );
             let data = wrapped(&script, 120).unwrap();
@@ -2752,6 +2761,7 @@ mod tests {
             no_linux: false,
             no_stafeto,
             obj_watch: false,
+            long_ceiling: false,
         };
         let alone = client_script("a", "b", "/index.html", 60, "key", &setup(true));
         assert!(alone.contains("\nNOSTAF=1\n"));
@@ -2835,6 +2845,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
             },
         );
         for key in ["client_ceiling_cpu_busy=", "client_open_cpu_busy="] {
@@ -2871,12 +2882,15 @@ mod tests {
                     no_linux: false,
                     no_stafeto: false,
                     obj_watch,
+                    long_ceiling: obj_watch,
                 },
             )
         };
         let marked = script(true);
         assert!(marked.contains("\nOBJWATCH=1\n") && !marked.contains("@OBJWATCH@"));
         assert!(script(false).contains("\nOBJWATCH=0\n"));
+        // A whole window of the counters lies inside a ceiling load of 30 s.
+        assert!(marked.contains("; CSECS=30;") && script(false).contains("; CSECS=15;"));
         let at = |text: &str| marked.find(text).unwrap_or_else(|| panic!("{text}"));
         assert!(at("ceiling begin\"") < at("c=$(ceiling $host)"));
         assert!(at("c=$(ceiling $host)") < at("ceiling end\""));
@@ -3045,6 +3059,7 @@ mod tests {
                         no_linux: false,
                         no_stafeto: false,
                         obj_watch: false,
+                        long_ceiling: false,
                     },
                 );
                 let data = wrapped(&script, 180).unwrap();
@@ -3098,6 +3113,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(client.contains("grep -q '^placement: ok' /root/prep.out"));
@@ -3165,6 +3181,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(client.contains(counters) && client.contains("tcp_server."));
@@ -3198,6 +3215,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(timed.contains(
@@ -3226,6 +3244,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(
@@ -3249,6 +3268,7 @@ mod tests {
                 no_linux: false,
                 no_stafeto: false,
                 obj_watch: false,
+                long_ceiling: false,
                 ..Setup {
                     timeline: true,
                     half: true,
@@ -3266,6 +3286,7 @@ mod tests {
                     no_linux: false,
                     no_stafeto: false,
                     obj_watch: false,
+                    long_ceiling: false,
                 }
             },
         );
@@ -3339,6 +3360,7 @@ mod tests {
             no_linux: false,
             no_stafeto: false,
             obj_watch: false,
+            long_ceiling: false,
         };
         let one = client_script("a", "b", "/", 180, "key", &setup(1, Some(1900)));
         assert!(one.contains("CONNS=1;") && one.contains("\nFIXED=1900\n"));

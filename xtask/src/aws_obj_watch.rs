@@ -134,7 +134,8 @@ impl Windows {
                     _ => open = None,
                 }
             } else if let Some((_, window)) = &mut open {
-                if line.contains("records lost]") {
+                // "1 record lost" or "N records lost".
+                if line.contains("[kernel log: ") && line.contains(" lost]") {
                     window.lost = true;
                 }
                 let Some(said) = from(line, "smp-measure ") else {
@@ -372,8 +373,12 @@ mod tests {
             "smp-measure counter",
             "[kernel log: 3 records lost]\nsmp-measure counter",
         );
+        let one = window(5).replace(
+            "smp-measure counter",
+            "[kernel log: 1 record lost]\nsmp-measure counter",
+        );
         let text = load(format!(
-            "{}{}{}{lost}",
+            "{}{}{}{lost}{one}",
             cut(1, "counter"),
             cut(2, "cpu 0:"),
             cut(3, "kind 40")
@@ -381,16 +386,17 @@ mod tests {
         let mut windows = Windows::default();
         windows.read_console(&text);
         assert!(windows.counted.is_empty(), "{windows:?}");
-        assert_eq!(windows.refused.len(), 4);
+        assert_eq!(windows.refused.len(), 5);
+        assert_eq!(windows.refused[&5], "records of the kernel log were lost");
         assert_eq!(windows.refused[&1], "the report is not whole");
         assert_eq!(windows.refused[&2], "the line of CPU 0 is missing");
         assert_eq!(windows.refused[&3], "the takes by CPU and by kind differ");
         assert_eq!(windows.refused[&4], "records of the kernel log were lost");
         let md = report(&windows, |_, _| Some(1.0));
-        assert!(md.contains("Refused: 4; 1, records"), "{md}");
+        assert!(md.contains("Refused: 5; 2, records"), "{md}");
         // A later copy that holds the window whole counts it.
         windows.read_console(&load(window(3)));
         assert_eq!(windows.counted.len(), 1);
-        assert_eq!(windows.refused.len(), 3);
+        assert_eq!(windows.refused.len(), 4);
     }
 }
