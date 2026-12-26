@@ -175,10 +175,13 @@ enum Flood {
     Unbound,
 }
 
-/// How long a flood lasts, and the window of the gate meanwhile: long, so
-/// that the flood is many times over the limit even on a slow machine.
-const FLOOD_DIV: u64 = 5;
-const WINDOW_DIV: u64 = 50;
+/// How long a flood lasts (500 ms), and the window of the gate meanwhile
+/// (100 ms). The gate closes when LPI_BATCH LPIs come within a window, so the
+/// flood has to bring more than 160 a second. A loaded CI runner brought 106
+/// in 200 ms (one INT of the ITS at a time, about 500 a second), under the 16
+/// in 20 ms of the window before, and the gate stayed open.
+const FLOOD_DIV: u64 = 2;
+const WINDOW_DIV: u64 = 10;
 
 /// A flood of the event of a binding on CPU 0 from a thread on CPU 1. A
 /// thread at level 1 on CPU 0 counts, and judges at the end. Both ends are
@@ -242,7 +245,9 @@ fn judge_flood(f: &Fixture) -> Result<u64, &'static str> {
     let windows = elapsed.div_ceil(timer::frequency() / WINDOW_DIV);
     let most = (windows + 1) * u64::from(LPI_BATCH);
     kprintln!(
-        "lpi flood: taken={taken} most={most} posts={} counted={}",
+        "lpi flood: taken={taken} most={most} closes={} window={} elapsed={elapsed} ticks posts={} counted={}",
+        sched::lpi_closes() - BEFORE[3].load(Relaxed),
+        timer::frequency() / WINDOW_DIV,
         shared(f, 1),
         shared(f, 0)
     );
