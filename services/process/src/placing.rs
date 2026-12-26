@@ -14,15 +14,6 @@ pub const MAX_CPUS: usize = 32;
 /// it was put.
 pub const BOOT_CPU: usize = 0;
 
-/// The share of a window, in thousandths, from which a CPU counts as busy
-/// (`AWAKE`): the services of an image keep a CPU awake a quarter of the
-/// time.
-pub const AWAKE: u32 = 250;
-/// The share from which a CPU counts as taken by a thread that computes,
-/// which keeps it awake nearly all of the time. It orders CPUs that are
-/// equally busy and adds nothing to `Crowd::busy`.
-pub const TAKEN: u32 = 750;
-
 /// What the service knows of the CPUs when it places an image: whether
 /// each was awake enough over the last window (`load` at or above 250 of
 /// 1000), and the images put on each in this window and the one before.
@@ -39,6 +30,10 @@ pub struct Crowd<'a> {
     /// and then exec stays on the CPU the fork gave it when nothing else is
     /// lighter. `discounted_parent` says when it is set.
     pub parent: Option<usize>,
+    /// The live placed siblings of the image on each CPU (`Records::kin`).
+    /// A sleeping sibling adds no load and its mark fades; this count stays
+    /// while it lives.
+    pub kin: [u8; MAX_CPUS],
 }
 
 impl Crowd<'_> {
@@ -46,40 +41,32 @@ impl Crowd<'_> {
     /// last window, and one for each image put on it lately but for the
     /// parent's own.
     pub fn busy(&self, c: usize) -> u32 {
-        u32::from(self.load[c] >= AWAKE) + self.marks(c)
-    }
-
-    /// The images put on `c` lately, but for the parent's own.
-    fn marks(&self, c: usize) -> u32 {
         let marks = self.issued[0][c] + self.issued[1][c];
-        marks.saturating_sub(u32::from(self.parent == Some(c)))
-    }
-
-    /// The order of the CPUs, the lightest first: by `busy`; among equals
-    /// the one with fewer images put on it, whose threads are still to show
-    /// in the time; then one that nothing computes on (`TAKEN`), so that the
-    /// mark of a spinning thread, gone after two windows, leaves it heavier
-    /// than a CPU with a quarter of background load.
-    fn weight(&self, c: usize) -> (u32, u32, bool) {
-        (self.busy(c), self.marks(c), self.load[c] >= TAKEN)
+        let own = u32::from(self.parent == Some(c));
+        u32::from(self.load[c] >= 250) + marks.saturating_sub(own)
     }
 }
 
 /// The CPU for an image among the `cpus` of the machine, those of the
-/// mask `allowed` (all when 0): the lightest (`Crowd::weight`), and among
-/// equals the first
-/// after `last`, the CPU of the last placement, so that images made one
-/// after the other go to different CPUs. With more than two CPUs to choose
-/// from, `BOOT_CPU` is the last among equals: it is taken when it is less
-/// busy than every other. When the others carry marks (two servers that
-/// start in the same moment) it can still be taken.
+/// mask `allowed` (all when 0): the one with the fewest siblings of the
+/// image, then the least busy, and among equals the first after `last`, the
+/// CPU of the last placement, so that images made one after the other go to
+/// different CPUs. With more than two CPUs to choose from, `BOOT_CPU` is the
+/// last among equals: it is taken when it is less busy than every other, and
+/// with a sibling alive anywhere only when it has fewer siblings. When the
+/// others carry marks (two servers that start in the same moment) it can
+/// still be taken.
 pub fn choose(cpus: usize, allowed: u64, last: usize, crowd: &Crowd<'_>) -> usize {
     let open = |c: usize| allowed == 0 || allowed >> c & 1 != 0;
     let boot_last = (0..cpus).filter(|&c| open(c)).count() > 2;
+    let any_kin = crowd.kin.iter().any(|&n| n != 0);
     (1..=cpus)
         .map(|step| (last + step) % cpus)
         .filter(|&c| open(c))
-        .min_by_key(|&c| (crowd.weight(c), boot_last && c == BOOT_CPU))
+        .min_by_key(|&c| {
+            let boot = boot_last && c == BOOT_CPU;
+            (crowd.kin[c], any_kin && boot, crowd.busy(c), boot)
+        })
         .unwrap_or(0)
 }
 
@@ -152,6 +139,7 @@ mod tests {
                 load: &load,
                 issued: [&issued, &before],
                 parent,
+                kin: [0; MAX_CPUS],
             };
             *worker = choose(4, 0b1110, last, &crowd);
             issued[*worker] += 1;
@@ -183,6 +171,7 @@ mod tests {
             load: &load,
             issued: [&issued, &none],
             parent: Some(1),
+            kin: [0; MAX_CPUS],
         };
         assert_eq!(crowd.busy(1), 2);
         let crowd = Crowd {
@@ -234,6 +223,7 @@ mod tests {
             load: &load,
             issued: [&issued[0], &issued[1]],
             parent: None,
+            kin: [0; MAX_CPUS],
         };
         choose(4, 0b11, 1, &crowd)
     }
@@ -277,6 +267,7 @@ mod tests {
             load: &load,
             issued: [&none, &none],
             parent: None,
+            kin: [0; MAX_CPUS],
         };
         assert_eq!(choose(4, 0, 3, &crowd), 1);
         // With two CPUs, and with a mask of two, the images still take turns.
@@ -306,6 +297,7 @@ mod tests {
                 load: &load,
                 issued: [&issued, &none],
                 parent: None,
+                kin: [0; MAX_CPUS],
             };
             *place = choose(4, 0, last, &crowd);
             issued[*place] += 1;
@@ -322,6 +314,7 @@ mod tests {
             load: &load,
             issued: [&none, &none],
             parent: None,
+            kin: [0; MAX_CPUS],
         };
         assert_eq!(choose(4, 0b0100, 0, &crowd), 2);
         assert_eq!(choose(4, 0, 3, &crowd), 1);
@@ -334,33 +327,48 @@ mod tests {
         assert_eq!(allowed_cpus(0, 0), 0);
     }
 
-    /// Three busy children made one after another on a slow machine: each
-    /// fork ends a window, so the mark of a child is gone two forks later.
-    /// `loads` gives the load of the four CPUs at each fork; a warm-up child
-    /// stood on CPU 1. Returns the CPUs of the three.
-    fn busy_children(loads: [[u32; 4]; 3]) -> [usize; 3] {
-        let mut marks = [0; MAX_CPUS];
-        marks[1] = 1;
-        let mut last = 1;
-        loads.map(|at| {
-            let mut load = [0; MAX_CPUS];
-            load[..4].copy_from_slice(&at);
-            let now = [0; MAX_CPUS];
-            let crowd = Crowd {
-                load: &load,
-                issued: [&now, &marks],
-                parent: None,
-            };
-            last = choose(4, 0, last, &crowd);
-            marks = [0; MAX_CPUS];
-            marks[last] = 1;
-            last
-        })
+    /// The second worker of the web server at boot: the first is on CPU 1
+    /// and sleeps, its mark is gone, the services keep CPUs 0, 2 and 3
+    /// awake.
+    fn second_worker(load_of_boot_cpu: u32) -> usize {
+        let mut load = [0; MAX_CPUS];
+        load[..4].copy_from_slice(&[load_of_boot_cpu, 0, 1000, 300]);
+        let none = [0; MAX_CPUS];
+        let mut kin = [0; MAX_CPUS];
+        kin[1] = 1;
+        let crowd = Crowd {
+            load: &load,
+            issued: [&none, &none],
+            parent: None,
+            kin,
+        };
+        choose(4, 0, 3, &crowd)
     }
 
     #[test]
-    fn a_spinning_child_is_heavier_than_a_quarter_of_background_load() {
-        let got = busy_children([[0; 4], [0, 0, 1000, 300], [300, 1000, 1000, 300]]);
-        assert_eq!(got, [2, 1, 3]);
+    fn a_sleeping_sibling_keeps_its_cpu() {
+        assert_eq!(second_worker(300), 2);
+        // With a sibling alive an idle CPU 0 stays behind the others.
+        assert_eq!(second_worker(0), 2);
+    }
+
+    #[test]
+    fn four_sleeping_children_take_four_cpus_the_boot_cpu_last() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let mut kin = [0; MAX_CPUS];
+        let mut last = 0;
+        let out = [(); 4].map(|()| {
+            let crowd = Crowd {
+                load: &load,
+                issued: [&none, &none],
+                parent: None,
+                kin,
+            };
+            last = choose(4, 0, last, &crowd);
+            kin[last] += 1;
+            last
+        });
+        assert_eq!(out, [1, 2, 3, 0]);
     }
 }
