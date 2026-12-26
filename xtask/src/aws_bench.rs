@@ -184,6 +184,7 @@ step = 1e6 / rate if rate else 0
 t0 = min((r[0] - i * step for i, r in enumerate(rows) if inside(r[0])), default=0)
 h = Counter()
 raw = Counter()
+behind = Counter()
 bad = lagmax = 0
 kept = []
 for i, (start, code, took) in enumerate(rows):
@@ -197,6 +198,7 @@ for i, (start, code, took) in enumerate(rows):
     raw[took] += 1
     if rate:
         h[lag + took] += 1
+        behind[lag] += 1
 
 
 def report(prefix, counts):
@@ -220,6 +222,7 @@ print("counted=%d" % len(kept))
 print("bad=%d" % bad)
 report("", h)
 report("raw_", raw)
+report("lag_", behind)
 print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
 if len(sys.argv) > 3:
@@ -252,7 +255,7 @@ struct Setup {
     fixture_gate: String,
     /// The connections of every load (`--connections`, 64 by default).
     connections: u32,
-    /// `--stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
+    /// On unless `--no-stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
     /// connection of `--rps` its own timer whose period is at least 10 ms (`max(0.01, 1 / rps)`
     /// in `connection_made`), so above 100 requests a second for each connection the requests
     /// a connection owes come due together every 10 ms, and connections that open in the same
@@ -633,6 +636,10 @@ struct Run {
     measured: Latency,
     pool: Option<Pool>,
     lag_max_us: f64,
+    /// The lag behind the schedule of the rate at the middle and at the 99th of 100 requests;
+    /// unknown for a record of an older client.
+    lag_p50_us: Option<f64>,
+    lag_p99_us: Option<f64>,
     max_gap_us: f64,
     /// The seconds `h2load` says the run took.
     finished_s: Option<f64>,
@@ -852,6 +859,8 @@ fn parse_run(text: &str) -> Result<Run, String> {
             measured: Latency::read(&kv, "pool_raw_"),
         }),
         lag_max_us: need("lag_max_us")?,
+        lag_p50_us: num(&kv, "lag_p50_us"),
+        lag_p99_us: num(&kv, "lag_p99_us"),
         max_gap_us: need("max_gap_us")?,
         finished_s: num(&kv, "finished_s"),
         busy_ticks: num(&kv, "busy_ticks"),
@@ -976,6 +985,9 @@ impl Run {
         if self.max_gap_us > self.generator_line() {
             m.push("generator");
         }
+        if self.missed_schedule() {
+            m.push("schedule");
+        }
         if self.switch_overruns.is_some_and(|n| n > 0)
             || self
                 .switch_charged_us
@@ -989,6 +1001,18 @@ impl Run {
     fn generator_line(&self) -> f64 {
         STALL_US + 4e6 / self.rate
     }
+
+    /// Whether the load generator did not send on the schedule of the rate: more than one request
+    /// in 100 went out over `LAG_LIMIT_US` late. The server then did not get the asked load, and
+    /// no latency of the run is shown.
+    fn missed_schedule(&self) -> bool {
+        self.lag_p99_us.is_some_and(|lag| lag > LAG_LIMIT_US)
+    }
+
+    /// The latency from the actual send, in microseconds, unless the run missed its schedule.
+    fn latency(&self) -> Option<[Option<f64>; 5]> {
+        (!self.missed_schedule()).then_some(self.measured.0)
+    }
 }
 
 /// The stall of the load generator that marks a run, in microseconds. The client is a single
@@ -997,6 +1021,10 @@ impl Run {
 /// a logged p99 below 2.2 ms); the 0.5 ms of the Mac loopback marked every one of them. The runs
 /// whose p50 and p99 were lifted by a stall had gaps of 12 to 21 ms, so the line sits at 10 ms.
 const STALL_US: f64 = 10_000.0;
+
+/// The lag of the 99th request in 100 behind the schedule above which the generator missed it:
+/// one period of the timer `h2load` gives a connection (10 ms).
+const LAG_LIMIT_US: f64 = 10_000.0;
 
 /// The middle of the values (the mean of the two middle ones for an even number), `None` for none.
 fn median(mut v: Vec<f64>) -> Option<f64> {
@@ -1060,6 +1088,18 @@ fn ms(us: f64) -> String {
 
 fn opt(v: Option<f64>, digits: usize) -> String {
     v.map_or("-".to_string(), |v| format!("{v:.digits$}"))
+}
+
+/// The median of one latency of the actual send (`at` of p50, p90, p99, p999, max) over the runs
+/// of `median_pool` that kept their schedule, in microseconds.
+fn latency_median(runs: &[Run], system: &str, at: usize) -> Option<f64> {
+    system_median(runs, system, |r| r.latency()?[at])
+}
+
+/// Whether no run of `median_pool` of `system` kept its schedule.
+fn latency_refused(runs: &[Run], system: &str) -> bool {
+    let pool = median_pool(runs, system).0;
+    !pool.is_empty() && pool.iter().all(|r| r.missed_schedule())
 }
 
 /// The ratio `a / b` as `1.23` or `-`.
@@ -1191,28 +1231,34 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     }
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | client TCP r/t/p | server TCP r/t/p | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | behind p50 ms | behind p99 ms | behind max ms | client TCP r/t/p | server TCP r/t/p | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
     );
     let _ = writeln!(
         o,
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
+    let shown = |r: &Run, at: usize| match r.latency() {
+        Some(latency) => latency[at].map_or("-".into(), ms),
+        None => "refused".to_string(),
+    };
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
             r.count,
-            ms(r.p50_us),
-            ms(r.p90_us),
-            ms(r.p99_us),
-            ms(r.p999_us),
-            ms(r.max_us),
+            shown(r, 0),
+            shown(r, 1),
+            shown(r, 2),
+            shown(r, 3),
+            shown(r, 4),
+            r.lag_p50_us.map_or("-".into(), ms),
+            r.lag_p99_us.map_or("-".into(), ms),
+            ms(r.lag_max_us),
             r.tcp_recovery("client"),
             r.tcp_recovery("server"),
-            ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
             opt(r.ceiling_cpu_us_per_answer(), 1),
@@ -1236,7 +1282,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
                 r.round,
                 r.system,
                 r.ceiling,
-                ms(r.p99_us),
+                shown(r, 2),
                 dash(&r.placement),
                 dash(&r.ceiling_cpu_busy),
                 dash(&r.open_cpu_busy),
@@ -1269,19 +1315,36 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     for &sys in systems {
         let ceiling =
             spread(sys, |r| r.ceiling).map_or("-".into(), |(a, b)| format!("{a:.0} to {b:.0}"));
-        let p99 = spread(sys, |r| r.p99_us)
-            .map_or("-".into(), |(a, b)| format!("{} to {}", ms(a), ms(b)));
+        let mut kept: Vec<f64> = median_pool(runs, sys)
+            .0
+            .iter()
+            .filter_map(|r| r.latency()?[2])
+            .collect();
+        kept.sort_by(f64::total_cmp);
+        let p99 = match (kept.first(), kept.last()) {
+            (Some(a), Some(b)) => format!("{} to {}", ms(*a), ms(*b)),
+            _ if latency_refused(runs, sys) => "refused".into(),
+            _ => "-".into(),
+        };
         let _ = writeln!(o, "| {sys} | {ceiling} | {p99} |");
     }
     o.push_str("\nLatency in microseconds (nearest rank). System pools include marked runs. A gap strictly above the line marks the generator. A dash means unavailable.\n\n| system | round | clock | p50 | p90 | p99 | p99.9 | max | longest start gap | generator line |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    let refused = ["refused"; 5].join(" | ");
     for r in runs {
         let scheduled = Latency([r.p50_us, r.p90_us, r.p99_us, r.p999_us, r.max_us].map(Some));
+        let cells = |latency: &Latency| {
+            if r.missed_schedule() {
+                refused.clone()
+            } else {
+                latency.md()
+            }
+        };
         let _ = writeln!(
             o,
             "| {} | {} | scheduled | {} | {} | {:.3} |",
             r.system,
             r.round,
-            scheduled.md(),
+            cells(&scheduled),
             r.max_gap_us,
             r.generator_line()
         );
@@ -1290,16 +1353,24 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             "| {} | {} | measured | {} | - | - |",
             r.system,
             r.round,
-            r.measured.md()
+            cells(&r.measured)
         );
     }
     for (system, p) in pools(runs) {
+        // The pool holds the requests of every run, so one run off the schedule spoils it.
+        let missed = runs
+            .iter()
+            .any(|r| r.system == system && r.missed_schedule());
         for (clock, latency) in [("scheduled", &p.scheduled), ("measured", &p.measured)] {
+            let cells = if missed {
+                refused.clone()
+            } else {
+                latency.md()
+            };
             let _ = writeln!(
                 o,
-                "| {system} | pool ({}) | {clock} | {} | - | - |",
-                p.count,
-                latency.md()
+                "| {system} | pool ({}) | {clock} | {cells} | - | - |",
+                p.count
             );
         }
     }
@@ -1349,13 +1420,17 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let med = |sys: &str, f: fn(&Run) -> Option<f64>| system_median(runs, sys, f);
     for &sys in systems {
         let n = median_pool(runs, sys).0.len();
+        let latency = |at: usize| match latency_median(runs, sys, at) {
+            _ if latency_refused(runs, sys) => "refused".to_string(),
+            us => opt(us.map(|us| us / 1000.0), 2),
+        };
         let _ = writeln!(
             o,
             "| {sys} | {n} | {} | {} | {} | {} | {} |",
             opt(med(sys, |r| Some(r.ceiling)), 0),
-            opt(med(sys, |r| Some(r.p50_us / 1000.0)), 2),
-            opt(med(sys, |r| Some(r.p99_us / 1000.0)), 2),
-            opt(med(sys, |r| Some(r.p999_us / 1000.0)), 2),
+            latency(0),
+            latency(2),
+            latency(3),
             opt(med(sys, Run::cpu_us_per_answer), 1),
         );
     }
@@ -1368,16 +1443,16 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
                 med("linux", |r| Some(r.ceiling))
             ),
             ratio(
-                med("stafeto", |r| Some(r.p50_us)),
-                med("linux", |r| Some(r.p50_us))
+                latency_median(runs, "stafeto", 0),
+                latency_median(runs, "linux", 0)
             ),
             ratio(
-                med("stafeto", |r| Some(r.p99_us)),
-                med("linux", |r| Some(r.p99_us))
+                latency_median(runs, "stafeto", 2),
+                latency_median(runs, "linux", 2)
             ),
             ratio(
-                med("stafeto", |r| Some(r.p999_us)),
-                med("linux", |r| Some(r.p999_us))
+                latency_median(runs, "stafeto", 3),
+                latency_median(runs, "linux", 3)
             ),
             ratio(
                 med("stafeto", Run::cpu_us_per_answer),
@@ -1387,7 +1462,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     }
     let _ = writeln!(
         o,
-        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is the time `h2load` logged from the actual send; `behind` is how late after its time on the schedule of the rate a request was sent. A run whose generator sent more than one request in 100 over 10 ms late missed its schedule: the server did not get the asked load, the run is marked `schedule` and none of its latencies are shown. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled), `schedule` (it missed its schedule). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -1432,11 +1507,19 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
     o.push_str("},\n  \"percentile_method\": \"nearest-rank\",\n  \"pooled_all_runs\": {");
     let pooled: Vec<_> = pools(runs)
         .map(|(sys, p)| {
+            let missed = runs.iter().any(|r| r.system == sys && r.missed_schedule());
+            let shown = |latency: &Latency| {
+                if missed {
+                    "null".to_string()
+                } else {
+                    latency.json()
+                }
+            };
             format!(
                 r#""{sys}": {{"count": {}, "scheduled": {}, "measured": {}}}"#,
                 p.count,
-                p.scheduled.json(),
-                p.measured.json()
+                shown(&p.scheduled),
+                shown(&p.measured)
             )
         })
         .collect();
@@ -1456,8 +1539,9 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .iter()
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
+            let kept = |us: f64| json_num((!r.missed_schedule()).then_some(us));
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_p50_us\": {}, \"lag_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -1465,16 +1549,19 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 r.ceiling,
                 r.count,
                 r.bad + r.failed,
-                r.p50_us,
-                r.p90_us,
-                r.p99_us,
-                r.p999_us,
-                r.max_us,
-                r.raw_p99_us,
+                kept(r.p50_us),
+                kept(r.p90_us),
+                kept(r.p99_us),
+                kept(r.p999_us),
+                kept(r.max_us),
+                kept(r.raw_p99_us),
+                json_num(r.lag_p50_us),
+                json_num(r.lag_p99_us),
                 r.lag_max_us,
                 r.max_gap_us,
                 r.generator_line(),
-                r.measured.json(),
+                r.latency()
+                    .map_or("null".to_string(), |_| r.measured.json()),
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
                 json_num(r.switch_max_us),
@@ -1939,7 +2026,7 @@ fn run_pair(
         prep_b64,
         fixture_gate: size.map(SizeRun::gate).unwrap_or_default(),
         connections,
-        stagger: size.is_some() || args.iter().any(|a| a == "--stagger"),
+        stagger: size.is_some() || !args.iter().any(|a| a == "--no-stagger"),
         rate,
         threads,
         cores,
@@ -2627,6 +2714,41 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_missed_its_schedule_shows_its_lag_and_no_latency() {
+        let (meta, mut runs) = fixture();
+        for r in &mut runs {
+            r.lag_p50_us = Some(100.0);
+            r.lag_p99_us = Some(LAG_LIMIT_US);
+        }
+        assert!(runs.iter().all(|r| !r.marks().contains(&"schedule")));
+        assert!(!report_md(&meta, &runs).contains("| refused"));
+        for r in runs.iter_mut().filter(|r| r.system == "stafeto") {
+            r.lag_p99_us = Some(LAG_LIMIT_US + 1.0);
+        }
+        assert!(runs[0].marks().contains(&"schedule") || runs[1].marks().contains(&"schedule"));
+        let md = report_md(&meta, &runs);
+        let medians = &md[md.find("Medians of the runs without marks:").unwrap()..];
+        let row = medians
+            .lines()
+            .find(|l| l.starts_with("| stafeto | "))
+            .unwrap();
+        assert!(row.contains("| refused | refused | refused |"), "{row}");
+        let row = medians
+            .lines()
+            .find(|l| l.starts_with("| linux | "))
+            .unwrap();
+        assert!(!row.contains("refused"), "{row}");
+        assert!(medians.contains("| stafeto over linux | |"), "{medians}");
+        assert!(md.contains("| scheduled | refused | refused |"), "{md}");
+        let json = report_json(&meta, &runs);
+        assert!(
+            json.contains("\"p99_us\": null, \"p999_us\": null"),
+            "{json}"
+        );
+        assert!(json.contains("\"lag_p99_us\": 10001"), "{json}");
+    }
+
+    #[test]
     fn a_report_with_no_linux_server_makes_no_comparison() {
         let (mut meta, mut runs) = fixture();
         meta.no_linux = true;
@@ -2859,7 +2981,7 @@ mod tests {
     #[test]
     fn the_tcp_counters_of_a_run_stand_beside_its_longest_request() {
         let record = "system=linux\nround=1\nrate=4000\nseconds=30\nceiling=9000\ncount=1\n\
-            bad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=245000\nraw_p99_us=1\n\
+            bad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=245000\nraw_p99_us=1\nraw_max_us=245000\n\
             lag_max_us=0\nmax_gap_us=0\ntcp_client.TcpRetransSegs=1\n\
             tcp_client.TcpExtTCPTimeouts=0\ntcp_client.TcpExtTCPLossProbes=2\n\
             tcp_server.TcpRetransSegs=3\n";
@@ -2869,7 +2991,7 @@ mod tests {
         let (meta, mut runs) = fixture();
         assert_eq!(runs[0].tcp_recovery("server"), "-");
         runs[0] = run;
-        assert!(report_md(&meta, &runs).contains("| 245.00 | 1/0/2 | 3/-/- |"));
+        assert!(report_md(&meta, &runs).contains("| 245.00 | - | - | 0.00 | 1/0/2 | 3/-/- |"));
         assert!(report_json(&meta, &runs).contains("\"tcp_client.TcpExtTCPLossProbes\": 2"));
     }
 
@@ -3387,6 +3509,8 @@ mod tests {
         // The schedule is set by the least late request (the first ten), so the others are 50 ms
         // behind it, and 90 of the 100 carry that lag.
         assert_eq!(kv["lag_max_us"], "50000");
+        assert_eq!(kv["lag_p50_us"], "50000");
+        assert_eq!(kv["lag_p99_us"], "50000");
         assert_eq!(kv["max_us"], "51000");
         assert_eq!(kv["p99_us"], "51000");
         assert_eq!(kv["p50_us"], "51000");
