@@ -28,6 +28,7 @@ break-create-waits-child = ["posix-abi/break-create-waits-child"]
 break-stack-top-cold = ["posix-abi/break-stack-top-cold"]
 break-stack-no-bus = ["posix-abi/break-stack-no-bus"]
 break-realtime-lazy = ["posix-abi/break-realtime-lazy"]
+break-lock-ended-stack = ["posix-abi/break-lock-ended-stack"]
 # pthread_cancel does not reach a computing thread with the asynchronous type: the row of the busy
 # thread must fail (`cargo xtask relibc-threads breaks`).
 break-async-cancel = ["posix-abi/break-async-cancel"]

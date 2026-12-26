@@ -13616,7 +13616,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
-/// its stack lazy), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// its stack lazy), with `break-lock-ended-stack` (`mlockall` takes frames for the stack of a thread
+/// that was joined), and with `break-async-cancel` (a request of cancellation does not reach a thread
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
@@ -13636,6 +13637,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-realtime-lazy",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+        (
+            "break-lock-ended-stack",
+            "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+            "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
         ),
         (
             "break-async-cancel",
@@ -13743,6 +13749,18 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a SCHED_FIFO caller locks its memory right after it joins a thread below it ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -21218,7 +21236,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack",
         "--target",
         PROGRAM_TARGET,
         "--",
