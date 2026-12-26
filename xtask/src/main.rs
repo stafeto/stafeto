@@ -1126,6 +1126,13 @@ const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-lock-call"];
     programs
 };
+/// `posix-procs clock-break`: the work of the stage accounts reads a process clock that
+/// stands still.
+const POSIX_CLOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "clock-stands"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -3708,6 +3715,8 @@ commands:
             boot image and from files through the process service
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs clock-break  the probe whose process clock stands still: the check of the
+                           work fails by its name
   posix-procs fork-stop-break
   posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
@@ -4603,6 +4612,9 @@ fn main() {
             qemu::machine(named.as_ref()).and_then(|machine| {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["clock-break"] {
+                    return posix_procs_clock_break(machine);
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
@@ -10850,7 +10862,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | kept-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -10879,6 +10891,32 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
+/// the stage accounts at its bound in wall time and fails the check by its name.
+fn posix_procs_clock_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_CLOCK_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-clock.img",
+        &POSIX_CLOCK_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the process clock to fail",
+        |line| {
+            line == "posix-procs: the process clock ran 20 ms of work within 10 s gave 0 (Success), expected 1"
+        },
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs clock-break: clock-stands is caught"))
 }
 
 /// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
@@ -15643,6 +15681,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
+        }),
+        job("posix-procs clock-break", || {
+            posix_procs_clock_break(&qemu::VIRT)
         }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         job("posix-procs fork-stop-break", || {
