@@ -241,7 +241,7 @@ pub struct Inner {
     cqs: Vec<Cq>,
     sqs: Vec<Sq>,
     /// The MSI-X table as written, four words a vector, and whether it is on.
-    pub table: [[u32; 4]; 2],
+    pub table: [[u32; 4]; 3],
     pub msix_on: bool,
     /// Function Mask of the capability, and the calls of `msix_control` in order.
     pub msix_fm: bool,
@@ -256,6 +256,10 @@ pub struct Inner {
     pub table_strays: u32,
     /// The addresses and data the driver can take from the owner: vector 0 and 1.
     pub vectors: [Option<(u64, u32)>; 2],
+    /// The entries of the table the owner says it reaches (`Platform::msix_entries`).
+    pub msix_entries: u16,
+    /// The pending bit of each entry: a message held back by the mask of its table entry.
+    pub msix_pending: [bool; 3],
     /// Each vector's mask: raised by an interrupt, lowered by the driver's write.
     vector_masked: [bool; 2],
     /// The MSI the device wrote, in order: (address, data).
@@ -355,7 +359,9 @@ impl Model {
             host_info: None,
             cqs: Vec::new(),
             sqs: Vec::new(),
-            table: [[0; 4]; 2],
+            table: [[0; 4]; 3],
+            msix_entries: 3,
+            msix_pending: [false; 3],
             msix_on: false,
             msix_fm: false,
             msix_ctl: Vec::new(),
@@ -392,6 +398,24 @@ impl Model {
         self.0.borrow_mut().extra.push(r);
     }
 
+    /// The entries of the MSI-X table: what `Platform::msix_entries` answers.
+    pub fn set_msix_entries(&self, n: u16) {
+        self.0.borrow_mut().msix_entries = n;
+    }
+
+    /// The pending bit of entry `v` of the table.
+    pub fn msix_pending(&self, v: usize) -> bool {
+        self.0.borrow().msix_pending[v]
+    }
+
+    /// The vector each queue of completions names, receiving first.
+    pub fn cq_vectors(&self) -> Vec<(bool, u32)> {
+        let m = self.0.borrow();
+        let mut v: Vec<_> = m.cqs.iter().map(|c| (c.words == 4, c.vector)).collect();
+        v.sort_by_key(|c| !c.0);
+        v
+    }
+
     /// The owner's vectors: what `Platform::msi` answers.
     pub fn set_vectors(&self, v: [Option<(u64, u32)>; 2]) {
         self.0.borrow_mut().vectors = v;
@@ -424,7 +448,7 @@ impl Model {
         self.0.borrow().fired.clone()
     }
 
-    pub fn table(&self) -> [[u32; 4]; 2] {
+    pub fn table(&self) -> [[u32; 4]; 3] {
         self.0.borrow().table
     }
 
@@ -586,7 +610,7 @@ impl Platform for Model {
         let mut m = self.0.borrow_mut();
         m.tick();
         m.reg_writes += 1;
-        if m.table_apart && (MSIX_TABLE..MSIX_TABLE + 32).contains(&offset) {
+        if m.table_apart && (MSIX_TABLE..MSIX_TABLE + 48).contains(&offset) {
             m.table_strays += 1;
         }
         m.write_reg(offset, value);
@@ -607,6 +631,10 @@ impl Platform for Model {
             .get(usize::from(vector))
             .copied()
             .flatten()
+    }
+
+    fn msix_entries(&self) -> u16 {
+        self.0.borrow().msix_entries
     }
 
     fn msix_control(&self, enable: bool, function_mask: bool) {
@@ -718,7 +746,7 @@ impl Inner {
             }
             regs::DEV_STS => self.status(),
             regs::DEV_CTL => self.dev_ctl,
-            o if (MSIX_TABLE..MSIX_TABLE + 32).contains(&o) => {
+            o if (MSIX_TABLE..MSIX_TABLE + 48).contains(&o) => {
                 let i = (o - MSIX_TABLE) as usize;
                 self.table[i / 16][(i % 16) / 4]
             }
@@ -790,7 +818,7 @@ impl Inner {
                     self.vector_masked[1] = false;
                 }
             }
-            o if (MSIX_TABLE..MSIX_TABLE + 32).contains(&o) => {
+            o if (MSIX_TABLE..MSIX_TABLE + 48).contains(&o) => {
                 let i = (o - MSIX_TABLE) as usize;
                 let (v, w) = (i / 16, (i % 16) / 4);
                 if w < 3 && self.msix_on && !self.msix_fm && self.table[v][3] & 1 == 0 {
@@ -799,6 +827,11 @@ impl Inner {
                     );
                 }
                 self.table[v][w] = value;
+                // A pending message goes once its entry is unmasked.
+                if w == 3 && value & 1 == 0 && self.msix_pending[v] {
+                    self.msix_pending[v] = false;
+                    self.raise(v);
+                }
             }
             _ => {}
         }
@@ -1065,16 +1098,18 @@ impl Inner {
 
     /// The device writes the MSI of `vector` once, until it is unmasked.
     fn raise(&mut self, vector: usize) {
+        if vector >= 3 || !self.msix_on || self.msix_fm {
+            return;
+        }
         let t = self.table[vector];
         // Raised only with MSI-X on, the entry unmasked, the admin vector's own
         // mask (`INTR_MASK`) clear, and the pair's vector unmasked after its last.
-        if vector >= 2
-            || !self.msix_on
-            || self.msix_fm
-            || t[3] & 1 != 0
-            || self.vector_masked[vector]
-            || vector == 0 && self.intr_mask != 0
-        {
+        // A masked entry sends nothing and sets its pending bit (PCI Local Bus 3.0, 6.8.2).
+        if t[3] & 1 != 0 {
+            self.msix_pending[vector] = true;
+            return;
+        }
+        if vector < 2 && self.vector_masked[vector] || vector == 0 && self.intr_mask != 0 {
             return;
         }
         if vector == 1 {

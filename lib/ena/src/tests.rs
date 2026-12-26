@@ -1278,7 +1278,7 @@ mod data {
     fn a_device_without_vectors_runs_on_polling_and_the_table_stays_empty() {
         let mut r = rig_with([None, None], Scenario::default());
         let mut io = r.up();
-        assert_eq!(r.model.table(), [[0; 4]; 2]);
+        assert_eq!(r.model.table(), [[0; 4]; 3]);
         assert!(!r.model.msix_on());
         io.rx_give(0);
         io.rx_bell();
@@ -1379,13 +1379,55 @@ mod data {
         assert_eq!(r.model.table()[1], [0x0801_0040, 0, 6, 0]);
     }
 
-    /// The send queue interrupts on the pair's vector too. The vector is masked after each
-    /// message, so completions of sending add no message of their own: there is one at most
-    /// for each unmask, and the kernel's limit of message interrupts counts them as before.
+    /// Sends three frames and takes their completions back.
+    fn send_three(r: &mut Rig, io: &mut Io<Model>, from: u16) {
+        for i in from..from + 3 {
+            r.fill_frame(300 + i, &frame(i as u8, 64));
+            assert!(io.tx_submit(300 + i, 64));
+            io.tx_bell();
+        }
+        assert_eq!(io.tx_reclaim(8, |_| {}).unwrap(), 3);
+    }
+
     #[test]
-    fn completions_of_sending_raise_one_message_for_each_unmask() {
+    fn the_send_queue_is_parked_on_a_masked_vector() {
         let mut r = rig();
         let mut io = r.up();
+        assert_eq!(r.model.cq_vectors(), [(true, 1), (false, 2)]);
+        // The message of the pair's vector, and the mask set.
+        assert_eq!(r.model.table()[2], [0x0801_0040, 0, 6, 1]);
+        io.unmask_rx();
+        send_three(&mut r, &mut io, 0);
+        assert!(pair(&r).is_empty(), "no message of sending");
+        assert!(r.model.msix_pending(2));
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_toggle_keeps_the_parked_entry_masked() {
+        let mut r = rig();
+        let mut io = r.up();
+        io.unmask_rx();
+        send_three(&mut r, &mut io, 0);
+        r.ena.request_msix_toggle();
+        run(&r.model, &mut r.ena, S);
+        assert!(has_line(&r.model, "ena: msix toggle done"));
+        assert_eq!(r.model.table()[2][3], 1, "masked after the toggle");
+        send_three(&mut r, &mut io, 3);
+        assert!(pair(&r).is_empty(), "no message of sending");
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// A table with no entry to park on: the send queue interrupts on the pair's vector. The
+    /// vector is masked after each message, so completions of sending add no message of their
+    /// own: there is one at most for each unmask.
+    #[test]
+    fn a_table_of_two_entries_shares_the_pairs_vector_with_the_send_queue() {
+        let mut r = rig();
+        r.model.set_msix_entries(2);
+        let mut io = r.up();
+        assert_eq!(r.model.cq_vectors(), [(true, 1), (false, 1)]);
+        assert_eq!(r.model.table()[2], [0; 4]);
         assert!(pair(&r).is_empty());
         io.unmask_rx();
         for i in 0..3 {

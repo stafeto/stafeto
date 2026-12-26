@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 68] = [
     (
         "pci",
         "break-measure-console",
@@ -349,6 +349,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
         "ena",
         "break-msix-order",
         "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-msix-parked",
+        "tests::data::a_toggle_keeps_the_parked_entry_masked",
+        "masked after the toggle",
+    ),
+    (
+        "ena",
+        "break-tx-vector",
+        "tests::data::the_send_queue_is_parked_on_a_masked_vector",
         "assertion `left == right` failed",
     ),
     (

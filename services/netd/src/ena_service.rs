@@ -96,6 +96,9 @@ const MSIX_AT: usize = 0x10_4000_0000;
 const MSIX_PBA_AT: usize = 0x10_5000_0000;
 /// The vectors the service uses: the admin one and the pair's.
 const VECTORS: u16 = 2;
+/// The entries of the MSI-X table it fills where the table has them: a third one, which stays
+/// masked, for the queues of completions of sending (`ena::device`). It has no binding.
+const ENTRIES: u16 = 3;
 /// The notification bit that wakes the admin thread.
 const ADMIN_BIT: u64 = 1;
 
@@ -208,6 +211,8 @@ pub struct Hw {
     bar: Bar,
     msi: [Option<(u64, u32)>; 2],
     msix_at: Option<usize>,
+    /// The entries of the MSI-X table that are reached, at most `ENTRIES`.
+    entries: u16,
     /// The window that holds the MSI-X table (BAR 0, or the one init gave over its pages) and
     /// the offset of the table in it.
     table: Bar,
@@ -270,6 +275,10 @@ impl Platform for Hw {
         // write-combined and never executable; the pair's switch thread is its only writer.
         self.llq
             .map(|len| unsafe { ena::llq::Window::new(LLQ_AT, len) })
+    }
+
+    fn msix_entries(&self) -> u16 {
+        self.entries
     }
 
     fn msix_control(&self, enable: bool, function_mask: bool) {
@@ -338,6 +347,7 @@ type MsiPlan = (
     [Option<(u64, u32)>; 2],
     Option<usize>,
     Option<netd::enawire::MsixPlaces>,
+    u16,
 );
 
 /// The messages of the vectors from the bindings, and whether the table can be used: the
@@ -350,7 +360,7 @@ fn msi_plan(
     msix_len: Option<u64>,
     pba_len: Option<u64>,
 ) -> MsiPlan {
-    let none = ([None, None], None, None);
+    let none = ([None, None], None, None, 0);
     // SAFETY: the page of the function is mapped at ECAM_AT as device memory; the offsets the
     // capability list gives are inside it (`pci::msix` stops at 48 capabilities).
     let found = ::pci::msix(|offset| unsafe { rt::mmio::read32(ECAM_AT + offset) });
@@ -358,7 +368,8 @@ fn msi_plan(
         rt::println!("ena: no MSI-X capability: polling");
         return none;
     };
-    let places = match netd::enawire::msix_places(&msix, VECTORS, bar, msix_len, pba_len) {
+    let entries = msix.vectors.clamp(VECTORS, ENTRIES);
+    let places = match netd::enawire::msix_places(&msix, entries, bar, msix_len, pba_len) {
         Ok(places) => places,
         Err(why) => {
             rt::println!(
@@ -383,7 +394,8 @@ fn msi_plan(
             }
         }
     }
-    (messages, Some(msix.at), Some(places))
+    rt::println!("ena: msix table of {} vectors", msix.vectors);
+    (messages, Some(msix.at), Some(places), entries)
 }
 
 /// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat on the way) until the ITS has run the
@@ -430,11 +442,13 @@ fn say_msix(hw: &Hw, irq: &[Option<Handle<Interrupt>>; 2]) {
     // SAFETY: as above; offset 4 is the command word of the function.
     let command = unsafe { rt::mmio::read32(ECAM_AT + 4) };
     rt::println!("ena: msix cap {head:#x} command {command:#x}");
-    for v in 0..2u32 {
+    for v in 0..u32::from(hw.entries) {
         let base = hw.table_at + 16 * v;
         let words = [0, 4, 8, 12].map(|o| hw.table.read32(base + o));
-        let lpi = irq[v as usize]
-            .as_ref()
+        // The parked entry has no binding: its line says LPI 0.
+        let lpi = irq
+            .get(v as usize)
+            .and_then(Option::as_ref)
             .and_then(|b| sys::irq_info(b).ok())
             .map_or((0, 0), |i| (i.lpi_number, i.cpu));
         rt::println!(
@@ -812,7 +826,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     };
     let msix_len = mapped(&msix_object, MSIX_AT);
     let pba_len = mapped(&pba_object, MSIX_PBA_AT);
-    let (messages, msix_at, places) = msi_plan(&irq, bar_len, msix_len, pba_len);
+    let (messages, msix_at, places, entries) = msi_plan(&irq, bar_len, msix_len, pba_len);
     let msi = msix_at.is_some();
     if msix_at.is_some() {
         wait_mapped(&irq, &s.parent, &admin_channel, &admin_timer);
@@ -855,6 +869,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         table_at: places.map_or(0, |p| p.table.1),
         msi: messages,
         msix_at,
+        entries,
         pba: places
             .and_then(|p| p.pba)
             .map(|(holds, at)| (window(holds), at)),

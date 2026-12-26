@@ -51,6 +51,11 @@ pub trait Platform {
     fn msi(&self, _vector: u16) -> Option<(u64, u32)> {
         None
     }
+    /// The entries of the function's MSI-X table the owner reaches. From three on, the queues
+    /// of completions of sending get a vector of their own, which stays masked (`tx_vector`).
+    fn msix_entries(&self) -> u16 {
+        2
+    }
     /// The window of BAR 2 the queue of sending in the device (LLQ) is written to: the owner maps
     /// it write-combined, and gives it only when it wants the queue in the device. None keeps the
     /// queue in the host's memory.
@@ -346,6 +351,11 @@ struct Command {
     id: u16,
     sent_ns: u64,
 }
+
+/// The MSI-X vector of the pair's queues of completions that interrupts.
+const PAIR_VECTOR: u16 = 1;
+/// The vector of the queues of completions of sending, masked for good.
+const PARKED_VECTOR: u16 = 2;
 
 /// The driver of one device.
 pub struct Ena<P: Platform> {
@@ -1550,17 +1560,21 @@ impl<P: Platform> Ena<P> {
                     } else {
                         (io::TX_CDESC_WORDS, io::TX_CQ_AT)
                     };
-                    // Both queues interrupt on the pair's one vector, as in the BSD driver. The
-                    // vector is masked after each message until the switch unmasks it, so a
-                    // completion of sending can spend that message and adds none; the switch
-                    // takes the completions of sending in the step the message wakes.
+                    // The queue of sending is in interrupt mode on a vector that stays masked
+                    // in the table (`tx_vector`): no message comes of it, and the switch takes
+                    // its completions on every pass. Its message on the pair's vector nearly
+                    // doubled the interrupts of a t4g.small.
                     let interrupt = msi;
+                    let vector = match (interrupt, rx) {
+                        (false, _) => 0,
+                        (true, true) => u32::from(PAIR_VECTOR),
+                        (true, false) => u32::from(self.tx_vector()),
+                    };
                     let base = pa(base);
                     self.submit(adm::CREATE_CQ, Pending::CreateCq { rx }, now, |e| {
                         e[adm::CQ_CAPS_1] = if interrupt { adm::CQ_INTERRUPT_MODE } else { 0 };
                         e[adm::CQ_CAPS_2] = words;
                         e[adm::CQ_DEPTH..][..2].copy_from_slice(&io::DEPTH.to_le_bytes());
-                        let vector: u32 = if interrupt { 1 } else { 0 };
                         e[adm::CQ_MSIX_VECTOR..][..4].copy_from_slice(&vector.to_le_bytes());
                         put_addr(e, adm::CQ_BA, base);
                     });
@@ -1719,18 +1733,39 @@ impl<P: Platform> Ena<P> {
         self.msix_table.is_some() && self.p.msi(0).is_some()
     }
 
+    /// Whether the table has an entry to park the queues of completions of sending on.
+    fn parks(&self) -> bool {
+        self.p.msi(PAIR_VECTOR).is_some() && self.p.msix_entries() > PARKED_VECTOR
+    }
+
+    /// The vector every queue of completions of sending names: the parked one, one entry for
+    /// all the pairs, which is masked for good. A table with no entry to spare leaves the
+    /// queue on the pair's vector.
+    fn tx_vector(&self) -> u16 {
+        // `break-tx-vector`: the pair's vector although there is an entry to park on.
+        if self.parks() && !cfg!(feature = "break-tx-vector") {
+            PARKED_VECTOR
+        } else {
+            PAIR_VECTOR
+        }
+    }
+
     /// The MSI-X table with the sequence of a driver that leaves nothing to the device's
     /// guess, one register access a step: Enable together with Function Mask; for each
     /// vector its entry masked (control word 1), the address (low, high) and the data written,
     /// the data read back; then each entry unmasked (control word 0), Function Mask cleared
-    /// and the admin vector unmasked. An entry is never rewritten while it is unmasked and
+    /// and the admin vector unmasked. The parked entry is filled with the message of the pair's
+    /// vector, so that a device that ignored its mask would be counted there, and is never
+    /// unmasked. An entry is never rewritten while it is unmasked and
     /// the function is enabled without the function mask (a toggle runs the same steps).
     fn msix(&mut self, at: usize) -> Event {
         let table = self.msix_table.expect("asked for");
-        const VECTORS: usize = 2;
         const PER: usize = 5;
+        // The vectors that are unmasked, and the entries that are filled.
+        const VECTORS: usize = 2;
+        let entries = VECTORS + usize::from(self.parks());
         let entry = |v: usize, word: usize| table + (v * adm::MSIX_ENTRY + 4 * word) as u32;
-        let unmask_from = 1 + PER * VECTORS;
+        let unmask_from = 1 + PER * entries;
         let clear_at = unmask_from + VECTORS;
         if at == 0 {
             // `break-msix-order`: enabled with no function mask and no masked entry.
@@ -1741,7 +1776,8 @@ impl<P: Platform> Ena<P> {
         }
         if at < unmask_from {
             let (v, k) = ((at - 1) / PER, (at - 1) % PER);
-            let Some((addr, data)) = self.p.msi(v as u16) else {
+            let message = if v < VECTORS { v as u16 } else { PAIR_VECTOR };
+            let Some((addr, data)) = self.p.msi(message) else {
                 // A vector without an event: the pair runs on polling.
                 self.stage = Stage::Msix {
                     at: 1 + PER * (v + 1),
@@ -1780,6 +1816,14 @@ impl<P: Platform> Ena<P> {
             }
             self.stage = Stage::Msix { at: at + 1 };
             return Event::Progress;
+        }
+        // `break-msix-parked`: a toggle unmasks the parked entry.
+        if cfg!(feature = "break-msix-parked")
+            && at == clear_at
+            && self.toggling
+            && entries > VECTORS
+        {
+            self.p.table_write32(entry(VECTORS, 3), 0);
         }
         if at == clear_at {
             self.p.msix_control(true, false);

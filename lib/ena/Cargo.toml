@@ -37,6 +37,10 @@ break-msix-data = []
 break-doorbell-window = []
 break-head-zero = []
 break-msix-order = []
+# A toggle unmasks the entry the queues of completions of sending are parked on, and the queue of
+# sending names the pair's vector although there is an entry to park on.
+break-msix-parked = []
+break-tx-vector = []
 break-rx-continuation = []
 # The doorbell of a queue in the device rings with no barrier after the lines, and no doorbell
 # rings before the lines that pass the device's limit of a burst (`cargo xtask ena-breaks`).
