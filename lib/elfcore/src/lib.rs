@@ -67,8 +67,16 @@ pub struct CodeId {
 /// none that Linux gives its notes: gdb reads a note by its type, whoever owns
 /// it.
 pub const NOTE_OWNER: &[u8] = b"STAFETO";
-pub const NT_PROGRAM_CODE: u32 = 0x5354_0001;
-pub const NT_LIBRARY_CODE: u32 = 0x5354_0002;
+pub const NT_PROGRAM_CODE: u32 = if cfg!(feature = "break-core-note-type") {
+    1
+} else {
+    0x5354_0001
+};
+pub const NT_LIBRARY_CODE: u32 = if cfg!(feature = "break-core-note-type") {
+    2
+} else {
+    0x5354_0002
+};
 
 /// The process of the core.
 #[derive(Clone, Copy)]

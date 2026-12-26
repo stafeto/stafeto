@@ -13388,6 +13388,16 @@ fn core_probe() -> Result<(), String> {
 /// dumps a process which changed its user, must each fail the probe.
 fn core_probe_breaks() -> Result<(), String> {
     core_dump::debugger()?;
+    let args = [
+        "-p",
+        "elfcore",
+        "--lib",
+        "--features",
+        "break-core-note-type",
+    ];
+    let test = "tests::no_note_of_stafeto_has_a_type_a_debugger_knows";
+    caught::host_break(&args, test, "note type 0x1")?;
+    println!("core-probe breaks: break-core-note-type is caught by {test}");
     let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     match core_check(&core_backtraces(&output, &exe)?) {
         Err(why) if why.contains("probe_waiter") => {
@@ -21058,6 +21068,17 @@ fn ci_lints() -> Result<(), String> {
         "break-memfd-layer-offset,break-memfd-no-zero,break-memfd-remap-copy,break-memfd-no-hold,break-signalfd-router,break-signalfd-publish-late,break-signalfd-foreign-read",
         "--target",
         PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The deliberate breakage of the notes of a core (`core-probe breaks`).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "elfcore",
+        "--features",
+        "break-core-note-type",
         "--",
         "-D",
         "warnings",

@@ -40,11 +40,11 @@ The size is at most `RLIMIT_CORE` and `RLIMIT_FSIZE` (8 MiB unless raised). The 
 cargo xtask core FILE [--exe ELF] [--pid N] [--batch]
 ```
 
-`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. gdb 17 on macOS opens a core the same way. A core taken from a log is written to `target/core/`, readable by its owner.
+`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. gdb 17.2 opens a core the same way, and both show the vector registers. A core taken from a log is written to `target/core/`, readable by its owner.
 
 ## What is in it
 
-The registers, vector registers and thread pointer of every thread; the identities of the code of the program and of libc.so; the signal and the address of a fault; the memory of the process that is readable and its own: the writable segments of the program, the heap, the stacks, anonymous shared memory. Left out: code (the debugger reads it from the program), windows of devices and buffers of DMA, shared mappings of files, and pages of lazy objects with no frame. A run of zero pages takes a program header and no bytes.
+The registers, vector registers and thread pointer of every thread; the identities of the code of the program and of libc.so (two notes of owner `STAFETO`, types `0x53540001` and `0x53540002`, each the CRC-32 and then the length as two 8-byte words; the types are none that Linux gives a note, since gdb reads a note by its type whoever owns it); the signal and the address of a fault; the memory of the process that is readable and its own: the writable segments of the program, the heap, the stacks, anonymous shared memory. Left out: code (the debugger reads it from the program), windows of devices and buffers of DMA, shared mappings of files, and pages of lazy objects with no frame. A run of zero pages takes a program header and no bytes.
 
 ## How it is taken
 
