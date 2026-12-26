@@ -43,6 +43,7 @@ proto-tty = { path = "../../proto/tty" }
 libc-ffi = { path = "../../tests/libc-ffi" }
 posix-abi = { path = "../../lib/posix-abi" }
 posix-crt = { path = "../../lib/posix-crt" }
+proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt" }

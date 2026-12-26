@@ -23,8 +23,9 @@ unsafe extern "C" {
 }
 
 /// Waits `milliseconds`, or for ever for -1, until a read of `fd` does not
-/// wait: there are bytes, or every writer has gone.
-pub fn readable(fd: c_int, milliseconds: c_int) -> bool {
+/// wait: there are bytes, or every writer has gone. None when the wait
+/// failed.
+pub fn readable(fd: c_int, milliseconds: c_int) -> Option<bool> {
     let mut entry = PollFd {
         fd,
         events: POLLIN,
@@ -33,8 +34,11 @@ pub fn readable(fd: c_int, milliseconds: c_int) -> bool {
     loop {
         // SAFETY: one entry, writable.
         let ready = unsafe { poll(&mut entry, 1, milliseconds) };
-        if ready >= 0 || c::errno() != EINTR {
-            return ready != 0;
+        if ready >= 0 {
+            return Some(ready > 0);
+        }
+        if c::errno() != EINTR {
+            return None;
         }
     }
 }
@@ -56,8 +60,13 @@ impl Pipe {
         if self.over {
             return None;
         }
-        if !readable(self.fd, 0) {
-            return Some(0);
+        match readable(self.fd, 0) {
+            Some(false) => return Some(0),
+            Some(true) => {}
+            None => {
+                self.over = true;
+                return None;
+            }
         }
         // SAFETY: the buffer is writable for its length.
         let n = unsafe { c::read(self.fd, into.as_mut_ptr(), into.len()) };

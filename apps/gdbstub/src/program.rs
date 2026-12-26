@@ -38,8 +38,11 @@ const NANOS: u64 = 1_000_000_000;
 /// The label of the handle the output thread sends through.
 const OUTPUT: u64 = 1;
 
-/// SIGHUP and SIGPIPE.
-const LINE_SIGNALS: [c_int; 2] = [1, 13];
+const SIGHUP: c_int = 1;
+const SIGPIPE: c_int = 13;
+
+// The drain ahead of a reply takes a full pipe.
+const _: () = assert!(gdbproto::DRAIN_MAX == proto_pipe::CAPACITY);
 
 unsafe extern "C" {
     fn signal(number: c_int, handler: extern "C" fn(c_int)) -> usize;
@@ -350,6 +353,11 @@ extern "C" fn stay(_signal: c_int) {}
 /// The whole of one session, on a program that runs or on `started`.
 fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'static str> {
     let output = started.map(|started| started.output);
+    // A write to a line that was lost gives its error to the writer, which
+    // ends the session and leaves the program its pipe. The program was
+    // started before this and keeps its own action.
+    // SAFETY: the handler does nothing.
+    unsafe { signal(SIGPIPE, stay) };
     let ready = (|| {
         let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
         let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
@@ -378,10 +386,8 @@ fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'st
     let Some(fd) = output.filter(|_| session.leaves_output()) else {
         return done;
     };
-    for number in LINE_SIGNALS {
-        // SAFETY: the handler does nothing.
-        unsafe { signal(number, stay) };
-    }
+    // SAFETY: the handler does nothing.
+    unsafe { signal(SIGHUP, stay) };
     // The session closes, and the program runs on.
     drop(session);
     drop(line);
