@@ -1359,7 +1359,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
     )?;
     match &gdb {
         Some(gdb) if wanted("ends") => {
-            // Deliberate breakage, caught by the case of two CPUs alone.
+            // Deliberate breakage: the case of two CPUs runs on it and has to
+            // fail with its own words.
             let ran = with_guest(&kernel.image, step_all(), cpus, &dir, &key, |_, client| {
                 spread(client, &key, gdb)
             });
