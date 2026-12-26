@@ -2312,14 +2312,26 @@ fn storm_rows(n: usize, kind: u64) -> Result<[u64; MEASURE_ROUNDS], &'static str
     };
     let _ = sys::debug_write(&resource(), b"smp-measure report");
     STORM_OVER.store(1, Relaxed);
-    let stopped = wait_for(|| STORM_DONE[..others].iter().all(|d| d.load(Relaxed) != 0));
+    let asked = now();
+    // Each thread ends the round it is in, and a round takes `OBJ` some
+    // thirteen times. The lock serves tickets in order, so every take waits
+    // for one hold of each other CPU. Under TCG with 32 CPUs on 12 cores a
+    // wait is half a second on average, the same for every CPU within 2 %,
+    // and grows with the load of the host: the threads end after 5 to 7 s.
+    let stopped = wait_for_within(SERVICE_NS, || {
+        STORM_DONE[..others].iter().all(|d| d.load(Relaxed) != 0)
+    });
     // The flag is set before the thread's last call: the next storm takes
     // the stacks and message buffers of these threads again once they ended.
-    let ended = wait_for(|| {
+    let ended = wait_for_within(SERVICE_NS, || {
         kept.iter()
             .flatten()
             .all(|t| sys::thread_info(t).is_ok_and(|i| i.state == abi::ThreadState::Ended))
     });
+    println!(
+        "smp measure: the storm of {others} threads stopped in {} ms",
+        (now() - asked) / 1_000_000
+    );
     let_run()?;
     for t in kept.into_iter().flatten() {
         close_ended(t)?;
@@ -3114,7 +3126,9 @@ pub(crate) fn soak() -> Outcome {
         println!("smp soak: window {window} ends, {calls} calls of CPU 0");
     }
     STORM_OVER.store(1, Relaxed);
-    let stopped = wait_for(|| STORM_DONE[..n - 1].iter().all(|d| d.load(Relaxed) != 0));
+    let stopped = wait_for_within(SERVICE_NS, || {
+        STORM_DONE[..n - 1].iter().all(|d| d.load(Relaxed) != 0)
+    });
     for t in kept.into_iter().flatten() {
         close_ended(t)?;
     }
