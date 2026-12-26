@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-use crate::page::{self, Anchor, Place, RATE_LIMIT, RATE_SHIFT, Writer};
+use crate::page::{self, Anchor, Place, RATE_LIMIT, RATE_SHIFT, SLEW_LIMIT, Writer};
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
 
@@ -164,7 +164,13 @@ impl Random {
             1 => self.below(10_000_000_000),
             _ => 0,
         };
-        anchor(0, mono, self.rate(), self.rate(), span)
+        // A frequency or a one-time correction, or else the slew of a phase.
+        let slew = match self.below(4) {
+            0 => SLEW_LIMIT,
+            1 => -SLEW_LIMIT,
+            _ => self.rate(),
+        };
+        anchor(0, mono, self.rate(), slew, span)
     }
 }
 
@@ -207,9 +213,12 @@ fn join_keeps_the_new_function_over_the_old_one_on_the_whole_window() {
         }
         let until = start + page::PUBLISH_WINDOW;
         new.value_ns = page::join(old, new, start, until).unwrap();
-        // The jump ahead stays within 2000 ppm of the window and the rounding.
+        // The jump ahead stays within what the rates of the two anchors differ by, over the
+        // window, and the rounding: 251 us at the largest slews, one up and one down.
         let jump = new.realtime_ns(start).unwrap() - old.realtime_ns(start).unwrap();
-        assert!((0..=2_004).contains(&jump), "jump {jump}");
+        let apart = i128::from(2 * (RATE_LIMIT + SLEW_LIMIT));
+        let most = (apart * i128::from(page::PUBLISH_WINDOW)) >> RATE_SHIFT;
+        assert!((0..=most + 4).contains(&jump), "jump {jump}");
         for _ in 0..200 {
             let t = start + random.below(page::PUBLISH_WINDOW + 1);
             assert!(new.realtime_ns(t).unwrap() >= old.realtime_ns(t).unwrap());
@@ -386,7 +395,17 @@ fn cases() -> Vec<(Anchor, Anchor)> {
     let slow = anchor(base, start, -RATE_LIMIT, -RATE_LIMIT, u64::MAX);
     let ending = anchor(base, start, 0, RATE_LIMIT, 1_200_000);
     let flat = anchor(base, start, 0, 0, 0);
+    // The rates of a phase offset: the largest slew up and down, and each ending in the window.
+    let up = anchor(base, start, RATE_LIMIT, SLEW_LIMIT, u64::MAX);
+    let down = anchor(base, start, -RATE_LIMIT, -SLEW_LIMIT, u64::MAX);
+    let ending_up = anchor(base, start, 0, SLEW_LIMIT, 1_200_000);
+    let ending_down = anchor(base, start, 0, -SLEW_LIMIT, 1_200_000);
     std::vec![
+        (up, down),
+        (down, up),
+        (ending_up, down),
+        (ending_down, up),
+        (ending_up, flat),
         (fast, slow),
         (slow, fast),
         (ending, slow),

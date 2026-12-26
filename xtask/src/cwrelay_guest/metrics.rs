@@ -201,8 +201,97 @@ fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Res
     Ok(())
 }
 
+const DISK_IO: &str = "system.disk.io";
+const DISK_OPERATIONS: &str = "system.disk.operations";
+
+fn disk(metric: &str, direction: &str) -> String {
+    format!("{metric}{{system.device.name=datadisk,disk.io.direction={direction}}}")
+}
+
+fn space(state: &str) -> String {
+    format!(
+        "system.filesystem.usage{{system.device.name=datadisk,system.filesystem.mountpoint=/data,system.filesystem.state={state}}}"
+    )
+}
+
+/// What the check of the data volume writes into `/data`.
+const WRITTEN: u64 = 512 * 1024;
+
+/// The first report from now on that knows the space of the volume.
+fn with_space(fake: &Fake, run: &mut qemu::Run) -> Result<Report, String> {
+    let mut left = REPORTS * 2;
+    loop {
+        let report = settled(fake, run)?;
+        left -= 1;
+        if report.series.contains_key(&space("used")) || left == 0 {
+            return Ok(report);
+        }
+    }
+}
+
+/// The traffic and the space of the data volume against a file of known size, and the size of the
+/// volume against the size the service says.
+fn volume_figures(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
+    let before = with_space(fake, run)?;
+    let size = |r: &Report| -> Result<f64, String> {
+        Ok(r.value(&space("used"))? + r.value(&space("free"))? + r.value(&space("reserved"))?)
+    };
+    // The size of the volume, as the service says it at its mount (the guest has no tool that
+    // asks statvfs without a table of mounts).
+    let bytes = run
+        .lines()
+        .iter()
+        .find_map(|l| {
+            let words = l.split("datafs: ").nth(1)?;
+            let blocks = words
+                .split(" blocks, partition")
+                .next()?
+                .rsplit(' ')
+                .next()?;
+            Some(blocks.parse::<f64>().ok()? * 4096.0)
+        })
+        .ok_or("datafs said no size of its volume")?;
+    if size(&before)? != bytes {
+        return Err(format!(
+            "the states add to {} bytes, the volume has {bytes}",
+            size(&before)?
+        ));
+    }
+    capture(
+        run,
+        &format!(
+            "dd if=/dev/urandom of=/data/metrics bs=1024 count={} 2>/dev/null && cat /data/metrics >/dev/null && echo wrote-$S",
+            WRITTEN / 1024
+        ),
+        "v1",
+        WITHIN,
+    )?;
+    // The space is counted at most once a second: two reports later it is the file's.
+    let after = with_space(fake, run)?;
+    let gained = |key: &str| -> Result<f64, String> { Ok(after.value(key)? - before.value(key)?) };
+    let written = gained(&disk(DISK_IO, "write"))?;
+    let used = gained(&space("used"))?;
+    if written < WRITTEN as f64
+        || used < WRITTEN as f64
+        || gained(&disk(DISK_OPERATIONS, "write"))? <= 0.0
+        || after.value(&disk(DISK_IO, "read"))? <= 0.0
+        || after.value(&disk(DISK_OPERATIONS, "read"))? <= 0.0
+        || size(&after)? != bytes
+    {
+        return Err(format!(
+            "the data volume after {WRITTEN} bytes: {written} bytes written, {used} more used: {:?} then {:?}",
+            before.series, after.series
+        ));
+    }
+    capture(run, "rm /data/metrics", "v2", WITHIN)?;
+    at(&format!(
+        "the data volume: {written} bytes written and {used} more used for a file of {WRITTEN}; the states add to the {bytes} bytes of the volume"
+    ));
+    Ok(())
+}
+
 /// The name, unit and kind of each series of the system, and how many points it has on `cpus`.
-fn shape(r: &Report) -> Result<usize, String> {
+fn shape(r: &Report, volume: bool) -> Result<usize, String> {
     let cpus = r
         .series
         .keys()
@@ -264,6 +353,15 @@ fn shape(r: &Report) -> Result<usize, String> {
                 unit,
                 "counter",
             ));
+        }
+    }
+    if volume {
+        for direction in ["read", "write"] {
+            want.push((disk(DISK_IO, direction), "By", "counter"));
+            want.push((disk(DISK_OPERATIONS, direction), "{operation}", "counter"));
+        }
+        for state in ["used", "free", "reserved"] {
+            want.push((space(state), "By", "gauge"));
         }
     }
     for (key, unit, kind) in &want {
@@ -439,10 +537,10 @@ pub(super) fn no_partial(fake: &Fake, run: &mut qemu::Run) -> Result<(), String>
 
 /// The checks, on a running shell. `at` says what passed.
 pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
-    let first = report_after(fake, run, 0)?;
-    let second = report_after(fake, run, 1)?;
-    let cpus = shape(&first)?;
-    shape(&second)?;
+    let first = with_space(fake, run)?;
+    let second = report_after(fake, run, reports(fake).len())?;
+    let cpus = shape(&first, true)?;
+    shape(&second, true)?;
     monotonic(&reports(fake))?;
     busy(&first, &second, cpus)?;
     at(&format!(
@@ -524,6 +622,7 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
         }
     }
     connection_counts(run, fake, at)?;
+    volume_figures(run, fake, at)?;
     monotonic(&reports(fake))?;
     at(&format!(
         "the bytes of the wire match a transfer of {BLOB} bytes each way within the headers (received {}, sent {})",
@@ -547,8 +646,8 @@ pub(super) fn delta_break(
         let all = reports(&fake);
         // At boot the gains of a counter may grow each time, so the modes of the CPU are held
         // against the time between two reports as well.
-        let held =
-            monotonic(&all).and_then(|()| busy(&all[2], &all[3], shape(&all[3])?).map(|_| ()));
+        let held = monotonic(&all)
+            .and_then(|()| busy(&all[2], &all[3], shape(&all[3], false)?).map(|_| ()));
         match held {
             Err(why) => {
                 println!("net-cwrelay: the break break-metrics-delta is caught: {why}");

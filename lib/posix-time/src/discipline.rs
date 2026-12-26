@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The discipline of CLOCK_REALTIME: what ADJUST does to the rates of the calendar, after the
-//! loop of Linux's `kernel/time/ntp.c` (the phase loop and its frequency integrator; no FLL).
+//! The discipline of CLOCK_REALTIME: what ADJUST does to the rates of the calendar, a phase loop
+//! and its frequency integrator (no FLL). The formulas and their constants are those of the loop
+//! behind Linux's adjtimex(2), which NTP clients are tuned to; D. Mills' NTPv4 (RFC 5905)
+//! describes a loop of the same kind with constants of its own.
 //!
-//! With the time constant `tc` a measured offset is slewed out over `2^(2 + tc)` seconds, within
-//! 500 ppm, and the frequency gains `offset * dt / 2^(2 * (4 + tc))`, `dt` the seconds since the
-//! offset before, at most `2^(3 + tc)`. A one-time correction (`adjtime`) runs at 500 ppm until
-//! it is done.
+//! With the time constant `tc` a measured offset is slewed out over `2^(2 + tc)` seconds, at the
+//! rate that takes, and the frequency (within 500 ppm) gains `offset * dt / 2^(2 * (4 + tc))`,
+//! `dt` the seconds since the offset before, at most `2^(3 + tc)`. A one-time correction
+//! (`adjtime`) runs at 500 ppm until it is done.
+//!
+//! The 500 ppm bounds the frequency alone: the rate of the phase is what its offset and time
+//! take. D. Mills' NTPv4 says the same (RFC 5905): `local_clock` bounds the frequency at 500 ppm
+//! and `clock_adjust` (appendix A.5.6.1) takes the phase term with no bound. The gain of the
+//! frequency counts on it: an offset that stays for many polls is taken for a frequency error.
 
 use proto_clock::adjust::{MAX_PHASE, Request, State, TIME_ERROR, TIME_OK, mask, status};
-use proto_clock::page::{Anchor, RATE_LIMIT, RATE_SHIFT};
+use proto_clock::page::{Anchor, RATE_LIMIT, RATE_SHIFT, SLEW_LIMIT};
 
 const SECOND: u64 = 1_000_000_000;
 /// Past this bound of the error the clock is not synchronized.
@@ -52,9 +59,9 @@ fn left(anchor: Anchor, total: i64, now: u64) -> i64 {
     (i128::from(total) - done) as i64
 }
 
-/// The anchor of a slew of `total` at `rate` from its `monotonic_ns` on.
-fn slewing(mut anchor: Anchor, total: i64, rate: i64) -> Anchor {
-    let rate = rate.clamp(-RATE_LIMIT, RATE_LIMIT);
+/// The anchor of a slew of `total` at `rate`, within `limit`, from its `monotonic_ns` on.
+fn slewing(mut anchor: Anchor, total: i64, rate: i64, limit: i64) -> Anchor {
+    let rate = rate.clamp(-limit, limit);
     anchor.slew_rate = rate;
     anchor.slew_span = if rate == 0 {
         0
@@ -186,7 +193,7 @@ impl Discipline {
             let total = request.offset.clamp(-MAX_SINGLESHOT, MAX_SINGLESHOT);
             self.slew = total;
             self.singleshot = true;
-            *anchor = slewing(*anchor, total, RATE_LIMIT * total.signum());
+            *anchor = slewing(*anchor, total, RATE_LIMIT * total.signum(), RATE_LIMIT);
         } else if request.mask & mask::OFFSET != 0 && self.status & status::PLL != 0 {
             let offset = request.offset.clamp(-MAX_PHASE, MAX_PHASE);
             let tc = self.constant;
@@ -205,7 +212,7 @@ impl Discipline {
             self.singleshot = false;
             let tau = i128::from(SECOND << (2 + tc));
             let rate = ((i128::from(offset) << RATE_SHIFT) / tau) as i64;
-            *anchor = slewing(*anchor, offset, rate);
+            *anchor = slewing(*anchor, offset, rate, SLEW_LIMIT);
         }
         old_singleshot
     }

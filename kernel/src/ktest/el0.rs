@@ -886,9 +886,6 @@ struct Fixture {
     queued_at_wake: Option<u64>,
     /// The counter before the thread started.
     counter: u64,
-    /// Whether the test expects a fault at EL0, which then ends the
-    /// faulting process as in a build without tests.
-    faults: bool,
     /// SP in the first test system call of each CPU, and whether a later one had
     /// another, or one far from the top of the kernel stack. The fixture
     /// starts all zero, so FIXTURE lies in .bss and adds nothing to the
@@ -993,7 +990,6 @@ impl Fixture {
             objects: 0,
             queued_at_wake: None,
             counter: 0,
-            faults: false,
             stack: [None; crate::arch::cpu::MAX_CPUS],
             stack_moved: false,
             interrupts: 0,
@@ -1025,6 +1021,11 @@ impl Fixture {
             .expect("a thread of the running test")
     }
 }
+
+/// Whether the test expects a fault at EL0, which then ends the faulting
+/// process as in a build without tests. The fault path reads it with no lock,
+/// since the other CPU may hold the fixture.
+static FIXTURE_FAULTS: AtomicBool = AtomicBool::new(false);
 
 static FIXTURE: Lock<Fixture> = Lock::new(Fixture::new(0));
 
@@ -1121,6 +1122,7 @@ fn start(first: usize) -> ! {
         sched::forget_deadline();
         FAST_PATH_OFF.store(false, Relaxed);
         FAST_PATH_HITS.store(0, Relaxed);
+        FIXTURE_FAULTS.store(false, Relaxed);
         let started = {
             let mut f = FIXTURE.lock();
             *f = Fixture::new(i);
@@ -1739,7 +1741,7 @@ fn done(thread: NonNull<Thread>) -> ! {
 /// Whether the running test expects a fault at EL0
 /// (exceptions::user_fault); any other stops the machine with its report.
 pub fn expects_fault() -> bool {
-    FIXTURE.lock().faults
+    FIXTURE_FAULTS.load(Relaxed)
 }
 
 /// Init's end (process::init_ended): the test judges the thread in slot 0,
@@ -2605,7 +2607,7 @@ fn faulting_program(
     stack: Option<(usize, usize)>,
 ) -> Result<(), &'static str> {
     use abi::UpcallControl as C;
-    f.faults = true;
+    FIXTURE_FAULTS.store(true, Relaxed);
     let t = spawn(f, 0, program, FAULT_ADDRESS)?;
     // SAFETY: the thread was just created and does not run yet.
     let upcall = unsafe { &mut (*t.as_ptr()).upcall };
@@ -2841,7 +2843,7 @@ fn done_fault_inside(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// comes to the test (init_ended), which judges init's thread in slot 0;
 /// the judge in slot 1 runs only when that does not happen.
 fn start_init_fault(f: &mut Fixture) -> Result<(), &'static str> {
-    f.faults = true;
+    FIXTURE_FAULTS.store(true, Relaxed);
     spawn(f, 0, &raw const el0_wfi, 0)?;
     f.ends[0] = true;
     judge(f, 1)?;
@@ -3034,7 +3036,7 @@ fn done_cleanup_level(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 
 /// The fault: the child's thread starts where nothing is mapped.
 fn start_fault_cleanup(f: &mut Fixture) -> Result<(), &'static str> {
-    f.faults = true;
+    FIXTURE_FAULTS.store(true, Relaxed);
     child_ends_itself(f, CHILD_ENTRY as usize)
 }
 
