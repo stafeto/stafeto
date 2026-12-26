@@ -366,7 +366,9 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   stand on `GENERAL_CPUS`, CPUs 0 and 1, and the processes of the shell on
   every CPU (`ALL_CPUS`). A record of a task of realtime that needs a CPU of
   its own names it. The threads a POSIX process makes take the allowed CPUs
-  by turns, counted from the CPU of its main thread; a thread of SCHED_FIFO,
+  by turns, in rounds that start after the CPU of the thread that made the
+  first of them (the home CPU), reach CPU 0 after every other CPU but home and
+  end at home (CPU 0 has the shared interrupts and the first netd instance); a thread of SCHED_FIFO,
   SCHED_RR or SCHED_SPORADIC starts on the CPU of its creator. A thread stays
   where it started, and a program chooses with `sched_setaffinity` or
   `taskset`. The process service has every CPU, so that it can give a POSIX process the CPUs

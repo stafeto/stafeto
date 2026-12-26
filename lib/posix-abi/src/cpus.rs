@@ -13,8 +13,10 @@
 //! exec keep it). A process's threads run on its CPU: the process service
 //! puts the main thread of each new image on the least busy of the CPUs the
 //! process's page allows (`Page::cpus`, 0 for all) within that mask. The
-//! threads the process makes take the allowed CPUs by turns, counted from
-//! the CPU of the main thread; a thread of real time (SCHED_FIFO, SCHED_RR,
+//! threads the process makes take the allowed CPUs by turns, in rounds that
+//! start after the home CPU, the one of the thread that made the first of
+//! them, and reach CPU 0 after every other CPU but home
+//! (`posix_thread::turn`); a thread of real time (SCHED_FIFO, SCHED_RR,
 //! SCHED_SPORADIC) starts on the CPU of its creator, so that the priorities
 //! of one CPU order it against its creator.
 //! `sched_setaffinity` writes the process's mask to the page, within the
@@ -181,16 +183,18 @@ pub fn setaffinity(pid: i32, mask: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
-/// The CPU the last thread placed by turns got, under the PID of the process
-/// that placed it (`PID << 8 | CPU`); 0 before the first. A child of fork
-/// finds its parent's PID and counts from its own CPU.
+/// The home CPU of the turns and the CPU the last thread placed by turns got,
+/// under the PID of the process that placed it (`PID << 16 | home << 8 |
+/// CPU`); 0 before the first. A child of fork finds its parent's PID and
+/// takes its own CPU as home.
 static TURN: AtomicU64 = AtomicU64::new(0);
 
 /// The CPU for a thread the caller makes (thread_create x5, the CPU plus
 /// one; 0 for the caller's CPU). A thread of real time (`real_time`) gets the
 /// caller's own when the mask allows it, else the lowest allowed. Any other
-/// gets the allowed CPU after the one of the last such thread; the count
-/// starts at the caller's CPU, the main thread's for the first thread.
+/// gets the allowed CPU after the one of the last such thread in the rounds
+/// of `posix_thread::turn`, whose home is the CPU of the caller that made the
+/// first of them.
 pub fn new_thread_cpu(real_time: bool) -> u8 {
     let mask = allowed();
     let stays = cfg!(feature = "break-threads-stay")
@@ -204,17 +208,18 @@ pub fn new_thread_cpu(real_time: bool) -> u8 {
     let pid = crate::process::getpid() as u64;
     let mut last = TURN.load(Ordering::Relaxed);
     loop {
-        let from = if last >> 8 == pid {
-            (last & 0xff) as usize
+        let (home, from) = if last >> 16 == pid {
+            ((last >> 8 & 0xff) as usize, (last & 0xff) as usize)
         } else {
-            current()
+            let here = current();
+            (here, here)
         };
-        let Some(cpu) = posix_thread::turn::after(mask, from) else {
+        let Some(cpu) = posix_thread::turn::after(mask, home, from) else {
             return 0;
         };
         match TURN.compare_exchange_weak(
             last,
-            pid << 8 | cpu as u64,
+            pid << 16 | (home as u64) << 8 | cpu as u64,
             Ordering::Relaxed,
             Ordering::Relaxed,
         ) {
