@@ -1894,6 +1894,10 @@ const WALK_JOB_STEPS_PERCENT: u64 = 70;
 /// The steps of the walk that are no step of a change job, at most: a good walk has under 200
 /// (heartbeats and answers), a loop that asks itself for a step at every step has thousands.
 const WALK_OTHER_STEPS_MAX: u64 = 1000;
+/// The longest gap between two steps of the loop in the walk, at most, in percent of the heartbeat
+/// period. In a quiet stretch the heartbeat alone wakes the loop, so a gap is a period and the delay
+/// of the wake (1,000,012 us was measured on a hosted runner); a beat that is missed makes two.
+const WALK_GAP_MAX_PERCENT: u64 = 150;
 /// The data file service ends on the name `.die` (`probe-restart`).
 const WALKING_DATAFS: &[&str] = &["probe-restart", "probe-slow-walk"];
 const WALKING_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1979,8 +1983,8 @@ pub(crate) fn walking_on(
 /// The window of the walk in the steps of the loop, from the line `layerd: walk window: N steps, the
 /// longest A us of wall time, the longest gap between two steps G us, heartbeat period H us, over T us`: the
 /// steps, the longest step, the longest gap and the period. The longest step is at most
-/// `WALK_STEP_MAX_US`, a step came in each period of the heartbeat, and the loop did not spin
-/// (`WALK_JOB_STEPS_PERCENT`, `WALK_OTHER_STEPS_MAX`).
+/// `WALK_STEP_MAX_US`, no beat of the heartbeat was missed (`WALK_GAP_MAX_PERCENT`), and the loop did
+/// not spin (`WALK_JOB_STEPS_PERCENT`, `WALK_OTHER_STEPS_MAX`).
 pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
     let mut best: Option<[u64; 6]> = None;
     for l in lines {
@@ -2007,9 +2011,9 @@ pub fn walk_window(lines: &[String]) -> Result<(u64, u64, u64, u64), String> {
             "layer-posix walking: a step of the loop took {longest} us of wall time in the walk, over {WALK_STEP_MAX_US} us"
         ));
     }
-    if period != 0 && gap > period {
+    if period != 0 && gap.saturating_mul(100) > period.saturating_mul(WALK_GAP_MAX_PERCENT) {
         return Err(format!(
-            "layer-posix walking: the loop made no step for {gap} us in the walk, over the heartbeat period of {period} us"
+            "layer-posix walking: the loop made no step for {gap} us in the walk, over {WALK_GAP_MAX_PERCENT} % of the heartbeat period of {period} us"
         ));
     }
     if jobs.saturating_mul(100) > steps.saturating_mul(WALK_JOB_STEPS_PERCENT) {
@@ -4415,8 +4419,12 @@ mod walk_window_tests {
     use super::walk_window;
 
     fn judged(steps: u64, over: u64, jobs: u64) -> Result<(), String> {
+        judged_with_gap(323_388, steps, over, jobs)
+    }
+
+    fn judged_with_gap(gap: u64, steps: u64, over: u64, jobs: u64) -> Result<(), String> {
         walk_window(&[format!(
-            "layerd: walk window: {steps} steps, the longest 2402 us of wall time, the longest gap between two steps 323388 us, heartbeat period 1000000 us, over {over} us, {jobs} steps of change jobs"
+            "layerd: walk window: {steps} steps, the longest 2402 us of wall time, the longest gap between two steps {gap} us, heartbeat period 1000000 us, over {over} us, {jobs} steps of change jobs"
         )])
         .map(drop)
     }
@@ -4435,5 +4443,17 @@ mod walk_window_tests {
         }
         let why = judged(2_100, 30_000_000, 60).unwrap_err();
         assert!(why.contains("no step of a change job"), "{why}");
+    }
+
+    /// The gaps of real runs stay within a beat and the delay of its wake, and the spin among them
+    /// is told as a spin. The last row is made up: a loop that missed a beat.
+    #[test]
+    fn a_late_beat_is_told_from_a_missed_one() {
+        judged_with_gap(994_644, 224, 39_869_654, 61).unwrap();
+        judged_with_gap(1_000_012, 224, 31_112_527, 61).unwrap();
+        let why = judged_with_gap(1_000_012, 2_075, 31_112_527, 1_911).unwrap_err();
+        assert!(why.contains("are steps of change jobs"), "{why}");
+        let why = judged_with_gap(2_000_000, 224, 31_112_527, 61).unwrap_err();
+        assert!(why.contains("made no step for"), "{why}");
     }
 }

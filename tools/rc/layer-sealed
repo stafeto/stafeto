@@ -1,0 +1,31 @@
+# /etc/rc.d/layer-time in the image of `cargo xtask layer-load sealed`: a client waits for the seal
+# of a layer on one CPU while programs write (stafeto#1253). A FREEZE is made, then twelve loops of
+# the shell write a file each, and `layer-names sealed` waits for the seal. The probe tells the time
+# from the reply of FREEZE to the seal. The loops start after the reply, so that the measure is of
+# the seal alone.
+if [ ! -x /bin/layer-names ]; then
+    echo "layer-load: no layer-names in this image"
+    exit 0
+fi
+layer-names status wait
+mkdir -p /c5
+# Some bytes for the hasher to read.
+n=0
+while [ $n -lt 16 ]; do
+    cp /bin/busybox /c5/big$n
+    n=$((n + 1))
+done
+
+layer-names freeze sealed-1 reply
+pids=
+n=0
+while [ $n -lt 12 ]; do
+    while :; do echo $n > /c5/w$n; done &
+    pids="$pids $!"
+    n=$((n + 1))
+done
+# The layers 0 and 1 are those of the image.
+layer-names sealed 2
+kill $pids
+wait $pids 2>/dev/null
+echo "layer-load: sealed done"

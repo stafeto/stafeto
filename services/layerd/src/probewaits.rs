@@ -14,7 +14,9 @@
 //! STARTING and the busy answer. The probe counts that run over all the requests of a session: the
 //! pauses (up to `PAUSE_MS` each) and the time of the service inside it. Any other answer ends it,
 //! COPYING and BUILDING among them, which have no window. The wait for a CPU after a pause (`late`)
-//! follows the load of the host, so it is counted apart.
+//! follows the load of the host, so it is counted apart. The window of the program itself is the
+//! wall time from the first request of the run to the last refusal (`Run::window`), the waits for
+//! a CPU included; the request that is accepted in the end is told apart (`Run::accepted`).
 
 use crate::starting::Cause;
 
@@ -45,6 +47,11 @@ const OUTSIDE: usize = 8;
 pub struct Run {
     pub ms: u64,
     pub late: u64,
+    /// The time of the first request of the run.
+    pub start: u64,
+    /// From `start` to the last refusal, and the time of the request that ended the run.
+    pub window: u64,
+    pub accepted: u64,
     pub order: u32,
     pub lock: u32,
     pub other: u32,
@@ -165,7 +172,8 @@ impl Waits {
     /// this answer ends is given back when it is long or the longest so far.
     pub fn answered(&mut self, label: u64, now: u64, said: Said) -> Option<Run> {
         let s = self.at(label, now);
-        let gone = now.saturating_sub(s.since);
+        let asked = s.since;
+        let gone = now.saturating_sub(asked);
         s.parts[SERVICE] += gone;
         s.since = now;
         s.said = Some(said);
@@ -173,7 +181,17 @@ impl Waits {
             run.ms += gone;
         }
         if let Said::Refused(cause) = said {
-            let run = s.refused.get_or_insert_default();
+            let run = s.refused.get_or_insert(Run {
+                ms: 0,
+                late: 0,
+                start: asked,
+                window: 0,
+                accepted: 0,
+                order: 0,
+                lock: 0,
+                other: 0,
+            });
+            run.window = now.saturating_sub(run.start);
             match cause {
                 Cause::Order => run.order += 1,
                 Cause::Lock => run.lock += 1,
@@ -181,10 +199,11 @@ impl Waits {
             }
             return None;
         }
-        let run = s.refused.take()?;
-        let longest = run.ms > self.worst;
-        self.worst = self.worst.max(run.ms);
-        (longest || run.ms >= RUN_MS).then_some(run)
+        let mut run = s.refused.take()?;
+        run.accepted = gone;
+        let longest = run.window > self.worst;
+        self.worst = self.worst.max(run.window);
+        (longest || run.window >= RUN_MS || run.ms >= RUN_MS).then_some(run)
     }
 
     /// An open of the session succeeded.
@@ -262,6 +281,9 @@ mod tests {
         let want = Run {
             ms: 30 + 100 + 40 + 10 + 10 + 50,
             late: 460,
+            start: 0,
+            window: 640,
+            accepted: 50,
             order: 1,
             lock: 1,
             other: 1,

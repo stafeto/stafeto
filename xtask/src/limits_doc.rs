@@ -433,6 +433,21 @@ mod tests {
         );
     }
 
+    /// The numbers of the start area and of the data protocol that `docs/packages.md` states.
+    #[test]
+    fn packages_numbers_are_the_constants() {
+        let start = source_const("proto/loader/src/lib.rs", "START_VERSION");
+        let slots = source_const("proto/loader/src/lib.rs", "SLOTS");
+        let data = source_const("proto/data/src/lib.rs", "VERSION");
+        let text = text_of("docs/packages.md");
+        for needle in [
+            format!("of the {slots} slots of the start area, `START_VERSION` {start})"),
+            format!("`proto_data::VERSION` ({data})"),
+        ] {
+            assert!(text.contains(&needle), "docs/packages.md lacks `{needle}`");
+        }
+    }
+
     /// The release notes link the section.
     #[test]
     fn the_release_notes_link_the_limits() {

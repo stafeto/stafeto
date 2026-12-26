@@ -106,12 +106,18 @@ pub fn sealed(number: u32) -> i32 {
     })
 }
 
+/// `freeze <note>`: FREEZE, and the wait for the seal of the layer it made.
 pub fn freeze(note: &[u8]) -> i32 {
-    let text = core::str::from_utf8(note).unwrap_or("?");
-    timed(format_args!("freeze {text}"), || freeze_run(note))
+    freeze_to(note, true)
 }
 
-fn freeze_run(note: &[u8]) -> i32 {
+/// `freeze <note>` waits for the seal; `freeze <note> reply` ends at the reply of FREEZE.
+pub fn freeze_to(note: &[u8], to_seal: bool) -> i32 {
+    let text = core::str::from_utf8(note).unwrap_or("?");
+    timed(format_args!("freeze {text}"), || freeze_run(note, to_seal))
+}
+
+fn freeze_run(note: &[u8], to_seal: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("freeze FAILED: no session"));
         return 1;
@@ -139,6 +145,9 @@ fn freeze_run(note: &[u8]) -> i32 {
             return 1;
         }
     };
+    if !to_seal {
+        return 0;
+    }
     finish_freeze(&s, &bytes[..n], frozen)
 }
 
