@@ -213,9 +213,12 @@ fn join_keeps_the_new_function_over_the_old_one_on_the_whole_window() {
         }
         let until = start + page::PUBLISH_WINDOW;
         new.value_ns = page::join(old, new, start, until).unwrap();
-        // The jump ahead stays within 2000 ppm of the window and the rounding.
+        // The jump ahead stays within what the rates of the two anchors differ by, over the
+        // window, and the rounding: 251 us at the largest slews, one up and one down.
         let jump = new.realtime_ns(start).unwrap() - old.realtime_ns(start).unwrap();
-        assert!((0..=2_004).contains(&jump), "jump {jump}");
+        let apart = i128::from(2 * (RATE_LIMIT + SLEW_LIMIT));
+        let most = (apart * i128::from(page::PUBLISH_WINDOW)) >> RATE_SHIFT;
+        assert!((0..=most + 4).contains(&jump), "jump {jump}");
         for _ in 0..200 {
             let t = start + random.below(page::PUBLISH_WINDOW + 1);
             assert!(new.realtime_ns(t).unwrap() >= old.realtime_ns(t).unwrap());

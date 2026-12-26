@@ -60,11 +60,7 @@ fn a_phase_offset_is_bounded_and_ends() {
     // 2 s is cut to 500 ms, and with the constant 0 (tc 4) spread over 64 s: 7 812.5 ppm,
     // past the 500 ppm of the frequency.
     adjust(&mut d, &mut a, ntpd(2_000 * MS, 0), SECOND);
-    assert!(
-        (a.slew_rate - 15_625 * PPM / 2).abs() <= 1,
-        "{}",
-        a.slew_rate
-    );
+    assert_eq!(a.slew_rate, (1 << RATE_SHIFT) / 128);
     let span = a.slew_span;
     assert!(
         (63_999 * MS as u64..=64_001 * MS as u64).contains(&span),
