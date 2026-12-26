@@ -12,6 +12,8 @@ ulimit -c unlimited      # or setrlimit(RLIMIT_CORE, ...)
 
 A core holds the memory of its process, with the keys and passwords in it. The file is new (`O_EXCL`), of mode 0600, owned by the effective user of the process. Nothing sends a core anywhere.
 
+A core of the same name is replaced, so a process whose number comes again after a boot replaces the older core: move a core you want to keep. This also bounds the room the cores take on `/data`.
+
 A process leaves no core when:
 
 - it is set-ID (its real and effective users or groups differ);
@@ -27,6 +29,8 @@ The signals whose default action takes a core are SIGQUIT, SIGILL, SIGTRAP, SIGA
 | unset | `/data/core.<pid>`, or `core.<pid>` in the current directory where `/data` takes none (a static program reaches `/data` only when built with the features `data` and `layer` of posix-crt) |
 | a directory | `core.<pid>` in it |
 | `console` | lines of base64 on descriptor 2, which must be a terminal |
+
+A changed form of the lines of a `console` core takes a new first word, so that a reader of logs never takes one form for another.
 
 The value is the one the program started with: `setenv` in a running program changes nothing. A value longer than 128 bytes leaves no core. A core for the console goes to a terminal alone, so that no pipe holds the dump and no socket carries it away.
 
@@ -44,7 +48,7 @@ cargo xtask core FILE [--exe ELF] [--pid N] [--batch]
 
 ## What is in it
 
-The registers, vector registers and thread pointer of every thread; the identities of the code of the program and of libc.so (two notes of owner `STAFETO`, types `0x53540001` and `0x53540002`, each the CRC-32 and then the length as two 8-byte words; the types are none that Linux gives a note, since gdb reads a note by its type whoever owns it); the signal and the address of a fault; the memory of the process that is readable and its own: the writable segments of the program, the heap, the stacks, anonymous shared memory. Left out: code (the debugger reads it from the program), windows of devices and buffers of DMA, shared mappings of files, and pages of lazy objects with no frame. A run of zero pages takes a program header and no bytes.
+The registers, vector registers and thread pointer of every thread; the identities of the code of the program and of libc.so (two notes of owner `STAFETO`, types `0x53540001` and `0x53540002`, each the CRC-32 and then the length as two 8-byte words; the types are none that Linux gives a note, since gdb reads a note by its type whoever owns it; the type is the version of a note: the layout of these two types never changes, and a new layout takes a new type); the signal and the address of a fault; the memory of the process that is readable and its own: the writable segments of the program, the heap, the stacks, anonymous shared memory. Left out: code (the debugger reads it from the program), windows of devices and buffers of DMA, shared mappings of files, and pages of lazy objects with no frame. A run of zero pages takes a program header and no bytes.
 
 ## How it is taken
 
