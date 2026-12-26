@@ -47,6 +47,8 @@ break-model-ask = []
 break-model-settle = []
 # A walk over a set of CPUs drops the highest one.
 break-cpu-top-bit = []
+# `ReadyQueue::to_head` takes the head out of its level and puts it back.
+break-to-head-alone = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []

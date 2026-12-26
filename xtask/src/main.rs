@@ -2788,10 +2788,13 @@ enum Variant {
     /// A raise of a queued object to its own level interrupts the CPU of its
     /// queue (`break-ring-equal-level`).
     RingEqualLevelTest,
+    /// A raise of a queued object to its own level takes the only item of
+    /// that level out and puts it back (`break-raise-bares-level`).
+    RaiseBaresLevelTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 225] = [
+    const ALL: [Variant; 226] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3017,6 +3020,7 @@ impl Variant {
         Variant::LevelAskStandsTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
+        Variant::RaiseBaresLevelTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3224,6 +3228,7 @@ impl Variant {
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
+            Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
         }
     }
 
@@ -3444,6 +3449,7 @@ impl Variant {
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
+            Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }

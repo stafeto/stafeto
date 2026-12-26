@@ -669,6 +669,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a repeated end of a child rang the CPU of its teardown",
         ),
         (
+            Variant::RaiseBaresLevelTest,
+            "a_repeated_end_of_a_child_rings_no_cpu",
+            "a repeated end of a child left the level of its teardown empty for a moment",
+        ),
+        (
             Variant::LevelAskStandsTest,
             "a_local_level_cancels_an_older_ask",
             "a level asked by another CPU left to land over a newer one",

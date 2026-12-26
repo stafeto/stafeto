@@ -4090,16 +4090,23 @@ fn a_repeated_end_of_a_child_rings_no_cpu(_: &Boot) -> Result<(), &'static str> 
         // SAFETY: as above; the item is queued, and no portion of it runs.
         unsafe { process::displace_cleanup(child, other) };
         let before = rung();
+        let bared = || cleanup::BARED.load(core::sync::atomic::Ordering::Relaxed);
+        let bared_before = bared();
         for _ in 0..1000 {
             // SAFETY: as above.
             unsafe { process::hasten(child, 2) };
         }
         let repeated = rung().wrapping_sub(before);
+        let bare = bared().wrapping_sub(bared_before);
         // SAFETY: as above.
         unsafe { process::hasten(child, 40) };
         let raised = rung().wrapping_sub(before).wrapping_sub(repeated);
         // SAFETY: as above.
         unsafe { process::displace_cleanup(child, here) };
+        check(
+            bare == 0,
+            "a repeated end of a child left the level of its teardown empty for a moment",
+        )?;
         check(
             repeated == 0,
             "a repeated end of a child rang the CPU of its teardown",

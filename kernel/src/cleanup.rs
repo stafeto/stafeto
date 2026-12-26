@@ -301,15 +301,21 @@ unsafe fn lift(item: NonNull<Item>, level: u8, level_too: bool) {
         }
         let own = (*link).level();
         let rose = own < level;
-        let moved = rose || level_too && own == level;
-        if moved {
+        // At its own level the object goes to the head with the bit of the
+        // level set all the way (`top_for_decide`).
+        let level_kept = level_too && own == level;
+        if rose {
             q.items.remove(item);
             (*link).set_level(level);
             q.items.push_head(item);
+        } else if level_kept {
+            let _bare = q.items.to_head(item);
+            #[cfg(feature = "ktest")]
+            BARED.fetch_add(u32::from(_bare), core::sync::atomic::Ordering::Relaxed);
         }
         // The owner decides by the levels: it looks again for a level that
         // rose.
-        rose || moved && cfg!(feature = "break-ring-equal-level")
+        rose || level_kept && cfg!(feature = "break-ring-equal-level")
     };
     drop(q);
     if raised && at != cpu::this().index() {
@@ -353,10 +359,24 @@ pub fn top() -> Option<u8> {
     lock_own_queue().items.top()
 }
 
+/// The raises to the level of an object that left that level empty on the
+/// way (ktest).
+#[cfg(feature = "ktest")]
+pub static BARED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The top level during the scheduler's decision, without the lock: one
 /// relaxed load of the queue's mask (`ReadyQueue::top_unlocked`), which a
 /// holder of the lock on another core may change meanwhile. The decision
 /// treats the answer as a hint and takes OBJ before it acts.
+///
+/// A CPU that reads None sleeps, so a change to another CPU's queue either
+/// never clears the bit of an item that stays (`ReadyQueue::to_head`), or
+/// rings that CPU afterwards (`lift`). The other lists that CPUs write for
+/// an owner keep the same rule. The chain of dying timers (timer::REAPED)
+/// changes its head with one store and reads empty only when it is empty,
+/// and its owner is kicked when it stops being empty. A queue of commands
+/// (cmd::QUEUES) reads empty while a place is claimed and unfilled, and its
+/// writer rings after the fill.
 #[cfg(not(feature = "locked-decide"))]
 pub fn top_for_decide() -> Option<u8> {
     // SAFETY: the queue is a static; only its atomic mask is read.
