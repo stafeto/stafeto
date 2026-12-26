@@ -107,6 +107,10 @@ paths, the longest path in instructions from the control-flow graph of the
 kernel's basic blocks and its call graph, and sets it against the longest
 measure of the kernel tests under `-icount`.
 
+The bounds are those of the kernel of these tests, `stafeto-ktest-icount`. The
+shipping kernel is another image with another code layout, and this command does
+not read it (#1584).
+
 ### How the bound is computed
 
 1. The kernel tests of the icount build run under the trace plugin

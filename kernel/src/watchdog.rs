@@ -22,8 +22,8 @@ use kcore::watchdog::{Check, Watchdog};
 static DOG: Watchdog = Watchdog::new();
 /// Set by the first feed, for good: the panic path alone reads it.
 static ARMED: AtomicBool = AtomicBool::new(false);
-/// `stafeto.watchdog=off` on the command line: the call succeeds and arms
-/// nothing.
+/// `stafeto.watchdog=off` on the command line: the call succeeds, arms
+/// nothing and says so.
 static OFF: AtomicBool = AtomicBool::new(false);
 
 pub fn turn_off(off: bool) {
@@ -32,20 +32,23 @@ pub fn turn_off(off: bool) {
     }
 }
 
-/// Arms or feeds: the deadline is `period` ticks from now. False when the
-/// word did not take the write: nothing is armed or fed then.
-pub fn feed(period: u64) -> bool {
-    if OFF.load(Ordering::Relaxed) {
-        return true;
+/// Arms or feeds: the deadline is `period` ticks from now. True when the
+/// watchdog is armed; false, with nothing armed, under
+/// `stafeto.watchdog=off` and on a machine with no PSCI to reset it through.
+/// `None` when the word did not take the write: nothing is armed or fed then.
+pub fn feed(period: u64) -> Option<bool> {
+    let resets = crate::psci::can_reset() && !OFF.load(Ordering::Relaxed);
+    if !resets {
+        return Some(cfg!(feature = "break-watchdog-says-armed"));
     }
     if !DOG.feed(clock::now(), period) {
-        return false;
+        return None;
     }
     ARMED.store(true, Ordering::Relaxed);
     if cfg!(feature = "break-watchdog-panic-reset") {
         crate::psci::ask_panic_reset(true);
     }
-    true
+    Some(true)
 }
 
 /// The word of the deadline every CPU's timer comes by
@@ -110,6 +113,15 @@ pub mod test {
     pub fn disarm() {
         DOG.disarm();
         ARMED.store(false, Ordering::Relaxed);
+    }
+
+    /// As `stafeto.watchdog=off` does, and back.
+    pub fn set_off(off: bool) {
+        super::OFF.store(off, Ordering::Relaxed);
+    }
+
+    pub fn is_off() -> bool {
+        super::OFF.load(Ordering::Relaxed)
     }
 
     /// Whether the machine is armed, whatever the breaks say.

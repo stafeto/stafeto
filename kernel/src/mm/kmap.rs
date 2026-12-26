@@ -104,7 +104,7 @@ fn choose_cpus(boot: &Boot) -> Chosen {
     let dropped = info.cpus.dropped();
     match info.gic {
         Some(gic) if gic.version == GicVersion::V3 => {
-            let [dist, window] = gic.mapped();
+            let [dist, _] = gic.mapped();
             // SAFETY: the kernel tables map both blocks of the GIC (`mapped`).
             let typer = unsafe { gic::distributor_typer(LINEAR_BASE + dist.base as usize) };
             let selector = cpus::range_selector(typer, gic::boot_icc_ctlr());
@@ -114,9 +114,13 @@ fn choose_cpus(boot: &Boot) -> Chosen {
                 own,
                 MAX_CPUS,
                 |m| cpus::sgi_reaches(m, selector),
-                // SAFETY: as above.
-                |m| unsafe {
-                    gic::redistributor_present(LINEAR_BASE + window.base as usize, window.size, m)
+                |m| {
+                    gic.redistributor_windows().any(|w| {
+                        // SAFETY: as above.
+                        unsafe {
+                            gic::redistributor_present(LINEAR_BASE + w.base as usize, w.size, m)
+                        }
+                    })
                 },
             )
         }
@@ -225,7 +229,7 @@ pub fn switch_to_kernel_tables(boot: &Boot) -> Secondaries {
             );
         }
         let info = &boot.info;
-        let gic = info.gic.as_ref().map(Gic::mapped).into_iter().flatten();
+        let gic = info.gic.iter().flat_map(Gic::blocks);
         let its = info.its.map(|its| its.regs);
         let uart16550 = info.uart_16550.map(|u| u.regs);
         for dev in info

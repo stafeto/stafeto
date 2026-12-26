@@ -94,6 +94,8 @@ mod sleep;
 #[cfg(not(feature = "cancel-input"))]
 mod specific;
 #[cfg(not(feature = "cancel-input"))]
+mod spread;
+#[cfg(not(feature = "cancel-input"))]
 mod statstorm;
 #[cfg(not(feature = "cancel-input"))]
 mod table_hold;
@@ -490,6 +492,9 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
         return false;
     }
     if !priorities() {
+        return false;
+    }
+    if !spread::run() {
         return false;
     }
     if !credentials::run(parent) {

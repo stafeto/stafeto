@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! A C main on relibc that runs a periodic control loop beside busy
+//! ordinary threads and programs (recipe.c).
+
+#![no_std]
+#![no_main]
+
+#[used]
+static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
+
+/// The kernel's base level of the calling thread, 0 when the kernel does not
+/// tell.
+#[unsafe(no_mangle)]
+extern "C" fn recipe_level() -> u32 {
+    rt::sys::self_thread()
+        .and_then(|thread| rt::sys::thread_info(&thread))
+        .map_or(0, |info| u32::from(info.base))
+}

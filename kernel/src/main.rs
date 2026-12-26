@@ -209,6 +209,9 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
                 c.base
             ),
         }
+        for r in gic.redistributor_windows().skip(1) {
+            kprintln!("gic        v3 further redistributor {:#x}", r.base);
+        }
     }
     if arch::its::present() {
         kprintln!(

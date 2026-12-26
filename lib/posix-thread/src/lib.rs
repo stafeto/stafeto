@@ -93,6 +93,7 @@ pub mod flag {
 pub mod levels;
 pub mod restart;
 pub mod scope;
+pub mod turn;
 
 /// The block of the POSIX layer for one thread: relibc's `os_specific`:
 /// its signals, cancellation, its channel and timer, its node in the table

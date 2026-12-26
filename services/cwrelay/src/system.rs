@@ -113,7 +113,8 @@ fn network(s: &mut Snapshot) -> bool {
     let Some(stats) = posix_abi::net::stats() else {
         return false;
     };
-    s.connections = stats.connections.map(|c| Connections {
+    let c = stats.connections;
+    s.connections = Some(Connections {
         states: [
             c.listen,
             c.established,

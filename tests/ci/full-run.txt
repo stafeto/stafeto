@@ -84,6 +84,7 @@ lane 0: posix-orphans
 lane 0: posix-threads
 lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
+lane 0: posix-threads-spread-breaks
 lane 0: posix-threads-handler-breaks
 lane 0: posix-threads-break-lock-hook
 lane 0: posix-threads-break-lock-wait
@@ -99,6 +100,7 @@ lane 0: core-probe
 lane 0: core-probe breaks
 lane 0: relibc-threads
 lane 0: relibc-threads breaks
+lane 0: sched-recipe
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
@@ -206,6 +208,7 @@ lane 0: smp 4 EL2 GICv2
 lane 0: smp 4 EL2 GICv3
 lane 0: smp 4 CPU_ON refused
 lane 0: smp 40 CPUs
+lane 0: smp two redistributor regions
 lane 0: smp 32 CPUs
 lane 0: its int
 lane 0: its drop

@@ -2501,6 +2501,7 @@ pub const IMAGES: &[&str] = &[
     "boot-aws.img",
     "boot-aws-qemu.img",
     "boot-sporadic.img",
+    "boot-sched-recipe.img",
     "boot-posix-procs.img",
     "boot-posix-procs-kept.img",
     "boot-posix-procs-free.img",
@@ -3403,6 +3404,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-deferred-stop.img"
         | "boot-posix-procs-fork-lock.img"
         | "boot-sporadic.img"
+        | "boot-sched-recipe.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -4845,6 +4847,7 @@ mod tests {
                     &crate::POSIX_PROCS_PROGRAMS
                 }
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
+                "boot-sched-recipe.img" => &crate::SCHED_RECIPE_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-fifo.img" => &crate::POSIX_FIFO_PROGRAMS,

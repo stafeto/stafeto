@@ -17,6 +17,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 const CEILING: u8 = 9;
 const OLD: u8 = 3;
 const NEW: u8 = 7;
+/// The level of a second change from outside.
+const NEWER: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Word {
@@ -62,6 +64,8 @@ struct Side<'a, 'b> {
     fences: bool,
     /// The side from outside, whose calls the other CPU serves later.
     outside: bool,
+    /// The count of the changes from outside after the last one this side counted.
+    counted: u8,
 }
 
 impl Levels for Side<'_, '_> {
@@ -80,7 +84,8 @@ impl Levels for Side<'_, '_> {
         u32::from(self.cpu.step(Step::Load(Word::Changes)))
     }
     fn changed(&mut self) {
-        self.cpu.step(Step::Store(Word::Changes, 1));
+        self.counted += 1;
+        self.cpu.step(Step::Store(Word::Changes, self.counted));
     }
     fn ceiling(&mut self) -> u8 {
         CEILING
@@ -102,7 +107,17 @@ enum Owner {
     EntersAndLeaves,
 }
 
-fn owner(cpu: &mut Cpu, what: Owner, looks_again: bool, fences: bool) {
+/// How often the side that leaves looks again at the counter.
+#[derive(Clone, Copy, PartialEq)]
+enum Looks {
+    Never,
+    /// Once after its first pass, and no more after a change it found there.
+    Once,
+    /// Until a pass finds no change, as `leave` does.
+    UntilQuiet,
+}
+
+fn owner(cpu: &mut Cpu, what: Owner, looks: Looks, fences: bool) {
     let enter = |cpu: &mut Cpu| {
         cpu.step(Step::Store(Word::Mark, 1));
         cpu.step(Step::Level(CEILING));
@@ -113,11 +128,12 @@ fn owner(cpu: &mut Cpu, what: Owner, looks_again: bool, fences: bool) {
             cpu,
             fences,
             outside: false,
+            counted: 0,
         };
-        if looks_again {
-            leave(&mut side);
-        } else {
-            leave_once(&mut side);
+        match looks {
+            Looks::UntilQuiet => leave(&mut side),
+            Looks::Once => leave_twice(&mut side),
+            Looks::Never => leave_once(&mut side),
         }
     };
     match what {
@@ -137,22 +153,38 @@ fn leave_once(side: &mut Side) {
     side.set(level);
 }
 
-/// The side from outside, as `sched::apply` has it, or as one that looks once.
-fn remote(cpu: &mut Cpu, looks_again: bool, fences: bool) {
-    cpu.step(Step::Store(Word::Base, NEW));
+/// The side that leaves, setting its level again after the first change it finds and no more.
+fn leave_twice(side: &mut Side) {
+    side.fence();
+    let seen = side.changes();
+    let level = side.own();
+    side.set(level);
+    if side.changes() != seen {
+        let level = side.own();
+        side.set(level);
+    }
+}
+
+/// The side from outside, as `sched::apply` has it, or as one that looks once, for each of
+/// `changes` levels in a row.
+fn remote(cpu: &mut Cpu, looks_again: bool, fences: bool, changes: usize) {
     let mut side = Side {
         cpu,
         fences,
         outside: true,
+        counted: 0,
     };
-    if looks_again {
-        settle(&mut side);
-    } else {
-        side.changed();
-        side.fence();
-        if !side.inside() {
-            let level = side.own();
-            side.set(level);
+    for &level in &[NEW, NEWER][..changes] {
+        side.cpu.step(Step::Store(Word::Base, level));
+        if looks_again {
+            settle(&mut side);
+        } else {
+            side.changed();
+            side.fence();
+            if !side.inside() {
+                let level = side.own();
+                side.set(level);
+            }
         }
     }
 }
@@ -170,7 +202,18 @@ struct State {
 /// Whether every order ends with the thread at the ceiling inside its section and at its new
 /// level outside one. `drops` says whether a level the thread gives itself drops an ask not yet
 /// served.
-fn holds(what: Owner, looks: (bool, bool), fences: bool, drops: bool) -> bool {
+fn holds(what: Owner, looks: (Looks, bool), fences: bool, drops: bool) -> bool {
+    holds_after(1, what, looks, fences, drops)
+}
+
+/// `holds` for `changes` levels given from outside one after the other.
+fn holds_after(
+    changes: usize,
+    what: Owner,
+    looks: (Looks, bool),
+    fences: bool,
+    drops: bool,
+) -> bool {
     let inside = what == Owner::Leaves;
     let start = State {
         answers: [Vec::new(), Vec::new()],
@@ -212,7 +255,7 @@ fn holds(what: Owner, looks: (bool, bool), fences: bool, drops: bool) -> bool {
                 if who == 0 {
                     owner(&mut cpu, what, looks.0, fences);
                 } else {
-                    remote(&mut cpu, looks.1, fences);
+                    remote(&mut cpu, looks.1, fences, changes);
                 }
             }));
             let Some(step) = cpu.next else {
@@ -253,7 +296,7 @@ fn holds(what: Owner, looks: (bool, bool), fences: bool, drops: bool) -> bool {
         let right = if state.memory[Word::Mark as usize] != 0 {
             CEILING
         } else {
-            NEW
+            [NEW, NEWER][changes - 1]
         };
         if ended && state.level != right {
             return false;
@@ -265,26 +308,59 @@ fn holds(what: Owner, looks: (bool, bool), fences: bool, drops: bool) -> bool {
 #[test]
 fn a_level_set_from_outside_reaches_the_thread_in_every_order() {
     for what in [Owner::Leaves, Owner::Enters, Owner::EntersAndLeaves] {
-        assert!(holds(what, (true, true), true, true));
+        assert!(holds(what, (Looks::UntilQuiet, true), true, true));
     }
 }
 
 #[test]
 fn an_ask_served_after_the_threads_own_newer_level_is_found() {
-    assert!(!holds(Owner::EntersAndLeaves, (true, true), true, false));
+    assert!(!holds(
+        Owner::EntersAndLeaves,
+        (Looks::UntilQuiet, true),
+        true,
+        false
+    ));
 }
 
 #[test]
 fn without_the_fences_a_level_is_lost_at_the_end_of_a_section() {
-    assert!(!holds(Owner::Leaves, (true, true), false, true));
+    assert!(!holds(
+        Owner::Leaves,
+        (Looks::UntilQuiet, true),
+        false,
+        true
+    ));
 }
 
 #[test]
 fn a_leaving_thread_that_looks_once_sets_a_level_it_read_before_the_change() {
-    assert!(!holds(Owner::Leaves, (false, true), true, true));
+    assert!(!holds(Owner::Leaves, (Looks::Never, true), true, true));
 }
 
 #[test]
 fn with_one_look_from_outside_a_thread_that_enters_a_section_is_lowered_inside_it() {
-    assert!(!holds(Owner::Enters, (true, false), true, true));
+    assert!(!holds(
+        Owner::Enters,
+        (Looks::UntilQuiet, false),
+        true,
+        true
+    ));
+}
+
+#[test]
+fn two_levels_set_from_outside_in_a_row_reach_the_thread_in_every_order() {
+    for what in [Owner::Leaves, Owner::Enters, Owner::EntersAndLeaves] {
+        assert!(holds_after(2, what, (Looks::UntilQuiet, true), true, true));
+    }
+}
+
+#[test]
+fn a_leaving_thread_that_looks_again_only_once_misses_a_second_change() {
+    assert!(!holds_after(
+        2,
+        Owner::Leaves,
+        (Looks::Once, true),
+        true,
+        true
+    ));
 }

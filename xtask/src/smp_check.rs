@@ -308,8 +308,91 @@ fn finish(v: &Verdict) -> Result<(), String> {
     }
 }
 
+/// The CPUs whose redistributor frames stay in the first region of `--split-redist`.
+const SPLIT_CPUS: u64 = 2;
+
+/// The device tree of the machine of `cmd` with its redistributor region cut in two, the frames
+/// of CPUs 2 and up in the second: what a machine with two ranges of redistributors gives, on
+/// few CPUs. A kernel that takes the first region alone leaves those CPUs out. With `swapped`
+/// the second region is named first, so that the frame of the boot CPU lies in the second.
+pub(crate) fn split_redistributor_tree(
+    cmd: &Command,
+    swapped: bool,
+) -> Result<std::path::PathBuf, String> {
+    let dir = crate::target_dir();
+    let (dumped, split) = (
+        dir.join("smp-check-virt.dtb"),
+        dir.join("smp-check-split.dtb"),
+    );
+    let mut dump = Command::new(cmd.get_program());
+    dump.args(cmd.get_args())
+        .arg("-machine")
+        .arg(format!("dumpdtb={}", dumped.display()));
+    let status = dump.status().map_err(|e| format!("{dump:?}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{dump:?}: {status}"));
+    }
+    let blob = std::fs::read(&dumped).map_err(|e| format!("{}: {e}", dumped.display()))?;
+    std::fs::write(&split, split_redistributors(&blob, swapped)?)
+        .map_err(|e| format!("{}: {e}", split.display()))?;
+    Ok(split)
+}
+
+/// `blob` with the `reg` of its GICv3 (the distributor and one region, four cells each) cut
+/// after the frames of SPLIT_CPUS CPUs.
+fn split_redistributors(blob: &[u8], swapped: bool) -> Result<Vec<u8>, String> {
+    use kboot::fdt::{Builder, Event, Fdt};
+    let fdt = Fdt::new(blob).map_err(|e| format!("device tree: {e:?}"))?;
+    let (mut tree, mut gic, mut cut) = (Some(Builder::new()), false, false);
+    fdt.walk(|event| {
+        let Some(b) = tree.take() else { return };
+        tree = Some(match event {
+            Event::BeginNode { name, .. } => {
+                gic = name.starts_with("intc@");
+                b.begin(name)
+            }
+            Event::Prop { name: "reg", value } if gic && value.len() == 32 => {
+                let word = |at: usize| {
+                    u64::from_be_bytes(value[at..at + 8].try_into().expect("eight bytes"))
+                };
+                let (base, len) = (word(16), word(24));
+                let first = SPLIT_CPUS * 0x2_0000;
+                let mut ranges = [(base, first), (base + first, len - first)];
+                if swapped {
+                    ranges.reverse();
+                }
+                let [(a, a_len), (b2, b_len)] = ranges;
+                let cells: Vec<u32> = [word(0), word(8), a, a_len, b2, b_len]
+                    .iter()
+                    .flat_map(|&v| [(v >> 32) as u32, v as u32])
+                    .collect();
+                cut = true;
+                b.cells("#redistributor-regions", &[2]).cells("reg", &cells)
+            }
+            // QEMU names one region; the count goes beside the new `reg`.
+            Event::Prop {
+                name: "#redistributor-regions",
+                ..
+            } if gic => b,
+            Event::Prop { name, value } => b.prop(name, value),
+            Event::EndNode => {
+                gic = false;
+                b.end()
+            }
+        });
+    })
+    .map_err(|e| format!("device tree: {e:?}"))?;
+    match (tree, cut) {
+        (Some(b), true) => Ok(b.finish()),
+        _ => Err("the device tree has no GICv3 with one redistributor region".into()),
+    }
+}
+
+/// The most CPUs of a `virt` machine under TCG.
+const QEMU_CPUS: usize = 512;
+
 pub(crate) fn command(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: xtask smp-check [CPUS] [--measure] [--soak] [--efi] [--ram GIB] | smp-check read FILE [CPUS]";
+    const USAGE: &str = "usage: xtask smp-check [CPUS] [--measure] [--soak] [--efi] [--ram GIB] [--split-redist] | smp-check read FILE [CPUS]";
     if args.first().is_some_and(|a| a == "read") {
         let path = args.get(1).ok_or(USAGE)?;
         let want = args
@@ -333,11 +416,16 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
             cpus = a.parse().map_err(|_| USAGE)?;
         }
     }
-    if !(1..=kboot::bootinfo::MAX_CPUS).contains(&cpus) {
+    // A machine may have more CPUs than the kernel takes: QEMU `virt` gives a second range of
+    // redistributors from 124 CPUs on, which the loader and the kernel must take.
+    if !(1..=QEMU_CPUS).contains(&cpus) {
         return Err(USAGE.into());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
     let soak = has("--soak");
+    if has("--split-redist") && has("--efi") {
+        return Err(USAGE.into());
+    }
     let a = artifacts(has("--measure"), soak)?;
     let m = &qemu::VIRT_V3;
     let cmd = if has("--efi") {
@@ -348,15 +436,24 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         c
     } else {
         let mut c = qemu::command(m, &a.image, Some(&a.boot_image));
-        c.args(["-smp", &cpus.to_string()]).args(qemu::HEADLESS);
+        c.args(["-smp", &cpus.to_string()]);
         c
     };
     let mut cmd = cmd;
     if let Some(gib) = ram {
         cmd.args(["-m", &format!("{gib}G")]);
     }
+    // Last: the tree is the one of this very machine.
+    if has("--split-redist") {
+        let tree = split_redistributor_tree(&cmd, false)?;
+        cmd.arg("-dtb").arg(tree);
+    }
+    if !has("--efi") {
+        cmd.args(qemu::HEADLESS);
+    }
     let limit = Duration::from_secs(if soak { 5400 } else { 1800 });
-    late_console(cmd, limit, cpus, Path::new(&a.elf))
+    let up = cpus.min(kboot::bootinfo::MAX_CPUS);
+    late_console(cmd, limit, up, Path::new(&a.elf))
 }
 
 /// The idle window of the counters on QEMU: the check's image with the kernel `smp-measure`
