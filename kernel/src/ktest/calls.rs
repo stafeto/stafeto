@@ -7399,15 +7399,22 @@ pub fn log_wake_post_is_a_turn_of_its_own(_: &Boot) -> Result<(), &'static str> 
     })
 }
 
+/// One round of the race test in this many waits for the record to be in the ring and arms
+/// after it, so that the order the look of `irq_ack` is there for comes on every run,
+/// however late the host lets the writer be.
+const LOG_RACE_MEETS: u32 = 10;
+
 /// The listener of the race test (el0.rs `log_race`), on this CPU: `rounds` armings in a row
 /// against a writer on another CPU that writes exactly one record each time the word `go`
-/// is 1 (it clears it first). Each round sets `go` and, after a delay that grows round by
-/// round, arms with `irq_ack`, so the record lands before the arming, during it and after
-/// it. Each must give exactly one notification: none within the limit is a lost wake, and a
+/// is 1 (it clears it first) and then counts it in `written`. Each round sets `go` and arms
+/// with `irq_ack`: in one round of `LOG_RACE_MEETS` after the writer has counted the record,
+/// in the others after a delay that grows round by round, so the record lands before the
+/// arming, during it and after it. Each must give exactly one notification: none within the limit is a lost wake, and a
 /// second one is a doubled post. The SGI of a claim made on this CPU is handled here, as the
 /// way out of the kernel would; the other CPU handles its own.
 pub fn log_race_listener(
     go: &core::sync::atomic::AtomicU64,
+    written: &core::sync::atomic::AtomicU64,
     rounds: u32,
 ) -> Result<(), &'static str> {
     use core::sync::atomic::Ordering::SeqCst;
@@ -7420,12 +7427,23 @@ pub fn log_race_listener(
     };
     with_log_binding(|c, h, b| {
         let receive = Call::Receive.number();
+        let mut met = 0u32;
         for round in 0..rounds {
             crate::log::pass_all();
             pump();
             go.store(1, SeqCst);
-            for _ in 0..(round % 40) * 6 {
-                core::hint::spin_loop();
+            if round % LOG_RACE_MEETS == 0 {
+                let limit = timer::now() + 10 * timer::frequency();
+                while written.load(SeqCst) <= u64::from(round) {
+                    if timer::now() > limit {
+                        return Err("the writer on the other CPU wrote no record");
+                    }
+                }
+                met += 1;
+            } else {
+                for _ in 0..(round % 40) * 6 {
+                    core::hint::spin_loop();
+                }
             }
             c.succeeds(Call::IrqAck.number(), &[b.0], &[])?;
             // The host may take the other CPU away for a while (more than 200 ms was seen with
@@ -7451,6 +7469,7 @@ pub fn log_race_listener(
             }
             c.fails(receive, &[h.0, NO_WAIT], Error::WouldBlock)?;
         }
+        kprintln!("log race: {met} of {rounds} armings came after the record was in the ring");
         Ok(())
     })
 }
