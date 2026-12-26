@@ -49,4 +49,6 @@ proto-init = { path = "../../proto/init", features = ["vpn"] }
 proto-entropy = { path = "../../proto/entropy" }
 proto-net = { path = "../../proto/net" }
 proto-wire = { path = "../../proto/wire" }
+# The routine of `memcpy` (src/copy.rs).
+virtio-net = { path = "../../lib/virtio-net" }
 rt = { path = "../../lib/rt" }

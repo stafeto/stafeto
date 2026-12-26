@@ -421,3 +421,24 @@ fn mac1_is_checked_on_its_own_and_a_cookie_proves_the_source() {
     assert!(!jar.proven(&changed, &source, 0));
     assert!(!jar.proven(&second, &source, 120));
 }
+
+/// The buffer of a caller holds earlier data: none of it may reach the message, so a seal into a
+/// used buffer gives the bytes of a seal into an empty one, for every length of a packet.
+#[test]
+fn a_used_buffer_leaves_nothing_in_the_message() {
+    let (mut a, mut b, mut rng) = pair();
+    let init = a.initiate(7, [1; 12], 0, &mut rng).unwrap();
+    let (reply, mut server) = b.respond(init, 8, 0, &mut rng).unwrap();
+    let mut client = a.finish(reply, 0).unwrap();
+    let packet = [0x45; 1420];
+    for len in 0..=1420 {
+        let mut used = [0xaa; 1452];
+        let n = client.seal(1, &packet[..len], &mut used).unwrap();
+        let opened = server.open(1, &mut used[..n]).unwrap();
+        assert_eq!(opened[..len], packet[..len], "length {len}");
+        assert!(
+            opened[len..].iter().all(|&b| b == 0),
+            "padding at length {len}"
+        );
+    }
+}
