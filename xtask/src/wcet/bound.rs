@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::process::Command;
 
-use super::{Flow, Image, parse_hex};
+use super::{Flow, Image, Insn, parse_hex};
 
 // ---- the annotations ----
 
@@ -462,6 +462,8 @@ struct Block {
     /// The index of the first instruction in the function, and how many.
     first: usize,
     len: usize,
+    /// The instructions of the erratum veneer the block's last instruction goes through.
+    veneer: usize,
     succ: Vec<usize>,
     exits: Vec<Exit>,
     calls: Vec<CallSite>,
@@ -500,6 +502,7 @@ impl Cfg {
                 start,
                 first,
                 len: end - first,
+                veneer: 0,
                 succ: Vec::new(),
                 exits: Vec::new(),
                 calls: Vec::new(),
@@ -556,7 +559,13 @@ impl Cfg {
                         }
                         branch_edge(image, f, last.target, &inside, &mut b);
                     }
-                    Flow::Jump => branch_edge(image, f, last.target, &inside, &mut b),
+                    Flow::Jump => match (erratum_veneer(image, last), next) {
+                        (Some(len), Some(n)) => {
+                            b.veneer = len;
+                            b.succ.push(n);
+                        }
+                        _ => branch_edge(image, f, last.target, &inside, &mut b),
+                    },
                     Flow::Return => b.exits.push(Exit::Return),
                     Flow::IndirectJump => match jumps.get(&last.addr) {
                         Some(Jump::Table(targets)) => {
@@ -799,6 +808,20 @@ fn decode_jumps(image: &Image, f: usize) -> BTreeMap<u64, Jump> {
         jumps.insert(at, Jump::Table(targets));
     }
     jumps
+}
+
+/// The instructions of the veneer the linker made for erratum 843419 that the jump `insn` goes
+/// to: the instruction it moved there and the jump back to the one after `insn`. The code goes on
+/// behind `insn`, so the rest of its function stays on the paths; the loops there were lost while
+/// the jump counted as leaving the function.
+fn erratum_veneer(image: &Image, insn: &Insn) -> Option<usize> {
+    let veneer = &image.functions[image.containing(insn.target?)?];
+    let back = veneer.insns.last()?;
+    (veneer.name.starts_with("__CortexA53843419_")
+        && insn.target == Some(veneer.start)
+        && back.flow() == Flow::Jump
+        && back.target == Some(insn.addr + 4))
+    .then_some(veneer.insns.len())
 }
 
 /// The edge of a jump or a conditional branch of block `b` in function `f`:
@@ -1184,14 +1207,14 @@ impl<'a> Analyzer<'a> {
         };
         for b in 0..cfg_len {
             let calls = self.calls_of(f, b);
-            let (len, exits) = {
+            let (len, veneer, exits) = {
                 let blk = &self.cfg(f).blocks[b];
-                (blk.len as u64, blk.exits.clone())
+                (blk.len as u64, blk.veneer as u64, blk.exits.clone())
             };
             let mut own = if counting {
                 0
             } else {
-                cut.as_ref().map_or(len, |c| c[b])
+                cut.as_ref().map_or(len, |c| c[b]) + veneer
             };
             if cut.as_ref().is_none_or(|c| c[b] > 0 || len == 0) {
                 for site in &calls {
@@ -3576,6 +3599,23 @@ ffffffffc000004c:      \tret
         assert_eq!(t[0].1["n"], Value::Number(1000));
         assert_eq!(t[0].1["s"], Value::Text("q#r".into()));
         assert!(Annotations::parse("[[loop]]\nfunction = \"f\"\n").is_err());
+    }
+
+    /// The linker's patch of erratum 843419 sends one instruction to a veneer and back: the
+    /// function goes on behind it, and the veneer's two instructions are counted.
+    #[test]
+    fn a_veneer_of_an_erratum_does_not_cut_the_function() {
+        let listing = "100 <f>:\n100:\tadrp\tx8, 0x1000\n104:\tb\t0x200 <__CortexA53843419_100>\n108:\tmov\tx0, #0x0\n10c:\tret\n200 <__CortexA53843419_100>:\n200:\tldr\tx8, [x8]\n204:\tb\t0x108 <f+0x8>\n";
+        let image = Image::parse(listing).unwrap();
+        let ann = Annotations::parse(BOUNDS).unwrap();
+        let w = Analyzer::new(&image, &ann).wcet(image.by_name("f").unwrap());
+        assert_eq!(
+            w,
+            Wcet {
+                insns: 2 + 2 + 2,
+                complete: true
+            }
+        );
     }
 
     #[test]
