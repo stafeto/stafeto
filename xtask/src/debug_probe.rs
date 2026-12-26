@@ -1441,7 +1441,7 @@ fn with_guest(
         for line in &outcome.lines {
             println!("{line}");
         }
-        print_packets(&dir);
+        print_packets(dir);
     }
     talked
 }
