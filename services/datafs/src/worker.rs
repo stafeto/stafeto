@@ -1471,6 +1471,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             tell_pairs();
             continue;
         }
+        // The queue is empty: the last change of the space is counted, now or at a timer.
+        // The timer is one for all: what may need it sooner sets it below, and each pass sets it again.
+        if let Some(fs) = volume.as_mut() {
+            let now = rt::time::ticks_to_ns(rt::time::now());
+            if let Some(at) = count_space(fs, idle.truncated, &mut space_seen, now)
+                && let Some(timer) = &timer
+            {
+                let _ = sys::timer_set(timer, at);
+            }
+        }
         // The counters of the disk (the probe of the reads of a block): said once the queue has been
         // quiet for `REPORT_QUIET_NS` after a change.
         #[cfg(feature = "count")]
@@ -1514,15 +1524,6 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             if now_quiet(idle.last_job) {
                 parts::report();
                 window::report();
-            }
-        }
-        // The queue is empty: the last change of the space is counted, now or at a timer.
-        if let Some(fs) = volume.as_mut() {
-            let now = rt::time::ticks_to_ns(rt::time::now());
-            if let Some(at) = count_space(fs, idle.truncated, &mut space_seen, now)
-                && let Some(timer) = &timer
-            {
-                let _ = sys::timer_set(timer, at);
             }
         }
         // The queue is empty. A walk (the first after the mount, or the refresh) starts after the
