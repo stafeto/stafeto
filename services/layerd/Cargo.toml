@@ -172,6 +172,11 @@ break-layerd-sealed-untold = []
 # #1253 (`cargo test -p layerd --features break-layerd-sealed-unlent` fails
 # `a_wait_for_a_seal_lends_until_it_ends_in_any_way`).
 break-layerd-sealed-unlent = []
+# `break-layerd-beat-drops-lend`: the beat takes the levels of the data thread and the change thread
+# away with orders still open (`cargo test -p layerd --features break-layerd-beat-drops-lend` fails
+# `the_beat_keeps_the_level_of_an_order_that_is_still_open`, and `cargo xtask layer-load sealed
+# break-layerd-beat-drops-lend` gets I/O errors on one CPU).
+break-layerd-beat-drops-lend = []
 # `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
 # (`cargo xtask layer-load` tells the reply at the commit over its bound).
 break-layerd-freeze-waits-seal = []

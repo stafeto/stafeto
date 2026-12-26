@@ -20823,6 +20823,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-build-stall-unwatched",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
+    "layerd/break-layerd-beat-drops-lend",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
     "layerd/break-layerd-rollback-unsealed",

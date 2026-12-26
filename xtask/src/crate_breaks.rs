@@ -155,6 +155,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: core.seal_pending_for(&target)",
     ),
     (
+        "layerd/break-layerd-beat-drops-lend",
+        "posted::tests::the_beat_keeps_the_level_of_an_order_that_is_still_open",
+        "assertion `left == right` failed: with the orders posted\n  left: [0, 0]",
+    ),
+    (
         "layerd/break-layerd-sealed-unlent",
         "change_tests::hashing_tests::a_wait_for_a_seal_lends_until_it_ends_in_any_way",
         "assertion `left == right` failed: told\n  left: []",

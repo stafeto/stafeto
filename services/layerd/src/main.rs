@@ -1959,7 +1959,7 @@ impl Layerd {
             wants.order = self.order_level();
         }
         // The level of a thread that served orders stays at the highest of them until the beat of
-        // the service (`maintenance`): the change of a level is a call of the kernel (some thousand
+        // the service (`maintenance`), and from the beat on at the highest of the orders still open: the change of a level is a call of the kernel (some thousand
         // ticks), and the orders of one request after another ask the same level again and again.
         // An idle thread at a high level takes no time.
         let posted = self.core.volume.take_posted_levels();
@@ -3466,12 +3466,12 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
-        // The beat: the threads that served orders go back to their base level.
+        // The beat: a thread that served orders goes back to the level of the orders it still
+        // owes, and to its base with none.
         if notice.source == abi::Source::Timer
             && (self.data_sticky != 0 || self.changes_sticky != 0)
         {
-            self.data_sticky = 0;
-            self.changes_sticky = 0;
+            [self.data_sticky, self.changes_sticky] = self.core.volume.beat_levels();
             self.lend_sync();
         }
         // The build is watched: READY went to init before it, so nobody else notices a build that
