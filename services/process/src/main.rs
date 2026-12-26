@@ -4044,7 +4044,8 @@ impl Processes {
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since
-    /// it may not have run enough to show in that time yet.
+    /// it may not have run enough to show in that time yet. Before that
+    /// comes the count of the image's siblings on the CPU (`Records::kin`).
     fn place(&mut self, child: usize, parent: usize) -> u8 {
         let Ok(info) = sys::cpu_info(0) else {
             return 0;
@@ -4071,8 +4072,11 @@ impl Processes {
             load: &self.window_load,
             issued: [&self.window_issued[0], &self.window_issued[1]],
             parent,
+            // The siblings of the image, by the parent of its record: for
+            // an exec the argument `parent` is the process itself.
+            kin: self.records.kin(child),
         };
-        // Among the least busy, the first after the CPU of the last
+        // Among equals, the first after the CPU of the last
         // placement: images made one after the other, before any of them
         // has run to show in the time, still go to different CPUs.
         let cpu = placing::choose(cpus, allowed, usize::from(self.placed_last), &crowd) as u8;
@@ -4166,10 +4170,7 @@ impl Processes {
             Work::Thread => {
                 let thread = image.thread(process, making.level, cpu)?;
                 let started = sys::thread_start(&thread);
-                if let Some(record) = self.records.get_mut(child) {
-                    record.cpu = cpu;
-                    record.placed = true;
-                }
+                self.records.set_cpu(child, cpu);
                 let place = self.loaders.get_mut(slot).ok_or(abi::Error::BadState)?;
                 place.held.thread = Some(thread);
                 place.stage = Stage::Booting;
