@@ -914,17 +914,21 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-ntp far", 320),
     ("net-ntp rest", 180),
     ("net-ntp frequency", 240),
-    ("net-ntp breaks", 360),
+    ("net-ntp breaks", 220),
+    ("net-ntp publication breaks", 110),
+    ("net-ntp sleep breaks", 150),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
     ("posix-random-rejoin-steps", 36),
     ("power button seen break", 21),
     ("random breaks", 37),
     ("switch-probe", 19),
-    ("switch-response break-renewal", 300),
+    ("switch-response break-renewal quiet", 130),
+    ("switch-response break-renewal control", 220),
     ("fast-switch-txfull", 95),
     ("fast-switch-txfull break", 95),
-    ("switch-response break-rest-load", 300),
+    ("switch-response break-rest-load quiet", 130),
+    ("switch-response break-rest-load control", 220),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
 
@@ -1000,11 +1004,15 @@ const HEAVY: [&str; 15] = [
 /// `script-exec breaks` starts a second xtask that builds libc.so with a break and an image under
 /// the same `target/`. The locks of the builds hold within one process, so a job beside it can
 /// take the broken library, or leave its own init in the image of the probe.
-const SOLO: [&str; 4] = [
+///
+/// `net-ntp sleep breaks` builds libc.so with a break under the same `target/` as well, and the
+/// sound one after it.
+const SOLO: [&str; 5] = [
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
+    "net-ntp sleep breaks",
 ];
 
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
@@ -3262,6 +3270,8 @@ mod tests {
                 "net-ntp rest",
                 "net-ntp frequency",
                 "net-ntp breaks",
+                "net-ntp publication breaks",
+                "net-ntp sleep breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
                 "net-cwrelay on",

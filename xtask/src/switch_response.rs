@@ -983,6 +983,17 @@ fn loads_end(line: &str) -> Option<bool> {
 
 /// One run: boot, the traffic, the four phases.
 fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
+    run_phases(rig, mode, broken, &PHASES, true)
+}
+
+/// `run_once` with the phases `wanted` alone, and the phase `aligned` when `with_aligned`.
+fn run_phases(
+    rig: &Rig,
+    mode: Mode,
+    broken: bool,
+    wanted: &[Phase],
+    with_aligned: bool,
+) -> Result<RunResult, String> {
     // `STAFETO_SWR_HVF=1` runs the mode `one` on the real processor (HVF) with no `-icount`: the
     // costs of instructions the switch has there (the measurement of the overload, #877).
     let hvf = hvf_wanted();
@@ -1057,7 +1068,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             first.max_us()
         );
         let mut phases = Vec::new();
-        for phase in PHASES {
+        for &phase in wanted {
             match phase.pace() {
                 None => {
                     run.send(&format!("kill -USR2 {reporter}"))?;
@@ -1092,7 +1103,7 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
             );
             phases.push((phase, report));
         }
-        let aligned = if matches!(mode, Mode::One | Mode::Two) && !rig.stamps {
+        let aligned = if with_aligned && matches!(mode, Mode::One | Mode::Two) && !rig.stamps {
             Some(run_aligned(&mut run, reporter, mode)?)
         } else {
             None
@@ -1494,7 +1505,7 @@ fn show(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | aligned-gate --before FILE... --after FILE... | break [one|one-stream|one-flood|two] | break-rest-load | break-renewal | show FILE | all]";
+const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | aligned-gate --before FILE... --after FILE... | break [one|one-stream|one-flood|two] | break-rest-load [quiet|control] | break-renewal [quiet|control] | show FILE | all]";
 
 /// `all`: three runs on one CPU without the stream and three with it, two on two, and the break.
 const ONE_RUNS: usize = 3;
@@ -1628,73 +1639,81 @@ fn breaks(normal: &Rig, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
-/// `break-rest-load`: one run of the mode `one` on the image whose switch holds its CPU for 450 us
-/// once a second. The gate has to name an overrun outside the window of a renewal in both rest
-/// phases.
-pub fn rest_load_break() -> Result<(), String> {
+/// A rest phase that a break of the rest gate judges, and the phases its boot runs. The two are
+/// two boots, so that two jobs of ci take them side by side.
+#[derive(Clone, Copy)]
+pub enum Rest {
+    /// The quiet phase after the boot.
+    Quiet,
+    /// The loads and the quiet phase after them.
+    Control,
+}
+
+impl Rest {
+    fn phases(self) -> &'static [Phase] {
+        match self {
+            Rest::Quiet => &[Phase::Quiet],
+            Rest::Control => &[Phase::Unpaced, Phase::Paced, Phase::Control],
+        }
+    }
+
+    fn judged(self) -> Phase {
+        match self {
+            Rest::Quiet => Phase::Quiet,
+            Rest::Control => Phase::Control,
+        }
+    }
+}
+
+/// One run of the mode `one` on the image whose switch has the fault `feature`: what the gate says
+/// of it, after `shows` found the fault in the words about the rest phase of `rest`.
+fn rest_break(
+    name: &str,
+    feature: &'static str,
+    rest: Rest,
+    shows: impl Fn(&str, &str) -> bool,
+) -> Result<(), String> {
     let mut programs = programs_of(false, Stamps::No);
     for p in programs.iter_mut().filter(|p| p.1 == "netd") {
         let mut features = p.3.to_vec();
-        features.push(REST_LOAD_FEATURE);
+        features.push(feature);
         p.3 = Box::leak(features.into_boxed_slice());
     }
     let rig = prepare_image(IMAGE_REST, programs, Stamps::No)?;
-    let run = run_once(&rig, Mode::One, false)?;
+    let run = run_phases(&rig, Mode::One, false, rest.phases(), false)?;
     println!(
         "{}",
         table(
             &run,
-            "switch-response break-rest-load: the image with the fault"
+            &format!("switch-response {name}: the image with the fault")
         )
     );
     let wrong = gate(&run);
-    for phase in [Phase::Quiet, Phase::Control] {
-        let want = format!("{}: the switch's budget ran out", phase.name());
-        if !wrong
-            .iter()
-            .any(|w| w.starts_with(&want) && w.contains("in the window of a renewal"))
-        {
-            return Err(format!(
-                "{REST_LOAD_FEATURE} did not show in the phase {}: the gate says {wrong:?}",
-                phase.name()
-            ));
-        }
+    let phase = rest.judged().name();
+    if !wrong.iter().any(|w| shows(w, phase)) {
+        return Err(format!(
+            "{feature} did not show in the phase {phase}: the gate says {wrong:?}"
+        ));
     }
-    println!("switch-response break-rest-load: {REST_LOAD_FEATURE} is seen: {wrong:?}");
+    println!("switch-response {name}: {feature} is seen: {wrong:?}");
     Ok(())
 }
 
-/// `break-renewal`: one run of the mode `one` on the image whose switch takes 450 us more in the
-/// first step of each window of a renewal. The gate has to name the own time of the window in
-/// both rest phases.
-pub fn renewal_break() -> Result<(), String> {
-    let mut programs = programs_of(false, Stamps::No);
-    for p in programs.iter_mut().filter(|p| p.1 == "netd") {
-        let mut features = p.3.to_vec();
-        features.push(RENEWAL_WORK_FEATURE);
-        p.3 = Box::leak(features.into_boxed_slice());
-    }
-    let rig = prepare_image(IMAGE_REST, programs, Stamps::No)?;
-    let run = run_once(&rig, Mode::One, false)?;
-    println!(
-        "{}",
-        table(
-            &run,
-            "switch-response break-renewal: the image with the fault"
-        )
-    );
-    let wrong = gate(&run);
-    for phase in [Phase::Quiet, Phase::Control] {
-        let want = format!("{}: the switch worked", phase.name());
-        if !wrong.iter().any(|w| w.starts_with(&want)) {
-            return Err(format!(
-                "{RENEWAL_WORK_FEATURE} did not show in the phase {}: the gate says {wrong:?}",
-                phase.name()
-            ));
-        }
-    }
-    println!("switch-response break-renewal: {RENEWAL_WORK_FEATURE} is seen: {wrong:?}");
-    Ok(())
+/// `break-rest-load`: the image whose switch holds its CPU for 450 us once a second. The gate has
+/// to name an overrun outside the window of a renewal in the rest phase of `rest`.
+pub fn rest_load_break(rest: Rest) -> Result<(), String> {
+    rest_break("break-rest-load", REST_LOAD_FEATURE, rest, |w, phase| {
+        w.starts_with(&format!("{phase}: the switch's budget ran out"))
+            && w.contains("in the window of a renewal")
+    })
+}
+
+/// `break-renewal`: the image whose switch takes 450 us more in the first step of each window of a
+/// renewal. The gate has to name the own time of the window in the rest phase of `rest`.
+pub fn renewal_break(rest: Rest) -> Result<(), String> {
+    rest_break("break-renewal", RENEWAL_WORK_FEATURE, rest, |w, phase| {
+        w.starts_with(&format!("{phase}: the switch worked"))
+    })
 }
 
 /// `stamps` and `stamps-short`: runs of the mode `one` on the image with the time stamps of the
@@ -1721,6 +1740,16 @@ fn stamps(count: usize, which: Stamps) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The rest phases of a break of the rest gate that the words name: one of the two, or both.
+fn rests(words: &[String], run: fn(Rest) -> Result<(), String>) -> Result<(), String> {
+    match words {
+        [] => run(Rest::Quiet).and_then(|()| run(Rest::Control)),
+        [w] if w == "quiet" => run(Rest::Quiet),
+        [w] if w == "control" => run(Rest::Control),
+        _ => Err(USAGE.to_owned()),
+    }
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
@@ -1763,8 +1792,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
             let rig = rig()?;
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
-        Some("break-rest-load") => rest_load_break(),
-        Some("break-renewal") => renewal_break(),
+        Some("break-rest-load") => rests(&args[1..], rest_load_break),
+        Some("break-renewal") => rests(&args[1..], renewal_break),
         Some("aligned-gate") => crate::switch_gate::command(&args[1..]),
         Some("stamps") => stamps(count(&args[1..], 1)?, Stamps::Long),
         Some("stamps-short") => stamps(count(&args[1..], 1)?, Stamps::Short),

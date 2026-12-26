@@ -956,7 +956,9 @@ unit	71	637bc98b5c53,8352dd3fbf7c,d079fd41b392	net-cwrelay slow
 unit	162	2fcfead46643,637bc98b5c53,93f7fd282e4f,a399ba4ad17d,c1e8f2835046,e85b5afc8865	net-cwrelay traced
 unit	8	712655b8714b	net-ec2-key
 unit	165	51503c0e6c8f	net-ntp
-unit	224	51503c0e6c8f	net-ntp breaks
+unit	210	51503c0e6c8f	net-ntp breaks
+unit	70	51503c0e6c8f	net-ntp publication breaks
+unit	140	51503c0e6c8f	net-ntp sleep breaks
 unit	265	51503c0e6c8f	net-ntp far
 unit	230	51503c0e6c8f	net-ntp rest
 unit	33	c1e8f2835046,d47d22c366ee	net-otel-live
@@ -1122,7 +1124,10 @@ unit	23	14bb8f21e5b2,6b0a768d9387	store-probe steps
 unit	4	ac38a542698a	suspend continuation
 unit	64	0379febe7ffa	svc-break-start-watch
 unit	24	8d3653e14fe1	switch-probe
-unit	418	b9d8df0b22f5	switch-response break-rest-load
+unit	160	b9d8df0b22f5	switch-response break-rest-load quiet
+unit	290	b9d8df0b22f5	switch-response break-rest-load control
+unit	160	b9d8df0b22f5	switch-response break-renewal quiet
+unit	290	b9d8df0b22f5	switch-response break-renewal control
 unit	4	473a39984cfa	trace dialog 512M
 unit	6	71da707cd5a7,787feacc22cb	tty
 unit	14	712655b8714b	users
