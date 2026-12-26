@@ -2377,12 +2377,10 @@ fn timer_interrupt_arrives_through_the_gic(_: &Boot) -> Result<(), &'static str>
     nothing_pending("an interrupt is pending after the EOI")
 }
 
-/// Err with `error` when the GIC hands out an interrupt. That interrupt
-/// gets its EOI, so a failed test leaves no line active for the next.
 /// Under HVF with QEMU's GIC the virtual CPU's IRQ line keeps the state of
 /// the last exit: a timer that fired and was disarmed since still shows in
-/// ISR_EL1 until a register of the GIC is read. The acknowledgement is that
-/// read, and it must find nothing.
+/// ISR_EL1 until the next exit to QEMU, such as a read of a register of the
+/// GIC. The acknowledgement is such a read, and it must find nothing.
 pub(crate) fn drop_stale_signal() -> Result<(), &'static str> {
     if arch::irq_pending() {
         nothing_pending("an interrupt is pending before the call")?;
@@ -2390,6 +2388,8 @@ pub(crate) fn drop_stale_signal() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Err with `error` when the GIC hands out an interrupt. That interrupt
+/// gets its EOI, so a failed test leaves no line active for the next.
 fn nothing_pending(error: &'static str) -> Result<(), &'static str> {
     match gic::acknowledge() {
         Some(ack) => {

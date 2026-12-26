@@ -3590,7 +3590,7 @@ commands:
   test [--jobs N] host tests, then boot checks, the console dialog, init
             tests and kernel tests in QEMU; N boots at a time (half the
             cores by default; 1 runs them one after the other)
-  kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
+  kernel-test [machine [trace|icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), with the trace events of the kernel in the log with `trace`, under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
   ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, datafs-3, crates)
@@ -4414,7 +4414,9 @@ fn main() {
             qemu::machine(args.get(1)).and_then(detail_holds)
         }
         Some("kernel-test") => {
-            let variant = if args.get(2).is_some_and(|a| a == "icount") {
+            let variant = if args.get(2).is_some_and(|a| a == "trace") {
+                Variant::Trace
+            } else if args.get(2).is_some_and(|a| a == "icount") {
                 Variant::TestIcount
             } else if args.get(2).is_some_and(|a| a == "icount-stamps") {
                 Variant::TestIcountStamps
@@ -16147,6 +16149,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
         job("kernel tests 512M", || {
             kernel_tests(&qemu::VIRT, Variant::Test).map(drop)
+        }),
+        // The kernel with the trace events in the log's rings.
+        job("kernel tests 512M trace", || {
+            kernel_tests(&qemu::VIRT, Variant::Trace).map(drop)
         }),
         job("kernel tests 2G", || {
             kernel_tests(&qemu::VIRT_2G, Variant::Test).map(drop)

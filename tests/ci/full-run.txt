@@ -289,6 +289,7 @@ lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
 lane 0: kernel tests 512M
+lane 0: kernel tests 512M trace
 lane 0: kernel tests 2G
 lane 0: kernel tests GICv3
 lane 0: kernel tests smp 4
