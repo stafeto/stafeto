@@ -106,7 +106,7 @@ pub struct Instance {
     /// process service starts.
     thread: Option<Handle<Thread>>,
     /// The thread that sends the heartbeats, as the first of them named it; the lines of a
-    /// silence read it in place of `thread` when it is here.
+    /// silence read it, and read `thread` while no heartbeat has named one.
     beats: Option<Handle<Thread>>,
     label: u64,
     giver: Giver,

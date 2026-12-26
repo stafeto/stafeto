@@ -1454,7 +1454,7 @@ mod observed {
 static KEPT: [AtomicU64; init::overrun::SLOTS] =
     [const { AtomicU64::new(0) }; init::overrun::SLOTS];
 
-/// Keeps a copy of `budget` at `at` of `KEPT`, in place of the one of an instance before.
+/// Keeps a copy of `budget` at `at` of `KEPT`, and lets go of the one of an instance before.
 /// A copy that cannot be made leaves the lines without the kernel's count.
 fn keep_copy(at: usize, budget: &Handle<Budget>) {
     if let (Ok(copy), Some(kept)) = (sys::handle_duplicate(budget, Rights::NONE), KEPT.get(at)) {
