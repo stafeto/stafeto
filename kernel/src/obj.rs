@@ -360,7 +360,7 @@ pub fn abandon() {
 pub const TAKES_KEPT: usize = 16;
 
 #[cfg(feature = "measure")]
-#[repr(align(128))]
+#[cfg_attr(feature = "smp-measure", repr(align(128)))]
 struct Stretch {
     /// The counter when the stretch began, 0 when none is open.
     since: AtomicU64,
