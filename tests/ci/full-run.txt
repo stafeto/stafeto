@@ -203,7 +203,8 @@ lane 0: smp 4 GICv3
 lane 0: smp 4 EL2 GICv2
 lane 0: smp 4 EL2 GICv3
 lane 0: smp 4 CPU_ON refused
-lane 0: smp 10 CPUs
+lane 0: smp 40 CPUs
+lane 0: smp 32 CPUs
 lane 0: its int
 lane 0: its drop
 lane 0: its lpis

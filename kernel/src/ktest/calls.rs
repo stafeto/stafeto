@@ -12046,7 +12046,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             "a root is not on every CPU that is up",
         )?;
         let args = |mask| [CHILD_QUOTA, 16, 30, 0, 0, 0, 0, 0, mask];
-        for mask in [1 << up, 0x100, 1 << 63, u64::MAX] {
+        for mask in [1 << up, 1 << 32, 1 << 63, u64::MAX] {
             c.fails(n, &args(mask), Error::AccessDenied)?;
         }
         let h = c.created(n, &args(0))?;
@@ -12267,7 +12267,7 @@ pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
             &[m.0, 0, copy.0, 20, TRIGGER_EDGE, 0],
             Error::InvalidArgs,
         )?;
-        c.fails(n, &[m.0, 0, copy.0, 20, 0, 7], Error::InvalidArgs)?;
+        c.fails(n, &[m.0, 0, copy.0, 20, 0, 63], Error::InvalidArgs)?;
         c.fails(n, &[m.0, 0, copy.0, 0, 0, 0], Error::InvalidArgs)?;
         if let Some(weak) = weak {
             c.fails(n, &[weak.0, 0, copy.0, 20, 0, 0], Error::AccessDenied)?;
@@ -13682,7 +13682,7 @@ pub fn a_request_that_queues_lifts_a_demoted_server_of_another_cpu(
         // SAFETY: the scheduler's threads are alive; `r` runs.
         sched::locked(|k| unsafe { k.s.block(timer::now()) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         // The command waits in the outbox until the section ends.
         cmd::flush_posted();
@@ -14376,7 +14376,7 @@ pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'s
             pick(h.r)?;
             // SAFETY: the scheduler's threads are alive; `r` runs.
             sched::locked(|k| unsafe { k.s.block(timer::now()) });
-            thread::pretend_cpu(h.r, 1);
+            thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
             let fired = fire_replenishment(b);
             cmd::flush_posted();
             let until = timer::now() + 2 * timer::frequency();
@@ -14584,7 +14584,7 @@ pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'stati
         return Ok(());
     }
     with_cycle(false, |a, b, _, _| {
-        thread::pretend_cpu(b, 1);
+        thread::pretend_cpu(b, crate::smp::cpus() - 1);
         let since = lift_steps(0);
         let raised = sched::set_priority(a, 40, Policy::Fifo, false);
         cmd::flush_posted();
@@ -15857,7 +15857,7 @@ pub fn a_request_that_queues_lifts_a_notification_holder_of_another_cpu(
         // the test's.
         sched::locked(|_| unsafe { channel::hold_notice(h.r, h.channel) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         cmd::flush_posted();
         let until = timer::now() + 2 * timer::frequency();

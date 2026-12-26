@@ -52,7 +52,9 @@ Boot of `target/stafeto.img` under QEMU `virt`, Cortex-A53, 512 MiB, on 2026-12-
 | frames free, 8 CPUs | 508 MiB | 509 MiB |
 | `target/stafeto.img` | 233,477 B | 233,477 B |
 
-Each other CPU that starts takes 128 KiB of frames for its stack, 896 KiB with 8 CPUs.
+Each other CPU that starts takes 128 KiB of frames for its stack, 3,968 KiB with 32 CPUs, and on a machine with an ITS 64 KiB more for its table of pending interrupts.
+
+The limit of 32 CPUs (#1284, 2026-12-25) took `.bss` of the shipping kernel from 233,568 B to 743,008 B, which every machine pays, one CPU included; `stafeto.img` stayed at 258,072 B.
 
 ## Statics that are not all zero
 
