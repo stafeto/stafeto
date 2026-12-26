@@ -141,7 +141,8 @@ the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
 `posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->
 `exec` 113 us (10-minute run of 5c; 121 and 139 us in the run of 5d, at a
-host load of about 2).
+host load of about 2; both runs are recorded in the notes of 3 October 2026,
+Mac model not recorded).
 
 `fork` copies the parent's whole memory (the heap, the segments, the
 stack) into the child through the child's own loader, at the forking
@@ -154,7 +155,8 @@ program are the one exception: the child maps the parent's objects, with
 no copy, and pays nothing for them (its process gets the parent's quota
 less the image pages the parent paid for). There is no copy on write: the child
 pays for every other page, so the cost grows with the parent's memory. On HVF (10
-minutes, p50) `fork` to the child's first statement takes 102 us for a
+minutes, p50, recorded in the note of 3 October 2026, Mac model not recorded)
+`fork` to the child's first statement takes 102 us for a
 small parent, 172 us with 1 MiB of heap and 623 us with 8 MiB (rows S15);
 `fork`, `exec` of a small file and `waitpid` take 246 us (S16); each other
 thread of the parent adds about 7 us to a `fork` and 5 us to an `exec`
@@ -171,7 +173,8 @@ cross `fork`, `posix_spawn` (`adddup2`) and `exec`, and the service sees a
 dead process as an end that closes (the reader gets end of file). `/dev/null`
 is a null device of the RAM service. Every step of the service stays below
 the services' budget of 20,410 ticks (`cargo xtask process-steps`). On HVF
-(10 minutes, p50) a byte goes through two pipes to another process and back
+(10 minutes, p50, recorded in the note of 3 October 2026, Mac model not
+recorded) a byte goes through two pipes to another process and back
 in 5.5 us (S19), 1 MiB goes through a pipe at 250 MB/s in writes of 512
 bytes and 432 MB/s in writes of 4 KiB (S20), and `ls /etc | cat` as two
 `fork`s and two `exec`s takes 623 us (S22).
@@ -185,7 +188,8 @@ ChaCha20 generator with fast key erasure on it, so `getentropy`, `getrandom`,
 `arc4random`, the reads of `/dev/random` and `/dev/urandom` (character
 devices of the RAM service) and the names of `mkstemp` need no request once
 the key is there, and a child of `fork` takes a key of its own. On HVF and
-Apple VZ (10 minutes, p50) `getentropy` of 32 and of 256 bytes takes 0.21 and
+Apple VZ (10 minutes, p50, recorded in the note of 3 October 2026, Mac model
+not recorded) `getentropy` of 32 and of 256 bytes takes 0.21 and
 0.93 us with two kernel calls (S23, S24), and a read of 4 KiB of
 `/dev/urandom` 12.3 us (S25). [notes/m5e2-entropy.md](../notes/m5e2-entropy.md) has the rows, the steps of
 the services and the limits.
@@ -266,16 +270,17 @@ atomic against other callers; a lease lapses after 1 s and the program gets a
 short count. Under QEMU, `dd` of 64 MiB in blocks of 1 MiB writes in 3.3 s
 and reads in about 4.1 s on a Mac with Apple silicon, and writes in 8.7 s and
 reads in about 10.7 s on the GitHub runners (`cargo xtask data-posix fast`,
-[data.md](data.md)). The volume holds 1,024 directories and 2,048 metadata
+[data.md](data.md); recorded in the [notes of 0.7.0](releases/0.7.0.md), date of
+the runs and Mac model not recorded). The volume holds 1,024 directories and 2,048 metadata
 pairs, 1,024 entries in a directory and files up to 2,147,483,647 bytes, and
 has no hard links (`link` is EMLINK, `pathconf(_PC_LINK_MAX)` is 1). A map of
 predecessors in littlefs turns the 6,033 device reads of an `rmdir` on a
 volume of 2,048 pairs into 26. A path of depth 240 cost `rename` 0.87 s
-and `unlink` 0.54 s on the scale volume (#823; measured before the walk of a path was cut into steps in 0.8.0), and a create on a volume with
+and `unlink` 0.54 s on the scale volume (#823; recorded in the notes of 0.7.0, machine and date not recorded, measured before the walk of a path was cut into steps in 0.8.0), and a create on a volume with
 a large file pays for a walk of the volume (#683). A step of the service reads at most 256
 blocks of the device (192 for the walk of a path, with the pairs of the directories along the
 path kept in a chain), and the bound of a step is that count times the time of a read, twice:
-on a t4g.small with gp3 a block took 0.62 to 0.63 ms, so a step is bound at 0.32 s. After a stop
+on a t4g.small with gp3 a block took 0.62 to 0.63 ms (12 December 2026, [notes of 0.8.0](releases/0.8.0.md)), so a step is bound at 0.32 s. After a stop
 that was not clean the volume is walked (106,421 reads of a volume of 1 GiB took 66.6 s and
 66.0 s) and the first change came 70.8 s and 70.1 s after the end of the service; after a clean
 stop the first change came 4.0 s after it, because the result of the walk is saved at the stop
@@ -440,7 +445,8 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   requests waited about 100 ms (#1473); HTTP/2 with many streams can stop, and
   as a proxy to 127.0.0.1 it can hang (#790).
 - `fork` copies everything the layer maps, with no copy on write (about
-  70 us a MiB on HVF); mappings made past the
+  70 us a MiB on HVF, from the note of 3 October 2026, Mac model not
+  recorded); mappings made past the
   layer are not in the copy, and a program that `init` starts itself gets
   `ENOSYS`.
 - 255 POSIX processes at once: the process service holds 256 records,
