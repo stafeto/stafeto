@@ -12,7 +12,7 @@
 //!
 //! The first form runs `ssh -T HOST doas gdbstub PID`, the second any
 //! command whose standard streams are those of a `gdbstub`. The third takes a
-//! serial line on whose console a person has started `doas gdbstub --serial
+//! serial line on whose console a person has started `gdbstub --serial
 //! PID`: DEVICE is a terminal of this machine, or `ADDRESS:PORT` for the
 //! serial line a QEMU serves on TCP. The bytes of the line go through the
 //! filter of `gdbproto::filter`, and the rest of the line is printed.
@@ -201,7 +201,7 @@ fn filter(from: Receiver<Side>, to: Sender<Event>, mut device: impl Write, mut t
         if let Err(lost) = filter.tick(now, &mut out) {
             let why = match lost {
                 Lost::NoAnswer => {
-                    "no answer on the serial line: is `doas gdbstub --serial PID` running there?"
+                    "no answer on the serial line: is `gdbstub --serial PID` running there?"
                 }
                 Lost::OtherVersion => "the stub and the filter differ in version",
             };
@@ -313,12 +313,30 @@ impl Stub {
 
     /// The path of the program the stub is attached to.
     fn program(&mut self) -> Result<String, String> {
+        if self.filtered() {
+            // A debugger whose line was cut while the program ran left the
+            // stub waiting for the program to stop, and the interrupt stops
+            // it. It follows a first packet: before one the stub takes it as
+            // the order to give the line up. A stopped program ignores it.
+            self.send(&packet("?"))?;
+            self.send(b"\x03")?;
+            self.drain();
+        }
         let reply = self.ask("qXfer:exec-file:read::0,400", FIRST_ANSWER)?;
         let name = match reply.split_first() {
             Some((b'l' | b'm', name)) if !name.is_empty() => name,
             _ => return Err("the stub named no program".to_owned()),
         };
         Ok(String::from_utf8_lossy(name).into_owned())
+    }
+
+    /// Drops what the stub says within a second: the answers that nobody
+    /// waits for.
+    fn drain(&mut self) {
+        std::thread::sleep(Duration::from_secs(1));
+        while self.events.try_recv().is_ok() {}
+        self.left.clear();
+        *self.framer = Framer::new();
     }
 
     /// `len` bytes of the program's memory at `address`, or None where it has
@@ -529,7 +547,11 @@ fn files(stub: &mut Stub, under: &Path, exe: Option<&Path>) -> Result<Files, Str
             }
             (file.to_owned(), image)
         }
-        None => find(stub, under, &name)?.ok_or_else(|| differ("no file under target"))?,
+        // An applet of BusyBox is a link to the file of BusyBox.
+        None => match find(stub, under, &name)? {
+            Some(found) => found,
+            None => find(stub, under, "busybox")?.ok_or_else(|| differ("no file under target"))?,
+        },
     };
     let library = if found.dynamic {
         let library = find(stub, under, "libc.so")?.map(|(path, _)| path);
@@ -598,10 +620,7 @@ fn relay(stub: &mut Stub, socket: TcpStream) -> Result<(), String> {
     if stub.filtered() && !ends.ended {
         // The interrupt stops a program that runs; a stopped one ignores it.
         stub.send(b"\x03")?;
-        std::thread::sleep(Duration::from_secs(1));
-        while stub.events.try_recv().is_ok() {}
-        stub.left.clear();
-        *stub.framer = Framer::new();
+        stub.drain();
         stub.ask("D", ANSWER)?;
     }
     Ok(())
@@ -784,7 +803,8 @@ fn serve(mut stub: Stub, under: &Path, options: &Options) -> Result<(), String> 
             None
         }
         None => {
-            let program = std::env::var_os("STAFETO_GDB").unwrap_or_else(|| "gdb".into());
+            // A distribution's `gdb` may know the host's processor alone.
+            let program = crate::debug_probe::gdb().unwrap_or_else(|_| PathBuf::from("gdb"));
             let child = Command::new(&program)
                 .args(gdb_args(
                     &files,

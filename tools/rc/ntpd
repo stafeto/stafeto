@@ -4,7 +4,7 @@
 #
 # The first setting may move the clock by any amount down to 2026 (an earlier time is left out),
 # when more than half of the servers that answered agree. After it, which the kernel remembers
-# until a reboot (STA_PLL), ntpd slews the clock at 500 ppm at most, steps it past 1 s and
+# until a reboot (STA_PLL), ntpd slews the clock, steps it past 1 s and
 # leaves out an offset over 1000 s (the limits are in our build of BusyBox). A server that
 # answers nothing changes nothing.
 #

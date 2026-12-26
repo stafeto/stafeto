@@ -103,6 +103,14 @@ pub unsafe fn keep_parent(parent: rt::abi::Handle) {
     PARENT.store(parent.0, Ordering::Release);
 }
 
+/// init's channel, when this process has it (`keep_parent`).
+pub fn parent() -> Option<rt::abi::Handle> {
+    match PARENT.load(Ordering::Acquire) {
+        0 => None,
+        raw => Some(rt::abi::Handle(raw)),
+    }
+}
+
 /// A forked child: the copy of the parent's key and buffer goes, and its
 /// own session (`session`, a clone the parent made) takes the place of the
 /// parent's.

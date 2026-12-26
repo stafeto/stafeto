@@ -350,7 +350,7 @@ fn place_in(
     let w_from = *w_at;
     for w in r.windows {
         let found = match w.at {
-            At::Fixed => *w,
+            At::Fixed | At::MsixFound => *w,
             At::MsixTable { id, index } | At::MsixPba { id, index } => {
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
@@ -366,7 +366,7 @@ fn place_in(
                     Some((base, len)) => Window {
                         base,
                         len,
-                        at: At::Fixed,
+                        at: At::MsixFound,
                         ..*w
                     },
                     None => continue,
@@ -763,6 +763,16 @@ mod tests {
             [Some((0x8008_8000, 0x1000)), Some((0x8008_9000, 0x1000))],
             "c6gn.xlarge"
         );
+        // A window the walk placed stays one of the start data.
+        let net = [crate::table::aws::NET];
+        let found = resolve_one(&net, &mut pci::fake::c6gn()).unwrap();
+        let start: Vec<&str> = found.table[0]
+            .windows
+            .iter()
+            .filter(|w| crate::table::is_start_window(w))
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(start, ["msix", "msixpba", "llq"]);
         // The array in the page of the table takes no window of its own.
         let mut config = pci::fake::c6gn();
         config.msix(ENA, 8, (1, 0x1000), (1, 0x1800));

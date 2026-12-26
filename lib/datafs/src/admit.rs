@@ -47,7 +47,9 @@ pub const HOLDER_JOBS: usize = 4;
 pub const WAITING_MAX: usize = 32;
 
 /// The places of the loop's table kept for the sessions of native clients (`datakey` and the
-/// other services): no process tree makes sessions or clones into them.
+/// other services): no process tree makes sessions or clones into them. The four are taken by
+/// the root channel, `datakey`, `layerd` and `cwrelay` (STATS): the next service client needs a
+/// higher number here.
 pub const SERVICE_SESSIONS: usize = 4;
 
 /// What the table of jobs looks like to a request of one session.
@@ -136,6 +138,14 @@ pub fn wait_plan(admitted: bool, waiting: usize) -> Wait {
     } else {
         Wait::Busy
     }
+}
+
+/// Whether the request thread answers this request itself, with no job: it waits behind no job
+/// and no disk. STATS is one (the break `break-iostats-walk` sends it through the worker, which
+/// may be walking the volume).
+pub fn answers_at_once(method: proto_data::Method) -> bool {
+    method == proto_data::Method::VerifySession
+        || (method == proto_data::Method::Stats && !cfg!(feature = "break-iostats-walk"))
 }
 
 /// Whether another session or clone of a process tree may be made: the last `SERVICE_SESSIONS`
@@ -333,6 +343,14 @@ pub const fn closers(sessions: usize, passes: usize, jobs: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_figures_of_the_volume_wait_for_no_job() {
+        use proto_data::Method;
+        assert!(answers_at_once(Method::Stats));
+        assert!(answers_at_once(Method::VerifySession));
+        assert!(!answers_at_once(Method::Statfs));
+    }
+
     #[test]
     fn a_part_of_a_live_lease_is_admitted_outside_the_shares_and_the_places_are_kept() {
         let load = |free: usize, mine, tree, native, holder| Load {

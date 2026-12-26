@@ -230,6 +230,14 @@ break-log-post-in-call = []
 break-notice-payer-none = []
 break-relift-notice = []
 break-relift-reply = []
+# A queued sender leaves its level only with a holder that has no budget left.
+break-queue-expect-demoted-only = []
+# A debtor passes its debt on whether it has a payer or not.
+break-owe-no-payer = []
+# The reply between the halves takes the level of a thread that waits in receive.
+break-relift-receiver = []
+# The end of a loan leaves the level of the client with the thread.
+break-unboost-keeps-client = ["kcore/break-unboost-keeps-client"]
 break-budget-unbind-no-charge = ["kcore/break-budget-unbind-no-charge"]
 break-budget-unbind-keeps-event = ["kcore/break-budget-unbind-keeps-event"]
 # A thread with a budget weighs as one with none in the stage Threads of a teardown, or a budget with an event in a heap as one with none: the rows `threads_budget` and `threads_event` must catch it (`cargo xtask budget-breaks`).
