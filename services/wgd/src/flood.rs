@@ -234,4 +234,49 @@ pub fn bench() {
         })
     };
     rt::println!("wgd-cost: mac1={mac1} proof={proof} reply={reply} first_version_cookie={first}");
+    transport_bench();
+}
+
+/// The cost of one encryption and one decryption of a transport message with 64 and 1,420 bytes
+/// of packet inside: the least of 100 tries, so that a pass another thread cut into does not count.
+fn transport_bench() {
+    use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+    let mut rng = ChaCha20Rng::from_seed([8; 32]);
+    let responder = wg::Responder::new([7; 32]);
+    let mut a = wg::Peer::new([9; 32], responder.public(), [0; 32]);
+    let mut b = wg::Peer::new([7; 32], wg::Responder::new([9; 32]).public(), [0; 32]);
+    let sessions = a.initiate(1, [1; 12], 0, &mut rng).ok().and_then(|first| {
+        let hint = responder.identify(first).ok()?;
+        let (reply, theirs) = b.complete(hint, 2, 1_000_000_000, &mut rng).ok()?;
+        Some((a.finish(reply, 1).ok()?, theirs))
+    });
+    let Some((mut ours, mut theirs)) = sessions else {
+        rt::println!("wgd-cost: no transport session");
+        return;
+    };
+    let packet = [0x45; 1420];
+    let mut message = [0; 1452];
+    for size in [64, 1420] {
+        let (mut seal, mut open) = (u64::MAX, u64::MAX);
+        for _ in 0..100 {
+            let began = rt::time::now();
+            let Ok(n) = ours.seal(1, core::hint::black_box(&packet[..size]), &mut message) else {
+                break;
+            };
+            let sealed = rt::time::now();
+            if theirs.open(1, &mut message[..n]).is_err() {
+                break;
+            }
+            open = open.min(rt::time::now().saturating_sub(sealed));
+            seal = seal.min(sealed.saturating_sub(began));
+        }
+        let ns = |ticks| {
+            if ticks == u64::MAX {
+                0
+            } else {
+                rt::time::ticks_to_ns(ticks)
+            }
+        };
+        rt::println!("wgd-cost: size={size} seal={} open={}", ns(seal), ns(open));
+    }
 }
