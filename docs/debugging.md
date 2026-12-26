@@ -552,7 +552,7 @@ cargo xtask pi5 --debug --key ~/.ssh/stafeto.pub
 
 This writes `stafeto-kernel.img`, `stafeto-initrd.img`, `stafeto-cmdline.txt` and `tryboot.txt` into `target/pi5-debug`: the network image of the board with the debugger and with the key on its command line, so the key is of the kind `ssh-ed25519`. Copy the four files to the first partition of the card under their names and run `reboot "0 tryboot"` in the board's own system, which keeps its files ([pi5-boot.md](pi5-boot.md)). The board boots stafeto once. It returns to its own system at the next reset, and by itself after an hour (`--limit SECONDS`, 0 for no limit).
 
-SSH and the gdb commands are those below, with the address of the board and port 22; the boot log on the serial console names the address. The serial line is the debug UART at 115200 8N1 (`/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux). Close the terminal program before gdb opens the line.
+SSH and the gdb commands are those below, with the address of the board and port 22; the boot log on the serial console names the address. Over SSH a board has run an attach, a breakpoint, a step, a program started under `gdbstub` and a stop at a crash; the serial line has not been tried on it. The serial line is the debug UART at 115200 8N1 (`/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux). Close the terminal program before gdb opens the line.
 
 ### On EC2
 
