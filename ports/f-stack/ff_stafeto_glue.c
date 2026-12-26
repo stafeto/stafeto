@@ -251,11 +251,31 @@ static uint64_t rounds, round_events, round_capped;
  */
 static long exit_in_pass;
 
+/* Counters of the stack's TCP (struct tcpstat of tcp_var.h, all of 64 bits):
+ * segments of data sent, retransmission timeouts, segments sent again and
+ * tail loss probes; -1 when the tree gives none. */
+static void
+glue_tcp_counts(long long out[4])
+{
+    static const unsigned char index[4] = { 18, 11, 20, 120 };
+    static uint64_t all[256];
+    int mib[24];
+    int query[2] = { 0, 3 };
+    size_t len = sizeof(mib);
+    size_t size = sizeof(all);
+    int got = ff_sysctl(query, 2, mib, &len, "net.inet.tcp.stats", strlen("net.inet.tcp.stats")) == 0 &&
+        ff_sysctl(mib, (unsigned)(len / sizeof(int)), all, &size, NULL, 0) == 0;
+
+    for (unsigned i = 0; i < 4; i++)
+        out[i] = got && size >= (index[i] + 1u) * sizeof(all[0]) ? (long long)all[index[i]] : -1;
+}
+
 static void
 glue_stats(void)
 {
     struct ff_stafeto_device_stats st;
     uint64_t dropped, ticks, passes;
+    long long tcp[4];
 
     ff_stafeto_counters(&dropped, &ticks, &passes);
 #ifdef STAFETO_FAST_SENDFILE
@@ -274,8 +294,9 @@ glue_stats(void)
         return;
     stats_said = ticks;
     ff_stafeto_device_stats(&st);
+    glue_tcp_counts(tcp);
     fprintf(stderr,
-        "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu rounds=%llu round_events=%llu round_capped=%llu group_flushes=%llu group_answers=%llu group_pokes=%llu\n",
+        "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu rounds=%llu round_events=%llu round_capped=%llu group_flushes=%llu group_answers=%llu group_pokes=%llu tx_full=%llu tx_full_data=%llu tx_waited=%llu tcp_sent=%lld tcp_rto=%lld tcp_resent=%lld tcp_probes=%lld\n",
         (unsigned long long)ticks, (unsigned long long)st.notifications,
         (unsigned long long)st.kicks, (unsigned long long)st.sleeps,
         (unsigned long long)st.sleeps_found_work, (unsigned long long)passes,
@@ -288,7 +309,9 @@ glue_stats(void)
         (unsigned long long)st.round_pokes, (unsigned long long)rounds,
         (unsigned long long)round_events, (unsigned long long)round_capped,
         (unsigned long long)st.group_flushes, (unsigned long long)st.group_answers,
-        (unsigned long long)st.group_pokes);
+        (unsigned long long)st.group_pokes, (unsigned long long)st.tx_full,
+        (unsigned long long)st.tx_full_data,
+        (unsigned long long)st.tx_waited, tcp[0], tcp[1], tcp[2], tcp[3]);
     glue_scale();
     fflush(stderr);
 }
