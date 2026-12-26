@@ -992,6 +992,7 @@ measured = [
     "timer portions ticks: fire",
     "budget notice firing ticks: one",
     "budget chain firing ticks: first",
+    "budget review chain firing ticks: first",
 ]
 complete = "yes"
 
