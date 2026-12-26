@@ -338,7 +338,6 @@ break-identity-keep = []
 # `cargo xtask efi-identity break-key`) fail.
 break-vpn-fresh-key = ["vpn-public"]
 # The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
-vpn-one-cpu = ["table-vpn"]
 # The probe of the stop of the VPN image (xtask vpn-writes): init stops the system when the instance
 # of `wgd` has ended for the second time.
 vpn-stop-probe = ["vpn-public"]

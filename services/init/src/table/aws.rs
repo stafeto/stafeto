@@ -763,7 +763,7 @@ pub const VPN_TABLE: &[Record] = &[
     CONSOLE,
     super::ramfs::RAM_LEGACY,
     ENTROPY,
-    NET,
+    super::net::vpn_netd(NET),
     super::net::WGD,
     POWER,
 ];

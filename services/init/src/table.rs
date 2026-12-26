@@ -1450,13 +1450,7 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
             _ => sum,
         };
         // The break: a table whose budgets take all of a CPU passes.
-        // The flood probe puts the tunnel service on CPU 0 (feature `vpn-one-cpu`), which takes
-        // that CPU past the share; the probe measures the budgets, so the check stands aside.
-        if cfg!(not(any(
-            feature = "break-budget-share",
-            feature = "vpn-one-cpu"
-        ))) && sum > BUDGET_SHARE_MAX_PPM
-        {
+        if cfg!(not(feature = "break-budget-share")) && sum > BUDGET_SHARE_MAX_PPM {
             return Err(TableError::BudgetShare {
                 cpu: cpu as u8,
                 ppm: sum,
@@ -1467,8 +1461,7 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
         // The break: the levels at 2 to 32 have no cap of their own.
         if cfg!(not(any(
             feature = "break-budget-share",
-            feature = "break-low-budget-share",
-            feature = "vpn-one-cpu"
+            feature = "break-low-budget-share"
         ))) && sum > LOW_BUDGET_SHARE_MAX_PPM
         {
             return Err(TableError::LowBudgetShare {
@@ -2715,6 +2708,25 @@ pub static DEBUG_UNARMED_MARK: [u8; 25] = *b"stafeto-debug-no-watchdog";
 
 #[cfg(test)]
 mod tests {
+    /// The VPN image runs on one vCPU: every budget of its tables stands on CPU 0, and their
+    /// sum stays within the share.
+    #[test]
+    fn the_vpn_tables_hold_one_cpu() {
+        for (table, share) in [(net::VPN_TABLE, 730_000), (aws::VPN_TABLE, 745_000)] {
+            let mut ppm = CPU0_RESERVE_PPM;
+            for r in table {
+                for b in r.budgets {
+                    assert_eq!(b.cpu, 0, "{}/{}", r.name, b.name);
+                    if b.takes_share(r.priority) {
+                        ppm += b.share_ppm();
+                    }
+                }
+            }
+            assert_eq!(ppm, share);
+            assert!(ppm <= BUDGET_SHARE_MAX_PPM);
+        }
+    }
+
     #[test]
     fn only_the_native_vpn_client_gets_a_port_mark() {
         check(net::VPN_TABLE).unwrap();

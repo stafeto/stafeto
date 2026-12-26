@@ -150,6 +150,7 @@ const T5: u64 = 5_000;
 const T10: u64 = 10_000;
 const T1: u64 = 1_000;
 const T25: u64 = 25_000;
+const T50: u64 = 50_000;
 
 const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
 const PKG_T: &str = "services/init/src/table/pkg.rs";
@@ -416,6 +417,27 @@ pub const NETD_STACK1_FRAME: Row = row(
     How::Fixed,
     "services/init/src/table/frame.rs",
 );
+/// The switch thread in the VPN image, which runs on one CPU beside the tunnel service. The
+/// split between it and `wgd-data` is a starting value inside 53.5 % of the CPU.
+pub const NETD_SWITCH_VPN: Row = row(
+    "netd-switch-vpn",
+    NETD_SWITCH.level,
+    NETD_SWITCH.level,
+    0,
+    budget(0, 300, T1, 1),
+    How::Fixed,
+    NET_T,
+);
+/// The stack thread in the VPN image: addresses and ARP alone, so its period is long.
+pub const NETD_STACK0_VPN: Row = row(
+    "netd-stack0-vpn",
+    NETD_STACK0.level,
+    NETD_SWITCH.level,
+    0,
+    budget(0, 200, T10, 1),
+    How::Fixed,
+    NET_T,
+);
 /// The entropy service: at the level of the network service's first thread, which calls it when
 /// the service starts (and starts again when it fails).
 pub const ENTROPY: Row = row(
@@ -565,21 +587,23 @@ pub const WGD_DATA: Row = row(
     44,
     44,
     0,
-    budget(1, 300, T1, 1),
+    budget(0, 220, T1, 1),
     How::Fixed,
     NET_T,
 );
-/// The handshake work of the tunnel service. The 2 ms are sized for a core that runs at least
-/// three instructions in a nanosecond (`services/wgd/src/admit.rs`, `SPEEDUP`; Neoverse N1 is
-/// estimated at 2.5 to 3.5 and has not been measured). On a slower core the work that the
-/// admission lets in needs more than the budget: the thread runs at level 1 until the budget
-/// is replenished and the work waits for it.
+/// The handshake work of the tunnel service. The budget holds what the admission pools hold at
+/// the start of a period and what they refill during it (`services/wgd/src/admit.rs`); the
+/// period is long so that the held part costs a small share. The size assumes a core that runs
+/// at least three instructions in a nanosecond (`SPEEDUP`; Neoverse N1 is estimated at 2.5 to
+/// 3.5 and has not been measured). On a slower core the work that the admission lets in needs
+/// more than the budget: the thread runs at level 1 until the budget is replenished and the work
+/// waits for it.
 pub const WGD_SHAKE: Row = row(
     "wgd-shake",
     36,
     44,
     0,
-    budget(1, 2000, T10, 1),
+    budget(0, 5500, T50, 1),
     How::Fixed,
     NET_T,
 );
@@ -683,6 +707,8 @@ pub const TABLE: &[Row] = &[
     NETD_SWITCH_FRAME,
     NETD_STACK0_FRAME,
     NETD_STACK1_FRAME,
+    NETD_SWITCH_VPN,
+    NETD_STACK0_VPN,
     ENTROPY,
     DATAFS,
     DATAFS_WORKER,
