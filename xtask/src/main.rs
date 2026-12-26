@@ -2486,6 +2486,8 @@ enum Variant {
     TestLpiGateBoundOnlyEl0,
     TestLpiGateHandOffEl0,
     LpiGatePriority,
+    /// The boot whose check of the closed gate leaves the mask open (`break-lpi-gate-mask`).
+    LpiGateMask,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2805,7 +2807,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 228] = [
+    const ALL: [Variant; 229] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2881,6 +2883,7 @@ impl Variant {
         Variant::TestLpiGateBoundOnlyEl0,
         Variant::TestLpiGateHandOffEl0,
         Variant::LpiGatePriority,
+        Variant::LpiGateMask,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -3117,6 +3120,7 @@ impl Variant {
             Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
             Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
             Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
+            Variant::LpiGateMask => Some("break-lpi-gate-mask"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -3347,6 +3351,7 @@ impl Variant {
             Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
             Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
             Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
+            Variant::LpiGateMask => "stafeto-lpi-gate-mask",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -18207,6 +18212,7 @@ fn measured_tests(
         | Variant::TestLpiGateBoundOnlyEl0
         | Variant::TestLpiGateHandOffEl0
         | Variant::LpiGatePriority
+        | Variant::LpiGateMask
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef

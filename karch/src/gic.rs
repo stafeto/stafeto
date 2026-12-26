@@ -520,6 +520,19 @@ pub fn lpis(open: bool) {
     }
 }
 
+/// The INTID of the highest pending interrupt of this CPU by ICC_HPPIR1_EL1
+/// (GICv3), which acknowledges nothing. QEMU and KVM show there an interrupt
+/// that the priority mask holds back.
+#[inline]
+pub fn highest_pending() -> u32 {
+    let id: u64;
+    // SAFETY: reading ICC_HPPIR1_EL1 has no side effects; the caller's CPU
+    // has a GICv3, since it has LPIs.
+    unsafe { asm!("mrs {}, icc_hppir1_el1", "isb", out(reg) id, options(nostack, preserves_flags)) };
+    // The INTID is bits [23:0].
+    id as u32 & 0x00FF_FFFF
+}
+
 /// Sleeps until an interrupt is pending at this CPU. PSTATE keeps interrupts
 /// masked, so none is taken; `wfi` ends all the same. The kernel's `wait`
 /// (kernel/src/arch/gic.rs) acknowledges what woke it.

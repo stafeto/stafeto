@@ -68,6 +68,7 @@ its-int-drop = []
 break-lpi-gate-open = []
 break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
 break-lpi-gate-hand-off = []
+break-lpi-gate-mask = []
 break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
 # A private measurement image, never a release (stafeto#937): after the boot

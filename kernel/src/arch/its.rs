@@ -1329,29 +1329,57 @@ fn turn_off() {
 /// Whether the closed gate of CPU 0 holds `lpi` back and lets the timer and
 /// `witness` through; `lpi` arrives once the gate is open again. `raise` makes
 /// `lpi` pending and then `witness`, an LPI of LPI_WITNESS_PRIORITY: the ITS
-/// runs its commands in order, so `lpi` is pending by the time the witness is,
-/// and a gate that lets `lpi` in gives it first, whose priority is higher. The
-/// verdict waits for the witness, however slow the machine. Other interrupts are
-/// taken and handled meanwhile: the two LPIs alone are judged. The mask is
-/// PRIORITY_MASK on return.
+/// runs its commands in order, so `lpi` is pending by the time the witness has
+/// arrived. The witness is the more urgent of the two and is taken first also
+/// by a mask that holds nothing back, so `held_back` then looks for `lpi`
+/// itself. Other interrupts are taken and handled meanwhile: the two LPIs
+/// alone are judged. The mask is PRIORITY_MASK on return.
 #[inline(never)]
 pub fn gate_holds(limit: u64, lpi: u32, witness: u32, raise: impl FnOnce()) -> bool {
     // What was pending before would answer for the timer below.
     while crate::arch::irq_pending() {
         crate::interrupt::poll();
     }
-    gic::lpis(false);
+    // The break leaves the mask open, as a mask that does not work would.
+    gic::lpis(cfg!(feature = "break-lpi-gate-mask"));
     let timer_passes = timer::self_test(0);
     SEEN[0].store(0, Ordering::Release);
     GATED_CAME.store(false, Ordering::Release);
     GATED.store(u64::from(lpi), Ordering::Release);
     raise();
     let witnessed = wait_for(0, witness, timer::now(), limit).is_some();
-    let held = !GATED_CAME.load(Ordering::Acquire);
+    let held = witnessed && held_back(lpi);
     gic::lpis(true);
-    let arrives = wait_for(0, lpi, timer::now(), limit).is_some();
+    let arrives = held && wait_for(0, lpi, timer::now(), limit).is_some();
     GATED.store(0, Ordering::Release);
-    timer_passes && witnessed && held && arrives
+    timer_passes && arrives
+}
+
+/// Whether the closed gate holds back `lpi`, which the ITS has delivered. Once
+/// ICC_HPPIR1_EL1 shows it as the highest pending interrupt and the CPU takes
+/// nothing more, the mask holds it. An implementation whose register never
+/// shows a masked LPI is judged by time: 1 ms and 100 polls with `lpi` not
+/// taken. Such a machine slower than that could pass a mask that does not work.
+#[inline(never)]
+fn held_back(lpi: u32) -> bool {
+    let from = timer::now();
+    let floor = timer::frequency() / 1000;
+    let mut polls = 0u32;
+    while !GATED_CAME.load(Ordering::Acquire) {
+        let top = gic::highest_pending() == lpi;
+        crate::interrupt::poll();
+        polls += 1;
+        let shown = top && !crate::arch::irq_pending();
+        if shown || (polls >= 100 && timer::now() - from >= floor) {
+            #[cfg(feature = "its-int")]
+            kprintln!(
+                "its-int: the closed gate judged by {}",
+                if shown { "ICC_HPPIR1_EL1" } else { "time" }
+            );
+            break;
+        }
+    }
+    !GATED_CAME.load(Ordering::Acquire)
 }
 
 /// What the self-test of the ITS prints more with the kernel feature

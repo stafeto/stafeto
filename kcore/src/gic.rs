@@ -86,8 +86,8 @@ pub const LPI_PRIORITY: u8 = 0xC0;
 pub const LPI_PRIORITY: u8 = DEFAULT_PRIORITY;
 
 /// The priority of the LPI that shows the check of a closed gate that the ITS has delivered
-/// (kernel/src/arch/its.rs, `gate_holds`): below DEFAULT_PRIORITY, so that an LPI of that
-/// priority which passes the gate is taken first, and above the closed gate's mask.
+/// (kernel/src/arch/its.rs, `gate_holds`): it passes the closed gate's mask and yields to
+/// DEFAULT_PRIORITY.
 pub const LPI_WITNESS_PRIORITY: u8 = 0xA8;
 
 /// The priority mask of a CPU whose gate of LPIs is closed: DEFAULT_PRIORITY
