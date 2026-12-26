@@ -63,10 +63,12 @@ pub struct CodeId {
     pub len: u64,
 }
 
-/// The owner and the types of the notes of the code identities.
+/// The owner and the types of the notes of the code identities. The types are
+/// none that Linux gives its notes: gdb reads a note by its type, whoever owns
+/// it.
 pub const NOTE_OWNER: &[u8] = b"STAFETO";
-pub const NT_PROGRAM_CODE: u32 = 1;
-pub const NT_LIBRARY_CODE: u32 = 2;
+pub const NT_PROGRAM_CODE: u32 = 0x5354_0001;
+pub const NT_LIBRARY_CODE: u32 = 0x5354_0002;
 
 /// The process of the core.
 #[derive(Clone, Copy)]

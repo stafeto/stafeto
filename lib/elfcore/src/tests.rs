@@ -359,3 +359,20 @@ fn the_notes_give_the_library_and_the_code_identities() {
         .collect();
     assert_eq!(codes, [(NT_PROGRAM_CODE, 5, 6), (NT_LIBRARY_CODE, 7, 8)]);
 }
+
+/// A debugger may read a note by its type whoever owns it: gdb takes the first
+/// note of type 2 for the vector registers.
+#[test]
+fn the_types_of_the_own_notes_are_no_types_of_linux() {
+    let linux = [
+        NT_PRSTATUS,
+        NT_FPREGSET,
+        NT_PRPSINFO,
+        NT_AUXV,
+        NT_SIGINFO,
+        NT_ARM_TLS,
+    ];
+    for own in [NT_PROGRAM_CODE, NT_LIBRARY_CODE] {
+        assert!(!linux.contains(&own), "{own}");
+    }
+}
