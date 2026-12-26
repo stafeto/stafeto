@@ -976,7 +976,7 @@ why = "DEBUG_MAPPING looks for the first mapping past an address in the table of
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "e8cd4a13d48e3a9fa62c72735441cb99"
-review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16"
+review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3416 core/src/iter/traits/iterator.rs:3387 kernel/src/process/maps.rs:124 kernel/src/syscall/info.rs:137 kernel/src/syscall/info.rs:98 | add:0x20;add:12;cmp:0x1;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "DEBUG_MAPPING looks for the lowest of the mappings past an address: at most abi::MAX_MAPPINGS = 128 entries"
