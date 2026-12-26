@@ -198,7 +198,7 @@ command otel-live
 [as users::probe] its jobs call the functions of the command
 command users
 
-[measurement] a time on an emulated CPU that no bound holds (#1253); the host test of layerd catches the break
+[measurement] its bounds are times on an emulated CPU that follow the load of the host; the host tests of layerd catch its breaks (issue 1253)
 command layer-load sealed ARGS
 
 [nightly] it runs in the nightly run alone, which is switched off (finding of issue 1341)
