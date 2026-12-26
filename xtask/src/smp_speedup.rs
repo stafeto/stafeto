@@ -7,9 +7,9 @@
 //! of `relibc-threads`, whose record of init's table has every CPU, so that
 //! the figures show where the POSIX layer puts a program's threads.
 //!
-//! `cargo xtask smp-speedup CPUS` runs one count under TCG from the disk of the
+//! `cargo xtask smp-speedup-efi CPUS` runs one count under TCG from the disk of the
 //! EFI loader, the image that `aws image --smp-speedup` puts on EC2
-//! (stafeto#1284); `smp-speedup read FILE CPUS` judges the saved console.
+//! (stafeto#1284); `smp-speedup-efi read FILE CPUS` judges the saved console.
 //!
 //! `cargo xtask smp-speedup` runs under TCG on 1 and 2 CPUs (the job of ci),
 //! `cargo xtask smp-speedup-hvf` on the host's processor on 1, 2 and 4 CPUs
@@ -71,7 +71,7 @@ fn result_line(text: &str) -> Result<&str, String> {
         .ok_or_else(|| "smp-speedup: the program printed no figures".to_owned())
 }
 
-/// `smp-speedup read FILE CPUS`: the verdict on the console of a real machine.
+/// `smp-speedup-efi read FILE CPUS`: the verdict on the console of a real machine.
 fn judge(text: &str, cpus: usize) -> Result<String, String> {
     let line = result_line(text)?;
     let got = ratio(line, cpus)?;
@@ -119,9 +119,9 @@ fn rehearse(cpus: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The arguments of `cargo xtask smp-speedup`.
-pub(crate) fn run_args(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: xtask smp-speedup [--gate | CPUS | read FILE CPUS]";
+/// `smp-speedup-efi CPUS` and `smp-speedup-efi read FILE CPUS`.
+pub(crate) fn on_efi(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: xtask smp-speedup-efi (CPUS | read FILE CPUS)";
     let count = |n: &String| {
         n.parse()
             .ok()
@@ -129,8 +129,6 @@ pub(crate) fn run_args(args: &[String]) -> Result<(), String> {
             .ok_or_else(|| USAGE.to_owned())
     };
     match args {
-        [] => command(false),
-        [gate] if gate == "--gate" => command(true),
         [read, file, cpus] if read == "read" => {
             let text = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
             println!("{}", judge(&String::from_utf8_lossy(&text), count(cpus)?)?);
