@@ -3729,21 +3729,29 @@ static int placed_cpus(void) {
     if (pipe(ends) != 0) return 3;
     pid_t busy[BUSY];
     unsigned long taken = 0;
-    for (int i = 0; i < BUSY; i++) {
-        busy[i] = fork();
-        if (busy[i] == 0) {
+    int made = 0, failed = 0;
+    while (made < BUSY && !failed) {
+        busy[made] = fork();
+        if (busy[made] == 0) {
             char cpu = (char)sched_getcpu();
             if (write(ends[1], &cpu, 1) != 1) _exit(1);
             for (;;) __asm__ volatile("");
         }
+        if (busy[made] < 0) {
+            failed = 4;
+            break;
+        }
         char cpu = -1;
-        if (busy[i] < 0 || read(ends[0], &cpu, 1) != 1) return 4;
-        taken |= 1UL << cpu;
+        if (read(ends[0], &cpu, 1) != 1) failed = 4;
+        else taken |= 1UL << cpu;
+        made++;
     }
-    for (int i = 0; i < BUSY; i++) {
+    /* Every child that was made is ended, whatever failed. */
+    for (int i = 0; i < made; i++) {
         int status = -1;
-        if (kill(busy[i], SIGKILL) != 0 || waitpid(busy[i], &status, 0) != busy[i]) return 5;
+        if (kill(busy[i], SIGKILL) != 0 || waitpid(busy[i], &status, 0) != busy[i]) failed = 5;
     }
+    if (failed) return failed;
     close(ends[0]);
     close(ends[1]);
     if (__builtin_popcountl(taken) != BUSY) {

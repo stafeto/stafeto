@@ -332,8 +332,8 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   is less busy than every other, which marks of images made in the same moment
   can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
   record, so it costs the same with a hundred processes (`process-steps`
-  places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
-  the mask does not allow that, on the lowest CPU it names.
+  places on one CPU too, with 248 children live). The threads a POSIX process makes
+  afterwards are placed by its own layer (the next item).
   `sched_setaffinity` writes the mask of its process to its page, within the
   mask the kernel gave the process (EINVAL for a mask with none of those
   CPUs): the kernel moves no thread, so the mask works for the threads made
