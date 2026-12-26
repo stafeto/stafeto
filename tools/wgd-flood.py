@@ -54,6 +54,7 @@ def parse_report(line):
     out = {"at": int(fields["at"]), "dmax": int(fields["dmax"]), "bins": {}}
     top, total, count = (int(v) for v in fields["bl"].split("/"))
     out["bl"] = (top, total, count)
+    out["tx"] = tuple(int(v) for v in fields["tx"].split("/"))
     for name in "gurhfsta":
         out[name] = [dict(zip(("n", "ns", "max"), (int(v) for v in o.split("/"))))
                      for o in fields[name].split(",")]
@@ -120,6 +121,26 @@ def summarize(args, reports, events):
         print(f"  honest new handshake: {p.get('hs')}")
 
 
+def ring_verdict(args, reports):
+    """The share of its frames the sending ring of wgd refused, over the whole run. A count of
+    frames, paced by the guest's clock: the speed of the host does not enter."""
+    taken, refused, most = reports[-1]["tx"]
+    offered = taken + refused
+    share = 100 * refused / max(1, offered)
+    text = f"the sending ring refused {refused} of {offered} frames ({share:.2f}%), highest fill {most}"
+    if offered < 20_000:
+        raise RuntimeError(f"wgd-burst: only {offered} frames reached the sending ring")
+    failed = share > args.ring_loss
+    if failed:
+        text += f", more than {args.ring_loss:g}%"
+    if args.verdict:
+        with open(args.verdict, "w") as out:
+            out.write(text + "\n")
+    if failed:
+        raise RuntimeError(f"wgd-burst: {text}")
+    print(f"wgd-burst: {text}")
+
+
 def feed(lines, pipe):
     while True:
         try:
@@ -136,7 +157,11 @@ def main():
     ap.add_argument("--sources", type=int, default=1)
     ap.add_argument("--size", type=int, default=44, help="bytes of the echo's inner packet, 44 to 1420")
     ap.add_argument("--shift", type=int, default=0)
+    ap.add_argument("--burst", type=int, default=1, help="echoes the peer sends back to back")
+    ap.add_argument("--ring-loss", type=float,
+                    help="fail when wgd's sending ring refused more than this percent of its frames")
     ap.add_argument("--log", required=True)
+    ap.add_argument("--verdict", help="a file for the line of the sending ring's verdict")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--limit", type=int, default=900)
     ap.add_argument("qemu", nargs=argparse.REMAINDER)
@@ -170,7 +195,7 @@ def main():
         while time.monotonic() < deadline and vm.poll() is None and not done:
             if gateway and public and not peer:
                 peer = subprocess.Popen([args.peer, base64.b64decode(public).hex(), args.phases,
-                                         str(args.echo), str(args.sources), str(args.size)],
+                                         str(args.echo), str(args.sources), str(args.size), str(args.burst)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
                 # The peer writes a burst while it has lines to read: a thread of its own writes
                 # them, so that neither side waits for the other.
@@ -256,6 +281,8 @@ def main():
         print(f"link: cookie replies {seen['cookie_out']} responses {seen['response_out']} to others "
               f"markers {seen['marker']} forwarded {seen['forward']} back {seen['back']}")
         summarize(args, reports, events)
+        if args.ring_loss is not None:
+            ring_verdict(args, reports)
         print('overrun lines (guest ns of the last report line before, text):')
         for at, text in overruns:
             print(f'  {at} {text}')

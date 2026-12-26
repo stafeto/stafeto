@@ -1032,6 +1032,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "assertion `left == right` failed",
         ),
         (
+            "break-budget-unbind-no-return",
+            "sched::tests::short_stints_between_rebinds_and_long_pauses_give_no_overrun",
+            "the used time came back before pass",
+        ),
+        (
             "break-budget-unbind-keeps-event",
             "sched::tests::a_budget_that_leaves_its_thread_gives_it_min_of_its_base_and_the_cap",
             "assertion `left == right` failed",

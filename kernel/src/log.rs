@@ -281,8 +281,23 @@ pub fn peek_other(
     })
 }
 
+/// The kernel tests of the log's wake need rings that hold only what they
+/// write: they stop the trace events while they run.
+#[cfg(all(feature = "trace", feature = "ktest"))]
+static TRACE_PAUSED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "ktest")]
+pub fn pause_trace(_paused: bool) {
+    #[cfg(feature = "trace")]
+    TRACE_PAUSED.store(_paused, SeqCst);
+}
+
 #[cfg(feature = "trace")]
 fn event(kind: u8, args: fmt::Arguments<'_>) {
+    #[cfg(feature = "ktest")]
+    if TRACE_PAUSED.load(SeqCst) {
+        return;
+    }
     let mut chunks =
         Chunks::new(|piece: &[u8]| local().ring.lock().push(timer::now(), kind, piece, false));
     let _ = chunks.write_fmt(args);
