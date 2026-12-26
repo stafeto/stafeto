@@ -4406,6 +4406,7 @@ fn main() {
         Some("smp-probe") => smp_probes(args.get(1)),
         Some("s5x-hvf") => s5x_last_step(),
         Some("smp-left-out") => smp_left_out(),
+        Some("smp-split-redist") => smp_split_redist(),
         Some("smp-32") => smp_32(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
@@ -15874,6 +15875,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("smp 4 CPU_ON refused", smp_cpu_on),
         job("smp 40 CPUs", smp_left_out),
+        job("smp two redistributor regions", smp_split_redist),
         job("smp 32 CPUs", smp_32),
         job("its int", its_int),
         job("its drop", its_drop),
@@ -19097,6 +19099,31 @@ fn smp_left_out() -> Result<(), String> {
         return Err("the boot report does not stop at CPU 31".into());
     }
     println!("smp boot with 40 CPUs: 32 up, eight left out, ok");
+    Ok(())
+}
+
+/// `cargo xtask smp-split-redist`: four CPUs whose redistributor frames lie in two regions of
+/// the device tree, named in either order: all four come up and pass the SGI probe, and the boot
+/// names both regions. With the upper region first the boot CPU's frame is in the second.
+fn smp_split_redist() -> Result<(), String> {
+    let a = build(Variant::Normal)?;
+    for swapped in [false, true] {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+        cmd.args(["-smp", &SMP_CPUS.to_string()]);
+        let tree = smp_check::split_redistributor_tree(&cmd, swapped)?;
+        cmd.arg("-dtb").arg(tree);
+        cmd.args(qemu::HEADLESS);
+        let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
+        qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
+        smp_report(&o.lines, SMP_CPUS)?;
+        // QEMU's frames start at 0x80a0000; the second region starts two frames further.
+        let further = if swapped { 0x80a0000u64 } else { 0x80e0000 };
+        qemu::expect_line(
+            &o,
+            &format!("gic        v3 further redistributor {further:#x}"),
+        )?;
+        println!("smp boot with two redistributor regions, swapped {swapped}: ok");
+    }
     Ok(())
 }
 

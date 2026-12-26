@@ -2256,13 +2256,10 @@ fn boot_stack_linear_map_and_devices_are_not_executable(boot: &Boot) -> Result<(
 }
 
 /// The devices the kernel maps: the PL011 and the GIC's blocks
-/// (bootinfo::Gic::mapped).
+/// (bootinfo::Gic::blocks).
 fn devices(boot: &Boot) -> impl Iterator<Item = Region> {
-    let gic = boot.info.gic.as_ref().map(Gic::mapped);
-    boot.info
-        .uart_pl011
-        .into_iter()
-        .chain(gic.into_iter().flatten())
+    let gic = boot.info.gic.iter().flat_map(Gic::blocks);
+    boot.info.uart_pl011.into_iter().chain(gic)
 }
 
 fn console_is_device_memory(boot: &Boot) -> Result<(), &'static str> {

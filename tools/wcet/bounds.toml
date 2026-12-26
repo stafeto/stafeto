@@ -786,7 +786,7 @@ why = "the loop of `Clock::ns_to_ticks` (lib/abi/src/time.rs), which steps the e
 [[loop]]
 function = "karch::gic::mask"
 key = "bb595950086a072f686068d3eabce228"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:90 karch/src/gic.rs:381 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:415 | guard:cmp:0x1f;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x1f"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
@@ -794,7 +794,7 @@ why = "polls the register that says the write is done: the write is done at the 
 [[loop]]
 function = "karch::gic::mask"
 key = "22f7b1c4b21032a08aa8e6cc482ded7a"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:90 karch/src/gic.rs:382 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 karch/src/gic.rs:91 karch/src/gic.rs:416 | guard:cmp:0x1f;guard:cmp:0x20;init:mov:0xd;init:movk:0xf, lsl #16;subs:0x1;tbnz:0x3"
 basis = "reason"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
@@ -1782,7 +1782,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "278f89dd7a9673e4a473041f78bd28ef"
+key = "071ee15b6761214fcd0cff3e49e8e800"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1870,7 +1870,7 @@ why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "f3a75f9b76636efb1ec6c35650c96a8c"
+key = "488dc3cd059fe3c861c6e50622198421"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:334 | add:0x1;cmp:0x20;cmp:0x20;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1886,7 +1886,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "6c17c1c4fcb8b91a39d9458e5fe2db0a"
+key = "b01e79da037b7e15a36eb398e602c3be"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:325 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x20;cmp:0x20;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1902,7 +1902,7 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "77f41132aa41be09ca26052cf05a39e7"
+key = "52be07b84dcc0c88ec6a240b5f5ba14c"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:366 kernel/src/smp.rs:342 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32

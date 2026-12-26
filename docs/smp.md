@@ -40,9 +40,8 @@ bounded, and how to measure them.
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
   tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
   block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
-  and a GICv3 takes a CPU that has a redistributor frame in the window the
-  kernel maps (the EFI loader refuses a machine whose redistributors lie in
-  several ranges, #1487) and, unless both ends have the range selector of SGIs (RSS), an
+  and a GICv3 takes a CPU that has a redistributor frame in a window the
+  kernel maps (one for each redistributor range) and, unless both ends have the range selector of SGIs (RSS), an
   Aff0 below 16. The boot log says `N CPUs left out` with the reason
   (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
@@ -324,7 +323,7 @@ thread whose wake is on its way (`info_in_flight`).
 
 `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "smp-check: log complete"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "smp-check: log complete"`; the saved console is judged by `cargo xtask smp-check read FILE N`. A GICv3 may describe its redistributors as several ranges (QEMU `virt` does from 124 CPUs on): the loader puts every range into the tree with `#redistributor-regions`, and the kernel searches each for the frame of a CPU; `smp-check N --split-redist` cuts the one range of a small machine in two, so that the second is used; `cargo xtask smp-split-redist`, part of ci, boots four CPUs that way in either order of the two ranges. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
 
 ### What has run on EC2
 
