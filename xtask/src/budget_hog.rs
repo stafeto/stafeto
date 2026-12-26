@@ -644,6 +644,31 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a receive that leaves the level of a sender that is gone",
         ),
         (
+            Variant::ReplenishKeepsLevelTest,
+            "a_replenishment_drops_the_level_of_a_sender_that_is_gone",
+            "a replenishment that leaves a level nobody pays for",
+        ),
+        (
+            Variant::ReviewKeepsLoanTest,
+            "a_dropped_level_takes_the_time_lent_for_it",
+            "a dropped level whose lent time stays owed",
+        ),
+        (
+            Variant::PayerNotPassedTest,
+            "the_next_queued_sender_takes_the_payment_over",
+            "a payer that leaves the queue and passes the payment to nobody",
+        ),
+        (
+            Variant::RequestHolderNoPayerTest,
+            "a_queued_sender_pays_for_a_request_whose_client_ended",
+            "a holder of a request that names no queued sender",
+        ),
+        (
+            Variant::PayerOverServingTest,
+            "a_queued_sender_leaves_the_server_of_the_holder_named",
+            "a queued sender named over the server of the holder",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",

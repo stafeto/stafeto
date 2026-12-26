@@ -707,6 +707,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break hash-in-loop", 225),
     ("layer-steps break commit-budgeted", 249),
     ("layer-steps break no-quiesce", 220),
+    ("layer-steps break lines-in-one-step", 230),
     // The three faults (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together, in
     // the nightly run.
     ("layer-load", 205),
@@ -908,6 +909,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-ntp", 250),
     ("net-ntp far", 320),
     ("net-ntp rest", 180),
+    ("net-ntp frequency", 240),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
@@ -3251,6 +3253,7 @@ mod tests {
                 "net-ntp",
                 "net-ntp far",
                 "net-ntp rest",
+                "net-ntp frequency",
                 "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",

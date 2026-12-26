@@ -111,6 +111,10 @@ fn main(_: u64) -> u64 {
             let channel = sys::channel_create(1).expect("a channel of the probe");
             let _ = sys::receive(&channel);
         }
+        if cfg!(feature = "wdog-arm-panic") {
+            // The probe of a report that sticks waits for this line: the report prints nothing.
+            println!("init: the watchdog probe exits into a panic");
+        }
         return if cfg!(feature = "wdog-arm-off") {
             abi::INIT_END_OFF
         } else {
