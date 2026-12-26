@@ -45,6 +45,7 @@ use bootimg::Program;
 use core::fmt;
 use core::mem;
 use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicU64, Ordering};
 use init::PAGE;
 use init::feed;
 use init::labels::Labels;
@@ -102,9 +103,12 @@ pub struct Instance {
     /// The process: with the owner's rights, or with none for a POSIX
     /// process, whose end init only reads.
     process: Handle<Process>,
-    /// The first thread init starts; None for a POSIX process, which the
-    /// process service starts.
+    /// The thread the lines of a silence read: the first thread init starts, or the one a
+    /// heartbeat named (`named`). None for a POSIX process, which the process service starts,
+    /// while no heartbeat has named one.
     thread: Option<Handle<Thread>>,
+    /// `thread` is the one a heartbeat named: a thread of netd's besides its first.
+    named: bool,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -127,6 +131,7 @@ impl Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
+            named: false,
             label: spawned.label,
             giver: spawned.giver,
             dma,
@@ -187,6 +192,26 @@ impl Drop for Instance {
         if cfg!(debug_assertions) && !self.released {
             panic!("an instance dropped outside init's worker");
         }
+    }
+}
+
+/// What each record's process had run at the last nudge, ns. The main thread alone uses it.
+static NUDGED_RAN: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
+
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
+struct RanSince<'a>(&'a Init);
+
+impl fmt::Display for RanSince<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let init = self.0;
+        for (place, record) in table::table().iter().enumerate() {
+            let now = init.ran_ns(place).unwrap_or(0);
+            let ran = now.saturating_sub(NUDGED_RAN[place].load(Ordering::Relaxed)) / MS;
+            if ran > 0 {
+                write!(f, " {} {ran} ms", record.name)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1223,6 +1248,14 @@ impl Init {
     /// sleep of each CPU, for the line of the silence that may follow.
     fn nudge_and_note(&mut self, place: usize) {
         let (cpus, up, _) = read_cpus();
+        for (p, ran) in NUDGED_RAN.iter().enumerate().take(table::table().len()) {
+            let ns = self.entries[p]
+                .held
+                .running()
+                .and_then(|instance| sys::process_time(&instance.process).ok())
+                .map_or(0, time::ticks_to_ns);
+            ran.store(ns, Ordering::Relaxed);
+        }
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
@@ -2018,6 +2051,7 @@ impl Init {
         Ok(Instance {
             process: watched,
             thread: None,
+            named: false,
             label: ticket,
             giver,
             dma: [const { None }; table::MAX_DMA],
@@ -2131,6 +2165,19 @@ impl Init {
             late_count: late.1,
         };
         self.print_look(place, "silent service", Some(moment), true);
+        let named = self.entries[place]
+            .held
+            .running()
+            .is_some_and(|instance| instance.named);
+        println!(
+            "init: the thread above {}; run since the nudge:{}",
+            if named {
+                "sends the heartbeats"
+            } else {
+                "is the service's first"
+            },
+            RanSince(self)
+        );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
             self.print_look(driver, "console driver", None, false);
@@ -2528,12 +2575,17 @@ impl Init {
         Some(time::ticks_to_ns(ran))
     }
 
-    /// Whether the thread of the instance at `place` that runs its loop waits for a reply: the
-    /// state AWAITING_REPLY. A thread that cannot be read does not.
+    /// Whether the first thread of the instance at `place` waits for a reply: the state
+    /// AWAITING_REPLY. A thread that cannot be read does not. The first thread beats in every
+    /// service but the network one, whose first thread parks for life and so waits for none.
+    /// The thread of netd that beats and names itself makes no CONNECT after its REGISTER, and
+    /// a CONNECT of another of its threads leaves the beat going, so no pause of netd's
+    /// watchdog is needed.
     fn loop_awaits_reply(&self, place: usize) -> bool {
         self.entries[place]
             .held
             .running()
+            .filter(|instance| !instance.named)
             .and_then(|instance| instance.thread.as_ref())
             .and_then(|thread| sys::thread_info(thread).ok())
             .is_some_and(|info| info.state == ThreadState::AwaitingReply)
@@ -3009,9 +3061,13 @@ impl Init {
     /// service tells the wait for init from the preemption after the answer
     /// by the counter.
     fn heartbeat(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
-        if r.body().finish().is_err() {
+        if r.body().finish().is_err() || r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
+        let beats = match r.handles.len() {
+            0 => None,
+            _ => r.handles.take::<Thread>(0).ok(),
+        };
         let entry = &mut self.entries[place];
         let registered = !table::table()[place].is_client() && entry.state == State::Running;
         if !registered {
@@ -3019,6 +3075,10 @@ impl Init {
                 w.refuse();
             }
             return refuse(Error::BadState);
+        }
+        if let (Some(beats), Some(instance)) = (beats, entry.held.running_mut()) {
+            instance.thread = Some(beats);
+            instance.named = true;
         }
         let at = now();
         #[cfg(feature = "break-heartbeat-refuse")]

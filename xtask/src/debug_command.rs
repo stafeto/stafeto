@@ -51,6 +51,9 @@ const READ: u64 = 1024;
 /// What is compared first, and over a serial line the size of each piece of
 /// the samples of the code.
 const HEAD: usize = 1024;
+
+/// How much of the program's memory is read before it is compared.
+const PORTION: usize = 16 * 1024;
 const SAMPLE: usize = 256;
 const SAMPLES: usize = 16;
 
@@ -461,13 +464,22 @@ fn matches(stub: &mut Stub, image: &Image) -> Result<bool, String> {
         if size == 0 {
             continue;
         }
-        let device = stub.memory(image.address + at as u64, size)?;
-        if device.as_deref() != image.code.get(at..at + size) {
-            return Ok(false);
+        // In portions: a file of another build is refused at its first
+        // difference, with the rest of its code unread.
+        for from in (at..at + size).step_by(PORTION) {
+            let len = PORTION.min(at + size - from);
+            let device = stub.memory(image.address + from as u64, len)?;
+            if device.as_deref() != image.code.get(from..from + len) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
 }
+
+/// Where under `target` the programs of the system are built: those on
+/// libc.so, and the native ones. The copies that probes make lie elsewhere.
+const PLACES: [&str; 2] = ["libc-so/programs", "aarch64-unknown-none/release"];
 
 /// The files under `dir` whose name is `name` or starts with it.
 fn named(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
@@ -490,11 +502,13 @@ fn named(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The file under `dir` named after `name` whose code the program's memory
+/// The file of the system's programs under `dir` named after `name` whose code the program's memory
 /// holds: one with symbols before one without, then the newest.
 fn find(stub: &mut Stub, dir: &Path, name: &str) -> Result<Option<(PathBuf, Image)>, String> {
     let mut paths = Vec::new();
-    named(dir, name, &mut paths);
+    for place in PLACES {
+        named(&dir.join(place), name, &mut paths);
+    }
     let mut files: Vec<(bool, bool, SystemTime, PathBuf, Image)> = paths
         .into_iter()
         .filter_map(|path| {
@@ -504,7 +518,10 @@ fn find(stub: &mut Stub, dir: &Path, name: &str) -> Result<Option<(PathBuf, Imag
             Some((image.symbols, exact, made, path, image))
         })
         .collect();
-    files.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
+    // Among files alike, the one nearer to the top: the build of the image
+    // lies above the copies that probes make.
+    let depth = |path: &Path| std::cmp::Reverse(path.components().count());
+    files.sort_by_key(|a| std::cmp::Reverse((a.0, a.1, depth(&a.3), a.2)));
     // Copies of one build have the same code, which is compared once.
     let mut refused: Vec<(u64, Vec<u8>)> = Vec::new();
     for (_, _, _, path, image) in files {
@@ -532,6 +549,7 @@ struct Files {
 fn files(stub: &mut Stub, under: &Path, exe: Option<&Path>) -> Result<Files, String> {
     let path = stub.program()?;
     let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+    eprintln!("debug: looking under target for the file of {path}");
     let differ = |what: &str| {
         format!(
             "{what} for {path} on the device: the code in its memory is another build's; \
@@ -554,9 +572,14 @@ fn files(stub: &mut Stub, under: &Path, exe: Option<&Path>) -> Result<Files, Str
         },
     };
     let library = if found.dynamic {
-        let library = find(stub, under, "libc.so")?.map(|(path, _)| path);
+        let library = under.join("libc-so/libc.so");
+        let held = std::fs::read(&library).ok().and_then(|file| image(&file));
+        let library = match held {
+            Some(held) if matches(stub, &held)? => Some(library),
+            _ => None,
+        };
         if library.is_none() {
-            eprintln!("debug: no libc.so under target holds the code at the program's library");
+            eprintln!("debug: target/libc-so/libc.so has other code than the program's library");
         }
         library
     } else {

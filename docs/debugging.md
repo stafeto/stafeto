@@ -312,7 +312,7 @@ A deliberate break counts as caught when the check that it aims at refuses the r
 
 `cargo xtask ci` with no `--group` runs the whole request on one machine, as the groups do on GitHub, with one pool of guests. The builds that every probe needs run first, one after the other. Then the pool starts: every probe of the first lane, the boots of os-test and of Open POSIX, `--jobs` guests at a time (6 by default, the width measured clean on 13 December; 8 gained 2 % over 6), the longest first by `WEIGHTS`. Beside the pool runs the stream of the host in the background class of macOS (the efficiency cores): the host steps, the builds of packages (the games, the LVGL reference, dEQP, Wayland), `nginx-bench images` and the host tests of `budget-breaks`. A probe that links a package builds it itself and waits when the stream is at it. When the pool and the stream have ended, the lanes of the probes that judge the host's time follow, as in a group: the `HEAVY` probes (the same width as the pool), then the `TIMING` probes and the share probe of `budget-breaks unbound`, at most 3 at a time, then the `SOLO` probes one at a time with the second run of each `Timing` probe that failed on time. The last steps write the measures and judge the S5x rows of HVF alone.
 
-`budget-breaks` is ten jobs, one for each part (`budget_hog::PARTS`): the breaks that boot a guest run in the pool, the two parts of the host tests of kcore, ramfs, init and netd run in the stream, and the share probe with no budget bound runs in the quiet lane. `cargo xtask budget-breaks` still runs all ten in turn. The summary of a full run keeps the table of steps and adds the seconds of each phase (`build`, `pool`, `host stream`, `quiet lanes`, `measures and S5x`).
+`budget-breaks` is a job for each part (`budget_hog::PARTS`): the breaks that boot a guest run in the pool, the two parts of the host tests of kcore, ramfs, init and netd run in the stream, and the share probe with no budget bound runs in the quiet lane. `cargo xtask budget-breaks` still runs all of them in turn. The summary of a full run keeps the table of steps and adds the seconds of each phase (`build`, `pool`, `host stream`, `quiet lanes`, `measures and S5x`).
 
 `cargo xtask ci --list-run` prints every step, probe and break that a full run executes, and `tests/ci/full-run.txt` pins that list: a host test fails when a probe, a break or a step comes or goes without the file. `cargo xtask ci --plan` prints the lanes of a full run with their weights and expected seconds.
 
@@ -516,7 +516,7 @@ MMU is enabled at the physical address: `breakpoint set -a 0x40200000`.
 
 ## A running program
 
-The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either, and no image for the card of a Raspberry Pi 5 or for AWS holds them yet: the debugger runs in QEMU. The superuser debugs one program by its PID.
+The debug image holds `gdbstub`, and its process service opens debug sessions. No released image has either. There is one for QEMU, one for the Raspberry Pi 5 and one for EC2 (below). The superuser debugs one program by its PID.
 
 ### The debug image
 
@@ -541,6 +541,20 @@ Host stafeto
 
 `ssh stafeto` then opens a shell, and `ps` there lists the programs with their PIDs.
 
+### On a Raspberry Pi 5
+
+```sh
+cargo xtask pi5 --debug --key ~/.ssh/stafeto.pub
+```
+
+This writes `stafeto-kernel.img`, `stafeto-initrd.img`, `stafeto-cmdline.txt` and `tryboot.txt` into `target/pi5-debug`: the network image of the board with the debugger and with the key on its command line, so the key is of the kind `ssh-ed25519`. Copy the four files to the first partition of the card under their names and run `reboot "0 tryboot"` in the board's own system, which keeps its files ([pi5-boot.md](pi5-boot.md)). The board boots stafeto once. It returns to its own system at the next reset, and by itself after an hour (`--limit SECONDS`, 0 for no limit).
+
+SSH and the gdb commands are those below, with the address of the board and port 22; the boot log on the serial console names the address. The serial line is the debug UART at 115200 8N1 (`/dev/cu.usbmodem*` on macOS, `/dev/ttyACM0` on Linux). Close the terminal program before gdb opens the line.
+
+### On EC2
+
+`cargo xtask aws image --debugger` builds and registers a private image of your account that holds the debugger. `aws release` refuses its disk. SSH takes the key of the instance's metadata, as with a released image, into the account `user`, and the gdb commands are those below. On a t4g.small, with gdb 17 on macOS over SSH, it was tried on a shell (attach, backtrace, registers, a breakpoint, detach) and on a program started under `gdbstub`, whose output came before the message of its end.
+
 ### gdb over SSH
 
 gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multiarch` on Debian and Ubuntu.
@@ -552,6 +566,8 @@ gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multia
 (gdb) add-symbol-file target/libc-so/libc.so -o 0
 (gdb) target remote | ssh stafeto doas gdbstub PID
 ```
+
+A thread that waits in a system call (a `sleep`, a shell that waits for its command) shows its registers as they were at the call. gdb cannot write them: `set $pc = ...` answers `remote failure reply '01'`. `stepi`, `next` and `step` of such a thread return when the call does; Ctrl-C gets the prompt back. To step or to write a register, set a breakpoint, `continue` and do it there.
 
 `file` names the file with symbols of the program that runs, under `target/libc-so/programs`; the commands of BusyBox (`sh`, `sleep`, `ls`) are all in `busybox-utils`. `add-symbol-file` adds `libc.so`, which is linked at the address it runs at. `set sysroot` keeps gdb from reading a file of your machine that has the path of the program in the guest. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
 
@@ -628,7 +644,7 @@ The C/C++ extension drives gdb. This `launch.json` attaches to a running program
 }
 ```
 
-For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. This configuration is untested in VS Code itself. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
 
 ### Over a serial line
 
@@ -660,12 +676,13 @@ One command on the developer's machine starts gdb on a program of a running gues
 
 ```sh
 cargo xtask debug stafeto PID                                  # over SSH: ssh -T stafeto doas gdbstub PID
-cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug -- ssh -T -i ~/.ssh/stafeto -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
 cargo xtask debug --serial /dev/ttyUSB0                        # after `gdbstub --serial PID` on the console
 cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
 ```
 
-Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
+Before gdb starts, the command asks the stub for the name of the program, looks among the built programs (`target/libc-so/programs` and `target/aarch64-unknown-none/release`) for the files of that name and takes the one whose code is the code in the program's memory. For any other file, name it with `--exe`. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
 
 gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
 

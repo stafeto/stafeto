@@ -74,6 +74,7 @@ pub fn probe_collect_hold() -> u64 {
 fn publish_free(place: &Place) {
     let index =
         (place as *const Place as usize - TABLE.as_ptr() as usize) / core::mem::size_of::<Place>();
+    STACK_AT[index].store(0, Ordering::Relaxed);
     LEFT.fetch_and(!(1 << index), Ordering::SeqCst);
     FREEING.fetch_and(!(1 << index), Ordering::SeqCst);
     place.state.free();
@@ -144,6 +145,20 @@ pub(crate) fn commit_stack(id: u64) -> Result<(), i32> {
         0 => Ok(()),
         sp => crate::mmap::commit_stack(sp - 1),
     }
+}
+
+/// An address in the stack of each thread that is past its life for the
+/// process: relibc released it (joined or detached, which it does before
+/// `pthread_join` returns) or the collector claimed its place. The thread may
+/// still be running its last steps; its stack is to be unmapped, and
+/// `mlockall` takes no frames for it.
+pub(crate) fn dead_stacks() -> impl Iterator<Item = usize> {
+    TABLE.iter().enumerate().filter_map(|(index, place)| {
+        let flags = place.state.flags();
+        let dead = flags != FREE && (flags & RELEASED != 0 || flags & LIVE == 0);
+        let sp = STACK_AT[index].load(Ordering::Relaxed);
+        (dead && sp != 0).then(|| sp - 1)
+    })
 }
 
 /// How many senders (`pthread_kill`, `pthread_cancel`) pinned each place:
