@@ -3974,7 +3974,7 @@ commands:
             with their serves as children, after a 503 twice; `breaks` runs
             three images with a deliberate fault of `traced`, each must fail
   debug-probe [refusals|session|ends|lldb|start|hold]
-            attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
+            attach the host's gdb (STAFETO_GDB, gdb-multiarch, aarch64-elf-gdb, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
   debug-image [--key FILE]  build the debug image (boot-debug.img), SSH for the public key in FILE
