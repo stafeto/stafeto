@@ -3,8 +3,9 @@
 
 //! `cargo xtask debug-probe [refusals|session|ends|lldb|start|hold]`: the debug image in
 //! QEMU, and gdb over SSH as a developer uses it. The host needs a gdb for
-//! AArch64: the file `STAFETO_GDB` names, `gdb-multiarch` or `gdb`. Every
-//! wait ends on what it waits for. The three parts:
+//! AArch64: the file `STAFETO_GDB` names, `gdb-multiarch`,
+//! `aarch64-elf-gdb` or `gdb`. Every wait ends on what it waits for.
+//! The three parts:
 //!
 //! - `refusals`: an ordinary account and the rules of who may debug whom.
 //! - `session`: gdb attaches to a shell loop: the code of the file with
@@ -110,7 +111,7 @@ pub(crate) fn gdb() -> Result<PathBuf, String> {
     let named = std::env::var_os("STAFETO_GDB").map(PathBuf::from);
     let found = named
         .into_iter()
-        .chain(["gdb-multiarch", "gdb"].map(PathBuf::from))
+        .chain(["gdb-multiarch", "aarch64-elf-gdb", "gdb"].map(PathBuf::from))
         .find(|gdb| {
             Command::new(gdb)
                 .arg("--version")
