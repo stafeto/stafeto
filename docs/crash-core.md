@@ -10,6 +10,8 @@ A POSIX program that a signal ends can leave an ELF core file, which lldb or gdb
 ulimit -c unlimited      # or setrlimit(RLIMIT_CORE, ...)
 ```
 
+In a shell of an account that is not the superuser this answers `Operation not permitted`. On the debug image start a root shell with `doas sh`, give the command there and start the program from that shell. Its core belongs to the superuser; `ssh stafeto doas cat /tmp/core.PID > core.PID` copies one out of `/tmp`. The debug image has no `/data`, so the core lands in the current directory: `cd /tmp` first.
+
 A core holds the memory of its process, with the keys and passwords in it. The file is new (`O_EXCL`), of mode 0600, owned by the effective user of the process. Nothing sends a core anywhere.
 
 A core of the same name is replaced, so a process whose number comes again after a boot replaces the older core: move a core you want to keep. This also bounds the room the cores take on `/data`.
@@ -44,7 +46,7 @@ The size is at most `RLIMIT_CORE` and `RLIMIT_FSIZE` (8 MiB unless raised). The 
 cargo xtask core FILE [--exe ELF] [--pid N] [--batch]
 ```
 
-`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. gdb 17.2 opens a core the same way, and both show the vector registers. A core taken from a log is written to `target/core/`, readable by its owner.
+`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. A gdb that was built with Linux targets opens a core the same way (17.2 was tried), and both show the vector registers. A gdb built for bare metal, as `aarch64-elf-gdb` of Homebrew, answers `Core file format not supported`: use lldb there. A core taken from a log is written to `target/core/`, readable by its owner.
 
 ## What is in it
 

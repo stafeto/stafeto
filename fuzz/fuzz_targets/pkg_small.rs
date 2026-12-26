@@ -6,7 +6,8 @@
 //!
 //! No panic. What a reader accepts has one spelling: a block and a certificate written again are
 //! the bytes read, a public key line and a time are the text read, base64 decodes to what encodes
-//! back to the text, and `meta` written again is the text.
+//! back to the text, and `meta` written again is the text without its optional lines, which the
+//! writer of this tree has none of.
 
 #![no_main]
 
@@ -62,7 +63,11 @@ fuzz_target!(|data: &[u8]| {
         }
         (6, Ok(text)) => {
             if let Ok(m) = Meta::parse(text) {
-                assert_eq!(m.to_text().as_deref(), Ok(text));
+                let plain: String = text
+                    .split_inclusive('\n')
+                    .filter(|l| !l.starts_with('?'))
+                    .collect();
+                assert_eq!(m.to_text().as_deref(), Ok(plain.as_str()));
             }
         }
         (7, Ok(text)) => {

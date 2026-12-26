@@ -180,6 +180,14 @@ fn volume(s: &mut Snapshot) -> bool {
     stats.mounted || !stats.disk
 }
 
+/// The reporter starts now: the start of its own counters.
+#[unsafe(no_mangle)]
+extern "C" fn relay_started() {
+    // SAFETY: one thread calls in, one call at a time.
+    let kept = unsafe { &mut *KEPT.0.get() };
+    kept.state.started(rt::time::ticks_to_ns(rt::time::now()));
+}
+
 /// Collects the figures and writes the request: `own` is the reporter's counters but the last,
 /// `source_errors`, which this side keeps; `unix_ns` the calendar time now.
 #[unsafe(no_mangle)]

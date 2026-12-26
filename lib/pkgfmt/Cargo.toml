@@ -25,6 +25,8 @@ break-index-repeats = []
 break-revoked-repeats = []
 break-verify-no-digest = []
 break-package-meta-size = []
+# A field written without the mark is taken with it (`cargo xtask crate-breaks`).
+break-optional-mark = []
 
 [dev-dependencies]
 bootimg = { path = "../bootimg", features = ["write"] }

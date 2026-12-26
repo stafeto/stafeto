@@ -241,6 +241,8 @@ Handing work to a thread on another CPU is guarded by a limit on the median of S
 |---|---|---|---|---|
 | S5x, target in WFI, GICv3 / GICv2 | 306 / 440 ticks of 41.67 ns | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
 | S5x, target behind a lower thread | 131 / 224 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target in WFI, GICv3 runs 1 and 2 / GICv2, at 826176301 | 215 and 193 (limit 219) / 371 ticks | 2026-12-26 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target behind a lower thread, GICv3 runs 1 and 2 / GICv2, at 826176301 | 63 and 54 (limit 61) / 254 ticks | 2026-12-26 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
 | call to a service on another CPU | 217 / 492 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
 
 ## smp-analysis
@@ -328,6 +330,7 @@ Against Linux on one AWS vCPU, stafeto has the higher p99 latency at half load: 
 - Claimed in: [README.md](../README.md), "What works today"; [docs/performance.md](performance.md), "Half-load latency".
 - Probe (by hand): `cargo xtask aws bench`. Paired measurement of stafeto and Linux on AWS machines.
 - Break: none.
+- Limits: Both systems ran above the network baseline of the instance type, and the client's allowance counter rose in part of the rounds ([performance.md](performance.md#network-baseline)).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|

@@ -8,4 +8,6 @@
 fn main() {}
 
 #[cfg(target_os = "none")]
+mod copy;
+#[cfg(target_os = "none")]
 mod guest;

@@ -3,6 +3,7 @@
 
 //! A translation belongs to one switch block and one authenticated peer.
 use super::{Ip, Network};
+use zerocopy::FromBytes;
 
 pub const PORTS: usize = 512;
 const UDP: u8 = 17;
@@ -12,13 +13,37 @@ const ICMP: u8 = 1;
 pub(crate) fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
-fn sum(bytes: &[u8]) -> u32 {
-    let (pairs, tail) = bytes.as_chunks::<2>();
-    pairs
-        .iter()
-        .map(|p| u32::from(u16::from_be_bytes(*p)))
-        .sum::<u32>()
-        + u32::from(tail.first().copied().unwrap_or(0)) * 256
+/// The one's complement sum of the big-endian 16-bit words of `bytes`, an odd last byte padded
+/// with zero, folded into 16 bits. It adds the aligned 32-bit words of the middle as the processor
+/// reads them and swaps the two bytes of the result, which gives the same sum (RFC 1071, 2). The
+/// programs build with strict alignment, so a word read at any other address is four loads.
+pub(crate) fn sum(bytes: &[u8]) -> u32 {
+    let (head, rest) = bytes.split_at(bytes.as_ptr().align_offset(4).min(bytes.len()));
+    let (body, tail) = rest.split_at(rest.len() & !3);
+    // Bytes added by their place in a 16-bit word, for the ends shorter than a 32-bit word.
+    let ends = |part: &[u8]| -> u64 {
+        part.iter()
+            .enumerate()
+            .map(|(i, b)| u64::from(*b) << (8 * (i % 2)))
+            .sum()
+    };
+    let words = match <[u32]>::ref_from_bytes(body) {
+        Ok(words) => words.iter().map(|w| u64::from(u32::from_le(*w))).sum(),
+        // The body starts and ends on a word, so this arm is for the compiler alone.
+        Err(_) => ends(body),
+    };
+    let mut rest = fold(words + ends(tail));
+    // After a head of odd length every later byte has the other place in its word.
+    if head.len() % 2 == 1 {
+        rest = rest.swap_bytes();
+    }
+    u32::from(fold(ends(head) + u64::from(rest)).swap_bytes())
+}
+fn fold(mut total: u64) -> u16 {
+    while total > 65535 {
+        total = (total & 65535) + (total >> 16);
+    }
+    total as u16
 }
 fn complement(mut s: u32) -> u16 {
     while s > 65535 {

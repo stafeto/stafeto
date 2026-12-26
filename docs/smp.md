@@ -41,7 +41,8 @@ bounded, and how to measure them.
   tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
   block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
   and a GICv3 takes a CPU that has a redistributor frame in the window the
-  kernel maps and, unless both ends have the range selector of SGIs (RSS), an
+  kernel maps (the EFI loader refuses a machine whose redistributors lie in
+  several ranges, #1487) and, unless both ends have the range selector of SGIs (RSS), an
   Aff0 below 16. The boot log says `N CPUs left out` with the reason
   (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
@@ -109,7 +110,9 @@ it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
 is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). 32 CPUs are
 checked under emulation alone. The gate that judges each hold of `OBJ` against
 `OBJ_HOLD_MAX` measures on one CPU. No hold has a term for each CPU but the
-reclaim of a space and the walk of a waiting STOP over its CPUs, and with 32
+reclaim of a space, the walk of a waiting STOP over its CPUs and a new ASID
+generation (it walks the CPUs, at most `MAX_CPUS` steps; 2,750 instructions
+with the span at 32), and with 32
 CPUs marked, measured once on 2026-12-25 with a patched kernel, the longest
 hold was 3,860 instructions.
 
@@ -121,7 +124,11 @@ and B_N is the largest of these over the stretches, and B + (N - 1) *
 commands other CPUs posted, which the CPU takes in the turn of its SGI (a batch
 of at most 8 threads by weight, `cmd::drain`), and C_copy the wait for the copy of
 a message another CPU is making, at most one copy of 960 bytes of that CPU:
-no measurement of either number is recorded yet. The measuring images count k from the tickets of the lock: `cargo
+no measurement of either number is recorded yet. Two parts of a stretch grow
+with N outside `OBJ` and stand in no term above: the rings sent once `OBJ` is
+free, up to N - 1 of them (C_ring, unmeasured; its gate measures on one CPU,
+where there are no rings), and the N marks of the quiescent period read on the
+way out (`Grace::oldest`). The measuring images count k from the tickets of the lock: `cargo
 xtask kernel-test 512M icount` prints the longest stretch for each k
 (`OBJ takes`) and for each kind of section (`obj takes of kind`), B_2, B_4,
 B_8, and fails B + 3 * `OBJ_HOLD_MAX` above `B4_MAX` and B_4 with the takes
@@ -192,7 +199,7 @@ come from the single-CPU tests, waits and latencies from HVF.
 
 The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. The end of the window stands among the deadlines of the CPU's timers (`kcore::timer::Levels::hold`), so the decision of the scheduler and the fast path of send arm the timer for it with no step of their own. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
 
-What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. A load of 64 connections on this type can be above its network baseline ([performance.md](performance.md#network-baseline)), and this text records no allowance counter for those two runs. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
 
 What the limit leaves open:
 
@@ -217,6 +224,13 @@ Measured on 25 December 2026 at commit 40066cfdf with `cargo xtask smp-measure h
 | S5 on CPU 0 under a call storm of the others | 35 ticks | 35 ticks |
 | local call under the storm | 102 ticks | 116 ticks |
 | wait for `OBJ`, share of kernel time under the storm, 2 / 4 CPUs | 12.5 % / 53.0 % | 13.8 % / 50.3 % |
+
+The two S5x rows again on 26 December 2026, at commit 826176301, with `cargo xtask s5x-hvf` on a host with no other build or guest. The gate takes a run in which both rows are under their limits; on GICv3 the first run had the lower row at 63 ticks against 61, the second passed. GICv2 has no limit and one run.
+
+| Row | GICv3, run 1 | GICv3, run 2 | GICv3 limit | GICv2 |
+| --- | --- | --- | --- | --- |
+| S5x, target in WFI, 26 December | 215 ticks | 193 ticks | 219 ticks | 371 ticks |
+| S5x, target behind a lower thread, 26 December | 63 ticks | 54 ticks | 61 ticks | 254 ticks |
 
 The figures of the last row that stood here before (23.2 % on 4 CPUs) and the shares the console reports of EC2 printed for #1283, were too low: the counters took the sleep of an idle CPU for kernel time (#1332).
 
@@ -310,7 +324,21 @@ thread whose wake is on its way (`info_in_flight`).
 
 `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "smp-check: log complete"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+
+### What has run on EC2
+
+All runs were in `eu-central-1` on Graviton2, with one thread on each core. The figures of each are in the issue named.
+
+| Date (2026) | Machine, CPUs | What ran | Result | Figures |
+| --- | --- | --- | --- | --- |
+| 25 December | c6gn.2xlarge, 1, 2, 4 and 8 | `smp-check --measure` | 32 of 32 tests passed on each | #1283 |
+| 25 December | c6gn.2xlarge, 8 | the one-hour storm on `OBJ` (`--obj-soak`) | passed | #786 |
+| 26 December | c6g.2xlarge, 4 | `smp-check --measure` and a 10-minute storm | passed | #1283 |
+| 26 December | c6g.large, 1 and 2 | `nginx-fast` and nginx beside Linux nginx | measured | #1283 |
+| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes, at a load above the network baseline of the type ([performance.md](performance.md#network-baseline)) | #1283 |
+
+The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and 32 run under emulation only), the web server beside Linux on 8 CPUs, a rate of message passing beside Linux, the wait for `OBJ` under a web load, and the break of the barrier of the idle switch (#786).
 
 ## What programs see of the CPUs
 

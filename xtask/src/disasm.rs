@@ -288,6 +288,57 @@ pub fn smp_order(elf: &Path, objdump: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The function that reads a `u64` from `[u8; 8]`, by which the built files show how their
+/// target treats an address the compiler cannot prove aligned (stafeto#1533).
+const ALIGN_MARKER: &str = "stafeto_align_marker";
+
+/// The loads through the argument of `ALIGN_MARKER` in the disassembly `text`; an error when it is not there.
+fn marker_loads(text: &str) -> Result<Vec<String>, String> {
+    let head = format!("<{ALIGN_MARKER}>:");
+    let mut lines = text.lines().skip_while(|l| !l.ends_with(&head));
+    if lines.next().is_none() {
+        return Err(format!("no function {ALIGN_MARKER}"));
+    }
+    Ok(lines
+        .take_while(|l| !l.ends_with(">:"))
+        .filter_map(instruction)
+        // The epilogue of the kernel, which keeps frame pointers, loads from the stack.
+        .filter(|(mnemonic, operands)| mnemonic.starts_with("ld") && operands.contains("[x0"))
+        .map(|(mnemonic, operands)| format!("{mnemonic} {operands}"))
+        .collect())
+}
+
+/// A program is built without `strict-align`: the marker is one load of a 64-bit register.
+fn check_program_marker(text: &str) -> Result<(), String> {
+    let loads = marker_loads(text)?;
+    if loads.len() == 1 && loads[0].starts_with("ldr x") {
+        return Ok(());
+    }
+    Err(format!(
+        "a program reads an unaligned u64 with more than one `ldr`: {loads:?}"
+    ))
+}
+
+/// The kernel keeps `strict-align` (its early code runs with the MMU off): the marker reads byte
+/// by byte.
+fn check_kernel_marker(text: &str) -> Result<(), String> {
+    let loads = marker_loads(text)?;
+    if loads.len() == 8 && loads.iter().all(|l| l.starts_with("ldrb ")) {
+        return Ok(());
+    }
+    Err(format!(
+        "the kernel has a load that may be unaligned: {loads:?}"
+    ))
+}
+
+pub fn program_marker(elf: &Path, objdump: &Path) -> Result<(), String> {
+    check_program_marker(&disassemble(elf, objdump)?).map_err(|e| format!("{}: {e}", elf.display()))
+}
+
+pub fn kernel_marker(elf: &Path, objdump: &Path) -> Result<(), String> {
+    check_kernel_marker(&disassemble(elf, objdump)?).map_err(|e| format!("{}: {e}", elf.display()))
+}
+
 fn disassemble(elf: &Path, objdump: &Path) -> Result<String, String> {
     let output = Command::new(objdump)
         .args(["--disassemble", "--demangle", "--no-show-raw-insn"])
@@ -690,6 +741,22 @@ pub fn report_843419(elf: &Path) -> Result<Option<String>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_align_marker_tells_a_program_from_the_kernel() {
+        let one = "0000000000200000 <stafeto_align_marker>:\n200000: \tldr\tx0, [x0]\n200004: \tret\n\n0000000000200008 <next>:\n200008: \tldrb\tw8, [x0]\n";
+        let mut bytes = "0000000000200000 <stafeto_align_marker>:\n".to_owned();
+        for i in 0..8 {
+            bytes += &format!("200000: \tldrb\tw{i}, [x0, #{i}]\n");
+        }
+        bytes += "200000: \tldp\tx29, x30, [sp], #0x10\n";
+        assert_eq!(super::check_program_marker(one), Ok(()));
+        assert_eq!(super::check_kernel_marker(&bytes), Ok(()));
+        assert!(super::check_program_marker(&bytes).is_err());
+        assert!(super::check_kernel_marker(one).is_err());
+        assert!(super::check_program_marker("0000000000200000 <other>:\n").is_err());
+        assert!(super::check_kernel_marker("0000000000200000 <other>:\n").is_err());
+    }
+
     #[test]
     fn ram_main_frame_guard_counts_every_stack_probe_iteration() {
         let small = "0000000000200000 <__rt_main>:\n200000: \tstp\tx29, x30, [sp, #-0x10]!\n200004: \tsub\tsp, sp, #0x200\n";

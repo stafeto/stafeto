@@ -42,7 +42,7 @@ The columns:
 | `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
-| `netd-switch-vpn` | 58 | 58 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-switch-vpn` | 58 | 58 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
@@ -57,7 +57,7 @@ The columns:
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
-| `wgd-data` | 44 | 44 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 5500 | 50000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
@@ -80,9 +80,10 @@ the work waits for it. The measurement of the speed on the hardware
 replaces the estimate.
 
 The VPN image runs on one CPU. All its budgets stand on CPU 0: the console driver 1.5 %, the RAM
-files 5 %, the switch of the network service 30 %, its stack thread 2 %, `wgd-data` 22 % and
+files 5 %, the switch of the network service 22 %, its stack thread 2 %, `wgd-data` 30 % and
 `wgd-shake` 11 %. The sum is 71.5 %, 74.5 % with the reserve of the CPU. The split between the
-switch and `wgd-data` is a starting value: the two together take at most 52 %.
+switch and `wgd-data` follows the instructions each takes for a packet in an emulator and waits
+for a measurement on the hardware: the two together take at most 52 %.
 
 ### The power service (`power`, level 45)
 
@@ -141,7 +142,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
 | `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
 | `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
-| `netd-stack0-vpn` | 0 | 1590560 | - | - | no deadline | 0 | - | - | 2220560 |
+| `netd-stack0-vpn` | 0 | 1430560 | - | - | no deadline | 0 | - | - | 1947560 |
 | `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
 | `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
@@ -153,8 +154,8 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
-| `wgd-data` | 0 | 2110560 | - | - | no deadline | 0 | - | - | 2839560 |
-| `wgd-shake` | 0 | 17390560 | - | - | no deadline | 0 | - | - | 27070560 |
+| `wgd-data` | 0 | 1950560 | - | - | no deadline | 0 | - | - | 2313560 |
+| `wgd-shake` | 0 | 17250560 | - | - | no deadline | 0 | - | - | 26897560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->
@@ -278,7 +279,7 @@ The gate for this table is the rank rule of `cargo xtask switch-response aligned
 
 The switch is a periodic task of the budget C = 400 us in each period T = 1 ms. Which bound its response has depends on its burst B, the most demand in any window of T (the section on bursts above): the periodic response while `2B <= C`, the burst bound while `B <= C`, and none with `B > C`. With demand above the budget (a consumer that writes into the switch's ring faster than the budget lets it take) the budget lets a user count on one thing: the switch receives a long-run foreground share C / T under continuous demand and adequate CPU supply (one window can hold more after preemption or as little as about 150 of 400 us for a thread that blocks between its steps), and beyond that only the time at the level 1 that nothing above wants. What follows for the network under a load beyond the budget: the frames are taken at the rate that share of the CPU gives and the rest waits in the ring of receiving and is dropped when it fills; the thread does not go back to `receive` while it has work, so its timer (the sweep, the next period of the consumers' share) is served after the end of the run. With a consumer that wrote four times the demand of the budget the first step of a run waited from 10 ms in a rest phase to 550 ms under load before it ended, with no step of the run itself longer than 0.2 ms of its own time. The share of the consumers inside the service was 800 us in each 1 ms, counted by the wall clock, twice the kernel budget of the switch; it follows the budget now (#877, below).
 
-Measured at the ceiling of nginx-fast (AWS c6g.medium, 2026-12-18, #969): the mean demand of the switch is 22 per cent of the CPU with large frames and 27 per cent without them (3.0 and 4.5 us an answer), and its budget runs out in most windows of ten seconds under load, in the windows of an open load at 50 per cent as well. The cause is the bursts of demand inside a millisecond and the merging of replenishments when the queue of the budget (4 entries) is full. Frames are not lost (no frame was dropped); they wait for the replenishment, a pass is delayed by up to 0.5 ms (measured). The throughput changes little (an estimate; the measurement of the section 7 of the decision is to confirm it). The budget stays 400 us in each period of 1 ms in every image, the image of the measurement included; the remedy is the work of step 6 of the parity plan (0.8 us an answer, which by the model leaves no overrun), and its gate has the count of overruns of the budget of the switch in windows of an open load at 50 per cent equal to zero. Nothing caps the demand of the wire, so the analysis has no response bound for the switch under load (the section on bursts above); the budget still protects the levels below.
+Measured at the ceiling of nginx-fast (AWS c6g.medium, 2026-12-18, #969): the mean demand of the switch is 22 per cent of the CPU with large frames and 27 per cent without them (3.0 and 4.5 us an answer), and its budget runs out in most windows of ten seconds under load, in the windows of an open load at 50 per cent as well. These loads were above the network baseline of the machine ([performance.md](performance.md#network-baseline)). The cause is the bursts of demand inside a millisecond and the merging of replenishments when the queue of the budget (4 entries) is full. Frames are not lost (no frame was dropped); they wait for the replenishment, a pass is delayed by up to 0.5 ms (measured). The throughput changes little (an estimate; the measurement of the section 7 of the decision is to confirm it). The budget stays 400 us in each period of 1 ms in every image, the image of the measurement included; the remedy is the work of step 6 of the parity plan (0.8 us an answer, which by the model leaves no overrun), and its gate has the count of overruns of the budget of the switch in windows of an open load at 50 per cent equal to zero. Nothing caps the demand of the wire, so the analysis has no response bound for the switch under load (the section on bursts above); the budget still protects the levels below.
 
 The switch gives the entries of the consumers' rings at most a share S of each millisecond, set below the kernel budget of the thread: S is `levels::consumer_share_ns`, the budget less 150 us for the wire (`levels::SWITCH_WIRE_RESERVE_NS`) and at least a quarter of the budget (250 us of 400 us; 37.5 us in the image of the frame probe); a service with no budget keeps 800 us. The service counts it by the wall time around each entry, which is never less than the thread's own time now that only `init`, the console driver and the interrupts stand above the switch.
 
@@ -292,7 +293,7 @@ Zero-copy transmit (kernel decision llq, 2026-12-18). With the queue of sending 
 
 Step bound. The step rule counts ticks under -icount and does not cover large frames: for one large frame of each kind the rest of the step (3 300), the two large frames (2 x 12 600) and the tail (3 000) make 31 500 ticks, over the margin of 18 369, and the image of the measurement takes three of each kind, 81 900 ticks of the model. No image that checks the rule has a large frame, and the constants say so (`BIG_TICKS`). The model overstates the copies by about ten times against a real processor (0.6 tick a byte under -icount, about 0.11 to 0.13 ns a byte on N1). The bound is therefore stated in bytes and in time. A step copies at most 108 180 bytes (three frames of 9 015 bytes of each kind, each copied twice); a host test of the switch pins it (`STEP_COPY_BOUND` in `routed.rs`). In time that work is 15 to 20 us with a warm cache and up to 45 us with a cold one, against the 770 us of `ring::SWITCH_STEP_BOUND_NS`. The bench image reports the mean step (6.9 us at 62 000 answers a second) and the longest step of the switch thread (`switch_max` of the line `net: cost`, 171 us with the preemption by the console lines); an AWS session of the bench marks `switch` a run by the overruns of the budget of the switch thread in the session (`net: cost o`) and by the charged time of its longest sampled pass (`net: split`, over 50 us); the wall time of the longest pass stays in the report for information (#969, decision of 2026-12-18). The division of the copy of a large frame belongs to step 6 of the parity plan.
 
-Consumer response. The bound of the section below, P + 2 R_step for a frame a consumer wrote under the conditions named there, holds with R_step the longest step, and the measurement of 2026-12-18 (AWS c6g.medium, nginx-fast at the ceiling, every 17th pass sampled) puts the work charged to the longest pass of a window at 6.6 to 21.2 us. Its wall time, up to 483 us, holds the wait at level 1 after the budget ran out and one or two preemptions. R_step as the bound of the work of a step stays within 15 to 45 us, and P + 2 R_step for a frame of a consumer holds as long as the budget is not spent (#969); nothing caps the frames of the wire, so no bound for a frame is claimed under load. The budget of the thread (400 us) and the share of the consumers (`consumer_share_ns`) bound the work a period holds as before: the share counts the wall time around each entry, a large frame included, so a consumer that sends large frames is stopped by its share like one that sends small ones. The wire's own frames have no share: a flood of large frames from the wire is taken at 8 a step (one heavy frame in the base share), and the ring of receiving fills and the device drops the rest. <!-- claim:switch-frame-wait -->
+Consumer response. The bound of the section below, P + 2 R_step for a frame a consumer wrote under the conditions named there, holds with R_step the longest step, and the measurement of 2026-12-18 (AWS c6g.medium, nginx-fast at the ceiling, every 17th pass sampled) puts the work charged to the longest pass of a window at 6.6 to 21.2 us. That load was above the network baseline of the machine ([performance.md](performance.md#network-baseline)). Its wall time, up to 483 us, holds the wait at level 1 after the budget ran out and one or two preemptions. R_step as the bound of the work of a step stays within 15 to 45 us, and P + 2 R_step for a frame of a consumer holds as long as the budget is not spent (#969); nothing caps the frames of the wire, so no bound for a frame is claimed under load. The budget of the thread (400 us) and the share of the consumers (`consumer_share_ns`) bound the work a period holds as before: the share counts the wall time around each entry, a large frame included, so a consumer that sends large frames is stopped by its share like one that sends small ones. The wire's own frames have no share: a flood of large frames from the wire is taken at 8 a step (one heavy frame in the base share), and the ring of receiving fills and the device drops the rest. <!-- claim:switch-frame-wait -->
 
 Left out, as in the rest of the page: context switches, cache refill, the interrupts of other devices and the jitter of the timer. The frames of the stack of the service stay at 1 500: a large frame for the stack is dropped and counted (`lane_oversize`).
 

@@ -364,3 +364,37 @@ fn syn_mss_and_tcp_timeout() {
     assert_eq!(t.nat.inbound(&mut p, 29, &[INNER]), Some(0));
     assert!(t.nat.inbound(&mut late, 7229, &[INNER]).is_none());
 }
+
+/// The sum by 16-bit words, one at a time: the reference of `nat::sum`.
+fn sum_by_pairs(bytes: &[u8]) -> u32 {
+    let mut total: u32 = bytes
+        .chunks(2)
+        .map(|p| u32::from(p[0]) << 8 | u32::from(p.get(1).copied().unwrap_or(0)))
+        .sum();
+    while total > 65535 {
+        total = (total & 65535) + (total >> 16);
+    }
+    total
+}
+
+#[test]
+fn the_checksum_sum_is_the_sum_of_the_16_bit_words() {
+    let mut mixed = [0; 1504];
+    let mut x = 0x1234_5678u32;
+    for b in &mut mixed {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        *b = (x >> 16) as u8;
+    }
+    for bytes in [mixed, [0xff; 1504], [0; 1504]] {
+        for start in 0..4 {
+            for len in 0..=1500 {
+                let part = &bytes[start..start + len];
+                assert_eq!(
+                    crate::nat::sum(part),
+                    sum_by_pairs(part),
+                    "start {start} len {len}"
+                );
+            }
+        }
+    }
+}
