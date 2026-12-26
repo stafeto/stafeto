@@ -614,6 +614,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("service tests GICv3", 3),
     ("bad tables", 1),
     ("kernel tests 512M", 1),
+    ("kernel tests 512M trace", 1),
     ("kernel tests 2G", 1),
     ("kernel tests GICv3", 1),
     ("kernel tests EL2", 1),
