@@ -85,6 +85,13 @@ const SEAL_MARGIN_MS: u64 = 30_000;
 /// the ceiling fails at 600 s of waiting after the commit.
 const SEAL_CEILING: Duration = Duration::from_secs(600);
 
+/// `layer-load sealed` waits this long for the seal once the client asked for it, and then counts
+/// the layer as not sealed.
+const SEALED_WITHIN: Duration = Duration::from_secs(300);
+
+/// The longest seal of a sound run of `layer-load sealed`, in ms.
+const SEAL_LIMIT_MS: u64 = 300_000;
+
 /// The share of CPU 1 the budget of the hasher gives, in parts per million (from the table of levels).
 pub fn hasher_share_ppm() -> u64 {
     let b = levels::LAYERD_HASHER.budget();
@@ -623,7 +630,12 @@ fn boot_of(
         efi::make_disk(&loader, &artifacts, &esp)?;
     }
     let volume = dir.join("data-volume.raw");
-    crate::data_image::make_layer_steps_volume(&volume, crate::data_image::DEFAULT_SIZE)?;
+    let make = if sealed {
+        crate::data_image::make_layer_sealed_volume
+    } else {
+        crate::data_image::make_layer_steps_volume
+    };
+    make(&volume, crate::data_image::DEFAULT_SIZE)?;
     let mut cmd = efi::command(
         &MACHINE,
         &firmware,
@@ -652,11 +664,12 @@ fn boot_of(
                 .map(drop)
         };
         if sealed {
-            return wait(
-                &mut run,
-                "layer-load: sealed done",
-                BOOT_WITHIN + SEAL_CEILING,
-            );
+            wait(&mut run, "layer-names: sealed 2 sent at ", BOOT_WITHIN)?;
+            // A seal that does not come is a result of the measurement, told from the lines.
+            return match wait(&mut run, "layer-load: sealed done", SEALED_WITHIN) {
+                Err(e) if !e.starts_with("timed out") => Err(e),
+                _ => Ok(()),
+            };
         }
         wait(&mut run, "layer-load: quiet begin", BOOT_WITHIN)?;
         wait(&mut run, "layer-load: quiet end", STEP_WITHIN)?;
@@ -854,12 +867,20 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// `layer-load sealed [FEATURE]`: a measurement, no check of ci. One CPU, twelve programs that
-/// write and a client that waits for the seal of a layer: the time from the reply of FREEZE to the
-/// seal is told. FEATURE is a feature of `layerd` (`break-layerd-sealed-unlent`).
-fn sealed_wait(feature: Option<&str>) -> Result<(), String> {
-    let fault = feature.map(|f| ("layerd", &*Box::leak(f.to_owned().into_boxed_str())));
-    let (lines, seconds) = boot_of(fault, true)?;
+/// What the console of `layer-load sealed` says.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Sealed {
+    /// From the reply of FREEZE to the seal, in ms; None with no seal.
+    pub seal_ms: Option<u64>,
+    /// The writes a program was answered EIO.
+    pub io_errors: u64,
+    /// The writes and calls a program was answered ENOSPC.
+    pub no_space: u64,
+    /// The longest run of refusals the service told (`probe-waits`; runs from 1 s), in ms.
+    pub longest_run_ms: u64,
+}
+
+pub fn read_sealed(lines: &[String]) -> Sealed {
     let at = |series: &str, what: &str| {
         lines
             .iter()
@@ -867,20 +888,99 @@ fn sealed_wait(feature: Option<&str>) -> Result<(), String> {
             .filter_map(|l| number_after(l, &format!(" {what} at ")))
             .next_back()
     };
-    let replied = at("freeze sealed-1", "replied");
-    let ended = at("sealed 2", "ended");
     let sealed = lines
         .iter()
         .any(|l| l.contains("layer-names: sealed ok number=2 "));
-    let (Some(replied), Some(ended), true) = (replied, ended, sealed) else {
-        return Err("layer-load sealed: the freeze was not answered and sealed".into());
+    let count = |what: &str| {
+        lines
+            .iter()
+            .map(|l| l.matches(what).count() as u64)
+            .sum::<u64>()
     };
+    Sealed {
+        seal_ms: match (
+            at("freeze sealed-1", "replied"),
+            at("sealed 2", "ended"),
+            sealed,
+        ) {
+            (Some(replied), Some(ended), true) => Some(ended.saturating_sub(replied)),
+            _ => None,
+        },
+        io_errors: count("I/O error"),
+        no_space: count("No space left"),
+        longest_run_ms: lines
+            .iter()
+            .filter_map(|l| number_after(l, "a run of refusals of "))
+            .max()
+            .unwrap_or(0),
+    }
+}
+
+/// The longest run of refusals a sound run has: half of the window of 6.2 s of a program.
+const RUN_LIMIT_MS: u64 = 3_000;
+
+impl Sealed {
+    /// What a sound run may not show, each in its own words.
+    pub fn failures(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.no_space != 0 {
+            out.push(format!(
+                "sealed: the volume ran out of room ({} times)",
+                self.no_space
+            ));
+        }
+        if self.io_errors != 0 {
+            out.push(format!(
+                "sealed: a program got an I/O error ({} times)",
+                self.io_errors
+            ));
+        }
+        if self.longest_run_ms > RUN_LIMIT_MS {
+            out.push(format!(
+                "sealed: a run of refusals of {} ms is over {RUN_LIMIT_MS} ms",
+                self.longest_run_ms
+            ));
+        }
+        match self.seal_ms {
+            None => out.push(format!(
+                "sealed: the layer was not sealed within {} s",
+                SEALED_WITHIN.as_secs()
+            )),
+            Some(ms) if ms > SEAL_LIMIT_MS => out.push(format!(
+                "sealed: the seal took {ms} ms, over {SEAL_LIMIT_MS} ms"
+            )),
+            Some(_) => {}
+        }
+        out
+    }
+}
+
+/// `layer-load sealed [FEATURE]`: no check of ci. One CPU, twelve programs that write and a client
+/// that waits for the seal of a layer: the time from the reply of FREEZE to the seal is told, and
+/// the run fails on an error a program got, a run of refusals over `RUN_LIMIT_MS` or a seal over
+/// `SEAL_LIMIT_MS`. FEATURE is a feature of `layerd` (`break-layerd-sealed-unlent`,
+/// `break-layerd-beat-drops-lend`).
+fn sealed_wait(feature: Option<&str>) -> Result<(), String> {
+    let fault = feature.map(|f| ("layerd", &*Box::leak(f.to_owned().into_boxed_str())));
+    let (lines, seconds) = boot_of(fault, true)?;
+    let read = read_sealed(&lines);
+    let tag = feature.unwrap_or("sound");
     println!(
-        "layer-load sealed ({}) on 1 CPU: sealed {} ms after the reply of FREEZE, in {seconds} s",
-        feature.unwrap_or("sound"),
-        ended.saturating_sub(replied)
+        "layer-load sealed ({tag}) on 1 CPU: {}, longest run of refusals {} ms, {} I/O errors, {} times no space, in {seconds} s",
+        read.seal_ms.map_or("not sealed".to_owned(), |ms| format!(
+            "sealed {ms} ms after the reply of FREEZE"
+        )),
+        read.longest_run_ms,
+        read.io_errors,
+        read.no_space
     );
-    Ok(())
+    match read.failures() {
+        failures if failures.is_empty() => Ok(()),
+        failures => Err(format!(
+            "layer-load sealed ({tag}): {}",
+            failures.join("; ")
+        )),
+    }
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
@@ -897,6 +997,42 @@ pub fn command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `layer-load sealed`: what the console says, and what fails a run.
+    #[test]
+    fn the_measure_of_the_sealed_wait_names_each_failure() {
+        let run = |run_ms: u64, extra: &[&str]| {
+            let mut lines = vec![
+                "layer-names: freeze sealed-1 replied at 100 ms of uptime".to_owned(),
+                format!("layerd: probe-waits: a run of refusals of {run_ms} ms (late 0 ms)"),
+                "layer-names: sealed ok number=2 root=a chain=b".to_owned(),
+                "layer-names: sealed 2 ended at 40100 ms of uptime, 0 STARTING answers".to_owned(),
+            ];
+            lines.extend(extra.iter().map(|l| (*l).to_owned()));
+            read_sealed(&lines)
+        };
+        assert_eq!(run(3_000, &[]).failures(), Vec::<String>::new());
+        assert_eq!(run(3_000, &[]).seal_ms, Some(40_000));
+        let bad = run(
+            3_001,
+            &[
+                "w: can't create /c5/w1: I/O errorw: can't create /c5/w2: I/O error",
+                "mv: No space left on device",
+            ],
+        );
+        assert_eq!(
+            bad.failures(),
+            [
+                "sealed: the volume ran out of room (1 times)",
+                "sealed: a program got an I/O error (2 times)",
+                "sealed: a run of refusals of 3001 ms is over 3000 ms",
+            ]
+        );
+        assert_eq!(
+            read_sealed(&[]).failures(),
+            ["sealed: the layer was not sealed within 300 s"]
+        );
+    }
 
     /// The part with writers: the lines of a sound run, and what each bound and each missing
     /// piece says.
