@@ -5492,6 +5492,12 @@ fn lazy_caught(why: &str, test: &str, words: &[&str]) -> bool {
         .any(|words| why.contains(&format!("(\"{test}\", \"{words}")))
 }
 
+/// Whether `why` is the verdict on a build with the EL0 tests alone in which every one of them
+/// passed: the verdict then misses the last test of the other image.
+fn every_el0_test_passed(why: &str) -> bool {
+    why.starts_with(&format!("{CALLS_LAST_TEST} did not pass"))
+}
+
 fn lazy_kernel() -> Result<(), String> {
     for (variant, test, words) in [
         (
@@ -5545,6 +5551,9 @@ fn lazy_kernel() -> Result<(), String> {
             "lazy_touches_race_mem_unmap_on_another_cpu",
             &["a page has a frame it should not have"],
         ),
+        // On chance: a touch has to fall between two portions of a mem_protect, while the
+        // entry is still protecting. 2 boots of 60 on a Mac with other guests passed every
+        // test, so this row has up to three boots.
         (
             Variant::TestLazyStaleAccess,
             "lazy_touches_race_mem_protect_on_another_cpu",
@@ -5579,12 +5588,29 @@ fn lazy_kernel() -> Result<(), String> {
             &["a touch resolved where the table did not fit"],
         ),
     ] {
-        match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
-            Err(why) if lazy_caught(&why, test, words) => {
-                println!("lazy-kernel: the break is caught by {test}");
+        let boots = if matches!(variant, Variant::TestLazyStaleAccess) {
+            3
+        } else {
+            1
+        };
+        for boot in 1..=boots {
+            match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
+                Err(why) if lazy_caught(&why, test, words) => {
+                    println!("lazy-kernel: the break is caught by {test} (boot {boot} of {boots})");
+                    break;
+                }
+                Err(why) if every_el0_test_passed(&why) && boot < boots => {
+                    println!(
+                        "lazy-kernel: every test passed with the break of {test} \
+                         (boot {boot} of {boots}), one more boot"
+                    );
+                }
+                Err(why) if every_el0_test_passed(&why) => {
+                    return Err(format!("the break passed the kernel tests ({test})"));
+                }
+                Err(why) => return Err(format!("the break failed another way: {why}")),
+                Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
             }
-            Err(why) => return Err(format!("the break failed another way: {why}")),
-            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
     // A touch that meets the ended process and takes the path of a fault of the
@@ -21053,7 +21079,18 @@ mod tests;
 
 #[cfg(test)]
 mod lazy_break_tests {
-    use super::lazy_caught;
+    use super::{CALLS_LAST_TEST, EL0_LAST_TEST, every_el0_test_passed, lazy_caught};
+
+    #[test]
+    fn only_a_boot_with_every_el0_test_passed_is_booted_again() {
+        let passed = format!("{CALLS_LAST_TEST} did not pass: an image of the tests did not run");
+        assert!(every_el0_test_passed(&passed));
+        let cut = format!("{EL0_LAST_TEST} did not pass: an image of the tests did not run");
+        assert!(!every_el0_test_passed(&cut));
+        assert!(!every_el0_test_passed(
+            r#"1 test(s) failed: [("a_test", "words")]"#
+        ));
+    }
 
     #[test]
     fn a_lazy_break_is_caught_by_its_test_with_its_words() {
