@@ -487,6 +487,9 @@ struct Admin {
     deadline: u64,
     stats_at: u64,
     stats_count: u32,
+    /// The waits at the consumers' rings the last line said, and when the next line may come.
+    waits_said: [u32; 3],
+    waits_at: u64,
     /// The bindings of the two vectors, which the switch thread owns for the
     /// life of the service: the statistics read the closes of the gate of
     /// LPIs from them.
@@ -646,8 +649,25 @@ impl Admin {
             closes[0],
             closes[1],
         );
+        self.say_waits(now);
         #[cfg(feature = "profile")]
         say_cost();
+    }
+
+    /// The counts of the consumers' rings, at most once a minute and only when they changed:
+    /// frames of the wire a full ring of receiving refused, and the passes that left a frame in
+    /// a ring of sending for the next period and for the queue of sending.
+    fn say_waits(&mut self, now: u64) {
+        let st = &crate::switch::INNER.stats;
+        let counts =
+            [&st.rx_full, &st.budget_waits, &st.cap_waits].map(|c| c.load(Ordering::Relaxed));
+        if now < self.waits_at || counts == self.waits_said {
+            return;
+        }
+        self.waits_said = counts;
+        self.waits_at = now + 60_000_000_000;
+        let [rx_full, period, queue] = counts;
+        rt::println!("net: ring waits rx_full {rx_full} period {period} queue {queue}");
     }
 
     /// The admin thread's loop: a step on the timer or on a notification, for the life of
@@ -1131,6 +1151,8 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         deadline: 0,
         stats_at: time::ticks_to_ns(time::now()),
         stats_count: 0,
+        waits_said: [0; 3],
+        waits_at: 0,
         bindings,
         #[cfg(feature = "ena-break-aenq")]
         broken: true,
