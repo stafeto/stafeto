@@ -652,6 +652,8 @@ Over SSH, the server asks the silent client three times, 15 seconds apart, then 
 
 A serial line has nobody to notice the cut. `gdbstub` keeps the console: for as long as the program runs, and up to the idle limit once it stands. Start gdb again on the same line. With `cargo xtask debug --serial` there is nothing else to do; with bare gdb, give `set remote interrupt-on-connect on` before `target remote`, which stops a program that was running. `detach` then gives the console back.
 
+After a `detach` from a program that `gdbstub -- PROGRAM` started, `gdbstub` stays in the foreground of the console until the program closes its output. Ctrl-Z and `bg` give the shell back. Ctrl-C ends `gdbstub` and with it the program's output: the program's next write ends it.
+
 ### `cargo xtask debug`
 
 One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
@@ -665,7 +667,7 @@ cargo xtask debug --serial 127.0.0.1:4000                      # a serial line t
 
 Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
 
-gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
+gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
 
 ## Time stamps of the kernel
 

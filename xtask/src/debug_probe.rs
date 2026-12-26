@@ -997,6 +997,19 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     )?;
     println!("debug-probe: a line lost before the first continue ends the program, after it not");
 
+    // A write to the line fails before its end has been read: the reader of
+    // `gdbstub`'s output goes and the input stays open. The program prints
+    // on to its end.
+    said(
+        client,
+        key,
+        "rm -f /tmp/alive; (printf '$vCont;c#a8'; sleep 20) | doas gdbstub -- sh -c \
+         'i=0; while [ $i -lt 8 ]; do echo $i; echo $i >/tmp/alive; sleep 1; i=$((i+1)); done' \
+         2>/dev/null | head -c 20 >/dev/null; grep -qx 7 /tmp/alive",
+    )?;
+    no_gdbstub(client, key)?;
+    println!("debug-probe: a program that prints goes on after its debugger's line breaks");
+
     // The idle limit is a lost line too: before the first resume the program
     // is ended, after it the program runs on, and `gdbstub` says which.
     for (name, resume, said_is) in [
