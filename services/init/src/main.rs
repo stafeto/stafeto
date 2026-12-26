@@ -69,6 +69,16 @@ const SESSIONS: usize = 2 * MAX_RECORDS;
 /// Init's code for a table it refuses.
 const REFUSED: u64 = 2;
 
+/// The marker of `xtask`'s check of the built programs (`disasm::program_marker`).
+#[unsafe(no_mangle)]
+#[inline(never)]
+extern "C" fn stafeto_align_marker(bytes: &[u8; 8]) -> u64 {
+    u64::from_le_bytes(*bytes)
+}
+
+#[used]
+static KEEP_ALIGN_MARKER: extern "C" fn(&[u8; 8]) -> u64 = stafeto_align_marker;
+
 fn main(_: u64) -> u64 {
     let entry = rt::time::now();
     let init = rt::init_handles().expect("init's first handles come once");

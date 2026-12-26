@@ -135,7 +135,7 @@ Out of its reach: a hang before the first call; every CPU stuck with interrupts 
 
 ### Who arms it
 
-Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
+Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. Init's worker thread, which loads, kills and tears down the services, is not covered: with a worker that hangs the main loop goes on feeding, and the machine stays up with no service started or ended (stafeto#1537). The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
 
 An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
 
@@ -525,7 +525,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/stafeto          # once, when you have no key fo
 cargo xtask debug-run --key ~/.ssh/stafeto.pub   # build the image and boot it in QEMU
 ```
 
-`debug-run` builds everything the image needs, on a fresh checkout too, and boots it with the console in your terminal (Ctrl-A X quits) and SSH of the guest on port 2222 of your machine (`--ssh PORT` names another). `cargo xtask debug-image --key FILE` builds the same image, `target/boot-debug.img`, and stops there.
+`debug-run` builds everything the image needs, on a fresh checkout too, and boots it with the console in your terminal (Ctrl-A X quits; the first build downloads the sources of the programs and takes far longer than the next ones) and SSH of the guest on port 2222 of your machine (`--ssh PORT` names another). `cargo xtask debug-image --key FILE` builds the same image, `target/boot-debug.img`, and stops there.
 
 SSH lets in the key of `--key` alone, into the account `user`, which may use `doas`. The command line of QEMU carries no key: it is part of the image, so build again for another one. Without `--key` nobody gets in over SSH. The guest makes its host key at each boot; keep it out of your list of known hosts, for example with these lines in `~/.ssh/config`:
 
@@ -537,7 +537,10 @@ Host stafeto
   IdentityFile ~/.ssh/stafeto
   StrictHostKeyChecking no
   UserKnownHostsFile /dev/null
+  LogLevel ERROR
 ```
+
+Without the last line every `ssh`, also the one inside gdb, warns that it added the host to the list of known hosts.
 
 `ssh stafeto` then opens a shell, and `ps` there lists the programs with their PIDs.
 
@@ -557,7 +560,7 @@ SSH and the gdb commands are those below, with the address of the board and port
 
 ### gdb over SSH
 
-gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multiarch` on Debian and Ubuntu.
+gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multiarch` on Debian and Ubuntu, `aarch64-elf-gdb` of Homebrew on macOS (`brew install aarch64-elf-gdb`; write that name where this page writes `gdb`).
 
 ```
 (gdb) set remotetimeout 60
@@ -569,9 +572,21 @@ gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multia
 
 A thread that waits in a system call (a `sleep`, a shell that waits for its command) shows its registers as they were at the call. gdb cannot write them: `set $pc = ...` answers `remote failure reply '01'`. `stepi`, `next` and `step` of such a thread return when the call does; Ctrl-C gets the prompt back. To step or to write a register, set a breakpoint, `continue` and do it there.
 
-`file` names the file with symbols of the program that runs, under `target/libc-so/programs`; the commands of BusyBox (`sh`, `sleep`, `ls`) are all in `busybox-utils`. `add-symbol-file` adds `libc.so`, which is linked at the address it runs at. `set sysroot` keeps gdb from reading a file of your machine that has the path of the program in the guest. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
+`file` names the file with symbols of the program that runs, under `target/libc-so/programs`; the commands of BusyBox (`sh`, `sleep`, `ls`) are all in `busybox-utils`. `add-symbol-file` adds `libc.so`, which is linked at the address it runs at, and asks `(y or n)` first. `set sysroot` keeps gdb from reading a file of your machine that has the path of the program in the guest. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
 
-Refused: an account that is not the superuser; `gdbstub` itself, its parents and its process group; a program that init started; a program that already has a debugger; a fifth session.
+Refused: an account that is not the superuser; `gdbstub` itself, its parents and its process group; a program that init started; a program that already has a debugger; a fifth session. gdb shows the line of `gdbstub` or of `ssh`, then `Remote connection closed`:
+
+| line before `Remote connection closed` | cause |
+|---|---|
+| `gdbstub: not permitted: ...` | `doas` is missing, or one of the programs above |
+| `gdbstub: no such process` | no program has that PID, or init started it |
+| `gdbstub: the program has a debugger already` | a second debugger on one program |
+| `user@127.0.0.1: Permission denied (publickey).` | the image holds another key; SSH takes no password |
+| `Connection closed by ...` or `Connection reset by peer` | several logins at once (below) |
+
+The SSH server holds two connections of one address that have not logged in yet (`MAX_UNAUTH_PER_IP` in `tools/dropbear/localoptions.h`), so start a second debugger once the first has attached, or build the image with a higher limit.
+
+A fault stops gdb twice, at the fault and again before the program ends by the signal: type `continue` twice to end it. A signal from another program that ends it stops gdb once, before the end. `kill` of gdb answers `Can't kill process` for a program that was attached to: `detach`, then `doas kill PID` in the guest. `p/x $v0` prints a vector register as one 128-bit number, and `info registers vector` shows all of them.
 
 A program that calls `exec` while it is debugged looks to gdb like the end of the old process: gdb reports that it was terminated with SIGKILL, the session is over, and the new image runs on under the same PID. A new session attaches to it.
 
@@ -684,7 +699,7 @@ cargo xtask debug --serial 127.0.0.1:4000                      # a serial line t
 
 Before gdb starts, the command asks the stub for the name of the program, looks among the built programs (`target/libc-so/programs` and `target/aarch64-unknown-none/release`) for the files of that name and takes the one whose code is the code in the program's memory. For any other file, name it with `--exe`. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. A command of BusyBox is looked for in the files of BusyBox. `--exe ELF` names the file, which is checked the same way. A dynamic program gets `libc.so` added as well.
 
-gdb is `STAFETO_GDB`, or else `gdb-multiarch`, or else `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
+gdb is `STAFETO_GDB`, or else `gdb-multiarch`, `aarch64-elf-gdb` or `gdb`, the first that runs. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command. After a `detach` from a program that the stub started, the command can take 10 seconds to return, the time it waits for the line to close.
 
 ## Time stamps of the kernel
 

@@ -1271,6 +1271,17 @@ fn volume_of(path: &Abs) -> Result<crate::data::Vol, i32> {
     crate::data::route(crate::names::AT_FDCWD, path.bytes())?.ok_or(EIO)
 }
 
+/// The record of `stat` from the reply of the layer service. A frame of its own: the path to a
+/// redirect stays within the stack of `posix_spawn` (`cargo xtask start-stack`).
+#[inline(never)]
+fn stat_reply(reply: &[u8], trailing_slash: bool) -> Result<proto_fs::NodeInfo, i32> {
+    let info = n::read_info(reply).map_err(|_| EIO)?;
+    if trailing_slash && info.kind != 1 {
+        return Err(ENOTDIR);
+    }
+    Ok(pure::stamp(info))
+}
+
 /// stat of a path of the root. A name of a layer of the user is answered by the service with the
 /// attributes the data file service keeps; a lower name by the file service, the links followed
 /// as `follow` says. The device is the root's.
@@ -1280,13 +1291,7 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
         match ask(at, |a, w| {
             n::write_stat(flags, a.bytes(), w).map_err(write_failed)
         })? {
-            Answered::Done(got) => {
-                let info = n::read_info(got.raw.bytes()).map_err(|_| EIO)?;
-                if at.trailing_slash && info.kind != 1 {
-                    return Err(ENOTDIR.into());
-                }
-                Ok(pure::stamp(info))
-            }
+            Answered::Done(got) => Ok(stat_reply(got.raw.bytes(), at.trailing_slash)?),
             Answered::Redirect { target, path } => {
                 let flags = if follow {
                     0
