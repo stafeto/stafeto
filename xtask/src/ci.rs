@@ -531,6 +531,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
+    ("gles-probe teardown-trace", 60),
     ("deqp-smoke", 251),
     ("posix-files", 52),
     ("posix-files steps", 62),
