@@ -3865,6 +3865,10 @@ commands:
             attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
+  debug-image [--key FILE]  build the debug image (boot-debug.img), SSH for the public key in FILE
+  debug-run [--key FILE] [--ssh PORT] [--serial PORT]
+            boot the debug image in QEMU: SSH on PORT (2222), the console here
+            or on a TCP port as a serial line
   debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
@@ -4708,7 +4712,8 @@ fn main() {
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
-        Some("debug-image") => debug_image::command(),
+        Some("debug-image") => debug_image::command(&args[1..]),
+        Some("debug-run") => debug_image::run(&args[1..]),
         Some("debug-probe") => debug_probe::command(&args[1..]),
         Some("debug-serial") => debug_serial::command(),
         Some("debug") => debug_command::command(&args[1..]),

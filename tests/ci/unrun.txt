@@ -20,6 +20,7 @@ command data-image
 command data-save
 command debug
 command debug-image
+command debug-run
 command desk
 command doom
 command efi-fixtures
