@@ -21280,7 +21280,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted,break-gdb-output-late,break-gdbstub-output-dropped",
         "--",
         "-D",
         "warnings",

@@ -3,6 +3,7 @@
 
 //! [`Kernel`] over the calls of a debug session.
 
+use crate::output::Pipe;
 use crate::{Kernel, PAGE};
 use abi::{
     DEBUG_COPIES, DEBUG_MEM_PATCH, DEBUG_MEM_READ, DEBUG_MEM_UNPATCH, DEBUG_MEM_WRITE,
@@ -20,6 +21,8 @@ pub struct Calls {
     copies: *mut [u8; PAGE as usize],
     /// The program the stub started, which it may end.
     pub started: Option<i32>,
+    /// The pipe the started program writes its output to.
+    pub pipe: Option<Pipe>,
 }
 
 impl Calls {
@@ -32,6 +35,7 @@ impl Calls {
             session,
             copies: copies.cast(),
             started: None,
+            pipe: None,
         }
     }
 
@@ -103,6 +107,10 @@ impl Kernel for Calls {
 
     fn stop(&mut self) -> Result<(), Error> {
         sys::debug_stop(&self.session)
+    }
+
+    fn output(&mut self, into: &mut [u8]) -> Option<usize> {
+        self.pipe.as_mut()?.take(into)
     }
 
     fn kill(&mut self) -> Result<(), Error> {
