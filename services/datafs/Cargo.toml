@@ -28,6 +28,10 @@ count = []
 # (`readcost.rs`, with `count`).
 read-cost = ["count", "datafs/read-cost"]
 crash = []
+# The deliberate break of STATS (`cargo xtask net-cwrelay`): the bytes written are not counted.
+break-datafs-stats-writes = ["datafs/break-datafs-stats-writes"]
+# The same for STATS through a job of the worker.
+break-iostats-walk = ["datafs/break-iostats-walk"]
 # Each read of the disk waits on a timer until 600 us after the request went out (`cargo xtask nginx-probe
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
 # `count`, the line of the counters also says the cache hits and the CPU the worker used.

@@ -20250,6 +20250,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
+    "datafsd/break-datafs-stats-writes",
+    "datafsd/break-iostats-walk",
     "datafsd/probe-disk-delay",
     "datafsd/break-datafs-flush-each",
     "datafsd/break-datafs-stop-ignored",

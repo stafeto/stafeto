@@ -35,6 +35,10 @@ model = []
 # `break-datafs-trust-prog`: a program that is not read back marks its block as held by the read cache without
 # copying the bytes in.
 break-datafs-sync = []
+# `break-datafs-stats-writes`: the bytes written stay out of the figures of STATS.
+break-datafs-stats-writes = []
+# `break-iostats-walk`: STATS goes through a job of the worker and waits for it.
+break-iostats-walk = []
 break-datafs-consistent = []
 break-datafs-busy = []
 break-datafs-gpt-order = []

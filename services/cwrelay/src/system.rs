@@ -3,7 +3,7 @@
 
 //! The figures of the system for one report (#1274), from what the program holds already: the
 //! kernel's call that needs no handle (CPU time), the list of the process service (processes,
-//! threads, the pool of memory) and STATS of the network service. Of the list only the sums stay:
+//! threads, the pool of memory), STATS of the network service and of the data file service. Of the list only the sums stay:
 //! the names, numbers and users of processes are dropped as each record is read and reach no
 //! log and no metric. A source that does not answer leaves its figures out of the report and
 //! is counted; no service waits for the reporter.
@@ -12,7 +12,7 @@ use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
 use otlp_metrics::{
     CPUS, Connections, Cpu, Memory, Net, Now, Processes, Resource, Said, Service, Snapshot, State,
-    names,
+    Volume, names,
 };
 
 /// The body of one report.
@@ -158,6 +158,27 @@ fn services(s: &mut Snapshot) -> bool {
     true
 }
 
+/// STATS of the data file service; false when it did not answer, or has a disk and no volume.
+fn volume(s: &mut Snapshot) -> bool {
+    let stats = match crate::volume::stats() {
+        Ok(Some(stats)) => stats,
+        // No data file service in this system.
+        Ok(None) => return true,
+        Err(()) => return false,
+    };
+    s.volume = stats.mounted.then_some(Volume {
+        start_ns: stats.start_ns,
+        read_bytes: stats.read_bytes,
+        write_bytes: stats.write_bytes,
+        read_operations: stats.read_operations,
+        write_operations: stats.write_operations,
+        space: stats
+            .space
+            .then_some([stats.used, stats.free, stats.reserved]),
+    });
+    stats.mounted || !stats.disk
+}
+
 /// Collects the figures and writes the request: `own` is the reporter's counters but the last,
 /// `source_errors`, which this side keeps; `unix_ns` the calendar time now.
 #[unsafe(no_mangle)]
@@ -173,7 +194,7 @@ extern "C" fn relay_metrics(
     let began = rt::time::now();
     kept.snapshot = Snapshot::NEW;
     let s = &mut kept.snapshot;
-    for answered in [cpus(s), processes(s), network(s), services(s)] {
+    for answered in [cpus(s), processes(s), network(s), services(s), volume(s)] {
         kept.source_errors += u64::from(!answered);
     }
     let ended = rt::time::now();

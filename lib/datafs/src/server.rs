@@ -1625,7 +1625,8 @@ impl Server {
                 self.keep_read_only(&path[..n])
             }
             // The wait for the end of a walk is the request thread's (it brings a handle).
-            Method::Wait => Err(p::code(p::INVALID)),
+            // The request thread answers STATS with no job.
+            Method::Wait | Method::Stats => Err(p::code(p::INVALID)),
             Method::ReadWrite => {
                 // The deliberate break `break-datafs-read-write-ignored` answers 0 and keeps the
                 // path.
