@@ -644,13 +644,130 @@ unsafe fn settle_loan(k: &mut Locked<'_>, t: NonNull<Thread>) {
     }
 }
 
+/// The queued sender that is named to pay for `t`, with what it waits
+/// through: the thread on the number `set_payer` left, while it still waits
+/// in `send` into the channel `t`'s token stands for, the notification's
+/// channel itself or the one whose last request `t` holds. A sender that
+/// waits keeps its channel, so the token is compared and never followed. A
+/// number that names another thread by now waits somewhere else, or not at
+/// all, and no budget of an unrelated process is charged.
+///
+/// # Safety
+/// `t` is alive; `k` is the locked scheduler.
+unsafe fn live_payer(k: &Locked<'_>, t: NonNull<Thread>) -> Option<(NonNull<Thread>, Via)> {
+    // SAFETY: the caller's promise; a taken number names a live thread, and
+    // the wait of a sender holds its channel.
+    unsafe {
+        let token = (*t.as_ptr()).boost_token;
+        if token == 0 {
+            return None;
+        }
+        let sender = thread::payer(t).and_then(|n| k.tokens.thread(n))?;
+        let Some(Wait::Send(via)) = (*sender.as_ptr()).waits else {
+            return None;
+        };
+        let named = if is_notice(token) {
+            notice_token(via.channel()) == token
+        } else {
+            (*via.channel().as_ptr()).token == token
+        };
+        (sender != t && named).then_some((sender, via))
+    }
+}
+
+/// The level a queued sender or a client left with `t` is looked at again,
+/// at the replenishment of `t`'s budget: it stays while somebody is named to
+/// pay for it, the client of the request `t` holds or a queued sender
+/// (`live_payer`). With a sender, the level becomes that of the head request
+/// of its channel, whose sender takes the payment over, or the sender's own
+/// when the head is a notification. With neither, the level goes and so do
+/// the ticks lent for it, so a level nobody pays for lasts one period at
+/// most. Two cases drop a level that a sender still waits behind, until the
+/// next event of the queue: the client of a request ended and the senders
+/// left had queued before the request was accepted, or a notification stands
+/// at the head when the payer goes. O(1).
+///
+/// # Safety
+/// `t` is alive and of this CPU; `k` is the locked scheduler, under OBJ.
+pub unsafe fn review_level(k: &mut Locked<'_>, t: NonNull<Thread>, now: u64) {
+    // SAFETY: the caller's promise; a client whose token is taken is alive,
+    // and so is the sender of a queued request.
+    unsafe {
+        if t.as_ref().sched.client() == 0 || cfg!(feature = "break-replenish-keeps-level") {
+            return;
+        }
+        let token = (*t.as_ptr()).boost_token;
+        if token != 0
+            && !is_notice(token)
+            && k.tokens.check(token).is_ok_and(|client| {
+                (*client.as_ptr()).waits == Some(Wait::Reply(t.as_ref().process()))
+            })
+        {
+            return;
+        }
+        let mut level = 0;
+        if let Some((sender, via)) = live_payer(k, t) {
+            level = sender.as_ref().priority();
+            let q = queue(via.channel(), k.s);
+            if !q.has_receivers()
+                && let Some(top) = q.top()
+                && let Some(slot) = q.head()
+                && let Owner::Thread(head) = (*slot.as_ptr()).owner()
+            {
+                level = top;
+                thread::set_payer(t, head);
+            }
+        }
+        k.s.review(t, level, ceiling(t), now);
+    }
+}
+
+/// The sender `t` left the queue of `c`: when it was the one named to pay for
+/// the holder of `c`, the sender of the request now at the head takes its
+/// place, or nobody.
+///
+/// # Safety
+/// `c` is alive, `t` holds its number; `k` is the locked scheduler, under OBJ.
+unsafe fn pass_payer(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>) {
+    // SAFETY: the caller's promise; a taken number names a live thread, and
+    // the sender of a queued request waits.
+    unsafe {
+        if cfg!(feature = "break-payer-not-passed") {
+            return;
+        }
+        let (token, number) = ((*c.as_ptr()).token, (*c.as_ptr()).server);
+        let Some(holder) = u16::try_from(number).ok().and_then(|n| k.tokens.thread(n)) else {
+            return;
+        };
+        // A thread that waits for a reply uses the word for the thread that
+        // serves it (`served_by`).
+        if token == 0
+            || (*holder.as_ptr()).boost_token != token
+            || matches!((*holder.as_ptr()).waits, Some(Wait::Reply(_)))
+            || thread::payer(holder) != Some(thread::index(t))
+        {
+            return;
+        }
+        let q = queue(c, k.s);
+        if !q.has_receivers()
+            && let Some(slot) = q.head()
+            && let Owner::Thread(next) = (*slot.as_ptr()).owner()
+        {
+            thread::set_payer(holder, next);
+        } else {
+            thread::clear_payer(holder);
+        }
+    }
+}
+
 /// `lent` ticks that `t` ran in the background for the client its boost
-/// names are the debt of that client: of the sender that raised `t` for a
-/// notification it holds (`hold_notice`), or of the client of the request
-/// whose token the boost carries. Nobody pays a boost that came from neither
-/// (a notification no sender lifted for, a client that ended, a client with
-/// no budget): the time is S_srv for a request that outlived its client, at
-/// most one step S_n for a notification. O(1).
+/// names are the debt of that client: of the client of the request whose
+/// token the boost carries, or of the queued sender named for it
+/// (`live_payer`), for a notification `t` holds (`hold_notice`) or a request
+/// whose client ended. Nobody pays a boost that came from neither (a
+/// notification no sender lifted for, a client that ended with no sender
+/// named, a client with no budget): the time is S_srv for a request that
+/// outlived its client, at most one step S_n for a notification. O(1).
 ///
 /// # Safety
 /// `t` is alive, with no stint open (`take_loan` or `unbind_budget` closed
@@ -665,29 +782,16 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64) {
         if token == 0 || lent == 0 {
             return;
         }
-        let client = if is_notice(token) {
-            // The sender that queued and lifted `t` waits in `send` into the
-            // channel the token names. A number that names another thread by
-            // now waits somewhere else, or not at all: nobody pays then, and no
-            // budget of an unrelated process is charged.
-            let Some(sender) = thread::payer(t).and_then(|n| k.tokens.thread(n)) else {
-                return;
-            };
-            let Some(Wait::Send(via)) = (*sender.as_ptr()).waits else {
-                return;
-            };
-            if sender == t || notice_token(via.channel()) != token {
-                return;
-            }
-            sender
-        } else {
-            // A token that is still taken names a client that waits for a
-            // reply from `t`'s process: a wait for a reply is not withdrawn,
-            // and the reply that used the token up freed it.
-            let Ok(client) = k.tokens.check(token) else {
-                return;
-            };
-            client
+        // A token of a request that is still taken names a client that
+        // waits for a reply from `t`'s process: a wait for a reply is not
+        // withdrawn, and the reply that used the token up freed it. With a
+        // notification's token, or a client that ended, the queued sender
+        // that is named pays (`live_payer`).
+        let asked = (!is_notice(token))
+            .then(|| k.tokens.check(token).ok())
+            .flatten();
+        let Some(client) = asked.or_else(|| live_payer(k, t).map(|(sender, _)| sender)) else {
+            return;
         };
         // A debtor with no token has no payer to pass the debt to: it pays.
         let passes = (*client.as_ptr()).boost_token != 0 || cfg!(feature = "break-owe-no-payer");
@@ -935,6 +1039,7 @@ pub unsafe fn withdraw(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Via> {
             Some(Wait::Send(via)) => {
                 *waits = None;
                 queue(via.channel(), k.s).cancel(slot);
+                pass_payer(k, t, via.channel());
                 Some(via)
             }
             Some(Wait::Reply(_)) | None => None,
@@ -1116,9 +1221,10 @@ unsafe fn lift_servers(
 /// The thread that holds the last request of `c`, if it still does: the
 /// thread that `accept` last gave a request to (`Channel::server`) carries
 /// the token of that request (`Channel::token`) in its boost. The client may
-/// have ended meanwhile: the request is still the thread's work, which it
-/// finishes for nobody to pay, at most one request, S_srv, since its reply
-/// finds PEER_CLOSED and `settle_loan` charges no one. Otherwise that thread,
+/// have ended meanwhile: the request is still the thread's work, and its
+/// reply finds PEER_CLOSED. What it runs for it then is paid by a queued
+/// sender when one is named (`live_payer`), and by nobody otherwise, at most
+/// one request, S_srv. Otherwise that thread,
 /// when it is between the two halves of `reply_receive` (`Long::Receive`,
 /// set and cleared under OBJ) on a handle that names `c`: its reply went, and
 /// its receive on this channel is next. Or else a thread that took a
@@ -1166,7 +1272,8 @@ unsafe fn holder(c: NonNull<Channel>, k: &Locked<'_>) -> Option<NonNull<Thread>>
 /// largest ask stands, and the CPU that serves it drops an ask that comes too
 /// late (`serve_level`). A holder that has a request is a loan its client pays
 /// (`settle_loan`); the holder of a notification works for no request, and the
-/// sender that lifts it pays (`pay_loan`). A holder between the two halves of
+/// sender that lifts it pays (`pay_loan`). The sender is named for the holder
+/// of a request too, and pays once the client has ended. A holder between the two halves of
 /// `reply_receive` carries a notification's token when a request was queued at
 /// its reply (`relift`), and the sender then pays; with an empty queue at the
 /// reply it holds none, and its time until the receive, one exit from the
@@ -1185,27 +1292,35 @@ unsafe fn queue_holder(
     unsafe {
         let level = t.as_ref().priority();
         let server = holder(c, k)?;
-        if server == t
-            || sched::is_local(server)
-                && (server.as_ref().sched.client() >= level.min(ceiling(server))
-                    // The break: the level is left only with a holder that
-                    // has no budget left at this moment.
-                    || cfg!(feature = "break-queue-expect-demoted-only")
-                        && !server.as_ref().sched.is_demoted())
-        {
+        if server == t {
             return None;
         }
         // The higher sender stays the payer: a lower one, whose ask the
         // command BOOST of another CPU's holder drops for the larger (the
         // remote path does not look at levels), does not take the payer over.
+        // A holder in a send of its own uses the word for the thread that
+        // serves it (`served_by`).
         #[cfg(not(feature = "break-notice-payer-none"))]
-        if is_notice((*server.as_ptr()).boost_token) {
-            let kept = thread::payer(server)
-                .and_then(|n| k.tokens.thread(n))
-                .is_some_and(|p| p != t && p.as_ref().priority() >= level);
-            if !kept {
-                thread::set_payer(server, t);
-            }
+        if (cfg!(feature = "break-payer-over-serving")
+            || !matches!((*server.as_ptr()).waits, Some(Wait::Reply(_))))
+            && (!cfg!(feature = "break-request-holder-no-payer")
+                || is_notice((*server.as_ptr()).boost_token))
+            // A sender above the level that is kept is above the one named:
+            // it takes over with no look at that one.
+            && (sched::is_local(server) && server.as_ref().sched.client() < level
+                || !live_payer(k, server)
+                    .is_some_and(|(p, _)| p != t && p.as_ref().priority() >= level))
+        {
+            thread::set_payer(server, t);
+        }
+        if sched::is_local(server)
+            && (server.as_ref().sched.client() >= level.min(ceiling(server))
+                // The break: the level is left only with a holder that has
+                // no budget left at this moment.
+                || cfg!(feature = "break-queue-expect-demoted-only")
+                    && !server.as_ref().sched.is_demoted())
+        {
+            return None;
         }
         Some(server)
     }

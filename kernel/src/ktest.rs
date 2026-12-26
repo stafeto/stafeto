@@ -1220,6 +1220,34 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_receive_ends_the_level_of_a_sender_that_is_gone,
     ),
     (
+        "a_replenishment_drops_the_level_of_a_sender_that_is_gone",
+        calls::a_replenishment_drops_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_dropped_level_takes_the_time_lent_for_it",
+        calls::a_dropped_level_takes_the_time_lent_for_it,
+    ),
+    (
+        "the_next_queued_sender_takes_the_payment_over",
+        calls::the_next_queued_sender_takes_the_payment_over,
+    ),
+    (
+        "a_queued_sender_pays_for_a_request_whose_client_ended",
+        calls::a_queued_sender_pays_for_a_request_whose_client_ended,
+    ),
+    (
+        "a_replenishment_drops_the_level_of_a_client_that_ended",
+        calls::a_replenishment_drops_the_level_of_a_client_that_ended,
+    ),
+    (
+        "a_queued_sender_leaves_the_server_of_the_holder_named",
+        calls::a_queued_sender_leaves_the_server_of_the_holder_named,
+    ),
+    (
+        "a_sender_pays_for_a_holder_of_another_cpu",
+        calls::a_sender_pays_for_a_holder_of_another_cpu,
+    ),
+    (
         "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
         calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
     ),
