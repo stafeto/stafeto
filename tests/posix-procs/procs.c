@@ -4727,7 +4727,10 @@ static void forks(void) {
     run_role("/bin/procs-child", "forklock", NULL);
 #endif
     if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) {
-        run_role("/bin/procs-child", "placedcpus", NULL);
+                run_role("/bin/procs-child", "placedcpus", NULL);
+    }
+    /* Three threads fill the turns of exactly four CPUs. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) == 4) {
         run_role("/bin/procs-child", "turnscpus", NULL);
     }
     run_role("/bin/procs-child", "forkthreads", NULL);

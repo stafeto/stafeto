@@ -349,8 +349,8 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   and the first netd instance, is often asleep while processes are made, and a
   worker that landed there ran below the network service. It is taken when it
   is less busy than every other, which marks of images made in the same moment
-  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
-  record, so it costs the same with a hundred processes (`process-steps`
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads the
+  records of the image and of its parent, so it costs the same with a hundred processes (`process-steps`
   places on one CPU too, with 248 children live). The threads a POSIX process makes
   afterwards are placed by its own layer (the next item).
   `sched_setaffinity` writes the mask of its process to its page, within the
@@ -390,7 +390,12 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   end at home (CPU 0 has the shared interrupts and the first netd instance); a thread of SCHED_FIFO,
   SCHED_RR or SCHED_SPORADIC starts on the CPU of its creator. A thread stays
   where it started, and a program chooses with `sched_setaffinity` or
-  `taskset`. The process service has every CPU, so that it can give a POSIX process the CPUs
+  `taskset`. Two consequences: a thread made as SCHED_OTHER and raised to
+  real time later stays on the CPU of its turn, so priorities no longer order
+  it against its creator on one CPU; and an ordinary thread whose turn falls
+  on a CPU held by an endless SCHED_FIFO thread waits there, since nothing
+  moves it. A program that needs either sets its mask before it makes the
+  threads. The process service has every CPU, so that it can give a POSIX process the CPUs
   of its record: `init` passes the mask in ADOPT, and the service passes
   it explicitly to each child of fork, spawn and exec (an `x8` of 0 would give
   the child the service's own, every CPU). On four CPUs `nproc` in the shell
