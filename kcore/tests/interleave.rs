@@ -271,8 +271,9 @@ mod arch {
 }
 mod probe {
     #[cfg(feature = "break-model-bell")]
+    /// The model of the split bell is the armed one.
     pub fn armed() -> bool {
-        false
+        true
     }
     pub struct Judge;
     impl Judge {
