@@ -54,11 +54,12 @@ const REGION: &str = "eu-central-1";
 /// firmware's tables, the c6g.medium of `bench` (a type without credits, so the result does
 /// not depend on the history of the instance), and the types of the runs on 1 to 8 cores
 /// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them.
-const ALLOWED_TYPES: [&str; 9] = [
+const ALLOWED_TYPES: [&str; 10] = [
     "t4g.small",
     "t4g.nano",
     "c6g.medium",
     "c6g.large",
+    "c6g.xlarge",
     "c6g.2xlarge",
     "c6gn.xlarge",
     "c6gn.2xlarge",
@@ -69,11 +70,13 @@ const ALLOWED_TYPES: [&str; 9] = [
 /// for it (`None`: the type takes no CPU options). Prices of Linux on demand in eu-central-1 from
 /// the Pricing API, read on 2026-12-24; cores from `describe-instance-types` (ValidCores) of the
 /// same day.
-const TYPES: [(&str, f64, Option<u32>); 9] = [
+const TYPES: [(&str, f64, Option<u32>); 10] = [
     ("t4g.small", 0.0192, Some(2)),
     ("t4g.nano", 0.0048, Some(2)),
     ("c6g.medium", 0.0388, None),
     ("c6g.large", 0.0776, Some(2)),
+    // Price and cores read on 2026-12-25.
+    ("c6g.xlarge", 0.1552, Some(4)),
     ("c6g.2xlarge", 0.3104, Some(8)),
     ("c6gn.xlarge", 0.1972, Some(4)),
     ("c6gn.2xlarge", 0.3944, Some(8)),
@@ -230,7 +233,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--no-linux | --no-stafeto --page-file F] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        bench --sizes 1k,10k,256k [--datafs] runs separate staggered pairs on port 8080
        xtask aws clean --session S [--keep-image | --override-released]
