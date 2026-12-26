@@ -189,6 +189,17 @@ pub fn setaffinity(pid: i32, mask: &[u8]) -> Result<(), i32> {
 /// takes its own CPU as home.
 static TURN: AtomicU64 = AtomicU64::new(0);
 
+/// The probe's threads stay on their creator's CPU while this is set: its
+/// stages that order threads by the levels of one CPU keep that order, and
+/// the mask stays whole for the stages that place a thread on a second CPU.
+#[cfg(feature = "thread-probe")]
+static PROBE_STAY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "thread-probe")]
+pub fn probe_stay() {
+    PROBE_STAY.store(true, Ordering::SeqCst);
+}
+
 /// The CPU for a thread the caller makes (thread_create x5, the CPU plus
 /// one; 0 for the caller's CPU). A thread of real time (`real_time`) gets the
 /// caller's own when the mask allows it, else the lowest allowed. Any other
@@ -197,7 +208,12 @@ static TURN: AtomicU64 = AtomicU64::new(0);
 /// first of them.
 pub fn new_thread_cpu(real_time: bool) -> u8 {
     let mask = allowed();
-    let stays = cfg!(feature = "break-threads-stay")
+    #[cfg(feature = "thread-probe")]
+    let told = PROBE_STAY.load(Ordering::SeqCst);
+    #[cfg(not(feature = "thread-probe"))]
+    let told = false;
+    let stays = told
+        || cfg!(feature = "break-threads-stay")
         || (real_time && !cfg!(feature = "break-realtime-turns"));
     if stays || count() == 1 {
         if mask == permitted() || mask >> current() & 1 != 0 {

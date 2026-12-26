@@ -7982,6 +7982,16 @@ fn stock_thread_boot(
                 &format!("spread: {cpus} computing threads on {cpus} CPUs ok"),
             )?;
         }
+        // The second boot holds the cases that need a second CPU: they must
+        // run where there is one.
+        if !vz && qemu::cpus() > 1 && name == "boot-posix-threads-rest.img" {
+            for case in [
+                "relink: both waiters woke, one CPU and two",
+                "posix-thread-probe: the heap's lock held on a second CPU: taken",
+            ] {
+                qemu::expect_marker(&output, case)?;
+            }
+        }
         for line in output.lines.iter().filter(|l| l.contains("speed-up")) {
             println!("{line}");
         }

@@ -196,9 +196,10 @@ pub(super) fn run() -> bool {
 }
 
 /// The stages after this one order their threads by the levels of one CPU
-/// (a lower one runs when a higher one waits), so the process keeps to the CPU
-/// of its main thread for them.
+/// (a lower one runs when a higher one waits), so the threads they make stay
+/// on their creator's CPU. The mask keeps every CPU: a stage that needs a
+/// second one names it with `sched_setaffinity`.
 fn one_cpu() -> bool {
-    let here = 1u64 << abi::cpus::current();
-    abi::cpus::setaffinity(0, &here.to_le_bytes()).is_ok() || failed(478)
+    abi::cpus::probe_stay();
+    true
 }
