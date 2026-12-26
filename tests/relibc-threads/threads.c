@@ -2189,6 +2189,109 @@ static void lazy_accounting(void) {
     printf("relibc-threads: RLIMIT_DATA counts five stacks of 8 MiB by their pages with frames (%lu KiB with four, %lu with five) ok\n", (unsigned long)four / 1024, (unsigned long)five / 1024);
 }
 
+/* A stream of signals that keeps itself going: the handler of SIGUSR1 sends SIGUSR1 to its own
+ * thread, which is pending until the handler returns, until `stream_end` handlers ran. */
+static volatile int stream_seen, stream_end, stream_moved;
+static volatile unsigned long stream_steps, stream_steps_seen;
+static void stream_next(int signal) {
+    (void)signal;
+    if (stream_steps != stream_steps_seen) {
+        stream_steps_seen = stream_steps;
+        stream_moved++;
+    }
+    if (++stream_seen < stream_end) pthread_kill(pthread_self(), SIGUSR1);
+}
+static volatile int raised_seen;
+static void note_raised(int signal) {
+    (void)signal;
+    raised_seen++;
+}
+static volatile int queued_seen, queued_wrong;
+static void note_queued(int signal, siginfo_t *info, void *context) {
+    (void)signal;
+    (void)context;
+    if (info->si_value.sival_int != queued_seen) queued_wrong++;
+    queued_seen++;
+}
+static long long monotonic_ms(void) {
+    struct timespec t;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+/* Starts a stream of `end` signals: the call that unblocks it takes its share and returns. */
+static void stream_start(int end) {
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGUSR1) == 0);
+    stream_seen = 0;
+    stream_end = end;
+    CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
+    CHECK(raise(SIGUSR1) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+}
+/* Computes, with no call that would take a signal, until the stream ends or a time passes. */
+static void stream_wait(long long ms) {
+    long long begin = monotonic_ms();
+    while (stream_seen < stream_end && monotonic_ms() - begin < ms) stream_steps++;
+}
+/* A delivery takes a bounded number of signals, and the code an entry interrupted runs before the
+ * next one. */
+static void delivery_limits(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = stream_next;
+    /* The handler's own send delivers what it leaves open: SIGTERM waits for it to return. */
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_handler = note_raised;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+
+    /* Under SCHED_FIFO no quantum brings the thread into the kernel. */
+    int policy;
+    struct sched_param old, fifo;
+    CHECK(pthread_getschedparam(pthread_self(), &policy, &old) == 0);
+    fifo = old;
+    fifo.sched_priority = 10;
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &fifo) == 0);
+    stream_start(400);
+    /* Some forty entries: a few milliseconds where a deadline brings each one, seconds where
+     * each waits for an interrupt of the machine. */
+    stream_wait(300);
+    CHECK(stream_seen == 400);
+    printf("relibc-threads: a stream longer than a delivery takes ends with no further send ok\n");
+    CHECK(pthread_setschedparam(pthread_self(), policy, &old) == 0);
+
+    stream_moved = 0;
+    stream_start(2000);
+    CHECK(stream_seen < 2000);
+    stream_wait(2000);
+    CHECK(stream_seen == 2000);
+    CHECK(stream_moved > 20);
+    printf("relibc-threads: the code a stream of signals interrupts goes on between the entries ok\n");
+
+    stream_start(2000);
+    CHECK(raise(SIGTERM) == 0);
+    CHECK(raised_seen == 1);
+    stream_wait(2000);
+    CHECK(stream_seen == 2000);
+    printf("relibc-threads: raise returns after its handler while lower signals keep coming ok\n");
+
+    enum { QUEUED = 32 };
+    action.sa_sigaction = note_queued;
+    action.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(SIGRTMIN, &action, NULL) == 0);
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGRTMIN) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
+    for (int i = 0; i < QUEUED; i++) {
+        union sigval value = {.sival_int = i};
+        CHECK(sigqueue(getpid(), SIGRTMIN, value) == 0);
+    }
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+    CHECK(queued_seen == QUEUED && queued_wrong == 0);
+    printf("relibc-threads: 32 queued signals are handled before pthread_sigmask returns, in order ok\n");
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -2216,6 +2319,8 @@ int main(void) {
     timer_follows_the_level();
     handler_keeps_the_deadline();
     creation_has_no_inversion();
+    stage = 16;
+    delivery_limits();
     stage = 14;
     lazy_stacks();
     stage = 8;

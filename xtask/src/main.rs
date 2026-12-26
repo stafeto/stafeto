@@ -2811,10 +2811,14 @@ enum Variant {
     /// A raise of a queued object to its own level takes the only item of
     /// that level out and puts it back (`break-raise-bares-level`).
     RaiseBaresLevelTest,
+    /// The probe kernel that enters again at the return of an entry (`break-entry-no-skip`).
+    EntryNoSkip,
+    /// The probe kernel that skips that entry and arms no deadline (`break-entry-no-deadline`).
+    EntryNoDeadline,
 }
 
 impl Variant {
-    const ALL: [Variant; 231] = [
+    const ALL: [Variant; 233] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3046,6 +3050,8 @@ impl Variant {
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
         Variant::RaiseBaresLevelTest,
+        Variant::EntryNoSkip,
+        Variant::EntryNoDeadline,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3259,6 +3265,8 @@ impl Variant {
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
             Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
+            Variant::EntryNoSkip => Some("keep-pieces,break-entry-no-skip"),
+            Variant::EntryNoDeadline => Some("keep-pieces,break-entry-no-deadline"),
         }
     }
 
@@ -3485,6 +3493,8 @@ impl Variant {
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
             Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",
+            Variant::EntryNoSkip => "stafeto-entry-no-skip",
+            Variant::EntryNoDeadline => "stafeto-entry-no-deadline",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -13577,33 +13587,69 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
     relibc()?;
-    for (feature, before, row) in [
+    const STREAM: &str =
+        "relibc-threads: a stream longer than a delivery takes ends with no further send ok";
+    const GOES_ON: &str =
+        "relibc-threads: the code a stream of signals interrupts goes on between the entries ok";
+    const LIMITS_BEFORE: &str =
+        "relibc-threads: a thread above its creator does not wait for the creator ok";
+    // A break of the layer is a feature of the probe's program, a break of the kernel is its
+    // variant.
+    for (feature, kernel_break, before, row) in [
         (
             "break-stack-top-cold",
+            None,
             "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
             "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
         ),
         (
             "break-stack-no-bus",
+            None,
             "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
             "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
         ),
         (
             "break-realtime-lazy",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
         ),
         (
             "break-async-cancel",
+            None,
             "relibc-threads: a spin lock held below its waiter is waited for",
             "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
+        ),
+        ("break-limit-no-entry", None, LIMITS_BEFORE, STREAM),
+        (
+            "break-raise-not-owed",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
+            "break-entry-no-deadline",
+            Some(Variant::EntryNoDeadline),
+            LIMITS_BEFORE,
+            STREAM,
+        ),
+        (
+            "break-entry-no-skip",
+            Some(Variant::EntryNoSkip),
+            STREAM,
+            GOES_ON,
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
         let mut programs = RELIBC_THREADS_PROGRAMS;
-        programs[4].3 = features;
+        if kernel_break.is_none() {
+            programs[4].3 = features;
+        }
         let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
-        let kernel = probe_kernel(programs)?;
+        let kernel = match kernel_break {
+            Some(variant) => build(variant)?,
+            None => probe_kernel(programs)?,
+        };
         let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
@@ -21140,7 +21186,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-limit-no-entry,break-raise-not-owed",
         "--target",
         PROGRAM_TARGET,
         "--",
