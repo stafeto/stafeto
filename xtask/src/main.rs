@@ -16435,7 +16435,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-ntp frequency", net_ntp::frequency),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
-        job("net-ntp breaks", net_ntp::breaks),
+        job("net-ntp breaks", net_ntp::server_breaks),
+        job("net-ntp publication breaks", net_ntp::publication_breaks),
+        job("net-ntp sleep breaks", net_ntp::sleep_breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -16653,16 +16655,21 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             fast_switch::probe(fast_switch::Scenario::TxFull)
         }),
         job("fast-switch-txfull break", fast_switch::txfull_break),
-        // The rest gate of `switch-response one` names an overrun outside a renewal's window.
-        job(
-            "switch-response break-rest-load",
-            switch_response::rest_load_break,
-        ),
+        // The rest gate of `switch-response one` names an overrun outside a renewal's window, in
+        // the quiet phase and in the one after the loads.
+        job("switch-response break-rest-load quiet", || {
+            switch_response::rest_load_break(switch_response::Rest::Quiet)
+        }),
+        job("switch-response break-rest-load control", || {
+            switch_response::rest_load_break(switch_response::Rest::Control)
+        }),
         // The rest gate names the work of a renewal's window when it passes its bound.
-        job(
-            "switch-response break-renewal",
-            switch_response::renewal_break,
-        ),
+        job("switch-response break-renewal quiet", || {
+            switch_response::renewal_break(switch_response::Rest::Quiet)
+        }),
+        job("switch-response break-renewal control", || {
+            switch_response::renewal_break(switch_response::Rest::Control)
+        }),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
     // boots take about 22 minutes on a host and 55 on a runner of the CI, so a single job would

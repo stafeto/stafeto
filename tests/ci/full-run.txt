@@ -442,6 +442,8 @@ lane 0: net-ntp far
 lane 0: net-ntp rest
 lane 0: net-ntp frequency
 lane 0: net-ntp breaks
+lane 0: net-ntp publication breaks
+lane 3: net-ntp sleep breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on
@@ -496,8 +498,10 @@ lane 2: fast-switch-share
 lane 0: switch-probe
 lane 0: fast-switch-txfull
 lane 0: fast-switch-txfull break
-lane 0: switch-response break-rest-load
-lane 0: switch-response break-renewal
+lane 0: switch-response break-rest-load quiet
+lane 0: switch-response break-rest-load control
+lane 0: switch-response break-renewal quiet
+lane 0: switch-response break-renewal control
 lane 0: layer-steps break one-step
 lane 0: layer-steps break slots
 lane 0: layer-steps break compact-one-step
