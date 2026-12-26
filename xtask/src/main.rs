@@ -1982,7 +1982,7 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 27] = [
+const ICOUNT_TESTS: [&str; 28] = [
     "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
@@ -1991,6 +1991,7 @@ const ICOUNT_TESTS: [&str; 27] = [
     "timer_firing_is_measured",
     "budget_firing_is_measured",
     "budget_chain_firing_is_measured",
+    "budget_review_chain_firing_is_measured",
     "budget_reply_chain_firing_is_measured",
     "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
@@ -2676,6 +2677,21 @@ enum Variant {
     /// An unboost that leaves the client's level (`break-unboost-keeps-client`):
     /// the kernel test of a receive after the sender went must catch it.
     UnboostKeepsClientTest,
+    /// The kernel tests with `break-replenish-keeps-level`: `a_replenishment_drops_the_level_of_a_sender_that_is_gone` must
+    /// catch it.
+    ReplenishKeepsLevelTest,
+    /// The kernel tests with `break-review-keeps-loan`: `a_dropped_level_takes_the_time_lent_for_it` must
+    /// catch it.
+    ReviewKeepsLoanTest,
+    /// The kernel tests with `break-payer-not-passed`: `the_next_queued_sender_takes_the_payment_over` must
+    /// catch it.
+    PayerNotPassedTest,
+    /// The kernel tests with `break-request-holder-no-payer`: `a_queued_sender_pays_for_a_request_whose_client_ended` must
+    /// catch it.
+    RequestHolderNoPayerTest,
+    /// The kernel tests with `break-payer-over-serving`: `a_queued_sender_leaves_the_server_of_the_holder_named` must
+    /// catch it.
+    PayerOverServingTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2785,7 +2801,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 223] = [
+    const ALL: [Variant; 228] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2976,6 +2992,11 @@ impl Variant {
         Variant::OweNoPayerTest,
         Variant::ReliftReceiverTest,
         Variant::UnboostKeepsClientTest,
+        Variant::ReplenishKeepsLevelTest,
+        Variant::ReviewKeepsLoanTest,
+        Variant::PayerNotPassedTest,
+        Variant::RequestHolderNoPayerTest,
+        Variant::PayerOverServingTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3179,6 +3200,11 @@ impl Variant {
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
             Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
             Variant::UnboostKeepsClientTest => Some("ktest,break-unboost-keeps-client"),
+            Variant::ReplenishKeepsLevelTest => Some("ktest,break-replenish-keeps-level"),
+            Variant::ReviewKeepsLoanTest => Some("ktest,break-review-keeps-loan"),
+            Variant::PayerNotPassedTest => Some("ktest,break-payer-not-passed"),
+            Variant::RequestHolderNoPayerTest => Some("ktest,break-request-holder-no-payer"),
+            Variant::PayerOverServingTest => Some("ktest,break-payer-over-serving"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3400,6 +3426,11 @@ impl Variant {
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
             Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
             Variant::UnboostKeepsClientTest => "stafeto-ktest-unboost-keeps-client",
+            Variant::ReplenishKeepsLevelTest => "stafeto-ktest-replenish-keeps-level",
+            Variant::ReviewKeepsLoanTest => "stafeto-ktest-review-keeps-loan",
+            Variant::PayerNotPassedTest => "stafeto-ktest-payer-not-passed",
+            Variant::RequestHolderNoPayerTest => "stafeto-ktest-request-holder-no-payer",
+            Variant::PayerOverServingTest => "stafeto-ktest-payer-over-serving",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
