@@ -586,7 +586,7 @@ Refused: an account that is not the superuser; `gdbstub` itself, its parents and
 
 The SSH server holds two connections of one address that have not logged in yet (`MAX_UNAUTH_PER_IP` in `tools/dropbear/localoptions.h`), so start a second debugger once the first has attached, or build the image with a higher limit.
 
-A fault stops gdb twice, at the fault and again before the program ends by the signal: type `continue` twice to end it. A signal from another program that ends it stops gdb once, before the end. `kill` of gdb answers `Can't kill process` for a program that was attached to: `detach`, then `doas kill PID` in the guest. `p/x $v0` prints a vector register as one 128-bit number, and `info registers vector` shows all of them.
+A fault stops gdb twice, at the fault and again before the program ends by the signal: type `continue` twice to end it. The second stop is the end of the process: the POSIX layer takes the fault and ends the process by the signal with a call of the kernel, and a session stops at that call, shown as `posix_abi::coredump::end`, while the process still has its memory and its stacks. A signal from another program that ends it stops gdb once, before the end. `kill` of gdb answers `Can't kill process` for a program that was attached to: `detach`, then `doas kill PID` in the guest. `p/x $v0` prints a vector register as one 128-bit number, and `info registers vector` shows all of them.
 
 A program that calls `exec` while it is debugged looks to gdb like the end of the old process: gdb reports that it was terminated with SIGKILL, the session is over, and the new image runs on under the same PID. A new session attaches to it.
 
