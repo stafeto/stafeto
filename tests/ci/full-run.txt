@@ -437,6 +437,7 @@ lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp far
 lane 0: net-ntp rest
+lane 0: net-ntp frequency
 lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
@@ -502,6 +503,7 @@ lane 0: layer-steps break stat-in-request
 lane 0: layer-steps break data-in-loop
 lane 0: layer-steps break change-in-loop
 lane 0: layer-steps break reap-in-loop
+lane 0: layer-steps break lines-in-one-step
 lane 0: layer-steps break datafs-step-uncapped
 lane 0: layer-steps break datafs-walk-whole-tree
 lane 2: layer-load
