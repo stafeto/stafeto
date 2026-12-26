@@ -149,7 +149,7 @@ QEMU has no LLQ. The model of the device in `lib/ena/src/model.rs` is the whole 
 
 ## Padding at TX wrap
 
-`zcpad 1` (off by default, `aws image --cost --llq --zc --txsum --zc-pad`) lets the switch account a `TX_PAD` behind outstanding frames against the newest slot of the zero-copy queue. The device still owns the same frames. Their ordered completions release the padding with its predecessor. The next frame can enter the queue in the same pass. The switch checks the zero length, exact flags, remaining array length, published head and slot width before advancing. The ordinary path handles a pad at the head of an empty device queue.
+`zcpad 1` (off by default, a key of experiments that only a netd built with the feature `tx-experiments` knows; `aws image --cost --llq --zc --txsum --zc-pad` builds one) lets the switch account a `TX_PAD` behind outstanding frames against the newest slot of the zero-copy queue. The device still owns the same frames. Their ordered completions release the padding with its predecessor. The next frame can enter the queue in the same pass. The switch checks the zero length, exact flags, remaining array length, published head and slot width before advancing. The ordinary path handles a pad at the head of an empty device queue.
 
 `net: cost e` counts routed passes moving zero RX and TX frames, the subset requesting an immediate retry through `more_idle`, and queued pads. Empty passes can still reclaim buffers. `net: cost b` counts actual end-of-pass RX and TX doorbell writes and consumer wake attempts. LLQ burst flushes inside a submission are separate. `net: cost q` reports continuation reasons. Take differences of cumulative records and divide by the TX delta for one-frame answers.
 
@@ -204,3 +204,11 @@ The size of BAR 0 depends on the instance type. init gives the network service a
 A c6gn.xlarge refuses the send completion queue in polling mode (status 6), and after such a refusal the driver asks for that queue with interrupts on vector 1, the vector of the receive queue, and says so in one line.
 
 The MSI-X capability of the function names the BAR and the offset of the table and of the pending bit array. Where BAR 0, mapped whole, holds them, the service uses that window. Elsewhere init reads the capability and gives a device window over the whole pages of the table (`msix`) and, when they are other pages, of the array (`msixpba`), both in the start data. init gives no window where the BIR names no memory BAR of a page or more, where a range ends past its BAR, or where the BAR is the one of the write-combined window. When the table is out of reach, or a vector has no binding, the service says so in one line at its start (`... polling`) and runs the pair on polling, every 500 us. Other instance types are untested.
+
+## The syntax of /etc/netd.conf
+
+A line is a key, blanks and a value; an empty line and a line that starts with `#` are skipped. The keys and their values are in the header of `services/netd/src/config.rs`. The file is refused, with the number of the line, for an unknown key, a bad value, a missing value or a key given twice, and the network service ends.
+
+A key with a leading dash (`-key value`) may be unknown to the release that reads the file: that line is passed over with one line of the log and the rest of the file holds. A known key with the dash applies as without it. `address`, `address1`, `gateway`, `dns`, `buffers` and `handover` take no dash, since a mistyped one would leave the machine more open than the file says. A later release writes its new tuning keys with the dash, so that an earlier release starts its network with the same file.
+
+`zcpad` and `pairbells` are keys of experiments: a service built without the feature `tx-experiments` passes over them with a line of the log.

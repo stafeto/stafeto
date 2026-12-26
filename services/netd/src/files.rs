@@ -70,7 +70,14 @@ pub fn read(parent: &Handle<Channel>) -> Result<Settings, Failure> {
     };
     match outcome? {
         None => Ok(Settings::default()),
-        Some(n) => config::parse(&text[..n]).map_err(Failure::Refused),
+        Some(n) => config::parse_with(
+            &text[..n],
+            cfg!(feature = "tx-experiments"),
+            &mut |line, key, why| {
+                rt::println!("net: netd.conf line {line}: {key}: {}", why.text());
+            },
+        )
+        .map_err(Failure::Refused),
     }
 }
 
