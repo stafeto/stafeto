@@ -83,11 +83,20 @@ impl Waiting {
         }
     }
 
+    /// A session already remembered asked again: true, and its entry is as new as the request.
+    fn asked_again(&mut self, label: u64, level: u8, now: u64) -> bool {
+        let Some(w) = self.list.iter_mut().flatten().find(|w| w.label == label) else {
+            return false;
+        };
+        w.last = now;
+        w.level = level;
+        true
+    }
+
     fn refused(&mut self, label: u64, level: u8, now: u64) {
-        if let Some(w) = self.list.iter_mut().flatten().find(|w| w.label == label) {
-            w.last = now;
-            w.level = level;
-        } else if let Some(entry) = self.list.iter_mut().find(|e| e.is_none()) {
+        if !self.asked_again(label, level, now)
+            && let Some(entry) = self.list.iter_mut().find(|e| e.is_none())
+        {
             *entry = Some(Waiter {
                 label,
                 first: now,
@@ -123,6 +132,8 @@ pub fn admit(
     now: u64,
 ) -> Result<usize, crate::starting::Cause> {
     if quiescing {
+        // A waiter that goes on asking while an order drains the jobs keeps its place in the list.
+        waiting.asked_again(label, level, now);
         return Err(crate::starting::Cause::Order);
     }
     waiting.expire(now);
@@ -258,6 +269,21 @@ mod tests {
             assert_eq!(ask(&held, &mut w, 1, now), Err(Cause::Jobs));
         }
         assert_eq!(ask(&held, &mut w, 2, 610), Ok(7));
+    }
+
+    #[test]
+    fn a_waiter_keeps_its_age_through_a_drain_of_an_order() {
+        let mut w = Waiting::new();
+        refuse(&mut w, &[1], 600);
+        for now in (700..=1_700).step_by(100) {
+            assert_eq!(admit(&full(), 1, 30, true, &mut w, now), Err(Cause::Order));
+        }
+        assert_eq!(
+            ask(&one_free(), &mut w, 2, 1_750),
+            Err(Cause::Jobs),
+            "a newcomer after the drain"
+        );
+        assert_eq!(ask(&one_free(), &mut w, 1, 1_760), Ok(3));
     }
 
     #[test]
