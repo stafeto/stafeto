@@ -2060,8 +2060,10 @@ fn run_pair(
     {
         return Err("--no-stafeto goes with a plain run of the Linux server".into());
     }
-    if cores.is_some() && flag(args, "--stafeto-prep-file").is_some() {
-        return Err("--cores has its own preparation".into());
+    // A file given with `--cores` replaces its preparation: it places the workers itself and
+    // prints the same `placement: ok` line, which the client script waits for.
+    if args.iter().any(|a| a == "--wake-counts") && flag(args, "--stafeto-prep-file").is_some() {
+        return Err("--wake-counts goes with the preparation of --cores".into());
     }
     let path = size
         .map(|s| s.path.clone())
