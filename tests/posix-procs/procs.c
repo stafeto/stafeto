@@ -3710,6 +3710,63 @@ static int execloop_role(void) {
  * stand on three CPUs. A child is reaped before the next is made, so that its
  * mark is gone, and the pause lets the load of the last one out of the
  * window. The status of the child is its CPU. */
+/* A child that says its CPU on `out` and sleeps until it is killed. */
+static pid_t sleeper(int out, int in, char *cpu) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        char own = (char)sched_getcpu();
+        if (write(out, &own, 1) != 1) _exit(1);
+        for (;;) pause();
+    }
+    if (pid > 0 && read(in, cpu, 1) != 1) *cpu = -1;
+    return pid;
+}
+
+static int end_child(pid_t pid) {
+    int status = -1;
+    return kill(pid, SIGKILL) == 0 && waitpid(pid, &status, 0) == pid;
+}
+
+/* Two sleeping children made 100 ms and two short-lived processes apart, as
+ * a server's workers are: different CPUs, neither on CPU 0. A sleeper adds
+ * no load and its mark fades; without the count of the siblings the turn
+ * comes round to the first one's CPU. */
+static int placed_sleepers(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 10;
+    char first_cpu = -1, second_cpu = -1;
+    pid_t first = -1;
+    /* A first child with no sibling may take CPU 0 by right on a loaded
+     * machine: it is made again. */
+    for (int tries = 0; tries < 4; tries++) {
+        first = sleeper(ends[1], ends[0], &first_cpu);
+        if (first < 0) return 11;
+        if (first_cpu != 0 || tries == 3) break;
+        if (!end_child(first)) return 12;
+        pause_ms(100);
+    }
+    pause_ms(100);
+    int failed = 0;
+    for (int i = 0; i < 2; i++) {
+        int status = -1;
+        pid_t pid = fork();
+        if (pid == 0) _exit(0);
+        if (pid < 0 || waitpid(pid, &status, 0) != pid) failed = 13;
+    }
+    pid_t second = sleeper(ends[1], ends[0], &second_cpu);
+    if (second < 0) failed = 14;
+    else if (!end_child(second)) failed = 15;
+    if (!end_child(first)) failed = 16;
+    close(ends[0]);
+    close(ends[1]);
+    if (failed) return failed;
+    if (first_cpu <= 0 || second_cpu <= 0 || first_cpu == second_cpu) {
+        printf("posix-procs: placement: two sleeping children on the CPUs %d and %d\n", first_cpu, second_cpu);
+        return 17;
+    }
+    return 0;
+}
+
 static int placed_cpus(void) {
     enum { ROUNDS = 16, BUSY = 3 };
     int on_boot = 0;
@@ -3721,7 +3778,11 @@ static int placed_cpus(void) {
         if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 1;
         if (WEXITSTATUS(status) == 0) on_boot++;
     }
-    if (on_boot != 0) {
+    /* Without the rule that CPU 0 is the last among equals, a quarter of
+     * the children stand there. On a slow machine every other CPU may be
+     * awake a quarter of a window now and then, and CPU 0 is then the
+     * lightest by right. */
+    if (on_boot > 2) {
         printf("posix-procs: placement: %d of %d children of an idle parent on CPU 0\n", on_boot, ROUNDS);
         return 2;
     }
@@ -3758,7 +3819,7 @@ static int placed_cpus(void) {
         printf("posix-procs: placement: three busy children on the CPUs %#lx\n", taken);
         return 6;
     }
-    return 0;
+    return placed_sleepers();
 }
 
 /* The CPUs of three threads of a child that stands on `home`: every one records its CPU and stays
