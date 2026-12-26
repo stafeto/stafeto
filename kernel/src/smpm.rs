@@ -17,7 +17,7 @@ use crate::obj::KINDS;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// CPUs the table has rows for.
-const CPUS: usize = 8;
+const CPUS: usize = kboot::bootinfo::MAX_CPUS;
 
 /// The numbers of one CPU, written by that CPU alone.
 struct Row {

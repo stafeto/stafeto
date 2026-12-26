@@ -12,7 +12,7 @@ You need `qemu-system-aarch64` (macOS: `brew install qemu`; Debian and
 Ubuntu: `sudo apt install qemu-system-arm`).
 
     ./run.sh                 # QEMU's own emulation (TCG), 1 CPU, @MEMORY@
-    ./run.sh --cpus 4        # 4 CPUs (1 to 8)
+    ./run.sh --cpus 4        # 4 CPUs (1 to 32)
     ./run.sh --hvf           # Apple silicon Mac: the host's CPU through HVF
     ./run.sh --nographic     # no window: the console only
     ./run.sh --print         # print the QEMU command and stop

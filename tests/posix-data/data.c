@@ -50,6 +50,28 @@ extern char **environ;
 #define DATA_POSIX_MODE "run"
 #endif
 
+/* What the host writes into the boot image of a crash run: the value after each mark, so that the
+ * boots of `data-posix crash` share one build. An unwritten value (dots) leaves the build's own. */
+#define BOOT_VALUE 16
+#define ROLE_MARK "STAFETO-DATA-ROLE="
+#define MIN_MARK "STAFETO-DATA-MIN="
+#define RENAMED_MARK "STAFETO-DATA-RENAMED="
+static const volatile char boot_role[] = ROLE_MARK "................";
+static const volatile char boot_min[] = MIN_MARK "................";
+static const volatile char boot_renamed[] = RENAMED_MARK "................";
+
+/* The value the host wrote after the mark of `cell`, in `value`; 0 where it wrote none. */
+static int boot_value(const volatile char *cell, size_t mark, char value[BOOT_VALUE + 1]) {
+    for (int i = 0; i < BOOT_VALUE; i++) value[i] = cell[mark + (size_t)i];
+    value[BOOT_VALUE] = 0;
+    return value[0] != '.';
+}
+
+static int boot_number(const volatile char *cell, size_t mark, int built) {
+    char value[BOOT_VALUE + 1];
+    return boot_value(cell, mark, value) ? atoi(value) : built;
+}
+
 #define DATA_TIME 1700000000L
 #define DATA_MANY 300
 
@@ -1709,9 +1731,10 @@ static int crash_run(void) {
 static int verify_synced_files(void) {
     char path[48];
     struct stat st;
+    int min = boot_number(boot_min, sizeof MIN_MARK - 1, DATA_POSIX_MIN);
     for (int i = 1; i <= CRASH_FILES; i++) {
         snprintf(path, sizeof path, "/data/c%d", i);
-        if (i <= DATA_POSIX_MIN) {
+        if (i <= min) {
             DATA_CHECK(file_is_pattern(path, CRASH_BYTES, (unsigned)i));
         } else if (stat(path, &st) == 0) {
             /* Not synced when the machine was cut: absent, or the bytes it has are the pattern's. */
@@ -1729,24 +1752,25 @@ static int verify_synced_files(void) {
             DATA_CHECK(close(fd) == 0 && at <= CRASH_BYTES);
         }
     }
-    printf("posix-data: after cut synced files whole 1..%d ok\n", DATA_POSIX_MIN);
+    printf("posix-data: after cut synced files whole 1..%d ok\n", min);
     return 0;
 }
 
 static int verify_renamed_file(void) {
     struct stat st;
     int whole = 0;
+    int renamed = boot_number(boot_renamed, sizeof RENAMED_MARK - 1, DATA_POSIX_RENAMED);
     if (stat("/data/cfg", &st) == 0) {
         /* One whole generation, never a mix of two, and not older than the last rename seen. */
         for (int g = CRASH_GENERATIONS; g >= 1 && !whole; g--) {
             if (file_is_pattern("/data/cfg", CRASH_CONFIG, 10u + (unsigned)g)) {
-                DATA_CHECK(g >= DATA_POSIX_RENAMED);
+                DATA_CHECK(g >= renamed);
                 whole = g;
             }
         }
         DATA_CHECK(whole != 0);
     } else {
-        DATA_CHECK(DATA_POSIX_RENAMED == 0 && errno == ENOENT);
+        DATA_CHECK(renamed == 0 && errno == ENOENT);
     }
     printf("posix-data: after cut the renamed file is one whole generation ok\n");
     return 0;
@@ -3964,8 +3988,11 @@ static int child_closed(char **argv) {
  * program from /bin with posix_spawn and passes on how it ended. */
 static int launcher(void) {
     /* The role the image was built for: DATA_POSIX_MODE is "run" (the read checks) or the name of
-     * another role. */
-    char *argv[] = {"posix-data", DATA_POSIX_MODE, NULL};
+     * another role; the host may have written one into the image. */
+    static char written[BOOT_VALUE + 1];
+    char *role = DATA_POSIX_MODE;
+    if (boot_value(boot_role, sizeof ROLE_MARK - 1, written)) role = written;
+    char *argv[] = {"posix-data", role, NULL};
     pid_t pid = 0;
     int code = posix_spawn(&pid, "/bin/posix-data", NULL, NULL, argv, environ);
     if (code != 0) {

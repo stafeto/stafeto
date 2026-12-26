@@ -89,12 +89,72 @@ pub fn choose(
     chosen
 }
 
+/// The CPUs of the set `mask`, one bit for a CPU, from the lowest: a walk
+/// takes one step for each CPU named, so a small machine pays for its own.
+pub fn bits(mask: u32) -> impl Iterator<Item = usize> {
+    let mut left = if cfg!(feature = "break-cpu-top-bit") {
+        mask & !(1 << (MAX_CPUS - 1))
+    } else {
+        mask
+    };
+    core::iter::from_fn(move || {
+        if left == 0 {
+            return None;
+        }
+        let cpu = left.trailing_zeros() as usize;
+        left &= left - 1;
+        Some(cpu)
+    })
+}
+
+/// Watches a count of answers that only grows, such as the pongs of the probe
+/// of the SGIs: the wait is over when the count stands still for too long, however
+/// long the whole takes.
+pub struct Progress {
+    count: usize,
+    at: u64,
+}
+
+impl Progress {
+    pub const fn new(now: u64) -> Self {
+        Self { count: 0, at: now }
+    }
+
+    /// Whether more than `limit` ticks passed with no answer past the last one.
+    pub fn stalled(&mut self, count: usize, now: u64, limit: u64) -> bool {
+        if count > self.count {
+            self.count = count;
+            self.at = now;
+        }
+        now - self.at > limit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn all(_: u64) -> bool {
         true
+    }
+
+    #[test]
+    fn a_set_is_walked_from_the_lowest_to_the_highest_cpu() {
+        let all: [usize; MAX_CPUS] = core::array::from_fn(|i| i);
+        assert!(bits(u32::MAX >> (32 - MAX_CPUS)).eq(all));
+        assert!(bits(1 << (MAX_CPUS - 1) | 0b101).eq([0, 2, MAX_CPUS - 1]));
+        assert_eq!(bits(0).next(), None);
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_answers_stop_and_not_when_the_whole_is_long() {
+        let mut p = Progress::new(100);
+        for i in 1..50 {
+            assert!(!p.stalled(i, 100 + 9 * i as u64, 10));
+        }
+        let last = 100 + 9 * 49;
+        assert!(!p.stalled(49, last + 10, 10));
+        assert!(p.stalled(49, last + 11, 10));
     }
 
     #[test]

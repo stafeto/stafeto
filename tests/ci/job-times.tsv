@@ -478,7 +478,7 @@
 106	posix-procs fork-lock-break
 66	posix-ipc-break-fork-ended
 46	smp-speedup
-26	smp 10 CPUs
+26	smp 40 CPUs
 26	reclaim spaces break
 29	suspend continuation
 25	shell level
