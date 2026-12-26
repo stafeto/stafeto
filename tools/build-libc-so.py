@@ -1199,7 +1199,11 @@ def build_programs(wanted_names: list) -> list:
             fast_checks(elf)
         stamp.write_text(wanted)
         built.append(name)
+    release = exports(SYSROOT / "lib" / "libc.so")
     for name in built:
+        choose_library(PROGRAMS / name, release)
+        if name in PROBE_LINKED and not (PROGRAMS / f"{name}.probe-lib").exists():
+            fail(f"{name} is linked against probe/libc.so and imports no probe hook")
         elf = Elf(PROGRAMS / name)
         kinds = Counter(k for _, k, _ in elf.relocations())
         lookups = kinds["GLOB_DAT"] + kinds["JUMP_SLOT"] + kinds["ABS64"]
