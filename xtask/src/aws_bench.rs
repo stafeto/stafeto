@@ -2377,18 +2377,24 @@ fn run_pair(
             no_stafeto,
         };
         let idle = idle_request(&got);
-        let windows = obj_watch.then(|| obj_windows(&out));
+        let server_cpus = meta
+            .plan
+            .get("stafeto_cpus")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let windows = obj_watch.then(|| obj_windows(&out, server_cpus));
         let mut md = report_md(&meta, &runs);
         if let Some(windows) = &windows {
             md.push_str(&obj_watch::report(windows, |round, phase| {
                 let run = runs
                     .iter()
                     .find(|r| r.system == "stafeto" && r.round == round)?;
-                Some(if phase == "ceiling" {
-                    run.ceiling
+                if phase == "ceiling" {
+                    Some(run.ceiling)
                 } else {
-                    run.rate
-                })
+                    // The answers the open load really got over its time.
+                    Some(run.count as f64 / run.finished_s?)
+                }
             }));
         }
         md.push_str(&empty_runs_md(&bad));
@@ -2439,8 +2445,11 @@ fn run_pair(
 }
 
 /// The windows of the counters of `OBJ` on the copies of the console of the stafeto server.
-fn obj_windows(out: &Path) -> BTreeMap<u32, obj_watch::Window> {
-    let mut windows = BTreeMap::new();
+fn obj_windows(out: &Path, cpus: usize) -> obj_watch::Windows {
+    let mut windows = obj_watch::Windows {
+        cpus,
+        ..Default::default()
+    };
     let mut files: Vec<PathBuf> = std::fs::read_dir(out)
         .into_iter()
         .flatten()
@@ -2454,7 +2463,7 @@ fn obj_windows(out: &Path) -> BTreeMap<u32, obj_watch::Window> {
     files.sort();
     for file in files {
         if let Ok(text) = std::fs::read_to_string(&file) {
-            obj_watch::read_console(&text, &mut windows);
+            windows.read_console(&text);
         }
     }
     windows

@@ -5,8 +5,9 @@
 //! count: it looks at the busy percent of its CPU once a step, and a window holds steps of load
 //! alone, so that its numbers belong to one kind of load.
 
-/// The busy percent of the CPU above which a step counts as load.
-pub const BUSY_PERCENT: u64 = 15;
+/// The busy percent of the CPU above which a step counts as load: the machine at rest is under
+/// 1 %, and CPU 0 under half of the load of a server whose switch costs little is near 10 %.
+pub const BUSY_PERCENT: u64 = 4;
 /// The steps of load that start the first window: a load that has settled.
 pub const WARM_STEPS: u32 = 2;
 /// The steps of a window.
@@ -90,7 +91,9 @@ mod tests {
 
     #[test]
     fn a_window_holds_steps_of_load_alone() {
-        assert_eq!(run(&[0, 5, 15, 0, 14]), []);
+        assert_eq!(run(&[0, 1, 4, 0, 3]), []);
+        // 8 % of a CPU is a load.
+        assert_eq!(run(&[8, 8]), [(1, Step::Begin)]);
         // One busy step starts nothing.
         assert_eq!(run(&[90, 0, 90, 0]), []);
         // Two begin; ten more fill the window, and the next one follows at once.

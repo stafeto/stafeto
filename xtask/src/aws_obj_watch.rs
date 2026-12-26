@@ -8,8 +8,9 @@
 //! count between `obj-watch: window N begin` and `obj-watch: window N end`; the client marks
 //! where each of its loads begins and ends (`obj-mark: SYSTEM ROUND PHASE begin|end`). A window
 //! inside one load is counted against the answers of that load: the window's length times the
-//! requests a second of the run (its ceiling, or the fixed rate). So the takes of `OBJ` for one
-//! answer and the hold of one take come from one run.
+//! requests a second of the run (its ceiling, or the answers it gave over its time). So the takes
+//! of `OBJ` for one answer and the hold of one take come from one run. A window whose report is
+//! not whole is refused and counted as such.
 
 use crate::smpmeasure::{parse_cpu_line, parse_kind_line, parse_window_line};
 use std::collections::BTreeMap;
@@ -26,8 +27,11 @@ pub(super) struct Window {
     pub hz: u64,
     /// The length of the window in ticks.
     pub ticks: u64,
-    /// The time the CPUs spent in the kernel, waits for `OBJ` included.
-    pub kernel: u64,
+    /// For each CPU: the time it spent in the kernel (waits for `OBJ` included), its takes and
+    /// the time it waited.
+    pub cpus: BTreeMap<usize, [u64; 3]>,
+    /// A line of the kernel log said that records were lost inside the window.
+    lost: bool,
     /// For each kind of section: takes, ticks held, ticks waited for.
     pub kinds: BTreeMap<u64, [u64; 3]>,
 }
@@ -37,71 +41,117 @@ fn from<'a>(line: &'a str, word: &str) -> Option<&'a str> {
     line.find(word).map(|at| line[at..].trim_end())
 }
 
-/// Adds the windows of one copy of the console to `into`, by their number: copies overlap, and a
-/// window counts once.
-pub(super) fn read_console(text: &str, into: &mut BTreeMap<u32, Window>) {
-    let mut load: Option<(u32, String)> = None;
-    let mut open: Option<(u32, Window)> = None;
-    for line in text.lines() {
-        if let Some(mark) = from(line, "obj-mark: ") {
-            let w: Vec<&str> = mark["obj-mark: ".len()..].split_whitespace().collect();
-            load = match w[..] {
-                ["stafeto", round, phase, "begin"] => {
-                    round.parse().ok().map(|r| (r, phase.to_string()))
-                }
-                _ => None,
-            };
-            // A window that a mark cuts belongs to no load.
-            open = None;
-        } else if let Some(said) = from(line, "obj-watch: window ") {
-            let w: Vec<&str> = said["obj-watch: window ".len()..]
-                .split_whitespace()
-                .collect();
-            let Some(number) = w.first().and_then(|n| n.parse::<u32>().ok()) else {
-                continue;
-            };
-            match w.get(1) {
-                Some(&"begin") => {
-                    open = load.as_ref().map(|(round, phase)| {
-                        (
-                            number,
-                            Window {
-                                round: *round,
-                                phase: phase.clone(),
-                                hz: 0,
-                                ticks: 0,
-                                kernel: 0,
-                                kinds: BTreeMap::new(),
-                            },
-                        )
-                    });
-                }
-                Some(&"end") => {
-                    if let Some((n, window)) = open.take()
-                        && n == number
-                        && window.hz > 0
-                        && window.ticks > 0
-                        && !window.kinds.is_empty()
-                    {
-                        into.insert(n, window);
+/// Why a window with its report in `w` cannot be counted. The kernel prints a line for each CPU
+/// that entered it in the window, so CPU 0, which wakes the watcher, has one in every whole
+/// report; the line of another CPU that went missing shows in the takes.
+fn refusal(w: &Window) -> Option<&'static str> {
+    if w.lost {
+        return Some("records of the kernel log were lost");
+    }
+    if w.hz == 0 || w.ticks == 0 || w.kinds.is_empty() {
+        return Some("the report is not whole");
+    }
+    if !w.cpus.contains_key(&0) {
+        return Some("the line of CPU 0 is missing");
+    }
+    // Every take is counted once by its CPU and once by its kind.
+    let by_cpu: u64 = w.cpus.values().map(|c| c[1]).sum();
+    let by_kind: u64 = w.kinds.values().map(|k| k[0]).sum();
+    (by_cpu.abs_diff(by_kind) * 100 > by_cpu.max(by_kind))
+        .then_some("the takes by CPU and by kind differ")
+}
+
+/// The windows of a server: those counted and those refused with the reason, by their number:
+/// copies of the console overlap, and a window counts once.
+#[derive(Debug, Default)]
+pub(super) struct Windows {
+    pub counted: BTreeMap<u32, Window>,
+    pub refused: BTreeMap<u32, &'static str>,
+    /// The CPUs of the server.
+    pub cpus: usize,
+}
+
+impl Windows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.counted.is_empty()
+    }
+
+    /// Adds the windows of one copy of the console.
+    pub(super) fn read_console(&mut self, text: &str) {
+        let mut load: Option<(u32, String)> = None;
+        let mut open: Option<(u32, Window)> = None;
+        for line in text.lines() {
+            if let Some(mark) = from(line, "obj-mark: ") {
+                let w: Vec<&str> = mark["obj-mark: ".len()..].split_whitespace().collect();
+                load = match w[..] {
+                    ["stafeto", round, phase, "begin"] => {
+                        round.parse().ok().map(|r| (r, phase.to_string()))
                     }
+                    _ => None,
+                };
+                // A window that a mark cuts belongs to no load.
+                open = None;
+            } else if let Some(said) = from(line, "obj-watch: window ") {
+                let w: Vec<&str> = said["obj-watch: window ".len()..]
+                    .split_whitespace()
+                    .collect();
+                let Some(number) = w.first().and_then(|n| n.parse::<u32>().ok()) else {
+                    continue;
+                };
+                match w.get(1) {
+                    Some(&"begin") => {
+                        open = load.as_ref().map(|(round, phase)| {
+                            (
+                                number,
+                                Window {
+                                    round: *round,
+                                    phase: phase.clone(),
+                                    hz: 0,
+                                    ticks: 0,
+                                    cpus: BTreeMap::new(),
+                                    lost: false,
+                                    kinds: BTreeMap::new(),
+                                },
+                            )
+                        });
+                    }
+                    Some(&"end") => {
+                        if let Some((n, window)) = open.take()
+                            && n == number
+                        {
+                            match refusal(&window) {
+                                None => {
+                                    self.refused.remove(&n);
+                                    self.counted.insert(n, window);
+                                }
+                                Some(why) if !self.counted.contains_key(&n) => {
+                                    self.refused.insert(n, why);
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                    }
+                    _ => open = None,
                 }
-                _ => open = None,
-            }
-        } else if let Some((_, window)) = &mut open
-            && let Some(said) = from(line, "smp-measure ")
-        {
-            if let Some(hz) = said
-                .strip_prefix("smp-measure counter ")
-                .and_then(|r| r.strip_suffix(" Hz"))
-            {
-                window.hz = hz.parse().unwrap_or(0);
-            } else if let Some((_, row)) = parse_cpu_line(said) {
-                window.kernel += row[0];
-            } else if let Some([kind, takes, hold, wait]) = parse_kind_line(said) {
-                window.kinds.insert(kind, [takes, hold, wait]);
-            } else if let Some(ticks) = parse_window_line(said) {
-                window.ticks = ticks;
+            } else if let Some((_, window)) = &mut open {
+                if line.contains("records lost]") {
+                    window.lost = true;
+                }
+                let Some(said) = from(line, "smp-measure ") else {
+                    continue;
+                };
+                if let Some(hz) = said
+                    .strip_prefix("smp-measure counter ")
+                    .and_then(|r| r.strip_suffix(" Hz"))
+                {
+                    window.hz = hz.parse().unwrap_or(0);
+                } else if let Some((at, row)) = parse_cpu_line(said) {
+                    window.cpus.insert(at, [row[0], row[2], row[3]]);
+                } else if let Some([kind, takes, hold, wait]) = parse_kind_line(said) {
+                    window.kinds.insert(kind, [takes, hold, wait]);
+                } else if let Some(ticks) = parse_window_line(said) {
+                    window.ticks = ticks;
+                }
             }
         }
     }
@@ -114,7 +164,11 @@ struct Sum {
     seconds: f64,
     answers: f64,
     ticks: f64,
-    kernel: f64,
+    /// The sum over the CPUs of each window's ticks.
+    cpu_ticks: f64,
+    cpus: BTreeMap<usize, [f64; 3]>,
+    /// For each round: takes and answers.
+    rounds: BTreeMap<u32, [f64; 2]>,
     hz: f64,
     kinds: BTreeMap<u64, [f64; 3]>,
 }
@@ -123,28 +177,49 @@ fn ratio(a: f64, b: f64) -> f64 {
     if b > 0.0 { a / b } else { 0.0 }
 }
 
-/// The tables of the report. `rps` gives the requests a second of the load of a round and phase,
+/// The tables of the report. `rps` gives the answers a second of the load of a round and phase,
 /// `None` when the run did not come back.
-pub(super) fn report(
-    windows: &BTreeMap<u32, Window>,
-    rps: impl Fn(u32, &str) -> Option<f64>,
-) -> String {
+pub(super) fn report(windows: &Windows, rps: impl Fn(u32, &str) -> Option<f64>) -> String {
     let mut o = String::from(
-        "\nOBJ under load. The kernel of this image counts every take (`smp-measure`), so its ceilings and latencies are not to be compared with those of other images.\n",
+        "\nOBJ under load. The kernel of this image counts every take (`smp-measure`). What the count costs is read against a run of the same settings on an image without `--obj-watch`: within 5 % of its ceiling the shares below stand as they are, above that they are upper bounds. \"Held\" leaves out the handover of the lock between CPUs, and a wait includes the take that found it free; a run on one core gives that floor.\n",
+    );
+    let mut reasons: BTreeMap<&str, u32> = BTreeMap::new();
+    for why in windows.refused.values() {
+        *reasons.entry(why).or_default() += 1;
+    }
+    let _ = writeln!(
+        o,
+        "\nWindows counted: {}. Refused: {}{}.",
+        windows.counted.len(),
+        windows.refused.len(),
+        reasons
+            .iter()
+            .map(|(why, n)| format!("; {n}, {why}"))
+            .collect::<String>()
     );
     for phase in PHASES {
         let mut sum = Sum::default();
-        for w in windows.values().filter(|w| w.phase == phase) {
+        for w in windows.counted.values().filter(|w| w.phase == phase) {
             let Some(rps) = rps(w.round, phase) else {
                 continue;
             };
             let seconds = w.ticks as f64 / w.hz as f64;
+            let takes: u64 = w.kinds.values().map(|k| k[0]).sum();
             sum.windows += 1;
             sum.seconds += seconds;
             sum.answers += seconds * rps;
             sum.ticks += w.ticks as f64;
-            sum.kernel += w.kernel as f64;
+            sum.cpu_ticks += w.ticks as f64 * windows.cpus.max(w.cpus.len()) as f64;
             sum.hz = w.hz as f64;
+            let round = sum.rounds.entry(w.round).or_default();
+            round[0] += takes as f64;
+            round[1] += seconds * rps;
+            for (cpu, v) in &w.cpus {
+                let to = sum.cpus.entry(*cpu).or_default();
+                for (to, from) in to.iter_mut().zip(v) {
+                    *to += *from as f64;
+                }
+            }
             for (kind, v) in &w.kinds {
                 let to = sum.kinds.entry(*kind).or_default();
                 for (to, from) in to.iter_mut().zip(v) {
@@ -158,21 +233,42 @@ pub(super) fn report(
         }
         let total = |i: usize| sum.kinds.values().map(|v| v[i]).sum::<f64>();
         let (takes, hold, wait) = (total(0), total(1), total(2));
+        let kernel: f64 = sum.cpus.values().map(|c| c[0]).sum();
         let us = |ticks: f64, n: f64| ratio(ticks, n) / sum.hz * 1e6;
+        let rounds: Vec<String> = sum
+            .rounds
+            .iter()
+            .map(|(r, v)| format!("round {r}: {:.2}", ratio(v[0], v[1])))
+            .collect();
         let _ = writeln!(
             o,
-            "\nThe {phase} load: {} window(s), {:.0} s, {:.0} answers. {:.2} takes for one answer, {:.2} us held for one take, the lock held {:.1} % of the time, waits {:.1} % of the kernel time.\n",
+            "\nThe {phase} load: {} window(s), {:.0} s, {:.0} answers. {:.2} takes for one answer ({}), {:.2} us held for one take, the lock held {:.1} % of the time, waits {:.1} % of the kernel time, kernel time {:.1} % of all CPU time.\n",
             sum.windows,
             sum.seconds,
             sum.answers,
             ratio(takes, sum.answers),
+            rounds.join(", "),
             us(hold, takes),
             100.0 * ratio(hold, sum.ticks),
-            100.0 * ratio(wait, sum.kernel)
+            100.0 * ratio(wait, kernel),
+            100.0 * ratio(kernel, sum.cpu_ticks)
         );
         let _ = writeln!(
             o,
-            "| kind | takes for one answer | us held for one take | of the holds | of the waits |\n|---|---|---|---|---|"
+            "| CPU | kernel, % of the window | waiting, % of the window | takes for one answer |\n|---|---|---|---|"
+        );
+        for (cpu, v) in &sum.cpus {
+            let _ = writeln!(
+                o,
+                "| {cpu} | {:.1} % | {:.1} % | {:.3} |",
+                100.0 * ratio(v[0], sum.ticks),
+                100.0 * ratio(v[2], sum.ticks),
+                ratio(v[1], sum.answers)
+            );
+        }
+        let _ = writeln!(
+            o,
+            "\n| kind | takes for one answer | us held for one take | of the holds | of the waits |\n|---|---|---|---|---|"
         );
         let mut rows: Vec<_> = sum.kinds.iter().collect();
         rows.sort_by(|a, b| b.1[1].total_cmp(&a.1[1]).then(a.0.cmp(b.0)));
@@ -202,8 +298,8 @@ mod tests {
         format!(
             "obj-watch: window {number} begin\n\
              smp-measure counter 1000000 Hz\n\
-             [  12.5] smp-measure cpu 0: entries 5, kernel 3000000 ticks, longest entry 9, OBJ taken 4 times, wait 1 ticks, longest wait 1\n\
-             smp-measure cpu 1: entries 5, kernel 1000000 ticks, longest entry 9, OBJ taken 4 times, wait 1 ticks, longest wait 1\n\
+             [  12.5] smp-measure cpu 0: entries 5, kernel 3000000 ticks, longest entry 9, OBJ taken 100000 times, wait 300000 ticks, longest wait 1\n\
+             smp-measure cpu 1: entries 5, kernel 1000000 ticks, longest entry 9, OBJ taken 200000 times, wait 100000 ticks, longest wait 1\n\
              smp-measure window 10000000 ticks\n\
              smp-measure kind 4: taken 200000 times, hold 1000000 ticks, wait 400000 ticks\n\
              smp-measure kind 40: taken 100000 times, hold 3000000 ticks, wait 0 ticks\n\
@@ -214,23 +310,27 @@ mod tests {
     #[test]
     fn a_window_counts_when_it_lies_inside_one_load_and_once_for_all_copies() {
         let text = format!(
-            "{}obj-mark: stafeto 1 ceiling begin\n{}{}obj-watch: window 3 begin\nobj-mark: stafeto 1 ceiling end\nsmp-measure window 5 ticks\nobj-watch: window 3 end\nobj-mark: stafeto 1 open begin\nobj-watch: window 4 begin\nobj-watch: window 4 dropped\n{}obj-mark: stafeto 1 open end\n",
+            "{}obj-mark: stafeto 1 ceiling begin\n{}obj-watch: window 3 begin\nobj-mark: stafeto 1 ceiling end\nsmp-measure window 5 ticks\nobj-watch: window 3 end\nobj-mark: stafeto 1 open begin\nobj-watch: window 4 begin\nobj-watch: window 4 dropped\n{}obj-mark: stafeto 1 open end\n",
             window(1),
             window(2),
-            "",
             window(5)
         );
-        let mut windows = BTreeMap::new();
-        read_console(&text, &mut windows);
+        let mut windows = Windows {
+            cpus: 2,
+            ..Windows::default()
+        };
+        windows.read_console(&text);
         // Window 1 came before any load, 3 was cut by the end of a load, 4 was dropped.
-        assert_eq!(windows.keys().collect::<Vec<_>>(), [&2, &5]);
-        read_console(&text, &mut windows);
-        assert_eq!(windows.len(), 2);
-        let w = &windows[&2];
+        assert_eq!(windows.counted.keys().collect::<Vec<_>>(), [&2, &5]);
+        assert!(windows.refused.is_empty(), "{:?}", windows.refused);
+        windows.read_console(&text);
+        assert_eq!(windows.counted.len(), 2);
+        let w = &windows.counted[&2];
         assert_eq!((w.round, w.phase.as_str(), w.hz), (1, "ceiling", 1_000_000));
-        assert_eq!((w.ticks, w.kernel), (10_000_000, 4_000_000));
+        assert_eq!(w.ticks, 10_000_000);
+        assert_eq!(w.cpus[&0], [3_000_000, 100_000, 300_000]);
         assert_eq!(w.kinds[&4], [200_000, 1_000_000, 400_000]);
-        assert_eq!(windows[&5].phase, "open");
+        assert_eq!(windows.counted[&5].phase, "open");
 
         // 10 s at 30,000 answers a second: one take for one answer of the two kinds together.
         let md = report(&windows, |_, phase| {
@@ -240,10 +340,12 @@ mod tests {
                 15_000.0
             })
         });
+        assert!(md.contains("Windows counted: 2. Refused: 0."), "{md}");
         assert!(
-            md.contains("The ceiling load: 1 window(s), 10 s, 300000 answers. 1.00 takes for one answer, 13.33 us held for one take, the lock held 40.0 % of the time, waits 10.0 % of the kernel time."),
+            md.contains("The ceiling load: 1 window(s), 10 s, 300000 answers. 1.00 takes for one answer (round 1: 1.00), 13.33 us held for one take, the lock held 40.0 % of the time, waits 10.0 % of the kernel time, kernel time 20.0 % of all CPU time."),
             "{md}"
         );
+        assert!(md.contains("| 0 | 30.0 % | 3.0 % | 0.333 |"), "{md}");
         assert!(
             md.contains("The open load: 1 window(s), 10 s, 150000 answers. 2.00 takes"),
             "{md}"
@@ -252,5 +354,43 @@ mod tests {
         // A run that did not come back gives its windows no answers.
         let md = report(&windows, |_, _| None);
         assert!(md.contains("No window inside a ceiling load."), "{md}");
+    }
+
+    #[test]
+    fn a_window_with_a_cut_report_is_refused_and_told() {
+        let load = |w: String| format!("obj-mark: stafeto 1 ceiling begin\n{w}");
+        let cut = |number: u32, without: &str| {
+            window(number)
+                .lines()
+                .filter(|l| !l.contains(without))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        };
+        // The oldest records go first: the counter's line, then a CPU's, then a kind's.
+        let lost = window(4).replace(
+            "smp-measure counter",
+            "[kernel log: 3 records lost]\nsmp-measure counter",
+        );
+        let text = load(format!(
+            "{}{}{}{lost}",
+            cut(1, "counter"),
+            cut(2, "cpu 0:"),
+            cut(3, "kind 40")
+        ));
+        let mut windows = Windows::default();
+        windows.read_console(&text);
+        assert!(windows.counted.is_empty(), "{windows:?}");
+        assert_eq!(windows.refused.len(), 4);
+        assert_eq!(windows.refused[&1], "the report is not whole");
+        assert_eq!(windows.refused[&2], "the line of CPU 0 is missing");
+        assert_eq!(windows.refused[&3], "the takes by CPU and by kind differ");
+        assert_eq!(windows.refused[&4], "records of the kernel log were lost");
+        let md = report(&windows, |_, _| Some(1.0));
+        assert!(md.contains("Refused: 4; 1, records"), "{md}");
+        // A later copy that holds the window whole counts it.
+        windows.read_console(&load(window(3)));
+        assert_eq!(windows.counted.len(), 1);
+        assert_eq!(windows.refused.len(), 3);
     }
 }

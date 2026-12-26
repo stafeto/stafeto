@@ -54,12 +54,11 @@ fn main(_: u64) -> u64 {
     let Ok(console) = start.take::<Resource>("console") else {
         return 1;
     };
-    // The program writes the lines of its own through a copy: the kernel prints the report on
-    // the request of the other.
-    let Ok(out) = sys::handle_duplicate(&console, rt::abi::Rights::DEBUG) else {
-        return 1;
-    };
-    rt::console::set(out);
+    // One handle for the program's lines and for the requests to the kernel: init's copy of the
+    // console has no DUPLICATE. The console owns it from here to the end of the process.
+    let raw = console.raw();
+    rt::console::set(console);
+    let console = Handle::<Resource>::borrowed(raw);
     let Ok(log) = start.take::<Resource>("log") else {
         rt::println!("obj-watch: no resource with KSTATS");
         return 1;
