@@ -6293,8 +6293,9 @@ fn done_exit_command(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 
 /// The writer of the test of the log's wake (el0_log_writer) loops on debug_write on the
 /// other CPU, one record each time the word 0 of the shared page is set, and the judge on
-/// this CPU, in `svc #SVC_LOG_RACE`, is the listener: many armings in a row, each after a
-/// record the writer races against it, and each must give exactly one notification. Ends at
+/// this CPU, in `svc #SVC_LOG_RACE`, is the listener: many armings in a row, each with a
+/// record the writer races against it (one in ten waits for it), and each must give exactly
+/// one notification. Ends at
 /// once on a machine with one CPU.
 fn start_log_race(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
@@ -6331,7 +6332,10 @@ fn log_race() {
     // SAFETY: the word is in the page of the test's process, which the linear map reaches;
     // the writer reads it from EL0 and the listener sets it, both atomically.
     let go = unsafe { &*(LOG_RACE_GO.load(Relaxed) as *const AtomicU64) };
-    let ok = super::calls::log_race_listener(go, 300);
+    // SAFETY: as above; word 1 of the page, where the writer counts its records.
+    let written = unsafe { &*((LOG_RACE_GO.load(Relaxed) + 8) as *const AtomicU64) };
+    written.store(0, Relaxed);
+    let ok = super::calls::log_race_listener(go, written, 300);
     go.store(2, Relaxed);
     LOG_RACE.store(if ok.is_ok() { 1 } else { 2 }, Relaxed);
     if let Err(e) = ok {

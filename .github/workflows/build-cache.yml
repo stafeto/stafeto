@@ -39,6 +39,8 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      key: ${{ steps.tree.outputs.key }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -187,3 +189,35 @@ jobs:
             ~/.rustup/toolchains
             target
           key: ci3h-${{ steps.tree.outputs.key }}
+
+  # The cache of `save` under `ci3-<key>` comes first in every restore, so the `ci3h-<key>` one
+  # of `hand` is of no more use: it goes, and the room of the caches keeps an older `ci3-` longer.
+  # A job of its own holds the token that may delete: it checks out nothing and builds nothing.
+  drop:
+    name: drop
+    needs: save
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the handed-over cache of a key that `save` stored
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEY: ${{ needs.save.outputs.key }}
+        run: |
+          caches() {
+            gh api "repos/$REPO/actions/caches?ref=refs/heads/main&per_page=100&key=$1" \
+              --jq "[.actions_caches[]|select(.key == \"$1\")]|length"
+          }
+          # `cache/save` ends well also when it stored nothing, so look for the cache itself.
+          if [ "$(caches "$KEY")" = 0 ]; then
+            echo "no cache $KEY on main: ci3h-$KEY stays"
+          elif [ "$(caches "ci3h-$KEY")" = 0 ]; then
+            echo "no cache ci3h-$KEY to delete"
+          else
+            gh api --method DELETE "repos/$REPO/actions/caches?ref=refs/heads/main&key=ci3h-$KEY" \
+              --jq '.actions_caches[]|"deleted \(.key), \(.size_in_bytes) bytes"'
+          fi

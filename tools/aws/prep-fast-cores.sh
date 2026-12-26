@@ -2,17 +2,21 @@
 # on an image of `aws image --all-cpus`, run as root on the server over SSH before the load.
 #
 # The network service and its switch stay on CPU 0 and the other services on CPUs 0 and 1 (init's
-# table), so the workers of nginx-fast get CPUs 1 to N-1, one each; with one CPU the one worker is
-# on CPU 0. A process sets the CPU mask of its own alone here, so the loop of /etc/rc.d/fast is
+# table). On 2 cores nginx-fast gets 2 workers, on CPUs 0 and 1: on a c6g.large that answered
+# 173,681 requests a second, one worker on CPU 1 answered 100,918 (4,380-byte page, stafeto#1283).
+# From 3 cores on the workers get CPUs 1 to N-1, one each; with one CPU the one worker is on
+# CPU 0. A process sets the CPU mask of its own alone here, so the loop of /etc/rc.d/fast is
 # ended and a loop like it starts under `taskset`: the master and the workers it forks are placed
 # within the mask. The workers still take their places of the grant of memory, which goes by
 # descent from the shell's launcher.
 set -e
 n=$(grep -c ^processor /proc/cpuinfo)
-if [ "$n" -gt 1 ]; then
+if [ "$n" -gt 2 ]; then
     w=$((n - 1))
-    cpus=1
-    [ "$n" -gt 2 ] && cpus=1-$((n - 1))
+    cpus=1-$((n - 1))
+elif [ "$n" = 2 ]; then
+    w=2
+    cpus=0-1
 else
     w=1
     cpus=0

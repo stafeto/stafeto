@@ -990,6 +990,17 @@ fn cpu_ticks(stat: &str) -> Option<u64> {
     Some(user + system)
 }
 
+/// A run that ends with no `stop`, as on an early `?` of a probe, takes its child with it: a
+/// guest left alive holds its memory and its share of the processor long after xtask ended.
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 impl Run {
     /// Starts `cmd` with `input` on its stdin; each line echoes on
     /// xtask's stdout.
@@ -3303,6 +3314,26 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
         let o = run.stop();
         assert_eq!(*echoed.borrow(), ["one", "two", "prompt> "]);
         assert_eq!(o.lines, ["one", "two", "prompt> "]);
+    }
+
+    /// A run that goes out of scope with no `stop`, as on an early `?`, ends its child.
+    #[test]
+    fn a_dropped_run_ends_its_child() {
+        let mut child = Command::new("sleep");
+        child.arg("60");
+        let run = Run::start_with(child, Input::Null, Box::new(|_| {})).unwrap();
+        let pid = run.child.id().to_string();
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive());
+        drop(run);
+        assert!(!alive());
     }
 
     /// A run's lines come rejoined from `Run::lines` and the outcome, and `expect_seen` finds

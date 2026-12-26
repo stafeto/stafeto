@@ -90,6 +90,9 @@ fn main(_: u64) -> u64 {
     if let Err(why) = harness::find_board() {
         println!("test init: the board is not known: {why}");
     }
+    while cfg!(feature = "break-test-hang") {
+        core::hint::spin_loop();
+    }
     let mut failed = 0;
     let tests = MODULES.into_iter().flatten();
     for (i, &(name, test)) in tests.enumerate() {

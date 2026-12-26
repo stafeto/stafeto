@@ -156,7 +156,10 @@ stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
 can lift a chain, takes `LIFT_WEIGHT` = 3, so a portion holds one lift at most
 and one timer beside it. Chains are never cut. The measured worst portion,
 one timer and a budget with a notification whose lift walks 8 holders,
-takes 3,094 instructions (`budget chain firing ticks`).
+takes 3,068 instructions (`budget chain firing ticks`), and 3,167 when the
+thread also keeps a level that the replenishment looks at again, with a client
+that ended and a queued sender that takes the payment over (`budget review
+chain firing ticks`).
 
 A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
 `DRAIN_BATCH`, and takes threads from the head of the queue while their weights
@@ -169,7 +172,7 @@ wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
 while threads or timers are left. Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,860
+and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
 thread_set_priority runs the same `set_priority` and requeue as the command
@@ -305,9 +308,9 @@ thread whose wake is on its way (`info_in_flight`).
 
 ## Checks of several CPUs on a real machine (#1283)
 
-`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
+`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
 
 ## What programs see of the CPUs
 
@@ -332,8 +335,21 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   (`Record::cpus`, below). A CPU is busy when it was awake a quarter of
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
-  windows counts as one more; among equals the CPU after the last choice wins,
-  so images made in a row go to different CPUs. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
+  windows counts as one more. Before that load comes the count of the live
+  siblings of the image on the CPU (the processes of the same parent placed
+  there; a zombie, an orphan and the image itself are not counted): a CPU with
+  fewer of them wins, so sleeping workers of one server, which add no load and
+  whose marks have left the windows, stand on different CPUs. With a sibling
+  alive, CPU 0 comes behind every CPU with as few of them. With no living
+  sibling the order is the load alone. Among equals the CPU after the last
+  choice wins,
+  so images made in a row go to different CPUs. With more than two CPUs to
+  choose from, CPU 0 is the last among equals (`BOOT_CPU` in
+  `services/process/src/placing.rs`): the boot CPU takes every shared interrupt
+  and the first netd instance, is often asleep while processes are made, and a
+  worker that landed there ran below the network service. It is taken when it
+  is less busy than every other, which marks of images made in the same moment
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
   record, so it costs the same with a hundred processes (`process-steps`
   places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
   the mask does not allow that, on the lowest CPU it names.

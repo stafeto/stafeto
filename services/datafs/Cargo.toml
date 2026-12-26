@@ -14,8 +14,8 @@ bench = false
 
 # `steps`: each new longest step of the loop goes to the console (rt's feature step-stats), for
 # the measurement under -icount.
-# `crash`: the service stops for good after the sector of the volume that
-# `STAFETO_DATAFS_CRASH_AT` names was written (`cargo xtask data-crash`): that write is torn at
+# `crash`: the service stops for good after the sector of the volume that the host names in the
+# boot image was written (`cargo xtask data-crash`): that write is torn at
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
 steps = ["rt/step-stats", "count"]

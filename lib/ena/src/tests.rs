@@ -745,6 +745,39 @@ mod data {
     use crate::io::{self, BUFFER_LEN, Buffers, HDR_LEN, Io};
     use crate::model::{self, MSIX_TABLE};
 
+    #[test]
+    fn a_refused_queue_is_named_and_the_error_line_has_the_extended_status() {
+        let s = Scenario {
+            error_status: Some((adm::CREATE_CQ, adm::UNKNOWN_ERROR)),
+            ..Scenario::default()
+        };
+        let mem = region(io::IO_END, 0x4_3000_0000);
+        let model = Model::new(mem, 0, s);
+        let buffers = region(512 * BUFFER_LEN, BUF_PA);
+        model.add_region(buffers);
+        let bufs = Buffers {
+            va: buffers.va,
+            pa: buffers.pa,
+            count: 512,
+        };
+        // SAFETY: the region is the model's heap block, which lives on.
+        let mut ena = unsafe { Ena::open(model.platform(), mem, 0) }.unwrap();
+        ena.set_data_path(bufs, None).unwrap();
+        let _ = run(&model, &mut ena, 2 * S);
+        let log = model.log_lines();
+        assert!(
+            log.iter()
+                .any(|l| l == "ena: the tx completion queue was refused"),
+            "{log:?}"
+        );
+        assert!(
+            log.iter()
+                .any(|l| l.starts_with("ena: bring-up failed Admin")
+                    && l.ends_with("extended status 0x0")),
+            "{log:?}"
+        );
+    }
+
     const BUF_PA: u64 = 0x4_3200_0000;
     const MSI: [Option<(u64, u32)>; 2] = [Some((0x0801_0040, 5)), Some((0x0801_0040, 6))];
 

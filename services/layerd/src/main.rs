@@ -1567,6 +1567,12 @@ impl Layerd {
             let _ = sys::notify(&self.walk_step, 1);
             return;
         }
+        // A line that waits takes a step of its own; the jobs go on in the next.
+        if self.ready && self.tail == TAIL_NONE && self.core.hash.has_event() {
+            self.hash_pump();
+            let _ = sys::notify(&self.walk_step, 1);
+            return;
+        }
         #[cfg(feature = "break-layerd-hash-in-loop")]
         if self.ready {
             let more = hasher::inline_turn();
@@ -2876,6 +2882,20 @@ impl Layerd {
         if kicked {
             let _ = sys::notify(&self.walk_step, 1);
         }
+        #[cfg(feature = "probe-line-pile")]
+        {
+            static PILED: core::sync::atomic::AtomicBool =
+                core::sync::atomic::AtomicBool::new(false);
+            if self.core.hash.has_event()
+                && !PILED.swap(true, core::sync::atomic::Ordering::Relaxed)
+            {
+                self.core.hash.pile_events();
+            }
+        }
+        // One line a step (stafeto#1250): a line of the console is some
+        // thousand ticks, and a pile of them takes a step past its bound. The
+        // clients are told after the last line. Deliberate breakage
+        // `break-layerd-lines-in-one-step`: every line in one step.
         while let Some(e) = self.core.hash.pop_event() {
             use layerd::hashing::Event;
             match e {
@@ -2913,6 +2933,14 @@ impl Layerd {
                 Event::RemoveFailed(n, code) => {
                     rt::println!("layerd: the removal of layer {n:02} failed with the code {code}")
                 }
+                #[cfg(feature = "probe-line-pile")]
+                Event::Piled(n) => {
+                    rt::println!("layerd: a piled line {n:02} of the probe of the steps")
+                }
+            }
+            if !cfg!(feature = "break-layerd-lines-in-one-step") && self.core.hash.has_event() {
+                let _ = sys::notify(&self.walk_step, 1);
+                return;
             }
         }
         self.hash_tell();

@@ -155,8 +155,9 @@ pub(crate) const CHILD_QUOTA: u64 = 64 * 1024;
 pub(crate) const LEAST_QUOTA: u64 = 8 * 1024;
 /// Rounds of `create_kill_cycles_leak_nothing`.
 pub(crate) const CYCLES: u32 = 1000;
-/// Threads of init's own process a test may have at a time.
-pub(crate) const SLOTS: usize = 8;
+/// Threads of init's own process a test may have at a time: the tests of
+/// several CPUs take one for each CPU the kernel runs.
+pub(crate) const SLOTS: usize = kboot::bootinfo::MAX_CPUS;
 /// The label of the copy of a test's exit channel that names its
 /// children (process_create x3).
 pub(crate) const CHILD: u64 = 0xC41D;

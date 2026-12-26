@@ -11,9 +11,12 @@
  *   ntp-watch publish SECONDS    a thread on each CPU reads REALTIME in bursts
  *                                while this one changes the rates; the readings that went
  *                                back
+ *   ntp-watch phase SECONDS      the same under changes of the phase offset of
+ *                                the loop, which slews at 125 000 ppm
  *   ntp-watch waits              absolute waits on a clock that runs slow end
- *                                no earlier than their time, and after a set
- *                                forward the timers end at once
+ *                                no earlier than their time, at 1000 ppm and
+ *                                at 125 000, and after a set forward the timers
+ *                                end at once
  *
  * Every line begins `ntp-watch: `.
  */
@@ -37,6 +40,9 @@
 #define SECOND 1000000000LL
 /* 500 ppm in the units of timex.freq: ppm times 2^16. */
 #define RATE (500L << 16)
+/* The longest phase offset in ns. With ADJ_NANO and the time constant 0 the
+ * loop slews it out over 4 s, at 125 000 ppm. */
+#define PHASE 500000000L
 
 static void fail(const char *what)
 {
@@ -153,13 +159,40 @@ static void rates(long freq, long correction)
         fail("adjtime");
 }
 
+/* Starts a slew of the phase with the frequency held; 0 ends the slew and
+ * leaves the loop off. */
+static void phase(long offset)
+{
+    struct timex tx = { .modes = ADJ_STATUS | ADJ_NANO, .status = STA_PLL | STA_FREQHOLD };
+    if (adjtimex(&tx) < 0)
+        fail("adjtimex status");
+    tx.modes = ADJ_OFFSET | ADJ_TIMECONST;
+    tx.offset = offset;
+    tx.constant = 0;
+    if (adjtimex(&tx) < 0)
+        fail("adjtimex offset");
+    if (offset == 0) {
+        tx.modes = ADJ_STATUS;
+        tx.status = 0;
+        if (adjtimex(&tx) < 0)
+            fail("adjtimex status");
+    }
+}
+
+/* How far REALTIME is from MONOTONIC. */
+static long long apart(long long *mono)
+{
+    *mono = read_ns(CLOCK_MONOTONIC);
+    return read_ns(CLOCK_REALTIME) - *mono;
+}
+
 /* A reader on each of the two CPUs: a thread starts on the CPU of its creator,
  * and on the lowest CPU of the process's mask when the mask leaves that one
  * out. The reader beside the clock service sees a publication only after it.
  * A change of the rates, two publications, comes `pause_us` after the one
  * before. A torn or stale record shows as a reading behind one before it, of
  * the same thread or of the other. */
-static void publish(int seconds, int pause_us)
+static void publish(int seconds, int pause_us, int slews)
 {
     struct reader readers[2] = { 0 };
     cpu_set_t all, one;
@@ -178,21 +211,36 @@ static void publish(int seconds, int pause_us)
         fail("sched_setaffinity");
     long long until = read_ns(CLOCK_MONOTONIC) + seconds * SECOND;
     long changes = 0;
+    long long fastest = 0;
     while (read_ns(CLOCK_MONOTONIC) < until) {
         long sign = changes % 2 == 0 ? 1 : -1;
-        rates(sign * RATE, sign);
+        long long began, ended, before;
+        if (slews)
+            phase(sign * PHASE);
+        else
+            rates(sign * RATE, sign);
         changes++;
+        before = apart(&began);
         pause_ns(pause_us * 1000LL);
+        long long moved = apart(&ended) - before;
+        long long ppm = llabs(moved) * 1000000 / (ended - began);
+        if (ppm > fastest)
+            fastest = ppm;
     }
     done = 1;
     for (int cpu = 0; cpu < 2; cpu++)
         pthread_join(readers[cpu].thread, 0);
-    rates(0, 0);
+    if (slews) {
+        phase(0);
+        printf("ntp-watch: phase slewed, fastest %lld ppm\n", fastest);
+    } else {
+        rates(0, 0);
+    }
     long long deepest = readers[0].deepest > readers[1].deepest ? readers[0].deepest
                                                                 : readers[1].deepest;
-    printf("ntp-watch: publish %ld changes, %lld readings, %lld went back, deepest %lld ns, "
+    printf("ntp-watch: %s %ld changes, %lld readings, %lld went back, deepest %lld ns, "
            "by CPU %lld and %lld, %lld behind the other CPU\n",
-           changes, readers[0].made + readers[1].made, readers[0].back + readers[1].back, deepest,
+           slews ? "phase" : "publish", changes, readers[0].made + readers[1].made, readers[0].back + readers[1].back, deepest,
            readers[0].back, readers[1].back, readers[0].crossed + readers[1].crossed);
 }
 
@@ -370,6 +418,30 @@ static void waits(void)
         printf("ntp-watch: slow %s ended %lld us after its time\n", WAITS[i].name, late / 1000);
     }
     rates(0, 0);
+    /* The same with a phase offset that sets the calendar back by an eighth of
+     * the time: 3 s of it take 3.4 s of MONOTONIC. The calendar is put back
+     * where it was after the round. */
+    long long mono, lead = apart(&mono);
+    for (size_t i = 0; i < sizeof WAITS / sizeof WAITS[0]; i++) {
+        phase(-PHASE);
+        long long began = read_ns(CLOCK_MONOTONIC);
+        long long at = read_ns(CLOCK_REALTIME) + 3 * SECOND;
+        struct timespec deadline = spec_of(at);
+        int result = WAITS[i].wait(&deadline);
+        long long late = read_ns(CLOCK_REALTIME) - at;
+        long long took = read_ns(CLOCK_MONOTONIC) - began;
+        if (result != 0) {
+            errno = result;
+            fail(WAITS[i].name);
+        }
+        early += late < 0 || took < 3300000000LL;
+        printf("ntp-watch: slew %s ended %lld us after its time, in %lld ms\n", WAITS[i].name,
+               late / 1000, took / 1000000);
+    }
+    phase(0);
+    struct timespec restored = spec_of(read_ns(CLOCK_MONOTONIC) + lead);
+    if (clock_settime(CLOCK_REALTIME, &restored) != 0)
+        fail("clock_settime");
     for (size_t i = 0; i < sizeof WAITS / sizeof WAITS[0]; i++) {
         if (!WAITS[i].follows)
             continue;
@@ -425,9 +497,11 @@ int main(int argc, char **argv)
     else if (argc == 3 && strcmp(argv[1], "drift") == 0)
         drift(atoi(argv[2]));
     else if (argc == 3 && strcmp(argv[1], "publish") == 0)
-        publish(atoi(argv[2]), 30000);
+        publish(atoi(argv[2]), 30000, 0);
     else if (argc == 4 && strcmp(argv[1], "publish") == 0)
-        publish(atoi(argv[2]), atoi(argv[3]));
+        publish(atoi(argv[2]), atoi(argv[3]), 0);
+    else if (argc == 3 && strcmp(argv[1], "phase") == 0)
+        publish(atoi(argv[2]), 30000, 1);
     else if (argc == 2 && strcmp(argv[1], "waits") == 0)
         waits();
     else if (argc == 2 && strcmp(argv[1], "seeds") == 0)

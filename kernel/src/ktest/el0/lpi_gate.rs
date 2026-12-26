@@ -29,11 +29,24 @@ use kcore::gic::LPI_BATCH;
 /// the times its gate had closed then.
 static BEFORE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// `svc #SVC_FLOOD` of `thread`: INT of the event x0 names, waited for.
-pub(super) fn raise(thread: NonNull<Thread>) {
+/// When the flood that runs may end: from this instant on, and once
+/// `lpi_closes_anywhere` is at this count.
+static END_AFTER: AtomicU64 = AtomicU64::new(0);
+static END_CLOSES: AtomicU64 = AtomicU64::new(0);
+
+/// `svc #SVC_FLOOD` of `thread`: INT of the event x0 names, waited for. A
+/// flood that has done its work (`END_AFTER`, `END_CLOSES`) gets the deadline
+/// 0 in x2, so its sender ends.
+pub(super) fn raise(mut thread: NonNull<Thread>) {
     // SAFETY: the running thread is alive.
     let line = unsafe { thread.as_ref() }.regs.x[0];
     int(line);
+    if timer::now() >= END_AFTER.load(Relaxed)
+        && sched::lpi_closes_anywhere() >= END_CLOSES.load(Relaxed)
+    {
+        // SAFETY: as above.
+        unsafe { thread.as_mut() }.regs.x[2] = 0;
+    }
 }
 
 fn int(line: u64) {
@@ -57,8 +70,14 @@ pub(super) fn close_and_raise(mut thread: NonNull<Thread>, line: u64) {
 /// Closes this CPU's gate with a window that ends `ahead` ticks and one window
 /// from now; returns that end.
 fn close(ahead: u64) -> u64 {
-    sched::gate_restart(LPI_BATCH - 1, timer::now() + ahead);
-    assert!(sched::lpi_arrived(), "a full batch did not close the gate");
+    // The LPI is inside the window unless the CPU stands for longer than
+    // `ahead` and a window between the two calls, as a vCPU on a loaded host
+    // may: then the batch is filled again.
+    let closed = (0..10).any(|_| {
+        sched::gate_restart(LPI_BATCH - 1, timer::now() + ahead);
+        sched::lpi_arrived()
+    });
+    assert!(closed, "a full batch did not close the gate");
     gic::lpis(false);
     sched::gate_closed_until().expect("the gate is closed")
 }
@@ -175,10 +194,15 @@ enum Flood {
     Unbound,
 }
 
-/// How long a flood lasts, and the window of the gate meanwhile: long, so
-/// that the flood is many times over the limit even on a slow machine.
-const FLOOD_DIV: u64 = 5;
-const WINDOW_DIV: u64 = 50;
+/// The window of the gate during a flood (500 ms), the shortest flood (as
+/// long) and the longest one (5 s). The gate closes when LPI_BATCH LPIs come
+/// within a window after a batch, so a flood that closes it brings 32 a second
+/// or more. A loaded CI runner brought from 235 to 530 a second (one INT of
+/// the ITS at a time). A flood runs until the gate has closed, so a runner that
+/// stands for a while in it delays the end alone.
+const WINDOW_DIV: u64 = 2;
+const SHORTEST_DIV: u64 = 2;
+const LONGEST_SECONDS: u64 = 5;
 
 /// A flood of the event of a binding on CPU 0 from a thread on CPU 1. A
 /// thread at level 1 on CPU 0 counts, and judges at the end. Both ends are
@@ -211,13 +235,30 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     BEFORE[1].store(now, Relaxed);
     BEFORE[2].store(sched::lpis_taken(), Relaxed);
     BEFORE[3].store(sched::lpi_closes(), Relaxed);
-    let length = timer::frequency() / FLOOD_DIV;
-    set_args(judge, &[word(0), now + length, word(2)]);
+    END_AFTER.store(now + timer::frequency() / SHORTEST_DIV, Relaxed);
+    // A binding that closed in the flood takes no more LPIs, so that flood
+    // need not close the gate.
+    END_CLOSES.store(
+        sched::lpi_closes_anywhere() + u64::from(kind != Flood::Closed),
+        Relaxed,
+    );
+    let longest = LONGEST_SECONDS * timer::frequency();
+    // The judge ends when the flood is over (word 3), or a second after the
+    // longest flood.
+    set_args(
+        judge,
+        &[
+            word(0),
+            now + longest + timer::frequency(),
+            word(2),
+            word(3),
+        ],
+    );
     // A gate that lets every LPI through leaves the judge no CPU: the flood
-    // ends by itself at twice its length, and the judge counts what was taken.
+    // ends by itself at its longest, and the judge counts what was taken.
     set_args(
         flooder,
-        &[LPI_PEND | LPI_RID << 8, word(2), now + 2 * length],
+        &[LPI_PEND | LPI_RID << 8, word(2), now + longest, word(3)],
     );
     Ok(())
 }
@@ -242,7 +283,9 @@ fn judge_flood(f: &Fixture) -> Result<u64, &'static str> {
     let windows = elapsed.div_ceil(timer::frequency() / WINDOW_DIV);
     let most = (windows + 1) * u64::from(LPI_BATCH);
     kprintln!(
-        "lpi flood: taken={taken} most={most} posts={} counted={}",
+        "lpi flood: taken={taken} most={most} closes={} window={} elapsed={elapsed} ticks posts={} counted={}",
+        sched::lpi_closes() - BEFORE[3].load(Relaxed),
+        timer::frequency() / WINDOW_DIV,
         shared(f, 1),
         shared(f, 0)
     );

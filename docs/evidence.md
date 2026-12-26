@@ -60,12 +60,12 @@ On several CPUs a kernel call blocks for at most its own longest stretch plus th
 - Claimed in: [docs/non-preemptible-paths.md](non-preemptible-paths.md), "The lock OBJ (SMP stage 3)"; [docs/smp.md](smp.md), "Limits".
 - Probe (CI): `cargo xtask kernel-test 512M icount`. Under -icount, fails B_4 above B4_MAX and a hold of OBJ above OBJ_HOLD_MAX.
 - Break: `break-map-lazy-portion` (`cargo xtask map-hold`). The longest hold passes OBJ_HOLD_MAX and the run fails.
-- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).
+- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,839 instructions, 161 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
 | B_4, 512 MB | 19,717 ticks; bound 32,000 | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
-| longest hold of OBJ, 512 MB | 3,860 ticks (the commands of other CPUs); bound 4,000 | 2026-12-25 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
+| longest hold of OBJ, 512 MB | 3,839 ticks (the commands of other CPUs); bound 4,000 | 2026-12-26 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
 
 ## kernel-portions
 

@@ -160,7 +160,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 12] = [
+pub const BREAKS: [(&str, bool); 13] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -188,6 +188,8 @@ pub const BREAKS: [(&str, bool); 12] = [
     // as before the change thread (#910): the ratchet of the calls (kinds 74, 73 and 71).
     ("break-layerd-change-in-loop", false),
     ("break-layerd-reap-in-loop", false),
+    // Sixteen lines of the hasher's jobs printed in one step: the step gate.
+    ("break-layerd-lines-in-one-step", true),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -203,6 +205,9 @@ const HOLD_MAX_TICKS: u64 = 3_125_000;
 const COPY_END: &str = "layer-names: a lower file of 64 MiB is copied up while the checks run ok";
 /// The line of the check before the copy check: the end of the window of a run without the copy.
 const NOCOPY_END: &str = "layer-names: a merged listing of 1,024 names of the layer ok";
+
+/// The lines `probe-line-pile` puts behind the first one that waits.
+const PILED_LINES: usize = 15;
 
 /// The check that makes the copy.
 const COPY_CHECK: &str = "a lower file of 64 MiB is copied up while the checks run";
@@ -1020,8 +1025,19 @@ fn index_line(lines: &[String]) -> Result<(u32, u32, u32), String> {
 }
 
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = boot(machine, &["steps"])?;
+    let (output, seconds) = boot(machine, &["steps", "probe-line-pile"])?;
     read_lines(&output.lines)?;
+    // The pile of lines the step gate below judges (stafeto#1250).
+    let piled = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: a piled line "))
+        .count();
+    if piled != PILED_LINES {
+        return Err(format!(
+            "layer-steps: {piled} lines of the pile were printed, {PILED_LINES} were due"
+        ));
+    }
     qemu::expect_stopped_on(
         &output,
         "init: layer-names ended: exit code 0, not restarted",
@@ -1257,6 +1273,7 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             "break-layerd-hash-in-loop"
                 | "break-layerd-commit-budgeted"
                 | "break-layerd-no-quiesce"
+                | "break-layerd-lines-in-one-step"
         );
         // The STAT in the step of its request shows without the copy and the seal.
         let ratchet_only = matches!(

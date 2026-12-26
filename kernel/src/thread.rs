@@ -628,11 +628,12 @@ pub fn served_by(t: NonNull<Thread>) -> Option<u16> {
     (n != NONE).then_some(n)
 }
 
-/// The sender that lifted `holder`, a thread that holds a notification
-/// (`channel::hold_notice`), is the one that pays the lift. The word is
-/// `served_by`, which a thread that waits for a reply uses and a holder does
-/// not: the hold ends before the thread sends, and a reply's wait sets the
-/// word again (`accept`).
+/// The queued sender that is named to pay for the level `holder` took from
+/// its queue (`channel::live_payer` checks the link): for a notification it
+/// holds (`channel::hold_notice`), or for a request, whose client pays while
+/// it waits. The word is `served_by`, which a thread that waits for a reply
+/// uses for the thread that serves it: it is not written here for such a
+/// holder, and a reply's wait sets it again (`accept`).
 ///
 /// # Safety
 /// Both are alive; `sender` holds its number; OBJ is held.

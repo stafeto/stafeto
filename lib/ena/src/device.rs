@@ -373,6 +373,8 @@ pub struct Ena<P: Platform> {
     aq_phase: u8,
     acq_head: u16,
     acq_phase: u8,
+    /// The extended status of the last answer of the admin queue, for the error lines.
+    acq_extended: u16,
     aenq_head: u16,
     aenq_phase: u8,
     command: Option<Command>,
@@ -464,6 +466,7 @@ impl<P: Platform> Ena<P> {
             aq_phase: 1,
             acq_head: 0,
             acq_phase: 1,
+            acq_extended: 0,
             aenq_head: 0,
             aenq_phase: 1,
             command: None,
@@ -786,7 +789,14 @@ impl<P: Platform> Ena<P> {
     /// the three a minute and starts the reset again, until the third ends the
     /// recovery (`Failed`, and the owner of the driver restarts its service).
     fn recover(&mut self, failure: Failure, now: u64) -> Event {
-        self.p.log(format_args!("ena: bring-up failed {failure:?}"));
+        match failure {
+            // A command that got no answer (0xFF) has no extended status.
+            Failure::Admin { status, .. } if status != 0xFF => self.p.log(format_args!(
+                "ena: bring-up failed {failure:?} extended status {:#x}",
+                self.acq_extended
+            )),
+            _ => self.p.log(format_args!("ena: bring-up failed {failure:?}")),
+        }
         match self.start_reset(regs::RESET_INIT_ERR, now) {
             Event::Failed(_) => self.fail(failure),
             e => e,
@@ -1121,6 +1131,7 @@ impl<P: Platform> Ena<P> {
         self.p.rmb();
         let id = self.read_u16(at + adm::ACQ_COMMAND) & adm::AQ_COMMAND_ID_MASK;
         let status = self.read_u8(at + adm::ACQ_STATUS);
+        self.acq_extended = self.read_u16(at + adm::ACQ_EXTENDED_STATUS);
         self.acq_head = self.acq_head.wrapping_add(1);
         // `break-acq-phase`: the phase does not turn at the wrap of the queue.
         if self.acq_head & (adm::ADMIN_DEPTH - 1) == 0 && !cfg!(feature = "break-acq-phase") {
@@ -1599,6 +1610,14 @@ impl<P: Platform> Ena<P> {
             } else {
                 adm::CREATE_SQ
             };
+            let queue = [
+                "tx completion",
+                "rx completion",
+                "tx submission",
+                "rx submission",
+            ][at];
+            self.p
+                .log(format_args!("ena: the {queue} queue was refused"));
             return self.recover(Failure::Admin { opcode, status }, now);
         }
         match command.pending {

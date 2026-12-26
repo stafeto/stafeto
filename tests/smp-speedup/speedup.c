@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MOST 8
+#define MOST 32
 #define ONE_CPU_THREADS 4
 #define ROUNDS 5
 #define CALLS 200

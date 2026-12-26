@@ -199,6 +199,12 @@ break-layerd-copy-place-unwoken = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []
+# `probe-line-pile`: the queue of the lines of the hasher's jobs is filled once, so that 16 lines wait
+# together; `cargo xtask layer-steps` holds the steps that print them to their bound (#1250).
+probe-line-pile = []
+# `break-layerd-lines-in-one-step`: the loop prints every line that waits in one step, so the step over
+# the pile passes its bound (`cargo xtask layer-steps breaks`: the step gate).
+break-layerd-lines-in-one-step = ["probe-line-pile"]
 # `break-layerd-slots`: a request of a listing looks at 4,096 slots of the index, so the step is over
 # 0.9 B and the step gate of `cargo xtask layer-steps breaks` alone catches it.
 break-layerd-slots = []
