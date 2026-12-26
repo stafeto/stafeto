@@ -1566,6 +1566,13 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the counters of `OBJ` under load (`cargo xtask aws image
+/// --obj-watch`): the kernel with `smp-measure` and the program that has it print its counts
+/// (tests/obj-watch) in the place of the power button's service.
+pub(crate) fn obj_watch_requested() -> bool {
+    std::env::var("STAFETO_OBJ_WATCH").as_deref() == Ok("1")
+}
+
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
 /// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
@@ -1612,6 +1619,12 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                     &["table-aws", "layered-root", "pc-capture", "timeline"]
                 }
                 (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
+                (true, true, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "cost", "obj-watch"]
+                }
+                (true, false, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "obj-watch"]
+                }
                 (false, _, true) => panic!("the image of the profile has the layered root"),
                 (true, true, false) => &["table-aws", "layered-root", "cost"],
                 (true, false, false) => &["table-aws", "layered-root"],
@@ -1682,6 +1695,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
         } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
+        } else if obj_watch_requested() {
+            programs.push(("obj-watch", "obj-watch", SVC_STACK_SIZE, &[]));
         } else {
             programs.push(("power", "power", 32 * 1024, &[]));
         }
@@ -1798,6 +1813,8 @@ fn debug_part(n: usize) -> Result<(), String> {
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
         *pkg == "pc-capture"
+            || *pkg == "obj-watch"
+            || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
             || features.contains(&"wake-latency")
             || features.contains(&"timeline")
@@ -3951,7 +3968,8 @@ commands:
             another user, EBUSY for a second owner, the device back after
             kill -9, a pause of 2 s before an echo; with `steps` the service
             counts its steps (TCG only); with `crash` the service ends while
-            the program owns the device; with `layer` `fast-layer` makes plain
+            the program owns the device; with `break-look` the owner waits
+            without a second look at its queue and the probe must say so; with `layer` `fast-layer` makes plain
             sockets and epoll over the stack in the process: the calls, the
             refusals, the echo and a page of 1 MiB, the wake of the idle loop;
             with `nginx` [crash|steps] `nginx-fast` serves the pages over HTTP
@@ -13428,6 +13446,16 @@ fn core_probe() -> Result<(), String> {
 /// dumps a process which changed its user, must each fail the probe.
 fn core_probe_breaks() -> Result<(), String> {
     core_dump::debugger()?;
+    let args = [
+        "-p",
+        "elfcore",
+        "--lib",
+        "--features",
+        "break-core-note-type",
+    ];
+    let test = "tests::no_note_of_stafeto_has_a_type_a_debugger_knows";
+    caught::host_break(&args, test, "note type 0x1")?;
+    println!("core-probe breaks: break-core-note-type is caught by {test}");
     let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     match core_check(&core_backtraces(&output, &exe)?) {
         Err(why) if why.contains("probe_waiter") => {
@@ -16443,6 +16471,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the bypass ring, the echo of UDP, the refusals, and the device
         // back after the owner's death. Also in the group `net`.
         job("fast-probe", || fast_probe::probe(&qemu::VIRT, false)),
+        // The same with an owner that waits without a second look at its
+        // queue: the probe must report the datagram it left there.
+        job("fast-probe break-look", fast_probe::break_look),
         // The stack of F-Stack on the second network device: the echo of UDP
         // and a page of TCP through the forwarded ports, the frames to the
         // service through the bypass ring, the copies below the threshold
@@ -16526,6 +16557,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(
             "switch-response break-rest-load",
             switch_response::rest_load_break,
+        ),
+        // The rest gate names the work of a renewal's window when it passes its bound.
+        job(
+            "switch-response break-renewal",
+            switch_response::renewal_break,
         ),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
@@ -16630,6 +16666,16 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "table-aws,aws-otel",
         "the_debug_tables",
+    ]))?;
+    // The table of the image of the counters of `OBJ` (`aws image --obj-watch`).
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-aws,layered-root,obj-watch",
+        "the_obj_watch_table",
     ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
@@ -20430,6 +20476,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "console-flood",
     "pc-probe",
     "pc-capture",
+    "obj-watch",
     "wake-latency",
     "rp1-probe",
     "rp1",
@@ -21175,6 +21222,17 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The deliberate breakage of the notes of a core (`core-probe breaks`).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "elfcore",
+        "--features",
+        "break-core-note-type",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The deliberate breaks of the rules of `Method::Debug` (`debug-rule-breaks`).
     failed.lint(cargo().args([
         "clippy",
@@ -21285,7 +21343,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted,break-gdb-output-late,break-gdbstub-output-dropped",
         "--",
         "-D",
         "warnings",
