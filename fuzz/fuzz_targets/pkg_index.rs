@@ -33,7 +33,9 @@ fuzz_target!(|data: &[u8]| {
     }
     assert!(index.find("").is_none() || entries.iter().any(|e| e.name.is_empty()));
     let again = write(&index.header, &entries).expect("the writer takes what the reader gave");
-    if !text.lines().any(|l| l.starts_with('?')) {
-        assert_eq!(again, text, "one spelling");
-    }
+    let plain: String = text
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with('?'))
+        .collect();
+    assert_eq!(again, plain, "one spelling");
 });
