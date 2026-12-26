@@ -442,3 +442,36 @@ fn a_used_buffer_leaves_nothing_in_the_message() {
         );
     }
 }
+
+#[test]
+fn rfc8439_aead() {
+    let key: [u8; 32] = core::array::from_fn(|i| 0x80 + i as u8);
+    let nonce = hex!("070000004041424344454647");
+    let aad = hex!("50515253c0c1c2c3c4c5c6c7");
+    let mut text = *b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    let tag = ChaCha20Poly1305::new((&key).into())
+        .encrypt_in_place_detached((&nonce).into(), &aad, &mut text)
+        .unwrap();
+    assert_eq!(tag.as_slice(), hex!("1ae10b594f09e26a7e902ecbd0600691"));
+    assert_eq!(text[..16], hex!("d31a8d34648e60db7b86afbc53ef7ec2"));
+}
+
+/// One digest over the messages of every length up to 1,500 bytes, taken from the build with the
+/// scalar ChaCha20. The tests of an AArch64 host build the NEON code (.cargo/config.toml), so they
+/// compare the two.
+#[test]
+fn every_length_gives_the_bytes_of_the_scalar_code() {
+    let key = [0x42; 32];
+    let text: [u8; 1500] = core::array::from_fn(|i| (i * 31 + 7) as u8);
+    let mut digest = [0; 32];
+    for len in 0..=1500 {
+        let mut body = [0; 1516];
+        body[..len].copy_from_slice(&text[..len]);
+        encrypt(&key, len as u64, &[], &mut body[..len + 16]).unwrap();
+        digest = hash(&digest, &body[..len + 16]);
+    }
+    assert_eq!(
+        digest,
+        hex!("a0cc53409ac03c01a1863e86ca313b0ad23ece8ba2991378ec0c17ee5f77f304")
+    );
+}
