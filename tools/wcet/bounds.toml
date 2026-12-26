@@ -960,7 +960,7 @@ why = "a waiting STOP asks the CPUs that have not marked a point again (`ring_in
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "1871daca3d417f12c4f625aec58ab6e5"
-review = "kernel/src/thread.rs:596 kernel/src/thread.rs:590 kernel/src/thread.rs:354 kernel/src/process/mod.rs:1364 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;init:add:5;init:mov:0xffff;tbz:0x0"
+review = "kernel/src/thread.rs:609 kernel/src/thread.rs:603 kernel/src/thread.rs:367 kernel/src/process/mod.rs:1370 kernel/src/syscall/info.rs:119 kernel/src/syscall/info.rs:97 | add:0x1;ccmp:0x2;cmp:0x0;cmp:0x0;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0x0;init:add:5;init:mov:0xffff;tbz:0x0"
 basis = "MAX_THREADS"
 bound = 128
 why = "DEBUG_THREAD walks the list of the threads of a process: at most abi::MAX_THREADS = 128"
