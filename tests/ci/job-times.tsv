@@ -1,6 +1,10 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: that
 # of the full run 51855504291 of 25 December 2026. A row that run does not hold keeps its earlier
 # value.
+# The rows of `dist-licenses`, `kernel: timing boots`, `doom-probe` and the six parts of `Open
+# POSIX tests` hold the highest time of the full runs 51865932382, 51883967366, 51892653196 and
+# 51903826117 of 25 and 26 December 2026. Those of `layer-steps break lines-in-one-step` and
+# `net-ntp frequency` are of the first attempt of 51903826117.
 # The rows of `net-cwrelay on`, `metrics` and `restart`, whose boots changed since, are estimates
 # from the development machine until a full run measures them.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
@@ -9,7 +13,7 @@
 299	fast-scale
 434	fast-scale limit
 361	pkg-ci
-274	dist-licenses
+387	dist-licenses
 345	smp 4 window
 443	layer-posix building stall
 50	budget-breaks host tests
@@ -24,18 +28,18 @@
 342	os-test: os-test full basic 1
 329	os-test: os-test full basic 2
 313	posix-fdx-breaks
-174	kernel: timing boots
+304	kernel: timing boots
 304	pkg-probe
 285	layer-posix restart breaks
 223	nginx-probe
 269	layer-cut copy
 213	net-cwrelay slow
-419	open-posix-1: Open POSIX tests
-419	open-posix-2: Open POSIX tests
-419	open-posix-3: Open POSIX tests
-419	open-posix-4: Open POSIX tests
-419	open-posix-5: Open POSIX tests
-419	open-posix-6: Open POSIX tests
+115	open-posix-1: Open POSIX tests
+320	open-posix-2: Open POSIX tests
+265	open-posix-3: Open POSIX tests
+294	open-posix-4: Open POSIX tests
+206	open-posix-5: Open POSIX tests
+428	open-posix-6: Open POSIX tests
 305	layer-steps break commit-budgeted
 235	deqp-smoke
 205	layer-load
@@ -70,7 +74,7 @@
 460	net-cwrelay restart
 171	pkg-probe memory
 138	data-posix cache-breaks
-47	doom-probe
+103	doom-probe
 159	efi identity
 134	posix-net steps
 97	layer-cut seal
@@ -498,3 +502,5 @@
 60	host: debug rule breaks
 60	posix-threads-spread-breaks
 240	net-cwrelay metrics
+185	layer-steps break lines-in-one-step
+148	net-ntp frequency

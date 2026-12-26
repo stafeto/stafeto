@@ -582,6 +582,9 @@ static void detach_after_end(void) {
 #define SETTINGS 3000
 static volatile int setting;
 static volatile long torn, reads;
+/* The generation before the first setting of this run: the count goes on from the boot, and an
+ * earlier run in the same boot has left its settings in it. */
+static long first_generation;
 static void *reads_clock(void *arg) {
     (void)arg;
     CHECK(relibc_threads_set_level(20) == 0);
@@ -589,15 +592,19 @@ static void *reads_clock(void *arg) {
         long seconds, nanos;
         long generation = relibc_threads_realtime(&seconds, &nanos);
         CHECK(generation >= 0);
-        /* Set number k puts the calendar at k * 10^6 s. Before the first one (generation 0,
-         * which a reader on a CPU of its own sees) the calendar is that of the boot. */
-        if (generation != 0 && seconds / 1000000 != generation) torn++;
+        /* Set number k of this run puts the calendar at k * 10^6 s. Before the first one, which a
+         * reader on a CPU of its own sees, the calendar is that of before the run. */
+        if (generation != first_generation && seconds / 1000000 != generation - first_generation)
+            torn++;
         reads++;
     }
     return NULL;
 }
 static void clock_page(void) {
     pthread_t reader;
+    long seconds, nanos;
+    first_generation = relibc_threads_realtime(&seconds, &nanos);
+    CHECK(first_generation >= 0);
     setting = 1;
     CHECK(pthread_create(&reader, &small, reads_clock, NULL) == 0);
     for (long k = 1; k <= SETTINGS; k += 2) {
@@ -610,6 +617,11 @@ static void clock_page(void) {
     }
     setting = 0;
     CHECK(pthread_join(reader, NULL) == 0);
+    /* A setting of another process in between raises the generation too, and the reads after it
+     * agree with no setting of this run. */
+    long settings = relibc_threads_realtime(&seconds, &nanos) - first_generation;
+    if (settings != SETTINGS)
+        FAIL("the clock was set %ld times during %d settings", settings, SETTINGS);
     if (torn != 0) FAIL("%ld of %ld reads of the clock page were torn", torn, reads);
     struct timespec now;
     /* The count is the process's, and the reader above may still be in the calls of its end on
