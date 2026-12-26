@@ -5475,20 +5475,14 @@ fn lazy_kernel() -> Result<(), String> {
     // A touch that meets the ended process and takes the path of a fault of the
     // program stops the kernel: the test programs ask for no fault there.
     let test = "lazy_touches_race_the_exit_of_the_process_at_once";
-    match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, Variant::TestLazyEndedFault)) {
-        // The report of the fault panics there. It asks the test whether it
-        // expects the fault, under a lock of the test that serves one CPU,
-        // so the portions of cleanup on the other CPU may panic on it first.
-        Err(why)
-            if why.contains(test)
-                || why.contains("arch/exceptions.rs")
-                || why.contains("kernel lock re-entered") =>
-        {
-            println!("lazy-kernel: the break is caught in {test}: {why}");
-        }
-        Err(why) => return Err(format!("the break failed another way: {why}")),
-        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
-    }
+    let why = caught::probe(
+        qemu::on_cpus(2, || {
+            kernel_tests(&qemu::VIRT, Variant::TestLazyEndedFault).map(drop)
+        }),
+        "the touch of an ended process that faults",
+        "unexpected exception EL0 sync: data abort from EL0",
+    )?;
+    println!("lazy-kernel: the break is caught in {test}: {why}");
     Ok(())
 }
 
