@@ -27,7 +27,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 7. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
 8. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
 
-The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
+The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. A series with no anchor, as on a new Mac, is seeded from the files the package host serves (`stafeto-sign seed`), which works for the series 0.8 and later.
 
 ## Before the tag
 
