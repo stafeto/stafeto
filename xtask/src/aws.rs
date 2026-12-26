@@ -52,14 +52,17 @@ const REGION: &str = "eu-central-1";
 /// The only instance types a command starts: the machine under test, the
 /// smallest type of the same family for the Linux neighbour that reads the
 /// firmware's tables, the c6g.medium of `bench` (a type without credits, so the result does
-/// not depend on the history of the instance), and the types of the runs on 1 to 8 cores
-/// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them.
-const ALLOWED_TYPES: [&str; 9] = [
+/// not depend on the history of the instance), the types of the runs on 1 to 8 cores
+/// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them, and the
+/// Graviton2 machines of 16 and 32 vCPUs for the checks on 12, 16 and 20 cores (stafeto#1284).
+const ALLOWED_TYPES: [&str; 11] = [
     "t4g.small",
     "t4g.nano",
     "c6g.medium",
     "c6g.large",
     "c6g.2xlarge",
+    "c6g.4xlarge",
+    "c6g.8xlarge",
     "c6gn.xlarge",
     "c6gn.2xlarge",
     "c6gn.4xlarge",
@@ -67,21 +70,24 @@ const ALLOWED_TYPES: [&str; 9] = [
 ];
 /// The on-demand price of each type in USD per hour and the most cores `run-instances` accepts
 /// for it (`None`: the type takes no CPU options). Prices of Linux on demand in eu-central-1 from
-/// the Pricing API, read on 2026-12-24; cores from `describe-instance-types` (ValidCores) of the
-/// same day.
-const TYPES: [(&str, f64, Option<u32>); 9] = [
+/// the Pricing API, read on 2026-12-24 (c6g.4xlarge and c6g.8xlarge on 2026-12-26); cores from
+/// `describe-instance-types` (ValidCores) of the same day.
+const TYPES: [(&str, f64, Option<u32>); 11] = [
     ("t4g.small", 0.0192, Some(2)),
     ("t4g.nano", 0.0048, Some(2)),
     ("c6g.medium", 0.0388, None),
     ("c6g.large", 0.0776, Some(2)),
     ("c6g.2xlarge", 0.3104, Some(8)),
+    ("c6g.4xlarge", 0.6208, Some(16)),
+    ("c6g.8xlarge", 1.2416, Some(32)),
     ("c6gn.xlarge", 0.1972, Some(4)),
     ("c6gn.2xlarge", 0.3944, Some(8)),
     ("c6gn.4xlarge", 0.7888, Some(16)),
     ("c7g.2xlarge", 0.3298, Some(8)),
 ];
 /// The most the live instances of one session may cost an hour, their public addresses included.
-/// The largest session, two servers of 8 vCPUs and a load generator of 16, is near 1.6.
+/// The largest session, two servers of 8 vCPUs and a load generator of 16, is near 1.6; one
+/// machine of 32 vCPUs is near 1.25, and a second one is refused.
 const MAX_SESSION_USD_PER_HOUR: f64 = 2.0;
 
 /// The price of an hour of an allowed type.
@@ -225,6 +231,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
        xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws image --smp-check [--measure | --obj-soak] [--session S]
+       xtask aws image --smp-speedup [--session S]
        xtask aws boot --ami AMI [--type T] [--cores N] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
        xtask aws dump [--session S] [--all]
@@ -2666,14 +2673,34 @@ fn smp_check_image(args: &[String]) -> Result<(), String> {
     };
     let s = Session::open(flag(args, "--session"))?;
     let a = crate::smp_check::artifacts(measure, soak)?;
+    private_image(&s, &a, flavour)
+}
+
+/// `aws image --smp-speedup`: the image of the program of `smp-speedup` (stafeto#1289) on the
+/// disk of the EFI loader. Private.
+fn smp_speedup_image(args: &[String]) -> Result<(), String> {
+    if let Some(other) = args
+        .iter()
+        .find(|a| a.starts_with("--") && !matches!(a.as_str(), "--smp-speedup" | "--session"))
+    {
+        return Err(format!("{other} does not go with --smp-speedup"));
+    }
+    let s = Session::open(flag(args, "--session"))?;
+    let a = crate::smp_speedup::artifacts()?;
+    private_image(&s, &a, "smp-speedup")
+}
+
+/// Registers a private image of the EFI loader with `a`, an empty data volume beside it, and
+/// writes its id to `ami-FLAVOUR.txt` of the session.
+fn private_image(s: &Session, a: &crate::Artifacts, flavour: &str) -> Result<(), String> {
     let disk = s.dir.join("disk.raw");
-    efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
+    efi::make_disk(&efi::build_loader(&[])?, a, &disk)?;
     let data_file = s.dir.join("data.raw");
     data_image::make(&data_file, data_image::DEFAULT_SIZE)?;
-    let snap = direct_snapshot(&s, &disk, flavour)?;
-    let data_snap = direct_snapshot(&s, &data_file, "data")?;
+    let snap = direct_snapshot(s, &disk, flavour)?;
+    let data_snap = direct_snapshot(s, &data_file, "data")?;
     let ami = register_image(
-        &s,
+        s,
         &snap,
         &data_snap,
         &format!("stafeto-{flavour}-{}", s.id),
@@ -2687,6 +2714,9 @@ fn smp_check_image(args: &[String]) -> Result<(), String> {
 fn image(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--smp-check") {
         return smp_check_image(args);
+    }
+    if args.iter().any(|a| a == "--smp-speedup") {
+        return smp_speedup_image(args);
     }
     match flag(args, "--kind").as_deref() {
         None => {}
@@ -6425,5 +6455,24 @@ if now >= stamp.timestamp():
             let e = launch_small(s).unwrap_err();
             assert!(e.contains("no price"), "{e}");
         });
+    }
+
+    #[test]
+    fn a_session_holds_one_machine_of_32_vcpus_and_refuses_what_passes_the_limit() {
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("session_types"), "").unwrap();
+            launch_cores(s, &launch_of("c6g.8xlarge"), Some(20)).unwrap();
+            assert!(calls(dir).contains("--cpu-options CoreCount=20,ThreadsPerCore=1"));
+        });
+        for live in ["c6g.8xlarge", "c6gn.4xlarge c6g.4xlarge"] {
+            with_fake(&[], |s, dir| {
+                std::fs::write(dir.join("session_types"), format!("{live}\n")).unwrap();
+                let e = launch_cores(s, &launch_of("c6g.8xlarge"), Some(20)).unwrap_err();
+                assert!(e.contains("USD per hour"), "{live}: {e}");
+                assert!(!calls(dir).contains("run-instances"), "{live}");
+            });
+        }
+        assert!(check_cores("c6g.4xlarge", 12).is_ok() && check_cores("c6g.4xlarge", 17).is_err());
+        assert!(check_cores("c6g.8xlarge", 32).is_ok() && check_cores("c6g.8xlarge", 33).is_err());
     }
 }

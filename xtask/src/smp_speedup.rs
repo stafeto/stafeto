@@ -7,6 +7,10 @@
 //! of `relibc-threads`, whose record of init's table has every CPU, so that
 //! the figures show where the POSIX layer puts a program's threads.
 //!
+//! `cargo xtask smp-speedup CPUS` runs one count under TCG from the disk of the
+//! EFI loader, the image that `aws image --smp-speedup` puts on EC2
+//! (stafeto#1284); `smp-speedup read FILE CPUS` judges the saved console.
+//!
 //! `cargo xtask smp-speedup` runs under TCG on 1 and 2 CPUs (the job of ci),
 //! `cargo xtask smp-speedup-hvf` on the host's processor on 1, 2 and 4 CPUs
 //! (a step on a Mac with a quiet host: GitHub has no Hypervisor framework).
@@ -38,6 +42,102 @@ fn gate(cpus: usize, hvf: bool) -> u64 {
         (2, false) => 140,
         (_, true) => 350,
         (_, false) => 250,
+    }
+}
+
+/// The least ratio on a real machine of `cpus` CPUs, in hundredths: three
+/// quarters of one for each CPU the program's threads can take.
+fn real_gate(cpus: usize) -> u64 {
+    cpus as u64 * 75
+}
+
+/// The kernel and the boot image of the program, as `smp_check::artifacts`
+/// gives those of the checks: for the disk of the EFI loader.
+pub(crate) fn artifacts() -> Result<Artifacts, String> {
+    relibc()?;
+    let kernel = probe_kernel(&PROGRAMS)?;
+    let boot_image = build_boot_image("boot-smp-speedup.img", &PROGRAMS, BOOT_PROFILE)?;
+    Ok(Artifacts {
+        boot_image,
+        ..kernel
+    })
+}
+
+/// The line of the program in `text`, a console of a real machine.
+fn result_line(text: &str) -> Result<&str, String> {
+    text.lines()
+        .map(str::trim_end)
+        .find(|l| l.contains("smp-speedup: result "))
+        .ok_or_else(|| "smp-speedup: the program printed no figures".to_owned())
+}
+
+/// `smp-speedup read FILE CPUS`: the verdict on the console of a real machine.
+fn judge(text: &str, cpus: usize) -> Result<String, String> {
+    let line = result_line(text)?;
+    let got = ratio(line, cpus)?;
+    let least = real_gate(cpus);
+    let said = format!(
+        "smp-speedup: {cpus} CPUs: speed-up {}.{:02} (gate {}.{:02})",
+        got / 100,
+        got % 100,
+        least / 100,
+        least % 100
+    );
+    if got < least {
+        return Err(format!("{said}: below the gate"));
+    }
+    Ok(said)
+}
+
+/// One count of CPUs under TCG from the disk of the EFI loader.
+fn rehearse(cpus: usize) -> Result<(), String> {
+    let a = artifacts()?;
+    let disk = crate::target_dir().join("efi-disk-smp-speedup.raw");
+    efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
+    let mut cmd = efi::command(
+        &qemu::VIRT_V3,
+        &efi::firmware()?,
+        &disk,
+        true,
+        "smp-speedup",
+    )?;
+    cmd.args(["-smp", &cpus.to_string()]);
+    let output = run_until(
+        cmd,
+        Duration::from_secs(900),
+        Some("init: relibc-threads ended"),
+        Path::new(&a.elf),
+    )?;
+    qemu::expect_marker(&output, ENDED)?;
+    let line = output
+        .lines
+        .iter()
+        .find(|l| l.contains("smp-speedup: result "))
+        .ok_or("smp-speedup: the program printed no figures")?;
+    ratio(line, cpus)?;
+    println!("{}", line.trim_end());
+    Ok(())
+}
+
+/// The arguments of `cargo xtask smp-speedup`.
+pub(crate) fn run_args(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: xtask smp-speedup [--gate | CPUS | read FILE CPUS]";
+    let count = |n: &String| {
+        n.parse()
+            .ok()
+            .filter(|n| (1..=kboot::bootinfo::MAX_CPUS).contains(n))
+            .ok_or_else(|| USAGE.to_owned())
+    };
+    match args {
+        [] => command(false),
+        [gate] if gate == "--gate" => command(true),
+        [read, file, cpus] if read == "read" => {
+            let text = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+            println!("{}", judge(&String::from_utf8_lossy(&text), count(cpus)?)?);
+            Ok(())
+        }
+        [cpus] => rehearse(count(cpus)?),
+        _ => Err(USAGE.to_owned()),
     }
 }
 
@@ -154,5 +254,18 @@ mod tests {
     #[test]
     fn the_gates_of_the_processor_are_those_of_the_decision() {
         assert_eq!((gate(2, true), gate(4, true)), (180, 350));
+    }
+
+    #[test]
+    fn a_real_machine_passes_at_three_quarters_of_a_cpu_each() {
+        let console = |many: u64| {
+            format!(
+                "boot\r\nsmp-speedup: result cpus=20 threads=20 one_ns=15000 many_ns={many} raised=1\r\n"
+            )
+        };
+        assert!(judge(&console(1000), 20).is_ok());
+        assert!(judge(&console(1001), 20).is_err());
+        assert!(judge(&console(1000), 16).is_err());
+        assert!(judge("no figures", 20).is_err());
     }
 }

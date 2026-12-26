@@ -370,7 +370,7 @@ fn suspend_and_kill() -> Outcome {
     if n < 2 {
         return Ok(());
     }
-    let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
+    let kid = Kid::load(SPIN_QUOTA, SPIN_HANDLES, LEVEL)?;
     kid.start()?;
     kid.serve(Role::SmpSpin, &[n as u64, LEVEL.into()], &[Gift::Own])?;
     reset_kid_marks();
@@ -395,15 +395,15 @@ fn suspend_and_kill() -> Outcome {
     } else {
         None
     };
-    let moving = |before: &[u64; 8]| (1..n).all(|i| kid_mark(i) > before[i]);
+    let moving = |before: &[u64; SLOTS]| (1..n).all(|i| kid_mark(i) > before[i]);
     let snapshot = || {
-        let mut s = [0; 8];
+        let mut s = [0; SLOTS];
         for (i, w) in s.iter_mut().enumerate().take(n) {
             *w = kid_mark(i);
         }
         s
     };
-    let zero = [0; 8];
+    let zero = [0; SLOTS];
     check(
         wait_for(|| moving(&zero)),
         "the threads of the child did not run on every CPU",
@@ -491,7 +491,9 @@ const TORTURE_NS: u64 = 250_000_000;
 const TORTURE_BATCH: u64 = 64;
 /// The quota of the child that spins on every CPU: its threads, buffers and
 /// tables.
-const SPIN_QUOTA: u64 = LEAF_QUOTA + 10 * PAGE as u64;
+const SPIN_QUOTA: u64 = LEAF_QUOTA + 2 * SLOTS as u64 * PAGE as u64;
+/// The handles of that child: one for each thread and a few of its own.
+const SPIN_HANDLES: u32 = SLOTS as u32 + 8;
 
 static TORTURE_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Calls made and calls that succeeded, of each CPU's thread.
@@ -549,7 +551,9 @@ fn lock_under_load() -> Outcome {
         )?);
     }
     let (tried, ok) = churn(&c);
-    let done = wait_for(|| (0..n - 1).all(|i| mark(i) != 0));
+    // A host with fewer processors than the guest preempts a holder of the
+    // ticket lock, and every thread behind it waits for the host.
+    let done = wait_for_within(SERVICE_NS, || (0..n - 1).all(|i| mark(i) != 0));
     let (mut tried_all, mut ok_all) = (tried, ok);
     for row in &TORTURE[..n - 1] {
         tried_all += row[0].load(Relaxed);
@@ -766,7 +770,7 @@ fn log_across_cpus() -> Outcome {
     check(wrote, "the thread on CPU 2 did not write")?;
     let mut records: [[u8; abi::LOG_RECORD]; abi::LOG_BATCH] =
         [[0; abi::LOG_RECORD]; abi::LOG_BATCH];
-    let mut found = [0u32; 8];
+    let mut found = [0u32; SLOTS];
     for pass in 0..3 {
         for (k, slot) in found.iter_mut().enumerate().take(n).skip(1) {
             let mut next = 1;
@@ -828,16 +832,17 @@ extern "C" fn write_whole_lines(cpu: u64) -> ! {
     sys::thread_exit()
 }
 
-/// `smp whole line C NN ` and `x` up to 63 bytes, then a newline: the line
+/// `smp whole line CC NN ` and `x` up to 63 bytes, then a newline: the line
 /// xtask counts (`init_tests_in`).
 fn whole_line(cpu: u64, i: u64) -> [u8; 64] {
     let mut line = [b'x'; 64];
     line[..15].copy_from_slice(b"smp whole line ");
-    line[15] = b'0' + cpu as u8;
-    line[16] = b' ';
-    line[17] = b'0' + (i / 10) as u8;
-    line[18] = b'0' + (i % 10) as u8;
-    line[19] = b' ';
+    line[15] = b'0' + (cpu / 10) as u8;
+    line[16] = b'0' + (cpu % 10) as u8;
+    line[17] = b' ';
+    line[18] = b'0' + (i / 10) as u8;
+    line[19] = b'0' + (i % 10) as u8;
+    line[20] = b' ';
     line[63] = b'\n';
     line
 }
@@ -1516,6 +1521,9 @@ fn spawn_by_a_process_that_ends() -> Outcome {
     served?;
     check(about, "the child did not come to its process_create")?;
     check(done && mark(1) == 1, "process_kill of the child failed")?;
+    if state != Ok(ProcessState::Killed) {
+        println!("smp: the state of the child that made a child: {state:?}");
+    }
     check(
         state == Ok(ProcessState::Killed),
         "the child that made a child did not end killed",
@@ -1995,7 +2003,7 @@ fn unmap_across_cpus() -> Outcome {
     println!("smp: the unmap probe starts");
     for cpu in 1..n {
         reset_kid_marks();
-        let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
+        let kid = Kid::load(SPIN_QUOTA, SPIN_HANDLES, LEVEL)?;
         let state = kid
             .start()
             .and_then(|()| {
@@ -2042,7 +2050,7 @@ fn asid_after_end_across_cpus() -> Outcome {
     let mut mismatches = 0;
     for round in 0..END_ROUNDS {
         reset_kid_marks();
-        let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
+        let kid = Kid::load(SPIN_QUOTA, SPIN_HANDLES, LEVEL)?;
         let state = kid
             .start()
             .and_then(|()| kid.serve(Role::UnmapAcross, &[LEVEL.into(), 1], &[Gift::Own]))

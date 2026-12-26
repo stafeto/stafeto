@@ -3562,6 +3562,9 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
+  smp-speedup CPUS    the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
+  smp-speedup read FILE CPUS
+                      judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
@@ -4548,7 +4551,7 @@ fn main() {
                 }),
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
-        Some("smp-speedup") => smp_speedup::command(args.iter().any(|a| a == "--gate")),
+        Some("smp-speedup") => smp_speedup::run_args(&args[1..]),
         Some("smp-speedup-hvf") => smp_speedup::on_hvf(args.iter().any(|a| a == "--gate")),
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
@@ -19620,7 +19623,7 @@ const WHOLE_LINES: usize = 40;
 
 /// The test init's `smp_lines_of_every_cpu_come_whole` (#432, #436): each of
 /// the `cpus` CPUs wrote WHOLE_LINES lines of 64 bytes at the same time, and
-/// every one of them came whole, on a line of its own: `smp whole line C NN `
+/// every one of them came whole, on a line of its own: `smp whole line CC NN `
 /// and `x` up to 63 bytes. Bytes of two CPUs that mixed would leave fewer.
 fn whole_lines_of_every_cpu(lines: &[String], cpus: usize) -> Result<(), String> {
     let whole = |l: &&String| {
@@ -19628,11 +19631,12 @@ fn whole_lines_of_every_cpu(lines: &[String], cpus: usize) -> Result<(), String>
         l.len() == 63
             && l.starts_with("smp whole line ")
             && b[15].is_ascii_digit()
-            && b[16] == b' '
-            && b[17].is_ascii_digit()
+            && b[16].is_ascii_digit()
+            && b[17] == b' '
             && b[18].is_ascii_digit()
-            && b[19] == b' '
-            && b[20..].iter().all(|&c| c == b'x')
+            && b[19].is_ascii_digit()
+            && b[20] == b' '
+            && b[21..].iter().all(|&c| c == b'x')
     };
     let found = lines.iter().filter(whole).count();
     let want = cpus.min(4) * WHOLE_LINES;
