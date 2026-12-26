@@ -4106,8 +4106,6 @@ static const struct {
 	{ "instances", instances },
 };
 
-extern int stafeto_fast_probe_crash(void);
-
 /* xtask takes each limit from the ABI or the service that owns it. */
 static void fill_boundary(int stream, int limit, int n)
 {
@@ -4258,13 +4256,6 @@ int main(int argc, char **argv)
 		return stat_buffers();
 	if (argc == 2 && strcmp(argv[1], "dump") == 0)
 		return dump_interest();
-	if (argc == 2 && strcmp(argv[1], "crash") == 0) {
-		int sent = stafeto_fast_probe_crash();
-
-		printf("posix-net: crash sent %d\n", sent);
-		fflush(stdout);
-		return 0;
-	}
 	if (argc == 4 && strcmp(argv[1], "readfile") == 0)
 		return readfile(argv[2], atoi(argv[3]));
 	if (argc != 2 && argc != 3) {

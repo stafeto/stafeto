@@ -49,8 +49,6 @@ _Static_assert(sizeof(struct kevent) == 64, "struct kevent of FreeBSD");
 #define BSD_MSG_DONTWAIT 0x80
 #define BSD_MSG_NOSIGNAL 0x20000
 
-/* The layer's counts of the process (libc.so, posix-platform). */
-extern void stafeto_probe_heap(uint64_t *out);
 /* The requests that may fail the process refused (stafeto.patch, ff_glue.c). */
 extern unsigned long ff_stafeto_refused;
 
@@ -197,7 +195,7 @@ static void
 glue_scale(void)
 {
     static const char *const zones[] = { "socket", "tcp_inpcb", "mbuf", "mbuf_cluster", "KNOTE", "Files" };
-    uint64_t heap[11];
+    uint64_t memory[STAFETO_FAST_MEMORY_WORDS] = { 0 };
     char name[96];
     struct rlimit data;
     int tight;
@@ -205,10 +203,15 @@ glue_scale(void)
     /* A sysctl of the stack takes memory that may not be refused, and a
      * process within a megabyte of its data limit or its quota ends in it:
      * the line then holds the heap alone. */
-    stafeto_probe_heap(heap);
-    tight = heap[10] - heap[9] < (1u << 20);
+    /* A count below the four stable words, or a quota the kernel did not tell, is tight. */
+    tight = stafeto_fast_memory(memory, STAFETO_FAST_MEMORY_WORDS) < 4 ||
+            memory[STAFETO_FAST_MEMORY_QUOTA] == 0 ||
+            memory[STAFETO_FAST_MEMORY_USED] > memory[STAFETO_FAST_MEMORY_QUOTA] ||
+            memory[STAFETO_FAST_MEMORY_QUOTA] - memory[STAFETO_FAST_MEMORY_USED] < (1u << 20);
     if (getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur != RLIM_INFINITY &&
-        (heap[3] + heap[4]) * 4096 + (1u << 20) > data.rlim_cur)
+        (memory[STAFETO_FAST_MEMORY_USER_PAGES] + memory[STAFETO_FAST_MEMORY_OWN_PAGES]) * 4096 +
+                (1u << 20) >
+            data.rlim_cur)
         tight = 1;
     fprintf(stderr, "fast: scale sockets=%lld", tight ? -1 : sysctl_number("kern.ipc.numopensockets"));
     for (unsigned i = 0; i < sizeof(zones) / sizeof(zones[0]) && !tight; i++) {
@@ -222,10 +225,17 @@ glue_scale(void)
     }
     fprintf(stderr,
         " refused=%lu quota=%llu used=%llu room=%llu unbacked=%llu free=%llu user=%llu own=%llu places=%llu hidden=%llu grows=%llu grow_longest_us=%llu pass_longest_us=%llu gap_longest_us=%llu\n",
-        ff_stafeto_refused, (unsigned long long)heap[10], (unsigned long long)heap[9],
-        (unsigned long long)heap[0], (unsigned long long)heap[1], (unsigned long long)heap[2],
-        (unsigned long long)heap[3], (unsigned long long)heap[4], (unsigned long long)heap[5],
-        (unsigned long long)heap[6], (unsigned long long)heap[7], (unsigned long long)(heap[8] / 1000),
+        ff_stafeto_refused, (unsigned long long)memory[STAFETO_FAST_MEMORY_QUOTA],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_USED],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_ROOM_PAGES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_UNBACKED_PAGES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_FREE_PAGES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_USER_PAGES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_OWN_PAGES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_PLACES],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_HIDDEN],
+        (unsigned long long)memory[STAFETO_FAST_MEMORY_GROWS],
+        (unsigned long long)(memory[STAFETO_FAST_MEMORY_GROW_LONGEST_NS] / 1000),
         (unsigned long long)pass_longest_us, (unsigned long long)gap_longest_us);
     pass_longest_us = gap_longest_us = 0;
 }

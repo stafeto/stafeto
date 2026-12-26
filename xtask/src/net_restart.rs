@@ -5,14 +5,14 @@
 //! twice, and the servers come back (#757).
 //!
 //! The image is `boot-aws-qemu-restart.img`: the image of the try-out on QEMU with the network
-//! service built with its feature `probe`, which has the method CRASH (`posix-net crash` on the
+//! service built with its feature `probe`, which has the method CRASH (`fast-echo 7 --crash` on the
 //! console). The shipped image and the plain image of `net-try` have no such method.
 //!
 //! 1. The boot, as in `net-try`: the console says the SSH host key, the page, the certificate,
 //!    nginx on 80 and 443 and nginx-fast on 8080; the page is served on the three ports and the
 //!    login with the key of the probe works.
 //! 2. Before the fault: an SSH session with a terminal and an HTTP connection with keep-alive.
-//! 3. `posix-net crash` on the console: one line `init: net ended: fault`.
+//! 3. `fast-echo 7 --crash` on the console: one line `init: net ended: fault`.
 //! 4. Within 10 s: the SSH session and the connection are closed, and every process of dropbear,
 //!    nginx and nginx-fast that ran before the fault has said the line of the rule of the library
 //!    (`posix: network service gone, process N ends (75)`). Processes that wait in `select` and
@@ -24,7 +24,7 @@
 //! 7. No idle circle: the lines of the rule of the processes started after the fault stay few, and
 //!    the shell of the console answers.
 //! 8. Steps 2 to 7 again: the shell the first fault left with a dead session runs the second
-//!    `posix-net crash` and its children are healed, and the loops of the scripts go on.
+//!    `fast-echo 7 --crash` and its children are healed, and the loops of the scripts go on.
 //! 9. The console has no other fault than the two of the network service.
 //!
 //! `cargo xtask net-try restart breaks` runs the probe on two builds that must fail it: the loader
@@ -517,7 +517,7 @@ fn round(run: &mut qemu::Run, rig: &Rig<'_>, n: usize) -> Result<Timing, String>
     let lines_before = run.lines().len();
 
     // 3. The fault.
-    run.send("posix-net crash")?;
+    run.send("fast-echo 7 --crash")?;
     let at = Instant::now();
     step(
         3,
@@ -700,7 +700,7 @@ fn build_image(loader_break: bool) -> Result<PathBuf, String> {
         &programs(loader_break),
         BOOT_PROFILE,
         &[("STAFETO_PKG_ROOTS", &roots_text)],
-        vec![crate::rootfs::posix_net_file()],
+        vec![crate::rootfs::fast_echo_file()],
     )?;
     check_built(&image)?;
     Ok(image)

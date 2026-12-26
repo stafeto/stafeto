@@ -151,6 +151,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_names;
 mod libc_test;
 mod limits;
 mod limits_doc;
@@ -3716,6 +3717,7 @@ commands:
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
+  libc-names compare the names libc.so exports with tools/libc-so-names.txt; --update writes the list
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
   kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
@@ -4587,6 +4589,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("libc-names") => libc_names::command(&args[1..]),
         Some("kit-probe") => match args.get(1).map(String::as_str) {
             None => posix_net::kit_probe(),
             Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
@@ -6966,10 +6969,30 @@ fn write_shared_boot_image(
         if !shared.is_empty() {
             libc_so()?;
         }
+        // The dynamic programs of the image decide which libc.so it holds.
+        let mut linked = Vec::new();
+        for program in &shared {
+            if let Some(path) = rootfs::shared_path(program) {
+                linked.push(target.join("libc-so").join(path));
+            }
+        }
+        for &(_, package, _, features) in programs {
+            if is_dynamic(features) {
+                linked.push(
+                    target
+                        .join("libc-so/programs")
+                        .join(dynamic_name(package, features)?),
+                );
+            }
+        }
         for program in shared {
-            let from = target
-                .join("libc-so")
-                .join(rootfs::shared_path(program).unwrap_or(program));
+            let from = if program == "libc.so" {
+                libc_names::image_library(&target, &linked)
+            } else {
+                target
+                    .join("libc-so")
+                    .join(rootfs::shared_path(program).unwrap_or(program))
+            };
             let elf = image_elf(&target, name, program);
             let why = |e: String| format!("{}: {e}", elf.display());
             if let Some(dir) = elf.parent() {
@@ -16734,7 +16757,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
-        // The same image with the network service that faults on `posix-net crash`: twice, the
+        // The same image with the network service that faults on `fast-echo 7 --crash`: twice, the
         // servers (nginx, nginx-fast, Dropbear) end with the rule of the library and their
         // loops start them again on the new instance (#757). Also in the group `net`; its
         // breaks run in the group `nightly-breaks`.

@@ -118,6 +118,9 @@ command vpn-boot-data-imds
 command pkg-repro
 command release-pack --packages-only
 
+[as libc_names::check] the step `libc.so` of the group `build` calls the function of the command
+command libc-names
+
 [as ::posix_abi_boots ::posix_orphans] its jobs call the functions of the command
 command posix-abi
 
