@@ -19027,13 +19027,12 @@ fn smp_split_redist() -> Result<(), String> {
         let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
         qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
         smp_report(&o.lines, SMP_CPUS)?;
-        if !o
-            .lines
-            .iter()
-            .any(|l| l.starts_with("gic        v3 further redistributor "))
-        {
-            return Err("the boot did not name a second redistributor region".into());
-        }
+        // QEMU's frames start at 0x80a0000; the second region starts two frames further.
+        let further = if swapped { 0x80a0000u64 } else { 0x80e0000 };
+        qemu::expect_line(
+            &o,
+            &format!("gic        v3 further redistributor {further:#x}"),
+        )?;
         println!("smp boot with two redistributor regions, swapped {swapped}: ok");
     }
     Ok(())
