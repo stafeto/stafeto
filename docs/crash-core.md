@@ -42,7 +42,7 @@ The size is at most `RLIMIT_CORE` and `RLIMIT_FSIZE` (8 MiB unless raised). The 
 cargo xtask core FILE [--exe ELF] [--pid N] [--batch]
 ```
 
-`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. `gdb-multiarch` 17.2 opens a core the same way, and both show the vector registers. A gdb built for bare metal, as `aarch64-elf-gdb` of Homebrew, answers `Core file format not supported`: use lldb there. A core taken from a log is written to `target/core/`, readable by its owner.
+`FILE` is a core file, or a log of the console that holds the lines of a dump. The command finds the program under `target` by the entry point in the core and by the identity of its code (the CRC-32 and length of its executable segment, which the core carries): a file of another build is refused, and one named with `--exe` draws a warning. For a program on libc.so it adds `target/libc-so/libc.so`. It starts lldb, or gdb where there is no lldb, with every thread's backtrace shown. A gdb that was built with Linux targets opens a core the same way (17.2 was tried), and both show the vector registers. A gdb built for bare metal, as `aarch64-elf-gdb` of Homebrew, answers `Core file format not supported`: use lldb there. A core taken from a log is written to `target/core/`, readable by its owner.
 
 ## What is in it
 
