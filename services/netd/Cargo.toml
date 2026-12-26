@@ -159,7 +159,7 @@ switch-stamps-short = ["switch-stamps"]
 break-switch-below-stack = []
 # Deliberate break of the same measurement (`cargo xtask switch-response break-rest-load`, #1310): once a second a step of the switch thread takes 450 us, so the rest phases hold overruns outside the window of a renewal.
 break-switch-rest-load = ["switch-response"]
-# Deliberate break of the same measurement (`cargo xtask switch-response break-renewal`, #1310): the first step of the switch thread in each window of a renewal takes 450 us more, so the own time of the window passes its bound.
+# Deliberate break of the same measurement (`cargo xtask switch-response break-renewal`, #1310): the step of the switch thread that closes each window of a renewal works until its own time has grown past the window's bound, so the own time of the window passes it whatever else the window holds.
 break-switch-renewal-work = ["switch-response"]
 # `switch-period-trace`: with the measurement of the response, the counters of what each step of the switch thread does in each period of 1 ms (what woke it, its own time, the consumers' entries, steps with no work, the kernel's view of the budget after each step), told in the report of each phase, for the measurement of the overload (#877). Off in every release image.
 switch-period-trace = ["switch-response", "switch-budget-state"]

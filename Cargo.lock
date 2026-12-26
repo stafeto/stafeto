@@ -2914,8 +2914,10 @@ dependencies = [
  "proto-wire",
  "rand_chacha",
  "rt",
+ "virtio-net",
  "vpn-userdata",
  "wg",
+ "zerocopy",
  "zeroize",
 ]
 
