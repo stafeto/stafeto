@@ -51,11 +51,24 @@ static void sleep_ms(long ms) {
 
 /* A watchdog: ends the process if a stage hangs. */
 static volatile int stage;
+/* The watchdog starts with SIGUSR1 blocked; open_watchdog() lets it take the signals of the
+ * process, so that every one cuts its sleep short. */
+static pthread_t dog;
+static volatile int dog_is_to_open, dog_open;
 static void *watchdog(void *arg) {
     (void)arg;
     int last = -1;
     for (;;) {
-        sleep_ms(20000);
+        struct timespec t = {20, 0};
+        while (nanosleep(&t, &t) != 0 && errno == EINTR) {
+            if (dog_is_to_open && !dog_open) {
+                sigset_t usr;
+                sigemptyset(&usr);
+                sigaddset(&usr, SIGUSR1);
+                pthread_sigmask(SIG_UNBLOCK, &usr, NULL);
+                dog_open = 1;
+            }
+        }
         if (stage == last) {
             printf("relibc-threads: watchdog: stage %d hangs\n", stage);
             exit(9);
@@ -119,11 +132,26 @@ static void *ends_soon(void *arg) {
     ending = 1;
     return arg;
 }
-static void exits_under_signals(void) {
+static void wake(int signal) { (void)signal; }
+static void open_watchdog(void) {
+    struct sigaction action, before;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = wake;
+    CHECK(sigaction(SIGUSR2, &action, &before) == 0);
+    dog_is_to_open = 1;
+    while (!dog_open) {
+        CHECK(pthread_kill(dog, SIGUSR2) == 0);
+        sleep_ms(1);
+    }
+    CHECK(sigaction(SIGUSR2, &before, NULL) == 0);
+}
+/* Run twice: with the watchdog closed to SIGUSR1 and then open to it. */
+static void exits_under_signals(const char *takes) {
     struct sigaction action;
     memset(&action, 0, sizeof action);
     action.sa_handler = count_usr1;
     CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    usr1 = 0;
     for (int round = 0; round < 20; round++) {
         pthread_t thread;
         ending = stop = 0;
@@ -153,8 +181,10 @@ static void exits_under_signals(void) {
         }
         /* The ID of a detached thread is dead once the thread ends (XSH 2.9.2), and another
          * thread's end may free its memory at any time after that. The signals of the leaving
-         * go to the process, which the caller has blocked: the leaving thread takes them while it
-         * lives, and what comes after its end waits for the unblock. */
+         * go to the process, which the caller has blocked. With the watchdog closed the leaving
+         * thread takes them while it lives, and what comes after its end waits for the unblock.
+         * With the watchdog open it is earlier in the table of threads and takes them, a handler
+         * and EINTR for its sleep each time: a legal program too. */
         sigset_t usr, before;
         sigemptyset(&usr);
         sigaddset(&usr, SIGUSR1);
@@ -190,7 +220,7 @@ static void exits_under_signals(void) {
         CHECK(usr1 >= 20 * 2 * 20);
     else
         CHECK(usr1 > 0);
-    printf("relibc-threads: joinable and detached threads end under signals, %d handled\n", usr1);
+    printf("relibc-threads: joinable and detached threads end under signals (the process's taken by %s), %d handled\n", takes, usr1);
 }
 
 /* C: the objects of synchronization on four threads. */
@@ -2176,13 +2206,19 @@ int main(void) {
     stack_address();
     CHECK(pthread_attr_init(&small) == 0);
     CHECK(pthread_attr_setstacksize(&small, 65536) == 0);
-    pthread_t dog;
+    sigset_t usr, before;
+    sigemptyset(&usr);
+    sigaddset(&usr, SIGUSR1);
+    CHECK(pthread_sigmask(SIG_BLOCK, &usr, &before) == 0);
     CHECK(pthread_create(&dog, &small, watchdog, NULL) == 0);
-    CHECK(pthread_detach(dog) == 0);
+    CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
     stage = 1;
     table_rounds();
     stage = 2;
-    exits_under_signals();
+    exits_under_signals("the leaving thread");
+    stage = 16;
+    open_watchdog();
+    exits_under_signals("the watchdog");
     stage = 3;
     synchronization();
     stage = 4;
