@@ -675,6 +675,8 @@ From another account write `doas gdbstub --serial PID`. Then run gdb with the co
 
 The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
 
+One program at a time holds the line. macOS lets a second one open the same device, and the two then take each other's bytes: close the terminal program before gdb or `cargo xtask debug --serial` opens it. With no `gdbstub` running on the console, `cargo xtask debug --serial` ends with `the stub named no program` and its first packet stays typed at the shell, where it runs with the next line unless Ctrl-C drops it first.
+
 `cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
 
 ### When the line is cut
