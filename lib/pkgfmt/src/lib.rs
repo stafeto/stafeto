@@ -107,6 +107,9 @@ pub enum Error {
     BadManifest(u32),
     BadIndex(u32),
     BadRevoked(u32),
+    /// A line of `meta` or `INDEX` with a field this reader does not know
+    /// and that lacks the mark `?` of an optional field.
+    UnknownField(u32, Name),
     /// The package breaks the policy of an official package.
     Policy(&'static str),
 }
@@ -116,6 +119,9 @@ impl fmt::Display for Error {
         match self {
             Error::Container(e) => write!(f, "container: {e}"),
             Error::Rootfs(e) => write!(f, "rootfs: {e}"),
+            Error::UnknownField(line, name) => {
+                write!(f, "line {line}: unknown field `{}`", name.as_str())
+            }
             other => write!(f, "{other:?}"),
         }
     }
