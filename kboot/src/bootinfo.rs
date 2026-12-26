@@ -691,12 +691,14 @@ fn classify(
         if version == GicVersion::V3 && !(1..regs.as_slice().len()).contains(&redistributors) {
             return Err(BootInfoError::BadReg);
         }
-        // The kernel maps each redistributor region: it has a size, ends inside
+        // The kernel maps each redistributor region: its base is a multiple of
+        // 64 KiB (two regions never share a page), it has a size, ends inside
         // the physical addresses and lies apart from the regions before it.
         let all = regs.as_slice();
         for (i, r) in all.iter().enumerate().skip(1).take(redistributors) {
             let end = r.base.saturating_add(r.size);
-            if r.size == 0
+            if r.base % 0x1_0000 != 0
+                || r.size == 0
                 || end > 1 << 48
                 || all[..i]
                     .iter()
@@ -1375,6 +1377,7 @@ mod tests {
         assert!(info(&tree((0x0900_0000, 0x4_0000))).is_ok());
         for wrong in [
             (0x0900_0000, 0),
+            (0x0900_1000, 0x4_0000),
             ((1 << 48) - 0x2_0000, 0x4_0000),
             (u64::MAX - 0xffff, 0x4_0000),
             (0x080C_0000, 0x4_0000),

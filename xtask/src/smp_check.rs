@@ -313,8 +313,12 @@ const SPLIT_CPUS: u64 = 2;
 
 /// The device tree of the machine of `cmd` with its redistributor region cut in two, the frames
 /// of CPUs 2 and up in the second: what a machine with two ranges of redistributors gives, on
-/// few CPUs. A kernel that takes the first region alone leaves those CPUs out.
-fn split_redistributor_tree(cmd: &Command) -> Result<std::path::PathBuf, String> {
+/// few CPUs. A kernel that takes the first region alone leaves those CPUs out. With `swapped`
+/// the second region is named first, so that the frame of the boot CPU lies in the second.
+pub(crate) fn split_redistributor_tree(
+    cmd: &Command,
+    swapped: bool,
+) -> Result<std::path::PathBuf, String> {
     let dir = crate::target_dir();
     let (dumped, split) = (
         dir.join("smp-check-virt.dtb"),
@@ -329,14 +333,14 @@ fn split_redistributor_tree(cmd: &Command) -> Result<std::path::PathBuf, String>
         return Err(format!("{dump:?}: {status}"));
     }
     let blob = std::fs::read(&dumped).map_err(|e| format!("{}: {e}", dumped.display()))?;
-    std::fs::write(&split, split_redistributors(&blob)?)
+    std::fs::write(&split, split_redistributors(&blob, swapped)?)
         .map_err(|e| format!("{}: {e}", split.display()))?;
     Ok(split)
 }
 
 /// `blob` with the `reg` of its GICv3 (the distributor and one region, four cells each) cut
 /// after the frames of SPLIT_CPUS CPUs.
-fn split_redistributors(blob: &[u8]) -> Result<Vec<u8>, String> {
+fn split_redistributors(blob: &[u8], swapped: bool) -> Result<Vec<u8>, String> {
     use kboot::fdt::{Builder, Event, Fdt};
     let fdt = Fdt::new(blob).map_err(|e| format!("device tree: {e:?}"))?;
     let (mut tree, mut gic, mut cut) = (Some(Builder::new()), false, false);
@@ -353,7 +357,12 @@ fn split_redistributors(blob: &[u8]) -> Result<Vec<u8>, String> {
                 };
                 let (base, len) = (word(16), word(24));
                 let first = SPLIT_CPUS * 0x2_0000;
-                let cells: Vec<u32> = [word(0), word(8), base, first, base + first, len - first]
+                let mut ranges = [(base, first), (base + first, len - first)];
+                if swapped {
+                    ranges.reverse();
+                }
+                let [(a, a_len), (b2, b_len)] = ranges;
+                let cells: Vec<u32> = [word(0), word(8), a, a_len, b2, b_len]
                     .iter()
                     .flat_map(|&v| [(v >> 32) as u32, v as u32])
                     .collect();
@@ -436,7 +445,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
     }
     // Last: the tree is the one of this very machine.
     if has("--split-redist") {
-        let tree = split_redistributor_tree(&cmd)?;
+        let tree = split_redistributor_tree(&cmd, false)?;
         cmd.arg("-dtb").arg(tree);
     }
     if !has("--efi") {

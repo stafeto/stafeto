@@ -283,6 +283,11 @@ impl Platform {
             if len == 0 {
                 return Err(Error::Unsupported("a GICR range of length 0"));
             }
+            if base % 0x1_0000 != 0 {
+                return Err(Error::Unsupported(
+                    "a GICR range whose base is not a multiple of 64 KiB",
+                ));
+            }
             if !fits(base, len) {
                 return Err(Error::Unsupported(
                     "a GICR range that ends past the address space",

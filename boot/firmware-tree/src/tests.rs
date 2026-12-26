@@ -533,6 +533,10 @@ fn gicr_ranges_out_of_bounds_are_refused() {
         refused(gicr(GICR + 0x100_0000, 0)),
         "a GICR range of length 0"
     );
+    assert_eq!(
+        refused(gicr(GICR + 0x100_1000, 0x4_0000)),
+        "a GICR range whose base is not a multiple of 64 KiB"
+    );
     for base in [(1 << 48) - 0x2_0000, u64::MAX - 0xffff] {
         assert_eq!(
             refused(gicr(base, 0x4_0000)),
