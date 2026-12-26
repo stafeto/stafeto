@@ -235,6 +235,27 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
                 .is_err(),
         "the handle of a session does not carry SESSION_RIGHTS alone",
     )?;
+    // The kinds of object_info of a session ask for MANAGE.
+    {
+        // SAFETY: the caller holds its process, which holds the session.
+        let session = unsafe { c.process.as_ref() }
+            .lookup(s, SESSION_RIGHTS, Object::debug)
+            .map_err(|_| "the handle does not name a session")?;
+        let passing = c.insert(Object::Debug(session), Rights::TRANSFER)?;
+        let info = Call::ObjectInfo.number();
+        for kind in [
+            abi::INFO_DEBUG_EVENT,
+            abi::INFO_DEBUG_THREAD,
+            abi::INFO_DEBUG_MAPPING,
+        ] {
+            c.fails(info, &[passing.0, kind, 0], Error::AccessDenied)?;
+            check(
+                c.call(info, &[s.0, kind, 0])[0] == 0,
+                "a session's kind failed with SESSION_RIGHTS",
+            )?;
+        }
+        c.close(passing)?;
+    }
     c.fails(ATTACH, &[p.0, ch.0, LEVEL.into(), 0, 0], Error::BadState)?;
     for (action, thread, flags) in [
         (0, 0, 0),

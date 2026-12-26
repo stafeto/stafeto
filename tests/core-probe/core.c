@@ -122,6 +122,16 @@ static void allow(void) {
 
 // ---- what the children run
 
+// A file of the core's name is there before the crash, readable by all.
+static void over_a_file(void) {
+    char name[64];
+    snprintf(name, sizeof name, "core.%d", (int)getpid());
+    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    CHECK(fd >= 0 && write(fd, "old", 3) == 3 && close(fd) == 0);
+    allow();
+    probe_outer();
+}
+
 static void without_limit(void) {
     probe_outer();
 }
@@ -609,6 +619,11 @@ static void cases(void) {
     long long size = file_of(end.child, geteuid());
     printf("core-probe: core file of 3 threads ok, %lld bytes, %lld ms\n", size,
            end.took);
+
+    end = crash(over_a_file);
+    died(end, SIGSEGV, 1);
+    file_of(end.child, geteuid());
+    printf("core-probe: a core replaces a file of its name ok\n");
 
     end = crash(small_limit);
     died(end, SIGSEGV, 1);

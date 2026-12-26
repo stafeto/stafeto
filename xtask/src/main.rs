@@ -13579,9 +13579,10 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 23] = [
+const CORE_MARKERS: [&str; 24] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
+    "core-probe: a core replaces a file of its name ok",
     "core-probe: a core within RLIMIT_CORE ok",
     "core-probe: a limit inherited through exec ok",
     "core-probe: core of a process with no memory left ok",

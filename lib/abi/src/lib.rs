@@ -1378,7 +1378,7 @@ pub const INFO_MEMORY_PRESENT: u64 = 23;
 /// INVALID_ARGS for every function, as it does for a wrong argument on a machine with MSI; this
 /// kind tells the two apart.
 pub const INFO_MSI: u64 = 24;
-/// DEBUG_EVENT takes a debug session, with no right needed, x2 reserved and
+/// DEBUG_EVENT takes a debug session with MANAGE, x2 reserved and
 /// 0. It returns in x1 the kind of the session's event (DEBUG_EVENT_*), in x2
 /// the number of its thread, in x3 the ESR of a fault or the code of
 /// `process_exit`, in x4 the FAR and in x5 the PC of a fault, and in x6
@@ -1386,14 +1386,14 @@ pub const INFO_MSI: u64 = 24;
 /// The words an event lacks are 0. DEBUG_EVENT_ENDED gives in x2-x5 the
 /// words of `ProcessState`: how the process ended.
 pub const INFO_DEBUG_EVENT: u64 = 25;
-/// DEBUG_THREAD takes a debug session and in x2 a thread number, 0 to begin.
+/// DEBUG_THREAD takes a debug session with MANAGE and in x2 a thread number, 0 to begin.
 /// It returns the thread of the process with the smallest number past x2: in
 /// x1 its number, 0 when there is none, in x2 its state (`ThreadState`
 /// code), in x3 its priority and in x4 its CPU; x5 and x6 are reserved and
 /// 0. The kernel gives the number of a thread that ended to a new one: a
 /// number names one thread only while the process stands.
 pub const INFO_DEBUG_THREAD: u64 = 26;
-/// DEBUG_MAPPING takes a debug session and in x2 an address. It returns the
+/// DEBUG_MAPPING takes a debug session with MANAGE and in x2 an address. It returns the
 /// first mapping of the process that ends past the address: in x1 its first
 /// address, in x2 its pages, 0 when there is none, in x3 its access
 /// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE,
