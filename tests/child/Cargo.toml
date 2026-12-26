@@ -21,5 +21,6 @@ bench = false
 [dependencies]
 abi = { path = "../../lib/abi" }
 bootimg = { path = "../../lib/bootimg" }
+kboot = { path = "../../kboot" }
 proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt", features = ["armed-probe"] }

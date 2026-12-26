@@ -58,6 +58,10 @@ impl<K: Kernel> Stub<K> {
 }
 
 impl<K: Kernel> Target for Stub<K> {
+    fn output(&mut self, into: &mut [u8]) -> usize {
+        self.kernel.output(into).unwrap_or(0)
+    }
+
     fn thread_after(&mut self, prev: Option<u64>) -> Option<u64> {
         self.kernel.thread_after(prev.unwrap_or(0))
     }

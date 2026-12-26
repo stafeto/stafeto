@@ -7,15 +7,17 @@ use crate::open::{self, Opened};
 use crate::start::{self, Started};
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use gdbstub::Kernel;
 use gdbstub::kernel::Calls;
 use gdbstub::line;
 use gdbstub::options::{self, Options, Program};
+use gdbstub::output::{self, Pipe};
 use gdbstub::serial::{self, Idle, Line};
-use gdbstub::session::{NotAtEntry, Session, run_to_entry};
+use gdbstub::session::{Forward, NotAtEntry, Session, run_to_entry};
 use gdbstub::target::Stub;
 use libc_ffi as c;
+use rt::abi::{MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle, Timer};
 use rt::sys::{self, Received};
 
@@ -33,6 +35,20 @@ const TO_ENTRY: u64 = 10 * NANOS;
 
 const NANOS: u64 = 1_000_000_000;
 
+/// The label of the handle the output thread sends through.
+const OUTPUT: u64 = 1;
+
+const SIGHUP: c_int = 1;
+const SIGPIPE: c_int = 13;
+
+// The drain ahead of a reply takes a full pipe.
+const _: () = assert!(gdbproto::DRAIN_MAX == proto_pipe::CAPACITY);
+
+unsafe extern "C" {
+    fn signal(number: c_int, handler: extern "C" fn(c_int)) -> usize;
+    fn _exit(status: c_int) -> !;
+}
+
 /// The number of a send that the channel of the session refused.
 const EPIPE: i32 = 32;
 /// Set when the session is over.
@@ -42,7 +58,7 @@ fn errno() -> i32 {
     c::errno()
 }
 
-fn write(fd: c_int, bytes: &[u8]) -> bool {
+pub fn write(fd: c_int, bytes: &[u8]) -> bool {
     line::write_all(
         |part| {
             // SAFETY: the part is readable for its length.
@@ -82,6 +98,31 @@ unsafe extern "C" fn input(channel: *mut c_void) -> *mut c_void {
     core::ptr::null_mut()
 }
 
+/// The reading end of the program's pipe, for the output thread.
+static OUTPUT_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// The output thread: it says that the pipe has something to read, and waits
+/// for the answer, which an empty one asks to go on. It reads nothing. Its
+/// argument is the value of its handle of the channel.
+unsafe extern "C" fn output_ready(channel: *mut c_void) -> *mut c_void {
+    let channel = Handle::<Channel>::borrowed(rt::abi::Handle(channel as u64));
+    let fd = OUTPUT_FD.load(Ordering::Acquire);
+    loop {
+        output::readable(fd, -1);
+        match sys::send(&channel, &[]) {
+            Ok(reply) => {
+                let mut buffer = [0; MESSAGE_MAX];
+                if !reply.bytes(&mut buffer).is_empty() {
+                    break;
+                }
+            }
+            Err(rt::abi::Error::Interrupted) => {}
+            Err(_) => break,
+        }
+    }
+    core::ptr::null_mut()
+}
+
 /// The command line.
 ///
 /// # Safety
@@ -110,6 +151,7 @@ fn begin(
     if let Some(started) = started {
         stub.started = true;
         stub.kernel.started = Some(started.pid);
+        stub.kernel.pipe = Some(Pipe::new(started.output));
         if let Err(why) = to_entry(&mut stub, channel, timer, started) {
             // Before the session closes with the stub.
             let _ = stub.kernel.kill();
@@ -159,6 +201,7 @@ fn serve(
     channel: &Handle<Channel>,
     timer: &Handle<Timer>,
     options: Options,
+    output: Option<c_int>,
 ) -> Result<(), &'static str> {
     if options.serial {
         session.keep_acks();
@@ -175,6 +218,27 @@ fn serve(
     if unsafe { c::pthread_create(&mut thread, core::ptr::null(), Some(input), raw) } != 0 {
         return Err("no thread for the input");
     }
+    // The thread's own handle, which tells its messages from the line's.
+    let labelled = match output {
+        Some(fd) => {
+            OUTPUT_FD.store(fd, Ordering::Release);
+            let handle = sys::handle_label(channel, Rights::SEND, OUTPUT, LEVEL)
+                .map_err(|_| "no handle for the program's output")?;
+            let raw = handle.raw().0 as usize as *mut c_void;
+            // SAFETY: the start routine and its argument live as long as the
+            // process.
+            if unsafe { c::pthread_create(&mut thread, core::ptr::null(), Some(output_ready), raw) }
+                != 0
+            {
+                return Err("no thread for the program's output");
+            }
+            Some(handle)
+        }
+        None => None,
+    };
+    // The handle stays open for the thread.
+    core::mem::forget(labelled);
+    let mut held = None;
     let lost = Cell::new(false);
     let mut link = |bytes: &[u8]| {
         if !write(1, bytes) {
@@ -214,6 +278,20 @@ fn serve(
             } => armed = None,
             Received::Notification { .. } => session.notified(&mut link),
             Received::Message {
+                label: OUTPUT,
+                token,
+                ..
+            } => match session.forward(&mut link) {
+                Forward::Sent => {
+                    let _ = token.reply(&[]);
+                }
+                // Answered at the next resume.
+                Forward::Held => held = Some(token),
+                Forward::Over => {
+                    let _ = token.reply(&[1]);
+                }
+            },
+            Received::Message {
                 len, words, token, ..
             } => {
                 let mut piece = [0; line::PIECE];
@@ -242,12 +320,44 @@ fn serve(
         if lost.get() {
             session.hang_up();
         }
+        if session.stub.running
+            && let Some(token) = held.take()
+        {
+            let _ = token.reply(&[]);
+        }
     }
     Ok(())
 }
 
+/// Passes the output of a program the debugger left to standard error, until
+/// no writer of the pipe is left. What standard error takes no more is read
+/// all the same, so that the program goes on.
+fn copy_on(fd: c_int) {
+    let mut pipe = Pipe::new(fd);
+    let mut piece = [0; line::PIECE];
+    loop {
+        output::readable(fd, -1);
+        match pipe.take(&mut piece) {
+            Some(n) => {
+                write(2, &piece[..n]);
+            }
+            None => break,
+        }
+    }
+}
+
+/// Nothing: a signal of a lost line must not end the stub that passes output
+/// on.
+extern "C" fn stay(_signal: c_int) {}
+
 /// The whole of one session, on a program that runs or on `started`.
 fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'static str> {
+    let output = started.map(|started| started.output);
+    // A write to a line that was lost gives its error to the writer, which
+    // ends the session and leaves the program its pipe. The program was
+    // started before this and keeps its own action.
+    // SAFETY: the handler does nothing.
+    unsafe { signal(SIGPIPE, stay) };
     let ready = (|| {
         let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
         let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
@@ -258,21 +368,38 @@ fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'st
         let session = begin(opened, &channel, &timer, started)?;
         Ok::<_, &'static str>((session, line, timer, channel))
     })();
-    let (mut session, _line, timer, channel) = match ready {
+    let (mut session, line, timer, channel) = match ready {
         Ok(ready) => ready,
         Err(why) => {
             if let Some(started) = started {
                 let _ = posix_abi::process::kill(started.pid, proto_process::SIGKILL.into());
+                start::show(started.output);
             }
             return Err(why);
         }
     };
-    let done = serve(&mut session, &channel, &timer, options);
+    let done = serve(&mut session, &channel, &timer, options, output);
     SERVED.store(true, Ordering::Release);
     if done.is_err() {
         session.hang_up();
     }
-    done
+    let Some(fd) = output.filter(|_| session.leaves_output()) else {
+        return done;
+    };
+    // SAFETY: the handler does nothing.
+    unsafe { signal(SIGHUP, stay) };
+    // The session closes, and the program runs on.
+    drop(session);
+    drop(line);
+    // Said now: the program may go on for long.
+    if let Err(why) = done {
+        complain(why);
+        copy_on(fd);
+        // SAFETY: the process ends here, the complaint is out.
+        unsafe { _exit(1) };
+    }
+    copy_on(fd);
+    Ok(())
 }
 
 #[unsafe(no_mangle)]

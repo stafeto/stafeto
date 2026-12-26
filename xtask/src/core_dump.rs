@@ -104,7 +104,9 @@ pub fn open(
         if batch {
             cmd.arg("--batch");
         }
-        cmd.arg("-nx");
+        // A core of stafeto names no system, and gdb opens one as of Linux,
+        // whose layout it has.
+        cmd.arg("-nx").args(["-iex", "set osabi GNU/Linux"]);
         if let Some((path, slide)) = library {
             cmd.arg("-ex").arg(format!(
                 "add-symbol-file \"{}\" -o {slide:#x}",

@@ -52,14 +52,18 @@ const REGION: &str = "eu-central-1";
 /// The only instance types a command starts: the machine under test, the
 /// smallest type of the same family for the Linux neighbour that reads the
 /// firmware's tables, the c6g.medium of `bench` (a type without credits, so the result does
-/// not depend on the history of the instance), and the types of the runs on 1 to 8 cores
-/// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them.
-const ALLOWED_TYPES: [&str; 9] = [
+/// not depend on the history of the instance), the types of the runs on 1 to 8 cores
+/// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them, and the
+/// Graviton2 machines of 16 and 32 vCPUs for the checks on 12, 16 and 20 cores (stafeto#1284).
+const ALLOWED_TYPES: [&str; 12] = [
     "t4g.small",
     "t4g.nano",
     "c6g.medium",
     "c6g.large",
+    "c6g.xlarge",
     "c6g.2xlarge",
+    "c6g.4xlarge",
+    "c6g.8xlarge",
     "c6gn.xlarge",
     "c6gn.2xlarge",
     "c6gn.4xlarge",
@@ -67,21 +71,26 @@ const ALLOWED_TYPES: [&str; 9] = [
 ];
 /// The on-demand price of each type in USD per hour and the most cores `run-instances` accepts
 /// for it (`None`: the type takes no CPU options). Prices of Linux on demand in eu-central-1 from
-/// the Pricing API, read on 2026-12-24; cores from `describe-instance-types` (ValidCores) of the
-/// same day.
-const TYPES: [(&str, f64, Option<u32>); 9] = [
+/// the Pricing API, read on 2026-12-24 (c6g.4xlarge and c6g.8xlarge on 2026-12-26); cores from
+/// `describe-instance-types` (ValidCores) of the same day.
+const TYPES: [(&str, f64, Option<u32>); 12] = [
     ("t4g.small", 0.0192, Some(2)),
     ("t4g.nano", 0.0048, Some(2)),
     ("c6g.medium", 0.0388, None),
     ("c6g.large", 0.0776, Some(2)),
+    // Price and cores read on 2026-12-25.
+    ("c6g.xlarge", 0.1552, Some(4)),
     ("c6g.2xlarge", 0.3104, Some(8)),
+    ("c6g.4xlarge", 0.6208, Some(16)),
+    ("c6g.8xlarge", 1.2416, Some(32)),
     ("c6gn.xlarge", 0.1972, Some(4)),
     ("c6gn.2xlarge", 0.3944, Some(8)),
     ("c6gn.4xlarge", 0.7888, Some(16)),
     ("c7g.2xlarge", 0.3298, Some(8)),
 ];
 /// The most the live instances of one session may cost an hour, their public addresses included.
-/// The largest session, two servers of 8 vCPUs and a load generator of 16, is near 1.6.
+/// The largest session, two servers of 8 vCPUs and a load generator of 16, is near 1.6; one
+/// machine of 32 vCPUs is near 1.25, and a second one is refused.
 const MAX_SESSION_USD_PER_HOUR: f64 = 2.0;
 
 /// The price of an hour of an allowed type.
@@ -222,15 +231,17 @@ const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstanc
 const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image --otel [--session S]
+       xtask aws image --debugger [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
-       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace | --obj-watch] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws image --smp-check [--measure | --obj-soak] [--session S]
+       xtask aws image --smp-speedup [--session S]
        xtask aws boot --ami AMI [--type T] [--cores N] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--no-linux | --no-stafeto --page-file F] [--wake-counts] [--obj-watch] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        bench --sizes 1k,10k,256k [--datafs] runs separate staggered pairs on port 8080
        xtask aws clean --session S [--keep-image | --override-released]
@@ -2666,14 +2677,34 @@ fn smp_check_image(args: &[String]) -> Result<(), String> {
     };
     let s = Session::open(flag(args, "--session"))?;
     let a = crate::smp_check::artifacts(measure, soak)?;
+    private_image(&s, &a, flavour)
+}
+
+/// `aws image --smp-speedup`: the image of the program of `smp-speedup` (stafeto#1289) on the
+/// disk of the EFI loader. Private.
+fn smp_speedup_image(args: &[String]) -> Result<(), String> {
+    if let Some(other) = args
+        .iter()
+        .find(|a| a.starts_with("--") && !matches!(a.as_str(), "--smp-speedup" | "--session"))
+    {
+        return Err(format!("{other} does not go with --smp-speedup"));
+    }
+    let s = Session::open(flag(args, "--session"))?;
+    let a = crate::smp_speedup::artifacts()?;
+    private_image(&s, &a, "smp-speedup")
+}
+
+/// Registers a private image of the EFI loader with `a`, an empty data volume beside it, and
+/// writes its id to `ami-FLAVOUR.txt` of the session.
+fn private_image(s: &Session, a: &crate::Artifacts, flavour: &str) -> Result<(), String> {
     let disk = s.dir.join("disk.raw");
-    efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
+    efi::make_disk(&efi::build_loader(&[])?, a, &disk)?;
     let data_file = s.dir.join("data.raw");
     data_image::make(&data_file, data_image::DEFAULT_SIZE)?;
-    let snap = direct_snapshot(&s, &disk, flavour)?;
-    let data_snap = direct_snapshot(&s, &data_file, "data")?;
+    let snap = direct_snapshot(s, &disk, flavour)?;
+    let data_snap = direct_snapshot(s, &data_file, "data")?;
     let ami = register_image(
-        &s,
+        s,
         &snap,
         &data_snap,
         &format!("stafeto-{flavour}-{}", s.id),
@@ -2687,6 +2718,9 @@ fn smp_check_image(args: &[String]) -> Result<(), String> {
 fn image(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--smp-check") {
         return smp_check_image(args);
+    }
+    if args.iter().any(|a| a == "--smp-speedup") {
+        return smp_speedup_image(args);
     }
     match flag(args, "--kind").as_deref() {
         None => {}
@@ -2705,16 +2739,36 @@ fn image(args: &[String]) -> Result<(), String> {
     } else if crate::aws_otel::requested() {
         return Err("select the debug image explicitly with --otel".into());
     }
+    // The image with `gdbstub` (`debug_image`): private, and alone.
+    let debugger = args.iter().any(|a| a == "--debugger");
+    if debugger {
+        let others = args.iter().enumerate().any(|(i, a)| {
+            a.starts_with("--")
+                && !matches!(a.as_str(), "--debugger" | "--session")
+                && !(i > 0 && args[i - 1] == "--session")
+        });
+        if others {
+            return Err("--debugger makes a private image and takes --session alone".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var(crate::debug_image::EC2_ENV, "1") };
+    } else if crate::debug_image::ec2_requested() {
+        return Err("select the image of the debugger explicitly with --debugger".into());
+    }
     let half = args.iter().any(|a| a == "--trace-half");
     let timeline = half || args.iter().any(|a| a == "--trace");
     if half && args.iter().any(|a| a == "--trace") {
         return Err("choose one trace phase".into());
     }
     if crate::profile_requested()
+        || crate::obj_watch_requested()
         || crate::wake_requested()
         || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1")
     {
-        return Err("select a private capture explicitly with --profile, --trace or --wake".into());
+        return Err(
+            "select a private capture explicitly with --profile, --trace, --wake or --obj-watch"
+                .into(),
+        );
     }
     low_limit_image(args)?;
     // The image of the runs on 1 to 8 cores (`aws bench --cores`): private, bench-only.
@@ -2906,6 +2960,14 @@ fn image(args: &[String]) -> Result<(), String> {
             std::env::set_var("STAFETO_JUMBO", "1");
         }
     }
+    // The image of the counters of `OBJ` under load: the kernel with `smp-measure` and the program
+    // that has it print its counts while CPU 0 has load (`obj_watch_requested`).
+    let obj_watch = args.iter().any(|a| a == "--obj-watch");
+    if obj_watch {
+        obj_watch_allows(args, crate::layered_root())?;
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var("STAFETO_OBJ_WATCH", "1") };
+    }
     let its_align = args.iter().any(|a| a == "--its-align-4k");
     let its_int = its_align || args.iter().any(|a| a == "--its-int");
     // A disk built before: registered as it is, nothing is built.
@@ -2931,6 +2993,8 @@ fn image(args: &[String]) -> Result<(), String> {
     }
     let variant = if timeline || otel {
         Variant::Stamps
+    } else if obj_watch {
+        Variant::SmpMeasure
     } else if profile {
         Variant::StampsPc
     } else if marks {
@@ -2966,6 +3030,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "debug-otel"
     } else if mark == Some(crate::aws_otel::Mark::Unarmed) {
         "no-watchdog"
+    } else if debugger || mark == Some(crate::aws_otel::Mark::Debugger) {
+        "debugger"
     } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {
@@ -2974,6 +3040,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "layered"
     } else if wake {
         "wake"
+    } else if obj_watch {
+        "obj-watch"
     } else if profile {
         "profile"
     } else if args.iter().any(|a| a == "--lpi-window-1ms") {
@@ -3029,6 +3097,36 @@ fn image(args: &[String]) -> Result<(), String> {
     );
     // The id goes to a file the next command reads: the log shows it redacted.
     std::fs::write(s.dir.join(format!("ami-{flavour}.txt")), &ami).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What goes with `aws image --obj-watch`: the settings of a measurement, on a fresh layered root,
+/// with no other capture, no other kernel and no publication.
+fn obj_watch_allows(args: &[String], layered_root: bool) -> Result<(), String> {
+    let refused = [
+        "--public",
+        "--publish",
+        "--disk",
+        "--layered",
+        "--profile",
+        "--trace",
+        "--trace-half",
+        "--wake",
+        "--otel",
+        "--marks",
+        "--its-int",
+        "--its-align-4k",
+        "--ack-reads",
+        "--tpm-probe",
+    ];
+    if let Some(a) = args.iter().find(|a| refused.contains(&a.as_str())) {
+        return Err(format!(
+            "--obj-watch is a private image of the bench: {a} does not go with it"
+        ));
+    }
+    if !layered_root {
+        return Err("--obj-watch takes the layered root".into());
+    }
     Ok(())
 }
 
@@ -6425,5 +6523,50 @@ if now >= stamp.timestamp():
             let e = launch_small(s).unwrap_err();
             assert!(e.contains("no price"), "{e}");
         });
+    }
+
+    #[test]
+    fn a_session_holds_one_machine_of_32_vcpus_and_refuses_what_passes_the_limit() {
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("session_types"), "").unwrap();
+            launch_cores(s, &launch_of("c6g.8xlarge"), Some(20)).unwrap();
+            assert!(calls(dir).contains("--cpu-options CoreCount=20,ThreadsPerCore=1"));
+        });
+        for live in ["c6g.8xlarge", "c6gn.4xlarge c6g.4xlarge"] {
+            with_fake(&[], |s, dir| {
+                std::fs::write(dir.join("session_types"), format!("{live}\n")).unwrap();
+                let e = launch_cores(s, &launch_of("c6g.8xlarge"), Some(20)).unwrap_err();
+                assert!(e.contains("USD per hour"), "{live}: {e}");
+                assert!(!calls(dir).contains("run-instances"), "{live}");
+            });
+        }
+        assert!(check_cores("c6g.4xlarge", 12).is_ok() && check_cores("c6g.4xlarge", 17).is_err());
+        assert!(check_cores("c6g.8xlarge", 32).is_ok() && check_cores("c6g.8xlarge", 33).is_err());
+    }
+
+    #[test]
+    fn the_image_of_the_counters_of_obj_is_private_and_alone() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let settings = [
+            "--obj-watch",
+            "--all-cpus",
+            "--cost",
+            "--llq",
+            "--zc",
+            "--txsum",
+        ];
+        assert!(obj_watch_allows(&args(&settings), true).is_ok());
+        for other in [
+            "--public",
+            "--publish",
+            "--disk",
+            "--profile",
+            "--wake",
+            "--trace",
+        ] {
+            let refused = obj_watch_allows(&args(&["--obj-watch", other]), true);
+            assert!(refused.unwrap_err().contains(other), "{other}");
+        }
+        assert!(obj_watch_allows(&args(&["--obj-watch"]), false).is_err());
     }
 }

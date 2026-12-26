@@ -141,6 +141,7 @@ lane 0: budget-journal
 lane 0: budget-breaks probes
 lane 0: budget-breaks kernels
 lane 0: budget-breaks kernels 2
+lane 0: budget-breaks kernels 3
 lane 0: budget-breaks stint
 lane 0: budget-breaks log-wake
 lane 0: budget-breaks lent
@@ -473,6 +474,7 @@ lane 0: posix-net boundaries
 lane 0: posix-net instances smp 2
 lane 0: fstack-probe
 lane 0: fast-probe
+lane 0: fast-probe break-look
 lane 1: fstack-device
 lane 0: fast-probe-crash
 lane 0: fast-layer
@@ -490,7 +492,10 @@ lane 0: fast-switch-steps
 lane 2: fast-switch-saturate
 lane 2: fast-switch-share
 lane 0: switch-probe
+lane 0: fast-switch-txfull
+lane 0: fast-switch-txfull break
 lane 0: switch-response break-rest-load
+lane 0: switch-response break-renewal
 lane 0: layer-steps break one-step
 lane 0: layer-steps break slots
 lane 0: layer-steps break compact-one-step

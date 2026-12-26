@@ -548,6 +548,10 @@ pub struct Switch {
     consumers_before: usize,
     /// The consumer whose frames come first in the next step.
     next_c: u8,
+    /// The end of the hold of each consumer's TX ring, on the scale of the period in ns; 0 for
+    /// none (`switch-tx-hold`).
+    #[cfg(feature = "switch-tx-hold")]
+    held_until: [u64; MAX_CONSUMERS],
     /// The instances (bit k for instance k) the step put a frame in the ring of, to be woken
     /// at its end.
     passed: u8,
@@ -628,6 +632,10 @@ pub struct Switch {
     #[cfg(feature = "switch-period-trace")]
     pt_entries: u32,
 }
+
+/// The hold of `switch-tx-hold`.
+#[cfg(feature = "switch-tx-hold")]
+const TX_HOLD_NS: u64 = 100_000_000;
 
 /// The records of the response of the switch thread's periods, which the service's main thread
 /// reads when CONFIG asks (`netd::response`).
@@ -901,6 +909,8 @@ impl Switch {
             settle_until: 0,
             consumers_before: 0,
             next_c: 0,
+            #[cfg(feature = "switch-tx-hold")]
+            held_until: [0; MAX_CONSUMERS],
             passed: 0,
             instances,
             turn: lane_rules::Turn::new(),
@@ -1644,10 +1654,28 @@ impl Switch {
                 let Some(x) = t.consumers[c].as_mut() else {
                     continue;
                 };
+                // Test build: a ring is left alone for `TX_HOLD_NS` from the pass that found it
+                // drained, so that a burst of a consumer meets a full ring.
+                #[cfg(feature = "switch-tx-hold")]
+                {
+                    let now = rt::time::ticks_to_ns(clock);
+                    if self.held_until[c] == 0 {
+                        self.held_until[c] = now + TX_HOLD_NS;
+                    }
+                    if now < self.held_until[c] {
+                        blocked = true;
+                        continue;
+                    }
+                }
                 let began = clock;
                 match x.ring.take_tx(&mut self.scratch) {
                     // Only `take_tx_zc` of the ENA kind gives frames of cells.
-                    Tx::Empty | Tx::Cells(_) => {}
+                    Tx::Empty | Tx::Cells(_) => {
+                        #[cfg(feature = "switch-tx-hold")]
+                        {
+                            self.held_until[c] = 0;
+                        }
+                    }
                     Tx::Refused => {
                         x.ring.refused = x.ring.refused.wrapping_add(1);
                         progressed = true;
@@ -2559,6 +2587,8 @@ impl Stepper for Switch {
         let consumers_before = self.period.total();
         let ticked = profile::now();
         let more = Switch::step(self, interrupt);
+        #[cfg(feature = "break-switch-renewal-work")]
+        renewal_work();
         netd::wirestats::WIRE.publish(&self.wire);
         profile::add(Counter::SwitchTicks, profile::now().saturating_sub(ticked));
         #[cfg(feature = "switch-response")]
@@ -2566,6 +2596,7 @@ impl Stepper for Switch {
             let end = now_ns();
             RESPONSE.record(netd::response::STEP, self.step_free_at, end);
             let own = self.own_ticks().saturating_sub(own_began);
+            RENEWAL.ran(own);
             RESPONSE.own(own);
             #[cfg(feature = "switch-period-trace")]
             self.trace_step(end, own, consumers_before);
@@ -2577,7 +2608,7 @@ impl Stepper for Switch {
             if RENEWAL.due(end)
                 && let Some(overruns) = budget_overruns()
             {
-                RENEWAL.close(overruns);
+                RENEWAL.close(end, overruns);
             }
             #[cfg(feature = "break-switch-rest-load")]
             rest_load(end);
@@ -2604,6 +2635,23 @@ fn rest_load(end: u64) {
     }
     LAST.store(end, Ordering::Relaxed);
     while now_ns() < end + 450_000 {
+        core::hint::spin_loop();
+    }
+}
+
+/// The deliberate break of the bound on the work of a renewal's window: the first step in each
+/// window holds the thread for 450 us more.
+#[cfg(feature = "break-switch-renewal-work")]
+fn renewal_work() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let Some(opened) = RENEWAL.opened() else {
+        return;
+    };
+    if LAST.swap(opened, Ordering::Relaxed) == opened {
+        return;
+    }
+    let began = now_ns();
+    while now_ns() < began + 450_000 {
         core::hint::spin_loop();
     }
 }

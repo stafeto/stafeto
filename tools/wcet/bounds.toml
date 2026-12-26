@@ -801,7 +801,7 @@ why = "polls the register that says the write is done: the write is done at the 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "67a484b027dfc4555887ef6489bb09e6"
+key = "a3a5eee2140fec849d28fc14ab8c35ea"
 review = "kernel/src/console.rs:336 kernel/src/console.rs:312 | cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5"
 basis = "reason"
 bound = 64
@@ -809,7 +809,7 @@ why = "debug_write takes at most 64 bytes (eight words of x2-x9); a longer text 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "558017856809dc0fac892196e2a6be19"
+key = "8991d758bc7ba092e2f0c9e4a705c209"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:338 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -817,7 +817,7 @@ why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "558017856809dc0fac892196e2a6be19:2"
+key = "8991d758bc7ba092e2f0c9e4a705c209:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:340 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -1414,7 +1414,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-key = "390ed995e450e7832bf99d5709cfb5b4"
+key = "43e138e9f06f3200449d9dd88b38492f"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/arch/its.rs:1004 | add:0x1;add:0x1;add:0x90;cmp:0x20;tbnz:0x7"
 basis = "POLLS + 1"
 bound = 33
@@ -1782,7 +1782,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "2ebcbb44ef2c7b5f3a8ddc2222f19dff"
+key = "4f94dbb7f5a60fb61b260e1a1062aaf5"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1870,7 +1870,7 @@ why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "1c9dfbaea58babfb6bef905cec13cdaf"
+key = "4c3593cabe8a9a89641e309b55300d6e"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:320 | add:0x1;cmp:0x20;cmp:0x20;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1886,7 +1886,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "7dde6a743e6603a93b5f707fa3bc58f5"
+key = "d14d7506856702903475b39e689fdfc6"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:311 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x20;cmp:0x20;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1902,7 +1902,7 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "b07af05697d1b9a5d3f38dac295abe61"
+key = "7b7a3d1d5a130222e25b81fd13bd27ab"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:352 kernel/src/smp.rs:328 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1975,7 +1975,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "95db4feddc9b9e11b51a573dfac6ea3a"
+key = "8506ea02f172b8250682eaff16f52b4a"
 review = "core/src/sync/atomic.rs:0 core/src/sync/atomic.rs:1037 kernel/src/console.rs:113 kernel/src/console.rs:126 kernel/src/console.rs:308 | guard:adds:4;init:movk:0xcccd"
 source = "kernel/src/console.rs:126"
 path = "DebugWrite (28)"
@@ -1983,7 +1983,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "70938263d53a92e99e9d02e39d6985d4"
+key = "57e0797fd60f9af67bffb2b4718e9706"
 review = "kernel/src/console.rs:328 kernel/src/console.rs:312 | adds:4;adds:4;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5;tbz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:328"
 path = "DebugWrite (28)"
@@ -1991,7 +1991,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "b507b02033f85ae1729366ebe6a480c0"
+key = "ba836a51d99373cfbb33f2796f3f7621"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:330 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:330"
 path = "DebugWrite (28)"
@@ -1999,7 +1999,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "b507b02033f85ae1729366ebe6a480c0:2"
+key = "ba836a51d99373cfbb33f2796f3f7621:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:332 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:332"
 path = "DebugWrite (28)"
@@ -2016,32 +2016,32 @@ obj = "yes"
 [[open]]
 function = "kernel::channel::message::send"
 key = "ad2f324c9655c940a28f8fb7fa7eeaee"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:326 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:326"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:338 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:338"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "2e719ee8a400cbb8ecee97ef2dd71b7f"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:326 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:326"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:338 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:338"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "ad2f324c9655c940a28f8fb7fa7eeaee:2"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:332 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:332"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:344 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:344"
 path = "Send (4)"
 obj = "yes"
 
 [[open]]
 function = "kernel::channel::message::send"
 key = "2e719ee8a400cbb8ecee97ef2dd71b7f:2"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:332 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
-source = "kernel/src/channel/message.rs:332"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/channel/message.rs:108 kernel/src/channel/message.rs:344 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmp:0x1;guard:cmp:0x3ff;guard:tbz:0x0;guard:tbz:0x3f;guard:tbz:0x3f"
+source = "kernel/src/channel/message.rs:344"
 path = "Send (4)"
 obj = "yes"
 

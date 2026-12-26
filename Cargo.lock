@@ -694,6 +694,7 @@ dependencies = [
  "libc-ffi",
  "posix-abi",
  "posix-crt",
+ "proto-pipe",
  "proto-process",
  "proto-tty",
  "proto-wire",
@@ -1186,6 +1187,14 @@ dependencies = [
  "proto-wire",
  "rt",
  "virtio-blk",
+]
+
+[[package]]
+name = "obj-watch"
+version = "0.1.0"
+dependencies = [
+ "pcfold",
+ "rt",
 ]
 
 [[package]]
@@ -2426,6 +2435,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootimg",
+ "kboot",
  "proto-wire",
  "rt",
 ]

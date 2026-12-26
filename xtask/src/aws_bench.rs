@@ -17,6 +17,9 @@
 //! (the form of `neighbour`), so no port is open to the outside: the group of the session has
 //! rules for its own members and the way out of the pair's internet session.
 
+#[path = "aws_obj_watch.rs"]
+mod obj_watch;
+
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -32,10 +35,15 @@ const PUBLIC_ADDRESSES: u32 = 2;
 const VOLUME_GIB: u32 = 20;
 /// How long the three machines live when `--lifetime-hours` does not say.
 const BENCH_LIFETIME_HOURS: u64 = 3;
+/// The most bytes of user data EC2 takes.
+const USER_DATA_MAX: usize = 16384;
 /// The share of the lower ceiling that the open-loop rate takes, the rule of the method.
 const OPEN_LOOP_SHARE: f64 = 0.5;
 /// The connections of every load, unless `--connections` says otherwise.
 const CONNECTIONS: u32 = 64;
+/// The most bytes of the stafeto page that the client puts on its console as `page.bin`, the file
+/// of a later `--no-stafeto` run.
+const PAGE_RECORD_MAX: u64 = 8192;
 /// How long the command waits for the end of the run, in seconds, after the client started.
 const WAIT_SECS: u64 = 75 * 60;
 const END_LINE: &str = "STAFETO-BENCH-DONE";
@@ -55,9 +63,11 @@ fn session_cost(server: &str, client: &str, hours: f64) -> f64 {
 
 /// The user data of the Linux server: nginx with one worker for each CPU and the settings of
 /// `tools/nginx/nginx.conf` (the file of the stafeto image: no `sendfile`, `tcp_nodelay`, the same
-/// keep-alive and file cache), the page fetched from the stafeto server (the same body), `ethtool`
+/// keep-alive and file cache), the page fetched from the stafeto server (the same body) or, with
+/// `page` (`--no-stafeto`, the output of `packed`), written from the user data, `ethtool`
 /// for the ENA counters, a line on the console when it serves. The machine shuts down after
 /// `minutes` (the instance ends then: its shutdown terminates), a limit that needs no AWS call.
+#[allow(clippy::too_many_arguments)]
 fn linux_server_script(
     stafeto: &str,
     port: u16,
@@ -66,6 +76,7 @@ fn linux_server_script(
     mtu: Option<u32>,
     cores: Option<u32>,
     connections: u32,
+    page: Option<&str>,
 ) -> String {
     // With `--cores` the number of workers and their CPUs are said outright: one for each core,
     // each on its own.
@@ -79,10 +90,7 @@ O=/dev/console
 shutdown -h +@MINUTES@
 dnf -y install nginx ethtool > /dev/null
 mkdir -p "/usr/share/nginx/html$(dirname @PATH@)"
-for i in $(seq 1 240); do
-  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@:@SPORT@@PATH@ && break
-  sleep 5
-done
+@GETPAGE@
 cat > /etc/nginx/nginx.conf <<'CONF'
 user nginx;
 @WORKERS@
@@ -108,6 +116,16 @@ MTU=@MTU@
 echo "LINUX-READY nginx $(nginx -v 2>&1 | tr -d '\n') kernel $(uname -r)" > $O
 sleep 7200
 "##
+    .replace("@GETPAGE@", &match page {
+        None => r#"for i in $(seq 1 240); do
+  curl -sf -m 5 -o "/usr/share/nginx/html@PATH@" http://@STAFETO@:@SPORT@@PATH@ && break
+  sleep 5
+done"#
+            .to_string(),
+        Some(page) => {
+            format!("echo '{page}' | base64 -d | zcat > \"/usr/share/nginx/html@PATH@\"")
+        }
+    })
     .replace("@WORKERS@", &workers)
     // A worker counts its listening sockets among its connections, and a service starts with a
     // limit of 1024 open files: the settings of the runs at 64 stay as they were, and a load of
@@ -169,6 +187,7 @@ step = 1e6 / rate if rate else 0
 t0 = min((r[0] - i * step for i, r in enumerate(rows) if inside(r[0])), default=0)
 h = Counter()
 raw = Counter()
+behind = Counter()
 bad = lagmax = 0
 kept = []
 for i, (start, code, took) in enumerate(rows):
@@ -182,6 +201,7 @@ for i, (start, code, took) in enumerate(rows):
     raw[took] += 1
     if rate:
         h[lag + took] += 1
+        behind[lag] += 1
 
 
 def report(prefix, counts):
@@ -205,6 +225,7 @@ print("counted=%d" % len(kept))
 print("bad=%d" % bad)
 report("", h)
 report("raw_", raw)
+report("lag_", behind)
 print("lag_max_us=%d" % lagmax)
 print("max_gap_us=%d" % gap)
 if len(sys.argv) > 3:
@@ -237,7 +258,7 @@ struct Setup {
     fixture_gate: String,
     /// The connections of every load (`--connections`, 64 by default).
     connections: u32,
-    /// `--stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
+    /// On unless `--no-stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
     /// connection of `--rps` its own timer whose period is at least 10 ms (`max(0.01, 1 / rps)`
     /// in `connection_made`), so above 100 requests a second for each connection the requests
     /// a connection owes come due together every 10 ms, and connections that open in the same
@@ -252,6 +273,49 @@ struct Setup {
     /// `--cores N`: the run on a server of N cores, whose placement the preparation must report
     /// as done.
     cores: Option<u32>,
+    /// `--no-linux`: stafeto alone, with no Linux server and so no comparison.
+    no_linux: bool,
+    /// `--no-stafeto`: the Linux server alone, with the page of `--page-file`.
+    no_stafeto: bool,
+    /// `--obj-watch`: the client marks the console of the stafeto server where each load begins
+    /// and ends, for the counters of `OBJ` (the image of `aws image --obj-watch`).
+    obj_watch: bool,
+    /// `--long-ceiling`, and always with `--obj-watch`: the ceiling load lasts 30 s, so that a
+    /// whole window of the counters lies inside it; a run without them that is set beside one
+    /// with them takes the same length.
+    long_ceiling: bool,
+}
+
+/// The user data that carries the client's `script`: the script itself passes `USER_DATA_MAX`
+/// with a preparation of the server inside, so it travels as `packed` and a few lines unpack it
+/// and hand over. The machine's end is set first, in case the unpacking fails.
+fn wrapped(script: &str, minutes: u64) -> Result<String, String> {
+    Ok(format!(
+        "#!/bin/bash\nshutdown -h +{minutes}\numask 077\necho '{}' | base64 -d | zcat > /root/client.sh\nexec bash /root/client.sh\n",
+        packed(script.as_bytes())?
+    ))
+}
+
+/// A file as user data carries it: gzip, then base64 on one line.
+fn packed(script: &[u8]) -> Result<String, String> {
+    let mut c = Command::new("gzip")
+        .args(["-9", "-n", "-c"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("gzip: {e}"))?;
+    let mut stdin = c.stdin.take().ok_or("gzip has no input")?;
+    let data = script.to_vec();
+    let feeder = std::thread::spawn(move || stdin.write_all(&data));
+    let o = c.wait_with_output().map_err(|e| format!("gzip: {e}"))?;
+    feeder
+        .join()
+        .map_err(|_| "gzip: the writer failed")?
+        .map_err(|e| format!("gzip: {e}"))?;
+    if !o.status.success() {
+        return Err("gzip failed".into());
+    }
+    Ok(base64(&o.stdout).replace('\n', ""))
 }
 
 /// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
@@ -270,7 +334,7 @@ fn client_script(
 exec 2>/dev/null
 O=/dev/console
 shutdown -h +@MINUTES@
-STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; THREADS=@THREADS@; SHARE=@SHARE@; STAGGER=@STAGGER@
+STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=@CSECS@; CONNS=@CONNS@; THREADS=@THREADS@; SHARE=@SHARE@; STAGGER=@STAGGER@
 FIXED=@FIXED@
 export SKIP_US=0; [ "$STAGGER" = 1 ] && export SKIP_US=200000
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
@@ -301,6 +365,7 @@ placed_of() {
       sort -n | tr '\n' ' ' | sed 's/ $//'
   fi
 }
+own_cores() { grep "^cpu[0-9]" /proc/stat; }
 ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
 hz_of() { if [ "$1" = "$STAF" ]; then echo 100; else $SSH "$(user_of $1)@$1" 'getconf CLK_TCK' 2> /dev/null; fi; }
 ena_local() { ethtool -S "$(ip -o route show to default | awk '{print $5; exit}')" 2> /dev/null | awk -F': *' '/allowance_exceeded/ {gsub(/ /, "", $1); print $1 "=" $2}'; }
@@ -323,8 +388,11 @@ procs_of() { if [ "$1" != "$STAF" ]; then return; fi; $SSH "user@$1" 'for p in /
 changed() { awk -F= 'NR == FNR {a[$1] = $2; next} ($1 in a) && $2 != a[$1] {print $1 "=" ($2 - a[$1])}' "$1" "$2"; }
 wait_http() { for i in $(seq 1 240); do
   [ "$(curl -s -m 3 -o /tmp/page.$1 -w '%{http_code}' $(url $2))" = 200 ] && return 0; sleep 5; done; return 1; }
+NOSTAF=@NOSTAF@
+if [ $NOSTAF = 0 ]; then
 for i in $(seq 1 60); do [ -n "$(stat_of $STAF)" ] && break; sleep 5; done
 [ -n "$(stat_of $STAF)" ] || { $SSH user@$STAF true > $S 2>&1; fail "no SSH to the stafeto server (the key of the session)"; }
+fi
 PREP='@PREP@'
 if [ -n "$PREP" ]; then
   echo "$PREP" | base64 -d > /root/prep.sh
@@ -332,26 +400,39 @@ if [ -n "$PREP" ]; then
   emit prep.txt < /root/prep.out
   @PLACED@sleep 5
 fi
-wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
+[ $NOSTAF = 1 ] || wait_http stafeto $STAF || { curl -sv -m 5 -o /dev/null $(url $STAF) > $S 2>&1; fail "the stafeto server does not answer 200 for $P"; }
+NOLIN=@NOLIN@
+if [ $NOLIN = 0 ]; then
 wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail "the Linux server does not answer 200 for $P"; }
 [ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
+else cp /tmp/page.stafeto /tmp/page.linux; fi
+[ $NOSTAF = 1 ] && cp /tmp/page.linux /tmp/page.stafeto
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
+[ $NOSTAF = 0 ] && [ $(stat -c %s /tmp/page.stafeto) -le @PAGEMAX@ ] && emit page.bin < /tmp/page.stafeto
 @FIXTURE@ceiling() { h2load --h1 -c$CONNS -t$THREADS -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
-@PRELUDE@@HALF@CA=$(ceiling $STAF); CB=$(ceiling $LIN)
+@PRELUDE@@HALF@if [ $NOSTAF = 0 ]; then CA=$(ceiling $STAF); fi; if [ $NOLIN = 0 ]; then CB=$(ceiling $LIN); else CB=$CA; fi
+[ $NOSTAF = 1 ] && CA=$CB
 RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
 [ -n "$FIXED" ] && { RATE=$FIXED; SHARE=given; }
-[ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t$THREADS -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
+[ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t$THREADS -m1 -n 100 $(url $([ $NOSTAF = 1 ] && echo $LIN || echo $STAF)); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
 {
   echo "rate=$RATE"; echo "seconds=$SECS"; echo "threads=$THREADS"; echo "connections=$CONNS"; echo "share=$SHARE"; echo "stagger=$STAGGER"
-  echo "ceiling_stafeto=$CA"; echo "ceiling_linux=$CB"
+  [ $NOSTAF = 0 ] && echo "ceiling_stafeto=$CA"
   echo "bytes=$(stat -c %s /tmp/page.stafeto)"; echo "sha256=$SA"
   echo "h2load=$(h2load --version | head -1)"; echo "client_kernel=$(uname -r)"
+  if [ $NOLIN = 0 ]; then
+  echo "ceiling_linux=$CB"
   echo "linux_kernel=$($SSH ec2-user@$LIN uname -r)"
   echo "linux_nginx=$($SSH ec2-user@$LIN 'nginx -v 2>&1')"
   echo "linux_settings=$($SSH ec2-user@$LIN "grep -hE '^ *(worker_processes|sendfile|tcp_nodelay|tcp_nopush|keepalive_timeout|keepalive_requests|output_buffers|open_file_cache|worker_connections)' /etc/nginx/nginx.conf" | tr -s ' \n' ' ')"
-  echo "linux_cpus=$(ncpu_of $LIN)"; echo "stafeto_cpus=$(ncpu_of $STAF)"
+  echo "linux_cpus=$(ncpu_of $LIN)"
+  fi
+  [ $NOSTAF = 0 ] && echo "stafeto_cpus=$(ncpu_of $STAF)"
+  echo "client_cpus=$(grep -c ^processor /proc/cpuinfo)"
 } | emit plan.txt
+OBJWATCH=@OBJWATCH@
+mark() { [ $OBJWATCH = 1 ] && [ "$1" = "$STAF" ] && $SSH "user@$STAF" "doas sh -c 'echo obj-mark: $2 > /dev/console'" > /dev/null 2>&1; }
 measure() {
   local sys=$1 host=$2 round=$3 per k c fin
   per=$(awk -v r=$RATE -v c=$CONNS 'BEGIN {printf "%.4f", r / c}')
@@ -363,7 +444,11 @@ measure() {
   local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
   local c0 c1; c0=$(stat_of $host | busy_of)
   cores_of $host > /tmp/cores.c0
+  mark $host "$sys $round ceiling begin"
+  own_cores > /tmp/own.c0
   c=$(ceiling $host)
+  own_cores > /tmp/own.c1
+  mark $host "$sys $round ceiling end"
   c1=$(stat_of $host | busy_of)
   cores_of $host > /tmp/cores.c1
   grep -E '^(finished|requests|status codes|time for request|traffic)' /tmp/ceil.out > /tmp/ceil.keep
@@ -374,8 +459,12 @@ measure() {
   procs_of $host > /tmp/procs.0
   local s0 s1; s0=$(stat_of $host | busy_of)
   cores_of $host > /tmp/cores.o0
+  own_cores > /tmp/own.o0
+  mark $host "$sys $round open begin"
   rm -f /tmp/lat.tsv
   h2load --h1 -c$CONNS -t$THREADS -m1 -n $((RATE * SECS)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/lat.tsv $(url $host) > /tmp/h2.out 2>&1
+  mark $host "$sys $round open end"
+  own_cores > /tmp/own.o1
   s1=$(stat_of $host | busy_of)
   cores_of $host > /tmp/cores.o1
   procs_of $host > /tmp/procs.1
@@ -386,12 +475,16 @@ measure() {
   echo "system=$sys"; echo "round=$round"; echo "rate=$RATE"; echo "seconds=$SECS"
   echo "placement=$(placed_of $host)"
   echo "ceiling_cpu_busy=$(cores_busy /tmp/cores.c0 /tmp/cores.c1)"; echo "open_cpu_busy=$(cores_busy /tmp/cores.o0 /tmp/cores.o1)"
+  echo "client_ceiling_cpu_busy=$(cores_busy /tmp/own.c0 /tmp/own.c1)"; echo "client_open_cpu_busy=$(cores_busy /tmp/own.o0 /tmp/own.o1)"
   echo "ceiling=$c"; echo "ceiling_busy_ticks=$((c1 - c0))"; echo "ceiling_seconds=$CSECS"
   sed -n 's/^requests: \(.*\)/ceiling_requests=\1/p; s/^status codes: \(.*\)/ceiling_status=\1/p; s/^time for request: \(.*\)/ceiling_time_for_request=\1/p' /tmp/ceil.keep
   echo "finished_s=$(sed -n 's/^finished in \([0-9.]*\)s.*/\1/p' /tmp/h2.out)"
   echo "hz=$(hz_of $host)"; echo "busy_ticks=$((s1 - s0))"
   echo "idle_busy_ticks=$((i1 - i0))"; echo "idle_seconds=10"
   python3 /root/summary.py /tmp/lat.tsv $RATE "$POOL/$sys"
+  # The requests that took over 20 ms from their send, as start:microseconds, the first 3000 of
+  # them: whether they come together on many connections or alone shows in their overlap.
+  awk '$3 > 20000 {n++; if (n <= 3000) s = s $1 ":" $3 ";"} END {print "slow_count=" n + 0; print "slow_requests=" s}' /tmp/lat.tsv
   [ -s /tmp/lat.tsv ] || echo "h2load_says=$(tail -n 5 /tmp/h2.out | tr '\n' ' ')"
   sed -n 's/^requests: .* \([0-9]*\) failed, \([0-9]*\) errored.*/failed=\1\nerrored=\2/p' /tmp/h2.out
   delta /tmp/ena.l0 /tmp/ena.l1 | sed 's/^/ena_client./'
@@ -406,7 +499,7 @@ measure() {
 }
 POOL=$(mktemp -d) || fail "no directory for latency counts"
 for r in $(seq 1 $ROUNDS); do
-  if [ $((r % 2)) -eq 1 ]; then set -- stafeto $STAF linux $LIN; else set -- linux $LIN stafeto $STAF; fi
+  if [ $NOLIN = 1 ]; then set -- stafeto $STAF; elif [ $NOSTAF = 1 ]; then set -- linux $LIN; elif [ $((r % 2)) -eq 1 ]; then set -- stafeto $STAF linux $LIN; else set -- linux $LIN stafeto $STAF; fi
   while [ $# -gt 0 ]; do
     sys=$1; host=$2; shift 2
     measure $sys $host $r | emit run-$r-$sys.txt
@@ -415,7 +508,7 @@ done
 # A server that slept answers the next request at once: one request after a minute with no load.
 one() { curl -s -m 5 -o /dev/null -w '%{http_code} %{time_total}' $(url $1); }
 sleep 60
-{ echo "idle_seconds=60"; echo "stafeto=$(one $STAF)"; echo "linux=$(one $LIN)"; } | emit idle.txt
+{ echo "idle_seconds=60"; [ $NOSTAF = 0 ] && echo "stafeto=$(one $STAF)"; [ $NOLIN = 0 ] && echo "linux=$(one $LIN)"; } | emit idle.txt
 echo STAFETO-BENCH-DONE > $O
 sleep 3600
 "##
@@ -438,8 +531,13 @@ exit 0
         "h2load --h1 -c$CONNS -t$THREADS -m1 -n 1024 $(url $STAF) > $S 2>&1 || fail 'timeline prelude failed'\nsleep 2\n"
     } else {""})
     .replace("@SPORT@", &setup.stafeto_port.to_string())
+    .replace("@NOLIN@", if setup.no_linux { "1" } else { "0" })
+    .replace("@NOSTAF@", if setup.no_stafeto { "1" } else { "0" })
+    .replace("@PAGEMAX@", &PAGE_RECORD_MAX.to_string())
+    .replace("@CSECS@", if setup.long_ceiling { "30" } else { "15" })
+    .replace("@OBJWATCH@", if setup.obj_watch { "1" } else { "0" })
     .replace("@PREP@", &setup.prep_b64)
-    .replace("@PLACED@", if setup.cores.is_some() {
+    .replace("@PLACED@", if setup.cores.is_some() && setup.stafeto_port == 8080 {
         "grep -q '^placement: ok' /root/prep.out || { cp /root/prep.out $S; fail 'the workers of nginx-fast are not placed'; }\n  "
     } else {""})
     .replace("@THREADS@", &setup.threads.to_string())
@@ -562,6 +660,10 @@ struct Run {
     measured: Latency,
     pool: Option<Pool>,
     lag_max_us: f64,
+    /// The lag behind the schedule of the rate at the middle and at the 99th of 100 requests;
+    /// unknown for a record of an older client.
+    lag_p50_us: Option<f64>,
+    lag_p99_us: Option<f64>,
     max_gap_us: f64,
     /// The seconds `h2load` says the run took.
     finished_s: Option<f64>,
@@ -599,6 +701,10 @@ struct Run {
     placement: String,
     ceiling_cpu_busy: String,
     open_cpu_busy: String,
+    /// The percent of each CPU of the load generator that was busy in the closed-loop and in
+    /// the open-loop run; empty when the record has none.
+    client_ceiling_cpu_busy: String,
+    client_open_cpu_busy: String,
 }
 
 /// The longest charged time of a pass of the switch thread, in microseconds, that a run may
@@ -777,6 +883,8 @@ fn parse_run(text: &str) -> Result<Run, String> {
             measured: Latency::read(&kv, "pool_raw_"),
         }),
         lag_max_us: need("lag_max_us")?,
+        lag_p50_us: num(&kv, "lag_p50_us"),
+        lag_p99_us: num(&kv, "lag_p99_us"),
         max_gap_us: need("max_gap_us")?,
         finished_s: num(&kv, "finished_s"),
         busy_ticks: num(&kv, "busy_ticks"),
@@ -806,6 +914,11 @@ fn parse_run(text: &str) -> Result<Run, String> {
         placement: kv.get("placement").cloned().unwrap_or_default(),
         ceiling_cpu_busy: kv.get("ceiling_cpu_busy").cloned().unwrap_or_default(),
         open_cpu_busy: kv.get("open_cpu_busy").cloned().unwrap_or_default(),
+        client_ceiling_cpu_busy: kv
+            .get("client_ceiling_cpu_busy")
+            .cloned()
+            .unwrap_or_default(),
+        client_open_cpu_busy: kv.get("client_open_cpu_busy").cloned().unwrap_or_default(),
     })
 }
 
@@ -896,6 +1009,9 @@ impl Run {
         if self.max_gap_us > self.generator_line() {
             m.push("generator");
         }
+        if self.missed_schedule() {
+            m.push("schedule");
+        }
         if self.switch_overruns.is_some_and(|n| n > 0)
             || self
                 .switch_charged_us
@@ -909,6 +1025,18 @@ impl Run {
     fn generator_line(&self) -> f64 {
         STALL_US + 4e6 / self.rate
     }
+
+    /// Whether the load generator did not send on the schedule of the rate: more than one request
+    /// in 100 went out over `LAG_LIMIT_US` late. The server then did not get the asked load, and
+    /// no latency of the run is shown.
+    fn missed_schedule(&self) -> bool {
+        self.lag_p99_us.is_some_and(|lag| lag > LAG_LIMIT_US)
+    }
+
+    /// The latency from the actual send, in microseconds, unless the run missed its schedule.
+    fn latency(&self) -> Option<[Option<f64>; 5]> {
+        (!self.missed_schedule()).then_some(self.measured.0)
+    }
 }
 
 /// The stall of the load generator that marks a run, in microseconds. The client is a single
@@ -917,6 +1045,10 @@ impl Run {
 /// a logged p99 below 2.2 ms); the 0.5 ms of the Mac loopback marked every one of them. The runs
 /// whose p50 and p99 were lifted by a stall had gaps of 12 to 21 ms, so the line sits at 10 ms.
 const STALL_US: f64 = 10_000.0;
+
+/// The lag of the 99th request in 100 behind the schedule above which the generator missed it:
+/// one period of the timer `h2load` gives a connection (10 ms).
+const LAG_LIMIT_US: f64 = 10_000.0;
 
 /// The middle of the values (the mean of the two middle ones for an even number), `None` for none.
 fn median(mut v: Vec<f64>) -> Option<f64> {
@@ -933,6 +1065,10 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
 struct Meta {
     date: String,
     machine: String,
+    /// A run with no Linux server (`--no-linux`).
+    no_linux: bool,
+    /// A run with no stafeto server (`--no-stafeto`).
+    no_stafeto: bool,
     /// The type of the load generator and the cores of the servers (`--cores`).
     client: String,
     cores: Option<u32>,
@@ -978,6 +1114,18 @@ fn opt(v: Option<f64>, digits: usize) -> String {
     v.map_or("-".to_string(), |v| format!("{v:.digits$}"))
 }
 
+/// The median of one latency of the actual send (`at` of p50, p90, p99, p999, max) over the runs
+/// of `median_pool` that kept their schedule, in microseconds.
+fn latency_median(runs: &[Run], system: &str, at: usize) -> Option<f64> {
+    system_median(runs, system, |r| r.latency()?[at])
+}
+
+/// Whether no run of `median_pool` of `system` kept its schedule.
+fn latency_refused(runs: &[Run], system: &str) -> bool {
+    let pool = median_pool(runs, system).0;
+    !pool.is_empty() && pool.iter().all(|r| r.missed_schedule())
+}
+
 /// The ratio `a / b` as `1.23` or `-`.
 fn ratio(a: Option<f64>, b: Option<f64>) -> String {
     match (a, b) {
@@ -1002,30 +1150,65 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let get = |k: &str| meta.plan.get(k).cloned().unwrap_or_else(|| "-".into());
     let mut o = String::new();
     let _ = writeln!(o, "# AWS bench, {}\n", meta.date);
-    let _ = writeln!(
-        o,
-        "Machines: three {} in {}, one subnet, one cluster placement group: the client, the stafeto server and the Linux server.",
-        meta.machine, meta.region
-    );
+    let alone = meta.no_linux || meta.no_stafeto;
+    let systems: &[&str] = if meta.no_linux {
+        &["stafeto"]
+    } else if meta.no_stafeto {
+        &["linux"]
+    } else {
+        &["stafeto", "linux"]
+    };
+    if meta.no_linux {
+        let _ = writeln!(
+            o,
+            "Machines: a {} with stafeto and the load generator in {}, one subnet, one cluster placement group. No Linux server ran: no comparison was made.",
+            meta.machine, meta.region
+        );
+    } else if meta.no_stafeto {
+        let _ = writeln!(
+            o,
+            "Machines: a {} with Linux and the load generator in {}, one subnet, one cluster placement group. No stafeto server ran: no comparison was made. The Linux server serves the page of `--page-file`.",
+            meta.machine, meta.region
+        );
+    } else {
+        let _ = writeln!(
+            o,
+            "Machines: three {} in {}, one subnet, one cluster placement group: the client, the stafeto server and the Linux server.",
+            meta.machine, meta.region
+        );
+    }
     if let Some(n) = meta.cores {
         let _ = writeln!(
             o,
-            "Both servers run {n} core(s) of one thread each; the load generator is a {} with {} threads of h2load.",
+            "{} {n} core(s) of one thread each; the load generator is a {} with {} threads of h2load.",
+            if alone {
+                "The server runs"
+            } else {
+                "Both servers run"
+            },
             meta.client,
             get("threads")
         );
     }
-    let _ = writeln!(o, "\n- stafeto image: {}", meta.stafeto_image);
-    let _ = writeln!(
-        o,
-        "- Linux image: {}, {}, kernel {}, {} CPU(s)",
-        meta.linux_image,
-        get("linux_nginx"),
-        get("linux_kernel"),
-        get("linux_cpus")
-    );
-    let _ = writeln!(o, "- Linux nginx settings: {}", get("linux_settings"));
-    let _ = writeln!(o, "- stafeto CPUs: {}", get("stafeto_cpus"));
+    if meta.no_stafeto {
+        o.push('\n');
+    } else {
+        let _ = writeln!(o, "\n- stafeto image: {}", meta.stafeto_image);
+    }
+    if !meta.no_linux {
+        let _ = writeln!(
+            o,
+            "- Linux image: {}, {}, kernel {}, {} CPU(s)",
+            meta.linux_image,
+            get("linux_nginx"),
+            get("linux_kernel"),
+            get("linux_cpus")
+        );
+        let _ = writeln!(o, "- Linux nginx settings: {}", get("linux_settings"));
+    }
+    if !meta.no_stafeto {
+        let _ = writeln!(o, "- stafeto CPUs: {}", get("stafeto_cpus"));
+    }
     let _ = writeln!(
         o,
         "- load: {}, client kernel {}, HTTP/1.1, {} connections",
@@ -1035,48 +1218,71 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(
         o,
-        "- page: `{}`, {} bytes, SHA-256 {} on both servers",
+        "- page: `{}`, {} bytes, SHA-256 {}{}",
         meta.path,
         get("bytes"),
-        get("sha256")
+        get("sha256"),
+        if alone { "" } else { " on both servers" }
     );
     let share = match get("share").as_str() {
         "given" => "given by --rate".to_string(),
+        share if alone => format!("{share} % of the ceiling"),
         share => format!("{share} % of the lower ceiling"),
     };
+    if alone {
+        let _ = writeln!(
+            o,
+            "- open-loop rate: {} requests a second ({}, {} s a run); ceiling of the calibration: {}\n",
+            get("rate"),
+            share,
+            get("seconds"),
+            get(if meta.no_stafeto {
+                "ceiling_linux"
+            } else {
+                "ceiling_stafeto"
+            })
+        );
+    } else {
+        let _ = writeln!(
+            o,
+            "- open-loop rate: {} requests a second ({}, {} s a run); ceilings of the calibration: stafeto {}, Linux {}\n",
+            get("rate"),
+            share,
+            get("seconds"),
+            get("ceiling_stafeto"),
+            get("ceiling_linux")
+        );
+    }
     let _ = writeln!(
         o,
-        "- open-loop rate: {} requests a second ({}, {} s a run); ceilings of the calibration: stafeto {}, Linux {}\n",
-        get("rate"),
-        share,
-        get("seconds"),
-        get("ceiling_stafeto"),
-        get("ceiling_linux")
+        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | behind p50 ms | behind p99 ms | behind max ms | client TCP r/t/p | server TCP r/t/p | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
     );
     let _ = writeln!(
         o,
-        "| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | client TCP r/t/p | server TCP r/t/p | p99 logged ms | CPU us/answer | idle CPU % | ceiling CPU us/answer | switch thread us/answer | marks |"
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
-    let _ = writeln!(
-        o,
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-    );
+    let shown = |r: &Run, at: usize| match r.latency() {
+        Some(latency) => latency[at].map_or("-".into(), ms),
+        None => "refused".to_string(),
+    };
     for r in runs {
         let _ = writeln!(
             o,
-            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             r.round,
             r.system,
             r.ceiling,
             r.count,
-            ms(r.p50_us),
-            ms(r.p90_us),
-            ms(r.p99_us),
-            ms(r.p999_us),
-            ms(r.max_us),
+            shown(r, 0),
+            shown(r, 1),
+            shown(r, 2),
+            shown(r, 3),
+            shown(r, 4),
+            r.lag_p50_us.map_or("-".into(), ms),
+            r.lag_p99_us.map_or("-".into(), ms),
+            ms(r.lag_max_us),
             r.tcp_recovery("client"),
             r.tcp_recovery("server"),
-            ms(r.raw_p99_us),
             opt(r.cpu_us_per_answer(), 1),
             opt(r.idle_cpu_percent(), 2),
             opt(r.ceiling_cpu_us_per_answer(), 1),
@@ -1100,10 +1306,24 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
                 r.round,
                 r.system,
                 r.ceiling,
-                ms(r.p99_us),
+                shown(r, 2),
                 dash(&r.placement),
                 dash(&r.ceiling_cpu_busy),
                 dash(&r.open_cpu_busy),
+            );
+        }
+    }
+    if runs.iter().any(|r| !r.client_ceiling_cpu_busy.is_empty()) {
+        let _ = writeln!(
+            o,
+            "\nThe load generator ({} CPU(s)): the busy percent of each of its CPUs, user, system, interrupts and steal (CPU 0 first).\n\n| round | system | CPU busy %, ceiling run | CPU busy %, open run |\n|---|---|---|---|",
+            get("client_cpus")
+        );
+        for r in runs {
+            let _ = writeln!(
+                o,
+                "| {} | {} | {} | {} |",
+                r.round, r.system, r.client_ceiling_cpu_busy, r.client_open_cpu_busy
             );
         }
     }
@@ -1116,22 +1336,39 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
         }
     };
     o.push_str("\nSpread over the runs of the medians (least to most):\n\n| system | ceiling req/s | p99 ms |\n|---|---|---|\n");
-    for sys in ["stafeto", "linux"] {
+    for &sys in systems {
         let ceiling =
             spread(sys, |r| r.ceiling).map_or("-".into(), |(a, b)| format!("{a:.0} to {b:.0}"));
-        let p99 = spread(sys, |r| r.p99_us)
-            .map_or("-".into(), |(a, b)| format!("{} to {}", ms(a), ms(b)));
+        let mut kept: Vec<f64> = median_pool(runs, sys)
+            .0
+            .iter()
+            .filter_map(|r| r.latency()?[2])
+            .collect();
+        kept.sort_by(f64::total_cmp);
+        let p99 = match (kept.first(), kept.last()) {
+            (Some(a), Some(b)) => format!("{} to {}", ms(*a), ms(*b)),
+            _ if latency_refused(runs, sys) => "refused".into(),
+            _ => "-".into(),
+        };
         let _ = writeln!(o, "| {sys} | {ceiling} | {p99} |");
     }
     o.push_str("\nLatency in microseconds (nearest rank). System pools include marked runs. A gap strictly above the line marks the generator. A dash means unavailable.\n\n| system | round | clock | p50 | p90 | p99 | p99.9 | max | longest start gap | generator line |\n|---|---|---|---|---|---|---|---|---|---|\n");
+    let refused = ["refused"; 5].join(" | ");
     for r in runs {
         let scheduled = Latency([r.p50_us, r.p90_us, r.p99_us, r.p999_us, r.max_us].map(Some));
+        let cells = |latency: &Latency| {
+            if r.missed_schedule() {
+                refused.clone()
+            } else {
+                latency.md()
+            }
+        };
         let _ = writeln!(
             o,
             "| {} | {} | scheduled | {} | {} | {:.3} |",
             r.system,
             r.round,
-            scheduled.md(),
+            cells(&scheduled),
             r.max_gap_us,
             r.generator_line()
         );
@@ -1140,16 +1377,24 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
             "| {} | {} | measured | {} | - | - |",
             r.system,
             r.round,
-            r.measured.md()
+            cells(&r.measured)
         );
     }
     for (system, p) in pools(runs) {
+        // The pool holds the requests of every run, so one run off the schedule spoils it.
+        let missed = runs
+            .iter()
+            .any(|r| r.system == system && r.missed_schedule());
         for (clock, latency) in [("scheduled", &p.scheduled), ("measured", &p.measured)] {
+            let cells = if missed {
+                refused.clone()
+            } else {
+                latency.md()
+            };
             let _ = writeln!(
                 o,
-                "| {system} | pool ({}) | {clock} | {} | - | - |",
-                p.count,
-                latency.md()
+                "| {system} | pool ({}) | {clock} | {cells} | - | - |",
+                p.count
             );
         }
     }
@@ -1197,45 +1442,51 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     );
     let _ = writeln!(o, "|---|---|---|---|---|---|---|");
     let med = |sys: &str, f: fn(&Run) -> Option<f64>| system_median(runs, sys, f);
-    for sys in ["stafeto", "linux"] {
+    for &sys in systems {
         let n = median_pool(runs, sys).0.len();
+        let latency = |at: usize| match latency_median(runs, sys, at) {
+            _ if latency_refused(runs, sys) => "refused".to_string(),
+            us => opt(us.map(|us| us / 1000.0), 2),
+        };
         let _ = writeln!(
             o,
             "| {sys} | {n} | {} | {} | {} | {} | {} |",
             opt(med(sys, |r| Some(r.ceiling)), 0),
-            opt(med(sys, |r| Some(r.p50_us / 1000.0)), 2),
-            opt(med(sys, |r| Some(r.p99_us / 1000.0)), 2),
-            opt(med(sys, |r| Some(r.p999_us / 1000.0)), 2),
+            latency(0),
+            latency(2),
+            latency(3),
             opt(med(sys, Run::cpu_us_per_answer), 1),
+        );
+    }
+    if !alone {
+        let _ = writeln!(
+            o,
+            "| stafeto over linux | | {} | {} | {} | {} | {} |",
+            ratio(
+                med("stafeto", |r| Some(r.ceiling)),
+                med("linux", |r| Some(r.ceiling))
+            ),
+            ratio(
+                latency_median(runs, "stafeto", 0),
+                latency_median(runs, "linux", 0)
+            ),
+            ratio(
+                latency_median(runs, "stafeto", 2),
+                latency_median(runs, "linux", 2)
+            ),
+            ratio(
+                latency_median(runs, "stafeto", 3),
+                latency_median(runs, "linux", 3)
+            ),
+            ratio(
+                med("stafeto", Run::cpu_us_per_answer),
+                med("linux", Run::cpu_us_per_answer)
+            ),
         );
     }
     let _ = writeln!(
         o,
-        "| stafeto over linux | | {} | {} | {} | {} | {} |",
-        ratio(
-            med("stafeto", |r| Some(r.ceiling)),
-            med("linux", |r| Some(r.ceiling))
-        ),
-        ratio(
-            med("stafeto", |r| Some(r.p50_us)),
-            med("linux", |r| Some(r.p50_us))
-        ),
-        ratio(
-            med("stafeto", |r| Some(r.p99_us)),
-            med("linux", |r| Some(r.p99_us))
-        ),
-        ratio(
-            med("stafeto", |r| Some(r.p999_us)),
-            med("linux", |r| Some(r.p999_us))
-        ),
-        ratio(
-            med("stafeto", Run::cpu_us_per_answer),
-            med("linux", Run::cpu_us_per_answer)
-        ),
-    );
-    let _ = writeln!(
-        o,
-        "\nLatency is counted from the time a request was due on the schedule of the rate, so a request that waited behind a slow answer carries its wait; `p99 logged` is the p99 of the time `h2load` logged from the actual send, shown beside it. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
+        "\nLatency is the time `h2load` logged from the actual send; `behind` is how late after its time on the schedule of the rate a request was sent. A run whose generator sent more than one request in 100 over 10 ms late missed its schedule: the server did not get the asked load, the run is marked `schedule` and none of its latencies are shown. The TCP columns are the segments a side sent again, its retransmission timeouts and its tail loss probes in the open-loop run (`nstat`); the stafeto server counts none. Marks: `errors` (a failed or non-2xx answer), `throttled` (an `*allowance_exceeded` counter of the client's ENA grew), `saturated` (fewer than 95 % of the asked answers, or `h2load` took more than 105 % of the asked time), `generator` (the load generator stalled), `schedule` (it missed its schedule). A marked run is in the table and out of the medians (unless every run of a system is marked: its medians are then over all its runs, and a line says so). Only the bodies of the two servers are compared by SHA-256; their headers differ. The counters of the ENA of the Linux server are in the JSON and mark nothing; the stafeto server has no `ethtool`."
     );
     o
 }
@@ -1280,11 +1531,19 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
     o.push_str("},\n  \"percentile_method\": \"nearest-rank\",\n  \"pooled_all_runs\": {");
     let pooled: Vec<_> = pools(runs)
         .map(|(sys, p)| {
+            let missed = runs.iter().any(|r| r.system == sys && r.missed_schedule());
+            let shown = |latency: &Latency| {
+                if missed {
+                    "null".to_string()
+                } else {
+                    latency.json()
+                }
+            };
             format!(
                 r#""{sys}": {{"count": {}, "scheduled": {}, "measured": {}}}"#,
                 p.count,
-                p.scheduled.json(),
-                p.measured.json()
+                shown(&p.scheduled),
+                shown(&p.measured)
             )
         })
         .collect();
@@ -1304,8 +1563,9 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 .iter()
                 .map(|(k, v)| format!("{}: {v}", json_str(k)))
                 .collect();
+            let kept = |us: f64| json_num((!r.missed_schedule()).then_some(us));
             format!(
-                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
+                "    {{\"system\": {}, \"round\": {}, \"rate\": {}, \"seconds\": {}, \"ceiling\": {}, \"answers\": {}, \"errors\": {}, \"p50_us\": {}, \"p90_us\": {}, \"p99_us\": {}, \"p999_us\": {}, \"max_us\": {}, \"raw_p99_us\": {}, \"lag_p50_us\": {}, \"lag_p99_us\": {}, \"lag_max_us\": {}, \"max_gap_us\": {}, \"generator_line_us\": {}, \"measured\": {}, \"cpu_us_per_answer\": {}, \"idle_cpu_percent\": {}, \"switch_max_us\": {}, \"switch_thread_us\": {}, \"client_ceiling_cpu_busy\": {}, \"client_open_cpu_busy\": {}, \"ena\": {{{}}}, \"wire\": {{{}}}, \"marks\": [{}]}}",
                 json_str(&r.system),
                 r.round,
                 r.rate,
@@ -1313,20 +1573,25 @@ fn report_json(meta: &Meta, runs: &[Run]) -> String {
                 r.ceiling,
                 r.count,
                 r.bad + r.failed,
-                r.p50_us,
-                r.p90_us,
-                r.p99_us,
-                r.p999_us,
-                r.max_us,
-                r.raw_p99_us,
+                kept(r.p50_us),
+                kept(r.p90_us),
+                kept(r.p99_us),
+                kept(r.p999_us),
+                kept(r.max_us),
+                kept(r.raw_p99_us),
+                json_num(r.lag_p50_us),
+                json_num(r.lag_p99_us),
                 r.lag_max_us,
                 r.max_gap_us,
                 r.generator_line(),
-                r.measured.json(),
+                r.latency()
+                    .map_or("null".to_string(), |_| r.measured.json()),
                 json_num(r.cpu_us_per_answer()),
                 json_num(r.idle_cpu_percent()),
                 json_num(r.switch_max_us),
                 json_num(r.switch_thread_us),
+                json_str(&r.client_ceiling_cpu_busy),
+                json_str(&r.client_open_cpu_busy),
                 ena.join(", "),
                 wire.join(", "),
                 marks.join(", ")
@@ -1420,7 +1685,8 @@ fn empty_runs_md(bad: &[String]) -> String {
 }
 
 /// The request after a minute with no load (`idle.txt`): the line of the report, and whether the
-/// stafeto server answered 200. `None` when the record did not come.
+/// server under test answered 200 (stafeto; Linux when it ran alone). `None` when the record did
+/// not come.
 fn idle_request(recs: &BTreeMap<String, Vec<u8>>) -> Option<(String, bool)> {
     let kv = key_values(&String::from_utf8_lossy(recs.get("idle.txt")?));
     let answer = |system: &str| {
@@ -1430,13 +1696,17 @@ fn idle_request(recs: &BTreeMap<String, Vec<u8>>) -> Option<(String, bool)> {
         Some((code.to_string(), format!("{code} in {ms:.1} ms")))
     };
     let stafeto = answer("stafeto");
-    let ok = stafeto.as_ref().is_some_and(|(code, _)| code == "200");
+    let linux = answer("linux");
+    let ok = stafeto
+        .as_ref()
+        .or(linux.as_ref().filter(|_| !kv.contains_key("stafeto")))
+        .is_some_and(|(code, _)| code == "200");
     let said = |a: Option<(String, String)>| a.map_or("nothing".to_string(), |a| a.1);
     let line = format!(
         "\nOne request after {} s with no load: stafeto answered {}, Linux {}.\n",
         kv.get("idle_seconds").map_or("-", String::as_str),
         said(stafeto),
-        said(answer("linux"))
+        said(linux)
     );
     Some((line, ok))
 }
@@ -1686,7 +1956,21 @@ fn run_pair(
     {
         return Err("trace capture takes a separate run".into());
     }
-    let stafeto_ami = flag(args, "--stafeto-ami").ok_or("bench needs --stafeto-ami")?;
+    let no_stafeto = args.iter().any(|a| a == "--no-stafeto");
+    let page = match (no_stafeto, flag(args, "--page-file")) {
+        (false, None) => None,
+        (false, Some(_)) => return Err("--page-file goes with --no-stafeto".into()),
+        (true, None) => return Err("--no-stafeto needs --page-file, the page to serve".into()),
+        (true, Some(f)) => Some(packed(
+            &std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?,
+        )?),
+    };
+    let stafeto_ami = match flag(args, "--stafeto-ami") {
+        Some(a) if !no_stafeto => a,
+        Some(_) => return Err("--no-stafeto starts no image: leave --stafeto-ami out".into()),
+        None if no_stafeto => String::new(),
+        None => return Err("bench needs --stafeto-ami".into()),
+    };
     let ty = flag(args, "--type").unwrap_or_else(|| BENCH_TYPE.into());
     let client_ty = flag(args, "--client-type").unwrap_or_else(|| ty.clone());
     let number = |name: &str, default: u64, lo: u64, hi: u64| -> Result<u64, String> {
@@ -1727,8 +2011,8 @@ fn run_pair(
     };
     if let Some(n) = cores {
         super::check_cores(&ty, n)?;
-        if stafeto_port != 8080 {
-            return Err("--cores places the workers of nginx-fast: use --stafeto-port 8080".into());
+        if stafeto_port != 8080 && stafeto_port != 80 {
+            return Err("--cores goes with --stafeto-port 8080 (nginx-fast) or 80 (nginx)".into());
         }
     }
     let linux_mtu = match flag(args, "--linux-mtu") {
@@ -1740,12 +2024,13 @@ fn run_pair(
         None => {
             let mut text = size.map(SizeRun::prep).unwrap_or_default();
             if args.iter().any(|a| a == "--wake-counts") {
-                if cores.is_none() {
-                    return Err("--wake-counts goes with --cores".into());
+                if cores.is_none() || stafeto_port != 8080 {
+                    return Err("--wake-counts goes with --cores and nginx-fast".into());
                 }
                 text.push_str("wake_counts=1\n");
             }
-            if cores.is_some() {
+            // Plain nginx on port 80 needs no placement: it runs as the image ships it.
+            if cores.is_some() && stafeto_port == 8080 && !no_stafeto {
                 text.push_str(include_str!("../../tools/aws/prep-fast-cores.sh"));
             }
             base64(text.as_bytes()).replace('\n', "")
@@ -1765,13 +2050,54 @@ fn run_pair(
         prep_b64,
         fixture_gate: size.map(SizeRun::gate).unwrap_or_default(),
         connections,
-        stagger: size.is_some() || args.iter().any(|a| a == "--stagger"),
+        stagger: size.is_some() || !args.iter().any(|a| a == "--no-stagger"),
         rate,
         threads,
         cores,
+        no_linux: args.iter().any(|a| a == "--no-linux"),
+        no_stafeto,
+        obj_watch: args.iter().any(|a| a == "--obj-watch"),
+        long_ceiling: args
+            .iter()
+            .any(|a| a == "--obj-watch" || a == "--long-ceiling"),
     };
-    if cores.is_some() && flag(args, "--stafeto-prep-file").is_some() {
-        return Err("--cores has its own preparation".into());
+    let obj_watch = setup.obj_watch;
+    if obj_watch
+        && (no_stafeto
+            || timeline
+            || size.is_some()
+            || args.iter().any(|a| a == "--diag" || a == "--profile"))
+    {
+        return Err("--obj-watch goes with a plain run of the stafeto server".into());
+    }
+    let no_linux = setup.no_linux;
+    if no_linux
+        && (timeline
+            || half
+            || size.is_some()
+            || args.iter().any(|a| a == "--diag" || a == "--profile"))
+    {
+        return Err("--no-linux goes with a plain run".into());
+    }
+    if no_stafeto
+        && (no_linux
+            || timeline
+            || size.is_some()
+            || [
+                "--diag",
+                "--profile",
+                "--wake-counts",
+                "--stafeto-prep-file",
+            ]
+            .iter()
+            .any(|f| args.iter().any(|a| a == f)))
+    {
+        return Err("--no-stafeto goes with a plain run of the Linux server".into());
+    }
+    // A file given with `--cores` replaces its preparation: it places the workers itself and
+    // prints the same `placement: ok` line, which the client script waits for.
+    if args.iter().any(|a| a == "--wake-counts") && flag(args, "--stafeto-prep-file").is_some() {
+        return Err("--wake-counts goes with the preparation of --cores".into());
     }
     let path = size
         .map(|s| s.path.clone())
@@ -1828,9 +2154,18 @@ fn run_pair(
                 setup.linux_mtu,
                 setup.cores,
                 setup.connections,
+                page.as_deref(),
             ),
         )
         .map_err(|e| e.to_string())?;
+        let size = std::fs::metadata(&linux_script)
+            .map_err(|e| e.to_string())?
+            .len();
+        if size > USER_DATA_MAX as u64 {
+            return Err(format!(
+                "the user data of the Linux server is {size} bytes (EC2 takes {USER_DATA_MAX}): a smaller --page-file is needed"
+            ));
+        }
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
@@ -1846,18 +2181,32 @@ fn run_pair(
                     .replace("@MINUTES@", &(lifetime * 60).to_string())
                     .replace("@KEY@", &base64(&key_text).replace('\n', ""))
             } else if diag {
-                diag_script(&stafeto_ip, &path, lifetime * 60)
-            } else {
-                client_script(
-                    &stafeto_ip,
-                    &linux_ip,
-                    &path,
+                wrapped(
+                    &diag_script(&stafeto_ip, &path, lifetime * 60),
                     lifetime * 60,
-                    &base64(&key_text).replace('\n', ""),
-                    &setup,
-                )
+                )?
+            } else {
+                wrapped(
+                    &client_script(
+                        &stafeto_ip,
+                        &linux_ip,
+                        &path,
+                        lifetime * 60,
+                        &base64(&key_text).replace('\n', ""),
+                        &setup,
+                    ),
+                    lifetime * 60,
+                )?
             },
         )?;
+        let size = std::fs::metadata(&client_file)
+            .map_err(|e| e.to_string())?
+            .len();
+        if size > USER_DATA_MAX as u64 {
+            return Err(format!(
+                "the user data of the client is {size} bytes (EC2 takes {USER_DATA_MAX})"
+            ));
+        }
         let launch_one =
             |ami: &str, user_data: Option<&Path>, ip: &str, public: bool, key: Option<&str>| {
                 // The load generator is the one machine launched without a key pair.
@@ -1901,8 +2250,12 @@ fn run_pair(
                 }
             };
         // The servers first, the client last: its script waits for them anyway.
-        let (stafeto_id, _) = launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?;
-        let linux_id = if diag {
+        let stafeto_id = if no_stafeto {
+            String::new()
+        } else {
+            launch_one(&stafeto_ami, None, &stafeto_ip, false, Some(&key))?.0
+        };
+        let linux_id = if diag || no_linux {
             String::new()
         } else {
             launch_one(&linux_ami, Some(&linux_script), &linux_ip, true, Some(&key))?.0
@@ -1922,6 +2275,9 @@ fn run_pair(
         // The console of the stafeto server before the load (the plan, or the start of the
         // diagnostic) and after it, for the counters of the network service.
         let save_server_console = |name: &str| {
+            if no_stafeto {
+                return;
+            }
             let _ = std::fs::write(out.join(name), console(&stafeto_id).unwrap_or_default());
         };
         let mut polls = 0u32;
@@ -1950,9 +2306,11 @@ fn run_pair(
             // The console of the stafeto server keeps its last 64 KiB: a copy every five
             // minutes, so the counters of the whole run (init's report of the CPU time, the
             // network service's lines) are on disk.
-            if polls.is_multiple_of(20) {
+            // The windows of the counters of `OBJ` take more of the console: a copy a minute.
+            let every = if obj_watch { 4 } else { 20 };
+            if polls.is_multiple_of(every) && !no_stafeto {
                 let _ = std::fs::write(
-                    out.join(format!("stafeto-console-{}.log", polls / 20)),
+                    out.join(format!("stafeto-console-{}.log", polls / every)),
                     console(&stafeto_id).unwrap_or_default(),
                 );
             }
@@ -2106,13 +2464,42 @@ fn run_pair(
             client: client_ty.clone(),
             cores: setup.cores,
             region: REGION.into(),
-            stafeto_image: redact(&image_name(&stafeto_ami)),
-            linux_image: redact(&image_name(&linux_ami)),
+            stafeto_image: if no_stafeto {
+                "none".into()
+            } else {
+                redact(&image_name(&stafeto_ami))
+            },
+            linux_image: if no_linux {
+                "none".into()
+            } else {
+                redact(&image_name(&linux_ami))
+            },
             path: path.clone(),
             plan,
+            no_linux,
+            no_stafeto,
         };
         let idle = idle_request(&got);
+        let server_cpus = meta
+            .plan
+            .get("stafeto_cpus")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let windows = obj_watch.then(|| obj_windows(&out, server_cpus));
         let mut md = report_md(&meta, &runs);
+        if let Some(windows) = &windows {
+            md.push_str(&obj_watch::report(windows, |round, phase| {
+                let run = runs
+                    .iter()
+                    .find(|r| r.system == "stafeto" && r.round == round)?;
+                if phase == "ceiling" {
+                    Some(run.ceiling)
+                } else {
+                    // The answers the open load really got over its time.
+                    Some(run.count as f64 / run.finished_s?)
+                }
+            }));
+        }
         md.push_str(&empty_runs_md(&bad));
         if let Some((line, _)) = &idle {
             md.push_str(line);
@@ -2122,28 +2509,35 @@ fn run_pair(
         std::fs::write(out.join("bench.md"), &md).map_err(|e| e.to_string())?;
         println!("{md}");
         println!("bench: the report is in {}", out.display());
-        if runs.len() != 2 * rounds as usize {
+        let systems = if no_linux || no_stafeto { 1 } else { 2 };
+        if runs.len() != systems * rounds as usize {
             return Err(format!(
                 "{} of {} runs came back (see the report and {}/records)",
                 runs.len(),
-                2 * rounds,
+                systems * rounds as usize,
                 out.display()
             ));
         }
+        if windows.is_some_and(|w| w.is_empty()) {
+            return Err("no window of obj-watch came on the console of the stafeto server (is the image the one of `aws image --obj-watch`?)".into());
+        }
         if !idle.is_some_and(|(_, answered)| answered) {
-            return Err(
-                "the stafeto server did not answer the request after the idle minute".into(),
-            );
+            return Err("the server did not answer the request after the idle minute".into());
         }
         Ok(())
     })();
     // The session ends here, whatever came: instances, timer, group, key and placement group.
     let ended = clean(&s, false);
     let hours = started.elapsed().as_secs_f64() / 3600.0;
+    // A run with one server is charged here as a full one: an upper bound.
     println!(
-        "estimated cost of this session: {:.3} USD ({hours:.2} h of {} x {ty} and 1 x {client_ty})",
+        "estimated cost of this session: at most {:.3} USD ({hours:.2} h, {} x {ty} and 1 x {client_ty})",
         session_cost(&ty, &client_ty, hours),
-        MACHINES - 1
+        if no_linux || no_stafeto {
+            1
+        } else {
+            MACHINES - 1
+        }
     );
     match (result, ended) {
         (Ok(()), Ok(())) => Ok(()),
@@ -2151,6 +2545,31 @@ fn run_pair(
         (Ok(()), Err(c)) => Err(c),
         (Err(e), Err(c)) => Err(format!("{e}; and the clean failed: {c}")),
     }
+}
+
+/// The windows of the counters of `OBJ` on the copies of the console of the stafeto server.
+fn obj_windows(out: &Path, cpus: usize) -> obj_watch::Windows {
+    let mut windows = obj_watch::Windows {
+        cpus,
+        ..Default::default()
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(out)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("stafeto-console-") && n.ends_with(".log"))
+        })
+        .collect();
+    files.sort();
+    for file in files {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            windows.read_console(&text);
+        }
+    }
+    windows
 }
 
 /// Writes a file that only its owner reads (it holds the private key of the session).
@@ -2182,6 +2601,8 @@ mod tests {
         let meta = Meta {
             client: "c6g.medium".into(),
             cores: None,
+            no_linux: false,
+            no_stafeto: false,
             date: "2026-12-16T10:00:00Z".into(),
             machine: BENCH_TYPE.into(),
             region: REGION.into(),
@@ -2342,6 +2763,273 @@ mod tests {
     }
 
     #[test]
+    fn the_client_script_of_a_run_on_cores_fits_the_user_data() {
+        let mut prep = String::from("wake_counts=1\n");
+        prep.push_str(include_str!("../../tools/aws/prep-fast-cores.sh"));
+        for no_linux in [false, true] {
+            let script = client_script(
+                "172.31.255.201",
+                "172.31.255.202",
+                "/index.html",
+                120,
+                // The base64 of a private key of the session.
+                &"k".repeat(560),
+                &Setup {
+                    timeline: false,
+                    half: false,
+                    rounds: 5,
+                    seconds: 30,
+                    stafeto_port: 8080,
+                    linux_mtu: None,
+                    prep_b64: base64(prep.as_bytes()),
+                    fixture_gate: String::new(),
+                    connections: 256,
+                    stagger: false,
+                    threads: 8,
+                    cores: Some(4),
+                    rate: None,
+                    no_linux,
+                    no_stafeto: false,
+                    obj_watch: false,
+                    long_ceiling: false,
+                },
+            );
+            let data = wrapped(&script, 120).unwrap();
+            assert!(data.len() <= USER_DATA_MAX, "{} bytes", data.len());
+            // What the machine runs is the script, byte for byte.
+            let b64 = data.split('\'').nth(1).unwrap();
+            let bytes = super::super::unbase64(b64).unwrap();
+            assert_eq!(super::super::gunzip(&bytes).unwrap(), script.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_run_that_missed_its_schedule_shows_its_lag_and_no_latency() {
+        let (meta, mut runs) = fixture();
+        for r in &mut runs {
+            r.lag_p50_us = Some(100.0);
+            r.lag_p99_us = Some(LAG_LIMIT_US);
+        }
+        assert!(runs.iter().all(|r| !r.marks().contains(&"schedule")));
+        assert!(!report_md(&meta, &runs).contains("| refused"));
+        for r in runs.iter_mut().filter(|r| r.system == "stafeto") {
+            r.lag_p99_us = Some(LAG_LIMIT_US + 1.0);
+        }
+        assert!(runs[0].marks().contains(&"schedule") || runs[1].marks().contains(&"schedule"));
+        let md = report_md(&meta, &runs);
+        let medians = &md[md.find("Medians of the runs without marks:").unwrap()..];
+        let row = medians
+            .lines()
+            .find(|l| l.starts_with("| stafeto | "))
+            .unwrap();
+        assert!(row.contains("| refused | refused | refused |"), "{row}");
+        let row = medians
+            .lines()
+            .find(|l| l.starts_with("| linux | "))
+            .unwrap();
+        assert!(!row.contains("refused"), "{row}");
+        assert!(medians.contains("| stafeto over linux | |"), "{medians}");
+        assert!(md.contains("| scheduled | refused | refused |"), "{md}");
+        let json = report_json(&meta, &runs);
+        assert!(
+            json.contains("\"p99_us\": null, \"p999_us\": null"),
+            "{json}"
+        );
+        assert!(json.contains("\"lag_p99_us\": 10001"), "{json}");
+    }
+
+    #[test]
+    fn a_report_with_no_linux_server_makes_no_comparison() {
+        let (mut meta, mut runs) = fixture();
+        meta.no_linux = true;
+        runs.retain(|r| r.system == "stafeto");
+        let md = report_md(&meta, &runs);
+        assert!(
+            md.contains("No Linux server ran: no comparison was made."),
+            "{md}"
+        );
+        assert!(!md.contains("| linux |"), "{md}");
+        assert!(!md.contains("stafeto over linux"), "{md}");
+        assert!(!md.contains("Linux image"), "{md}");
+    }
+
+    #[test]
+    fn a_run_with_no_stafeto_server_serves_the_given_page_and_measures_linux_alone() {
+        let page = packed(&[b'x'; 4381]).unwrap();
+        let linux = linux_server_script(
+            "10.0.0.201",
+            80,
+            "/index.html",
+            60,
+            Some(9001),
+            Some(4),
+            64,
+            Some(&page),
+        );
+        assert!(
+            linux.contains(&format!(
+                "echo '{page}' | base64 -d | zcat > \"/usr/share/nginx/html/index.html\""
+            )),
+            "{linux}"
+        );
+        assert!(!linux.contains("10.0.0.201") && !linux.contains('@'));
+        assert!(linux.len() <= USER_DATA_MAX);
+        let setup = |no_stafeto| Setup {
+            timeline: false,
+            half: false,
+            rounds: 5,
+            seconds: 15,
+            stafeto_port: 80,
+            linux_mtu: Some(9001),
+            prep_b64: String::new(),
+            fixture_gate: String::new(),
+            connections: 256,
+            rate: None,
+            stagger: false,
+            threads: 4,
+            cores: Some(4),
+            no_linux: false,
+            no_stafeto,
+            obj_watch: false,
+            long_ceiling: false,
+        };
+        let alone = client_script("a", "b", "/index.html", 60, "key", &setup(true));
+        assert!(alone.contains("\nNOSTAF=1\n"));
+        assert!(alone.contains("elif [ $NOSTAF = 1 ]; then set -- linux $LIN;"));
+        let both = client_script("a", "b", "/index.html", 60, "key", &setup(false));
+        assert!(both.contains("\nNOSTAF=0\n"));
+        assert!(both.contains("-le 8192 ] && emit page.bin < /tmp/page.stafeto"));
+        for script in [&alone, &both] {
+            assert!(!script.contains("@NOSTAF@") && !script.contains("@PAGEMAX@"));
+            let shell = Command::new("bash")
+                .args(["-n", "-c", script])
+                .status()
+                .unwrap();
+            assert!(shell.success());
+        }
+
+        let (mut meta, mut runs) = fixture();
+        meta.no_stafeto = true;
+        runs.retain(|r| r.system == "linux");
+        meta.plan.insert("ceiling_linux".into(), "12345".into());
+        let md = report_md(&meta, &runs);
+        assert!(
+            md.contains("No stafeto server ran: no comparison was made."),
+            "{md}"
+        );
+        assert!(md.contains("ceiling of the calibration: 12345"), "{md}");
+        assert!(!md.contains("| stafeto |"), "{md}");
+        assert!(!md.contains("stafeto over linux"), "{md}");
+        assert!(!md.contains("stafeto image"), "{md}");
+
+        let idle = |text: &str| {
+            let recs = BTreeMap::from([("idle.txt".to_string(), text.as_bytes().to_vec())]);
+            idle_request(&recs).unwrap().1
+        };
+        assert!(idle("idle_seconds=60\nlinux=200 0.001\n"));
+        assert!(!idle("idle_seconds=60\nlinux=000 5.0\n"));
+    }
+
+    #[test]
+    fn the_busy_time_of_the_load_generator_stands_in_the_report() {
+        let (meta, mut runs) = fixture();
+        assert!(!report_md(&meta, &runs).contains("The load generator ("));
+        let mut record = String::from("system=linux\nround=1\n");
+        record.push_str(
+            "rate=4000\nseconds=30\nceiling=1\ncount=1\nbad=0\np50_us=1\np90_us=1\np99_us=1\n\
+             p999_us=1\nmax_us=1\nraw_p99_us=1\nlag_max_us=0\nmax_gap_us=0\n\
+             client_ceiling_cpu_busy=97 98 99 100\nclient_open_cpu_busy=40 41 42 43\n",
+        );
+        runs[0] = parse_run(&record).unwrap();
+        let mut meta = meta;
+        meta.plan.insert("client_cpus".into(), "4".into());
+        let md = report_md(&meta, &runs);
+        assert!(md.contains("The load generator (4 CPU(s))"), "{md}");
+        assert!(
+            md.contains("| 1 | linux | 97 98 99 100 | 40 41 42 43 |"),
+            "{md}"
+        );
+        assert!(
+            report_json(&meta, &runs).contains("\"client_ceiling_cpu_busy\": \"97 98 99 100\"")
+        );
+        let client = client_script(
+            "a",
+            "b",
+            "/",
+            60,
+            "key",
+            &Setup {
+                timeline: false,
+                half: false,
+                rounds: 1,
+                seconds: 15,
+                stafeto_port: 80,
+                linux_mtu: None,
+                prep_b64: String::new(),
+                fixture_gate: String::new(),
+                connections: 64,
+                rate: None,
+                stagger: false,
+                threads: 1,
+                cores: None,
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
+            },
+        );
+        for key in ["client_ceiling_cpu_busy=", "client_open_cpu_busy="] {
+            assert!(client.contains(&format!("echo \"{key}")), "{key}");
+        }
+        assert!(client.contains(
+            "own_cores > /tmp/own.c0\n  c=$(ceiling $host)\n  own_cores > /tmp/own.c1\n"
+        ));
+    }
+
+    #[test]
+    fn the_client_marks_the_console_of_the_stafeto_server_around_each_load() {
+        let script = |obj_watch| {
+            client_script(
+                "a",
+                "b",
+                "/",
+                60,
+                "key",
+                &Setup {
+                    timeline: false,
+                    half: false,
+                    rounds: 2,
+                    seconds: 30,
+                    stafeto_port: 80,
+                    linux_mtu: None,
+                    prep_b64: String::new(),
+                    fixture_gate: String::new(),
+                    connections: 64,
+                    rate: None,
+                    stagger: false,
+                    threads: 1,
+                    cores: None,
+                    no_linux: false,
+                    no_stafeto: false,
+                    obj_watch,
+                    long_ceiling: obj_watch,
+                },
+            )
+        };
+        let marked = script(true);
+        assert!(marked.contains("\nOBJWATCH=1\n") && !marked.contains("@OBJWATCH@"));
+        assert!(script(false).contains("\nOBJWATCH=0\n"));
+        // A whole window of the counters lies inside a ceiling load of 30 s.
+        assert!(marked.contains("; CSECS=30;") && script(false).contains("; CSECS=15;"));
+        let at = |text: &str| marked.find(text).unwrap_or_else(|| panic!("{text}"));
+        assert!(at("ceiling begin\"") < at("c=$(ceiling $host)"));
+        assert!(at("c=$(ceiling $host)") < at("ceiling end\""));
+        assert!(at("open begin\"") < at("--log-file=/tmp/lat.tsv"));
+        assert!(at("--log-file=/tmp/lat.tsv") < at("open end\""));
+        assert!(marked.contains("echo obj-mark: $2 > /dev/console"));
+    }
+
+    #[test]
     fn the_counters_of_the_wire_give_frames_and_interrupts_for_one_answer() {
         let (_, runs) = fixture();
         let mut text = String::from("system=linux\nround=1\n");
@@ -2430,7 +3118,7 @@ mod tests {
     #[test]
     fn the_tcp_counters_of_a_run_stand_beside_its_longest_request() {
         let record = "system=linux\nround=1\nrate=4000\nseconds=30\nceiling=9000\ncount=1\n\
-            bad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=245000\nraw_p99_us=1\n\
+            bad=0\np50_us=1\np90_us=1\np99_us=1\np999_us=1\nmax_us=245000\nraw_p99_us=1\nraw_max_us=245000\n\
             lag_max_us=0\nmax_gap_us=0\ntcp_client.TcpRetransSegs=1\n\
             tcp_client.TcpExtTCPTimeouts=0\ntcp_client.TcpExtTCPLossProbes=2\n\
             tcp_server.TcpRetransSegs=3\n";
@@ -2440,7 +3128,7 @@ mod tests {
         let (meta, mut runs) = fixture();
         assert_eq!(runs[0].tcp_recovery("server"), "-");
         runs[0] = run;
-        assert!(report_md(&meta, &runs).contains("| 245.00 | 1/0/2 | 3/-/- |"));
+        assert!(report_md(&meta, &runs).contains("| 245.00 | - | - | 0.00 | 1/0/2 | 3/-/- |"));
         assert!(report_json(&meta, &runs).contains("\"tcp_client.TcpExtTCPLossProbes\": 2"));
     }
 
@@ -2475,7 +3163,8 @@ mod tests {
                 } else {
                     "root /etc/nginx/bench;"
                 }));
-                let linux = linux_server_script("server", 8080, &run.path, 180, None, None, 64);
+                let linux =
+                    linux_server_script("server", 8080, &run.path, 180, None, None, 64, None);
                 assert!(linux.contains(&format!("http://server:8080/{kib}k.bin")));
                 let script = client_script(
                     "192.168.100.201",
@@ -2497,12 +3186,17 @@ mod tests {
                         stagger: true,
                         threads: 1,
                         cores: None,
+                        no_linux: false,
+                        no_stafeto: false,
+                        obj_watch: false,
+                        long_ceiling: false,
                     },
                 );
+                let data = wrapped(&script, 180).unwrap();
                 assert!(
-                    script.len() <= 16 * 1024,
+                    data.len() <= USER_DATA_MAX,
                     "user data: {} bytes",
-                    script.len()
+                    data.len()
                 );
                 assert!(script.contains(&format!("P=/{kib}k.bin;")));
                 assert!(script.contains("STAGGER=1"));
@@ -2521,9 +3215,10 @@ mod tests {
 
     #[test]
     fn a_run_on_cores_places_both_servers_and_keeps_the_busy_time_of_each_cpu() {
-        let linux = linux_server_script("server", 8080, "/index.html", 180, None, Some(4), 64);
+        let linux =
+            linux_server_script("server", 8080, "/index.html", 180, None, Some(4), 64, None);
         assert!(linux.contains("worker_processes 4;\nworker_cpu_affinity auto;"));
-        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None, 64);
+        let auto = linux_server_script("server", 8080, "/index.html", 180, None, None, 64, None);
         assert!(auto.contains("worker_processes auto;"));
         let client = client_script(
             "a",
@@ -2545,6 +3240,10 @@ mod tests {
                 stagger: false,
                 threads: 8,
                 cores: Some(4),
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(client.contains("grep -q '^placement: ok' /root/prep.out"));
@@ -2573,9 +3272,18 @@ mod tests {
 
     #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
-        let linux =
-            linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500), None, 64);
-        let many = linux_server_script("10.0.0.201", 80, "/index.html", 180, None, None, 1024);
+        let linux = linux_server_script(
+            "10.0.0.201",
+            8080,
+            "/index.html",
+            180,
+            Some(1500),
+            None,
+            64,
+            None,
+        );
+        let many =
+            linux_server_script("10.0.0.201", 80, "/index.html", 180, None, None, 1024, None);
         assert!(many.contains("worker_connections 2048;"));
         assert!(many.contains("\nworker_rlimit_nofile 4096;\n"));
         assert!(linux.contains("worker_connections 512;"));
@@ -2602,6 +3310,10 @@ mod tests {
                 stagger: false,
                 threads: 1,
                 cores: None,
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(client.contains(counters) && client.contains("tcp_server."));
@@ -2632,9 +3344,15 @@ mod tests {
                 stagger: false,
                 threads: 1,
                 cores: None,
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
             },
         );
-        assert!(timed.contains("timeline prelude failed'\nsleep 2\nCA=$(ceiling $STAF)"));
+        assert!(timed.contains(
+            "timeline prelude failed'\nsleep 2\nif [ $NOSTAF = 0 ]; then CA=$(ceiling $STAF); fi"
+        ));
         let paced = client_script(
             "a",
             "b",
@@ -2655,6 +3373,10 @@ mod tests {
                 stagger: false,
                 threads: 1,
                 cores: None,
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
             },
         );
         assert!(
@@ -2675,6 +3397,10 @@ mod tests {
                 stagger: true,
                 threads: 1,
                 cores: None,
+                no_linux: false,
+                no_stafeto: false,
+                obj_watch: false,
+                long_ceiling: false,
                 ..Setup {
                     timeline: true,
                     half: true,
@@ -2689,6 +3415,10 @@ mod tests {
                     stagger: false,
                     threads: 1,
                     cores: None,
+                    no_linux: false,
+                    no_stafeto: false,
+                    obj_watch: false,
+                    long_ceiling: false,
                 }
             },
         );
@@ -2696,7 +3426,7 @@ mod tests {
         assert!(
             staggered.contains("  k=$(( (RATE + 999) / 1000 ))\n  [ \"$STAGGER\" = 1 ] && k=1; [ $k -lt $THREADS ] && k=$THREADS\n")
         );
-        assert!(paced.contains("exit 0\nCA=$(ceiling $STAF)"));
+        assert!(paced.contains("exit 0\nif [ $NOSTAF = 0 ]; then CA=$(ceiling $STAF); fi"));
         assert!(client.contains("echo 'S0VZ' | base64 -d"));
         assert!(
             !client.contains("pip3") && !client.contains("hdrh") && client.contains("h2load --h1")
@@ -2759,6 +3489,10 @@ mod tests {
             stagger: false,
             threads: 1,
             cores: None,
+            no_linux: false,
+            no_stafeto: false,
+            obj_watch: false,
+            long_ceiling: false,
         };
         let one = client_script("a", "b", "/", 180, "key", &setup(1, Some(1900)));
         assert!(one.contains("CONNS=1;") && one.contains("\nFIXED=1900\n"));
@@ -2766,7 +3500,12 @@ mod tests {
         // h2load refuses more new connections a period than it has connections.
         assert!(one.contains("[ $k -gt $CONNS ] && k=$CONNS\n"));
         assert!(one.contains("h2load_says="));
-        assert!(one.len() <= 16 * 1024, "user data: {} bytes", one.len());
+        let data = wrapped(&one, 180).unwrap();
+        assert!(
+            data.len() <= USER_DATA_MAX,
+            "user data: {} bytes",
+            data.len()
+        );
         let plain = client_script("a", "b", "/", 180, "key", &setup(64, None));
         assert!(plain.contains("\nFIXED=\n"));
         let ask = plain.find("emit idle.txt").unwrap();
@@ -2925,6 +3664,8 @@ mod tests {
         // The schedule is set by the least late request (the first ten), so the others are 50 ms
         // behind it, and 90 of the 100 carry that lag.
         assert_eq!(kv["lag_max_us"], "50000");
+        assert_eq!(kv["lag_p50_us"], "50000");
+        assert_eq!(kv["lag_p99_us"], "50000");
         assert_eq!(kv["max_us"], "51000");
         assert_eq!(kv["p99_us"], "51000");
         assert_eq!(kv["p50_us"], "51000");

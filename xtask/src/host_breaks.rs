@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 68] = [
     (
         "pci",
         "break-measure-console",
@@ -56,6 +56,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 66] = [
         "break-doorbell-window",
         "tests::data::a_doorbell_outside_the_window_is_refused_with_a_line",
         "the pair came up with a doorbell outside the window",
+    ),
+    (
+        "ena",
+        "break-cq-no-fallback",
+        "tests::data::a_refused_polling_queue_of_sending_is_asked_for_with_interrupts",
+        "the pair did not come up",
+    ),
+    (
+        "ena",
+        "break-cq-interrupt-first",
+        "tests::data::a_device_that_takes_the_polling_queue_is_asked_once_for_each",
+        "assertion `left == right` failed",
     ),
     (
         "init",
@@ -893,7 +905,7 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 8] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 10] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -933,6 +945,16 @@ const SERIAL_BREAKS: [(&str, &str, &str); 8] = [
         "gdbstub",
         "break-gdbstub-input-interrupted",
         "tests::a_hand_over_that_a_signal_broke_off_is_made_again",
+    ),
+    (
+        "gdbstub",
+        "break-gdb-output-late",
+        "tests::the_output_goes_before_the_end",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-output-dropped",
+        "tests::a_detach_leaves_the_output_to_the_stub",
     ),
 ];
 

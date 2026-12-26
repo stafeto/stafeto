@@ -158,6 +158,9 @@ impl Gdb {
         let file = dir.join(format!("{name}.gdb"));
         let said = dir.join(format!("{name}.log"));
         let fail = |e: std::io::Error| format!("{name}: {e}");
+        // The packets of the session, printed with a failure.
+        let packets = dir.join(format!("{name}.{PACKETS}"));
+        let script = format!("set remotelogfile {}\n{script}", packets.display());
         std::fs::File::create(&file)
             .and_then(|mut f| f.write_all(script.as_bytes()))
             .map_err(fail)?;
@@ -173,8 +176,9 @@ impl Gdb {
         Ok(Gdb { child, said })
     }
 
+    /// What gdb has said so far.
     pub(crate) fn text(&self) -> String {
-        std::fs::read_to_string(&self.said).unwrap_or_default()
+        read_said(&self.said)
     }
 
     /// Waits until the output holds `what`.
@@ -209,6 +213,45 @@ impl Gdb {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+
+/// The text of the log `file`. A log holds whatever bytes a debugger and a
+/// program wrote, and one that cannot be read is told as such: an empty text
+/// would say that the debugger said nothing.
+fn read_said(file: &Path) -> String {
+    match std::fs::read(file) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(e) => format!("(the log {} cannot be read: {e})", file.display()),
+    }
+}
+
+/// The end of the name of a file of packets.
+const PACKETS: &str = "packets";
+
+/// The last packets of each session of gdb whose files are in `dir`.
+pub(crate) fn print_packets(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        println!("no packets: {} cannot be read", dir.display());
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == PACKETS))
+        .collect();
+    files.sort();
+    for file in files {
+        println!("the last packets of {}:", file.display());
+        println!("{}", last_lines(&read_said(&file), 30));
+    }
+}
+
+/// The files of one part of the probe. `ci` runs parts side by side in one
+/// tree, and each empties its directory before it boots: no part's directory
+/// holds another's.
+fn part_dir(part: Option<&str>) -> PathBuf {
+    crate::target_dir()
+        .join("debug-probe")
+        .join(part.unwrap_or("all"))
 }
 
 /// The lines of `said` hold each of `wanted`, in this order.
@@ -378,10 +421,10 @@ fn lldb() -> Result<PathBuf, String> {
 
 /// The local port lldb connects to, with `gdbstub` behind it over `ssh`: one
 /// connection, taken once `gdbstub` has attached. lldb has no `target remote |`.
-fn relay(client: &Client, key: &Path, pid: &str) -> Result<(u16, Child), String> {
+fn relay(client: &Client, key: &Path, words: &str) -> Result<(u16, Child), String> {
     let mut ssh = client.command("user", Some(key), true);
     ssh.args(["-o", "LogLevel=ERROR"])
-        .arg(format!("doas gdbstub {pid}"))
+        .arg(format!("doas gdbstub {words}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -483,13 +526,13 @@ impl Lldb {
     fn says(&mut self, what: &str) -> Result<(), String> {
         let until = Instant::now() + SESSION_WITHIN;
         loop {
-            let text = std::fs::read_to_string(&self.said).unwrap_or_default();
+            let text = read_said(&self.said);
             if let Some(at) = text.get(self.seen..).and_then(|rest| rest.find(what)) {
                 self.seen += at + what.len();
                 return Ok(());
             }
             if Instant::now() >= until || self.child.try_wait().is_ok_and(|s| s.is_some()) {
-                let packets = std::fs::read_to_string(&self.packets).unwrap_or_default();
+                let packets = read_said(&self.packets);
                 return Err(format!(
                     "lldb did not say {what:?}: {text}\nits last packets:\n{}",
                     last_lines(&packets, 40)
@@ -554,6 +597,31 @@ fn lldb_part(run: &mut qemu::Run, client: &Client, key: &Path, lldb: &Path) -> R
     let _ = ssh.wait();
     talked?;
     println!("debug-probe: lldb attaches, breaks, steps, reads, interrupts and detaches");
+    lldb_output(client, key, lldb)?;
+    Ok(())
+}
+
+/// A program started under lldb: its output comes in `O` packets, before the
+/// end of the program.
+fn lldb_output(client: &Client, key: &Path, lldb: &Path) -> Result<(), String> {
+    let program = crate::target_dir().join("libc-so/programs/busybox-utils");
+    let (port, mut ssh) = relay(client, key, "-- id")?;
+    let talked = (|| {
+        let mut lldb = Lldb::start(lldb, &client.dir)?;
+        lldb.command("settings set plugin.process.gdb-remote.packet-timeout 60")?;
+        lldb.answers(
+            &format!("target create {}", program.display()),
+            "Current executable set",
+        )?;
+        lldb.answers(&format!("gdb-remote 127.0.0.1:{port}"), "stopped")?;
+        lldb.answers("continue", "uid=1000(user)")?;
+        lldb.says("exited with status = 0")?;
+        lldb.command("quit")
+    })();
+    let _ = ssh.kill();
+    let _ = ssh.wait();
+    talked?;
+    println!("debug-probe: a program started under lldb says its output before its end");
     Ok(())
 }
 
@@ -875,7 +943,7 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let script = start_script(
         client,
         key,
-        "sh -c 'echo ran >/tmp/started'",
+        "sh -c 'echo out; echo ran >/tmp/started'",
         &format!(
             "printf \"pc %lx\\n\", $pc\nshell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
              detach\n",
@@ -903,7 +971,36 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     if !text.contains("(wheel)") {
         return Err(format!("the groups of the account: {text}"));
     }
-    println!("debug-probe: a started program runs as the account of doas, its output beside gdb's");
+    println!(
+        "debug-probe: a started program runs as the account of doas, its output before its end"
+    );
+
+    // Output past the pipe and past a packet, from a program that ends at
+    // once: every line comes, and before the end.
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'i=1; while [ $i -le 4000 ]; do echo $i; i=$((i+1)); done'",
+        "continue\n",
+    );
+    let text = Gdb::start(gdb, &client.dir, "start-long", &script)?.end()?;
+    in_order(&text, &["\n3999\n4000\n", "exited normally"])?;
+    let lines = text.lines().filter(|l| l.parse::<u32>().is_ok()).count();
+    if lines != 4000 {
+        return Err(format!("{lines} lines of 4000: {text}"));
+    }
+    println!("debug-probe: long output comes whole before the end");
+
+    // The words of a program that dies come before the signal that ends it.
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'echo dying >&2; kill -ABRT $$'",
+        "continue\n",
+    );
+    let text = Gdb::start(gdb, &client.dir, "start-abort", &script)?.end()?;
+    in_order(&text, &["dying", "SIGABRT"])?;
+    println!("debug-probe: the last words of a program come before its signal");
 
     // A debugger that goes before the first continue takes the program with
     // it.
@@ -924,7 +1021,7 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let script = start_script(
         client,
         key,
-        "sh -c 'echo x >/tmp/ran; sleep 5; echo x >/tmp/still'",
+        "sh -c 'echo x >/tmp/ran; sleep 5; echo on; echo x >/tmp/still'",
         "continue\n",
     );
     let mut session = Gdb::start(gdb, &client.dir, "start-on", &script)?;
@@ -942,6 +1039,19 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         "i=0; until [ -s /tmp/still ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; test -s /tmp/still",
     )?;
     println!("debug-probe: a line lost before the first continue ends the program, after it not");
+
+    // A write to the line fails before its end has been read: the reader of
+    // `gdbstub`'s output goes and the input stays open. The program prints
+    // on to its end.
+    said(
+        client,
+        key,
+        "rm -f /tmp/alive; (printf '$vCont;c#a8'; sleep 20) | doas gdbstub -- sh -c \
+         'i=0; while [ $i -lt 8 ]; do echo $i; echo $i >/tmp/alive; sleep 1; i=$((i+1)); done' \
+         2>/dev/null | head -c 20 >/dev/null; grep -qx 7 /tmp/alive",
+    )?;
+    no_gdbstub(client, key)?;
+    println!("debug-probe: a program that prints goes on after its debugger's line breaks");
 
     // The idle limit is a lost line too: before the first resume the program
     // is ended, after it the program runs on, and `gdbstub` says which.
@@ -1071,7 +1181,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     crate::net_build()?;
     crate::relibc()?;
     let kernel = crate::probe_kernel(programs())?;
-    let dir = crate::target_dir().join("debug-probe");
+    let dir = part_dir(part);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = run_key()?;
@@ -1124,6 +1234,57 @@ pub fn command(args: &[String]) -> Result<(), String> {
         for line in &outcome.lines {
             println!("{line}");
         }
+        print_packets(&dir);
     }
     talked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A part that empties its directory while another runs takes nothing
+    /// from it.
+    #[test]
+    fn no_part_of_the_probe_holds_the_directory_of_another() {
+        let dirs: Vec<PathBuf> = PARTS
+            .iter()
+            .map(|p| part_dir(Some(p)))
+            .chain([part_dir(None), part_dir(Some("hold"))])
+            .collect();
+        for (i, a) in dirs.iter().enumerate() {
+            for (j, b) in dirs.iter().enumerate() {
+                assert!(i == j || !b.starts_with(a), "{a:?} holds {b:?}");
+            }
+        }
+    }
+
+    /// A shell script in place of gdb, started as gdb is.
+    fn stand_in(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("debug-probe-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("stand-in");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, program)
+    }
+
+    #[test]
+    fn a_byte_that_is_no_text_leaves_the_words_of_gdb() {
+        let (dir, program) = stand_in("bytes", r"printf 'Breakpoint 1, \377 here\n'");
+        let session = Gdb::start(&program, &dir, "bytes", "").unwrap();
+        let said = session.end().unwrap();
+        assert!(said.starts_with("Breakpoint 1, "), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_is_gone_is_told_and_not_read_as_silence() {
+        let (dir, program) = stand_in("gone", r#"echo words; rm "$(dirname "$0")/gone.log""#);
+        let session = Gdb::start(&program, &dir, "gone", "").unwrap();
+        let said = session.end().unwrap();
+        assert!(said.contains("cannot be read"), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

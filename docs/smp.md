@@ -290,9 +290,9 @@ kernel built with the feature, for the reason in the last column.
 | `break-idle-bell` | `smp-window` (`smp-idle-bell`) | One `fetch_or` of BELL by the sender, which sends the SGI only when POLLING was clear in the old value (the look and the write are two steps with a 2 ms wait between them) | A wake-up is lost, and the calls of the smp tests, the 20 000 pairs of `smp_idle_bell_loses_no_wake_up` among them, do not end |
 | `break-idle-drain` | `smp-window` (`smp-idle-bell`) | The drain of the queues after a bell ends the poll | The same |
 | `break-idle-irq` | `smp-window` (`smp-idle-bell`) | The read of ISR_EL1 in every turn of the poll | The probe kernel says that more than two windows of `smp_idle_poll_sees_an_interrupt_at_once` ended with an interrupt pending |
-| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | A test of the pages of processes across generations fails |
-| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | The same |
-| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_asid_of_a_process_that_ended_is_clean_on_every_cpu` |
+| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | The kernel stops on an ASID released while free |
+| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | `smp_processes_keep_their_pages_across_asid_generations` |
+| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_processes_keep_their_pages_across_asid_generations` |
 | `break-asid-retire` | `smp-asid` | The wait for every CPU to leave the tables before an ASID goes | The kernel stops at the first process whose tables a CPU holds |
 | `break-unmap-local` | `smp-asid` | The broadcast of the TLBI of an unmapped page | `smp_unmap_reaches_a_thread_on_another_cpu` (on TCG; HVF hides it) |
 
@@ -308,9 +308,9 @@ thread whose wake is on its way (`info_in_flight`).
 
 ## Checks of several CPUs on a real machine (#1283)
 
-`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
+`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
 
 ## What programs see of the CPUs
 
@@ -335,7 +335,14 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   (`Record::cpus`, below). A CPU is busy when it was awake a quarter of
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
-  windows counts as one more; among equals the CPU after the last choice wins,
+  windows counts as one more. Before that load comes the count of the live
+  siblings of the image on the CPU (the processes of the same parent placed
+  there; a zombie, an orphan and the image itself are not counted): a CPU with
+  fewer of them wins, so sleeping workers of one server, which add no load and
+  whose marks have left the windows, stand on different CPUs. With a sibling
+  alive, CPU 0 comes behind every CPU with as few of them. With no living
+  sibling the order is the load alone. Among equals the CPU after the last
+  choice wins,
   so images made in a row go to different CPUs. With more than two CPUs to
   choose from, CPU 0 is the last among equals (`BOOT_CPU` in
   `services/process/src/placing.rs`): the boot CPU takes every shared interrupt

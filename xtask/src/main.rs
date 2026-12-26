@@ -1566,6 +1566,13 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the counters of `OBJ` under load (`cargo xtask aws image
+/// --obj-watch`): the kernel with `smp-measure` and the program that has it print its counts
+/// (tests/obj-watch) in the place of the power button's service.
+pub(crate) fn obj_watch_requested() -> bool {
+    std::env::var("STAFETO_OBJ_WATCH").as_deref() == Ok("1")
+}
+
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
 /// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
@@ -1612,6 +1619,12 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                     &["table-aws", "layered-root", "pc-capture", "timeline"]
                 }
                 (true, _, true) => &["table-aws", "layered-root", "pc-capture"],
+                (true, true, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "cost", "obj-watch"]
+                }
+                (true, false, false) if obj_watch_requested() => {
+                    &["table-aws", "layered-root", "obj-watch"]
+                }
                 (false, _, true) => panic!("the image of the profile has the layered root"),
                 (true, true, false) => &["table-aws", "layered-root", "cost"],
                 (true, false, false) => &["table-aws", "layered-root"],
@@ -1682,6 +1695,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
         } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
+        } else if obj_watch_requested() {
+            programs.push(("obj-watch", "obj-watch", SVC_STACK_SIZE, &[]));
         } else {
             programs.push(("power", "power", 32 * 1024, &[]));
         }
@@ -1714,6 +1729,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         programs.push(("netd", "netd", net::NETD_STACK_SIZE, net_features));
         if aws_otel::requested() {
             aws_otel::add(&mut programs);
+        }
+        if debug_image::ec2_requested() {
+            programs = debug_image::ec2(&programs);
         }
         programs
     }
@@ -1798,6 +1816,8 @@ fn debug_part(n: usize) -> Result<(), String> {
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
         *pkg == "pc-capture"
+            || *pkg == "obj-watch"
+            || features.contains(&"obj-watch")
             || *pkg == "wake-latency"
             || features.contains(&"wake-latency")
             || features.contains(&"timeline")
@@ -2486,6 +2506,8 @@ enum Variant {
     TestLpiGateBoundOnlyEl0,
     TestLpiGateHandOffEl0,
     LpiGatePriority,
+    /// The boot whose check of the closed gate leaves the mask open (`break-lpi-gate-mask`).
+    LpiGateMask,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2696,6 +2718,18 @@ enum Variant {
     /// The kernel tests with `break-payer-over-serving`: `a_queued_sender_leaves_the_server_of_the_holder_named` must
     /// catch it.
     PayerOverServingTest,
+    /// The kernel tests with `break-relift-under-notice`: `a_request_under_a_notification_leaves_its_level_to_the_holder` must
+    /// catch it.
+    ReliftUnderNoticeTest,
+    /// The kernel tests with `break-asker-no-payer`: `a_request_under_a_notification_leaves_its_level_to_the_holder` must
+    /// catch it.
+    AskerNoPayerTest,
+    /// The kernel tests with `break-asker-not-next`: `a_request_left_behind_a_served_one_gives_its_level` must
+    /// catch it.
+    AskerNotNextTest,
+    /// The kernel tests with `break-pass-payer-no-asker`: `a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender` must
+    /// catch it.
+    PassPayerNoAskerTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2805,7 +2839,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 228] = [
+    const ALL: [Variant; 233] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2881,6 +2915,7 @@ impl Variant {
         Variant::TestLpiGateBoundOnlyEl0,
         Variant::TestLpiGateHandOffEl0,
         Variant::LpiGatePriority,
+        Variant::LpiGateMask,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -3001,6 +3036,10 @@ impl Variant {
         Variant::PayerNotPassedTest,
         Variant::RequestHolderNoPayerTest,
         Variant::PayerOverServingTest,
+        Variant::ReliftUnderNoticeTest,
+        Variant::AskerNoPayerTest,
+        Variant::AskerNotNextTest,
+        Variant::PassPayerNoAskerTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3117,6 +3156,7 @@ impl Variant {
             Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
             Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
             Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
+            Variant::LpiGateMask => Some("break-lpi-gate-mask"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -3209,6 +3249,10 @@ impl Variant {
             Variant::PayerNotPassedTest => Some("ktest,break-payer-not-passed"),
             Variant::RequestHolderNoPayerTest => Some("ktest,break-request-holder-no-payer"),
             Variant::PayerOverServingTest => Some("ktest,break-payer-over-serving"),
+            Variant::ReliftUnderNoticeTest => Some("ktest,break-relift-under-notice"),
+            Variant::AskerNoPayerTest => Some("ktest,break-asker-no-payer"),
+            Variant::AskerNotNextTest => Some("ktest,break-asker-not-next"),
+            Variant::PassPayerNoAskerTest => Some("ktest,break-pass-payer-no-asker"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3347,6 +3391,7 @@ impl Variant {
             Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
             Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
             Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
+            Variant::LpiGateMask => "stafeto-lpi-gate-mask",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -3435,6 +3480,10 @@ impl Variant {
             Variant::PayerNotPassedTest => "stafeto-ktest-payer-not-passed",
             Variant::RequestHolderNoPayerTest => "stafeto-ktest-request-holder-no-payer",
             Variant::PayerOverServingTest => "stafeto-ktest-payer-over-serving",
+            Variant::ReliftUnderNoticeTest => "stafeto-ktest-relift-under-notice",
+            Variant::AskerNoPayerTest => "stafeto-ktest-asker-no-payer",
+            Variant::AskerNotNextTest => "stafeto-ktest-asker-not-next",
+            Variant::PassPayerNoAskerTest => "stafeto-ktest-pass-payer-no-asker",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
@@ -3598,6 +3647,9 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
+  smp-speedup-efi CPUS the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
+  smp-speedup-efi read FILE CPUS
+                      judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
@@ -3921,6 +3973,8 @@ commands:
   debug-run [--key FILE] [--ssh PORT] [--serial PORT]
             boot the debug image in QEMU: SSH on PORT (2222), the console here
             or on a TCP port as a serial line
+  pi5 --debug [--key FILE] [--limit SECONDS] [--out DIR]
+            the files of the boot partition of a Raspberry Pi 5 with the debugger
   debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
@@ -3948,7 +4002,8 @@ commands:
             another user, EBUSY for a second owner, the device back after
             kill -9, a pause of 2 s before an echo; with `steps` the service
             counts its steps (TCG only); with `crash` the service ends while
-            the program owns the device; with `layer` `fast-layer` makes plain
+            the program owns the device; with `break-look` the owner waits
+            without a second look at its queue and the probe must say so; with `layer` `fast-layer` makes plain
             sockets and epoll over the stack in the process: the calls, the
             refusals, the echo and a page of 1 MiB, the wake of the idle loop;
             with `nginx` [crash|steps] `nginx-fast` serves the pages over HTTP
@@ -4585,6 +4640,7 @@ fn main() {
             _ => Err("process-steps [grid | branches [machine]]".to_owned()),
         },
         Some("smp-speedup") => smp_speedup::command(args.iter().any(|a| a == "--gate")),
+        Some("smp-speedup-efi") => smp_speedup::on_efi(&args[1..]),
         Some("smp-speedup-hvf") => smp_speedup::on_hvf(args.iter().any(|a| a == "--gate")),
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
@@ -13424,6 +13480,16 @@ fn core_probe() -> Result<(), String> {
 /// dumps a process which changed its user, must each fail the probe.
 fn core_probe_breaks() -> Result<(), String> {
     core_dump::debugger()?;
+    let args = [
+        "-p",
+        "elfcore",
+        "--lib",
+        "--features",
+        "break-core-note-type",
+    ];
+    let test = "tests::no_note_of_stafeto_has_a_type_a_debugger_knows";
+    caught::host_break(&args, test, "note type 0x1")?;
+    println!("core-probe breaks: break-core-note-type is caught by {test}");
     let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     match core_check(&core_backtraces(&output, &exe)?) {
         Err(why) if why.contains("probe_waiter") => {
@@ -13446,8 +13512,8 @@ fn core_probe_breaks() -> Result<(), String> {
     println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
     let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-    if !passed("core-probe: core of a program with libc.so ok")
-        || !passed("core-probe: check failed")
+    if !passed("core-probe: core of a crash beside the end of a fork ok")
+        || !passed("core-probe: 1 threads in the core with no memory left")
         || passed("core-probe: core of a process with no memory left ok")
     {
         return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
@@ -13488,7 +13554,7 @@ fn core_probe_breaks() -> Result<(), String> {
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
-            "core-probe: check failed",
+            "core-probe: 1 threads in the core beside a fork",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
@@ -13550,7 +13616,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
-/// its stack lazy), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// its stack lazy), with `break-lock-ended-stack` (`mlockall` takes frames for the stack of a thread
+/// that was joined), and with `break-async-cancel` (a request of cancellation does not reach a thread
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
@@ -13570,6 +13637,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-realtime-lazy",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+        (
+            "break-lock-ended-stack",
+            "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+            "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
         ),
         (
             "break-async-cancel",
@@ -13677,6 +13749,18 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a SCHED_FIFO caller locks its memory right after it joins a thread below it ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -15574,6 +15658,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
         job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
+        job(budget_hog::PARTS[11].0, budget_hog::PARTS[11].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -16439,6 +16524,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the bypass ring, the echo of UDP, the refusals, and the device
         // back after the owner's death. Also in the group `net`.
         job("fast-probe", || fast_probe::probe(&qemu::VIRT, false)),
+        // The same with an owner that waits without a second look at its
+        // queue: the probe must report the datagram it left there.
+        job("fast-probe break-look", fast_probe::break_look),
         // The stack of F-Stack on the second network device: the echo of UDP
         // and a page of TCP through the forwarded ports, the frames to the
         // service through the bypass ring, the copies below the threshold
@@ -16518,10 +16606,21 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("switch-probe", || {
             fast_switch::probe(fast_switch::Scenario::Frames)
         }),
+        // A switch that holds a consumer's ring: the layer's count of the refused frames with
+        // data against the stack's count of segments sent again, and its deliberate break.
+        job("fast-switch-txfull", || {
+            fast_switch::probe(fast_switch::Scenario::TxFull)
+        }),
+        job("fast-switch-txfull break", fast_switch::txfull_break),
         // The rest gate of `switch-response one` names an overrun outside a renewal's window.
         job(
             "switch-response break-rest-load",
             switch_response::rest_load_break,
+        ),
+        // The rest gate names the work of a renewal's window when it passes its bound.
+        job(
+            "switch-response break-renewal",
+            switch_response::renewal_break,
         ),
     ];
     // Each break of `layer-steps` is a job of its own (`layer-steps break one-step`, ...): the six
@@ -16626,6 +16725,16 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "table-aws,aws-otel",
         "the_debug_tables",
+    ]))?;
+    // The table of the image of the counters of `OBJ` (`aws image --obj-watch`).
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-aws,layered-root,obj-watch",
+        "the_obj_watch_table",
     ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
@@ -18207,6 +18316,7 @@ fn measured_tests(
         | Variant::TestLpiGateBoundOnlyEl0
         | Variant::TestLpiGateHandOffEl0
         | Variant::LpiGatePriority
+        | Variant::LpiGateMask
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
@@ -19134,9 +19244,9 @@ const SOUND_PAIRS: qemu::Stage<'static> = qemu::Stage {
     until: IDLE_PAIRS_DONE,
     within: Duration::from_secs(60),
 };
-/// The whole test init of a sound probe kernel that must come through the pairs: 20 to 30 s on a
-/// quiet host, and more than 60 s on one that lowers its clock. The limit of the pairs finds the
-/// hang, so this one leaves a slow host room.
+/// The whole test init of a probe kernel that runs the pairs: 20 to 30 s on a quiet host, and more
+/// than 60 s on one that lowers its clock. The limit of the pairs finds the hang, so this one leaves
+/// a slow host room.
 const PAIRS_BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 /// The limit of the whole test init on several CPUs, a guard against a hang: 35 to 51 s on a
 /// runner of ci, and past 60 s there on a slow one.
@@ -19314,7 +19424,12 @@ fn idle_probe_run(variant: Variant) -> Result<qemu::Outcome, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
     cmd.args(["-smp", &SMP_CPUS.to_string()]);
     cmd.args(qemu::HEADLESS);
-    let o = qemu::run_until_staged(cmd, TEST_TIMEOUT, Some(IDLE_IRQ_DONE), Some(IDLE_PAIRS))?;
+    let o = qemu::run_until_staged(
+        cmd,
+        PAIRS_BOOT_TIMEOUT,
+        Some(IDLE_IRQ_DONE),
+        Some(IDLE_PAIRS),
+    )?;
     symbolize::backtrace(&o.lines, &a.elf);
     Ok(o)
 }
@@ -19379,127 +19494,181 @@ fn smp_asid(only: Option<&str>) -> Result<(), String> {
     if only == Some("probe") {
         return Ok(());
     }
-    // The words of the last column are the proof of a row that `ci` runs: only they catch the
-    // break, since a slow machine ends a run at its limit too. The rows of HVF, which no runner
-    // has, take any run that does not pass.
-    let breaks = [
+    // Each row is caught by its words alone (stafeto#1255): a slow machine ends a run at its
+    // limit, and under HVF one test fails with the sound kernel (qemu::HOLE_TEST).
+    let breaks: [(Variant, &qemu::Machine, &str, AsidProof); 6] = [
         (
             Variant::UnmapLocal,
             &qemu::VIRT,
             "unmap",
-            Some("TEST smp_unmap_reaches_a_thread_on_another_cpu FAIL"),
+            AsidProof::stop(&["TEST smp_unmap_reaches_a_thread_on_another_cpu FAIL"]),
         ),
         (
             Variant::AsidNoReserved,
             &qemu::HVF_V3,
             "reserved ASID",
-            None,
+            AsidProof::stop(&["released while free"]),
         ),
-        (Variant::AsidNoFlush, &qemu::HVF_V3, "deferred flush", None),
-        (Variant::AsidNoAside, &qemu::HVF_V3, "aside1is", None),
+        (
+            Variant::AsidNoFlush,
+            &qemu::HVF_V3,
+            "deferred flush",
+            AsidProof::pages(),
+        ),
+        (
+            Variant::AsidNoAside,
+            &qemu::HVF_V3,
+            "aside1is",
+            AsidProof::pages(),
+        ),
         (
             Variant::AsidEarly,
             &qemu::VIRT,
             "the period before aside1is",
-            Some("still holds the tables of a space whose ASID goes"),
+            AsidProof::stop(&[ASID_HELD]),
         ),
         (
             Variant::AsidEarly,
             &qemu::HVF_V3,
             "the period before aside1is",
-            None,
+            AsidProof::stop(&[ASID_HELD]),
         ),
     ];
     for (variant, m, what, proof) in breaks {
         if m.is_hvf() && hvf.is_err() {
             continue;
         }
-        smp_asid_break(variant, m, what, proof)?;
+        smp_asid_break(variant, m, what, &proof)?;
     }
     Ok(())
 }
 
+/// The words of the kernel that stops on tables a CPU still holds.
+const ASID_HELD: &str = "still holds the tables of a space whose ASID goes";
+
+/// What the run of a break of `smp_asid` has to say.
+struct AsidProof {
+    /// A line of the run that holds one of these catches the break.
+    words: &'static [&'static str],
+    /// The test the words come from, when a run may stop before its verdict and says nothing
+    /// then: without the deferred flush or `aside1is` init reads stale translations too, and
+    /// the kernel stops on the fault of init in some runs before the test ends.
+    test: Option<&'static str>,
+}
+
+/// What a run of a break of `smp_asid` shows.
+#[derive(Debug, PartialEq)]
+enum AsidRun {
+    /// The line with the words of the proof.
+    Caught(String),
+    /// The run ended before anything could say the words.
+    Again,
+    Missed,
+}
+
+impl AsidProof {
+    /// Words that no run stops short of: a test's line, or the kernel's as it stops.
+    fn stop(words: &'static [&'static str]) -> Self {
+        AsidProof { words, test: None }
+    }
+
+    /// The test of the pages of processes across generations, with each of its three reasons: a
+    /// child reads another one's page, or ends before it asks for its start data or some other
+    /// way on a stale translation of its own code.
+    fn pages() -> Self {
+        AsidProof {
+            words: &[
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID",
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL the child did not ask for its start data",
+                "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a child of the ASID probe ended some other way",
+            ],
+            test: Some("smp_processes_keep_their_pages_across_asid_generations"),
+        }
+    }
+
+    fn judge(&self, lines: &[String]) -> AsidRun {
+        if let Some(line) = lines
+            .iter()
+            .find(|l| self.words.iter().any(|w| l.contains(w)))
+        {
+            return AsidRun::Caught(line.clone());
+        }
+        // The probe kernel that lets an ASID go while a CPU holds the tables stops at the first
+        // process that ends so, which may be before the probes began.
+        let reached = lines.iter().any(|l| l == "smp: the ASID probe starts")
+            || lines.iter().any(|l| l.contains(ASID_HELD))
+            || qemu::parse_report(lines).done.is_some();
+        let silent = self.test.is_some_and(|test| {
+            let line = format!("TEST {test} ");
+            !lines.iter().any(|l| l.starts_with(&line))
+        });
+        if !reached || silent {
+            AsidRun::Again
+        } else {
+            AsidRun::Missed
+        }
+    }
+}
+
 /// The test init on `m` with `variant`'s kernel, which has one deliberate
-/// break: Ok when a probe of SMP stage 5 fails or the kernel stops, Err when
-/// the run passes. A run that stops before the probes began (the flake of
-/// the stage 4 test of a boost under HVF, which stops the kernel in about one
-/// run in ten, also without the stage 5 change) says nothing and is repeated.
+/// break: Ok when a run says the words of `proof`, Err when a run ends
+/// without them after it could have said them. A run that stops earlier says
+/// nothing and is repeated: before the probes began (the flake of the stage 4
+/// test of a boost under HVF, which stops the kernel in about one run in ten,
+/// also without the stage 5 change), or before the verdict of the test of
+/// `proof`.
 fn smp_asid_break(
     variant: Variant,
     m: &qemu::Machine,
     what: &str,
-    proof: Option<&str>,
+    proof: &AsidProof,
 ) -> Result<(), String> {
     let a = build(variant)?;
     let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
-    let probes = [
-        "smp_processes_keep_their_pages_across_asid_generations",
-        "smp_unmap_reaches_a_thread_on_another_cpu",
-        "smp_asid_of_a_process_that_ended_is_clean_on_every_cpu",
-    ];
-    for _ in 0..SMP_ASID_TRIES {
+    for _ in 0..SMP_ASID_BREAK_TRIES {
         let mut cmd = qemu::command(m, &a.image, Some(&image));
         cmd.args(["-smp", &SMP_CPUS.to_string()]);
         cmd.args(qemu::HEADLESS);
-        let o = match proof {
+        let o = if m.is_hvf() {
+            run_until(cmd, TEST_TIMEOUT, None, &a.elf)?
+        } else {
             // The run ends at the line of the proof, so its limit only guards against a hang.
-            Some(words) => qemu::run_until_found(cmd, SMP_TEST_TIMEOUT, words, |_| false)?,
-            None => run_until(cmd, TEST_TIMEOUT, None, &a.elf)?,
+            qemu::run_until_found(cmd, SMP_TEST_TIMEOUT, proof.words[0], |_| false)?
         };
-        let r = qemu::parse_report(&o.lines);
-        let reached = o.lines.iter().any(|l| l == "smp: the ASID probe starts");
-        // The probe kernel that lets an ASID go while a CPU holds the tables
-        // stops at the first process that ends so, which may be before the
-        // probes began.
-        let held = o.lines.iter().any(|l| l.contains("still holds the tables"));
-        if r.done.is_none() && !reached && !held {
-            println!("smp asid: a run stopped before the probes began, again");
-            continue;
-        }
-        if let Some(words) = proof {
-            if o.lines.iter().any(|l| l.contains(words)) {
+        match proof.judge(&o.lines) {
+            AsidRun::Caught(line) => {
                 println!(
-                    "smp asid: the kernel without {what} is caught on {}: {words:?}",
+                    "smp asid: the kernel without {what} is caught on {}: {line:?}",
                     m.name
                 );
                 return Ok(());
             }
-            return Err(format!(
-                "no {words:?} from the kernel without {what} on {}: the run failed {:?}",
-                m.name, r.failed
-            ));
+            AsidRun::Again => {
+                println!("smp asid: a run stopped before its proof could come, again");
+            }
+            AsidRun::Missed => {
+                return Err(format!(
+                    "no {:?} from the kernel without {what} on {}: the run failed {:?}",
+                    proof.words,
+                    m.name,
+                    qemu::parse_report(&o.lines).failed
+                ));
+            }
         }
-        // A break shows as a failed probe, as another test that reads the
-        // wrong page, or as a kernel that stops once the probes began; the
-        // one test that fails under HVF without any break does not count.
-        let caught = r
-            .failed
-            .iter()
-            .any(|(name, _)| probes.contains(&name.as_str()) || name != qemu::HOLE_TEST)
-            || r.done.is_none()
-            || held;
-        if !caught {
-            return Err(format!(
-                "no probe caught the kernel without {what} on {}: the run failed {:?}",
-                m.name, r.failed
-            ));
-        }
-        println!(
-            "smp asid: the kernel without {what} is caught on {}: failed {:?}, counted {:?}",
-            m.name,
-            r.failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
-            r.done
-        );
-        return Ok(());
     }
     Err(format!(
-        "the kernel without {what} on {} stopped before the probes in each of {SMP_ASID_TRIES} runs",
+        "the kernel without {what} on {} stopped before its proof in each of {SMP_ASID_BREAK_TRIES} runs",
         m.name
     ))
 }
 
 /// How often `smp_asid` repeats a run that stops before its probes.
 const SMP_ASID_TRIES: usize = 4;
+
+/// How often `smp_asid_break` repeats a run that says nothing. Of 20 runs on HVF without the
+/// deferred flush the test of the pages gave its verdict in 7, so 24 runs miss it once in some
+/// thirty thousand; a run that stops early takes 2 s.
+const SMP_ASID_BREAK_TRIES: usize = 24;
 
 /// `init_tests_in` that repeats a run which stops before the probes began,
 /// as `smp_asid_break` does: the stage 4 flake under HVF.
@@ -19725,7 +19894,7 @@ const WHOLE_LINES: usize = 40;
 
 /// The test init's `smp_lines_of_every_cpu_come_whole` (#432, #436): each of
 /// the `cpus` CPUs wrote WHOLE_LINES lines of 64 bytes at the same time, and
-/// every one of them came whole, on a line of its own: `smp whole line C NN `
+/// every one of them came whole, on a line of its own: `smp whole line CC NN `
 /// and `x` up to 63 bytes. Bytes of two CPUs that mixed would leave fewer.
 fn whole_lines_of_every_cpu(lines: &[String], cpus: usize) -> Result<(), String> {
     let whole = |l: &&String| {
@@ -19733,11 +19902,12 @@ fn whole_lines_of_every_cpu(lines: &[String], cpus: usize) -> Result<(), String>
         l.len() == 63
             && l.starts_with("smp whole line ")
             && b[15].is_ascii_digit()
-            && b[16] == b' '
-            && b[17].is_ascii_digit()
+            && b[16].is_ascii_digit()
+            && b[17] == b' '
             && b[18].is_ascii_digit()
-            && b[19] == b' '
-            && b[20..].iter().all(|&c| c == b'x')
+            && b[19].is_ascii_digit()
+            && b[20] == b' '
+            && b[21..].iter().all(|&c| c == b'x')
     };
     let found = lines.iter().filter(whole).count();
     let want = cpus.min(4) * WHOLE_LINES;
@@ -20425,6 +20595,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "console-flood",
     "pc-probe",
     "pc-capture",
+    "obj-watch",
     "wake-latency",
     "rp1-probe",
     "rp1",
@@ -20549,6 +20720,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-udp-whole-ignored",
     "netd/steps",
     "netd/switch-response",
+    "netd/switch-tx-hold",
     "netd/break-switch-rest-load",
     "netd/switch-stamps",
     "netd/switch-stamps-short",
@@ -20988,6 +21160,7 @@ fn ci_lints() -> Result<(), String> {
     for features in [
         "watchdog",
         "unarmed-mark",
+        "debugger-mark",
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",
@@ -21117,7 +21290,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -21170,6 +21343,17 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The deliberate breakage of the notes of a core (`core-probe breaks`).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "elfcore",
+        "--features",
+        "break-core-note-type",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The deliberate breaks of the rules of `Method::Debug` (`debug-rule-breaks`).
     failed.lint(cargo().args([
         "clippy",
@@ -21191,7 +21375,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-sleep-once-converted,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -21280,7 +21464,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted,break-gdb-output-late,break-gdbstub-output-dropped",
         "--",
         "-D",
         "warnings",
@@ -21485,5 +21669,69 @@ mod test_init_faults_tests {
         assert_eq!(test_init_faults(false, 2), 18);
         assert_eq!(test_init_faults(false, 4), 20);
         assert_eq!(test_init_faults(false, 8), 24);
+    }
+}
+#[cfg(test)]
+mod asid_proof_tests {
+    use super::{ASID_HELD, AsidProof, AsidRun};
+
+    fn run(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    const HOLE: &str = "TEST window_over_a_hole_faults_only_its_process FAIL the child read the hole and did not fault";
+    const BEGAN: &str = "smp: the ASID probe starts";
+    const WRONG: &str = "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID";
+
+    /// The failure that HVF shows with the sound kernel catches no break (stafeto#1490), before
+    /// a kernel that stops and before a run that ends.
+    #[test]
+    fn the_hole_of_hvf_catches_no_break() {
+        let stopped = run(&[
+            HOLE,
+            BEGAN,
+            "KERNEL PANIC: panicked at kernel/src/x.rs:1:1:",
+        ]);
+        let ended = run(&[HOLE, BEGAN, "TESTS DONE total=2 failed=1"]);
+        for proof in [
+            AsidProof::stop(&["released while free"]),
+            AsidProof::stop(&[ASID_HELD]),
+        ] {
+            assert_eq!(proof.judge(&stopped), AsidRun::Missed);
+            assert_eq!(proof.judge(&ended), AsidRun::Missed);
+        }
+        assert_eq!(AsidProof::pages().judge(&stopped), AsidRun::Again);
+    }
+
+    #[test]
+    fn a_break_is_caught_by_its_words() {
+        let stopped = run(&[HOLE, BEGAN, "ASID 13 released while free"]);
+        assert_eq!(
+            AsidProof::stop(&["released while free"]).judge(&stopped),
+            AsidRun::Caught("ASID 13 released while free".into())
+        );
+        assert_eq!(
+            AsidProof::pages().judge(&run(&[HOLE, BEGAN, WRONG])),
+            AsidRun::Caught(WRONG.into())
+        );
+    }
+
+    /// The test of the pages that passes, or fails for another reason, is a break nobody caught;
+    /// a run that stops before its verdict or before the probes is repeated.
+    #[test]
+    fn a_run_without_a_verdict_is_repeated() {
+        let pages = AsidProof::pages();
+        for verdict in [
+            "TEST smp_processes_keep_their_pages_across_asid_generations ok",
+            "TEST smp_processes_keep_their_pages_across_asid_generations FAIL no memory",
+        ] {
+            assert_eq!(pages.judge(&run(&[BEGAN, verdict])), AsidRun::Missed);
+        }
+        let init = "init terminated by a fault: ESR=0x82000007 FAR=0x278b70 ELR=0x278b70";
+        assert_eq!(pages.judge(&run(&[BEGAN, init])), AsidRun::Again);
+        assert_eq!(
+            AsidProof::stop(&["released while free"]).judge(&run(&["KERNEL PANIC: x"])),
+            AsidRun::Again
+        );
     }
 }

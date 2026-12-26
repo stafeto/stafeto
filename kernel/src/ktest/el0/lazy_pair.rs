@@ -325,6 +325,13 @@ pub(super) fn run(thread: NonNull<Thread>) {
         if role == 0 && r == limit {
             // Another sweep, on fresh pages, while an order is missing.
             let sweeps = r / sweep;
+            // The other side says it is past its round: until then the last
+            // rounds read as ones it placed first, and a sweep that missed an
+            // order passed for a complete one.
+            if !wait_for(ARRIVED[1], r as u64 + 1) {
+                fail(1);
+                return;
+            }
             if sweeps < SWEEPS && timer::now() < until && !complete(kind, r) {
                 widen(kind, r);
                 // The unmapper reads its waits from the shared page: those of the rounds to
