@@ -1664,8 +1664,8 @@ pub fn rest_load_break() -> Result<(), String> {
     Ok(())
 }
 
-/// `break-renewal`: one run of the mode `one` on the image whose switch takes 450 us more in the
-/// first step of each window of a renewal. The gate has to name the own time of the window in
+/// `break-renewal`: one run of the mode `one` on the image whose switch works past the bound of
+/// each window of a renewal before it closes it. The gate has to name the own time of the window in
 /// both rest phases.
 pub fn renewal_break() -> Result<(), String> {
     let mut programs = programs_of(false, Stamps::No);
