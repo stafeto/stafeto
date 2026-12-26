@@ -67,6 +67,8 @@ pub enum SuperError {
     BlockSize,
     Blocks,
     Hash,
+    /// A byte of 44..48 or 80..96 is not zero; a use of them takes a new `VERSION`.
+    Reserved,
 }
 
 /// The superblock: where the table is, how long, and its SHA-256.
@@ -111,6 +113,11 @@ impl Superblock {
         }
         if sha256(&bytes[..96])[..] != bytes[96..128] {
             return Err(SuperError::Hash);
+        }
+        // The bytes from 128 on are outside the hash, and a torn write may leave old data there:
+        // they are not looked at.
+        if bytes[44..48].iter().chain(&bytes[80..96]).any(|&b| b != 0) {
+            return Err(SuperError::Reserved);
         }
         let mut table_sha = [0; 32];
         table_sha.copy_from_slice(&bytes[48..80]);
