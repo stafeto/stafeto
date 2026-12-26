@@ -439,18 +439,19 @@ impl State {
     }
     /// Asked on a way to EL0 with a request pending, where an entry would
     /// come: whether the code an entry interrupted runs first. `ran` is the
-    /// thread's own ticks at EL0 and `span` how many of them that code gets
+    /// thread's own ticks at EL0 and `span` says how many of them that code gets
     /// after the return of the entry, however often the thread is taken off
     /// the CPU meanwhile. The answer is the time to arm a deadline for; the
     /// request stays pending, so no other request interrupts the thread
     /// meanwhile. At least a quarter of `span` is armed and a remainder
     /// below an eighth of it counts as none, so that each way to EL0 gives
-    /// the thread time to run. `span` is below 32768.
+    /// the thread time to run. `span` answers below 32768; it is asked, as
+    /// `long_call`, only where a time is running.
     #[inline(always)]
     pub fn skip_entry(
         &mut self,
         ran: u64,
-        span: u16,
+        span: impl FnOnce() -> u16,
         long_call: impl FnOnce() -> bool,
     ) -> Option<u16> {
         let until = ::core::mem::replace(&mut self.skip_until, NO_SKIP);
@@ -463,6 +464,7 @@ impl State {
         {
             return None;
         }
+        let span = span();
         let ran = ran as u16;
         let left = if until == SKIP_UNSTARTED {
             span
@@ -592,7 +594,7 @@ mod tests {
     }
     const SPAN: u16 = 4000;
     fn skip(state: &mut State, ran: u64) -> Option<u16> {
-        state.skip_entry(ran, SPAN, || false)
+        state.skip_entry(ran, || SPAN, || false)
     }
 
     #[test]
@@ -641,7 +643,7 @@ mod tests {
         assert_eq!(skip(&mut state, 10), None, "after a call of its own");
 
         let mut state = returned_with_a_request();
-        assert_eq!(state.skip_entry(0, SPAN, || true), None);
+        assert_eq!(state.skip_entry(0, || SPAN, || true), None);
         assert_eq!(skip(&mut state, 0), None, "after a long call");
     }
 

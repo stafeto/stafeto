@@ -1533,8 +1533,10 @@ const ENTRY_DELAY_NS: u64 = 5_000;
 #[inline(always)]
 fn skips_entry(thread: &mut Thread) -> Option<u16> {
     let ran = user_ticks(thread, 0);
-    let span = crate::arch::timer::clock().ns_to_ticks(ENTRY_DELAY_NS);
-    let span = span.min(u64::from(i16::MAX as u16)) as u16;
+    let span = || {
+        let ticks = crate::arch::timer::clock().ns_to_ticks(ENTRY_DELAY_NS);
+        ticks.min(u64::from(i16::MAX as u16)) as u16
+    };
     let long = &thread.long;
     let long = || long.is_some() && is_call(long);
     thread.upcall.skip_entry(ran, span, long)
