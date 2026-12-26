@@ -177,6 +177,11 @@ break-layerd-sealed-unlent = []
 # `the_beat_keeps_the_level_of_an_order_that_is_still_open`, and `cargo xtask layer-load sealed
 # break-layerd-beat-drops-lend` gets I/O errors on one CPU).
 break-layerd-beat-drops-lend = []
+# `break-layerd-jobs-unreserved`: a full table of jobs keeps no place for the session refused for
+# 500 ms, so a sleeping program loses the place that frees to whoever asks first
+# (`cargo test -p layerd --features break-layerd-jobs-unreserved` fails
+# `an_aged_session_gets_the_next_free_place_before_newcomers`).
+break-layerd-jobs-unreserved = []
 # `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
 # (`cargo xtask layer-load` tells the reply at the commit over its bound).
 break-layerd-freeze-waits-seal = []

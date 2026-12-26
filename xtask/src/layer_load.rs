@@ -876,7 +876,8 @@ pub struct Sealed {
     pub io_errors: u64,
     /// The writes and calls a program was answered ENOSPC.
     pub no_space: u64,
-    /// The longest run of refusals the service told (`probe-waits`; runs from 1 s), in ms.
+    /// The longest window a program spent on refusals, as the service told it (`probe-waits`;
+    /// runs from 1 s): from the first request of a run to its last refusal, in ms.
     pub longest_run_ms: u64,
 }
 
@@ -910,7 +911,7 @@ pub fn read_sealed(lines: &[String]) -> Sealed {
         no_space: count("No space left"),
         longest_run_ms: lines
             .iter()
-            .filter_map(|l| number_after(l, "a run of refusals of "))
+            .filter_map(|l| number_after(l, "ms in all), window "))
             .max()
             .unwrap_or(0),
     }
@@ -1004,7 +1005,9 @@ mod tests {
         let run = |run_ms: u64, extra: &[&str]| {
             let mut lines = vec![
                 "layer-names: freeze sealed-1 replied at 100 ms of uptime".to_owned(),
-                format!("layerd: probe-waits: a run of refusals of {run_ms} ms (late 0 ms)"),
+                format!(
+                    "layerd: probe-waits: a run of refusals of 1 ms (late 0 ms, 1 ms in all), window {run_ms} ms, accepted 1 ms"
+                ),
                 "layer-names: sealed ok number=2 root=a chain=b".to_owned(),
                 "layer-names: sealed 2 ended at 40100 ms of uptime, 0 STARTING answers".to_owned(),
             ];
