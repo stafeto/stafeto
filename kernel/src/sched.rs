@@ -690,6 +690,7 @@ pub fn replenish(t: NonNull<Thread>) {
         // and the scheduler's threads are alive.
         unsafe {
             k.s.replenish(t, now);
+            channel::review_level(k, t, now);
             channel::requeue(t, k)
         }
     });

@@ -1425,6 +1425,35 @@ impl<T: Schedulable> Scheduler<T> {
         unsafe { self.relevel(t, level) };
     }
 
+    /// The level left with `t` becomes `level`, cut to `ceiling`, which may
+    /// be lower than before: the kernel looks at it again at a
+    /// replenishment. With 0 nobody pays for it any more, and the ticks lent
+    /// for it go too, so that a later client does not pay for them. The boost
+    /// of a notification slot is left alone.
+    ///
+    /// # Safety
+    /// As for `boost`.
+    pub unsafe fn review(&mut self, t: NonNull<T>, level: u8, ceiling: u8, now: u64) {
+        // SAFETY: the caller's promise; the budget lives while `t` has it,
+        // and the borrow ends before the move.
+        let level = unsafe {
+            let n = node(t);
+            if n.state == State::Dead {
+                return;
+            }
+            n.client = level.min(ceiling);
+            if level == 0
+                && !cfg!(feature = "break-review-keeps-loan")
+                && let Some(mut server) = n.server
+            {
+                server.as_mut().take_loan(now, false);
+            }
+            n.effective()
+        };
+        // SAFETY: the caller's promise.
+        unsafe { self.relevel(t, level) };
+    }
+
     /// Moves `t` to `level` by the rules of the table above; only a ready
     /// thread changes its list and quantum, and every other one only takes
     /// the level.
@@ -2822,6 +2851,31 @@ mod tests {
         w.wake(b);
         assert_eq!((w.level(30), w.level(25)), ("ca".into(), "b".into()));
         assert_eq!(node(a).slice_left(), Q);
+    }
+
+    #[test]
+    fn a_review_lowers_the_level_left_and_drops_it_at_none() {
+        let mut w = World::new();
+        let s = w.thread('s', 5, FIFO);
+        w.budget(s, 10, 1_000, 1);
+        w.start(s);
+        assert_eq!(w.pick(0), 's');
+        // SAFETY: the world keeps its threads alive.
+        unsafe { w.s.expect(s, 50, 63) };
+        w.now = 10;
+        // SAFETY: the running thread is alive.
+        unsafe { w.s.tick(10) };
+        assert_eq!(node(s).priority(), 50);
+        // SAFETY: as above.
+        unsafe { w.s.review(s, 30, 63, 20) };
+        assert_eq!((node(s).priority(), node(s).client()), (30, 30));
+        // SAFETY: as above.
+        unsafe { w.s.review(s, 0, 63, 30) };
+        assert_eq!((node(s).priority(), node(s).client()), (1, 0));
+        // What ran for the dropped level is nobody's: the next payer owes
+        // nothing for it.
+        // SAFETY: as above.
+        assert_eq!(unsafe { w.s.take_loan(s, 30) }, 0);
     }
 
     #[test]

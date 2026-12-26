@@ -1920,6 +1920,10 @@ const TEST_PROGRAMS: [ImageProgram; 2] = [
 ];
 /// The test init with a break of its own: the time of the notify read after the thread is back in
 /// receive (`smp_test_breaks`).
+const TEST_HANG_PROGRAMS: [ImageProgram; 2] = [
+    ("init", "test-init", INIT_STACK_SIZE, &["break-test-hang"]),
+    ("child", "test-child", CHILD_STACK_SIZE, &[]),
+];
 const TEST_PLACE_LATE_PROGRAMS: [ImageProgram; 2] = [
     (
         "init",
@@ -1999,7 +2003,7 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 27] = [
+const ICOUNT_TESTS: [&str; 28] = [
     "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
@@ -2008,6 +2012,7 @@ const ICOUNT_TESTS: [&str; 27] = [
     "timer_firing_is_measured",
     "budget_firing_is_measured",
     "budget_chain_firing_is_measured",
+    "budget_review_chain_firing_is_measured",
     "budget_reply_chain_firing_is_measured",
     "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
@@ -2693,6 +2698,21 @@ enum Variant {
     /// An unboost that leaves the client's level (`break-unboost-keeps-client`):
     /// the kernel test of a receive after the sender went must catch it.
     UnboostKeepsClientTest,
+    /// The kernel tests with `break-replenish-keeps-level`: `a_replenishment_drops_the_level_of_a_sender_that_is_gone` must
+    /// catch it.
+    ReplenishKeepsLevelTest,
+    /// The kernel tests with `break-review-keeps-loan`: `a_dropped_level_takes_the_time_lent_for_it` must
+    /// catch it.
+    ReviewKeepsLoanTest,
+    /// The kernel tests with `break-payer-not-passed`: `the_next_queued_sender_takes_the_payment_over` must
+    /// catch it.
+    PayerNotPassedTest,
+    /// The kernel tests with `break-request-holder-no-payer`: `a_queued_sender_pays_for_a_request_whose_client_ended` must
+    /// catch it.
+    RequestHolderNoPayerTest,
+    /// The kernel tests with `break-payer-over-serving`: `a_queued_sender_leaves_the_server_of_the_holder_named` must
+    /// catch it.
+    PayerOverServingTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2802,7 +2822,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 223] = [
+    const ALL: [Variant; 228] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2993,6 +3013,11 @@ impl Variant {
         Variant::OweNoPayerTest,
         Variant::ReliftReceiverTest,
         Variant::UnboostKeepsClientTest,
+        Variant::ReplenishKeepsLevelTest,
+        Variant::ReviewKeepsLoanTest,
+        Variant::PayerNotPassedTest,
+        Variant::RequestHolderNoPayerTest,
+        Variant::PayerOverServingTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3196,6 +3221,11 @@ impl Variant {
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
             Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
             Variant::UnboostKeepsClientTest => Some("ktest,break-unboost-keeps-client"),
+            Variant::ReplenishKeepsLevelTest => Some("ktest,break-replenish-keeps-level"),
+            Variant::ReviewKeepsLoanTest => Some("ktest,break-review-keeps-loan"),
+            Variant::PayerNotPassedTest => Some("ktest,break-payer-not-passed"),
+            Variant::RequestHolderNoPayerTest => Some("ktest,break-request-holder-no-payer"),
+            Variant::PayerOverServingTest => Some("ktest,break-payer-over-serving"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3417,6 +3447,11 @@ impl Variant {
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
             Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
             Variant::UnboostKeepsClientTest => "stafeto-ktest-unboost-keeps-client",
+            Variant::ReplenishKeepsLevelTest => "stafeto-ktest-replenish-keeps-level",
+            Variant::ReviewKeepsLoanTest => "stafeto-ktest-review-keeps-loan",
+            Variant::PayerNotPassedTest => "stafeto-ktest-payer-not-passed",
+            Variant::RequestHolderNoPayerTest => "stafeto-ktest-request-holder-no-payer",
+            Variant::PayerOverServingTest => "stafeto-ktest-payer-over-serving",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
@@ -3490,8 +3525,9 @@ commands:
             ci runs it, under -icount, where the instructions of S5 stay under
             S5_ICOUNT_MAX; with --marks added, the segments of that path
   svc-break-start-watch  the service tests on an init whose watchdog arms at the REGISTER of a service: `mute`, which hangs before its REGISTER, is never found silent and its test must not pass
-  smp-test-breaks  the two breaks of the test init itself (the drain check of the place
-            test and the timer of a wait channel), each must fail its test
+  smp-test-breaks  the breaks of the test init itself: the drain check of the place test
+            and the timer of a wait channel, each must fail its test, and a test init that
+            hangs, which the limit of the run must cut and fail
   smp-console  four CPUs write lines at once, with and without a window over the
             console's port: every line whole, none behind the window; the kernel with
             no lock on the port must fail
@@ -16287,6 +16323,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-ntp", net_ntp::first),
         job("net-ntp far", net_ntp::far),
         job("net-ntp rest", net_ntp::rest),
+        job("net-ntp frequency", net_ntp::frequency),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -18787,7 +18824,7 @@ fn smp_test_breaks() -> Result<(), String> {
         let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
         cmd.args(["-smp", &SMP_CPUS.to_string()]);
         cmd.args(qemu::HEADLESS);
-        let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+        let o = run_until(cmd, SMP_TEST_TIMEOUT, None, &a.elf)?;
         let r = qemu::parse_report(&o.lines);
         if !r.failed.iter().any(|(n, _)| n == test) {
             return Err(format!(
@@ -18797,7 +18834,28 @@ fn smp_test_breaks() -> Result<(), String> {
         }
         println!("smp test break: with {what}, {test} fails, as it must");
     }
-    Ok(())
+    smp_hang_break()
+}
+
+/// A guest that never ends is red: the test init with `break-test-hang` spins before its first test,
+/// and the run is cut at its limit and judged as every run of the test init is.
+fn smp_hang_break() -> Result<(), String> {
+    let a = probe_kernel(&TEST_HANG_PROGRAMS)?;
+    let image = build_boot_image("boot-test-hang.img", &TEST_HANG_PROGRAMS, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, HANG_BREAK_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match qemu::counted_verdict(&o, &r, Some(0)) {
+        Err(why) if why.contains("QEMU timed out") => {
+            println!("smp test break: a test init that hangs is cut and fails, as it must");
+            Ok(())
+        }
+        other => Err(format!(
+            "the test init that hangs was not cut at its limit: {other:?}"
+        )),
+    }
 }
 
 /// `cargo xtask smp-left-out`: a machine with eight CPUs more than the kernel
@@ -19107,6 +19165,11 @@ const SOUND_PAIRS: qemu::Stage<'static> = qemu::Stage {
 /// quiet host, and more than 60 s on one that lowers its clock. The limit of the pairs finds the
 /// hang, so this one leaves a slow host room.
 const PAIRS_BOOT_TIMEOUT: Duration = Duration::from_secs(180);
+/// The limit of the whole test init on several CPUs, a guard against a hang: 35 to 51 s on a
+/// runner of ci, and past 60 s there on a slow one.
+const SMP_TEST_TIMEOUT: Duration = Duration::from_secs(180);
+/// The limit of the run of `break-test-hang`, whose guest says nothing from its first test on.
+const HANG_BREAK_TIMEOUT: Duration = Duration::from_secs(20);
 /// The test of the place of a thread with a break, which runs before the pairs.
 const PLACE_BREAK_TEST: &str = "smp_thread_place_shows_a_wake_up_a_break_lost";
 /// The line of the rounds of the place test on a sound kernel (tests/init/src/smp.rs).
@@ -19296,7 +19359,7 @@ fn smp_window_break(
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
     cmd.args(["-smp", &SMP_CPUS.to_string()]);
     cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let o = run_until(cmd, SMP_TEST_TIMEOUT, None, &a.elf)?;
     let r = qemu::parse_report(&o.lines);
     if !caught(&o, &r) {
         // Whether a kernel with its break is caught depends on the race meeting the window
@@ -19343,27 +19406,42 @@ fn smp_asid(only: Option<&str>) -> Result<(), String> {
     if only == Some("probe") {
         return Ok(());
     }
+    // The words of the last column are the proof of a row that `ci` runs: only they catch the
+    // break, since a slow machine ends a run at its limit too. The rows of HVF, which no runner
+    // has, take any run that does not pass.
     let breaks = [
-        (Variant::UnmapLocal, &qemu::VIRT, "unmap"),
-        (Variant::AsidNoReserved, &qemu::HVF_V3, "reserved ASID"),
-        (Variant::AsidNoFlush, &qemu::HVF_V3, "deferred flush"),
-        (Variant::AsidNoAside, &qemu::HVF_V3, "aside1is"),
+        (
+            Variant::UnmapLocal,
+            &qemu::VIRT,
+            "unmap",
+            Some("TEST smp_unmap_reaches_a_thread_on_another_cpu FAIL"),
+        ),
+        (
+            Variant::AsidNoReserved,
+            &qemu::HVF_V3,
+            "reserved ASID",
+            None,
+        ),
+        (Variant::AsidNoFlush, &qemu::HVF_V3, "deferred flush", None),
+        (Variant::AsidNoAside, &qemu::HVF_V3, "aside1is", None),
         (
             Variant::AsidEarly,
             &qemu::VIRT,
             "the period before aside1is",
+            Some("still holds the tables of a space whose ASID goes"),
         ),
         (
             Variant::AsidEarly,
             &qemu::HVF_V3,
             "the period before aside1is",
+            None,
         ),
     ];
-    for (variant, m, what) in breaks {
+    for (variant, m, what, proof) in breaks {
         if m.is_hvf() && hvf.is_err() {
             continue;
         }
-        smp_asid_break(variant, m, what)?;
+        smp_asid_break(variant, m, what, proof)?;
     }
     Ok(())
 }
@@ -19373,7 +19451,12 @@ fn smp_asid(only: Option<&str>) -> Result<(), String> {
 /// the run passes. A run that stops before the probes began (the flake of
 /// the stage 4 test of a boost under HVF, which stops the kernel in about one
 /// run in ten, also without the stage 5 change) says nothing and is repeated.
-fn smp_asid_break(variant: Variant, m: &qemu::Machine, what: &str) -> Result<(), String> {
+fn smp_asid_break(
+    variant: Variant,
+    m: &qemu::Machine,
+    what: &str,
+    proof: Option<&str>,
+) -> Result<(), String> {
     let a = build(variant)?;
     let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
     let probes = [
@@ -19385,7 +19468,11 @@ fn smp_asid_break(variant: Variant, m: &qemu::Machine, what: &str) -> Result<(),
         let mut cmd = qemu::command(m, &a.image, Some(&image));
         cmd.args(["-smp", &SMP_CPUS.to_string()]);
         cmd.args(qemu::HEADLESS);
-        let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+        let o = match proof {
+            // The run ends at the line of the proof, so its limit only guards against a hang.
+            Some(words) => qemu::run_until_found(cmd, SMP_TEST_TIMEOUT, words, |_| false)?,
+            None => run_until(cmd, TEST_TIMEOUT, None, &a.elf)?,
+        };
         let r = qemu::parse_report(&o.lines);
         let reached = o.lines.iter().any(|l| l == "smp: the ASID probe starts");
         // The probe kernel that lets an ASID go while a CPU holds the tables
@@ -19395,6 +19482,19 @@ fn smp_asid_break(variant: Variant, m: &qemu::Machine, what: &str) -> Result<(),
         if r.done.is_none() && !reached && !held {
             println!("smp asid: a run stopped before the probes began, again");
             continue;
+        }
+        if let Some(words) = proof {
+            if o.lines.iter().any(|l| l.contains(words)) {
+                println!(
+                    "smp asid: the kernel without {what} is caught on {}: {words:?}",
+                    m.name
+                );
+                return Ok(());
+            }
+            return Err(format!(
+                "no {words:?} from the kernel without {what} on {}: the run failed {:?}",
+                m.name, r.failed
+            ));
         }
         // A break shows as a failed probe, as another test that reads the
         // wrong page, or as a kernel that stops once the probes began; the
@@ -19473,7 +19573,12 @@ fn init_tests_in(
         symbolize::backtrace(&o.lines, &a.elf);
         o
     } else {
-        run_until(cmd, TEST_TIMEOUT, None, &a.elf)?
+        let limit = if cpus > 1 {
+            SMP_TEST_TIMEOUT
+        } else {
+            TEST_TIMEOUT
+        };
+        run_until(cmd, limit, None, &a.elf)?
     };
     let r = qemu::parse_report(&o.lines);
     let hvf = m.is_hvf();
@@ -20430,6 +20535,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/dma-watch",
     "test-init/break-place-sent-late",
     "test-init/break-timer-low",
+    "test-init/break-test-hang",
     "init/break-init-follow-counted",
     "init/break-vpn-snapshot-writable",
     "init/break-identity-order",
@@ -20492,6 +20598,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/probe-restart",
     "layerd/hold-lines",
     "layerd/break-layerd-hasher-below-programs",
+    "layerd/probe-line-pile",
+    "layerd/break-layerd-lines-in-one-step",
     "layerd/break-layerd-lend-off",
     "layerd/probe-lend",
     "layerd/probe-waits",

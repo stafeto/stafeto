@@ -10,7 +10,9 @@
 //! `cargo xtask net-ntp` runs the whole probe. `cargo xtask net-ntp breaks` runs the
 //! publication of the time page with a clock service that waits 5 ms before it
 //! publishes: with the check of the counter no reading goes back, and without it
-//! (the feature `break-publish-late`) the program must see one.
+//! (the feature `break-publish-late`) the program must see one. The publications
+//! run twice: under changes of the rates at 500 ppm, and under changes of the
+//! phase offset of the loop, which slews at 125 000 ppm.
 //!
 //! Two phases look at what `ntpd` takes from its servers: `majority` (the first
 //! setting of the clock with two and three servers) and `replies` (packets that
@@ -55,6 +57,9 @@ struct Server {
     mode: Arc<AtomicU8>,
     /// Microseconds added to the host's time.
     offset: Arc<AtomicI64>,
+    /// Parts in 10^6 by which its time runs faster than the host's, counted
+    /// from its start.
+    rate: Arc<AtomicI64>,
     queries: Arc<AtomicUsize>,
     /// Milliseconds before an answer goes.
     delay: Arc<AtomicU64>,
@@ -70,6 +75,8 @@ impl Server {
         let offset = Arc::new(AtomicI64::new(0));
         let queries = Arc::new(AtomicUsize::new(0));
         let delay = Arc::new(AtomicU64::new(0));
+        let rate = Arc::new(AtomicI64::new(0));
+        let (r, started) = (rate.clone(), Instant::now());
         let answers = Arc::new(AtomicUsize::new(usize::MAX));
         let limit = answers.clone();
         let other = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("the other port: {e}"))?;
@@ -91,7 +98,10 @@ impl Server {
                     SILENT => continue,
                     OLD => Duration::from_secs(OLD_SECONDS),
                     _ => {
-                        let micros = now.as_micros() as i64 + o.load(Ordering::SeqCst);
+                        let gained = started.elapsed().as_micros() as i64
+                            * r.load(Ordering::SeqCst)
+                            / 1_000_000;
+                        let micros = now.as_micros() as i64 + o.load(Ordering::SeqCst) + gained;
                         Duration::from_micros(micros.max(0) as u64)
                     }
                 };
@@ -111,6 +121,7 @@ impl Server {
             port,
             mode,
             offset,
+            rate,
             queries,
             delay,
             answers,
@@ -357,15 +368,40 @@ fn stop_state(run: &mut qemu::Run) -> Result<Vec<String>, String> {
     )
 }
 
-/// The readings of `ntp-watch publish` behind an earlier one, of the same CPU
-/// or of the other.
-fn publication(run: &mut qemu::Run) -> Result<i64, String> {
-    let line = watch(
-        run,
-        "ntp-watch publish 15",
-        "went back",
-        Duration::from_secs(60),
-    )?;
+/// The least rate a slew of the phase shows in the guest; the loop takes
+/// 125 000 ppm for the longest offset with the time constant 0.
+const PHASE_PPM: i64 = 100_000;
+
+/// The changes of the discipline the readers run under.
+#[derive(Clone, Copy)]
+enum Changes {
+    /// The frequency and a one-time correction, at 500 ppm each.
+    Rates,
+    /// The phase offset of the loop.
+    Phase,
+}
+
+/// The readings of `ntp-watch publish` or `ntp-watch phase` behind an earlier
+/// one, of the same CPU or of the other.
+fn publication(run: &mut qemu::Run, changes: Changes) -> Result<i64, String> {
+    let within = Duration::from_secs(60);
+    let line = match changes {
+        Changes::Rates => watch(run, "ntp-watch publish 15", "went back", within)?,
+        Changes::Phase => {
+            let slewed = watch(run, "ntp-watch phase 15", "slewed", within)?;
+            let fastest = number(&slewed, "ppm")?;
+            if fastest < PHASE_PPM {
+                return Err(format!("the phase slewed at {fastest} ppm at most"));
+            }
+            let line = run.expect_line(
+                "the count of the readings",
+                |l| l.trim().starts_with("ntp-watch: ") && l.contains("went back"),
+                within,
+            )?;
+            println!("net-ntp: {}", line.trim());
+            line.trim().to_owned()
+        }
+    };
     let readings = number(&line, "readings")?;
     if readings < 100_000 {
         return Err(format!("the reader made {readings} readings only"));
@@ -602,19 +638,42 @@ fn far_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     Ok(())
 }
 
+/// A server whose time runs 200 parts in 10^6 fast: the daemon measures the
+/// frequency over its first minute (`NTPD_FREQUENCY_SECONDS`, 300 s without it)
+/// and sets it. The loop alone holds the frequency for eleven updates or more
+/// and learns it over hours. With a window of a minute the daemon takes round
+/// trips that bound the figure to 15 parts in 10^6.
+fn frequency_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    set_once(run, server)?;
+    server.rate.store(200, Ordering::SeqCst);
+    run.send("NTPD_FREQUENCY_SECONDS=60 /bin/busybox ntpd -n -dd > /tmp/ntpd.log 2>&1 & N=$!")?;
+    run.expect("# ", DIALOG_STEP)?;
+    wait_log(
+        run,
+        r"clock drift:\(1[6-9]\|2[0-3]\)[0-9]\.",
+        Duration::from_secs(420),
+    )?;
+    for line in capture(run, "grep 'update from' /tmp/ntpd.log", "log", DIALOG_STEP)? {
+        println!("net-ntp: {line}");
+    }
+    stop_daemon(run)
+}
+
 fn rest_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     set_once(run, server)?;
-    let back = publication(run)?;
-    if back != 0 {
-        return Err(format!(
-            "{back} readings behind an earlier one under changes of the rates"
-        ));
+    for (changes, what) in [(Changes::Rates, "rates"), (Changes::Phase, "phase")] {
+        let back = publication(run, changes)?;
+        if back != 0 {
+            return Err(format!(
+                "{back} readings behind an earlier one under changes of the {what}"
+            ));
+        }
     }
     watch(
         run,
         "ntp-watch waits",
         "waits done, 0 wrong",
-        Duration::from_secs(90),
+        Duration::from_secs(150),
     )?;
 
     replies(run, server)?;
@@ -679,6 +738,15 @@ pub fn rest() -> Result<(), String> {
     Ok(())
 }
 
+/// The frequency of a server that runs fast (a boot of its own).
+pub fn frequency() -> Result<(), String> {
+    build_all()?;
+    let server = Server::start()?;
+    boot(Build::Normal, |run| frequency_scenarios(run, &server))?;
+    println!("net-ntp frequency passed");
+    Ok(())
+}
+
 /// The majority of the first setting, or the replies, in a boot of its own.
 fn phase(name: &str) -> Result<(), String> {
     build_all()?;
@@ -732,15 +800,26 @@ pub fn breaks() -> Result<(), String> {
     run_cmd(build_script(root().join("tools/build-busybox.py")).arg("--ntpd-break"))?;
     broken("majority", "two servers that disagree moved the clock")?;
     broken("replies", "replies taken: another mode, another source")?;
-    boot(Build::Delay, |run| match publication(run)? {
-        0 => Ok(()),
-        back => Err(format!(
-            "delayed publication: {back} readings behind an earlier one"
-        )),
+    boot(Build::Delay, |run| {
+        for changes in [Changes::Rates, Changes::Phase] {
+            match publication(run, changes)? {
+                0 => {}
+                back => {
+                    return Err(format!(
+                        "delayed publication: {back} readings behind an earlier one"
+                    ));
+                }
+            }
+        }
+        Ok(())
     })?;
-    boot(Build::Late, |run| match publication(run)? {
-        0 => Err("the break of the counter check was not seen".into()),
-        _ => Ok(()),
+    boot(Build::Late, |run| {
+        for changes in [Changes::Rates, Changes::Phase] {
+            if publication(run, changes)? == 0 {
+                return Err("the break of the counter check was not seen".into());
+            }
+        }
+        Ok(())
     })?;
     println!("net-ntp breaks passed");
     Ok(())
@@ -782,7 +861,7 @@ fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
     })
 }
 
-const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | majority | replies | cost [hvf] | publish [hvf]]";
+const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
@@ -792,6 +871,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [mode] if mode == "first" => first(),
         [mode] if mode == "far" => far(),
         [mode] if mode == "rest" => rest(),
+        [mode] if mode == "frequency" => frequency(),
         [mode] if mode == "majority" || mode == "replies" => phase(mode),
         [mode] if mode == "cost" || mode == "publish" => measure(mode, &qemu::VIRT),
         [mode, hvf] if (mode == "cost" || mode == "publish") && hvf == "hvf" => {
