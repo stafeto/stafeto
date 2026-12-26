@@ -46,6 +46,11 @@ process (`-` where the host has no /proc). The workflows set nothing of the
 release profile: the level of the debug information changes the code of the
 kernel, and ci tests the code that ships.
 
+A variable of a workflow that reaches the compiler changes what is tested.
+Speed settings go into `Cargo.toml`, for every build of the tree, or nowhere.
+The host test `the_workflows_set_nothing_for_the_compiler` fails for
+`CARGO_PROFILE_` and `RUSTFLAGS` in the workflows and actions.
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.

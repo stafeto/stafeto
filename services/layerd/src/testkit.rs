@@ -1150,6 +1150,10 @@ pub struct FakeBulk<'a> {
     pub writes: Vec<(u64, usize)>,
     /// A write that stops short: the count it does (None for all).
     pub short: Option<usize>,
+    /// The pauses asked for, in milliseconds.
+    pub pauses: Vec<u64>,
+    /// The forced writers of the volume are gone after this many pauses (None: they stay).
+    pub writers_close_after: Option<usize>,
 }
 
 impl<'a> FakeBulk<'a> {
@@ -1166,6 +1170,8 @@ impl<'a> FakeBulk<'a> {
             fail: None,
             writes: Vec::new(),
             short: None,
+            pauses: Vec::new(),
+            writers_close_after: None,
         }
     }
 
@@ -1183,6 +1189,13 @@ impl<'a> FakeBulk<'a> {
 }
 
 impl Bulk for FakeBulk<'_> {
+    fn pause(&mut self, ms: u64) {
+        self.pauses.push(ms);
+        if self.writers_close_after == Some(self.pauses.len()) {
+            self.volume.writers_forced = None;
+        }
+    }
+
     fn open_lower(&mut self, path: &[u8]) -> R<u32> {
         self.call("open_lower")?;
         match self.lower.nodes.get(path) {

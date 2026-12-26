@@ -70,6 +70,45 @@ pub fn mirror_reader(process: &Handle<Process>) -> Result<(), Error> {
     Ok(())
 }
 
+/// The handle of the status page (`proto_init::status`); 0 before init makes it.
+static STATUS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "uart-mirror")]
+const _: () = assert!(
+    trace::mirror::AT + trace::mirror::SIZE as usize <= proto_init::status::AT,
+    "the status page lies past the console mirror"
+);
+
+/// Makes the status page and maps it in init's space, where the main thread writes it. Once.
+pub fn status_page(own: &Handle<Process>) -> Result<&'static proto_init::status::Page, Error> {
+    use proto_init::status::{Page, SIZE};
+    let object = sys::mem_create(SIZE)?;
+    sys::mem_map(own, &object, 0, SIZE, STATUS_WINDOW, Access::ReadWrite)?;
+    STATUS.store(object.into_raw().0, Ordering::Release);
+    // SAFETY: the window maps the fresh page (zeros, a page not ready yet), aligned to a page,
+    // for as long as init lives; every field is an atomic.
+    Ok(unsafe { &*(STATUS_WINDOW as *const Page) })
+}
+
+/// Maps the status page read-only in `cwrelay`.
+pub fn status_reader(process: &Handle<Process>) -> Result<(), Error> {
+    use proto_init::status::{AT, SIZE};
+    let raw = STATUS.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(Error::BadState);
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let access = init::status::reader_access();
+    loader::map_narrowed(process, &page, 0, SIZE, AT, access)?;
+    // SAFETY: validate the access ceiling before the reader can execute.
+    if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: writable status page refused");
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "live-ring")]
 pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
     use trace::live::{AT, SIZE};
@@ -95,6 +134,8 @@ pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
 /// Where the worker maps the page of a device it writes to stop the
 /// device (`quiesce`).
 const QUIESCE_WINDOW: usize = 0x61_0000_0000;
+/// Where init's main thread writes the status page.
+const STATUS_WINDOW: usize = 0x67_0000_0000;
 const PAGE: u64 = 4096;
 /// The worker's message buffer, the page after that of init's main thread.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;

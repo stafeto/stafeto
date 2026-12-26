@@ -12,7 +12,11 @@
 //! A CR goes before each LF of a client's WRITE. The bytes of WRITE_SOME,
 //! those of the terminal service, go out as they are: the terminal's
 //! output processing (OPOST, ONLCR; XBD 11.2.3) made them; an LF among them
-//! still ends the line for the turns with the log.
+//! still ends the line for the turns with the log. The bytes of WRITE_STREAM
+//! go out as they are and once: they are a stream that a program reads back,
+//! such as the packets of a debugger, where a part written again is a part
+//! said twice. A line cut short that holds them does not go out again from
+//! its start to their end.
 
 /// The bytes of the ring of the clients.
 pub const TX_RING: usize = 4096;
@@ -76,6 +80,9 @@ pub struct Output {
     /// One bit for each byte of the ring: it came with WRITE_SOME and goes
     /// out as it is.
     raw: [u8; TX_RING / 8],
+    /// One bit for each byte of the ring: it came with WRITE_STREAM and is
+    /// never written again.
+    stream: [u8; TX_RING / 8],
 }
 
 impl Output {
@@ -103,6 +110,7 @@ impl Output {
             cut: false,
             repeat: None,
             raw: [0; TX_RING / 8],
+            stream: [0; TX_RING / 8],
         }
     }
 
@@ -148,15 +156,20 @@ impl Output {
     /// Puts `bytes` of a client into the ring, all or none: false, with
     /// nothing taken, when they do not fit.
     pub fn put(&mut self, bytes: &[u8]) -> bool {
-        self.put_as(bytes, false)
+        self.put_as(bytes, false, false)
     }
 
     /// `put` of the bytes of WRITE_SOME, which go out as they are.
     pub fn put_raw(&mut self, bytes: &[u8]) -> bool {
-        self.put_as(bytes, true)
+        self.put_as(bytes, true, false)
     }
 
-    fn put_as(&mut self, bytes: &[u8], raw: bool) -> bool {
+    /// `put` of the bytes of WRITE_STREAM, which go out as they are and once.
+    pub fn put_stream(&mut self, bytes: &[u8]) -> bool {
+        self.put_as(bytes, true, true)
+    }
+
+    fn put_as(&mut self, bytes: &[u8], raw: bool, stream: bool) -> bool {
         if bytes.len() > self.room() {
             return false;
         }
@@ -175,31 +188,12 @@ impl Output {
             if let Some(m) = &mut self.mirror {
                 m.client[at..at + n].fill(crate::mirror::now());
             }
-            self.mark(at, n, raw);
+            mark(&mut self.raw, at, n, raw);
+            mark(&mut self.stream, at, n, stream);
             self.ring_len += n;
             done += n;
         }
         true
-    }
-
-    /// The bits of the `n` bytes of the ring from `at`, which does not
-    /// wrap: set for `raw`, clear otherwise; whole bytes of bits at once.
-    fn mark(&mut self, at: usize, n: usize, raw: bool) {
-        let (mut i, end) = (at, at + n);
-        while i < end {
-            if i % 8 == 0 && end - i >= 8 {
-                self.raw[i / 8] = if raw { 0xff } else { 0 };
-                i += 8;
-                continue;
-            }
-            let bit = 1 << (i % 8);
-            if raw {
-                self.raw[i / 8] |= bit;
-            } else {
-                self.raw[i / 8] &= !bit;
-            }
-            i += 1;
-        }
     }
 
     /// The bytes of the clients in the ring go unsent, as if the port took
@@ -366,6 +360,10 @@ impl Output {
                     if self.ring_len > 0 {
                         let at = self.ring_start;
                         let raw = self.raw[at / 8] & (1 << (at % 8)) != 0;
+                        // Deliberate breakage `break-uart-stream-repeats`: a
+                        // stream is kept to be written again like a line.
+                        let once = self.stream[at / 8] & (1 << (at % 8)) != 0
+                            && !cfg!(feature = "break-uart-stream-repeats");
                         #[cfg(feature = "mirror")]
                         if let Some(m) = &mut self.mirror {
                             m.byte(self.ring[at], false, raw, m.client[at]);
@@ -373,7 +371,7 @@ impl Output {
                         self.ring_start = (at + 1) % TX_RING;
                         self.ring_len -= 1;
                         self.submitted = self.submitted.wrapping_add(1);
-                        return Some(self.client_byte(self.ring[at], raw));
+                        return Some(self.client_byte(self.ring[at], raw, once));
                     }
                     if !self.log_has() {
                         return None;
@@ -411,7 +409,8 @@ impl Output {
     /// Byte `b` of the clients as it goes out: an LF ends the line, with
     /// a CR before it unless the byte is `raw`; any other byte joins the
     /// line.
-    fn client_byte(&mut self, b: u8, raw: bool) -> u8 {
+    /// A byte that goes `once` takes what was kept of its line with it.
+    fn client_byte(&mut self, b: u8, raw: bool, once: bool) -> u8 {
         if b == b'\n' {
             self.at = At::Start;
             // Clients' bytes still wait: the log has its turn again, up to a
@@ -430,7 +429,10 @@ impl Output {
             self.pending_client = true;
             return b'\r';
         }
-        if self.line_len < REPEAT_MAX {
+        if once {
+            self.line_len = 0;
+            self.long = false;
+        } else if self.line_len < REPEAT_MAX {
             self.line[self.line_len] = b;
             self.line_len += 1;
         } else {
@@ -451,6 +453,26 @@ impl Output {
     }
 }
 
+/// The bits of the `n` bytes of the ring from `at`, which does not
+/// wrap: set for `set`, clear otherwise; whole bytes of bits at once.
+fn mark(bits: &mut [u8; TX_RING / 8], at: usize, n: usize, set: bool) {
+    let (mut i, end) = (at, at + n);
+    while i < end {
+        if i % 8 == 0 && end - i >= 8 {
+            bits[i / 8] = if set { 0xff } else { 0 };
+            i += 8;
+            continue;
+        }
+        let bit = 1 << (i % 8);
+        if set {
+            bits[i / 8] |= bit;
+        } else {
+            bits[i / 8] &= !bit;
+        }
+        i += 1;
+    }
+}
+
 impl Default for Output {
     fn default() -> Output {
         Output::new()
@@ -461,6 +483,37 @@ impl Default for Output {
 mod tests {
     use super::*;
     use std::vec::Vec;
+
+    /// The packets of a debugger on the line of the log: a line of the log
+    /// that comes after the replies, and between two bytes of one, brings
+    /// none of them a second time (#1449).
+    #[test]
+    fn a_line_of_the_log_writes_no_byte_of_a_stream_twice() {
+        let mut output = Output::new();
+        assert!(output.put_stream(b"+$OK#9a+$OK#9a"));
+        assert_eq!(drain(&mut output), b"+$OK#9a+$OK#9a");
+        assert!(output.put_log(b"log\n"));
+        assert_eq!(drain(&mut output), b"\r\nlog\r\n");
+        assert!(output.put_stream(b"+$09"));
+        assert_eq!(drain(&mut output), b"+$09");
+        assert!(output.put_log(b"log\n"));
+        assert_eq!(drain(&mut output), b"\r\nlog\r\n");
+        assert!(output.put_stream(b"7d#3a\n"));
+        assert_eq!(drain(&mut output), b"7d#3a\n");
+        assert!(output.clients_empty());
+    }
+
+    /// A stream after the start of a line of a terminal: nothing of that line
+    /// goes out again once the stream has begun.
+    #[test]
+    fn a_line_with_a_stream_in_it_is_not_written_again() {
+        let mut output = Output::new();
+        assert!(output.put_raw(b"# "));
+        assert!(output.put_stream(b"$#00"));
+        assert_eq!(drain(&mut output), b"# $#00");
+        assert!(output.put_log(b"log\n"));
+        assert_eq!(drain(&mut output), b"\r\nlog\r\n");
+    }
 
     #[test]
     fn unsent_counts_the_rest_of_the_log_and_the_ring() {

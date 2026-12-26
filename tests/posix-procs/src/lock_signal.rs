@@ -30,6 +30,13 @@ fn hook() -> bool {
     false
 }
 
+/// Whether the calling thread's entries are deferred in the kernel: 0 in a
+/// handler of a program.
+#[unsafe(no_mangle)]
+pub extern "C" fn lock_signal_deferred() -> u32 {
+    u32::from(rt::upcall::entries_deferred())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn lock_signal_arm(mode: u32) {
     SEEN.store(0, Ordering::Release);

@@ -106,6 +106,7 @@ lane 0: posix-procs
 lane 0: posix-procs kept-break
 lane 0: posix-procs free
 lane 0: posix-procs fork-stop-break
+lane 0: posix-procs deferred-stop-break
 lane 0: posix-procs fork-lock-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
@@ -441,6 +442,7 @@ lane 0: net-cwrelay slow
 lane 0: net-cwrelay restart
 lane 0: net-cwrelay traced
 lane 0: net-cwrelay first
+lane 0: net-cwrelay metrics
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods

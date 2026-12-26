@@ -1397,6 +1397,23 @@ pub mod relay {
     /// The batch may go again later.
     pub const RETRY: u32 = 2;
 
+    /// The seconds `cwrelay` waits for before its next try for the user data, after `tries` tries
+    /// that nothing answered: 2, 4, 8 and then 16. The first tries stay close together, since the
+    /// network of an instance may come up late; where nothing answers (QEMU, a board) the program
+    /// then asks rarely (stafeto#1310).
+    pub const fn config_pause_s(tries: u32) -> u32 {
+        // The break: every pause is 2 s, as the program waited before.
+        if cfg!(feature = "break-cwrelay-pause") {
+            return 2;
+        }
+        match tries {
+            0 | 1 => 2,
+            2 => 4,
+            3 => 8,
+            _ => 16,
+        }
+    }
+
     /// The bytes of a request for the batch `number` of `len` bytes.
     pub const fn request(number: u32, len: u32) -> [u8; MESSAGE_LEN] {
         let (n, l) = (number.to_le_bytes(), len.to_le_bytes());
@@ -1422,6 +1439,13 @@ pub mod relay {
         use super::*;
 
         #[test]
+        fn the_pauses_before_the_next_try_for_the_user_data() {
+            let pauses: [u32; 6] = core::array::from_fn(|i| config_pause_s(i as u32 + 1));
+            assert_eq!(pauses, [2, 4, 8, 16, 16, 16]);
+            assert_eq!(config_pause_s(u32::MAX), 16);
+        }
+
+        #[test]
         fn a_request_and_a_reply_read_back_and_other_lengths_are_none() {
             assert_eq!(words(&request(7, 65_536)), Some((7, 65_536)));
             assert_eq!(words(&reply(7, RETRY)), Some((7, 2)));
@@ -1438,6 +1462,8 @@ pub mod relay {
 }
 #[cfg(any(feature = "vpn", test))]
 mod vpn;
+
+pub mod status;
 #[cfg(any(feature = "vpn", test))]
 pub use vpn::*;
 

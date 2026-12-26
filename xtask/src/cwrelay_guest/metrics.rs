@@ -108,6 +108,32 @@ const PAIRS: u32 = 2;
 const LISTENERS: u32 = 2;
 const NOISE: f64 = 2.0;
 
+/// The reports the service has to show what it holds: a walk of its places is behind the report
+/// it is asked by.
+const REPORTS: usize = 4;
+
+/// The listen and established counts of a report.
+type Pair = dyn Fn(&Report) -> Result<(f64, f64), String>;
+
+/// The first of the next `REPORTS` reports whose listen and established counts satisfy `is`,
+/// or the last of them.
+fn first_report(
+    fake: &Fake,
+    run: &mut qemu::Run,
+    pair: &Pair,
+    is: impl Fn(f64, f64) -> bool,
+) -> Result<(Report, f64, f64), String> {
+    let mut left = REPORTS;
+    loop {
+        let report = report_after(fake, run, reports(fake).len())?;
+        let (l, e) = pair(&report)?;
+        left -= 1;
+        if is(l, e) || left == 0 {
+            return Ok((report, l, e));
+        }
+    }
+}
+
 /// The counts of connections against connections of known number over the loopback: `PAIRS`
 /// connections, and `LISTENERS` listeners that no client reaches.
 fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
@@ -141,13 +167,11 @@ fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Res
         "c0",
         WITHIN,
     )?;
-    // The second report from now is made wholly after the connections stand, and the walk that
-    // it asks for is in the third.
-    settled(fake, run)?;
-    let held = settled(fake, run)?;
-    let (l, e) = pair(&held)?;
     // Both ends of each connection are sockets of the service.
     let want = (f64::from(LISTENERS), f64::from(2 * PAIRS));
+    let (held, l, e) = first_report(fake, run, &pair, |l, e| {
+        l - listen == want.0 && (e - established - want.1).abs() <= NOISE
+    })?;
     if l - listen != want.0 || (e - established - want.1).abs() > NOISE {
         return Err(format!(
             "connections: listen {listen} then {l}, established {established} then {e}, {} and {} more expected",
@@ -160,8 +184,9 @@ fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Res
         "c1",
         WITHIN,
     )?;
-    settled(fake, run)?;
-    let (l2, e2) = pair(&settled(fake, run)?)?;
+    let (_, l2, e2) = first_report(fake, run, &pair, |l, e| {
+        l == listen && (e - established).abs() <= NOISE
+    })?;
     if l2 != listen || (e2 - established).abs() > NOISE {
         return Err(format!(
             "connections after the close: listen {l2} ({listen} before), established {e2} ({established} before)"
@@ -256,7 +281,7 @@ fn shape(r: &Report) -> Result<usize, String> {
     let system = r
         .series
         .keys()
-        .filter(|k| !k.starts_with("cwrelay."))
+        .filter(|k| !k.starts_with("cwrelay.") && !k.starts_with("stafeto.service."))
         .count();
     if cpus == 0 || system != want.len() {
         return Err(format!(
@@ -265,6 +290,7 @@ fn shape(r: &Report) -> Result<usize, String> {
             r.series.keys()
         ));
     }
+    services(r, 0.0)?;
     for label in [
         "service.name=stafeto-cwrelay",
         "host.id=i-0123456789abcdef0",
@@ -291,6 +317,63 @@ fn shape(r: &Report) -> Result<usize, String> {
         return Err(format!("a figure is not believable: {:?}", r.series));
     }
     Ok(cpus)
+}
+
+/// The series of `metric` for the service `name` of init's table.
+fn service(metric: &str, name: &str) -> String {
+    format!("{metric}{{stafeto.service.name={name}}}")
+}
+
+const RESTARTS: &str = "stafeto.service.restarts";
+const OVERRUNS: &str = "stafeto.service.budget.overruns";
+
+/// Init's figures of its services: which series there are and that the driver has restarted
+/// `uart` times and no other service has.
+fn services(r: &Report, uart: f64) -> Result<(), String> {
+    for (key, unit) in [(RESTARTS, "{restart}"), (OVERRUNS, "{overrun}")] {
+        let found: Vec<_> = r
+            .series
+            .iter()
+            .filter(|(k, _)| k.starts_with(key))
+            .collect();
+        if found.is_empty()
+            || found
+                .iter()
+                .any(|(_, p)| p.unit != unit || p.kind != "counter" || p.start == 0)
+        {
+            return Err(format!("{key}: {found:?}"));
+        }
+    }
+    for (name, restarts) in [("uart", uart), ("net", 0.0), ("entropy", 0.0), ("rng", 0.0)] {
+        let got = r.value(&service(RESTARTS, name))?;
+        if got != restarts {
+            return Err(format!("{name} restarted {got} times, {restarts} expected"));
+        }
+    }
+    if let Some((key, p)) = r
+        .series
+        .iter()
+        .find(|(k, p)| k.starts_with(RESTARTS) && !k.ends_with("=uart}") && p.value != 0.0)
+    {
+        return Err(format!("{key} counts restarts: {p:?}"));
+    }
+    // `cwrelay` and `pipe` are never restarted, and `netd's overruns are not collected.
+    for key in [
+        service(RESTARTS, "cwrelay"),
+        service(RESTARTS, "pipe"),
+        service(OVERRUNS, "net"),
+    ] {
+        if r.series.contains_key(&key) {
+            return Err(format!("a series that means nothing: {key}"));
+        }
+    }
+    r.value(&service(OVERRUNS, "pipe"))?;
+    Ok(())
+}
+
+/// Init's figures after the driver has been restarted once.
+pub(super) fn restarted(fake: &Fake, run: &mut qemu::Run) -> Result<(), String> {
+    services(&settled(fake, run)?, 1.0)
 }
 
 /// The counters of every report against the one before: the same start, no value lower.
