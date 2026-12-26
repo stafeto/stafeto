@@ -21,7 +21,7 @@ use crate::{
 use std::path::PathBuf;
 
 /// The probe's image; the service is built to stop at a sector of the volume for the crash runs
-/// (`datafs/crash`: the point comes from `STAFETO_DATAFS_CRASH_AT`).
+/// (`datafs/crash`: the host writes the point into the boot image).
 const fn programs(datafs: &'static [&'static str]) -> [ImageProgram; 11] {
     [
         ("init", "init", INIT_STACK_SIZE, &["table-data-posix"]),
@@ -1442,21 +1442,29 @@ pub fn steps_verdict(lines: &[String], cpus: usize) -> Result<String, String> {
 /// not older than the last rename the host saw, and the volume takes a write.
 const POINTS: u64 = 12;
 
+/// The marks that `tests/posix-data/data.c` and the crash build of `datafs` read, and the bytes of
+/// a value after each.
+const ROLE_MARK: &str = "STAFETO-DATA-ROLE=";
+const MIN_MARK: &str = "STAFETO-DATA-MIN=";
+const RENAMED_MARK: &str = "STAFETO-DATA-RENAMED=";
+const CRASH_AT_MARK: &str = "STAFETO-DATAFS-CRASH-AT=";
+const MARK_WIDTH: usize = 16;
+
 /// The disk, the image and the boot of one crash run: the lines up to the cut or to the end.
 fn crash_boot(
     kernel: &crate::Artifacts,
     machine: &qemu::Machine,
     disk: &std::path::Path,
     name: &str,
-    env: &[(&str, &str)],
+    programs: &[ImageProgram],
+    marks: &[(&str, &str)],
     marker: &str,
 ) -> Result<Vec<String>, String> {
-    let programs: &[ImageProgram] = if env.iter().any(|(k, _)| *k == "STAFETO_DATAFS_CRASH_AT") {
-        &PROGRAMS_CRASH
-    } else {
-        &PROGRAMS
-    };
-    let image = write_boot_image_files(name, programs, BOOT_PROFILE, env, Vec::new())?;
+    // One build for every boot: what differs is written into the image (`write_mark`).
+    let image = write_boot_image_files(name, programs, BOOT_PROFILE, &[], Vec::new())?;
+    for (mark, value) in marks {
+        crate::write_mark(&image, mark, value, MARK_WIDTH)?;
+    }
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::store(disk, None));
     let output = run_until(
@@ -1484,10 +1492,8 @@ fn sectors_of_the_sequence(
         machine,
         &disk.0,
         "boot-data-posix-crash.img",
-        &[
-            ("STAFETO_DATA_POSIX_MODE", "crash-run"),
-            ("STAFETO_DATAFS_CRASH_AT", "0"),
-        ],
+        &PROGRAMS_CRASH,
+        &[(ROLE_MARK, "crash-run"), (CRASH_AT_MARK, "0")],
         ENDS,
     )?;
     if !lines
@@ -1572,9 +1578,10 @@ fn crash_point(
         machine,
         &disk.0,
         "boot-data-posix-crash.img",
+        &PROGRAMS_CRASH,
         &[
-            ("STAFETO_DATA_POSIX_MODE", "crash-run"),
-            ("STAFETO_DATAFS_CRASH_AT", &point.to_string()),
+            (ROLE_MARK, "crash-run"),
+            (CRASH_AT_MARK, &point.to_string()),
         ],
         &marker,
     )?;
@@ -1590,10 +1597,11 @@ fn crash_point(
         machine,
         &disk.0,
         "boot-data-posix-verify.img",
+        &PROGRAMS,
         &[
-            ("STAFETO_DATA_POSIX_MODE", "verify-run"),
-            ("STAFETO_DATA_POSIX_MIN", &synced.to_string()),
-            ("STAFETO_DATA_POSIX_RENAMED", &renamed.to_string()),
+            (ROLE_MARK, "verify-run"),
+            (MIN_MARK, &synced.to_string()),
+            (RENAMED_MARK, &renamed.to_string()),
         ],
         ENDS,
     )?;

@@ -336,7 +336,13 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
   windows counts as one more; among equals the CPU after the last choice wins,
-  so images made in a row go to different CPUs. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
+  so images made in a row go to different CPUs. With more than two CPUs to
+  choose from, CPU 0 is the last among equals (`BOOT_CPU` in
+  `services/process/src/placing.rs`): the boot CPU takes every shared interrupt
+  and the first netd instance, is often asleep while processes are made, and a
+  worker that landed there ran below the network service. It is taken when it
+  is less busy than every other, which marks of images made in the same moment
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
   record, so it costs the same with a hundred processes (`process-steps`
   places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
   the mask does not allow that, on the lowest CPU it names.

@@ -409,7 +409,7 @@ why = "the records `BootLog::peek` copies for object_info LOG of abi::LOG_BOOT: 
 
 [[loop]]
 function = "kernel::log::boot_add"
-key = "500221f8994d2b5da73279a1fedbc7fc"
+key = "36999775d7b62c35c9e362a6f36d0276"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kcore/src/log.rs:668 kernel/src/log.rs:327 | add:0x1;add:0x1;add:0x10;add:0x10;add:0x10;add:0x10;add:0x5;add:0xb;call:memcpy;call:memcpy;call:memcpy;call:memcpy;cmp:0x40;cmp:0x80;guard:subs:0x5"
 basis = "reason"
 bound = 2
@@ -561,7 +561,7 @@ why = "walks the levels 1-63 that have timers"
 
 [[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::destroy"
-key = "f1f278d862d36dffdd35c4870f6476c9"
+key = "ffe5de36fa2d0faf1600c856aeefdcfa"
 review = "kernel/src/mm/aspace.rs:609 kernel/src/mm/aspace.rs:526 | call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;call:<kernel::mm::aspace::SpaceRelease>::collect;cmp:0x1;cmp:0x1;cmp:0xfff;guard:cmp:0x1;guard:tbz:0x0;sub:0x1;sub:12"
 basis = "reason"
 bound = 4
@@ -801,7 +801,7 @@ why = "polls the register that says the write is done: the write is done at the 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "f1a297d1c8b845af6f458dbcd9f9d507"
+key = "67a484b027dfc4555887ef6489bb09e6"
 review = "kernel/src/console.rs:336 kernel/src/console.rs:312 | cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5"
 basis = "reason"
 bound = 64
@@ -809,7 +809,7 @@ why = "debug_write takes at most 64 bytes (eight words of x2-x9); a longer text 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "c689a040cf88994e07017d15fa34c958"
+key = "558017856809dc0fac892196e2a6be19"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:338 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -817,7 +817,7 @@ why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-key = "c689a040cf88994e07017d15fa34c958:2"
+key = "558017856809dc0fac892196e2a6be19:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:138 kernel/src/console.rs:146 kernel/src/console.rs:166 kernel/src/console.rs:283 kernel/src/console.rs:340 kernel/src/console.rs:312 | guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5"
 basis = "reason"
 bound = 1
@@ -1256,7 +1256,7 @@ why = "the 64 cache lines of one page"
 
 [[loop]]
 function = "kernel::timer::post_fired"
-key = "d360d80eeebae14762638b8edc0da01e"
+key = "99084e8da8911aa84c7a189b7070a25a"
 review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/timer.rs:620 | add:0x1;add:0x3c8;add:0x3c8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x8;add:0x8;add:0x8;add:4;add:4;call:<kcore::budget::Server>::replenish;call:<kcore::budget::Server>::take_loan;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:kernel::channel::message::lift_servers;call:kernel::channel::message::raise;call:kernel::channel::source::post;call:kernel::channel::source::post;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x2;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x20;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x8;sub:0x2;sub:0x70;tbnz:0x0;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0"
 basis = "FIRE_PORTION"
 bound = 4
@@ -1336,7 +1336,7 @@ why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for 
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "cf80563f6960e3a97eb156b10f95b3e8"
+key = "4090d8cd0fac3f7b91bf099f88e0ce9d"
 review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:873 kernel/src/process/teardown.rs:466 kernel/src/cleanup.rs:389 | add:0x8;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;cmp:0x30;cmp:0xfff;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;sub:0x1;sub:0x1;sub:12"
 basis = "FRAMES_PER_SECTION + 1"
 bound = 7
@@ -1414,7 +1414,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-key = "fc3141a7c1c9844d82093f2fe2ac5a50"
+key = "390ed995e450e7832bf99d5709cfb5b4"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/arch/its.rs:1004 | add:0x1;add:0x1;add:0x90;cmp:0x20;tbnz:0x7"
 basis = "POLLS + 1"
 bound = 33
@@ -1646,7 +1646,7 @@ why = "a loop of the release of a list of pages (pagelist.rs:227): FRAMES_PER_SE
 
 [[loop]]
 function = "kernel::memory::place"
-key = "2e2a9f70457c40691768eb04fff4f12b"
+key = "8068bc14c35c6ac250855ee6117192ca"
 review = "kcore/src/quota.rs:53 kernel/src/mm/phys.rs:200 kernel/src/memory.rs:839 | add:0x1;add:12;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmn:0x1;cmn:12;cmp:0x5;cmp:0x8;guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;init:add:0x1, lsl #12;init:add:3;post:stp:#0x10;post:str:#0x8;sub:0x1;subs:0x2;tbnz:0x0;tbnz:0x4;tbz:0x0;tst:0x8"
 basis = "reason"
 bound = 3
@@ -1782,7 +1782,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "0ef53cf5bd0f593daf5a81702970f9f0"
+key = "2ebcbb44ef2c7b5f3a8ddc2222f19dff"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1975,7 +1975,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "131cab34247d0b46634acab345a0431c"
+key = "95db4feddc9b9e11b51a573dfac6ea3a"
 review = "core/src/sync/atomic.rs:0 core/src/sync/atomic.rs:1037 kernel/src/console.rs:113 kernel/src/console.rs:126 kernel/src/console.rs:308 | guard:adds:4;init:movk:0xcccd"
 source = "kernel/src/console.rs:126"
 path = "DebugWrite (28)"
@@ -1983,7 +1983,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "a79495a49a290899e47aa9d9ca89ad7a"
+key = "70938263d53a92e99e9d02e39d6985d4"
 review = "kernel/src/console.rs:328 kernel/src/console.rs:312 | adds:4;adds:4;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0xa;guard:cmp:0x1;post:ldrb:#0x1;tbnz:0x5;tbnz:0x5;tbz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:328"
 path = "DebugWrite (28)"
@@ -1991,7 +1991,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "b8b9bd8a3e5909b2729e86d4e0835ab1"
+key = "b507b02033f85ae1729366ebe6a480c0"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:330 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:330"
 path = "DebugWrite (28)"
@@ -1999,7 +1999,7 @@ obj = "yes"
 
 [[open]]
 function = "kernel::console::write_bytes"
-key = "b8b9bd8a3e5909b2729e86d4e0835ab1:2"
+key = "b507b02033f85ae1729366ebe6a480c0:2"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/console.rs:171 kernel/src/console.rs:189 kernel/src/console.rs:295 kcore/src/console.rs:36 kernel/src/console.rs:295 kernel/src/console.rs:332 kernel/src/console.rs:312 | cmp:0x1;guard:adds:4;guard:cmp:0x1;guard:cmp:0xa;tbnz:0x5;tbz:0x5"
 source = "kernel/src/console.rs:332"
 path = "DebugWrite (28)"
