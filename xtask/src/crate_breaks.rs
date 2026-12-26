@@ -370,6 +370,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "meta::tests::mistakes_in_optional_lines_are_refused",
         "?size 1\n: Ok(Meta {",
     ),
+    // pkgd
+    (
+        "pkgd/break-record-moved",
+        "format_pins_tests::the_bytes_of_each_format_are_the_pinned_ones",
+        "the table of the store moved",
+    ),
     // vpn-userdata
     (
         "vpn-userdata/break-duplicate-key",
