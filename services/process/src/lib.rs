@@ -18,6 +18,7 @@ pub mod debug;
 #[cfg(feature = "image-probe")]
 pub mod image_probe;
 pub mod images;
+pub mod listing;
 pub mod loaders;
 pub mod placing;
 pub mod queue;

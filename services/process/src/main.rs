@@ -27,6 +27,7 @@ use core::sync::atomic::Ordering;
 #[cfg(feature = "image-probe")]
 use posix_process_service::image_probe::{self, Terminal};
 use posix_process_service::images::{self, Images};
+use posix_process_service::listing;
 use posix_process_service::loaders::{self, LOADERS, Loaders, Stage};
 use posix_process_service::placing::{self, Crowd};
 use posix_process_service::queue::Queue;
@@ -4197,19 +4198,28 @@ impl Processes {
 
     /// List (`ps`): the first live record of the window of `LIST_WINDOW`
     /// records from the cursor, and the cursor after it (or after the
-    /// window, with `0` for no record). O(LIST_WINDOW).
-    fn list(&mut self, r: &mut Request<'_>, mut body: proto_wire::Reader<'_>) -> Answer {
+    /// window, with `0` for no record). The times are as the caller, the
+    /// record `index`, reads them (`listing`). O(LIST_WINDOW).
+    fn list(
+        &mut self,
+        index: usize,
+        r: &mut Request<'_>,
+        mut body: proto_wire::Reader<'_>,
+    ) -> Answer {
         let (Ok(cursor), Ok(())) = (body.u32(), body.finish()) else {
             return Answer::Status(Status::BadSize);
         };
         let cursor = cursor as usize;
+        let caller = self.records.get(index).expect("the caller").credentials;
+        let scale = rt::time::scale();
+        let ended = listing::ended_ticks(caller, self.retired_ticks, scale);
         if cursor >= RECORDS {
             let w = r.reply();
             return if w
                 .u32(0)
                 .and_then(|()| w.u32(proto_process::LIST_END))
                 .and_then(|()| w.u32(0))
-                .and_then(|()| pool(self.retired_ticks).write(w))
+                .and_then(|()| pool(ended).write(w))
                 .is_ok()
             {
                 Answer::Reply(Outgoing::new())
@@ -4271,10 +4281,15 @@ impl Processes {
                                 record.cpus,
                             ),
                             nice: i32::from(record.nice),
-                            ticks: record
-                                .carried_ticks
-                                .saturating_add(sys::process_time(&record.process).unwrap_or(0))
-                                .saturating_sub(record.base_ticks),
+                            ticks: listing::process_ticks(
+                                caller,
+                                record.credentials,
+                                record
+                                    .carried_ticks
+                                    .saturating_add(sys::process_time(&record.process).unwrap_or(0))
+                                    .saturating_sub(record.base_ticks),
+                                scale,
+                            ),
                             memory: sys::process_memory(&record.process).map_or(0, |m| m.used),
                             threads: self.pages.page(i).map_or(0, |page| {
                                 page.threads.load(core::sync::atomic::Ordering::Acquire)
@@ -4285,7 +4300,7 @@ impl Processes {
                     })
                 }
             })
-            .and_then(|()| pool(self.retired_ticks).write(w));
+            .and_then(|()| pool(ended).write(w));
         if ok.is_err() {
             return Answer::Status(Status::BadSize);
         }
@@ -5358,7 +5373,7 @@ impl Service<0> for Processes {
                 snapshot(r, self.records.get(index).expect("query process"));
                 Answer::Reply(Outgoing::new())
             }
-            n if n == Method::List as u16 => self.list(r, body),
+            n if n == Method::List as u16 => self.list(index, r, body),
             n if n == Method::GetLimit as u16 => {
                 let (Ok(resource), Ok(())) = (body.u32(), body.finish()) else {
                     return Answer::Status(Status::BadSize);
