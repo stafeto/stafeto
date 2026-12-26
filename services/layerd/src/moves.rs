@@ -10,9 +10,9 @@ use crate::data::Data;
 use layerd::volume::{BATCH_BYTES, Bulk, CELL, R, Volume};
 use proto_data as p;
 use proto_wire::Status;
-use rt::Handle;
 use rt::fs::Files;
-use rt::handle::Memory;
+use rt::handle::{Channel, Memory, Timer};
+use rt::{Handle, sys};
 
 /// The calls of a thread: the sessions, the window, and the two cells of the window.
 pub struct Moves {
@@ -22,6 +22,9 @@ pub struct Moves {
     memory: Handle<Memory>,
     /// Where the window is mapped.
     window: usize,
+    /// The channel of the thread and a timer of it, which `pause` waits with (None: the thread
+    /// makes no pause).
+    pauses: Option<(u64, Handle<Timer>)>,
 }
 
 impl Moves {
@@ -29,6 +32,11 @@ impl Moves {
     /// or comes back with the status (the write of COMPOSITION of the worker).
     pub fn walk_waits(&mut self, wait: bool) {
         Volume::walk_waits(&mut self.data, wait);
+    }
+
+    /// The thread pauses on `channel`, its own, with `timer`, which notifies it.
+    pub fn pause_on(&mut self, channel: u64, timer: Handle<Timer>) {
+        self.pauses = Some((channel, timer));
     }
 
     /// The calls from the raw handles a thread's `start` left: the RAM file service session, the
@@ -40,6 +48,7 @@ impl Moves {
             data: Data::new(Handle::from_raw(abi::Handle(data))),
             memory: Handle::from_raw(abi::Handle(memory)),
             window,
+            pauses: None,
         }
     }
 
@@ -144,6 +153,24 @@ impl Bulk for Moves {
 
     fn write(&mut self, handle: u32, bytes: &[u8]) -> R<usize> {
         self.data.write(handle, bytes)
+    }
+
+    fn pause(&mut self, ms: u64) {
+        let Some((channel, timer)) = &self.pauses else {
+            return;
+        };
+        let channel = Handle::<Channel>::borrowed(abi::Handle(*channel));
+        let due = sys::clock_now().unwrap_or(0) + ms * 1_000_000;
+        if sys::timer_set(timer, due).is_err() {
+            return;
+        }
+        // A kick of the loop that comes meanwhile is not lost: the thread looks at the orders before
+        // it waits again.
+        while sys::clock_now().unwrap_or(due) < due {
+            if sys::receive(&channel).is_err() {
+                break;
+            }
+        }
     }
 
     fn writers(&mut self, path: &[u8]) -> R<u32> {

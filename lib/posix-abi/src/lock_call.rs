@@ -188,16 +188,19 @@ pub(crate) fn operation(fd: u32, input: crate::lock_fields::Input) -> Result<Loc
     let mut named = None;
     loop {
         let turn = (|| {
-            let _entries = rt::upcall::defer_entries().map_err(|_| EIO)?;
             // The turn is one section of the layer: a stop of a fork or an
             // exec waits for its end, so the thread takes no lock of the
             // layer while the memory is copied, however late the reply
             // comes (#1359). Deliberate breakage `break-fork-lock-call`: no
-            // section.
+            // section. The section opens before the deferral, so that the
+            // deferral ends first: a signal that waited for the end of the
+            // section is delivered with the entries open in the kernel, and
+            // a handler that leaves by a jump keeps none of them deferred.
             let _section = (!cfg!(feature = "break-fork-lock-call")).then(|| {
                 posix_sync::enter();
                 crate::relibc::Critical
             });
+            let _entries = rt::upcall::defer_entries().map_err(|_| EIO)?;
             let (description, transport) = match named.filter(|_| input.command.described()) {
                 None => crate::shared::with_fd(fd, |files| {
                     let description = files.lock_begins(fd).map_err(crate::error)?;

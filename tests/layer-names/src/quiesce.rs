@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The probe of a ROLLBACK that meets steady writes (stafeto#853; `layer-names quiesce`, and a check
-//! of `cargo xtask layer-steps`). A layer is frozen, then `WRITERS` threads, each with a session of
+//! The probe of a ROLLBACK and a FREEZE that meet steady writes (stafeto#853, stafeto#1404;
+//! `layer-names quiesce`, and a check of `cargo xtask layer-steps`). A layer is frozen, then `WRITERS` threads, each with a session of
 //! its own, make a file, rename it and remove it in a loop and count the answers STARTING they
 //! meet. While they run, a session of the probe sends ROLLBACK to the layer just frozen. The
 //! service holds no new job once that order waits for the jobs in flight alone (`quiescing`), so
 //! the order starts, and the probe requires READY within `READY_WITHIN_NS` of guest time and then
 //! requires the writers to go on: the count of their operations grows after READY. The service
-//! prints `a rollback holds new jobs` when it met jobs, which the host reads.
+//! prints `a rollback holds new jobs` when it met jobs, which the host reads. Then a FREEZE goes the
+//! same way beside the same writers: it must be READY within the same bound, the writers go on, and
+//! the host reads `a freeze holds new jobs`.
 //!
 //! No wait here has a fixed length that decides the result: the probe polls counters and TAKE and
 //! ends each wait by a bound of guest time.
@@ -97,14 +99,15 @@ impl Path {
     }
 }
 
-/// What a step of a writer answered, with STARTING asked again: the status, or None when the probe
+/// What a step of a writer answered, with STARTING and COPYING asked again: the status, or None when the probe
 /// stopped the writers.
 fn until_taken(mut step: impl FnMut() -> u32) -> Option<u32> {
     // The pause doubles from a millisecond to 32 ms, as the clients of the layered root do.
     let mut micros = 1_000;
     loop {
         let status = step();
-        if status != l::STARTING && status != l::BUILDING {
+        // COPYING: after the FREEZE a file of the frozen layer is copied up for its change.
+        if status != l::STARTING && status != l::BUILDING && status != proto_fs::COPYING {
             return Some(status);
         }
         STARTING.fetch_add(1, Relaxed);
@@ -236,6 +239,16 @@ enum Taken {
     Refused(u32),
 }
 
+fn send_freeze(session: &Handle<Channel>) -> Result<u64, &'static str> {
+    let mut w = Writer::new();
+    l::write_freeze(b"quiesce-writes", &mut w).map_err(|_| "the request")?;
+    let answer = call(session, w.as_bytes(), rt::handle::Outgoing::new()).ok_or("no answer")?;
+    match (answer.status(), long::Reply::read(answer.all())) {
+        (0, Ok(long::Reply::Wait(key))) => Ok(key),
+        _ => Err("the freeze beside the writers was not taken"),
+    }
+}
+
 /// TAKE until the operation `key` ends. The wait has a bound of `READY_WITHIN_NS` from `began`; after
 /// it the writers are stopped, so that the order that waits for them can start, and the wait goes on
 /// to the end: the result is Err (too late), and the service is quiet when the probe returns.
@@ -265,7 +278,7 @@ fn take_until(session: &Handle<Channel>, key: u64, began: u64) -> Result<Taken, 
             STOP.store(true, Relaxed);
         }
         if up > READY_WITHIN_NS + LAST_CHANCE_NS {
-            return Err("the rollback did not end");
+            return Err("the order did not end");
         }
         pause();
     }
@@ -371,6 +384,21 @@ fn drive(target: u32, started: usize) -> Result<(), &'static str> {
     let at = OPS.load(Relaxed);
     if !wait_for(READY_WITHIN_NS, || OPS.load(Relaxed) >= at + MORE_OPS) {
         return Err("the writers made no progress after the rollback");
+    }
+    let began = now_ns();
+    let key = send_freeze(&order)?;
+    match take_until(&order, key, began)? {
+        Taken::Ready => {}
+        Taken::Refused(_) => return Err("the freeze beside the writers was refused"),
+    }
+    say(format_args!(
+        "quiesce: the freeze was READY after {} ms of guest time, {} operations made",
+        (now_ns() - began) / 1_000_000,
+        OPS.load(Relaxed)
+    ));
+    let at = OPS.load(Relaxed);
+    if !wait_for(READY_WITHIN_NS, || OPS.load(Relaxed) >= at + MORE_OPS) {
+        return Err("the writers made no progress after the freeze");
     }
     Ok(())
 }
