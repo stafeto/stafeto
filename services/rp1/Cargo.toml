@@ -39,4 +39,5 @@ bench = false
 abi = { path = "../../lib/abi" }
 gem = { path = "../../lib/gem" }
 proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt" }

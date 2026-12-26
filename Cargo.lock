@@ -2192,6 +2192,7 @@ dependencies = [
  "abi",
  "gem",
  "proto-init",
+ "proto-wire",
  "rt",
 ]
 
