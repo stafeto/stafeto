@@ -19,6 +19,7 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use cpu::{CpuBlock, MAX_CPUS, UP};
 use kboot::bootinfo::MPIDR_AFFINITY;
+use kcore::cpus::Progress;
 use kcore::gic::{Ack, SGI_CMD, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG};
 use kcore::layout::image_pa;
 
@@ -368,14 +369,20 @@ pub fn sgi_probe() {
         gic::send_sgi(to, SGI_GO);
     }
     ping_all(0, cpus);
-    let limit = timer::now() + WAIT_SECONDS * timer::frequency();
+    // The pairs grow with the square of the CPUs: the limit is on the wait
+    // for one more pong.
+    let mut progress = Progress::new(timer::now());
     loop {
         crate::interrupt::poll();
         let missing = (0..cpus)
             .flat_map(|to| (0..cpus).map(move |from| (to, from)))
             .find(|&(to, from)| to != from && GOT_PONG.at(to, from).load(Ordering::Relaxed) == 0);
         let Some((to, from)) = missing else { break };
-        if timer::now() > limit {
+        let got = (0..cpus)
+            .flat_map(|to| (0..cpus).map(move |from| (to, from)))
+            .filter(|&(to, from)| GOT_PONG.at(to, from).load(Ordering::Relaxed) != 0)
+            .count();
+        if progress.stalled(got, timer::now(), WAIT_SECONDS * timer::frequency()) {
             ::core::panic!("SGI probe: the ping of CPU {to} to CPU {from} got no pong");
         }
     }

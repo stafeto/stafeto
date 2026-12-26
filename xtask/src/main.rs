@@ -2372,6 +2372,13 @@ enum Variant {
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
     TestReclaimSpaces,
+    /// The kernel tests with the redistributor window of 8 CPUs
+    /// (`break-redist-window`).
+    TestRedistWindow,
+    /// The kernel tests with a walk over a set of CPUs that drops the highest
+    /// one (`break-cpu-top-bit`).
+    TestCpuTopBit,
+    TestWaitTopBitEl0,
     /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
     /// CPU 3; the guard page of the other CPUs' stacks is mapped
     /// (`smp_stacks`).
@@ -2794,7 +2801,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 225] = [
+    const ALL: [Variant; 228] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2822,6 +2829,9 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
+        Variant::TestRedistWindow,
+        Variant::TestCpuTopBit,
+        Variant::TestWaitTopBitEl0,
         Variant::CpuOverflowProbe,
         Variant::CpuGuardProbe,
         Variant::CpuGuardName,
@@ -3055,6 +3065,9 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
+            Variant::TestRedistWindow => Some("ktest,break-redist-window"),
+            Variant::TestCpuTopBit => Some("ktest,break-cpu-top-bit"),
+            Variant::TestWaitTopBitEl0 => Some("ktest,el0-half,break-wait-top-bit"),
             Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
             Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
             Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
@@ -3282,6 +3295,9 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
+            Variant::TestRedistWindow => "stafeto-ktest-redist-window",
+            Variant::TestCpuTopBit => "stafeto-ktest-cpu-top-bit",
+            Variant::TestWaitTopBitEl0 => "stafeto-ktest-wait-top-bit-el0",
             Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
             Variant::CpuGuardProbe => "stafeto-cpu-guard",
             Variant::CpuGuardName => "stafeto-cpu-guard-name",
@@ -4298,6 +4314,7 @@ fn main() {
         Some("smp-probe") => smp_probes(args.get(1)),
         Some("s5x-hvf") => s5x_last_step(),
         Some("smp-left-out") => smp_left_out(),
+        Some("smp-32") => smp_32(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
         Some("smp-console") => smp_console(),
@@ -15544,7 +15561,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             smp_boot(&qemu::VIRT_EL2_V3, GIC_V3_LINE)
         }),
         job("smp 4 CPU_ON refused", smp_cpu_on),
-        job("smp 10 CPUs", smp_left_out),
+        job("smp 40 CPUs", smp_left_out),
+        job("smp 32 CPUs", smp_32),
         job("its int", its_int),
         job("its drop", its_drop),
         job("its lpis", its_lpis),
@@ -18693,24 +18711,90 @@ fn smp_test_breaks() -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask smp-left-out`: a machine with two CPUs more than the kernel
-/// takes (GICv3, 10 CPUs): the boot says that two are left out, the eight
+/// `cargo xtask smp-left-out`: a machine with eight CPUs more than the kernel
+/// takes (GICv3, 40 CPUs): the boot says that eight are left out, the 32
 /// report, and the shell connects.
 fn smp_left_out() -> Result<(), String> {
     let a = build(Variant::Normal)?;
     let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", "10"]);
+    cmd.args(["-smp", "40"]);
     cmd.args(qemu::HEADLESS);
     let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
     qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
     let has = |p: &str| o.lines.iter().any(|l| l.starts_with(p));
-    if !has("smp        2 CPUs left out, past the count the kernel and its GIC take") {
-        return Err("the boot did not say that two CPUs were left out".into());
+    if !has("smp        8 CPUs left out, past the count the kernel and its GIC take") {
+        return Err("the boot did not say that eight CPUs were left out".into());
     }
-    if !has("cpu 7      MPIDR ") || has("cpu 8      MPIDR ") {
-        return Err("the boot report does not stop at CPU 7".into());
+    if !has("cpu 31      MPIDR ") || has("cpu 32      MPIDR ") {
+        return Err("the boot report does not stop at CPU 31".into());
     }
-    println!("smp boot with 10 CPUs: eight up, two left out, ok");
+    println!("smp boot with 40 CPUs: 32 up, eight left out, ok");
+    Ok(())
+}
+
+/// The CPUs of `smp-32`: all the kernel takes.
+const ALL_CPUS_RUN: usize = 32;
+
+/// The kernel tests of `variant` on every CPU the kernel takes (GICv3): the
+/// boot reaches them all, and every pair of them exchanges an SGI.
+fn run_on_all_cpus(half: Variant, stop: Option<&str>) -> Result<qemu::Outcome, String> {
+    let a = build(half)?;
+    let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &ALL_CPUS_RUN.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    // Every CPU is a thread of the host: the run takes several times as long
+    // as one CPU.
+    run_until(cmd, TEST_TIMEOUT * 4, stop, &a.elf)
+}
+
+fn verdict_on_all_cpus(o: &qemu::Outcome) -> Result<(), String> {
+    let r = qemu::parse_report(&o.lines);
+    qemu::counted_verdict(o, &r, None)?;
+    let pairs = ALL_CPUS_RUN * (ALL_CPUS_RUN - 1);
+    qemu::expect_line(
+        o,
+        &format!("sgi        {ALL_CPUS_RUN} CPUs, all {pairs} pairs: ping and pong ok"),
+    )?;
+    Ok(())
+}
+
+fn smp_32() -> Result<(), String> {
+    for half in std::iter::once(Variant::Test).chain(Variant::Test.el0_half()) {
+        verdict_on_all_cpus(&run_on_all_cpus(half, None)?)?;
+    }
+    println!("smp-32: the kernel tests pass on 32 CPUs");
+    // Each break is caught by the check that is there for it, failing in its
+    // own words; the run ends at that line. A run that hangs or dies before
+    // it does not count.
+    for (half, what, failure) in [
+        (
+            Variant::TestRedistWindow,
+            "a redistributor window of 8 CPUs",
+            "TEST other_cpus_have_stacks_only_when_present FAIL not one stack to each other CPU",
+        ),
+        (
+            Variant::TestCpuTopBit,
+            "a walk that drops the highest CPU",
+            "TEST a_request_that_queues_lifts_a_demoted_server_of_another_cpu FAIL \
+             a request at 40 that queued did not lift the server of another CPU",
+        ),
+        (
+            Variant::TestWaitTopBitEl0,
+            "a wait that never rings the highest CPU",
+            "TEST a_wait_for_the_highest_cpu_alone_is_reached FAIL \
+             the highest CPU alone did not pass a wait that named it",
+        ),
+    ] {
+        let o = run_on_all_cpus(half, Some(failure))?;
+        if half == Variant::TestRedistWindow {
+            qemu::expect_line(
+                &o,
+                "smp        16 CPUs left out, with no redistributor frame",
+            )?;
+        }
+        qemu::expect_line(&o, failure).map_err(|why| format!("{what} was not caught: {why}"))?;
+        println!("smp-32: {what} is caught: {failure}");
+    }
     Ok(())
 }
 

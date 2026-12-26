@@ -43,6 +43,8 @@ break-model-skip = []
 break-model-early-ring = []
 break-model-full = []
 break-model-repost = []
+# A walk over a set of CPUs drops the highest one.
+break-cpu-top-bit = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []
