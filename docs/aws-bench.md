@@ -121,6 +121,8 @@ Three machines of one type (`c6g.medium`, one vCPU, no credits and so no credit 
 | Linux server | Amazon Linux 2023, nginx from its repository, one worker for each CPU, `access_log off`, `sendfile off` | serves the bytes it fetched from the stafeto server, so the two serve one file by its SHA-256 |
 | client | Amazon Linux 2023 | runs the whole measurement from its user data |
 
+With `--type t4g.small` (or another t4g) the machines are launched with no placement group, which takes no burstable type; the distance between them is then whatever the availability zone gives.
+
 The group of the session lets its members talk to each other on every port and lets the Linux server and the client out on TCP 80 and 443 and UDP 53, to install packages; nothing comes in from outside. The stafeto server has no way out. The client reaches the servers by SSH with the key pair of the session (its private key is in the user data of the client, and `clean` removes the file) to read their CPU, and returns every result on its serial console as a record of `cargo xtask aws neighbour`, so no port is open to the Mac.
 
 The Linux server is the distribution's nginx with one worker for each CPU and the other settings of `tools/nginx/nginx.conf`, the file of the stafeto image (`sendfile off`, `tcp_nodelay on`, `keepalive_timeout 65`, `keepalive_requests 100000000`, `output_buffers 2 32k`, the same file cache); the nginx of the stafeto image is another build, and the report lists the settings and the version the Linux server has. Only the bodies of the two pages are compared by SHA-256: the headers differ (`Server`, `Date`, `ETag`, `Last-Modified`), so a few bytes of every answer differ.

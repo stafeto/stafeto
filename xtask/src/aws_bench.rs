@@ -1001,8 +1001,14 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
     let _ = writeln!(o, "# AWS bench, {}\n", meta.date);
     let _ = writeln!(
         o,
-        "Machines: three {} in {}, one subnet, one cluster placement group: the client, the stafeto server and the Linux server.",
-        meta.machine, meta.region
+        "Machines: three {} in {}, one subnet{}: the client, the stafeto server and the Linux server.",
+        meta.machine,
+        meta.region,
+        if meta.machine.starts_with("t4g") {
+            ""
+        } else {
+            ", one cluster placement group"
+        }
     );
     if let Some(n) = meta.cores {
         let _ = writeln!(
@@ -1806,7 +1812,13 @@ fn run_pair(
         let key = try_key(&s)?;
         let group = pair_group(&s, true)?;
         assert_pair(&group, true)?;
-        let pg = placement_group(&s)?;
+        // A cluster placement group takes no burstable type (run-instances refuses a
+        // t4g.small in one), so the machines of a t4g server run without a group.
+        let pg = if ty.starts_with("t4g") {
+            None
+        } else {
+            Some(placement_group(&s)?)
+        };
         let cidr = subnet_cidr()?;
         let (client_ip, stafeto_ip, linux_ip) = (
             host_in(&cidr, 200)?,
@@ -1882,7 +1894,7 @@ fn run_pair(
                             private_ip: Some(ip),
                             key_name: key,
                             expires: Some(&expires),
-                            placement: Some(&pg),
+                            placement: pg.as_deref(),
                             iam_profile: None,
                         },
                         cores,
