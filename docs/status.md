@@ -441,9 +441,12 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   with `EPERM` (#1143), and hard links are refused too (#1174).
 - Near its quota, a touch of a page on one CPU while `mem_commit` runs over it
   on another can end in SIGBUS (#1159).
-- `nginx-fast`: in runs on 4 CPUs of a c6g.xlarge (26 December 2026) some
-  requests waited about 100 ms (#1473); HTTP/2 with many streams can stop, and
-  as a proxy to 127.0.0.1 it can hang (#790).
+- `nginx-fast`: at 200,000 requests a second with a 4.4 KB page on a
+  c6g.xlarge (26 December 2026; about 7.5 Gbit/s, above the network baseline
+  of 1.25 Gbit/s), up to 97 answers in a million in one boot took about 245 ms
+  because a segment was lost and sent again; seen on EC2 only above the
+  network baseline so far, cause unknown (#1473). HTTP/2 with many streams can
+  stop, and as a proxy to 127.0.0.1 it can hang (#790).
 - `fork` copies everything the layer maps, with no copy on write (about
   70 us a MiB on HVF, from the note of 3 October 2026, Mac model not
   recorded); mappings made past the
