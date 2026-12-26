@@ -12,7 +12,7 @@ inputs:
     description: Build swtpm and libtpms (pinned, from source, cached) for the probes that boot a software TPM (`efi identity`). Ubuntu 24.04 has swtpm 0.7.3, whose swtpm_setup has no `--profile`.
     default: "false"
   gdb:
-    description: Install gdb-multiarch for the probe of the debugger (`debug-probe`).
+    description: Install gdb-multiarch for the probe of the debugger (`debug-probe`, `debug-serial`).
     default: "false"
 
 runs:

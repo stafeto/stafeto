@@ -1044,6 +1044,32 @@ fn host_breaks_rest() -> Result<(), String> {
         "assertion `left == right` failed",
     )?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
+    // The layer service (stafeto#1404): the FREEZE holds new jobs, the one that waits for copies is
+    // given up in time, and FREEZE asks the data service again while a short write closes.
+    for (feature, test, words) in [
+        (
+            "break-layerd-freeze-admits",
+            "queue::tests::a_freeze_held_up_by_writers_quiesces",
+            "assertion failed: quiescing(Some(&freeze), &jobs_only())",
+        ),
+        (
+            "break-layerd-freeze-patient",
+            "queue::tests::a_freeze_that_waits_ten_seconds_for_copies_is_given_up",
+            "assertion failed: p.spent(&freeze, &copying",
+        ),
+        (
+            "break-layerd-writers-at-once",
+            "commit::tests::a_freeze_waits_for_a_short_write_to_close",
+            "1320",
+        ),
+    ] {
+        crate::caught::host_break(
+            &["-p", "layerd", "--lib", "--features", feature],
+            test,
+            words,
+        )?;
+        println!("budget-breaks: {feature} fails the host test {test}");
+    }
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).

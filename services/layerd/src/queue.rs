@@ -157,21 +157,26 @@ pub struct Held {
     pub building: bool,
 }
 
-/// Whether the head of the queue is a ROLLBACK or a REMOVE that nothing but jobs and copies up
-/// blocks: no other order, seal, check, write of COMPOSITION, reaping or index build is in the way.
-/// While this holds no NEW copy up starts (`Core::copies_held`: a change that needs one is answered
-/// STARTING with the cause `order`), and the copies in work end by themselves. Behind another order,
-/// a seal, a check, a write of COMPOSITION, the reaper or a build of the index nothing is held,
-/// since those end by themselves and the programs have no reason to be kept out.
-pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
-    matches!(head, Some(Order::Rollback(_) | Order::Remove(_)))
-        && !held.layer_op
+/// Whether nothing but jobs and copies up is in the way of the head of the queue: no other order,
+/// seal, check, write of COMPOSITION, reaping or index build. Behind any of those nothing is held,
+/// since they end by themselves and the programs have no reason to be kept out.
+fn jobs_and_copies_alone(held: &Held) -> bool {
+    !held.layer_op
         && !held.freeze_op
         && !held.check_op
         && !held.composition
         && !held.sealing
         && !held.reaping
         && !held.building
+}
+
+/// Whether the head of the queue is a ROLLBACK or a REMOVE that nothing but jobs and copies up
+/// blocks. While this holds no NEW copy up starts (`Core::copies_held`: a change that needs one is
+/// answered STARTING with the cause `order`), and the copies in work end by themselves. A FREEZE
+/// holds no copy: a program refused a copy meets EIO after 6.2 s, and a snapshot of a running
+/// machine must leave its programs alone.
+pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
+    matches!(head, Some(Order::Rollback(_) | Order::Remove(_))) && jobs_and_copies_alone(held)
 }
 
 /// The `check_op` flag of `Held`: a check is in work, whoever asked for it. A queued order waits for
@@ -185,15 +190,65 @@ pub fn check_held(session_check: bool, check_in_work: bool) -> bool {
     session_check || check_in_work
 }
 
-/// Whether the service holds new jobs: `holds_copies` and no copy up in work, so the wait is the
-/// drain of the jobs in flight alone (at most `jobs::JOBS`, each of bounded steps). The hold does
-/// not end when the last job does: it lasts until the order starts (`layer_op` is set) or leaves
-/// the head, so a request that was waiting in the channel when the drain ended is not admitted
-/// ahead of the start. An order whose turn comes with no jobs holds new jobs for the one step (kind
-/// 65) that starts it. A copy up in work is not waited for with the jobs held out: it takes as long
-/// as its file is big (about 2.9 MiB/s), longer than the clients wait.
+/// Whether the service holds new jobs: the head is a FREEZE, a ROLLBACK or a REMOVE that nothing
+/// but jobs blocks, with no copy up in work, so the wait is the drain of the jobs in flight alone
+/// (at most `jobs::JOBS`, each of bounded steps). Programs that keep writing have a job in flight at
+/// every look of the step of the orders, so without the hold the order never starts (stafeto#853,
+/// stafeto#1404). The hold does not end when the last job does: it lasts until the order starts
+/// (`layer_op` or `freeze_op` is set) or leaves the head, so a request that was waiting in the
+/// channel when the drain ended is not admitted ahead of the start. An order whose turn comes with no
+/// jobs holds new jobs for the one step (kind 65) that starts it. A copy up in work is not waited for
+/// with the jobs held out: it takes as long as its file is big (about 2.9 MiB/s), longer than the
+/// clients wait.
 pub fn quiescing(head: Option<&Order>, held: &Held) -> bool {
-    holds_copies(head, held) && !held.copying
+    let holds = match head {
+        Some(Order::Rollback(_) | Order::Remove(_)) => true,
+        // The deliberate break: a FREEZE waits beside the new jobs.
+        Some(Order::Freeze { .. }) => !cfg!(feature = "break-layerd-freeze-admits"),
+        _ => false,
+    };
+    holds && jobs_and_copies_alone(held) && !held.copying
+}
+
+/// How long a FREEZE at the head waits for jobs or a copy up before it is refused with BUSY.
+pub const FREEZE_WAIT_MS: u64 = 10_000;
+
+/// The wait of the FREEZE at the head for jobs or copies up. Copies are not held for it, so a stream
+/// of copy ups could keep it waiting for ever: the step of the orders, which the end of a copy
+/// brings, refuses it after `FREEZE_WAIT_MS`. A look that finds another cause starts the count anew,
+/// since that cause ends by itself.
+#[derive(Default)]
+pub struct Patience {
+    /// The session and the key of the FREEZE that waits, and the time of the first such look.
+    since: Option<(u64, u64, u64)>,
+}
+
+impl Patience {
+    pub const fn new() -> Patience {
+        Patience { since: None }
+    }
+
+    /// Notes a look of the step of the orders that left the head waiting; true when the head is a
+    /// FREEZE that has waited for jobs or copies up for longer than `FREEZE_WAIT_MS`.
+    pub fn spent(&mut self, head: &Waiting, held: &Held, now_ms: u64) -> bool {
+        let counts = matches!(head.order, Order::Freeze { .. })
+            && waits(Some(&head.order), held) == 3
+            && !held.building
+            && !held.reaping;
+        if !counts {
+            self.since = None;
+            return false;
+        }
+        let from = match self.since {
+            Some((label, key, from)) if (label, key) == (head.label, head.key) => from,
+            _ => {
+                self.since = Some((head.label, head.key, now_ms));
+                now_ms
+            }
+        };
+        // The deliberate break: a FREEZE waits as long as the copies go on.
+        now_ms - from > FREEZE_WAIT_MS && !cfg!(feature = "break-layerd-freeze-patient")
+    }
 }
 
 /// What the head of the queue waits for, for STATUS: 0 nothing (the queue is empty), 1 an order in
@@ -479,6 +534,93 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_held_up_by_writers_quiesces() {
+        // Writes that go on leave a job in flight at every look: the freeze starts only once no new
+        // job is taken.
+        let freeze = Order::freeze(b"x");
+        assert!(quiescing(Some(&freeze), &jobs_only()));
+        let behind = Held {
+            sealing: true,
+            ..jobs_only()
+        };
+        assert!(!quiescing(Some(&freeze), &behind));
+    }
+
+    #[test]
+    fn a_freeze_holds_no_copy_up_and_no_job_beside_one() {
+        let freeze = Order::freeze(b"x");
+        let copying = Held {
+            copying: true,
+            ..jobs_only()
+        };
+        assert!(!holds_copies(Some(&freeze), &copying));
+        assert!(!holds_copies(Some(&freeze), &jobs_only()));
+        assert!(!quiescing(Some(&freeze), &copying));
+    }
+
+    fn waiting(label: u64, key: u64, order: Order) -> Waiting {
+        Waiting {
+            label,
+            key,
+            level: 31,
+            order,
+        }
+    }
+
+    #[test]
+    fn a_freeze_that_waits_ten_seconds_for_copies_is_given_up() {
+        let freeze = waiting(1, 1, Order::freeze(b"x"));
+        let copying = Held {
+            copying: true,
+            ..Held::default()
+        };
+        let mut p = Patience::new();
+        assert!(!p.spent(&freeze, &copying, 100));
+        assert!(!p.spent(&freeze, &jobs_only(), 100 + FREEZE_WAIT_MS));
+        assert!(p.spent(&freeze, &copying, 101 + FREEZE_WAIT_MS));
+        // Another order of the queue counts for itself.
+        let next = waiting(2, 1, Order::freeze(b"y"));
+        assert!(!p.spent(&next, &copying, 102 + FREEZE_WAIT_MS));
+    }
+
+    #[test]
+    fn another_cause_starts_the_count_of_a_freeze_anew() {
+        let freeze = waiting(1, 1, Order::freeze(b"x"));
+        let copying = Held {
+            copying: true,
+            ..Held::default()
+        };
+        for other in [
+            Held {
+                sealing: true,
+                ..copying
+            },
+            Held {
+                check_op: true,
+                ..copying
+            },
+            Held {
+                composition: true,
+                ..copying
+            },
+            Held {
+                building: true,
+                ..copying
+            },
+        ] {
+            let mut p = Patience::new();
+            assert!(!p.spent(&freeze, &copying, 0));
+            assert!(!p.spent(&freeze, &other, 2 * FREEZE_WAIT_MS), "{other:?}");
+            assert!(!p.spent(&freeze, &copying, 3 * FREEZE_WAIT_MS), "{other:?}");
+        }
+        // A ROLLBACK holds the copies and waits for them as long as they take.
+        let rollback = waiting(1, 2, rollback_head());
+        let mut p = Patience::new();
+        assert!(!p.spent(&rollback, &copying, 0));
+        assert!(!p.spent(&rollback, &copying, 3 * FREEZE_WAIT_MS));
+    }
+
+    #[test]
     fn the_hold_stays_when_the_jobs_have_drained() {
         // The last job ended: the order has not started yet, and no job is admitted before it does.
         assert!(quiescing(Some(&rollback_head()), &Held::default()));
@@ -486,14 +628,18 @@ mod tests {
             Some(&Order::Remove(l::Selector::Number(3))),
             &Held::default()
         ));
-        // It ends when the order starts (`layer_op` set), when a FREEZE or another head comes, and
+        // It ends when the order starts (`layer_op` or `freeze_op` set), when a SQUASH comes, and
         // when the queue is empty (cancelled, session gone, refused).
         let started = Held {
             layer_op: true,
             ..Held::default()
         };
         assert!(!quiescing(Some(&rollback_head()), &started));
-        assert!(!quiescing(Some(&Order::freeze(b"x")), &Held::default()));
+        let frozen = Held {
+            freeze_op: true,
+            ..Held::default()
+        };
+        assert!(!quiescing(Some(&Order::freeze(b"x")), &frozen));
         assert!(!quiescing(None, &Held::default()));
     }
 
@@ -531,8 +677,7 @@ mod tests {
     fn nothing_quiesces_behind_anything_else() {
         let head = rollback_head();
         assert!(!quiescing(None, &jobs_only()));
-        // An empty queue and a head that is no ROLLBACK or REMOVE hold nothing.
-        assert!(!quiescing(Some(&Order::freeze(b"x")), &jobs_only()));
+        // An empty queue and a SQUASH at the head hold nothing.
         assert!(!quiescing(
             Some(&Order::Squash(
                 l::Selector::Number(1),

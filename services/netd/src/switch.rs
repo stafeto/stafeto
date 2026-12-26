@@ -717,6 +717,22 @@ pub static PERIOD_TRACE: netd::periodtrace::Recorder = netd::periodtrace::Record
 #[cfg(any(feature = "switch-response", feature = "demand-record"))]
 pub static BUDGET: AtomicU64 = AtomicU64::new(0);
 
+/// The window of a renewal of the neighbour entries (`netd::renewal`).
+#[cfg(feature = "switch-response")]
+pub static RENEWAL: netd::renewal::Window = netd::renewal::Window::new();
+
+/// The overruns of the switch thread's budget so far, as the kernel counts them; none for a
+/// switch with no budget.
+#[cfg(feature = "switch-response")]
+pub fn budget_overruns() -> Option<u64> {
+    let raw = BUDGET.load(Ordering::Relaxed);
+    if raw == 0 {
+        return None;
+    }
+    let budget = Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw));
+    sys::budget_info(&budget).ok().map(|info| info.overruns)
+}
+
 /// The step of the switch that stopped the rings of the kernel's time stamps (the feature
 /// `switch-stamps`): the first one after the probe armed it that lasted longer than `LONG_STEP_NS`.
 /// The switch thread freezes the rings at the end of that step and notes where it lay on the
@@ -2558,6 +2574,13 @@ impl Stepper for Switch {
             #[cfg(feature = "switch-stamps")]
             LONG.note(self.step_free_at, end);
             self.step_free_at = end;
+            if RENEWAL.due(end)
+                && let Some(overruns) = budget_overruns()
+            {
+                RENEWAL.close(overruns);
+            }
+            #[cfg(feature = "break-switch-rest-load")]
+            rest_load(end);
         }
         #[cfg(feature = "steps")]
         {
@@ -2568,6 +2591,20 @@ impl Stepper for Switch {
             }
         }
         more
+    }
+}
+
+/// The deliberate break of the probe's rest phases: once a second a step holds the thread for
+/// 450 us, more than its budget of 400 us.
+#[cfg(feature = "break-switch-rest-load")]
+fn rest_load(end: u64) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if end.saturating_sub(LAST.load(Ordering::Relaxed)) < 1_000_000_000 {
+        return;
+    }
+    LAST.store(end, Ordering::Relaxed);
+    while now_ns() < end + 450_000 {
+        core::hint::spin_loop();
     }
 }
 

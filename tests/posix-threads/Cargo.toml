@@ -12,6 +12,9 @@ test = false
 bench = false
 
 [features]
+# Deliberate break (`cargo xtask posix-threads-break-lock-hook`): a wait for a lock of the layer
+# asks which mappings are shared, and the row of a heap held on a second CPU faults.
+break-lock-hook = ["posix-abi/break-lock-hook"]
 cancel-input = ["posix-crt/uart-input"]
 # The rounds run in two boots of about equal time (`cargo xtask posix-threads`): `rounds-first` leaves out
 # the rounds of the second boot, `rounds-rest` those of the first. With neither, one boot runs them all.
