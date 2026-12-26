@@ -567,6 +567,8 @@ gdb on the host talks to `gdbstub` over SSH. It has to know AArch64: `gdb-multia
 (gdb) target remote | ssh stafeto doas gdbstub PID
 ```
 
+A thread that waits in a system call (a `sleep`, a shell that waits for its command) shows its registers as they were at the call. gdb cannot write them: `set $pc = ...` answers `remote failure reply '01'`. `stepi`, `next` and `step` of such a thread return when the call does; Ctrl-C gets the prompt back. To step or to write a register, set a breakpoint, `continue` and do it there.
+
 `file` names the file with symbols of the program that runs, under `target/libc-so/programs`; the commands of BusyBox (`sh`, `sleep`, `ls`) are all in `busybox-utils`. `add-symbol-file` adds `libc.so`, which is linked at the address it runs at. `set sysroot` keeps gdb from reading a file of your machine that has the path of the program in the guest. `detach` leaves the program running, and so does the end of `gdbstub` for any reason. The SSH server of the debug image asks a silent client for an answer and ends the connection after three questions, 15 seconds apart.
 
 Refused: an account that is not the superuser; `gdbstub` itself, its parents and its process group; a program that init started; a program that already has a debugger; a fifth session.
@@ -674,7 +676,8 @@ One command on the developer's machine starts gdb on a program of a running gues
 
 ```sh
 cargo xtask debug stafeto PID                                  # over SSH: ssh -T stafeto doas gdbstub PID
-cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug -- ssh -T -i ~/.ssh/stafeto -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
 cargo xtask debug --serial /dev/ttyUSB0                        # after `gdbstub --serial PID` on the console
 cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
 ```
