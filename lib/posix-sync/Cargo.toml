@@ -15,6 +15,9 @@ bench = false
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): the waits and wakes of the
 # layer's own words ask which mappings are shared.
 break-lock-hook = []
+# Deliberate break (`cargo xtask posix-threads-break-lock-wait`): a wait for a lock of the layer
+# spins while its entries are deferred and one is requested.
+break-lock-wait-spin = []
 
 [dependencies]
 abi = { path = "../abi" }

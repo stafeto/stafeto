@@ -354,6 +354,8 @@ break-vpn-snapshot-writable = ["vpn-public"]
 table-net-traced = []
 # The shell with the network service and the CloudWatch reporter `cwrelay` (xtask cwrelay-guest).
 table-net-relay = []
+# The same with the data volume and its file service (xtask net-cwrelay, the figures of the system).
+table-net-relay-data = []
 # The same with the live exporter `traced` as well (xtask net-cwrelay, the run of the real `traced`).
 table-net-relay-traced = []
 # The debug image of EC2 that sends spans to CloudWatch (`cargo xtask aws image --otel`): the

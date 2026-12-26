@@ -524,6 +524,10 @@ impl Processes {
             rt::bss::fill_none(addr_of_mut!((*at).later));
             rt::bss::fill_none(addr_of_mut!((*at).tty_walks));
             addr_of_mut!((*at).orphan_walk).write(None);
+            // All zeros read as `Some` here (the niche of `Option` lies in
+            // the layout): the assignment of `main` would drop that value and
+            // close the handle 0.
+            addr_of_mut!((*at).loader).write(None);
             #[cfg(feature = "debug")]
             addr_of_mut!((*at).debug).write(posix_process_service::debug::Sessions::new());
             addr_of_mut!((*at).creating).write(None);

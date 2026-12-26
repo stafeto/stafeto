@@ -1975,6 +1975,8 @@ fn send_with(
     send_stats::note(channel.raw().0, crate::time::now().saturating_sub(sent_at));
     #[cfg(feature = "step-stats")]
     crate::service::waited(crate::time::now().saturating_sub(began));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&sent);
     reply_of(sent?)
 }
 
@@ -2092,7 +2094,10 @@ pub(crate) fn send_beat(channel: &Handle<Channel>, bytes: &[u8]) -> Result<Reply
 /// An enabled pending upcall within an entry deferral returns INTERRUPTED
 /// before consuming a notification or request. `try_receive` still polls.
 pub fn receive(channel: &Handle<Channel>) -> Result<Received, Error> {
-    received(receive_regs(channel, 0))
+    let got = received(receive_regs(channel, 0));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&got);
+    got
 }
 
 /// receive with abi::NO_WAIT: WOULD_BLOCK when the channel has nothing.
@@ -2106,7 +2111,10 @@ pub fn try_receive(channel: &Handle<Channel>) -> Result<Received, Error> {
 /// notification of a channel that lends the same for its slot, 0 for the
 /// notification of a wait channel.
 pub fn receive_lent(channel: &Handle<Channel>) -> Result<(Received, u8), Error> {
-    received_lent(receive_regs(channel, 0))
+    let got = received_lent(receive_regs(channel, 0));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&got);
+    got
 }
 
 /// `try_receive` that also returns the level (`receive_lent`).

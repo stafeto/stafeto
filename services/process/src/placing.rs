@@ -7,6 +7,13 @@
 /// The CPUs the service tells apart at most.
 pub const MAX_CPUS: usize = 32;
 
+/// The boot CPU: every shared interrupt line is delivered there, and the
+/// first instance of the network service stands there. It is often asleep
+/// while processes are made (a server boots before its first request), so it
+/// counts as free in the load and the marks alike, and a process stays where
+/// it was put.
+pub const BOOT_CPU: usize = 0;
+
 /// What the service knows of the CPUs when it places an image: whether
 /// each was awake enough over the last window (`load` at or above 250 of
 /// 1000), and the images put on each in this window and the one before.
@@ -39,12 +46,17 @@ impl Crowd<'_> {
 /// The CPU for an image among the `cpus` of the machine, those of the
 /// mask `allowed` (all when 0): the least busy, and among equals the first
 /// after `last`, the CPU of the last placement, so that images made one
-/// after the other go to different CPUs.
+/// after the other go to different CPUs. With more than two CPUs to choose
+/// from, `BOOT_CPU` is the last among equals: it is taken when it is less
+/// busy than every other. When the others carry marks (two servers that
+/// start in the same moment) it can still be taken.
 pub fn choose(cpus: usize, allowed: u64, last: usize, crowd: &Crowd<'_>) -> usize {
+    let open = |c: usize| allowed == 0 || allowed >> c & 1 != 0;
+    let boot_last = (0..cpus).filter(|&c| open(c)).count() > 2;
     (1..=cpus)
         .map(|step| (last + step) % cpus)
-        .filter(|&c| allowed == 0 || allowed >> c & 1 != 0)
-        .min_by_key(|&c| crowd.busy(c))
+        .filter(|&c| open(c))
+        .min_by_key(|&c| (crowd.busy(c), boot_last && c == BOOT_CPU))
         .unwrap_or(0)
 }
 
@@ -79,7 +91,7 @@ pub fn discounted_parent<P>(
     allowed: u64,
     parent: usize,
 ) -> Option<usize> {
-    if allowed != 0 && allowed & 1 == 0 {
+    if allowed != 0 && allowed >> BOOT_CPU & 1 == 0 {
         records.placed_cpu(parent)
     } else {
         None
@@ -231,6 +243,54 @@ mod tests {
         assert_eq!((issued[0][1], issued[1][1]), (1, 1));
     }
 
+    /// The network service is on CPU 0 and idle while a server boots, so CPU 0
+    /// counts as free in the marks and the load alike; a process takes it only
+    /// when every other CPU of its mask is busier.
+    #[test]
+    fn an_idle_cpu_of_the_network_service_is_taken_last() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let crowd = Crowd {
+            load: &load,
+            issued: [&none, &none],
+            parent: None,
+        };
+        assert_eq!(choose(4, 0, 3, &crowd), 1);
+        // With two CPUs, and with a mask of two, the images still take turns.
+        assert_eq!(choose(2, 0, 1, &crowd), 0);
+        assert_eq!(choose(4, 0b0011, 1, &crowd), 0);
+        // A CPU less busy than every other is taken.
+        let mut issued = [1; MAX_CPUS];
+        issued[BOOT_CPU] = 0;
+        let marked = Crowd {
+            issued: [&issued, &none],
+            ..crowd
+        };
+        assert_eq!(choose(4, 0, 3, &marked), 0);
+    }
+
+    /// Four images of one window take four CPUs, the boot CPU last: its place
+    /// among equals is no mark.
+    #[test]
+    fn four_images_of_a_window_take_four_cpus() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let mut issued = [0; MAX_CPUS];
+        let mut last = 3;
+        let mut out = [0; 4];
+        for place in &mut out {
+            let crowd = Crowd {
+                load: &load,
+                issued: [&issued, &none],
+                parent: None,
+            };
+            *place = choose(4, 0, last, &crowd);
+            issued[*place] += 1;
+            last = *place;
+        }
+        assert_eq!(out, [1, 2, 3, 0]);
+    }
+
     #[test]
     fn the_mask_limits_the_choice() {
         let load = [0; MAX_CPUS];
@@ -241,7 +301,7 @@ mod tests {
             parent: None,
         };
         assert_eq!(choose(4, 0b0100, 0, &crowd), 2);
-        assert_eq!(choose(4, 0, 3, &crowd), 0);
+        assert_eq!(choose(4, 0, 3, &crowd), 1);
     }
 
     #[test]

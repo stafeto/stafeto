@@ -318,19 +318,24 @@ pub fn begin(thread: &Handle<rt::handle::Thread>) -> Result<(), abi::Error> {
 /// of 16 KiB or a flush takes milliseconds; ten seconds is a service that is gone.
 const DISK_WAIT_NS: u64 = 10_000_000_000;
 
-/// The point the build for the crash tests stops at (`STAFETO_DATAFS_CRASH_AT`), 0 for none.
+/// The point the build for the crash tests stops at, 0 for none: the host writes the number after
+/// the mark in the boot image of each run, so that the runs share one build.
 #[cfg(feature = "crash")]
-const CRASH_AT: u64 = match option_env!("STAFETO_DATAFS_CRASH_AT") {
-    Some(text) => {
-        let (bytes, mut n, mut i) = (text.as_bytes(), 0u64, 0);
-        while i < bytes.len() {
-            n = n * 10 + (bytes[i] - b'0') as u64;
-            i += 1;
+static CRASH_AT_CELL: [u8; 40] = *b"STAFETO-DATAFS-CRASH-AT=0000000000000000";
+
+#[cfg(feature = "crash")]
+fn crash_at() -> u64 {
+    let mut n = 0u64;
+    // The host changes the bytes in the image: `black_box` keeps the compiler from using the ones
+    // it wrote.
+    for &byte in &core::hint::black_box(&CRASH_AT_CELL)[24..] {
+        if !byte.is_ascii_digit() {
+            break;
         }
-        n
+        n = n * 10 + u64::from(byte - b'0');
     }
-    None => 0,
-};
+    n
+}
 
 /// The sectors written since the volume came up (the crash build counts them).
 #[cfg(feature = "crash")]
@@ -338,6 +343,38 @@ static WRITTEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::n
 /// The crash build counts from the moment the volume is ready.
 #[cfg(feature = "crash")]
 static ARMED: AtomicBool = AtomicBool::new(false);
+
+/// The figures STATS answers: this thread writes them, the request thread reads them.
+pub(crate) static TALLY: datafs::tally::Tally = datafs::tally::Tally::new();
+
+/// The space is counted at most this often: the count goes over the bits of the whole window.
+const SPACE_EVERY_NS: u64 = 1_000_000_000;
+
+/// What the last count of the space saw: the writes of the disk and the window, and when it was.
+#[derive(Default)]
+struct SpaceSeen {
+    what: Option<(u64, u32, bool)>,
+    at: u64,
+}
+
+/// The free blocks for STATS, from the bits of the window: no read of the device and no walk. A
+/// window that holds part of the volume, or the longest free runs of the last stop alone
+/// (`truncated`), gives none. `Some(when)` when a change waits for the next count.
+fn count_space(fs: &mut Volume, truncated: bool, seen: &mut SpaceSeen, now: u64) -> Option<u64> {
+    let what = (fs.device().device.writes, fs.window_state().2, truncated);
+    if seen.what == Some(what) {
+        return None;
+    }
+    if seen.what.is_some() && now < seen.at + SPACE_EVERY_NS {
+        return Some(seen.at + SPACE_EVERY_NS);
+    }
+    TALLY.space(fs.free_known().filter(|_| !truncated));
+    *seen = SpaceSeen {
+        what: Some(what),
+        at: now,
+    };
+    None
+}
 
 /// The disk service as a `Device`: one run of at most a cell at a time, with its own channel for the
 /// notifications of the operations.
@@ -521,6 +558,7 @@ impl Device for Disk {
                 .io(Blk::Read, (chunk.len() / SECTOR) as u32, at)
                 .map_err(|_| DeviceError)?;
             self.finish(key).map_err(|_| DeviceError)?;
+            TALLY.read(chunk.len() as u64);
             #[cfg(feature = "probe-disk-delay")]
             self.delay_until(sent);
             #[cfg(feature = "steps")]
@@ -553,6 +591,7 @@ impl Device for Disk {
                 let asked = rt::time::now();
                 let key = self.io(Blk::Write, count, at).map_err(|_| DeviceError)?;
                 self.finish(key).map_err(|_| DeviceError)?;
+                TALLY.wrote(u64::from(count) * SECTOR as u64);
                 #[cfg(feature = "steps")]
                 WAITED.fetch_add(rt::time::now().saturating_sub(asked), Relaxed);
                 #[cfg(feature = "steps")]
@@ -598,10 +637,11 @@ fn crash_budget(count: &mut u32) -> bool {
     let before = WRITTEN.load(Acquire);
     let after = before + u64::from(*count);
     WRITTEN.store(after, Release);
-    if CRASH_AT == 0 || after < CRASH_AT {
+    let at = crash_at();
+    if at == 0 || after < at {
         return false;
     }
-    *count = CRASH_AT.saturating_sub(before) as u32;
+    *count = at.saturating_sub(before) as u32;
     true
 }
 
@@ -609,7 +649,7 @@ fn crash_budget(count: &mut u32) -> bool {
 /// kills the machine on the line and starts it again on the same disk.
 #[cfg(feature = "crash")]
 fn crash_now() -> ! {
-    rt::println!("datafs: crash point {}", CRASH_AT);
+    rt::println!("datafs: crash point {}", crash_at());
     let held = sys::channel_create(level());
     loop {
         if let Ok(channel) = &held {
@@ -680,8 +720,12 @@ type Volume = datafs::Fs<'static, datafs::Window<Disk>>;
 extern "C" fn work(_: u64) -> ! {
     let process = view::<Process>(PROCESS);
     let began = rt::time::ticks_to_ns(rt::time::now());
+    let mut disk = false;
     let volume = match connect_disk(&process) {
-        Ok(disk) => open_volume(disk),
+        Ok(found) => {
+            disk = true;
+            open_volume(found)
+        }
         Err(why) => {
             rt::println!("datafs: no disk: {why}");
             None
@@ -693,6 +737,7 @@ extern "C" fn work(_: u64) -> ! {
         rt::println!("datafs: no clock service, the times of files are the count since boot");
     }
     mount_work(&mut volume, &mut clock, began);
+    TALLY.started(disk, volume.as_ref().map(|fs| fs.blocks()));
     tell_pairs();
     if let Some(fs) = volume.as_mut() {
         // The time from the connection to the disk service to READY: the mount of littlefs and the
@@ -886,6 +931,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
         }
     }
+    let mut space_seen = SpaceSeen::default();
     // What the report of the disk counters said last.
     #[cfg(feature = "count")]
     let mut said = (0u64, 0u64, 0u64, 0u64, 0u64);
@@ -1293,6 +1339,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             let _ = sys::notify(wake, 1);
             #[cfg(feature = "read-cost")]
             readcost::add(readcost::NOTIFY, cost_notify);
+            if let Some(fs) = volume.as_mut() {
+                count_space(fs, idle.truncated, &mut space_seen, ended);
+            }
             #[cfg(feature = "read-cost")]
             let cost_after = readcost::now();
             // One step of a copy of a tail after each job: the jobs of other files wait for at
@@ -1427,6 +1476,16 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             tell_pairs();
             continue;
+        }
+        // The queue is empty: the last change of the space is counted, now or at a timer.
+        // The timer is one for all: what may need it sooner sets it below, and each pass sets it again.
+        if let Some(fs) = volume.as_mut() {
+            let now = rt::time::ticks_to_ns(rt::time::now());
+            if let Some(at) = count_space(fs, idle.truncated, &mut space_seen, now)
+                && let Some(timer) = &timer
+            {
+                let _ = sys::timer_set(timer, at);
+            }
         }
         // The counters of the disk (the probe of the reads of a block): said once the queue has been
         // quiet for `REPORT_QUIET_NS` after a change.

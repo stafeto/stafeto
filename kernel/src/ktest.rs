@@ -1196,6 +1196,34 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel,
     ),
     (
+        "a_holder_that_runs_out_behind_a_queued_sender_takes_its_level",
+        calls::a_holder_that_runs_out_behind_a_queued_sender_takes_its_level,
+    ),
+    (
+        "a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender",
+        calls::a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender",
+        calls::a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_with_a_senders_level_pays_the_debt_of_its_own_request",
+        calls::a_holder_with_a_senders_level_pays_the_debt_of_its_own_request,
+    ),
+    (
+        "a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder",
+        calls::a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder,
+    ),
+    (
+        "a_receive_ends_the_level_of_a_sender_that_is_gone",
+        calls::a_receive_ends_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
+        calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
+    ),
+    (
         "a_thread_with_no_budget_works_at_the_free_level",
         calls::a_thread_with_no_budget_works_at_the_free_level,
     ),

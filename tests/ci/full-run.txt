@@ -78,12 +78,14 @@ last step: S5x on HVF
 lane 0: ext4ro
 lane 0: ramfs
 lane 0: posix-abi
+lane 0: posix-abi-strict
 lane 0: posix-orphans
 lane 0: posix-threads
 lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
 lane 0: posix-threads-handler-breaks
 lane 0: posix-threads-break-lock-hook
+lane 0: posix-threads-break-lock-wait
 lane 0: posix-cancel-input
 lane 0: posix-shared
 lane 0: posix-input
@@ -201,7 +203,8 @@ lane 0: smp 4 GICv3
 lane 0: smp 4 EL2 GICv2
 lane 0: smp 4 EL2 GICv3
 lane 0: smp 4 CPU_ON refused
-lane 0: smp 10 CPUs
+lane 0: smp 40 CPUs
+lane 0: smp 32 CPUs
 lane 0: its int
 lane 0: its drop
 lane 0: its lpis

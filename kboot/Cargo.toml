@@ -17,6 +17,8 @@ builder = []
 # Deliberate break (`cargo xtask fuzz breaks`): the walk takes a property whose value ends past
 # the structure block.
 break-fdt-value-bounds = []
+# The window of the redistributors stays at the 2 MiB of 8 CPUs.
+break-redist-window = []
 # The identity seed of the VPN image (`BootInfo::identity`, `BootInfo::identity_failed`): the
 # kernel reads it, the loader of the VPN image checks the tree with it, and the other loaders
 # leave the parser as it was.

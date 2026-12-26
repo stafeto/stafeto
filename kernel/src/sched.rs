@@ -536,6 +536,33 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
     false
 }
 
+/// What a sender queued behind `t` leaves with it (`Scheduler::expect`): on
+/// this CPU at once, by the command BOOST otherwise, as `boost`. True when it
+/// was done here.
+///
+/// # Safety
+/// As for `Scheduler::boost`.
+pub unsafe fn expect(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: u8) -> bool {
+    if !is_local(t) {
+        // SAFETY: the caller's promise.
+        return unsafe { boost(k, t, level, ceiling) };
+    }
+    // SAFETY: the caller's promise.
+    unsafe { expect_in_place(k, t, level, ceiling) };
+    true
+}
+
+/// `expect` for a thread that runs on this CPU or waits, as `boost_in_place`.
+///
+/// # Safety
+/// As for `boost_in_place`.
+pub unsafe fn expect_in_place(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: u8) {
+    // SAFETY: the caller's promise.
+    unsafe { k.s.expect(t, level, ceiling) };
+    #[cfg(feature = "break-debug-raise-lets-go")]
+    let_go(k, t);
+}
+
 /// A boost of `t` to `level` with no command, for a thread that runs on this
 /// CPU or waits. Another CPU may do it for a thread that waits only: until
 /// the end of its wait its CPU touches it in sections under OBJ alone (the

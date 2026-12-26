@@ -2768,7 +2768,20 @@ impl Init {
         reply: &mut RegisterReply,
         handles: &mut Outgoing,
     ) -> Result<(), Error> {
-        // The windows of the start data (`Window::write_combine`) are not in the reply.
+        // The windows of the start data (`table::is_start_window`) are not in the reply. The
+        // line says so: a service that asks the reply for one of them ends with no other word.
+        for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
+            let why = if w.write_combine {
+                "it is write-combined"
+            } else {
+                "it lies over MSI-X"
+            };
+            rt::println!(
+                "init: {} {}: not in the reply to REGISTER, {why}: it goes in the start data",
+                record.name,
+                w.name
+            );
+        }
         let own = || record.windows.iter().filter(|w| !table::is_start_window(w));
         // The checks of the table keep the names within one reply.
         let mut names = reply.names.iter_mut();

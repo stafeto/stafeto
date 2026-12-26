@@ -45,6 +45,8 @@ pub mod orders;
 pub mod posted;
 #[cfg(any(feature = "probe-die-first-request", feature = "probe-poison"))]
 pub mod probedie;
+#[cfg(any(test, feature = "probe-waits"))]
+pub mod probewaits;
 pub mod queue;
 pub mod reaper;
 pub mod remove;

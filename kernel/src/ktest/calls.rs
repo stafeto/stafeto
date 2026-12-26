@@ -9049,7 +9049,7 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
                 )?;
                 let _section = crate::obj::lock();
                 // SAFETY: the thread is alive and waits.
-                sched::locked(|k| unsafe { k.s.owe(t, second / 10_000 * 199 / 100) });
+                sched::locked(|k| unsafe { k.s.owe(t, second / 10_000 * 199 / 100, true) });
             }
         }
         if woke == Woke::Continuation {
@@ -10980,7 +10980,7 @@ fn waiting_with(
     }
     let _section = crate::obj::lock();
     // SAFETY: the thread is alive and waits.
-    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100) });
+    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100, true) });
     Ok(t)
 }
 
@@ -12046,7 +12046,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             "a root is not on every CPU that is up",
         )?;
         let args = |mask| [CHILD_QUOTA, 16, 30, 0, 0, 0, 0, 0, mask];
-        for mask in [1 << up, 0x100, 1 << 63, u64::MAX] {
+        for mask in [1 << up, 1 << 32, 1 << 63, u64::MAX] {
             c.fails(n, &args(mask), Error::AccessDenied)?;
         }
         let h = c.created(n, &args(0))?;
@@ -12267,7 +12267,7 @@ pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
             &[m.0, 0, copy.0, 20, TRIGGER_EDGE, 0],
             Error::InvalidArgs,
         )?;
-        c.fails(n, &[m.0, 0, copy.0, 20, 0, 7], Error::InvalidArgs)?;
+        c.fails(n, &[m.0, 0, copy.0, 20, 0, 63], Error::InvalidArgs)?;
         c.fails(n, &[m.0, 0, copy.0, 0, 0, 0], Error::InvalidArgs)?;
         if let Some(weak) = weak {
             c.fails(n, &[weak.0, 0, copy.0, 20, 0, 0], Error::AccessDenied)?;
@@ -13390,6 +13390,9 @@ struct Holder {
 const SERVER_C: u64 = 6_250;
 const CLIENT_C: u64 = 62_500_000;
 const SPIN: u64 = 3_125;
+/// A budget of the server that lasts the steps a test takes before it runs it
+/// out: 10 ms of the counter.
+const WHOLE_C: u64 = 625_000;
 
 /// Spins for `ticks` of the counter.
 fn spin(ticks: u64) {
@@ -13565,7 +13568,22 @@ fn with_holder_at(
 impl Holder {
     /// The server works for a stretch and its budget runs out.
     fn demote(&self) -> Result<(), &'static str> {
-        spin(SERVER_C * 2);
+        self.run_out()?;
+        check(
+            level_of(self.r) == 5,
+            "a server whose budget ran out lost the level its client gave it",
+        )
+    }
+
+    /// The server, which runs, works for a stretch and its budget runs out;
+    /// its level is the test's to check.
+    fn run_out(&self) -> Result<(), &'static str> {
+        self.run_out_of(SERVER_C)
+    }
+
+    /// `run_out` of a server whose budget is `c`.
+    fn run_out_of(&self, c: u64) -> Result<(), &'static str> {
+        spin(c * 2);
         // SAFETY: the scheduler's threads are alive; `r` runs.
         sched::locked(|k| unsafe { k.s.tick(timer::now()) });
         // The timer's deadline passed while the server spun, and it would
@@ -13573,11 +13591,7 @@ impl Holder {
         timer::disarm();
         // SAFETY: the test holds the thread.
         let demoted = unsafe { self.r.as_ref() }.sched.is_demoted();
-        check(demoted, "the server's budget did not run out")?;
-        check(
-            level_of(self.r) == 5,
-            "a server whose budget ran out lost the level its client gave it",
-        )
+        check(demoted, "the server's budget did not run out")
     }
 
     /// A request of `t2` into the channel: queues, with the server holding
@@ -13668,7 +13682,7 @@ pub fn a_request_that_queues_lifts_a_demoted_server_of_another_cpu(
         // SAFETY: the scheduler's threads are alive; `r` runs.
         sched::locked(|k| unsafe { k.s.block(timer::now()) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         // The command waits in the outbox until the section ends.
         cmd::flush_posted();
@@ -14362,7 +14376,7 @@ pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'s
             pick(h.r)?;
             // SAFETY: the scheduler's threads are alive; `r` runs.
             sched::locked(|k| unsafe { k.s.block(timer::now()) });
-            thread::pretend_cpu(h.r, 1);
+            thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
             let fired = fire_replenishment(b);
             cmd::flush_posted();
             let until = timer::now() + 2 * timer::frequency();
@@ -14570,7 +14584,7 @@ pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'stati
         return Ok(());
     }
     with_cycle(false, |a, b, _, _| {
-        thread::pretend_cpu(b, 1);
+        thread::pretend_cpu(b, crate::smp::cpus() - 1);
         let since = lift_steps(0);
         let raised = sched::set_priority(a, 40, Policy::Fifo, false);
         cmd::flush_posted();
@@ -14978,7 +14992,7 @@ pub fn unbinding_a_client_lifts_the_server_that_works_for_it(_: &Boot) -> Result
         // up its budget, and it keeps its level.
         for _ in 0..2 {
             // SAFETY: the client waits; the scheduler's threads are alive.
-            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C) });
+            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C, true) });
         }
         check(
             !is_demoted(h.t) && left_of(c) == 0,
@@ -15602,7 +15616,7 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN) });
+        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN, true) });
         check(!is_demoted(h.r), "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
@@ -15843,7 +15857,7 @@ pub fn a_request_that_queues_lifts_a_notification_holder_of_another_cpu(
         // the test's.
         sched::locked(|_| unsafe { channel::hold_notice(h.r, h.channel) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         cmd::flush_posted();
         let until = timer::now() + 2 * timer::frequency();
@@ -15907,6 +15921,245 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
         check(kept, "a sender of another channel was charged for a lift")?;
         queued?;
         check(paid, "the sender that queued was not charged for the lift")
+    })
+}
+
+/// A sender at 40 queues behind a holder that has its budget (spec 6.6): the
+/// holder keeps its level, and takes the sender's once the budget is gone,
+/// as it would had the budget ended before the request queued. The loan is
+/// the client's of the request the holder works on, and the reply ends what
+/// the sender left.
+pub fn a_holder_that_runs_out_behind_a_queued_sender_takes_its_level(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        check(
+            level_of(h.r) == 5 && !is_demoted(h.r),
+            "a holder with its budget was lifted as a sender queued",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out behind a queued sender did not take its level",
+        )?;
+        let c = h.client_budget.ok_or("no budget")?;
+        let before = left_of(c);
+        spin(SPIN);
+        h.reply()?;
+        check(
+            before >= left_of(c) + SPIN,
+            "the time at the sender's level was not charged to the client of the request",
+        )?;
+        check(
+            level_of(h.r) == 1,
+            "the reply did not end the level the sender had left",
+        )
+    })
+}
+
+/// The same for a holder that takes a notification while the sender at 40
+/// already queues: the holder has its budget at the receive, runs out in the
+/// step the notification asks for, and goes on at 40; the sender pays.
+pub fn a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        let b2 = crate::budget::create(h.client, 0, CLIENT_C, 10 * CLIENT_C, 1, 4, None)
+            .map_err(|_| "no budget")?;
+        crate::budget::bind(t2, b2).map_err(|_| "the sender's budget did not bind")?;
+        h.queue(t2)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        check(
+            level_of(h.r) == 48,
+            "a holder with its budget does not work at the notification's level",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder of a notification that ran out did not take the queued sender's level",
+        )?;
+        let before = left_of(b2);
+        spin(SPIN);
+        // The next receive ends it, with the sender still waiting.
+        channel::receive(h.r, h.channel, false).map_err(|_| "the receive failed")?;
+        let after = left_of(b2);
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        check(
+            before >= after + SPIN,
+            "the time at the sender's level was not charged to the sender",
+        )
+    })
+}
+
+/// The level a queued sender left stays when the sender goes, and the next
+/// `receive` of the holder ends it, also one that finds nothing.
+pub fn a_receive_ends_the_level_of_a_sender_that_is_gone(_: &Boot) -> Result<(), &'static str> {
+    // The notification's level is under the sender's, which therefore runs
+    // and sends while the holder works at it.
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        h.reply()?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        // SAFETY: the test holds the thread, and its reference goes here.
+        unsafe {
+            sched::exit(t2, CAUSE);
+            thread::release(t2, CAUSE);
+        }
+        others[0] = None;
+        cleanup::drain();
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out did not take the level of the sender that is gone",
+        )?;
+        check(
+            channel::receive(h.r, h.channel, false) == Err(Error::WouldBlock),
+            "the receive found something in the channel",
+        )?;
+        check(
+            level_of(h.r) == 1,
+            "a receive did not end the level of the sender that is gone",
+        )
+    })
+}
+
+/// The reply of the first half of `reply_receive` ends the boost while a
+/// sender at 40 queues and the holder still has its budget: the holder takes
+/// that level when its budget ends between the halves.
+pub fn a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        give_channel(h);
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        pick(h.r)?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which is the running one.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        check(
+            level_of(h.r) == 5,
+            "a holder with its budget was lifted between the halves",
+        )?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out between the halves did not take the queued sender's level",
+        )
+    })
+}
+
+/// A holder of a notification that a queued sender left its level with sends
+/// a request of its own: it has no payer for a loan of its own any more, so
+/// the work of its server is its own budget's to pay.
+pub fn a_holder_with_a_senders_level_pays_the_debt_of_its_own_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
+    with_holder_of(true, SERVER_OWN, |h, others| {
+        h.reply()?;
+        // The inner server waits first: a notification lifts the holder
+        // above it.
+        let other = owned_channel(h.service)?;
+        let s = *others[1].insert(running_at(h.service, 10)?);
+        channel::receive(s, other, true).map_err(|_| "the inner server did not wait")?;
+        pick(h.r)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        pick(h.r)?;
+        let sent = channel::send(
+            h.r,
+            Via::Channel(other),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent.is_ok(), "the inner server did not take the request")?;
+        let b = h.server_budget.ok_or("no budget")?;
+        let before = left_of(b);
+        // What the inner server ran for the request in the background.
+        // SAFETY: the threads are the test's; `s` does not run.
+        sched::locked(|k| unsafe { channel::pay_loan(k, s, SPIN) });
+        check(
+            before >= left_of(b) + SPIN,
+            "the debt of a request left the budget of the thread that sent it",
+        )
+    })
+}
+
+/// A sender that rises while it queues leaves its new level with a holder
+/// that has its budget.
+pub fn a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 10)?);
+        h.queue(t2)?;
+        sched::set_priority(t2, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
+        check(
+            level_of(h.r) == 5,
+            "a holder with its budget was lifted by a sender that rose",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out did not take the level of the sender that rose",
+        )
+    })
+}
+
+/// A service of two threads: one replies in the first half of `reply_receive`
+/// while the other waits in `receive`. The queue holds a receiver, which
+/// leaves no level: the thread that replied runs out at its `low` and takes
+/// no notification's token.
+pub fn a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        give_channel(h);
+        let b = *others[0].insert(running_at(h.service, 40)?);
+        channel::receive(b, h.channel, true).map_err(|_| "the second thread did not wait")?;
+        pick(h.r)?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which is the running one.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "a holder took the level of a thread that waits in receive",
+        )?;
+        // SAFETY: the test holds the thread.
+        check(
+            unsafe { (*h.r.as_ptr()).boost_token } == 0,
+            "a waiting receiver made the holder a notification's",
+        )
     })
 }
 
@@ -16402,7 +16655,7 @@ fn in_debt(t: NonNull<Thread>) -> Result<(), &'static str> {
     Chains::block();
     let _section = obj::lock();
     // SAFETY: the thread is alive and waits.
-    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100) });
+    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100, true) });
     Ok(())
 }
 
@@ -16498,7 +16751,7 @@ pub fn lift_walks_are_measured(_: &Boot) -> Result<(), &'static str> {
                         Chains::spend(t)?;
                         Chains::send(t, ch)?;
                         // SAFETY: `t` waits; the scheduler's threads are alive.
-                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C) });
+                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C, true) });
                         let old = budget.ok_or("no budget")?;
                         let old_handle = c.insert(Object::Budget(old), Rights::BUDGET)?;
                         let new = if op == 3 {
