@@ -3948,7 +3948,8 @@ commands:
             another user, EBUSY for a second owner, the device back after
             kill -9, a pause of 2 s before an echo; with `steps` the service
             counts its steps (TCG only); with `crash` the service ends while
-            the program owns the device; with `layer` `fast-layer` makes plain
+            the program owns the device; with `break-look` the owner waits
+            without a second look at its queue and the probe must say so; with `layer` `fast-layer` makes plain
             sockets and epoll over the stack in the process: the calls, the
             refusals, the echo and a page of 1 MiB, the wake of the idle loop;
             with `nginx` [crash|steps] `nginx-fast` serves the pages over HTTP
@@ -16439,6 +16440,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the bypass ring, the echo of UDP, the refusals, and the device
         // back after the owner's death. Also in the group `net`.
         job("fast-probe", || fast_probe::probe(&qemu::VIRT, false)),
+        // The same with an owner that waits without a second look at its
+        // queue: the probe must report the datagram it left there.
+        job("fast-probe break-look", fast_probe::break_look),
         // The stack of F-Stack on the second network device: the echo of UDP
         // and a page of TCP through the forwarded ports, the frames to the
         // service through the bypass ring, the copies below the threshold
