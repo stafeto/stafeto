@@ -842,6 +842,20 @@ const _: () = {
     }
 };
 
+/// The numbers kept free for the methods of later releases: below 64 the table is full. A method
+/// takes the first of them and moves the start. The service refuses a number of the block with
+/// UNKNOWN_METHOD, as every number that `METHODS` does not hold. The step log of the service
+/// counts them together (rt::service, `NOTICE`).
+pub const FREE_METHODS: core::ops::Range<u16> = 128..192;
+const _: () = assert!(FREE_METHODS.end <= PROBE_BASE);
+const _: () = {
+    let mut i = 0;
+    while i < METHODS.len() {
+        assert!(METHODS[i] < FREE_METHODS.start || METHODS[i] >= FREE_METHODS.end);
+        i += 1;
+    }
+};
+
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
@@ -2209,6 +2223,14 @@ mod tests {
         assert_eq!(Change::from_number(0), None);
         assert_eq!(Change::from_number(5), None);
         assert_eq!(Credentials::NOBODY.words(), [65534; 6]);
+    }
+
+    #[test]
+    fn the_free_block_holds_no_method_and_is_as_long_as_it_says() {
+        assert_eq!(FREE_METHODS, 128..192);
+        for number in FREE_METHODS {
+            assert!(!METHODS.contains(&number) && number != SERIALS);
+        }
     }
 
     #[test]

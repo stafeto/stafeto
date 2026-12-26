@@ -212,8 +212,9 @@ The script unpacks a temporary tree and writes headers and libraries to `target/
 The series is `major.minor` of the version. The packages of a series run on
 every system of that series, so `packages/abi.txt` holds the fingerprint of
 what a package can see: the names `libc.so` exports, the layouts and constants
-of its headers, the constants of the loader and the versions of the protocols
-of the POSIX layer. `cargo xtask abi --check` runs in the job `pkg` of `ci`
+of its headers, the constants of the loader, the versions of the protocols
+of the POSIX layer, and the numbers and records of the kernel and of those
+protocols. `cargo xtask abi --check` runs in the job `pkg` of `ci`
 and in `release-build`; from series 0.10 on it also compares the layouts and
 constants of the headers with those of musl 1.2.5 for aarch64
 (`docs/packages.md`). Its file has the state `open` (the series is not
