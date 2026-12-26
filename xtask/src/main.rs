@@ -5484,74 +5484,103 @@ fn shell_level() -> Result<(), String> {
 
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
 /// 2026-12-21 fails the test that names it.
+/// Whether the failure of the kernel tests `why` names `test` with one of `words` as its
+/// message (#1255: a break is caught by its own check).
+fn lazy_caught(why: &str, test: &str, words: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|words| why.contains(&format!("(\"{test}\", \"{words}")))
+}
+
 fn lazy_kernel() -> Result<(), String> {
-    for (variant, test) in [
+    for (variant, test, words) in [
         (
             Variant::TestLazyRights,
             "a_lazy_object_stays_with_its_payer_and_never_runs",
+            "a system call returned other registers",
         ),
         (
             Variant::TestLazyForeignMap,
             "a_lazy_object_stays_with_its_payer_and_never_runs",
+            "a system call returned other registers",
         ),
         (
             Variant::TestLazyNoAccess,
             "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+            "a touch resolved in a mapping with no access",
         ),
         (
             Variant::TestProtectAbandonNew,
             "an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access",
+            "an abandoned mem_protect left the new access",
         ),
     ] {
         match kernel_tests(&qemu::VIRT, variant) {
-            Err(why) if why.contains(test) => {
+            Err(why) if lazy_caught(&why, test, &[words]) => {
                 println!("lazy-kernel: the break is caught by {test}");
             }
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
-    // The races of touches from two CPUs run in the EL0 half, on two CPUs.
-    for (variant, test) in [
+    // The races of touches from two CPUs run in the EL0 half, on two CPUs. Each row names the
+    // test that meets its break whatever the timing of the two CPUs, but for the stale access:
+    // there a touch has to fall between the portions of a mem_protect.
+    for (variant, test, words) in [
+        // The bytes a page had: the allocator hands out the frames the test dirtied.
         (
             Variant::TestLazyNoZero,
             "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+            &["a thread of the race failed"][..],
         ),
+        // Both CPUs of the pair call the touch of the page, the second on a mapped page.
         (
             Variant::TestLazyChargeTwice,
-            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+            "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+            &["the quota paid other than the same steps one after the other"],
         ),
+        // Every mapping the unmaps leave begins past page 0 of the object.
         (
             Variant::TestLazyOffset,
             "lazy_touches_race_mem_unmap_on_another_cpu",
+            &["a page has a frame it should not have"],
         ),
         (
             Variant::TestLazyStaleAccess,
             "lazy_touches_race_mem_protect_on_another_cpu",
+            &["a page of a protected range allows a store"],
         ),
+        // No touch is refused. A call of the unmapper fails over a page a touch mapped, or the
+        // test finds that no touch met a busy mapping.
         (
             Variant::TestLazyNoBusy,
             "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+            &["a thread of the race failed", "no touch met a mapping busy"],
         ),
+        // The touch of page 40 waits for the end of the process.
         (
             Variant::TestLazyNoAlive,
             "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+            &["no touch met the ended process"],
         ),
         (
             Variant::TestLazyPairTaken,
             "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+            &["a touch of a page the other CPU touched was refused"],
         ),
         (
             Variant::TestLazyUnmapKeeps,
             "lazy_pair_touch_races_mem_unmap_of_the_same_page",
+            &["a page of a range that was unmapped has a descriptor"],
         ),
         (
             Variant::TestLazyFailRefund,
             "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",
+            &["a touch resolved where the table did not fit"],
         ),
     ] {
         match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
-            Err(why) if why.contains(test) => {
+            Err(why) if lazy_caught(&why, test, words) => {
                 println!("lazy-kernel: the break is caught by {test}");
             }
             Err(why) => return Err(format!("the break failed another way: {why}")),
@@ -21021,6 +21050,20 @@ fn ci_kernel_lints() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lazy_break_tests {
+    use super::lazy_caught;
+
+    #[test]
+    fn a_lazy_break_is_caught_by_its_test_with_its_words() {
+        let why = r#"2 test(s) failed: [("a_test", "the quota paid other than, more"), ("b_test", "the race did not happen")]"#;
+        assert!(lazy_caught(why, "a_test", &["the quota paid other"]));
+        assert!(lazy_caught(why, "b_test", &["other words", "the race did"]));
+        assert!(!lazy_caught(why, "a_test", &["the race did not happen"]));
+        assert!(!lazy_caught(why, "c_test", &["the quota paid other"]));
+    }
+}
 
 #[cfg(test)]
 mod process_repeat_tests {
