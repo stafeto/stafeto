@@ -120,14 +120,14 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
             Record {
                 what: "longest hold of OBJ, 512 MB",
-                value: "3,860 ticks (the commands of other CPUs); bound 4,000",
-                date: Some("2026-12-25"),
+                value: "3,839 ticks (the commands of other CPUs); bound 4,000",
+                date: Some("2026-12-26"),
                 machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
                 from: From::Run("cargo xtask kernel-test 512M icount"),
             },
         ],
         failing: None,
-        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
+        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,839 instructions, 161 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
     },
     Claim {
         id: "kernel-portions",
@@ -228,7 +228,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             from: From::Run("cargo xtask budget-hog"),
         }],
         failing: None,
-        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder whose budget runs out after a higher sender has queued behind it is lifted at the next `send` only (#1303).",
+        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder that runs out in the step of a notification while a second one heads the queue above a request leaves that request waiting for the replenishment (#1433).",
     },
     Claim {
         id: "service-budgets",

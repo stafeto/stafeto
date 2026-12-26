@@ -98,8 +98,16 @@ mod late {
         }
         let _ = rt::sys::send(&channel(), &[1]);
         let end = until(200_000_000);
+        // With the entries masked: the turn holds a deferral, and the stop
+        // of the fork asks for an entry, so a sleep would spin without it.
+        let was_masked = rt::upcall::mask().unwrap_or(true);
         while COPYING.load(Ordering::SeqCst) == 0 && !rt::time::reached(end) {
             crate::signals::probe_sleep(1_000_000);
+        }
+        if !was_masked {
+            // SAFETY: the entries were open when the wait began, and the
+            // deferral still holds a pending request back.
+            let _ = unsafe { rt::upcall::enable() };
         }
     }
 

@@ -130,13 +130,19 @@ fn files_floor_ppm(service_ppm: u64) -> u64 {
 
 /// The share of its loop alone the CPU load made in `phase` against the floor `files_floor_ppm`
 /// gives for the compositor's share `service_ppm`: `(share, floor)`, or what the phase got
-/// when it fell short. A share of nothing fails whatever the floor.
+/// when it fell short. A share of nothing fails whatever the floor. A phase with the network load
+/// has a floor of nothing: that load stands above the CPU load, has no budget and never rests, and
+/// the services it waits for work at its level (#1440).
 fn hog_share(lines: &[String], phase: Phase, service_ppm: u64) -> Result<(u64, u64), String> {
     let alone = loops(lines, Phase::Quiet).unwrap_or(0);
     let share = loops(lines, phase)
         .map(|n| n * 1_000_000 / alone.max(1))
         .unwrap_or(0);
-    let floor = files_floor_ppm(service_ppm);
+    let floor = if phase.loads().net {
+        0
+    } else {
+        files_floor_ppm(service_ppm)
+    };
     if share == 0 || share < floor {
         return Err(format!(
             "the CPU load got {} of the loop alone (floor {}) under the file load",
@@ -145,6 +151,18 @@ fn hog_share(lines: &[String], phase: Phase, service_ppm: u64) -> Result<(u64, u
         ));
     }
     Ok((share, floor))
+}
+
+/// The share of the CPU load in the report, with its floor or why it has none.
+fn hog_said(phase: Phase, share: u64, floor: u64) -> String {
+    if phase.loads().net {
+        format!(
+            "cpu share {} (no floor: the net load has no budget)",
+            frac(share)
+        )
+    } else {
+        format!("cpu share {} (floor {})", frac(share), frac(floor))
+    }
 }
 
 /// The periods a frame of the whole screen of `per` bands takes at most when the period holds
@@ -1079,7 +1097,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     let (share, floor) =
                         hog_share(lines, phase, compose_share_ppm(p.compose_max_us))
                             .map_err(|e| format!("{name}: {e}"))?;
-                    format!(", cpu share {} (floor {})", frac(share), frac(floor))
+                    format!(", {}", hog_said(phase, share, floor))
                 } else {
                     String::new()
                 };
@@ -1141,18 +1159,17 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                 }
                 // What the levels below the service are promised: the period less the
                 // service, the budgets above it and the file load's share, none when they
-                // take it all.
+                // take it all, and none here: the net load has no budget.
                 let (share, floor) = hog_share(lines, phase, service_share_ppm())
                     .map_err(|e| format!("{name}: {e}"))?;
                 said.push(format!(
-                    "frame-probe: full-loaded: 240 periods, frames {}, late {}, skipped {}, compose max {} ms (bound {} ms, {per} bands under all the loads), cpu share {} (floor {})",
+                    "frame-probe: full-loaded: 240 periods, frames {}, late {}, skipped {}, compose max {} ms (bound {} ms, {per} bands under all the loads), {}",
                     p.frames,
                     p.late,
                     p.skipped,
                     ms(p.compose_max_us),
                     ms(us(bound)),
-                    frac(share),
-                    frac(floor)
+                    hog_said(phase, share, floor)
                 ));
             }
             Phase::Overload => {
@@ -1292,7 +1309,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     let (share, floor) =
                         hog_share(lines, phase, compose_share_ppm(p.compose_max_us))
                             .map_err(|e| format!("{name}: {e}"))?;
-                    format!(", cpu share {} (floor {})", frac(share), frac(floor))
+                    format!(", {}", hog_said(phase, share, floor))
                 } else {
                     String::new()
                 };
@@ -1824,6 +1841,25 @@ mod tests {
         assert!(hog_share(&lines(1), Phase::Files, 1_000_000).is_ok());
         // No line of the phase is a share of nothing.
         assert!(hog_share(&lines(5)[..1], Phase::Files, 1_000_000).is_err());
+    }
+
+    #[test]
+    fn the_cpu_load_has_no_floor_beside_the_net_load_and_starves_in_no_phase() {
+        let lines = |n: u64| {
+            let mut all = vec!["frame-load: cpu quiet loops-per-s 1000000".to_owned()];
+            for name in ["files", "net", "full-loaded", "direct"] {
+                all.push(format!("frame-load: cpu {name} loops-per-s {n}"));
+            }
+            all
+        };
+        for phase in [Phase::Net, Phase::FullLoaded, Phase::Direct] {
+            assert_eq!(hog_share(&lines(50_000), phase, 0), Ok((50_000, 0)));
+            assert!(hog_share(&lines(0), phase, 0).is_err());
+            assert!(hog_said(phase, 50_000, 0).contains("no floor"));
+        }
+        assert!(hog_share(&lines(50_000), Phase::Files, 0).is_err());
+        assert!(hog_share(&lines(0), Phase::Files, 0).is_err());
+        assert!(hog_said(Phase::Files, 700_000, 330_000).ends_with("(floor 0.33)"));
     }
 
     /// The image the probe boots has its compositor on the frame clock at the defaults the cap is

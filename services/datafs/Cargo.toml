@@ -14,8 +14,8 @@ bench = false
 
 # `steps`: each new longest step of the loop goes to the console (rt's feature step-stats), for
 # the measurement under -icount.
-# `crash`: the service stops for good after the sector of the volume that
-# `STAFETO_DATAFS_CRASH_AT` names was written (`cargo xtask data-crash`): that write is torn at
+# `crash`: the service stops for good after the sector of the volume that the host names in the
+# boot image was written (`cargo xtask data-crash`): that write is torn at
 # the sector, the line `datafs: crash point N` is printed, and nothing is written again.
 [features]
 steps = ["rt/step-stats", "count"]
@@ -28,6 +28,10 @@ count = []
 # (`readcost.rs`, with `count`).
 read-cost = ["count", "datafs/read-cost"]
 crash = []
+# The deliberate break of STATS (`cargo xtask net-cwrelay`): the bytes written are not counted.
+break-datafs-stats-writes = ["datafs/break-datafs-stats-writes"]
+# The same for STATS through a job of the worker.
+break-iostats-walk = ["datafs/break-iostats-walk"]
 # Each read of the disk waits on a timer until 600 us after the request went out (`cargo xtask nginx-probe
 # cache`): the sleep of a read of an EBS volume with the CPU free, whatever the disk service behind is. With
 # `count`, the line of the counters also says the cache hits and the CPU the worker used.

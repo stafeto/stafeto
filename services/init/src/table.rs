@@ -53,9 +53,15 @@ pub const MSIX_WINDOW: &str = "msix";
 pub const MSIX_PBA_WINDOW: &str = "msixpba";
 
 /// Whether init makes this window for the start data, so that it takes no room in the reply to
-/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
+/// REGISTER: a write-combined window, or one the walk of the functions places over an MSI-X
+/// table or its pending bit array. The kind of the window decides, and its name is the
+/// service's own: a record's `At::Fixed` window called `msix` goes in the reply.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
+    w.write_combine
+        || matches!(
+            w.at,
+            At::MsixTable { .. } | At::MsixPba { .. } | At::MsixFound
+        )
 }
 
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
@@ -165,7 +171,7 @@ pub static LAYERED_ROOT_MARK: [u8; 20] = *b"stafeto-layered-root";
 /// supplementary groups and no file size limit. Every record of any table that connects to
 /// `datafs` and is not a POSIX process is here (a test walks the tables); a POSIX process gets
 /// its session with the service from the process service and binds it with a copy of its identity
-/// session, and never gets the label.
+/// session, and never gets the label. `cwrelay` connects for STATS alone and gets no label either.
 pub const DATA_SERVICE_CLIENTS: &[&str] = &["datakey", "data-probe", "stop-writer", LAYER_SERVICE];
 
 pub fn vpn_mark(client: &Record, service: &[u8], generation: u32) -> Option<u64> {
@@ -428,6 +434,8 @@ pub enum At {
         id: u32,
         index: u8,
     },
+    /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
+    MsixFound,
 }
 
 impl Window {
@@ -2005,6 +2013,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-net-relay") as usize
+    + cfg!(feature = "table-net-relay-data") as usize
     + cfg!(feature = "table-net-relay-traced") as usize
     + (cfg!(feature = "table-vpn") && !cfg!(feature = "table-aws")) as usize
     + cfg!(feature = "table-nginx-cache") as usize
@@ -2165,6 +2174,7 @@ const _: () = assert!(
     feature = "table-net-probe",
     feature = "table-net-traced",
     feature = "table-net-relay",
+    feature = "table-net-relay-data",
     feature = "table-net-relay-traced",
     feature = "table-vpn",
     feature = "table-nginx-cache",
@@ -2446,6 +2456,8 @@ pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 #[cfg(feature = "table-net-relay")]
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
+#[cfg(feature = "table-net-relay-data")]
+pub const TABLE: &[Record] = net::NET_RELAY_DATA_TABLE;
 #[cfg(feature = "table-net-relay-traced")]
 pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
 #[cfg(all(feature = "table-vpn", not(feature = "table-aws")))]
@@ -2632,6 +2644,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_RELAY_TABLE,
+    net::NET_RELAY_DATA_TABLE,
     net::NET_RELAY_TRACED_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
@@ -5908,9 +5921,10 @@ mod tests {
                     );
                     found.push(r.name);
                 }
-                // A POSIX process does not connect to the data service by init's table.
+                // A POSIX process does not connect to the data service by init's table: the
+                // reporter alone does, for STATS, and its session has no mark (`data_mark`).
                 assert!(
-                    !(r.connects.contains(&DATA_SERVICE) && r.is_posix()),
+                    !(r.connects.contains(&DATA_SERVICE) && r.is_posix()) || r.name == "cwrelay",
                     "{}",
                     r.name
                 );

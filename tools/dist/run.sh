@@ -10,7 +10,7 @@
 #            [--print] [-- extra qemu options]
 #
 #   --hvf          Apple silicon: the host's CPU through the Hypervisor framework
-#   --cpus N       1 to 8 CPUs (1 by default)
+#   --cpus N       1 to 32 CPUs (1 by default)
 #   --memory SIZE  RAM, for example 1024M or 2G
 #   --nographic    no window (a game shows nothing then)
 #   --fresh-store  a new empty disk store.img
@@ -72,12 +72,12 @@ done
 
 case $cpus in
     '' | *[!0-9]* | 0)
-        echo "run.sh: --cpus takes a number from 1 to 8" >&2
+        echo "run.sh: --cpus takes a number from 1 to 32" >&2
         exit 2
         ;;
 esac
-[ "$cpus" -le 8 ] || {
-    echo "run.sh: --cpus takes a number from 1 to 8" >&2
+[ "$cpus" -le 32 ] || {
+    echo "run.sh: --cpus takes a number from 1 to 32" >&2
     exit 2
 }
 
@@ -104,7 +104,12 @@ if [ "$accel" = hvf ]; then
     accelerator=hvf,kernel-irqchip=on
     cpu=host
 else
-    machine=virt,gic-version=2,highmem-ecam=off
+    # A GICv2 names 8 CPUs.
+    if [ "$cpus" -le 8 ]; then
+        machine=virt,gic-version=2,highmem-ecam=off
+    else
+        machine=virt,gic-version=3,highmem-ecam=off
+    fi
     accelerator=tcg
     cpu=cortex-a72
 fi

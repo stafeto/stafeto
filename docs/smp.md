@@ -104,6 +104,15 @@ bounded, and how to measure them.
 that preempts a vCPU leaves alone. The real-time limit of S5x bounds the longest
 request, and the board (stage 7) gives it.
 
+Real-time bounds are stated for up to 4 CPUs. The kernel takes 32, and past 4
+it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
+is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). 32 CPUs are
+checked under emulation alone. The gate that judges each hold of `OBJ` against
+`OBJ_HOLD_MAX` measures on one CPU. No hold has a term for each CPU but the
+reclaim of a space and the walk of a waiting STOP over its CPUs, and with 32
+CPUs marked, measured once on 2026-12-25 with a patched kernel, the longest
+hold was 3,860 instructions.
+
 Each take of `OBJ` waits for at most the holds of the N - 1 other CPUs, so a
 stretch between two polls for an interrupt that runs C instructions and takes
 `OBJ` k times blocks for C + k * (N - 1) * `OBJ_HOLD_MAX` + C_cmd + C_copy,
@@ -147,7 +156,10 @@ stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
 can lift a chain, takes `LIFT_WEIGHT` = 3, so a portion holds one lift at most
 and one timer beside it. Chains are never cut. The measured worst portion,
 one timer and a budget with a notification whose lift walks 8 holders,
-takes 3,094 instructions (`budget chain firing ticks`).
+takes 3,068 instructions (`budget chain firing ticks`), and 3,167 when the
+thread also keeps a level that the replenishment looks at again, with a client
+that ended and a queued sender that takes the payment over (`budget review
+chain firing ticks`).
 
 A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
 `DRAIN_BATCH`, and takes threads from the head of the queue while their weights
@@ -160,7 +172,7 @@ wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
 while threads or timers are left. Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,860
+and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
 thread_set_priority runs the same `set_priority` and requeue as the command
@@ -256,7 +268,7 @@ The rule of the decision: finer locks when, on a representative load, the wait f
   `smp-measure` and fails when the sleeps of an idle CPU count as kernel
   time), `smp 4 window` and `smp 4 asid` on 4 CPUs, the kernel tests
   (`kernel tests smp 4`), and seven guests on 4 CPUs beside their runs on one
-  (`posix-threads` with 2 x 10^4 handoffs on several CPUs and 2 x 10^5 on one, and
+  (`posix-threads`, and
   `posix-procs` with a limit of 180 s). `STAFETO_SMP=N` runs any probe on N
   CPUs; `STAFETO_MACHINE` names the machine of `posix-procs`.
 
@@ -324,7 +336,13 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
   windows counts as one more; among equals the CPU after the last choice wins,
-  so images made in a row go to different CPUs. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
+  so images made in a row go to different CPUs. With more than two CPUs to
+  choose from, CPU 0 is the last among equals (`BOOT_CPU` in
+  `services/process/src/placing.rs`): the boot CPU takes every shared interrupt
+  and the first netd instance, is often asleep while processes are made, and a
+  worker that landed there ran below the network service. It is taken when it
+  is less busy than every other, which marks of images made in the same moment
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
   record, so it costs the same with a hundred processes (`process-steps`
   places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
   the mask does not allow that, on the lowest CPU it names.

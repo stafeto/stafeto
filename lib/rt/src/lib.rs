@@ -33,6 +33,8 @@ pub mod mapper;
 pub mod mmio;
 pub mod msgbuf;
 pub mod pipe;
+#[cfg(feature = "check-retries")]
+mod retries;
 pub mod roots;
 pub mod service;
 pub mod startup;

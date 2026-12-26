@@ -165,6 +165,11 @@ break-asid-retire = ["asid-probe"]
 # The way out frees every retired address space it finds in one section
 # (kernel test `a_section_reclaims_one_address_space`).
 break-reclaim-spaces = []
+# The window of the redistributors stays at the 2 MiB of 8 CPUs, and a walk
+# over a set of CPUs drops the highest one (`cargo xtask smp-32`).
+break-redist-window = ["kboot/break-redist-window"]
+break-cpu-top-bit = ["kcore/break-cpu-top-bit"]
+break-wait-top-bit = []
 break-unmap-local = ["karch/break-unmap-local"]
 # Every CPU writes lines at once, with and without a device window over the console's
 # port, and the machine powers off (xtask smp-console).
@@ -225,6 +230,24 @@ break-log-post-in-call = []
 break-notice-payer-none = []
 break-relift-notice = []
 break-relift-reply = []
+# A queued sender leaves its level only with a holder that has no budget left.
+break-queue-expect-demoted-only = []
+# A debtor passes its debt on whether it has a payer or not.
+break-owe-no-payer = []
+# The reply between the halves takes the level of a thread that waits in receive.
+break-relift-receiver = []
+# The end of a loan leaves the level of the client with the thread.
+break-unboost-keeps-client = ["kcore/break-unboost-keeps-client"]
+# A replenishment leaves the level of a client or sender that nobody pays for.
+break-replenish-keeps-level = []
+# A replenishment keeps the time lent for a level that it drops.
+break-review-keeps-loan = ["kcore/break-review-keeps-loan"]
+# A payer that leaves the queue passes the payment to nobody.
+break-payer-not-passed = []
+# The holder of a request names no queued sender.
+break-request-holder-no-payer = []
+# A queued sender is named over the thread that serves a holder in its send.
+break-payer-over-serving = []
 break-budget-unbind-no-charge = ["kcore/break-budget-unbind-no-charge"]
 break-budget-unbind-keeps-event = ["kcore/break-budget-unbind-keeps-event"]
 # A thread with a budget weighs as one with none in the stage Threads of a teardown, or a budget with an event in a heap as one with none: the rows `threads_budget` and `threads_event` must catch it (`cargo xtask budget-breaks`).

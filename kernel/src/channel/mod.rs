@@ -57,6 +57,7 @@ mod source;
 pub use message::LIFT_STEPS;
 #[cfg(feature = "ktest")]
 pub use message::hold_notice;
+pub use message::review_level;
 pub use message::{
     Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, requeue_after_command,
     send, withdraw,

@@ -105,6 +105,9 @@ pub enum Event {
     RemoveFailed(u8, u32),
     /// A SQUASH ended: the layer it made, or the code of its failure.
     Squashed(Result<u8, u32>),
+    /// A line of the pile the probe puts in the queue (`probe-line-pile`).
+    #[cfg(feature = "probe-line-pile")]
+    Piled(u8),
 }
 
 /// The run of a CHECK: the layers it goes through one after the other, and how far it is.
@@ -223,6 +226,22 @@ impl Hashing {
         self.events.copy_within(at + 1.., at);
         self.events[EVENTS - 1] = None;
         e
+    }
+
+    /// Whether a line waits for its step.
+    pub fn has_event(&self) -> bool {
+        self.events.iter().any(Option::is_some)
+    }
+
+    /// Fills the queue of lines behind the first one that waits, so that the
+    /// probe of the steps sees what a pile of lines costs.
+    #[cfg(feature = "probe-line-pile")]
+    pub fn pile_events(&mut self) {
+        let mut n = 0;
+        for slot in self.events.iter_mut().filter(|s| s.is_none()) {
+            n += 1;
+            *slot = Some(Event::Piled(n));
+        }
     }
 
     pub fn push_event(&mut self, e: Event) {

@@ -1196,6 +1196,66 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel,
     ),
     (
+        "a_holder_that_runs_out_behind_a_queued_sender_takes_its_level",
+        calls::a_holder_that_runs_out_behind_a_queued_sender_takes_its_level,
+    ),
+    (
+        "a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender",
+        calls::a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender",
+        calls::a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_with_a_senders_level_pays_the_debt_of_its_own_request",
+        calls::a_holder_with_a_senders_level_pays_the_debt_of_its_own_request,
+    ),
+    (
+        "a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder",
+        calls::a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder,
+    ),
+    (
+        "a_receive_ends_the_level_of_a_sender_that_is_gone",
+        calls::a_receive_ends_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_replenishment_drops_the_level_of_a_sender_that_is_gone",
+        calls::a_replenishment_drops_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_dropped_level_takes_the_time_lent_for_it",
+        calls::a_dropped_level_takes_the_time_lent_for_it,
+    ),
+    (
+        "the_next_queued_sender_takes_the_payment_over",
+        calls::the_next_queued_sender_takes_the_payment_over,
+    ),
+    (
+        "a_queued_sender_pays_for_a_request_whose_client_ended",
+        calls::a_queued_sender_pays_for_a_request_whose_client_ended,
+    ),
+    (
+        "a_replenishment_drops_the_level_of_a_client_that_ended",
+        calls::a_replenishment_drops_the_level_of_a_client_that_ended,
+    ),
+    (
+        "a_queued_sender_leaves_the_server_of_the_holder_named",
+        calls::a_queued_sender_leaves_the_server_of_the_holder_named,
+    ),
+    (
+        "a_sender_pays_for_a_holder_of_another_cpu",
+        calls::a_sender_pays_for_a_holder_of_another_cpu,
+    ),
+    (
+        "a_lower_sender_does_not_take_the_payment_under_a_ceiling",
+        calls::a_lower_sender_does_not_take_the_payment_under_a_ceiling,
+    ),
+    (
+        "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
+        calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
+    ),
+    (
         "a_thread_with_no_budget_works_at_the_free_level",
         calls::a_thread_with_no_budget_works_at_the_free_level,
     ),
@@ -1288,7 +1348,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 17 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 18 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1348,6 +1408,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "budget_chain_firing_is_measured",
             calls::budget_chain_firing_is_measured(boot),
+        );
+        report(
+            "budget_review_chain_firing_is_measured",
+            calls::budget_review_chain_firing_is_measured(boot),
         );
         report(
             "drain_sections_weigh_their_threads",

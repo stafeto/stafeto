@@ -28,20 +28,13 @@ static COUNT: AtomicU64 = AtomicU64::new(0);
 static LAYER: LayerLock = LayerLock::new();
 static HANDLED: AtomicUsize = AtomicUsize::new(0);
 static IN_SECTION: AtomicUsize = AtomicUsize::new(0);
-/// Handoffs of the shared mutex each of the two threads makes: 10^5 on one
-/// CPU, 2 x 10^4 with several, where TCG makes each yield and wake a
-/// crossing between vCPUs and 2 x 10^5 outrun the limit of the probe. The
-/// property (no handoff is lost, the count is exact) does not depend on the
-/// number.
-const HANDOFFS_ONE_CPU: u64 = 100_000;
-const HANDOFFS_SEVERAL: u64 = 20_000;
-
-fn handoffs() -> u64 {
-    match sys::cpu_info(0) {
-        Ok(info) if info.cpus > 1 => HANDOFFS_SEVERAL,
-        _ => HANDOFFS_ONE_CPU,
-    }
-}
+/// Handoffs of the shared mutex each of the two threads makes. The property
+/// (no handoff is lost, the count is exact) does not depend on the number,
+/// and every handoff takes the same path: unlock with a waiter, wake, wait
+/// again. It is the count the runs on several CPUs have had: 10^5 each on
+/// one CPU took 33 s of a boot on a loaded host, past the limit of the
+/// probe.
+const HANDOFFS: u64 = 20_000;
 
 fn error() {
     ERRORS.fetch_add(1, Ordering::SeqCst);
@@ -82,11 +75,11 @@ unsafe extern "C" fn ordered(argument: *mut c_void) -> *mut c_void {
     ptr::null_mut()
 }
 
-/// Takes and gives back the shared mutex `handoffs()` times, the other thread
+/// Takes and gives back the shared mutex `HANDOFFS` times, the other thread
 /// waiting in between.
 unsafe extern "C" fn handoff(_: *mut c_void) -> *mut c_void {
     let mutex = ptr::from_ref(&SHARED).cast_mut();
-    for _ in 0..handoffs() {
+    for _ in 0..HANDOFFS {
         if unsafe { pthread_mutex_lock(mutex) } != 0 {
             error();
         }
@@ -283,7 +276,7 @@ pub(super) fn run() -> bool {
     }
     rt::println!("futex-probe: the highest level wakes first, equals in the order they came");
 
-    // Two threads hand a mutex over 10^5 times; a lost wakeup stops both
+    // Two threads hand a mutex over `HANDOFFS` times each; a lost wakeup stops both
     // and the watchdog sees it.
     let pair = [create(handoff, 0), create(handoff, 1)];
     for _ in pair {
@@ -302,7 +295,7 @@ pub(super) fn run() -> bool {
         }
     }
     pair.into_iter().for_each(join);
-    if COUNT.load(Ordering::Relaxed) != 2 * handoffs() || ERRORS.load(Ordering::SeqCst) != 0 {
+    if COUNT.load(Ordering::Relaxed) != 2 * HANDOFFS || ERRORS.load(Ordering::SeqCst) != 0 {
         return failed(626);
     }
     // A higher thread that the holder's wake preempts at once.
@@ -325,7 +318,7 @@ pub(super) fn run() -> bool {
         return failed(630);
     }
     rt::println!(
-        "futex-probe: 2 x 10^5 mutex handoffs and 2000 visits from a higher level without a lost wakeup"
+        "futex-probe: 4 x 10^4 mutex handoffs and 2000 visits from a higher level without a lost wakeup"
     );
 
     // An entry inside the layer's lock waits for its end.

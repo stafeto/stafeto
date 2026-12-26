@@ -68,6 +68,19 @@ pub struct Connections {
     pub flows: u64,
 }
 
+/// The data volume since the instance of the data file service started, at `start_ns` of the
+/// monotonic clock; `space` in the order of `names::FILESYSTEM_STATES`, None while the service
+/// does not know it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Volume {
+    pub start_ns: u64,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub read_operations: u64,
+    pub write_operations: u64,
+    pub space: Option<[u64; 3]>,
+}
+
 /// The most services of one report.
 pub const SERVICES: usize = 32;
 /// The bytes of a service's name, zeros after it.
@@ -104,6 +117,7 @@ pub struct Snapshot {
     pub connections: Option<Connections>,
     pub services: [Service; SERVICES],
     pub service_count: usize,
+    pub volume: Option<Volume>,
 }
 
 impl Snapshot {
@@ -126,6 +140,7 @@ impl Snapshot {
             overruns: None,
         }; SERVICES],
         service_count: 0,
+        volume: None,
     };
 }
 
@@ -174,6 +189,8 @@ pub struct State {
     net_start: Start,
     net_last: [u64; 6],
     services_start: Start,
+    volume_start: Start,
+    volume_last: [u64; 4],
 }
 
 impl State {
@@ -193,6 +210,11 @@ impl State {
             instance: 0,
             unix_ns: 0,
         },
+        volume_start: Start {
+            instance: 0,
+            unix_ns: 0,
+        },
+        volume_last: [0; 4],
     };
 }
 
@@ -456,6 +478,7 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
         });
     }
     services(scope, state, now, s);
+    volume(scope, state, now, s);
     let Some(net) = s.net else {
         return;
     };
@@ -488,6 +511,66 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
                     &[
                         (device, Label::Text(names::INTERFACE)),
                         ("network.io.direction", Label::Text(direction)),
+                    ],
+                );
+            }
+        });
+    }
+}
+
+/// The data volume: its traffic from the start of the data file service, and its space.
+fn volume(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
+    let Some(v) = s.volume else {
+        return;
+    };
+    let at = now.unix_ns;
+    let (start, new) = state.volume_start.of(v.start_ns, now);
+    if new {
+        state.volume_last = [0; 4];
+    }
+    let mut sent = [0; 4];
+    let counts = [
+        v.read_bytes,
+        v.write_bytes,
+        v.read_operations,
+        v.write_operations,
+    ];
+    for ((out, last), value) in sent.iter_mut().zip(&mut state.volume_last).zip(counts) {
+        *out = cumulative(last, value);
+    }
+    for (name, values) in [
+        (names::DISK_IO, &sent[..2]),
+        (names::DISK_OPERATIONS, &sent[2..]),
+    ] {
+        metric(scope, name, Kind::Counter, at, |p| {
+            for (direction, &value) in ["read", "write"].iter().zip(values) {
+                p.point(
+                    start,
+                    Value::Int(value),
+                    &[
+                        ("system.device.name", Label::Text(names::DATA_DISK)),
+                        ("disk.io.direction", Label::Text(direction)),
+                    ],
+                );
+            }
+        });
+    }
+    // UpDownCounter in the conventions, a gauge for the same reason as the memory.
+    if let Some(space) = v.space {
+        let kind = if cfg!(feature = "break-metrics-sum") {
+            Kind::Sum
+        } else {
+            Kind::Gauge
+        };
+        metric(scope, names::FILESYSTEM_USAGE, kind, at, |p| {
+            for (state, bytes) in names::FILESYSTEM_STATES.into_iter().zip(space) {
+                p.point(
+                    0,
+                    Value::Int(bytes),
+                    &[
+                        ("system.device.name", Label::Text(names::DATA_DISK)),
+                        ("system.filesystem.mountpoint", Label::Text("/data")),
+                        ("system.filesystem.state", Label::Text(state)),
                     ],
                 );
             }
