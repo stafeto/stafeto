@@ -20,7 +20,7 @@ posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-fs = { path = "../../lib/posix-fs" }
 posix-crt = { path = "../../lib/posix-crt" }
 libc-ffi = { path = "../libc-ffi" }
-rt = { path = "../../lib/rt" }
+rt = { path = "../../lib/rt", features = ["check-retries"] }
 posix-request = { path = "../../lib/posix-request" }
 proto-wire = { path = "../../proto/wire" }
 proto-uart = { path = "../../proto/uart" }

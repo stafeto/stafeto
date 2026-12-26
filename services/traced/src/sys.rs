@@ -135,7 +135,9 @@ impl KernelRings {
     pub fn open(resource: Handle<Resource>) -> Option<KernelRings> {
         let mut words = [[0u64; 2]; BATCH];
         let mut cpus = 0;
-        while cpus < 8 && sys::stamps_read(&resource, cpus as u64, 0, false, &mut words).is_ok() {
+        while cpus < traced::calls::CPUS
+            && sys::stamps_read(&resource, cpus as u64, 0, false, &mut words).is_ok()
+        {
             cpus += 1;
         }
         (cpus > 0).then_some(KernelRings { resource, cpus })

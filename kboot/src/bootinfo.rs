@@ -11,7 +11,11 @@ use crate::fdt::{Event, Fdt, FdtError, MAX_DEPTH, be32, be64};
 /// that the kernel maps and searches for the redistributor of its CPU
 /// (spec 9) for the redistributor of each CPU it starts: two frames of 128
 /// KiB, or one of 256 KiB with vLPIs, for each of MAX_CPUS CPUs.
-pub const REDISTRIBUTOR_WINDOW: u64 = MAX_CPUS as u64 * 0x4_0000;
+pub const REDISTRIBUTOR_WINDOW: u64 = if cfg!(feature = "break-redist-window") {
+    0x20_0000
+} else {
+    MAX_CPUS as u64 * 0x4_0000
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
@@ -177,7 +181,7 @@ impl MsiMapEntry {
 }
 
 /// The CPUs the kernel starts at most (`CpuList`).
-pub const MAX_CPUS: usize = 8;
+pub const MAX_CPUS: usize = 32;
 
 /// The affinity fields of an MPIDR_EL1 value: Aff3 to Aff0, the bits a
 /// `/cpus` node's `reg` holds.
@@ -873,7 +877,13 @@ mod tests {
             .begin("cpus")
             .cells("#address-cells", &[1])
             .cells("#size-cells", &[0]);
-        for reg in [0x100u32, 0x101, 0x101, 0x1000_0102, 3, 4, 5, 6, 7, 8] {
+        // Four nodes that leave three CPUs, then one more than the list still
+        // takes.
+        let rest = 3..=MAX_CPUS as u32;
+        for reg in [0x100u32, 0x101, 0x101, 0x1000_0102]
+            .into_iter()
+            .chain(rest.clone())
+        {
             tree = tree
                 .begin("cpu@0")
                 .prop("device_type", b"cpu\0")
@@ -882,9 +892,11 @@ mod tests {
         }
         let blob = tree.end().end().finish();
         let cpus = info(&blob).unwrap().cpus;
+        let first = [0x100u64, 0x101, 0x102];
+        let kept = first.into_iter().chain(rest.map(u64::from)).take(MAX_CPUS);
         assert_eq!(
             cpus.as_slice(),
-            [0x100, 0x101, 0x102, 3, 4, 5, 6, 7],
+            kept.collect::<Vec<_>>(),
             "the repeat and the part above the affinity fields are gone, and the list stops at {MAX_CPUS}"
         );
         assert_eq!(cpus.dropped(), 1, "the node past the list is counted");

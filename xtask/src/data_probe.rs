@@ -280,13 +280,12 @@ fn image(
     min: u32,
     wait_s: u32,
 ) -> Result<PathBuf, String> {
-    let (point, min) = (crash_at.unwrap_or(0).to_string(), min.to_string());
+    let min = min.to_string();
     let wait = wait_s.to_string();
     let env = [
         ("STAFETO_DATA_PROBE_MODE", mode),
         ("STAFETO_DATA_PROBE_MIN", min.as_str()),
         ("STAFETO_DATA_PROBE_WAIT_S", wait.as_str()),
-        ("STAFETO_DATAFS_CRASH_AT", point.as_str()),
         // The version 3 series runs in the two boots of `probe` and not in the crash runs, whose
         // count of the sectors it would move.
         (
@@ -310,7 +309,11 @@ fn image(
     } else {
         &PROGRAMS
     };
-    write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())
+    let image = write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())?;
+    if let Some(point) = crash_at {
+        crate::write_mark(&image, "STAFETO-DATAFS-CRASH-AT=", &point.to_string(), 16)?;
+    }
+    Ok(image)
 }
 
 /// The machine of a run. With `icount` the clock follows the instructions, so the steps of the

@@ -31,6 +31,7 @@ pub mod reads;
 pub mod roots;
 pub mod server;
 pub mod stop;
+pub mod tally;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -344,13 +344,16 @@ busy_of() { awk '{t=0; for (i = 2; i <= 9; i++) t += $i; print t - $5 - $6}'; }
 cores_of() { $SSH "$(user_of $1)@$1" 'grep "^cpu[0-9]" /proc/stat' 2> /dev/null; }
 # The percent of each CPU that was busy between two readings (user, system, interrupts and steal).
 cores_busy() { awk 'NR == FNR {for (i = 2; i <= 9; i++) a[$1] += $i; idle[$1] = $5 + $6; next} {t = 0; for (i = 2; i <= 9; i++) t += $i; d = t - a[$1]; if (d > 0) printf "%d ", (100 * (d - ($5 + $6 - idle[$1])) + d / 2) / d; else printf "0 "}' "$1" "$2" | sed 's/ $//'; }
-# The CPU each worker of nginx last ran on.
+# The CPU each worker of nginx last ran on. A stafeto server runs two, nginx and nginx-fast,
+# whichever of them is measured: both are read, each under its name.
 placed_of() {
   if [ "$1" = "$STAF" ]; then
-    $SSH "user@$1" 'm=$(cat /var/run/nginx-fast.pid); for p in /proc/[0-9]*; do set -- $(sed "s/.*) //" $p/stat 2> /dev/null); [ "$2" = "$m" ] && echo ${37}; done' 2> /dev/null
+    $SSH "user@$1" 'for s in nginx nginx-fast; do [ -r /var/run/$s.pid ] || continue; m=$(cat /var/run/$s.pid); for p in /proc/[0-9]*; do set -- $(sed "s/.*) //" $p/stat 2> /dev/null); [ "$2" = "$m" ] && echo "$s ${37}"; done; done' 2> /dev/null |
+      sort -k1,1 -k2,2n | awk '$1 != s {o = o (o == "" ? "" : "; ") $1; s = $1} {o = o " " $2} END {print o}'
   else
-    $SSH "ec2-user@$1" 'ps -C nginx -o psr=,args= | grep "nginx: worker" | awk "{print \$1}"' 2> /dev/null
-  fi | sort -n | tr '\n' ' ' | sed 's/ $//'
+    $SSH "ec2-user@$1" 'ps -C nginx -o psr=,args= | grep "nginx: worker" | awk "{print \$1}"' 2> /dev/null |
+      sort -n | tr '\n' ' ' | sed 's/ $//'
+  fi
 }
 own_cores() { grep "^cpu[0-9]" /proc/stat; }
 ncpu_of() { $SSH "$(user_of $1)@$1" 'grep -c ^processor /proc/cpuinfo' 2> /dev/null; }
@@ -1270,7 +1273,7 @@ fn report_md(meta: &Meta, runs: &[Run]) -> String {
         );
     }
     if runs.iter().any(|r| !r.placement.is_empty()) {
-        o.push_str("\nThe placement behind each number: the CPU each worker of nginx last ran on, and the busy percent of each CPU (CPU 0 first). The network service of stafeto and its switch run on CPU 0; its other services on CPUs 0 and 1.\n\n| round | system | ceiling req/s | p99 ms | workers on CPUs | CPU busy %, ceiling run | CPU busy %, open run |\n|---|---|---|---|---|---|---|\n");
+        o.push_str("\nThe placement behind each number: the CPU each worker of nginx last ran on (on stafeto, of both servers of the image, nginx and nginx-fast, whichever is measured), and the busy percent of each CPU (CPU 0 first). The network service of stafeto and its switch run on CPU 0; its other services on CPUs 0 and 1.\n\n| round | system | ceiling req/s | p99 ms | workers on CPUs | CPU busy %, ceiling run | CPU busy %, open run |\n|---|---|---|---|---|---|---|\n");
         let dash = |s: &str| {
             if s.is_empty() {
                 "-".to_string()
@@ -3115,6 +3118,8 @@ mod tests {
         for key in ["placement=", "ceiling_cpu_busy=", "open_cpu_busy="] {
             assert!(client.contains(&format!("echo \"{key}")), "{key}");
         }
+        // The column names the workers of each server: the image runs both.
+        assert!(client.contains("for s in nginx nginx-fast; do [ -r /var/run/$s.pid ]"));
         let prep = include_str!("../../tools/aws/prep-fast-cores.sh");
         assert!(prep.contains("placement: ok:") && prep.contains("taskset -c \"$cpus\""));
 

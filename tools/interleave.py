@@ -81,8 +81,8 @@ def model():
     grace = between(qsbr, "pub const IDLE:", "#[cfg(test)]")
     grace = replace(grace, "pub const fn new()", "pub fn new()")
     grace = replace(grace, "pub const fn unstarted()", "pub fn unstarted()")
-    grace = grace.replace("[const { AtomicU64::new(0) }; N]",
-                          "std::array::from_fn(|_| AtomicU64::new(0))")
+    grace = grace.replace("[const { Line(AtomicU64::new(0)) }; N]",
+                          "std::array::from_fn(|_| Line(AtomicU64::new(0)))")
     grace = replace(grace, "self.seen[..cpus]", "self.seen[..if "
                     "cfg!(feature=\"break-model-grace\") { cpus - 1 } else { cpus }]")
     grace = replace(grace, "self.epoch.load(Ordering::SeqCst), Ordering::SeqCst",

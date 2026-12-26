@@ -330,9 +330,15 @@ static int t_c_gettime_settime(void) {
     if (old.it_value.tv_sec || old.it_value.tv_nsec || old.it_interval.tv_nsec) return 3;
     struct itimerspec now;
     if (timer_gettime(t, &now)) return 4;
+    /* The interval comes back rounded up to a multiple of the clock's
+     * resolution: 300 ms is one where the counter has a whole number of
+     * nanoseconds to a tick (16 ns), and 300 000 036 ns at a resolution of 42 ns. */
+    struct timespec res;
+    if (clock_getres(CLOCK_MONOTONIC, &res) || res.tv_sec) return 4;
+    long every = (long)((300 * T_MS + res.tv_nsec - 1) / res.tv_nsec * res.tv_nsec);
     long long left = now.it_value.tv_sec * 1000000000LL + now.it_value.tv_nsec;
     if (left <= 0 || left > 500 * T_MS) return 5;
-    if (now.it_interval.tv_sec != 0 || now.it_interval.tv_nsec != 300 * T_MS) return 6;
+    if (now.it_interval.tv_sec != 0 || now.it_interval.tv_nsec != every) return 6;
     t_nap(30);
     struct itimerspec later;
     if (timer_gettime(t, &later)) return 7;
@@ -340,7 +346,7 @@ static int t_c_gettime_settime(void) {
     if (left2 >= left || left2 <= 0) return 8;
     its = t_its(900 * T_MS, 0);
     if (timer_settime(t, 0, &its, &old)) return 9;
-    if (old.it_interval.tv_nsec != 300 * T_MS || old.it_value.tv_nsec + old.it_value.tv_sec * 1000000000LL > left2) return 10;
+    if (old.it_interval.tv_nsec != every || old.it_value.tv_nsec + old.it_value.tv_sec * 1000000000LL > left2) return 10;
     its = t_its(0, 0);
     if (timer_settime(t, 0, &its, &old)) return 11;
     if (old.it_value.tv_sec * 1000000000LL + old.it_value.tv_nsec <= 0) return 12;

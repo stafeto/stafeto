@@ -2025,8 +2025,11 @@ pub fn verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), Str
     match exit {
         Some(code) => expect_init_exit(o, "TESTS DONE ", code)?,
         None => {
-            if let Some(panic) = o.lines.iter().find(|l| l.contains("KERNEL PANIC")) {
-                return Err(format!("the kernel panicked: {panic}"));
+            // The line after the first says what the panic is.
+            if let Some(at) = o.lines.iter().position(|l| l.contains("KERNEL PANIC")) {
+                let next = o.lines[at + 1..].iter().find(|l| !l.trim().is_empty());
+                let next = next.map_or("", String::as_str);
+                return Err(format!("the kernel panicked: {} {next}", o.lines[at]));
             }
         }
     }
