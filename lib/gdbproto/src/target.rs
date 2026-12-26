@@ -78,6 +78,13 @@ pub enum Stop {
 /// stands: after an event it asks the kernel to stop, repeats the request while
 /// the answer is that it would block, and tells the server once it succeeds.
 pub trait Target {
+    /// Takes bytes the program wrote to its output and the debugger has not
+    /// been sent, without waiting; 0 when none wait. They go out in `O`
+    /// packets before the reply that says why the program stands or how it
+    /// ended.
+    fn output(&mut self, _into: &mut [u8]) -> usize {
+        0
+    }
     /// The least thread number above `prev`, or the least of all for None.
     fn thread_after(&mut self, prev: Option<u64>) -> Option<u64>;
     fn registers(&mut self, thread: u64, out: &mut Registers) -> Result<(), Fault>;
