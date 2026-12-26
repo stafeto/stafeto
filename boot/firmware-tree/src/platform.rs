@@ -238,11 +238,6 @@ impl Platform {
                 "GIC version (the kernel drives v3 and v4 under ACPI)",
             ));
         }
-        if gic.redistributors.len() > 1 {
-            return Err(Error::Unsupported(
-                "more than one GICR range (the kernel maps the first)",
-            ));
-        }
         if gic.redistributors.is_empty() {
             // GICC-only layout: one range from the GICR base of every CPU.
             let frame = if gic.version == 4 {
@@ -252,20 +247,21 @@ impl Platform {
             };
             let mut bases = self.gicc_gicr.clone();
             bases.sort_unstable();
-            let first = bases[0];
-            if first == 0 {
+            if bases[0] == 0 {
                 return Err(Error::Missing(
                     "GICR base (no GICR structure, GICC has none)",
                 ));
             }
-            for (i, b) in bases.iter().enumerate() {
-                if *b != first + i as u64 * frame {
-                    return Err(Error::Unsupported(
-                        "GICC redistributor bases are not one range",
-                    ));
+            // A range for each run of bases a frame apart.
+            for b in bases {
+                match gic.redistributors.last_mut() {
+                    Some((base, len)) if *base + *len == b => *len += frame,
+                    Some((base, len)) if b < *base + *len => {
+                        return Err(Error::Unsupported("GICC redistributor bases overlap"));
+                    }
+                    _ => gic.redistributors.push((b, frame)),
                 }
             }
-            gic.redistributors.push((first, frame * bases.len() as u64));
             self.warnings
                 .push("GICR range built from the GICC structures");
         }

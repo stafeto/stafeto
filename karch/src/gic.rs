@@ -16,7 +16,7 @@ use crate::read_sysreg;
 use core::arch::asm;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use kboot::bootinfo::{BootInfo, GicVersion, Region};
+use kboot::bootinfo::{BootInfo, GIC_REGIONS, Gic, GicVersion, Region};
 use kcore::gic::{
     self, Ack, CTLR_ENABLE, DEFAULT_PRIORITY, FIRST_SPI, Frame, GICC_CTLR, GICC_EOIR, GICC_IAR,
     GICC_PMR, GICD_CTLR, GICD_CTLR_RWP, GICD_CTLR_V3, GICD_ICACTIVER, GICD_ICENABLER, GICD_ICPENDR,
@@ -36,10 +36,11 @@ static V3: AtomicBool = AtomicBool::new(false);
 /// its block (`cpu_base`).
 static DIST: AtomicUsize = AtomicUsize::new(0);
 static CPU: AtomicUsize = AtomicUsize::new(0);
-/// The window over the redistributors of a GICv3: its virtual address and
-/// size, where every CPU finds its own.
-static WINDOW: AtomicUsize = AtomicUsize::new(0);
-static WINDOW_SIZE: AtomicUsize = AtomicUsize::new(0);
+/// The windows over the redistributor regions of a GICv3, the virtual
+/// address and size of each, where every CPU finds its own; an unused one
+/// has address 0.
+static WINDOWS: [(AtomicUsize, AtomicUsize); GIC_REGIONS - 1] =
+    [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; GIC_REGIONS - 1];
 /// The lines of the distributor, from GICD_TYPER at `init`.
 static LINE_COUNT: AtomicU32 = AtomicU32::new(0);
 
@@ -132,7 +133,7 @@ pub fn init(info: &BootInfo, redistributor_ready: impl FnOnce(Option<&BootInfo>,
     DIST.store(LINEAR_BASE + dist.base as usize, Ordering::Relaxed);
     match gic.version {
         GicVersion::V2 => init_v2(cpu),
-        GicVersion::V3 => init_v3(cpu, info, redistributor_ready),
+        GicVersion::V3 => init_v3(&gic, info, redistributor_ready),
     }
     enable_ipi();
 }
@@ -224,14 +225,10 @@ pub unsafe fn redistributor_present(window: usize, size: u64, mpidr: u64) -> boo
 
 /// GICv3 [G39]: the distributor, with every line in Group 1 and the shared
 /// ones routed to this CPU; this CPU's redistributor, found by its
-/// affinity in `redistributors`, the first REDISTRIBUTOR_WINDOW bytes of
-/// the first redistributor region, and woken; then the CPU interface
-/// through its system registers, which head.S opened at EL2.
-fn init_v3(
-    redistributors: Region,
-    info: &BootInfo,
-    redistributor_ready: impl FnOnce(Option<&BootInfo>, usize),
-) {
+/// affinity in the windows of the redistributor regions, and woken; then
+/// the CPU interface through its system registers, which head.S opened at
+/// EL2.
+fn init_v3(gic: &Gic, info: &BootInfo, redistributor_ready: impl FnOnce(Option<&BootInfo>, usize)) {
     let dist = base(&DIST);
     write(dist + GICD_CTLR, 0);
     wait_clear(dist + GICD_CTLR, GICD_CTLR_RWP, "GICD_CTLR.RWP");
@@ -251,16 +248,16 @@ fn init_v3(
         // SAFETY: GICD_IROUTER is a 64-bit register of the distributor.
         unsafe { mmio::write64(at, gic::irouter(mpidr)) };
     }
-    WINDOW.store(
-        LINEAR_BASE + redistributors.base as usize,
-        Ordering::Relaxed,
-    );
-    WINDOW_SIZE.store(redistributors.size as usize, Ordering::Relaxed);
+    for (slot, window) in WINDOWS.iter().zip(gic.redistributor_windows()) {
+        slot.0
+            .store(LINEAR_BASE + window.base as usize, Ordering::Relaxed);
+        slot.1.store(window.size as usize, Ordering::Relaxed);
+    }
     init_v3_cpu(Some(info), redistributor_ready);
 }
 
 /// This CPU's part of the GICv3: its redistributor, found by its
-/// affinity in the window over the redistributors, woken, its SGIs and
+/// affinity in the windows over the redistributors, woken, its SGIs and
 /// PPIs reset; then `redistributor_ready` runs with the device tree (the boot
 /// CPU's call alone has it) and the address of the redistributor: the kernel
 /// sets the ITS up there, before its own LPIs and collection, and every CPU
@@ -270,18 +267,22 @@ fn init_v3_cpu(
     boot: Option<&BootInfo>,
     redistributor_ready: impl FnOnce(Option<&BootInfo>, usize),
 ) {
-    let window = WINDOW.load(Ordering::Relaxed);
-    let size = WINDOW_SIZE.load(Ordering::Relaxed) as u64;
     let mpidr = registers::mpidr_el1();
-    let typer = |at: u64| {
-        // SAFETY: the kernel tables map the window; GICR_TYPER is a 64-bit
-        // register of each RD_base frame in it.
-        unsafe { mmio::read64(window + at as usize + GICR_TYPER) }
-    };
     let affinity = gic::redistributor_affinity(mpidr);
-    let rd = gic::find_redistributor(typer, size, affinity)
-        .must("no redistributor for this CPU in the window");
-    let rd = window + rd as usize;
+    let rd = WINDOWS
+        .iter()
+        .map(|w| (w.0.load(Ordering::Relaxed), w.1.load(Ordering::Relaxed)))
+        .take_while(|&(window, _)| window != 0)
+        .find_map(|(window, size)| {
+            let typer = |at: u64| {
+                // SAFETY: the kernel tables map the window; GICR_TYPER is a
+                // 64-bit register of each RD_base frame in it.
+                unsafe { mmio::read64(window + at as usize + GICR_TYPER) }
+            };
+            let found = gic::find_redistributor(typer, size as u64, affinity)?;
+            Some(window + found as usize)
+        })
+        .must("no redistributor for this CPU in the windows");
     cpu::this().gic.store(rd, Ordering::Relaxed);
     write(
         rd + GICR_WAKER,

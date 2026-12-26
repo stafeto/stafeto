@@ -12,7 +12,7 @@ use crate::platform::{Platform, Uart, UartKind};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use kboot::bootinfo::Region;
+use kboot::bootinfo::{GIC_REGIONS, Region};
 use kboot::fdt::Builder;
 
 /// The phandle of the ITS node, which the `msi-map` entries name.
@@ -200,9 +200,12 @@ pub fn build(input: &Input<'_>) -> Result<Vec<u8>, Error> {
             "the IORT names an ITS the MADT does not list",
         ));
     }
-    let &[(redist_base, redist_len)] = gic.redistributors.as_slice() else {
-        return Err(Error::Unsupported("GIC redistributor range"));
-    };
+    // The node's `reg` holds the distributor and every range, and the kernel
+    // takes GIC_REGIONS regions in all.
+    let ranges = gic.redistributors.len();
+    if !(1..GIC_REGIONS).contains(&ranges) {
+        return Err(Error::Unsupported("the count of GIC redistributor ranges"));
+    }
     b = b.begin(&format!("intc@{:x}", gic.distributor));
     b = strz(b, "compatible", "arm,gic-v3");
     b = b
@@ -211,11 +214,16 @@ pub fn build(input: &Input<'_>) -> Result<Vec<u8>, Error> {
         .cells("#size-cells", &[2])
         .prop("interrupt-controller", &[])
         .prop("ranges", &[]);
-    b = wide(
-        b,
-        "reg",
-        &[gic.distributor, 0x1_0000, redist_base, redist_len],
+    let mut reg = Vec::from([gic.distributor, 0x1_0000]);
+    reg.extend(
+        gic.redistributors
+            .iter()
+            .flat_map(|&(base, len)| [base, len]),
     );
+    b = wide(b, "reg", &reg);
+    if ranges > 1 {
+        b = b.cells("#redistributor-regions", &[ranges as u32]);
+    }
     if let Some(its) = its {
         b = b.begin(&format!("its@{:x}", its.base));
         b = strz(b, "compatible", "arm,gic-v3-its");
