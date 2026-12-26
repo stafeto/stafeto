@@ -5,7 +5,9 @@
 # POSIX tests` hold the highest time of the full runs 51865932382, 51883967366, 51892653196 and
 # 51903826117 of 25 and 26 December 2026. Those of `layer-steps break lines-in-one-step` and
 # `net-ntp frequency` are of the first attempt of 51903826117. Those of `budget-breaks kernels 2`
-# and `3` are half the 716 s of the two as one unit in run 51914789573.
+# and `3` are half the 716 s of the two as one unit in run 51914789573. Those of the parts of
+# `net-ntp breaks` and of `break-rest-load` are of probes 51931369831 and 51931354933; those of
+# `break-renewal` are those of `break-rest-load`.
 # The rows of `net-cwrelay on`, `metrics` and `restart`, whose boots changed since, are estimates
 # from the development machine until a full run measures them.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
@@ -442,7 +444,9 @@
 266	net-ntp
 93	core-probe
 16	cmd queue break
-318	net-ntp breaks
+270	net-ntp breaks
+100	net-ntp publication breaks
+130	net-ntp sleep breaks
 55	posix-procs free
 41	posix-procs kept-break
 49	quota refund
@@ -495,7 +499,8 @@
 41	debug-probe lldb
 64	debug-probe start
 212	debug-serial
-547	switch-response break-rest-load
+90	switch-response break-rest-load quiet
+320	switch-response break-rest-load control
 138	host: image variants captures
 186	host: image variants full
 230	host: image variants options
@@ -505,3 +510,5 @@
 240	net-cwrelay metrics
 185	layer-steps break lines-in-one-step
 148	net-ntp frequency
+90	switch-response break-renewal quiet
+320	switch-response break-renewal control

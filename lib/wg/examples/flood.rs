@@ -76,6 +76,9 @@ fn main() {
         .collect();
     let echo_rate: u64 = args[3].parse().expect("echo rate");
     let sources: u64 = args[4].parse().expect("sources");
+    // The length of the echo's inner packet: the IP and UDP headers and a payload of at least 16.
+    let size: usize = args.get(5).map_or(44, |s| s.parse().expect("size"));
+    assert!((44..=1420).contains(&size), "a size of 44 to 1420");
     let mut rng = ChaCha20Rng::from_seed(entropy());
     let mut honest = Honest {
         peer: Peer::new([1; 32], public, [0; 32]),
@@ -297,10 +300,11 @@ fn main() {
         echo_carry += echo_rate as f64 * dt as f64 / 1e9;
         while echo_carry >= 1.0 {
             echo_carry -= 1.0;
-            let mut payload = Vec::with_capacity(16);
+            let mut payload = Vec::with_capacity(size - 28);
             payload.extend_from_slice(b"FLD1");
             payload.extend_from_slice(&now.to_be_bytes());
             payload.extend_from_slice(&seq.to_be_bytes());
+            payload.resize(size - 28, 0);
             seq += 1;
             let ip = udp(&payload);
             let mut sealed = [0; 2048];

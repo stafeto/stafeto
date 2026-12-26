@@ -11,12 +11,14 @@ datagrams by those markers, so the rates are rates of guest time whatever the sp
 
 import argparse
 import base64
+import queue
 import re
 import select
 import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 SERVER = socket.inet_aton("10.0.2.15")
@@ -118,12 +120,21 @@ def summarize(args, reports, events):
         print(f"  honest new handshake: {p.get('hs')}")
 
 
+def feed(lines, pipe):
+    while True:
+        try:
+            pipe.write(lines.get())
+        except (BrokenPipeError, ValueError):
+            return
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--peer", required=True)
     ap.add_argument("--phases", required=True)
     ap.add_argument("--echo", type=int, default=200)
     ap.add_argument("--sources", type=int, default=1)
+    ap.add_argument("--size", type=int, default=44, help="bytes of the echo's inner packet, 44 to 1420")
     ap.add_argument("--shift", type=int, default=0)
     ap.add_argument("--log", required=True)
     ap.add_argument("--verbose", action="store_true")
@@ -150,7 +161,7 @@ def main():
     pending = b""
     peer_pending = b""
     reports, events, overruns = [], [], []
-    seen = dict(cookie_out=0, response_out=0, marker=0)
+    seen = dict(cookie_out=0, response_out=0, marker=0, forward=0, back=0)
     done = False
     import collections
     kinds = collections.Counter()
@@ -159,8 +170,13 @@ def main():
         while time.monotonic() < deadline and vm.poll() is None and not done:
             if gateway and public and not peer:
                 peer = subprocess.Popen([args.peer, base64.b64decode(public).hex(), args.phases,
-                                         str(args.echo), str(args.sources)],
+                                         str(args.echo), str(args.sources), str(args.size)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+                # The peer writes a burst while it has lines to read: a thread of its own writes
+                # them, so that neither side waits for the other.
+                lines = queue.SimpleQueue()
+                threading.Thread(target=feed, args=(lines, peer.stdin), daemon=True).start()
+                tell = lines.put
             readers = [link, vm.stdout] + ([peer.stdout] if peer else [])
             for fd in select.select(readers, [], [], 1)[0]:
                 if fd == vm.stdout:
@@ -201,16 +217,18 @@ def main():
                     body = seg[8:]
                     if dst == MARKER and dport == 9999:
                         seen["marker"] += 1
-                        peer.stdin.write(b"T %d\n" % struct.unpack("!Q", body[:8]))
+                        tell(b"T %d\n" % struct.unpack("!Q", body[:8]))
                     elif sport == 51820 and dst[:3] == bytes([203, 0, 113]) and 100 <= dst[3] < 108:
-                        peer.stdin.write(b"E %d " % (dst[3] - 100) + body.hex().encode() + b"\n")
+                        tell(b"E %d " % (dst[3] - 100) + body.hex().encode() + b"\n")
                     elif sport == 51820 and dst == CLIENT:
-                        peer.stdin.write(b"D " + body.hex().encode() + b"\n")
+                        seen["back"] += 1
+                        tell(b"D " + body.hex().encode() + b"\n")
                     elif sport == 51820 and body[:1] == b"\x03":
                         seen["cookie_out"] += 1
                     elif sport == 51820 and body[:1] == b"\x02":
                         seen["response_out"] += 1
                     elif dst == REMOTE and dport == 9000:
+                        seen["forward"] += 1
                         link.send(udp(REMOTE, 9000, sport, body[::-1]))
                 else:
                     peer_pending += fd.read(65536)
@@ -236,7 +254,7 @@ def main():
         if not done:
             raise RuntimeError(f"the run did not finish: {len(reports)} report lines, {seen}, frames {dict(kinds)}")
         print(f"link: cookie replies {seen['cookie_out']} responses {seen['response_out']} to others "
-              f"markers {seen['marker']}")
+              f"markers {seen['marker']} forwarded {seen['forward']} back {seen['back']}")
         summarize(args, reports, events)
         print('overrun lines (guest ns of the last report line before, text):')
         for at, text in overruns:

@@ -305,7 +305,10 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
     let image = build_boot_image(name, programs(broken), BOOT_PROFILE)?;
     let port = crate::net_curl::free_tcp_port()?;
     let port_ram = crate::net_curl::free_tcp_port()?;
-    let dir = target_dir().join("nginx-cache");
+    // `ci` runs the probe and its break side by side: each has a folder of its own.
+    let dir = target_dir()
+        .join("nginx-cache")
+        .join(name.trim_end_matches(".img"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let disk = dir.join("data.img");

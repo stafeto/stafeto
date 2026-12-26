@@ -278,5 +278,12 @@ fn gdb_gets_the_files_and_the_port() {
         assert!(args.iter().any(|a| a == want), "{want}");
     }
     assert!(!gdb_args(&files, 2345, None).iter().any(|a| a == "-batch"));
-    assert!(by_hand(&files, 2345).contains("gdb-remote 127.0.0.1:2345"));
+    let hand = by_hand(&files, 2345);
+    for want in [
+        "gdb-remote 127.0.0.1:2345",
+        "target modules add /t/libc.so",
+        "target modules load --file /t/libc.so --slide 0",
+    ] {
+        assert!(hand.contains(want), "{want}");
+    }
 }

@@ -14,7 +14,7 @@ use core::fmt::{self, Write};
 use rt::mmio;
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 21] = [
+pub(crate) const TESTS: [Test; 22] = [
     (
         "irq_bind_checks_its_arguments",
         irq_bind_checks_its_arguments,
@@ -49,6 +49,10 @@ pub(crate) const TESTS: [Test; 21] = [
     (
         "window_info_counts_its_mappings",
         window_info_counts_its_mappings,
+    ),
+    (
+        "unaligned_load_in_a_device_window_faults",
+        unaligned_load_in_a_device_window_faults,
     ),
     (
         "window_over_a_hole_faults_only_its_process",
@@ -586,6 +590,45 @@ fn window_info_counts_its_mappings() -> Outcome {
         before == info(0) && two == info(2) && one == info(1),
         "MEMORY of a window does not count its mappings or counts pages",
     )
+}
+
+/// The fault status of an alignment fault, bits 5:0 of ESR.
+const ALIGNMENT: u64 = 0b10_0001;
+
+/// A load of 4 or of 8 bytes off its alignment in a device window ends the process that made it
+/// with an alignment fault, FAR at the address: device memory takes aligned accesses alone,
+/// whatever SCTLR_EL1.A says, which is why registers go through rt::mmio (stafeto#1533). The
+/// window is that of `places`, whose first register has no side effect of a read; on the
+/// Raspberry Pi 5 it has nothing behind it, and the fault comes before the access.
+fn unaligned_load_in_a_device_window_faults() -> Outcome {
+    let page = PAGE as u64;
+    for width in [4, 8] {
+        let w = device_window(places().window, page)?;
+        let kid = Kid::load(LEAF_QUOTA, 16, LEVEL)?;
+        let at = child::SHARED;
+        let state = sys::mem_map(&kid.process, &w, 0, page, at, Access::Read)
+            .map_err(|_| "the window did not map into the child")
+            .and_then(|()| kid.start())
+            .and_then(|()| kid.serve(Role::Load, &[at as u64 + 1, width], &[]))
+            .and_then(|()| kid.end());
+        kid.close()?;
+        let_run()?;
+        close(w)?;
+        match state? {
+            ProcessState::Fault { esr, far, .. }
+                if (esr >> 26 & 0x3F, esr & 0x3F, far)
+                    == (DATA_ABORT, ALIGNMENT, at as u64 + 1) => {}
+            ProcessState::Fault { esr, far, .. } => {
+                rt::println!("unaligned load of {width} bytes: ESR={esr:#x} FAR={far:#x}");
+                return Err("the child's fault is no alignment fault at the load");
+            }
+            ProcessState::Exited { code } if code == child::NO_FAULT => {
+                return Err("the child read the window off alignment and did not fault");
+            }
+            _ => return Err("the child did not end with a fault"),
+        }
+    }
+    Ok(())
 }
 
 /// Spec 15.2 (faults), 7.9: a load through a window where no device

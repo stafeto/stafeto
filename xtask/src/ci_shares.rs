@@ -52,7 +52,7 @@ const SHARE_SECONDS: u32 = WALL_SECONDS - BUILD_SECONDS - OVERHEAD_SECONDS;
 /// The most shares of a run. With more than that the shares grow. A run holds them, `build`, `ci`
 /// and the parts of `deep`, and the rest of the 60 jobs of the organisation stays free for the
 /// short checks of other requests.
-pub const MAX_SHARES: usize = 46;
+pub const MAX_SHARES: usize = 70;
 
 /// The guests at a time in a share (`CI_JOBS` of the workflow).
 const WIDTH: u32 = 2;
@@ -649,6 +649,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The folders under `target/` that are emptied under a fixed name, each with the one unit
+    /// that does so. `ci` runs the units of a share side by side in one tree: a folder that two of
+    /// them empty takes the files of the one from under the other. A probe of several units gives
+    /// each a folder of its own below the probe's (`join(part)`), which needs no row here.
+    const EMPTIED_BY_ONE: &[(&str, &str)] = &[
+        ("boot-key-host", "net-ec2-key"),
+        ("boot-key-no-home", "net-ec2-key"),
+        ("carry-test", "carry-test"),
+        ("debug-serial", "debug-serial"),
+        ("layer-time", "the command layer-time"),
+        ("net-ec2-key-accounts", "net-ec2-key"),
+        ("net-ec2-key-host", "net-ec2-key"),
+        ("net-ec2-key-hostile", "net-ec2-key"),
+        ("net-ssh", "net-ssh"),
+        ("net-try", "net-try"),
+        ("net-try-cores", "the command net-try cores"),
+        ("net-try-layered", "the command net-try layered"),
+        ("net-try-walk", "net-try walk"),
+        ("nginx-probe", "nginx-probe"),
+        ("pi5-ssh", "pi5 ssh"),
+        ("users", "users"),
+        ("watchdog-efi", "watchdog probe"),
+        ("wcet/smoke", "the command wcet smoke"),
+    ];
+
+    /// The names of the folders under `target/` that the sources empty, each joined as one word.
+    fn emptied_under_target(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                emptied_under_target(&path, found);
+                continue;
+            }
+            let text: String = std::fs::read_to_string(&path)
+                .unwrap()
+                .split_whitespace()
+                .collect();
+            let lead = "target_dir().join(\"";
+            for (at, _) in text.match_indices(lead) {
+                let Some((name, after)) = text[at + lead.len()..].split_once('"') else {
+                    continue;
+                };
+                let binding = text[..at].rsplit_once("let").map(|(_, b)| b);
+                let Some((variable, _)) = binding.and_then(|b| b.split_once('=')) else {
+                    continue;
+                };
+                let emptied = format!("remove_dir_all(&{variable})");
+                if after.starts_with(");")
+                    && after
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                        .contains(&emptied)
+                {
+                    found.push(name.to_owned());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_emptied_under_a_fixed_name_has_one_unit() {
+        let mut found = Vec::new();
+        emptied_under_target(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        found.sort();
+        let listed: Vec<&str> = EMPTIED_BY_ONE.iter().map(|row| row.0).collect();
+        assert_eq!(
+            found, listed,
+            "a probe empties a folder under target/: give each of its units a folder of its own, \
+             or add the row of the one unit that empties it (EMPTIED_BY_ONE, ci_shares.rs)"
+        );
     }
 
     fn probe(run: u32, builds: &[(&'static str, u32)]) -> Unit {

@@ -663,7 +663,8 @@ fn loader_run(
 ) -> Result<qemu::Outcome, String> {
     let fw = firmware()?;
     let loader = build_loader(features)?;
-    let disk = crate::target_dir().join(format!("efi-disk-{}.raw", m.name));
+    // A name of the breaks' own: the boot of `m` itself is another job of `ci`.
+    let disk = crate::target_dir().join(format!("efi-disk-breaks-{}.raw", m.name));
     make_disk(&loader, a, &disk)?;
     wait_for_quiet_mac()?;
     let cmd = command(m, &fw, &disk, true, m.name)?;

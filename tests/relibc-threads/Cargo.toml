@@ -32,6 +32,7 @@ break-raise-not-owed = ["posix-abi/break-raise-not-owed"]
 break-entry-forgets-note = ["posix-abi/break-entry-forgets-note"]
 break-realtime-lazy = ["posix-abi/break-realtime-lazy"]
 break-lock-ended-stack = ["posix-abi/break-lock-ended-stack"]
+break-mmap-ended-stack = ["posix-abi/break-mmap-ended-stack"]
 # pthread_cancel does not reach a computing thread with the asynchronous type: the row of the busy
 # thread must fail (`cargo xtask relibc-threads breaks`).
 break-async-cancel = ["posix-abi/break-async-cancel"]

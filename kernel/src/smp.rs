@@ -233,13 +233,27 @@ pub fn report() {
     }
 }
 
+/// SCTLR_EL1 as each CPU other than CPU 0 reads it back once it has set its registers, 0 for one
+/// that did not come up: the kernel test of EL0's registers runs on CPU 0 and compares all.
+#[cfg(feature = "ktest")]
+static SCTLR: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// The value of `SCTLR` for CPU `cpu`.
+#[cfg(feature = "ktest")]
+pub fn sctlr(cpu: usize) -> u64 {
+    SCTLR[cpu].load(Ordering::Relaxed)
+}
+
 /// The code of a CPU other than CPU 0 from head.S, on its own stack with
 /// its MMU on: the block it belongs to.
 #[unsafe(no_mangle)]
 extern "C" fn secondary_main(block: &'static CpuBlock) -> ! {
     cpu::attach(block);
     crate::arch::exceptions::init();
+    #[cfg(not(feature = "break-secondary-sctlr"))]
     crate::arch::user::init_registers();
+    #[cfg(feature = "ktest")]
+    SCTLR[cpu::this().index()].store(karch::read_sysreg!("sctlr_el1"), Ordering::Relaxed);
     gic::init_secondary();
     timer::init_cpu();
     let timer_ok = timer::self_test(timer::frequency() / 10_000);

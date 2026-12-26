@@ -171,8 +171,8 @@ pub enum Role {
     /// Prints through handle 0, the system resource with DEBUG, and
     /// panics with PANIC.
     Panic = 4,
-    /// Loads the word at the address in argument 0, with the address of
-    /// the load in its mark FAULT_AT first.
+    /// Loads the word at the address in argument 0 (8 bytes, or 4 with 4 in
+    /// argument 1), with the address of the load in its mark FAULT_AT first.
     Load = 5,
     /// Asks mem_protect through handle 0, its own process with MANAGE, to
     /// make its code, the mapping of argument 1 bytes at argument 0,

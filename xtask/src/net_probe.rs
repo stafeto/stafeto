@@ -295,8 +295,8 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
 /// adds the counts of the thread) idles for 120 s of guest time under -icount on one CPU with no
 /// traffic. The lines `wgd-idle:` give, for each 10 s, the longest stretch of each piece of the
 /// loop and the overruns the kernel counts for the data budget. The verdict is the budget `data`
-/// with no overrun. Under -icount an instruction takes 16 ns, so the 220 us of the budget are
-/// 13 750 instructions here and about 660 000 on a core of three instructions in a nanosecond: a
+/// with no overrun. Under -icount an instruction takes 16 ns, so the 300 us of the budget are
+/// 18 750 instructions here and about 900 000 on a core of three instructions in a nanosecond: a
 /// pass of the idle loop that fits here fits there by a factor of 48. `break` adds a scan of 400 us
 /// of guest time to the pass that runs every 100 ms (the feature `break-idle-scan`): the budget
 /// must run out.

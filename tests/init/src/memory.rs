@@ -9,7 +9,7 @@ use crate::harness::*;
 use crate::timers::timer_at;
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 23] = [
+pub(crate) const TESTS: [Test; 24] = [
     (
         "mem_create_checks_its_arguments",
         mem_create_checks_its_arguments,
@@ -26,6 +26,10 @@ pub(crate) const TESTS: [Test; 23] = [
     (
         "closed_object_gives_its_frames_back",
         closed_object_gives_its_frames_back,
+    ),
+    (
+        "unaligned_loads_read_the_right_values",
+        unaligned_loads_read_the_right_values,
     ),
     (
         "memory_info_reports_size_pages_and_mappings",
@@ -203,6 +207,56 @@ fn contiguous_mem_create_checks_its_arguments() -> Outcome {
         run == Err(Error::AccessDenied),
         "a contiguous object mapped RX",
     )
+}
+
+/// An `ldr` of 4 and of 8 bytes at an address off its alignment, inside a page and across a page
+/// boundary, gives the bytes there, on normal and on uncached memory: EL0 runs with SCTLR_EL1.A
+/// clear and the programs are built to use such loads (stafeto#1533).
+fn unaligned_loads_read_the_right_values() -> Outcome {
+    let page = PAGE as u64;
+    let normal = sys::mem_create(2 * page).map_err(|_| "a mem_create failed")?;
+    let (uncached, _) = sys::mem_create_contiguous(2 * page, true, &resource())
+        .map_err(|_| "an uncached mem_create failed")?;
+    for (m, wrong) in [
+        (
+            normal,
+            "an unaligned load of normal memory read other bytes",
+        ),
+        (
+            uncached,
+            "an unaligned load of uncached memory read other bytes",
+        ),
+    ] {
+        map(&m, 0, 2 * page, WINDOW, Access::ReadWrite)?;
+        let byte = |i: usize| (i as u8).wrapping_mul(7).wrapping_add(3);
+        for i in 0..2 * PAGE {
+            // SAFETY: the two pages are init's mapping of the object, read and write.
+            unsafe { ((WINDOW + i) as *mut u8).write_volatile(byte(i)) };
+        }
+        rt::dma::wmb();
+        let right = [1, 3, 5, PAGE - 7, PAGE - 5, PAGE - 3, PAGE - 1]
+            .into_iter()
+            .all(|at| {
+                let (four, eight): (u32, u64);
+                // SAFETY: the 8 bytes from `at` lie in the mapping.
+                unsafe {
+                    core::arch::asm!(
+                        "ldr {four:w}, [{a}]",
+                        "ldr {eight}, [{a}]",
+                        a = in(reg) WINDOW + at,
+                        four = out(reg) four,
+                        eight = out(reg) eight,
+                        options(nostack, readonly),
+                    )
+                };
+                let want = u64::from_le_bytes(core::array::from_fn(|i| byte(at + i)));
+                eight == want && four == want as u32
+            });
+        unmap(WINDOW, 2 * page)?;
+        close(m)?;
+        check(right, wrong)?;
+    }
+    Ok(())
 }
 
 /// rt::dma runs at EL0 (spec 7.3, [G18]): the line of CTR_EL0 is a power

@@ -55,6 +55,48 @@ opt-level = 2
 [profile.release.package.virtio-net]
 opt-level = 2
 
+# The VPN service and the crates on its data path and in its handshake build
+# at the level below: at "s" the ciphers copy every 64-byte block through a
+# call to memcpy and their short functions stay calls.
+[profile.release.package.wgd]
+opt-level = 2
+
+[profile.release.package.wg]
+opt-level = 2
+
+[profile.release.package.chacha20poly1305]
+opt-level = 2
+
+[profile.release.package.chacha20]
+opt-level = 2
+
+[profile.release.package.poly1305]
+opt-level = 2
+
+[profile.release.package.universal-hash]
+opt-level = 2
+
+[profile.release.package.cipher]
+opt-level = 2
+
+[profile.release.package.inout]
+opt-level = 2
+
+[profile.release.package.aead]
+opt-level = 2
+
+[profile.release.package.blake2]
+opt-level = 2
+
+[profile.release.package.digest]
+opt-level = 2
+
+[profile.release.package.x25519-dalek]
+opt-level = 2
+
+[profile.release.package.curve25519-dalek]
+opt-level = 2
+
 # Spec 5.4, 15.2: the programs of the test images build in the strict
 # build of rt, release with debug assertions, where BAD_HANDLE from a
 # typed call or a drop panics; the boot image that ships builds with

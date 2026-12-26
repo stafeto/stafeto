@@ -21,6 +21,11 @@ pub const PERIOD_NS: u64 = if cfg!(feature = "wdog-short") {
 /// The time from one feed to the next: four feeds may be missed.
 pub const INTERVAL_NS: u64 = PERIOD_NS / 5;
 
+/// The instant of the last feed of the probe of a feed that stops (feature `wdog-no-feed`), on
+/// the clock of the machine's uptime: a board with no console to read shows the reset a period
+/// and a quarter after it.
+pub const LAST_FEED_AT_NS: u64 = 4 * PERIOD_NS;
+
 /// How often a call that answered WOULD_BLOCK is made before init gives it
 /// up until the next feed.
 const TRIES: usize = 4;

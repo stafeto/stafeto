@@ -140,7 +140,9 @@ impl Session {
         let out = out.get_mut(..len).ok_or(Error::Format)?;
         let n = self.next;
         self.next += 1;
-        out.fill(0);
+        // The caller's buffer holds what it held before: every byte is written below, the
+        // padding with zeros.
+        out[16 + packet.len()..].fill(0);
         out[..4].copy_from_slice(&4u32.to_le_bytes());
         out[4..8].copy_from_slice(&self.remote.to_le_bytes());
         out[8..16].copy_from_slice(&n.to_le_bytes());

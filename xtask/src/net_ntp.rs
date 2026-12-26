@@ -865,11 +865,27 @@ fn broken_sleep() -> Result<(), String> {
     }
 }
 
+/// Every break of the probe, one part after the other.
 pub fn breaks() -> Result<(), String> {
+    server_breaks()?;
+    publication_breaks()?;
+    sleep_breaks()
+}
+
+/// The breaks of ntpd against servers of the host that lie.
+pub fn server_breaks() -> Result<(), String> {
     build_all()?;
     run_cmd(build_script(root().join("tools/build-busybox.py")).arg("--ntpd-break"))?;
     broken("majority", "two servers that disagree moved the clock")?;
     broken("replies", "replies taken: another mode, another source")?;
+    println!("net-ntp breaks: the breaks of ntpd passed");
+    Ok(())
+}
+
+/// The publication of the time page with 5 ms in the middle, with its check of the counter and
+/// without it.
+pub fn publication_breaks() -> Result<(), String> {
+    build_all()?;
     boot(Build::Delay, |run| {
         for changes in [Changes::Rates, Changes::Phase] {
             match publication(run, changes)? {
@@ -891,8 +907,16 @@ pub fn breaks() -> Result<(), String> {
         }
         Ok(())
     })?;
+    println!("net-ntp breaks: the publication breaks passed");
+    Ok(())
+}
+
+/// The sleep that converts its deadline once, on a libc.so of its own: the run builds the library
+/// with the break under `target/` and then the sound one again, so it runs alone.
+pub fn sleep_breaks() -> Result<(), String> {
+    build_all()?;
     broken_sleep()?;
-    println!("net-ntp breaks passed");
+    println!("net-ntp breaks: the sleep break passed");
     Ok(())
 }
 
@@ -932,12 +956,15 @@ fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
     })
 }
 
-const USAGE: &str = "usage: cargo xtask net-ntp [breaks | waits-once | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
+const USAGE: &str = "usage: cargo xtask net-ntp [breaks [ntpd | publication | sleep] | waits-once | build | first | far | rest | frequency | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
+        [mode, part] if mode == "breaks" && part == "ntpd" => server_breaks(),
+        [mode, part] if mode == "breaks" && part == "publication" => publication_breaks(),
+        [mode, part] if mode == "breaks" && part == "sleep" => sleep_breaks(),
         [mode] if mode == "build" => built(),
         [mode] if mode == "waits-once" => waits_once(),
         [mode] if mode == "first" => first(),

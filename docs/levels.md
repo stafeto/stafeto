@@ -42,7 +42,7 @@ The columns:
 | `netd-switch-frame` | 58 | 58 | - | 150 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack0-frame` | 48 | 58 | - | 75 | 1000 | 1 | 0 | fixed | services/init/src/table/frame.rs |
 | `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
-| `netd-switch-vpn` | 58 | 58 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `netd-switch-vpn` | 58 | 58 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
@@ -57,7 +57,7 @@ The columns:
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
-| `wgd-data` | 44 | 44 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 5500 | 50000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
@@ -80,9 +80,10 @@ the work waits for it. The measurement of the speed on the hardware
 replaces the estimate.
 
 The VPN image runs on one CPU. All its budgets stand on CPU 0: the console driver 1.5 %, the RAM
-files 5 %, the switch of the network service 30 %, its stack thread 2 %, `wgd-data` 22 % and
+files 5 %, the switch of the network service 22 %, its stack thread 2 %, `wgd-data` 30 % and
 `wgd-shake` 11 %. The sum is 71.5 %, 74.5 % with the reserve of the CPU. The split between the
-switch and `wgd-data` is a starting value: the two together take at most 52 %.
+switch and `wgd-data` follows the instructions each takes for a packet in an emulator and waits
+for a measurement on the hardware: the two together take at most 52 %.
 
 ### The power service (`power`, level 45)
 
@@ -141,7 +142,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
 | `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
 | `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
-| `netd-stack0-vpn` | 0 | 1590560 | - | - | no deadline | 0 | - | - | 2220560 |
+| `netd-stack0-vpn` | 0 | 1430560 | - | - | no deadline | 0 | - | - | 1947560 |
 | `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
 | `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
@@ -153,8 +154,8 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
-| `wgd-data` | 0 | 2110560 | - | - | no deadline | 0 | - | - | 2839560 |
-| `wgd-shake` | 0 | 17390560 | - | - | no deadline | 0 | - | - | 27070560 |
+| `wgd-data` | 0 | 1950560 | - | - | no deadline | 0 | - | - | 2313560 |
+| `wgd-shake` | 0 | 17250560 | - | - | no deadline | 0 | - | - | 26897560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->

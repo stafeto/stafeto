@@ -712,6 +712,12 @@ fn by_hand(files: &Files, port: u16) -> String {
          lldb:\n  settings set plugin.process.gdb-remote.packet-timeout 60\n  target create {file}\n  \
          gdb-remote 127.0.0.1:{port}\n  target modules load --file {file} --slide 0\n"
     );
+    if let Some(library) = &files.library {
+        let library = library.display();
+        text += &format!(
+            "  target modules add {library}\n  target modules load --file {library} --slide 0\n"
+        );
+    }
     text
 }
 
