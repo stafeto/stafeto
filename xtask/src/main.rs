@@ -16306,6 +16306,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-ntp", net_ntp::first),
         job("net-ntp far", net_ntp::far),
         job("net-ntp rest", net_ntp::rest),
+        job("net-ntp frequency", net_ntp::frequency),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
