@@ -2414,6 +2414,7 @@ enum Variant {
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
     TestReclaimSpaces,
+    TestFpSwitchSkipped,
     /// The kernel tests with the redistributor window of 8 CPUs
     /// (`break-redist-window`).
     TestRedistWindow,
@@ -2860,7 +2861,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 234] = [
+    const ALL: [Variant; 235] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2888,6 +2889,7 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::TestReclaimSpaces,
+        Variant::TestFpSwitchSkipped,
         Variant::TestRedistWindow,
         Variant::TestCpuTopBit,
         Variant::TestWaitTopBitEl0,
@@ -3130,6 +3132,7 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
+            Variant::TestFpSwitchSkipped => Some("ktest,break-fp-switch-skipped"),
             Variant::TestRedistWindow => Some("ktest,break-redist-window"),
             Variant::TestCpuTopBit => Some("ktest,break-cpu-top-bit"),
             Variant::TestWaitTopBitEl0 => Some("ktest,el0-half,break-wait-top-bit"),
@@ -3366,6 +3369,7 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
+            Variant::TestFpSwitchSkipped => "stafeto-ktest-fp-switch-skipped",
             Variant::TestRedistWindow => "stafeto-ktest-redist-window",
             Variant::TestCpuTopBit => "stafeto-ktest-cpu-top-bit",
             Variant::TestWaitTopBitEl0 => "stafeto-ktest-wait-top-bit-el0",
@@ -4180,6 +4184,8 @@ commands:
   smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
             kernel leaves out a CPU whose stack finds no memory, and the kernel
             tests with the guard page mapped fail the test of the stacks
+  fp-switch-break  run the kernel tests with no save and load of the FP
+                   registers in the measurement of the FP switch: its test fails
   reclaim-break    run the kernel tests with no limit on the address spaces a
                    section of the reclaim frees; the test of that must fail
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
@@ -4329,6 +4335,7 @@ fn main() {
         Some("seed-breaks") => seed_breaks(),
         Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
         Some("reclaim-break") => smp_stacks::reclaim_break(),
+        Some("fp-switch-break") => smp_stacks::fp_switch_break(),
         Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
@@ -15809,6 +15816,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("seed breaks", seed_breaks),
         job("cmd queue break", smp_stacks::cmd_queue_break),
         job("reclaim spaces break", smp_stacks::reclaim_break),
+        job("fp switch break", smp_stacks::fp_switch_break),
         job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
