@@ -74,7 +74,7 @@ use proto_wire::{Header, Reader, Status, Writer};
 /// The version of the protocol, in the header of each request.
 ///
 /// Version 2: VERIFY_SESSION (the root's one request).
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// The label of the service's root session, which it registers with the
 /// process service (Register with the NET mark) and the loaders send
@@ -1030,7 +1030,7 @@ mod tests {
 
     #[test]
     fn a_request_of_the_header_alone_is_eight_bytes() {
-        assert_eq!(Method::Config.header().bytes(), [21, 0, 2, 0, 0, 0, 0, 0]);
-        assert_eq!(Method::Crash.header().bytes(), [63, 0, 2, 0, 0, 0, 0, 0]);
+        assert_eq!(Method::Config.header().bytes(), [21, 0, 3, 0, 0, 0, 0, 0]);
+        assert_eq!(Method::Crash.header().bytes(), [63, 0, 3, 0, 0, 0, 0, 0]);
     }
 }

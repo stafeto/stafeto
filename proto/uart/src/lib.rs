@@ -82,7 +82,7 @@ use abi::MESSAGE_MAX;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
 /// The version of the protocol, in the header of each request.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// The number kept for TRACE (milestone 1.4e): no method of this version.
 pub const TRACE: u16 = 4;
@@ -577,9 +577,9 @@ mod tests {
         assert_eq!(Method::from_number(0), None);
         assert_eq!(Method::from_number(5), None);
         assert_eq!(Method::from_number(6), None);
-        assert_eq!(VERSION, 4);
+        assert_eq!(VERSION, 5);
         assert_eq!((WRITE_MAX, READ_MAX), (1016, 1016));
-        assert_eq!(Method::Crash.header().bytes(), [3, 0, 4, 0, 0, 0, 0, 0]);
+        assert_eq!(Method::Crash.header().bytes(), [3, 0, 5, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -588,7 +588,7 @@ mod tests {
         ReadRequest { max: 2 }.write_start(&mut w).unwrap();
         assert_eq!(
             w.as_bytes(),
-            [7, 0, 4, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+            [7, 0, 5, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]
         );
         let key = ReadKey {
             key: 0x0807060504030201,
@@ -598,7 +598,7 @@ mod tests {
             key.write(method, &mut w).unwrap();
             assert_eq!(
                 w.as_bytes(),
-                [number, 0, 4, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
+                [number, 0, 5, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
             );
             assert_eq!(ReadKey::read(Reader::new(&w.as_bytes()[8..])), Ok(key));
         }

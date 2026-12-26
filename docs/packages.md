@@ -511,11 +511,50 @@ checked (`BadSignature`). The official repository trusts the roots of
 `INDEX` is a header (`format 1`, `repository`, `series`, `arch`, `serial`,
 `expires`), an empty line, then entries separated by one empty line, names
 ascending. The fields of an entry come in the order `name version [provides]
-[depends] [needs] license size sha256 recipe file [source] summary`. `revoked`
+[depends] [needs] license size sha256 recipe file [source] summary`; optional
+lines (below) may follow any line of the header or of an entry. `revoked`
 is `format 1`, `serial N` and zero or more `revoke <key name> <time>` lines,
 names ascending. Times are `YYYY-MM-DDThh:mm:ssZ`. Both parsers are strict and
 name the line of a mistake (`BadIndex(n)`, `BadRevoked(n)`); the writers read
 their own output back.
+
+### Optional fields
+
+A later change may add a field to `meta`, to the header of `INDEX` or to an
+entry, within a series whose systems are already installed. It is written as an
+optional line:
+
+```text
+?key value
+```
+
+- `key` is 1 to 32 bytes of `[a-z0-9-]`; `value` is not empty and follows the
+  rules of every line (no space at the end, no control character, within the
+  limit of the line and of the file).
+- It stands after any line of its block (`meta`, the header, one entry), never
+  as the first. A writer puts the optional lines at the end of the block, their
+  keys ascending.
+- A reader that does not know the key skips the line. A reader that knows it
+  checks the value, and a bad value is an error.
+- A key stands once in a block, and a block has at most 16 such lines.
+- Each field has one spelling: a field that is written without the mark is
+  refused with it (`?size 1`), and a field added as optional keeps the mark for
+  good.
+- A line without the mark whose field the reader does not know is refused, and
+  the message names the field.
+
+Only a field whose loss leaves an old reader correct and no less safe may be
+optional. Rights, needs, conflicts, the minimum version of the system,
+revocation, hashes and sizes are written without the mark, so that an old reader
+refuses them. The members of the lists of values (`needs`, the names of
+`depends` and `provides`) stay as they are: a member a reader does not know is
+refused. `manifest` and `revoked` take no optional line.
+
+The mark is a part of the signed text: a package's signature covers `meta`, and
+the signature of an index covers all of it. `repo resign` copies the records as
+they are. `repo` writes an index from the fields its tree knows, so a published
+index with an optional line stops the carry and names the key; whoever adds a
+field adds it to the writer of the tree together with the reader.
 
 The `series` of an index is the `major.minor` of the system it serves, and a system accepts
 the index of its own series only. A series is signed every week while it is supported: the
@@ -694,14 +733,21 @@ link programs (for a package with programs) and `build-depends <name>
   file and every other byte of the image is as it was.
 - `cargo xtask abi [--check|--update|--freeze|--explain] [--release]` keeps the
   fingerprint of the ABI in `packages/abi.txt` (`format 1`, `series`, `state`
-  and four SHA-256 sums). `libc` is the names `libc.so` exports (the size too
+  and five SHA-256 sums). `libc` is the names `libc.so` exports (the size too
   for the objects of data); `layouts` the table that `tools/abi-layouts.c`
   writes when it is compiled for aarch64 with the headers of `libc.so` (sizes,
   alignments, offsets, the values of the constants programs read, and
   `<stafeto/display.h>` and `<stafeto/fast.h>`); `loader` the constants of
   `proto/loader`; `protocols` the `VERSION` of each crate of `proto/` the POSIX
   layer uses and the [system thread limit](smp.md) `abi::SYSTEM_THREADS`
-  that bounds concurrent network callers. `--explain` writes the lines of each part to `target/abi/`. In a
+  that bounds concurrent network callers; `numbers` the public constants,
+  enums and structures of `lib/abi` and of those protocol crates, read from
+  their sources, and the functions of `lib/abi` that lay a record out in
+  registers, so that a number of the kernel, a method number, a moved field
+  and a new layout version of a page each change it. `packages/methods.txt`
+  records the methods of every protocol under its `VERSION`: `--update`
+  refuses a set of methods that changed under the version it has, and a test
+  of xtask holds the file to the sources. `--explain` writes the lines of each part to `target/abi/`. In a
   series that is `open` a change is printed and passes; after `--freeze` a
   change in the series of the version of the workspace fails the check with
   the part named, and the cure is the next minor version and `--update`. A

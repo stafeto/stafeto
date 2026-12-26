@@ -520,7 +520,7 @@
 use abi::MESSAGE_MAX;
 use proto_wire::{HEADER_LEN, Header, Reader, Replay, Status, Writer};
 
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 /// The longest path, in bytes: `/data` and a path reach `proto_fs::MAX_PATH` (511), and two of
 /// them with the fields of RENAME fill one message exactly. A fixed bound.
@@ -2279,7 +2279,7 @@ mod tests {
             (PERMISSION, NOT_BOUND, FILE_SIZE_LIMIT, IS_ROOT, READ_ONLY),
             (1219, 1220, 1221, 1222, 1223)
         );
-        assert_eq!(VERSION, 4);
+        assert_eq!(VERSION, 5);
         assert_eq!(NO_WINDOW, 1224);
     }
 
@@ -2469,8 +2469,8 @@ mod tests {
             one(&|w| handle_call(Method::Where, 9, w)),
             bytes_of(Method::Where, &[9, 0, 0, 0])
         );
-        // The header: method, version 4, four zero bytes.
-        assert_eq!(Method::Open.header().bytes(), [1, 0, 4, 0, 0, 0, 0, 0]);
+        // The header: method, version 5, four zero bytes.
+        assert_eq!(Method::Open.header().bytes(), [1, 0, 5, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -3128,7 +3128,7 @@ mod tests {
             Method::Generation,
         ] {
             assert!(!m.is_root_method());
-            assert_eq!(m.header(), Header::new(m.number(), 4));
+            assert_eq!(m.header(), Header::new(m.number(), 5));
         }
         assert!(Method::Session.is_root_method() && Method::VerifySession.is_root_method());
     }
