@@ -1,0 +1,258 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+/* A control loop with a period of 1 ms beside busy ordinary work, in an
+ * ordinary program run by root (docs/real-time-programs.md). A period is late
+ * when the loop wakes a whole period after its deadline.
+ *
+ * control: the loop at SCHED_FIFO 10, main and a busy logger SCHED_OTHER. The
+ *          logger holds the loop back: without this the other rows prove
+ *          nothing.
+ * recipe:  main at SCHED_RR 1 before it makes a thread, the logger inherits
+ *          it, the loop at SCHED_FIFO 32, after mlockall.
+ * other:   the recipe beside a busy ordinary program.
+ * low:     the recipe beside that program started with SCHED_RR 1.
+ * apart:   the recipe beside that program, the loop on a CPU of its own
+ *          (two CPUs). */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <sched.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+/* From the program's Rust side (src/main.rs). */
+unsigned recipe_level(void);
+
+extern char **environ;
+
+#define PERIOD_NS 1000000LL
+#define LOOP_NS 300000000LL
+#define BUSY_NS 400000000LL
+
+#define CHECK(cond) do { if (!(cond)) { printf("recipe: check failed at line %d: %s\n", __LINE__, #cond); exit(10 + __LINE__ % 80); } } while (0)
+
+static long long now(void) {
+    struct timespec t;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void sleep_until(long long when) {
+    struct timespec t = {when / 1000000000LL, when % 1000000000LL};
+    CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) == 0);
+}
+
+struct busy {
+    long long start, end;
+    unsigned long turns;
+    unsigned level;
+    int cpu;
+};
+
+static void *busy_thread(void *arg) {
+    struct busy *b = arg;
+    b->level = recipe_level();
+    b->cpu = sched_getcpu();
+    if (b->start > now()) sleep_until(b->start);
+    while (now() < b->end) b->turns++;
+    return NULL;
+}
+
+struct loop {
+    long long start;
+    unsigned periods, late, very_late;
+    long long longest, sum;
+    unsigned level;
+    int cpu;
+};
+
+static void *loop_thread(void *arg) {
+    struct loop *l = arg;
+    l->level = recipe_level();
+    l->cpu = sched_getcpu();
+    long long deadline = l->start, end = deadline + LOOP_NS;
+    if (deadline > now()) sleep_until(deadline);
+    while (deadline < end) {
+        deadline += PERIOD_NS;
+        sleep_until(deadline);
+        long long late = now() - deadline;
+        l->periods++;
+        if (late >= PERIOD_NS) l->late++;
+        if (late >= 3 * PERIOD_NS) l->very_late++;
+        l->sum += late;
+        if (late > l->longest) l->longest = late;
+    }
+    return NULL;
+}
+
+static void start_loop(pthread_t *thread, int priority, struct loop *l) {
+    pthread_attr_t attr;
+    struct sched_param p = {0};
+    p.sched_priority = priority;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0);
+    CHECK(pthread_attr_setschedparam(&attr, &p) == 0);
+    CHECK(pthread_create(thread, &attr, loop_thread, l) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+}
+
+/* The busy ordinary program of the rows other, low and apart. */
+static pid_t start_other(int policy, int priority, long long start) {
+    posix_spawnattr_t attr;
+    struct sched_param p = {0};
+    char when[32];
+    snprintf(when, sizeof when, "%lld", start);
+    char *argv[] = {"procs-child", "busy", when, NULL};
+    pid_t pid;
+    p.sched_priority = priority;
+    CHECK(posix_spawnattr_init(&attr) == 0);
+    CHECK(posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER) == 0);
+    CHECK(posix_spawnattr_setschedpolicy(&attr, policy) == 0);
+    CHECK(posix_spawnattr_setschedparam(&attr, &p) == 0);
+    CHECK(posix_spawn(&pid, "/bin/procs-child", NULL, &attr, argv, environ) == 0);
+    CHECK(posix_spawnattr_destroy(&attr) == 0);
+    return pid;
+}
+
+static void *level_thread(void *arg) {
+    *(unsigned *)arg = recipe_level();
+    return NULL;
+}
+
+/* The level of a new thread of `policy` and `priority`. */
+static unsigned level_of(int policy, int priority) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    struct sched_param p = {0};
+    unsigned level = 0;
+    p.sched_priority = priority;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(&attr, policy) == 0);
+    CHECK(pthread_attr_setschedparam(&attr, &p) == 0);
+    CHECK(pthread_create(&thread, &attr, level_thread, &level) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    return level;
+}
+
+/* The table of docs/real-time-programs.md. */
+static void table(void) {
+    static const int priorities[] = {1, 2, 3, 4, 10, 31, 32};
+    static const unsigned levels[] = {1, 1, 1, 2, 8, 29, 30};
+    CHECK(sched_get_priority_min(SCHED_FIFO) == 1 && sched_get_priority_max(SCHED_FIFO) == 32);
+    for (unsigned i = 0; i < sizeof priorities / sizeof *priorities; i++) {
+        unsigned fifo = level_of(SCHED_FIFO, priorities[i]), rr = level_of(SCHED_RR, priorities[i]);
+        printf("recipe: priority %d: SCHED_FIFO level %u, SCHED_RR level %u\n", priorities[i], fifo, rr);
+        CHECK(fifo == levels[i] && rr == levels[i]);
+    }
+    CHECK(level_of(SCHED_OTHER, 0) == 30);
+    struct sched_param p = {0};
+    p.sched_priority = 33;
+    errno = 0;
+    CHECK(sched_setscheduler(0, SCHED_FIFO, &p) == -1 && errno == EINVAL);
+    p.sched_priority = 80;
+    errno = 0;
+    CHECK(sched_setscheduler(0, SCHED_FIFO, &p) == -1 && errno == EINVAL);
+    printf("recipe: SCHED_OTHER level 30; priorities 33 and 80 give EINVAL\n");
+}
+
+static void use_cpus(int first, int last) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = first; c <= last; c++) CPU_SET(c, &set);
+    CHECK(sched_setaffinity(0, sizeof set, &set) == 0);
+}
+
+/* One row: the logger, the program `other` when there is one, then the loop.
+ * `apart` puts the loop on CPU 1 and the rest on CPU 0. */
+static struct loop row(const char *name, int priority, int other, int apart, int quiet) {
+    struct busy logger = {0};
+    struct loop l = {0};
+    pthread_t log_thread, thread;
+    pid_t pid = -1;
+    int status = 0;
+    unsigned long wakes = 0;
+    /* Every thread and program is made before the load begins: main may
+     * stand behind it afterwards. */
+    long long start = now() + 200000000LL;
+    if (apart) use_cpus(0, 0);
+    if (other >= 0) pid = start_other(other, other == SCHED_OTHER ? 0 : 1, start);
+    logger.start = start;
+    logger.end = quiet ? start : start + BUSY_NS;
+    l.start = start;
+    CHECK(pthread_create(&log_thread, NULL, busy_thread, &logger) == 0);
+    if (apart) use_cpus(1, 1);
+    start_loop(&thread, priority, &l);
+    if (apart) use_cpus(0, 1);
+    while (now() < start + BUSY_NS) {
+        sleep_until(now() + 5000000LL);
+        wakes++;
+    }
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(pthread_join(log_thread, NULL) == 0);
+    if (pid >= 0) CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+    printf("recipe: %s: loop level %u cpu %d, main level %u cpu %d, logger level %u cpu %d: "
+           "%u periods, %u late, %u late by 3 periods, mean %lld us, longest %lld us, main woke %lu times, logger turned %lu times\n",
+           name, l.level, l.cpu, recipe_level(), sched_getcpu(), logger.level, logger.cpu,
+           l.periods, l.late, l.very_late, l.sum / l.periods / 1000, l.longest / 1000, wakes, logger.turns);
+    CHECK(wakes > 0 && (quiet || other >= 0 || logger.turns > 0));
+    return l;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "busy") == 0) {
+        struct busy b = {0};
+        CHECK(argc > 2);
+        b.start = atoll(argv[2]);
+        CHECK(now() < b.start);
+        b.end = b.start + BUSY_NS;
+        busy_thread(&b);
+        printf("recipe: the other program: level %u cpu %d, turned %lu times\n", b.level, b.cpu, b.turns);
+        return 0;
+    }
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    printf("recipe: %ld CPUs, main level %u\n", cpus, recipe_level());
+
+    row("idle", 10, -1, 0, 1);
+    table();
+    struct loop control = row("control", 10, -1, 0, 0);
+    /* The load holds the loop back for most of its 400 ms. */
+    CHECK(control.longest >= 100 * PERIOD_NS);
+
+    CHECK(mlockall(MCL_CURRENT | MCL_FUTURE) == 0);
+    struct sched_param p = {0};
+    p.sched_priority = 1;
+    CHECK(sched_setscheduler(0, SCHED_RR, &p) == 0);
+    struct loop alone = row("alone", 32, -1, 0, 1);
+    struct loop recipe = row("recipe", 32, -1, 0, 0);
+    struct loop other = row("other", 32, SCHED_OTHER, 0, 0);
+    struct loop low = row("low", 32, SCHED_RR, 0, 0);
+    if (cpus > 1) row("apart", 32, SCHED_OTHER, 1, 0);
+    /* One CPU runs under virtual time (cargo xtask sched-recipe): no period
+     * is late by the system's own doing, and a busy ordinary program at the
+     * loop's level delays it. On two CPUs time is the host's, and the rows
+     * say only that the loop is never held as long as in the control row. */
+    if (cpus == 1) {
+        CHECK(alone.late == 0 && recipe.late == 0 && low.late == 0);
+        CHECK(other.late > 0);
+    } else {
+        CHECK(recipe.longest < 100 * PERIOD_NS);
+    }
+    struct sched_param user = {0};
+    user.sched_priority = 2;
+    CHECK(setuid(1000) == 0);
+    errno = 0;
+    CHECK(sched_setscheduler(0, SCHED_FIFO, &user) == -1 && errno == EPERM);
+    printf("recipe: without root SCHED_FIFO gives EPERM\n");
+    printf("recipe: ok\n");
+    return 0;
+}

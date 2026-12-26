@@ -1231,6 +1231,13 @@ const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
     programs
 };
+/// The image of the probe of a control loop beside ordinary work
+/// (tests/sched-recipe): that of the sporadic probe with this program.
+const SCHED_RECIPE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5] = ("posix-procs", "sched-recipe", POSIX_STACK_SIZE, &[]);
+    programs
+};
 /// The image of the core file probe (tests/core-probe): the services of the
 /// probe of POSIX processes and the loader, for `fork`, with the probe under
 /// the name of its program.
@@ -3656,6 +3663,7 @@ commands:
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
   core-probe [breaks]  crash C programs and open their cores on the host
+  sched-recipe a control loop at SCHED_FIFO 32 beside busy ordinary threads and programs, under load
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -4649,6 +4657,7 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("sched-recipe") => sched_recipe(),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
             None => core_probe(),
@@ -13231,6 +13240,45 @@ fn sporadic_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask sched-recipe`: the recipe of docs/real-time-programs.md for a
+/// control loop beside ordinary threads and programs (tests/sched-recipe), on
+/// one CPU and on two, with the row that shows the loop held back without it.
+fn sched_recipe() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&SCHED_RECIPE_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-sched-recipe.img",
+        &SCHED_RECIPE_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    for cpus in [1, 2] {
+        let output = qemu::on_cpus(cpus, || {
+            let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+            cmd.args(qemu::HEADLESS);
+            // Virtual time on one CPU: the lateness is the system's own.
+            if cpus == 1 {
+                cmd.args(qemu::ICOUNT);
+            }
+            run_until(
+                cmd,
+                Duration::from_secs(120),
+                Some("init: posix-procs ended"),
+                &kernel.elf,
+            )
+        })?;
+        for line in output.lines.iter().filter(|l| l.starts_with("recipe: ")) {
+            println!("{line}");
+        }
+        qemu::expect_marker(
+            &output,
+            "init: posix-procs ended: exit code 0, not restarted",
+        )?;
+        qemu::expect_marker(&output, "recipe: ok")?;
+    }
+    println!("sched-recipe: ok");
+    Ok(())
+}
+
 /// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
 /// usual one) and returns its lines and the program its children run.
 fn core_run(
@@ -15576,6 +15624,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
+        job("sched-recipe", sched_recipe),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
