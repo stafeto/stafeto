@@ -912,8 +912,14 @@ const STEPS_QUOTA: u64 = 640 * PAGE;
 /// leave 14.3% with 28 pages to 90%. The timerfd and memfd calls of the layer
 /// and of relibc (their tables, calls and tests) brought the slow growth to 721
 /// pages (723 with the larger quota in the table), over 90% of 800; with 832
-/// pages the 723 leave 13.1%, 25 pages to 90%.
-pub(super) const PROCS_QUOTA: u64 = 832 * PAGE;
+/// pages the 723 leave 13.1%, 25 pages to 90%. With programs on every CPU the
+/// thread of forkthreads that allocates up to 300,000 bytes runs on a CPU of
+/// its own and reaches the large sizes: dlmalloc maps 80 pages for one block
+/// and keeps a segment of 64, and `exec` of a file with no right to run it
+/// got ENOMEM at 832. The most measured at a step of that exec is 897 pages
+/// (855 and 897 in two runs of 40 rounds); 1024 pages leave 12.4%, 24 pages
+/// to 90%.
+pub(super) const PROCS_QUOTA: u64 = 1024 * PAGE;
 
 /// The runner of os-test (cargo xtask os-test, tests/os-test-run): the RAM
 /// files with the tests of the image, the terminal, process and clock services, and
