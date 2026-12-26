@@ -1072,6 +1072,68 @@ impl Run {
     }
 }
 
+/// The network baseline of each allowed type in Gbit/s, as `describe-instance-types` gives it
+/// (`BaselineBandwidthInGbps`). EC2 lets an instance go above it for a time and may queue or
+/// drop packets there.
+const BASELINE_GBPS: [(&str, f64); 12] = [
+    ("t4g.small", 0.128),
+    ("t4g.nano", 0.032),
+    ("c6g.medium", 0.5),
+    ("c6g.large", 0.75),
+    ("c6g.xlarge", 1.25),
+    ("c6g.2xlarge", 2.5),
+    ("c6g.4xlarge", 5.0),
+    ("c6g.8xlarge", 12.0),
+    ("c6gn.xlarge", 6.3),
+    ("c6gn.2xlarge", 12.5),
+    ("c6gn.4xlarge", 25.0),
+    ("c7g.2xlarge", 3.75),
+];
+
+/// The bytes an answer takes on the wire beside its body: the HTTP response headers of nginx and
+/// the Ethernet, IP and TCP headers of one frame, rounded down.
+const ANSWER_HEAD_BYTES: f64 = 290.0;
+
+/// The warnings about EC2's network allowance: a run in which an `*allowance_exceeded` counter
+/// rose, and a load above the baseline of the server's or the client's type. The load is the
+/// bits of the answers at the highest rate of the runs, the closed-loop ceilings among them.
+fn allowance_warnings(meta: &Meta, runs: &[Run]) -> Vec<String> {
+    let mut o = Vec::new();
+    for r in runs {
+        let rose: Vec<String> = r
+            .ena
+            .iter()
+            .filter(|(_, v)| *v > 0)
+            .map(|(k, v)| format!("{k} +{v}"))
+            .collect();
+        if !rose.is_empty() {
+            o.push(format!(
+                "{} round {}: allowance counters rose ({})",
+                r.system,
+                r.round,
+                rose.join(", ")
+            ));
+        }
+    }
+    let baseline = [&meta.machine, &meta.client]
+        .into_iter()
+        .filter_map(|t| BASELINE_GBPS.iter().find(|(n, _)| n == t))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let bytes = meta.plan.get("bytes").and_then(|v| v.parse::<f64>().ok());
+    let rate = runs
+        .iter()
+        .fold(0.0_f64, |m, r| m.max(r.rate).max(r.ceiling));
+    if let (Some(&(ty, gbps)), Some(bytes)) = (baseline, bytes) {
+        let load = rate * (bytes + ANSWER_HEAD_BYTES) * 8.0 / 1e9;
+        if load > gbps {
+            o.push(format!(
+                "up to {rate:.0} answers a second of {bytes:.0} bytes are about {load:.1} Gbit/s, above the {gbps} Gbit/s baseline of {ty}: EC2 may hold traffic back"
+            ));
+        }
+    }
+    o
+}
+
 /// The stall of the load generator that marks a run, in microseconds. The client is a single
 /// vCPU shared by `h2load`, its 64 timers and the network interrupts, and on it the largest gap
 /// between two starts of a clean run is 2.5 to 6.7 ms (the runs of 2026-12-17, all of which had
@@ -2539,6 +2601,10 @@ fn run_pair(
             }));
         }
         md.push_str(&empty_runs_md(&bad));
+        for w in allowance_warnings(&meta, &runs) {
+            eprintln!("bench: warning: {w}");
+            let _ = writeln!(md, "\nWarning: {w}.");
+        }
         if let Some((line, _)) = &idle {
             md.push_str(line);
         }
@@ -2732,6 +2798,47 @@ mod tests {
         let quiet = format!("{head}{}{}{}", at(0, 100), at(10, 100), at(10_000, 300_100));
         assert!(switch_thread_us(&quiet).is_ok());
         assert!(switch_thread_us(head).is_err());
+    }
+
+    #[test]
+    fn a_counter_that_rose_and_a_load_above_the_baseline_are_warned_about() {
+        let (mut meta, runs) = fixture();
+        meta.machine = "c6gn.4xlarge".into();
+        meta.client = "c6gn.4xlarge".into();
+        meta.plan.insert("bytes".into(), "4380".into());
+        let mut r = runs[0].clone();
+        r.ena = Vec::new();
+        r.rate = 40_000.0;
+        r.ceiling = 80_000.0;
+        assert!(allowance_warnings(&meta, std::slice::from_ref(&r)).is_empty());
+        r.ena = vec![
+            ("client.bw_in_allowance_exceeded".into(), 12),
+            ("server.bw_out_allowance_exceeded".into(), 0),
+        ];
+        let w = allowance_warnings(&meta, std::slice::from_ref(&r));
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].ends_with("(client.bw_in_allowance_exceeded +12)"),
+            "{}",
+            w[0]
+        );
+        // The smaller baseline of the two types counts, and the ceiling is part of the load.
+        r.ena = Vec::new();
+        meta.client = "c6g.xlarge".into();
+        let w = allowance_warnings(&meta, std::slice::from_ref(&r));
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].contains("about 3.0 Gbit/s") && w[0].contains("c6g.xlarge"),
+            "{}",
+            w[0]
+        );
+    }
+
+    #[test]
+    fn every_allowed_type_has_a_baseline() {
+        for t in ALLOWED_TYPES {
+            assert!(BASELINE_GBPS.iter().any(|(n, _)| *n == t), "{t}");
+        }
     }
 
     #[test]

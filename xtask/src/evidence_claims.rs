@@ -723,7 +723,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "",
+        note: "Both systems ran above the network baseline of the instance type, and the client's allowance counter rose in part of the rounds ([performance.md](performance.md#network-baseline)).",
     },
     Claim {
         id: "hardware",

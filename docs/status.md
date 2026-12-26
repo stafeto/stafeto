@@ -368,7 +368,7 @@ follows from them. On AWS the paired measurements are in `docs/performance.md`: 
 c6g.medium vCPU with one worker, 64 connections and a 5,349-byte file, nginx-fast served 89,295
 requests/s with the three settings on and 80,861 with them off, and Linux served 85,709 in the
 same session (a ratio of 1.04); at half load Linux had the lower p99 (496 against 590 us by default).
-These figures describe that workload and give no general ranking. `docs/net-bench.md` has the method.
+These figures describe that workload and give no general ranking. Both systems ran above the network baseline of c6g.medium ([performance.md](performance.md#network-baseline)). `docs/net-bench.md` has the method.
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
