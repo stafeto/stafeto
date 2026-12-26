@@ -314,12 +314,22 @@ fn a_level_set_from_outside_reaches_the_thread_in_every_order() {
 
 #[test]
 fn an_ask_served_after_the_threads_own_newer_level_is_found() {
-    assert!(!holds(Owner::EntersAndLeaves, (Looks::UntilQuiet, true), true, false));
+    assert!(!holds(
+        Owner::EntersAndLeaves,
+        (Looks::UntilQuiet, true),
+        true,
+        false
+    ));
 }
 
 #[test]
 fn without_the_fences_a_level_is_lost_at_the_end_of_a_section() {
-    assert!(!holds(Owner::Leaves, (Looks::UntilQuiet, true), false, true));
+    assert!(!holds(
+        Owner::Leaves,
+        (Looks::UntilQuiet, true),
+        false,
+        true
+    ));
 }
 
 #[test]
@@ -329,7 +339,12 @@ fn a_leaving_thread_that_looks_once_sets_a_level_it_read_before_the_change() {
 
 #[test]
 fn with_one_look_from_outside_a_thread_that_enters_a_section_is_lowered_inside_it() {
-    assert!(!holds(Owner::Enters, (Looks::UntilQuiet, false), true, true));
+    assert!(!holds(
+        Owner::Enters,
+        (Looks::UntilQuiet, false),
+        true,
+        true
+    ));
 }
 
 #[test]
