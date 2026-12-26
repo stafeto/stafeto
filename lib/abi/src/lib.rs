@@ -598,10 +598,12 @@ pub enum Call {
     /// right to reset the machine. INVALID_ARGS for x2 or a period outside
     /// the bounds, then BAD_HANDLE, WRONG_TYPE and ACCESS_DENIED as for any
     /// lookup. A call that succeeds returns in x1 whether the watchdog is
-    /// armed: 1 when a machine without another feed is reset; 0, with nothing
+    /// armed. 1: the kernel will ask the firmware to reset a machine that
+    /// goes without another feed (the firmware can refuse). 0: nothing is
     /// armed, under `stafeto.watchdog=off` on the command line and on a
-    /// machine whose device tree names no PSCI. WOULD_BLOCK when the kernel could not store
-    /// the deadline: nothing is armed or fed, and the caller calls again.
+    /// machine whose device tree names no PSCI. Other values of x1 are
+    /// reserved. WOULD_BLOCK when the kernel could not store the deadline:
+    /// nothing is armed or fed, and the caller calls again.
     Watchdog = 44,
     /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
     /// priority of the session's notification, from 1 to the caller's
