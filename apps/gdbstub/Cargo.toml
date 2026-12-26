@@ -28,6 +28,8 @@ break-gdbstub-entry-leaves = []
 break-gdbstub-output-dropped = []
 # The reply of a stop or an end goes before the program's output.
 break-gdb-output-late = ["gdbproto/break-gdb-output-late"]
+# A resume of one thread resumes them all, caught by `debug-probe ends` in the guest.
+break-gdbstub-step-all = []
 # The input thread stops reading at the first signal that breaks off a hand-over.
 break-gdbstub-input-interrupted = []
 # A deliberate break, caught by `cargo xtask debug-rule-breaks`: the idle limit counts while the
