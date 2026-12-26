@@ -2,7 +2,7 @@
 
 The README gives the short picture; this page keeps the details of each part of the system and its known limits. The size of the kernel and the number of system calls are those of this tree. A measurement whose section names no step or date of its own is from `main` after #847 (3 December 2026). `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
-**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 32 CPUs and is tested on 4 in QEMU (32 under emulation only); real-time bounds are stated for up to 4. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 32 CPUs and is tested on 4 in QEMU (32 under emulation only); real-time bounds are stated for up to 4. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026, their indexes expire on 30 December 2026, and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -141,7 +141,8 @@ the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
 `posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->
 `exec` 113 us (10-minute run of 5c; 121 and 139 us in the run of 5d, at a
-host load of about 2).
+host load of about 2; both runs are recorded in the notes of 3 October 2026,
+Mac model not recorded).
 
 `fork` copies the parent's whole memory (the heap, the segments, the
 stack) into the child through the child's own loader, at the forking
@@ -154,7 +155,8 @@ program are the one exception: the child maps the parent's objects, with
 no copy, and pays nothing for them (its process gets the parent's quota
 less the image pages the parent paid for). There is no copy on write: the child
 pays for every other page, so the cost grows with the parent's memory. On HVF (10
-minutes, p50) `fork` to the child's first statement takes 102 us for a
+minutes, p50, recorded in the note of 3 October 2026, Mac model not recorded)
+`fork` to the child's first statement takes 102 us for a
 small parent, 172 us with 1 MiB of heap and 623 us with 8 MiB (rows S15);
 `fork`, `exec` of a small file and `waitpid` take 246 us (S16); each other
 thread of the parent adds about 7 us to a `fork` and 5 us to an `exec`
@@ -171,7 +173,8 @@ cross `fork`, `posix_spawn` (`adddup2`) and `exec`, and the service sees a
 dead process as an end that closes (the reader gets end of file). `/dev/null`
 is a null device of the RAM service. Every step of the service stays below
 the services' budget of 20,410 ticks (`cargo xtask process-steps`). On HVF
-(10 minutes, p50) a byte goes through two pipes to another process and back
+(10 minutes, p50, recorded in the note of 3 October 2026, Mac model not
+recorded) a byte goes through two pipes to another process and back
 in 5.5 us (S19), 1 MiB goes through a pipe at 250 MB/s in writes of 512
 bytes and 432 MB/s in writes of 4 KiB (S20), and `ls /etc | cat` as two
 `fork`s and two `exec`s takes 623 us (S22).
@@ -185,7 +188,8 @@ ChaCha20 generator with fast key erasure on it, so `getentropy`, `getrandom`,
 `arc4random`, the reads of `/dev/random` and `/dev/urandom` (character
 devices of the RAM service) and the names of `mkstemp` need no request once
 the key is there, and a child of `fork` takes a key of its own. On HVF and
-Apple VZ (10 minutes, p50) `getentropy` of 32 and of 256 bytes takes 0.21 and
+Apple VZ (10 minutes, p50, recorded in the note of 3 October 2026, Mac model
+not recorded) `getentropy` of 32 and of 256 bytes takes 0.21 and
 0.93 us with two kernel calls (S23, S24), and a read of 4 KiB of
 `/dev/urandom` 12.3 us (S25). [notes/m5e2-entropy.md](../notes/m5e2-entropy.md) has the rows, the steps of
 the services and the limits.
@@ -218,7 +222,7 @@ file of `/dev/shm`.
 **Real time and timers.** The kernel counts the ticks every thread has run, which
 `getrusage`, `times` and the CPU-time clocks report. `SCHED_FIFO` and
 `SCHED_RR` run at priorities 1 to 32, `sched_*` and `pthread_*sched*` set them,
-and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`.
+and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`. A real-time priority does not by itself put a thread above ordinary ones: in a program whose top level is 30, `SCHED_OTHER` runs at level 30, which is also priority 32, so a `SCHED_FIFO` or `SCHED_RR` thread of priority 1 to 31 runs below a busy ordinary thread of its CPU and may get no time there, unlike on Linux (#1568; the order of the levels is to be decided for 0.12.0, #1569).
 `PTHREAD_PRIO_INHERIT` mutexes pass priority along chains up to depth 8 and
 report a cycle with `EDEADLK`; `PTHREAD_PRIO_PROTECT` uses ceilings. POSIX
 timers, `alarm` and `sigqueue` live in the process service, and faults reach
@@ -239,7 +243,7 @@ another size). A thread that is to meet deadlines takes all its frames at once
 under `mlockall(MCL_FUTURE)` or with an explicit `SCHED_FIFO` or `SCHED_RR`
 policy, and a touch the quota cannot pay for is SIGBUS. The libuv work pool
 (four stacks of 8 MiB) and 16 Rust threads of 2 MiB run under the normal quota.
-One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The <!-- claim:lazy-touch -->
+One touch took a median of 208 ns on HVF and at most 15.8 us (one run on the development Mac, one CPU; the date is not recorded). The <!-- claim:lazy-touch -->
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
@@ -266,16 +270,17 @@ atomic against other callers; a lease lapses after 1 s and the program gets a
 short count. Under QEMU, `dd` of 64 MiB in blocks of 1 MiB writes in 3.3 s
 and reads in about 4.1 s on a Mac with Apple silicon, and writes in 8.7 s and
 reads in about 10.7 s on the GitHub runners (`cargo xtask data-posix fast`,
-[data.md](data.md)). The volume holds 1,024 directories and 2,048 metadata
+[data.md](data.md); recorded in the [notes of 0.7.0](releases/0.7.0.md), date of
+the runs and Mac model not recorded). The volume holds 1,024 directories and 2,048 metadata
 pairs, 1,024 entries in a directory and files up to 2,147,483,647 bytes, and
 has no hard links (`link` is EMLINK, `pathconf(_PC_LINK_MAX)` is 1). A map of
 predecessors in littlefs turns the 6,033 device reads of an `rmdir` on a
 volume of 2,048 pairs into 26. A path of depth 240 cost `rename` 0.87 s
-and `unlink` 0.54 s on the scale volume (#823; measured before the walk of a path was cut into steps in 0.8.0), and a create on a volume with
+and `unlink` 0.54 s on the scale volume (#823; recorded in the notes of 0.7.0, machine and date not recorded, measured before the walk of a path was cut into steps in 0.8.0), and a create on a volume with
 a large file pays for a walk of the volume (#683). A step of the service reads at most 256
 blocks of the device (192 for the walk of a path, with the pairs of the directories along the
 path kept in a chain), and the bound of a step is that count times the time of a read, twice:
-on a t4g.small with gp3 a block took 0.62 to 0.63 ms, so a step is bound at 0.32 s. After a stop
+on a t4g.small with gp3 a block took 0.62 to 0.63 ms (12 December 2026, [notes of 0.8.0](releases/0.8.0.md)), so a step is bound at 0.32 s. After a stop
 that was not clean the volume is walked (106,421 reads of a volume of 1 GiB took 66.6 s and
 66.0 s) and the first change came 70.8 s and 70.1 s after the end of the service; after a clean
 stop the first change came 4.0 s after it, because the result of the walk is saved at the stop
@@ -312,7 +317,7 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are not in 0.9.0: they wait for a second volume format (#777 to #779).
+are in no release up to 0.10.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
@@ -373,9 +378,8 @@ SSH as `user` with `doas`; the notes say what a launcher meets and which root th
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
-has nine known issues); by that rule the weekly signature drops them at the
-first run after 14 December (0.3) and 16 December (0.4), and the pages list
-them until then (`docs/release.md`, "Support of series").
+has nine known issues); their indexes expire on 30 December 2026
+(`docs/release.md`, "Support of series").
 
 **Graphics.** The composition service (`services/compositor`) draws up to
 sixteen windows with damage lists and a frame clock on the screen of 640 by 400 of the
@@ -392,10 +396,11 @@ in: `memfd` with seals and `mremap`, `eventfd`, `timerfd`, `signalfd`, `flock`, 
 and shared memory in `SCM_RIGHTS`, and libwayland builds against the C library with no stand-in
 (the probe `wl-pair`). weston is not in an image ([wayland.md](wayland.md)).
 
-**Tests.** `kcore` has 547 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
+**Tests.** `kcore` has more than 600 host tests (`cargo test -p kcore`); `cargo xtask ci` runs them with the
 kernel tests, the EL0 test `init` and the guest probes, and `cargo xtask hvf`
-runs the set on Apple silicon. The full `ci` runs on a developer's Mac before each
-merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and are not the gate.
+runs the set on Apple silicon. A batch of merges and a release take the
+full run of GitHub Actions, and a tag needs a green full run on its commit
+([ci.md](ci.md), [release.md](release.md)).
 
 **Known limits.**
 
@@ -428,8 +433,23 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   levels below the budgets is not promised in the series 0.10. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
+  Its Ethernet driver does not notice a receiver that stopped without an
+  error; the network stays silent until `netd` restarts (#1236).
+- The network sends no IP fragments: a UDP datagram of more than 1,472 bytes
+  is `EMSGSIZE` (#1235).
+- `/data` holds files and directories: `symlink` and `mkfifo` are refused
+  with `EPERM` (#1143), and hard links are refused too (#1174).
+- Near its quota, a touch of a page on one CPU while `mem_commit` runs over it
+  on another can end in SIGBUS (#1159).
+- `nginx-fast`: at 200,000 requests a second with a 4.4 KB page on a
+  c6g.xlarge (26 December 2026; about 7.5 Gbit/s, above the network baseline
+  of 1.25 Gbit/s), up to 97 answers in a million in one boot took longer than
+  100 ms, typically 240 to 250 ms where the time was recorded; seen on EC2
+  only above the network baseline so far, cause unknown (#1473). HTTP/2 with many streams can
+  stop, and as a proxy to 127.0.0.1 it can hang (#790).
 - `fork` copies everything the layer maps, with no copy on write (about
-  70 us a MiB on HVF); mappings made past the
+  70 us a MiB on HVF, from the note of 3 October 2026, Mac model not
+  recorded); mappings made past the
   layer are not in the copy, and a program that `init` starts itself gets
   `ENOSYS`.
 - 255 POSIX processes at once: the process service holds 256 records,
