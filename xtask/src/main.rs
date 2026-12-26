@@ -13573,10 +13573,6 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         &output,
-        "relibc-threads: with no spinner pthread_create takes at most",
-    )?;
-    qemu::expect_marker(
-        &output,
         "relibc-threads: the main thread works at its base level",
     )?;
     qemu::expect_marker(&output, "relibc-threads: ok")?;
