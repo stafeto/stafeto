@@ -2127,7 +2127,7 @@ static void lazy_stacks(void) {
     /* mlockall(MCL_CURRENT) gives every stack all its frames. */
     for (int i = 0; i < 2; i++) threads[i] = lazy_thread(i, 1u << 20, SCHED_OTHER);
     CHECK(PRESENT(lazy_addr[0], pages, base) < pages);
-    CHECK(mlockall(MCL_CURRENT) == 0);
+    if (mlockall(MCL_CURRENT) != 0) FAIL("mlockall(MCL_CURRENT) gave errno %d", errno);
     CHECK(PRESENT(lazy_addr[0], pages, base) == pages && PRESENT(lazy_addr[1], pages, base) == pages);
     CHECK(touch_all(lazy_addr[0]) == 0 && touch_all(lazy_addr[1]) == 0);
     CHECK(munlockall() == 0);

@@ -706,7 +706,7 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
         // The pool of the children from files (5c): 32 of the probe's
         // quota at once and one that fails its load, with the service's
         // reserve (posix_process_service::loaders::RESERVE).
-        quota: POSIX_ABI_TABLE[1].quota + 33 * PROCS_QUOTA + 384 * PAGE,
+        quota: POSIX_ABI_TABLE[1].quota + 33 * FORKTHREADS_QUOTA + 384 * PAGE,
         ..POSIX_ABI_TABLE[1]
     },
     POSIX_ABI_TABLE[2],
@@ -722,7 +722,7 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         root: true,
         // A child from a file gets its parent's quota: room for BusyBox.
-        quota: PROCS_QUOTA,
+        quota: FORKTHREADS_QUOTA,
         // `procs-free`: level 32, ceiling 33, `free` 30, and a budget no
         // thread binds, so that every thread of the probe and of its
         // descendants has none.
@@ -778,6 +778,7 @@ pub const POSIX_MAP_BIG_TABLE: &[Record] = &[
     POSIX_PROCS_TABLE[3],
     Record {
         args: b"posix-procs\0big\0",
+        quota: PROCS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
@@ -810,6 +811,7 @@ pub const POSIX_SHARES_TABLE: &[Record] = &[
         // The CPUs of the services: the probe finds that its children of
         // fork keep them though the process service has every CPU.
         cpus: GENERAL_CPUS,
+        quota: PROCS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
@@ -912,14 +914,18 @@ const STEPS_QUOTA: u64 = 640 * PAGE;
 /// leave 14.3% with 28 pages to 90%. The timerfd and memfd calls of the layer
 /// and of relibc (their tables, calls and tests) brought the slow growth to 721
 /// pages (723 with the larger quota in the table), over 90% of 800; with 832
-/// pages the 723 leave 13.1%, 25 pages to 90%. With programs on every CPU the
-/// thread of forkthreads that allocates up to 300,000 bytes runs on a CPU of
-/// its own and reaches the large sizes: dlmalloc maps 80 pages for one block
-/// and keeps a segment of 64, and `exec` of a file with no right to run it
-/// got ENOMEM at 832. The most measured at a step of that exec is 897 pages
-/// (855 and 897 in two runs of 40 rounds); 1024 pages leave 12.4%, 24 pages
-/// to 90%.
-pub(super) const PROCS_QUOTA: u64 = 1024 * PAGE;
+/// pages the 723 leave 13.1%, 25 pages to 90%.
+pub(super) const PROCS_QUOTA: u64 = 832 * PAGE;
+
+/// The quota of the POSIX process probe itself and of the children it forks.
+/// With programs on every CPU the thread of forkthreads that allocates up to
+/// 300,000 bytes runs on a CPU of its own and reaches the large sizes:
+/// dlmalloc maps 80 pages for one block and keeps a segment of 64, and `exec`
+/// of a file with no right to run it got ENOMEM at 832 pages. The most
+/// measured at a step of that exec is 897 pages (855 and 897 in two runs of
+/// 40 rounds); 1024 pages leave 12.4%, 24 pages to 90%. The tables that take
+/// the probe's record for another program keep `PROCS_QUOTA`.
+const FORKTHREADS_QUOTA: u64 = 1024 * PAGE;
 
 /// The runner of os-test (cargo xtask os-test, tests/os-test-run): the RAM
 /// files with the tests of the image, the terminal, process and clock services, and
@@ -1097,6 +1103,7 @@ pub const CXX_PROBE_TABLE: &[Record] = &[
         name: "cxx-probe",
         program: "cxx-probe",
         args: b"cxx-probe\0",
+        quota: PROCS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
@@ -1588,6 +1595,7 @@ pub const LOADER_CHANNELS_TABLE: &[Record] = &[
     Record {
         args: b"posix-procs\0loaderchannels\0",
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
+        quota: PROCS_QUOTA,
         ..POSIX_PROCS_TABLE[4]
     },
     POSIX_PROCS_TABLE[5],
