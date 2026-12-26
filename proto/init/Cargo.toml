@@ -12,6 +12,9 @@ bench = false
 
 [features]
 vpn = []
+# Deliberate break (`cargo xtask ena-breaks`): `cwrelay` waits 2 s before every try for the user
+# data (`relay::config_pause_s`). The host test of the pauses fails.
+break-cwrelay-pause = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }

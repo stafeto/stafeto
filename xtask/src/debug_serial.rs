@@ -51,6 +51,22 @@ enum From {
     Device(Vec<u8>),
 }
 
+/// What crossed the filter, a line for each piece, with the milliseconds
+/// since the filter started: a session that fails shows the last of them.
+type Passed = Arc<Mutex<Vec<String>>>;
+
+/// How many of those lines a failure prints.
+const SHOWN: usize = 40;
+
+/// One line of [`Passed`].
+fn note(passed: &Passed, now: u64, way: &str, bytes: &[u8]) {
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(60)]).into_owned();
+    passed
+        .lock()
+        .unwrap()
+        .push(format!("{now:>7} {way} {} bytes: {start:?}", bytes.len()));
+}
+
 /// Where the bytes of the guest go during a session.
 enum Line {
     /// Straight to gdb.
@@ -67,6 +83,7 @@ struct Console {
     /// The text of the line the filter gave to the person.
     text_out: Arc<Mutex<Vec<u8>>>,
     line: Arc<Mutex<Option<Line>>>,
+    passed: Passed,
     /// The end of what a wait has found.
     seen: usize,
 }
@@ -83,6 +100,7 @@ fn filter(
     input: Arc<Mutex<ChildStdin>>,
     text: Arc<Mutex<Vec<u8>>>,
     from: mpsc::Receiver<From>,
+    passed: Passed,
 ) {
     let mut filter = Box::new(Filter::new());
     let start = Instant::now();
@@ -90,6 +108,11 @@ fn filter(
         let came = from.recv_timeout(Duration::from_millis(100));
         let now = start.elapsed().as_millis() as u64;
         let mut out = |out: Out| {
+            match out {
+                Out::Device(bytes) => note(&passed, now, "to the stub", bytes),
+                Out::Debugger(bytes) => note(&passed, now, "to gdb", bytes),
+                Out::Text(_) => {}
+            }
             let _ = match out {
                 Out::Device(bytes) => type_bytes(&input, bytes),
                 Out::Debugger(bytes) => debugger.write_all(bytes),
@@ -100,7 +123,10 @@ fn filter(
             };
         };
         match came {
-            Ok(From::Debugger(bytes)) => filter.from_debugger(&bytes, now, &mut out),
+            Ok(From::Debugger(bytes)) => {
+                note(&passed, now, "from gdb", &bytes);
+                filter.from_debugger(&bytes, now, &mut out);
+            }
             Ok(From::Device(bytes)) => filter.from_device(&bytes, now, &mut out),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -147,6 +173,7 @@ impl Console {
             said,
             text_out: Arc::default(),
             line,
+            passed: Arc::default(),
             seen: 0,
         })
     }
@@ -250,6 +277,7 @@ impl Console {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a port: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (input, line, text) = (self.input.clone(), self.line.clone(), self.text_out.clone());
+        let passed = self.passed.clone();
         std::thread::spawn(move || {
             let Ok((mut from, _)) = listener.accept() else {
                 return;
@@ -260,7 +288,7 @@ impl Console {
             let through = if filtered {
                 let (send, receive) = mpsc::channel();
                 let (input, text) = (input.clone(), text.clone());
-                std::thread::spawn(move || filter(to, input, text, receive));
+                std::thread::spawn(move || filter(to, input, text, receive, passed));
                 *line.lock().unwrap() = Some(Line::Filtered(send.clone()));
                 Some(send)
             } else {
@@ -598,6 +626,12 @@ pub fn command() -> Result<(), String> {
     })();
     if talked.is_err() {
         println!("{}", console.text());
+        let passed = console.passed.lock().unwrap();
+        let from = passed.len().saturating_sub(SHOWN);
+        println!("the last pieces through the filter:");
+        for line in &passed[from..] {
+            println!("{line}");
+        }
     }
     talked
 }

@@ -44,6 +44,7 @@ extern int lock_loss_run(int fd, int copy, int other);
 extern int lock_loss_process(int fd);
 extern void lock_signal_arm(unsigned mode);
 extern unsigned lock_signal_disarm(void);
+extern unsigned lock_signal_deferred(void);
 extern void close_driver_jump_arm(int fd);
 extern int close_driver_jump_recover(int fd);
 static sigjmp_buf close_jump;
@@ -611,6 +612,9 @@ static size_t lock_stack_peak(void) {
 static void lock_signal(int number) {
     int saved_errno = errno;
     lock_signal_seen = number;
+    /* A handler of the program runs with the entries open in the kernel: a
+     * jump out of a deferral would keep the thread deferred for good. */
+    if (lock_signal_deferred()) lock_signal_error = 3;
     if (lock_signal_mode == 2) siglongjmp(lock_jump, 1);
     if (lock_signal_mode == 3) pthread_exit(NULL);
     struct flock query;
@@ -656,6 +660,7 @@ static void *lock_small_turn(void *argument) {
         if (lock_signal_seen != SIGUSR1 || lock_signal_error) return (void *)4;
     }
     if (lock_signal_disarm() != 1) return (void *)5;
+    if (lock_signal_error == 3 || lock_signal_deferred()) return (void *)14;
     if (mode == 2) {
         /* After the jump the command count is balanced: a lock command and a
          * close both go through. */

@@ -116,10 +116,14 @@ pub enum Method {
     DrainState = 19,
     InputFlush = 20,
     OutputFlush = 21,
+    /// WRITE_SOME of a byte stream that a program reads back, as a terminal
+    /// without output processing writes it: the driver never writes such a
+    /// byte twice.
+    WriteStream = 22,
 }
 
 impl Method {
-    pub const ALL: [Method; 15] = [
+    pub const ALL: [Method; 16] = [
         Method::Write,
         Method::Read,
         Method::Crash,
@@ -135,6 +139,7 @@ impl Method {
         Method::DrainState,
         Method::InputFlush,
         Method::OutputFlush,
+        Method::WriteStream,
     ];
 
     pub const fn number(self) -> u16 {
@@ -178,6 +183,14 @@ impl<'a> WriteRequest<'a> {
 
     /// The request from `body`, its bytes after the header: BAD_SIZE past
     /// WRITE_MAX bytes.
+    pub fn write_stream(&self, w: &mut Writer) -> Result<(), Status> {
+        if self.bytes.len() > WRITE_MAX {
+            return Err(Status::BadSize);
+        }
+        Method::WriteStream.header().write(w)?;
+        w.bytes(self.bytes)
+    }
+
     pub fn read(mut body: Reader<'a>) -> Result<WriteRequest<'a>, Status> {
         let len = body.left();
         if len > WRITE_MAX {
@@ -553,7 +566,7 @@ mod tests {
     fn method_numbers_are_fixed() {
         assert_eq!(
             Method::ALL.map(Method::number),
-            [1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21]
+            [1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22]
         );
         for m in Method::ALL {
             assert_eq!(Method::from_number(m.number()), Some(m));

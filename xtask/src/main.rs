@@ -1109,6 +1109,13 @@ const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
     programs
 };
+/// `posix-procs deferred-stop-break`: a delivery outside an entry that sends
+/// with the entries deferred.
+const POSIX_DEFERRED_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-delivery-send-defers"];
+    programs
+};
 /// `posix-procs fork-lock-break`: a call on a file lock runs outside a section of the layer.
 const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
@@ -2530,6 +2537,9 @@ enum Variant {
     /// `break-lazy-no-alive`).
     TestLazyNoBusy,
     TestLazyNoAlive,
+    /// The touch of a process that ended goes to the fault of the program
+    /// (`break-lazy-ended-fault`), which the race with the exit sees.
+    TestLazyEndedFault,
     /// The breaks of the races of one page on two CPUs (`break-lazy-pair-taken`,
     /// `break-lazy-unmap-keeps`, `break-lazy-fail-refund`), each failing its own test of
     /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
@@ -2752,7 +2762,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 213] = [
+    const ALL: [Variant; 216] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2862,6 +2872,7 @@ impl Variant {
         Variant::TestLazyStaleAccess,
         Variant::TestLazyNoBusy,
         Variant::TestLazyNoAlive,
+        Variant::TestLazyEndedFault,
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
@@ -2896,6 +2907,8 @@ impl Variant {
         Variant::TestDebug(28),
         Variant::TestDebug(29),
         Variant::TestDebug(30),
+        Variant::TestDebug(31),
+        Variant::TestDebug(32),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -3088,6 +3101,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
             Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
             Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
+            Variant::TestLazyEndedFault => Some("ktest,el0-half,break-lazy-ended-fault"),
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
@@ -3301,6 +3315,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
             Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
             Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
+            Variant::TestLazyEndedFault => "stafeto-ktest-lazy-ended-fault",
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
@@ -3536,6 +3551,7 @@ commands:
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
   posix-procs fork-stop-break
+  posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
                            before it asks for the entry
   posix-procs fork-lock-break
@@ -4423,6 +4439,9 @@ fn main() {
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
+                }
+                if args[1..] == ["deferred-stop-break"] {
+                    return posix_procs_deferred_stop_break(machine);
                 }
                 if args[1..] == ["fork-lock-break"] {
                     return posix_procs_fork_lock_break(machine);
@@ -5501,6 +5520,23 @@ fn lazy_kernel() -> Result<(), String> {
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
+    }
+    // A touch that meets the ended process and takes the path of a fault of the
+    // program stops the kernel: the test programs ask for no fault there.
+    let test = "lazy_touches_race_the_exit_of_the_process_at_once";
+    match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, Variant::TestLazyEndedFault)) {
+        // The report of the fault panics there. It asks the test whether it
+        // expects the fault, under a lock of the test that serves one CPU,
+        // so the portions of cleanup on the other CPU may panic on it first.
+        Err(why)
+            if why.contains(test)
+                || why.contains("arch/exceptions.rs")
+                || why.contains("kernel lock re-entered") =>
+        {
+            println!("lazy-kernel: the break is caught in {test}: {why}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
     }
     Ok(())
 }
@@ -10486,7 +10522,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -10568,6 +10604,33 @@ fn posix_procs_fork_break(
         symbolize::backtrace(&outcome.lines, &kernel.elf);
         failed.map(|_| println!("{caught}"))
     })
+}
+
+/// `cargo xtask posix-procs deferred-stop-break`: a delivery that defers the
+/// entries and then asks the process service never gets its answer once a
+/// request of an entry is pending; the role deferredstop finds it
+/// (`break-delivery-send-defers`).
+fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_DEFERRED_STOP_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-deferred-stop.img",
+        &POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the child to repeat its request for good",
+        |line| line == "posix-procs: deferred stop: the child repeats its request for good",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed
+        .map(|_| println!("posix-procs deferred-stop-break: break-delivery-send-defers is caught"))
 }
 
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
@@ -15222,6 +15285,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
         }),
+        job("posix-procs deferred-stop-break", || {
+            posix_procs_deferred_stop_break(&qemu::VIRT)
+        }),
         job("posix-procs fork-lock-break", || {
             posix_procs_fork_lock_break(&qemu::VIRT)
         }),
@@ -17944,6 +18010,7 @@ fn measured_tests(
         | Variant::TestLazyStaleAccess
         | Variant::TestLazyNoBusy
         | Variant::TestLazyNoAlive
+        | Variant::TestLazyEndedFault
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
         | Variant::TestLazyFailRefund
@@ -20094,6 +20161,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/break-child-kept",
     "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
+    "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
     "posix-abi/rtbench",
     "init/cost",
@@ -20832,11 +20900,23 @@ fn ci_kernel_lints() -> Result<(), String> {
     failed.lint(cargo().args([
         "clippy",
         "--package",
+        "uart",
+        "--lib",
+        "--tests",
+        "--features",
+        "break-uart-stream-repeats",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
         "gdbstub",
         "--lib",
         "--tests",
         "--features",
-        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves",
+        "break-gdbstub-start-runs-on,break-gdbstub-entry-leaves,break-gdbstub-input-interrupted",
         "--",
         "-D",
         "warnings",

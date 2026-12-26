@@ -15,13 +15,10 @@ on:
     paths: [".github/workflows/build-cache.yml"]
   workflow_dispatch:
 
-# A run that waits is replaced by a newer one; a run that builds is left to finish.
-concurrency:
-  group: build-cache-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
+  # The job `hand` reads the runs and artifacts of this repository.
+  actions: read
 
 # As ci.yml: the stamps of the build scripts see the same build.
 env:
@@ -35,6 +32,11 @@ env:
 jobs:
   save:
     name: save
+    # A build that waits is replaced by a newer one; a build that runs is left to finish. The job
+    # `hand` waits for no build.
+    concurrency:
+      group: build-cache-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -46,16 +48,9 @@ jobs:
           # Saved on main once, so that requests restore it and save no copy of their own.
           swtpm: "true"
 
-      # The package of clang on apt.llvm.org changes under the same version, and the stamp of
-      # relibc holds its version line: it is part of the key.
-      - name: Version of the C compiler
-        id: cc
-        run: echo "digest=$(clang --version | head -1 | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/tree-key
+        id: tree
 
-      # ci restores by the prefix up to the first hash (its restore-keys). The second hash says
-      # when a new cache is due: the sources of the C packages and of their build scripts. An
-      # input that is missing here costs time only, because the stamps of the scripts decide
-      # what a restored tree builds again.
       - name: Look for the cache of these inputs
         id: cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -66,7 +61,7 @@ jobs:
             ~/.cargo/git
             ~/.rustup/toolchains
             target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ steps.cc.outputs.digest }}-${{ hashFiles('tools/**', '!tools/wcet/**', '!tools/test_*.py', 'packages/*.toml', 'ports/**', 'apps/gles-cube/**', 'tests/deqp/**', 'tests/desk-client/**', 'tests/fstack-probe/**', 'tests/posix-so/**', 'tests/wl-pair/**', 'lib/posix-crt/include/**', 'lib/virtio-net/include/**') }}
+          key: ${{ steps.tree.outputs.key }}
 
       - name: Install the pinned toolchain
         if: steps.cache.outputs.cache-hit != 'true'
@@ -104,3 +99,91 @@ jobs:
             ~/.rustup/toolchains
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # A run started by hand on the branch of a request that moves a pin: its cache is in the
+      # scope of the branch, which a merge batch does not read, so the tree goes over as an
+      # artifact of one day (the job `build` of ci.yml takes it).
+      - name: Pack the tree to hand over
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          .github/actions/fetch-build/pack.sh "$RUNNER_TEMP/ci-build-tree"
+          echo "${{ steps.tree.outputs.key }}" > "$RUNNER_TEMP/tree-key"
+
+      # Artifact storage: the plan includes 2 GB, and a tree is about 1.9 GB. In December the
+      # storage of this repository is billed and discounted in full; GitHub's pages do not say
+      # that it is free for a public repository. Look at the bill before trees are kept longer
+      # or more of them are made.
+      - name: Upload the tree to hand over
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-build-tree
+          path: ${{ runner.temp }}/ci-build-tree/build.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Mark the tree with its key
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-tree-key.${{ steps.tree.outputs.key }}
+          path: ${{ runner.temp }}/tree-key
+          retention-days: 1
+          if-no-files-found: error
+
+  # The tree of the merge batch is the tree of the commit now on main: it is saved for the
+  # requests in minutes, under `ci3h-`, while `save` above builds from an empty tree the cache
+  # that a release and the nightly run use.
+  hand:
+    name: hand
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/setup
+        with:
+          qemu: "false"
+
+      - uses: ./.github/actions/tree-key
+        id: tree
+
+      - name: Look for the cache of these inputs
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          lookup-only: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ${{ steps.tree.outputs.key }}
+
+      - name: Take the tree of the batch
+        id: handed
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.tree.outputs.key }}
+        run: |
+          python3 tools/handed-tree.py --key "$KEY" --from ci --tree "$(git rev-parse 'HEAD^{tree}')" --dir "$RUNNER_TEMP/handed"
+
+      - name: Unpack it
+        if: steps.handed.outputs.found == 'true'
+        run: |
+          tar -I zstd -xf "$RUNNER_TEMP/handed/build.tar.zst" -C /
+          rm -rf "$RUNNER_TEMP/handed"
+
+      - name: Save it
+        if: steps.handed.outputs.found == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ci3h-${{ steps.tree.outputs.key }}

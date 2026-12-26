@@ -494,21 +494,47 @@ fn pages_of(node: &Node) -> usize {
     }
 }
 
+/// The time of each CPU into `rows`, from the kernel's count of it (user,
+/// system, idle). Without that count (a CPU it does not tell) the one row is
+/// CPU 0: the time the processes ran (`busy`) is its user time and the rest
+/// of the `up` hundredths since the start is idle.
+fn cpu_rows(
+    rows: &mut [crate::cpus::Times; u64::BITS as usize],
+    up: u64,
+    busy: u64,
+) -> &[crate::cpus::Times] {
+    let cpus = crate::cpus::count();
+    let known = (0..cpus)
+        .map(|i| crate::cpus::times(i).map(|row| rows[i] = row))
+        .all(|row| row.is_some());
+    if known {
+        return &rows[..cpus];
+    }
+    rows[0] = crate::cpus::Times {
+        user: busy,
+        system: 0,
+        idle: up.saturating_sub(busy),
+    };
+    &rows[..1]
+}
+
 /// The text of `node` into `out`: its length.
 fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
     let mut text = Text::new(out);
     match *node {
         Node::Uptime => {
             let ns = rt::time::ticks_to_ns(rt::time::now());
+            let up = ns / 10_000_000;
             let busy = totals().map_or(0, |t| t.busy);
-            // The second number is the idle time of the one processor: the
-            // time since the start less the time the processes ran.
-            let idle = (ns / 10_000_000).saturating_sub(busy);
+            // The second number is the idle time summed over the CPUs, as
+            // Linux counts it: it grows by up to a second a second for each.
+            let mut rows = [crate::cpus::Times::default(); u64::BITS as usize];
+            let idle = posix_fs::cpus::idle(cpu_rows(&mut rows, up, busy));
             let _ = writeln!(
                 text,
                 "{}.{:02} {}.{:02}",
                 ns / 1_000_000_000,
-                (ns / 10_000_000) % 100,
+                up % 100,
                 idle / 100,
                 idle % 100
             );
@@ -516,28 +542,11 @@ fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
         Node::SystemStat => {
             let t = totals()?;
             let up = rt::time::ticks_to_ns(rt::time::now()) / 10_000_000;
-            let idle = up.saturating_sub(t.busy);
             // user nice system idle iowait irq softirq steal guest guest_nice
-            // in hundredths of a second. Each CPU has a line of its own from
-            // the kernel's count of its time (user, system, idle); the line
-            // of the sum comes first. Without the kernel's count (a CPU it
-            // does not tell) all the time the processes ran is user time on
-            // CPU 0.
-            let cpus = crate::cpus::count();
+            // in hundredths of a second. Each CPU has a line of its own; the
+            // line of the sum comes first.
             let mut rows = [crate::cpus::Times::default(); u64::BITS as usize];
-            let known = (0..cpus)
-                .map(|i| crate::cpus::times(i).map(|row| rows[i] = row))
-                .all(|row| row.is_some());
-            let rows = if known {
-                &rows[..cpus]
-            } else {
-                rows[0] = crate::cpus::Times {
-                    user: t.busy,
-                    system: 0,
-                    idle,
-                };
-                &rows[..1]
-            };
+            let rows = cpu_rows(&mut rows, up, t.busy);
             let _ = posix_fs::cpus::stat(&mut text, rows);
             let _ = write!(
                 text,
