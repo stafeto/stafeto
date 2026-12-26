@@ -15,6 +15,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=recipe.c");
+    println!("cargo:rerun-if-changed=example.c");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
@@ -40,28 +41,32 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", lib.join("libc.a").display());
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    run(Command::new(tools.join("clang"))
-        .args([
-            // The Linux C ABI relibc's headers describe.
-            "--target=aarch64-linux-gnu",
-            // Cortex-A53 erratum 835769 (the PinePhone's A64).
-            "-mfix-cortex-a53-835769",
-            "-nostdinc",
-            "-fstack-protector-strong",
-            "-fno-pic",
-            "-std=c11",
-            "-O2",
-            // malloc and the others are calls: a probe's allocation is never
-            // folded away.
-            "-fno-builtin",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-isystem",
-        ])
-        .arg(sysroot.join("include"))
-        .args(["-c", "recipe.c", "-o"])
-        .arg(out.join("recipe.o")));
+    // example.c is the program of docs/real-time-programs.md: compiled here
+    // with the probe's flags, linked nowhere.
+    for name in ["recipe", "example"] {
+        run(Command::new(tools.join("clang"))
+            .args([
+                // The Linux C ABI relibc's headers describe.
+                "--target=aarch64-linux-gnu",
+                // Cortex-A53 erratum 835769 (the PinePhone's A64).
+                "-mfix-cortex-a53-835769",
+                "-nostdinc",
+                "-fstack-protector-strong",
+                "-fno-pic",
+                "-std=c11",
+                "-O2",
+                // malloc and the others are calls: a probe's allocation is never
+                // folded away.
+                "-fno-builtin",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-isystem",
+            ])
+            .arg(sysroot.join("include"))
+            .args(["-c", &format!("{name}.c"), "-o"])
+            .arg(out.join(format!("{name}.o"))));
+    }
     run(Command::new(tools.join("llvm-ar"))
         .arg("crs")
         .arg(out.join("librecipeprobe.a"))

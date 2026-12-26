@@ -13313,6 +13313,18 @@ fn sched_recipe() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod sched_recipe_tests {
+    /// The program the page shows is the one the probe's build compiles.
+    #[test]
+    fn the_example_of_the_page_is_the_compiled_one() {
+        let read = |path: &str| std::fs::read_to_string(super::root().join(path)).expect(path);
+        let file = read("tests/sched-recipe/example.c");
+        let example = &file[file.find("#include").expect("an include")..];
+        assert!(read("docs/real-time-programs.md").contains(&format!("```c\n{example}```\n")));
+    }
+}
+
 /// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
 /// usual one) and returns its lines and the program its children run.
 fn core_run(
