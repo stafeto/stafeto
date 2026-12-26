@@ -1,6 +1,6 @@
 # Tracing: kernel and service timelines
 
-Design for [#953](https://github.com/stafeto/stafeto/issues/953) (Perfetto, 0.9.0) and [#952](https://github.com/stafeto/stafeto/issues/952) (OpenTelemetry, 1.0.0). The baseline below describes existing code. The remaining sections specify the implementation.
+Design for [#953](https://github.com/stafeto/stafeto/issues/953) (Perfetto, 0.9.0) and [#952](https://github.com/stafeto/stafeto/issues/952) (OpenTelemetry, 0.12.0). The baseline below describes existing code. The remaining sections specify the implementation.
 
 Start with one question: while nginx waited for a page, was the datafs worker runnable, waiting for a device, or executing? Put the client's blocked interval, server work, queue depth, interrupt delivery and actual CPU dispatch on one time axis. A cache hit should show the file operation with no device read. A long ENA switch pass should show how much work it accepted and where it stopped.
 
