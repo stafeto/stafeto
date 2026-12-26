@@ -41,8 +41,8 @@ break-datafs-stats-writes = []
 break-iostats-walk = []
 break-datafs-consistent = []
 break-datafs-busy = []
-break-datafs-gpt-order = []
-break-datafs-relocate-order = []
+break-datafs-gpt-order = ["gpt/break-datafs-gpt-order"]
+break-datafs-relocate-order = ["gpt/break-datafs-relocate-order"]
 break-datafs-ctz-hints = []
 break-datafs-trust-prog = []
 # `break-datafs-tail-whole`: the copy of the tail of a rewrite never begins in steps, so the job that flushes the
@@ -152,6 +152,7 @@ break-datafs-walking-unanswered = []
 break-datafs-window-ignored = []
 
 [dependencies]
+gpt = { path = "../gpt" }
 littlefs = { path = "../../third-party/littlefs" }
 proto-data = { path = "../../proto/data" }
 proto-wire = { path = "../../proto/wire" }

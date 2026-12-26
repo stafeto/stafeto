@@ -1,0 +1,19 @@
+[package]
+name = "gpt"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The least of GPT the system needs: reading a table and finding partitions by type, writing a table on an empty volume, and the device of 512-byte sectors it works on"
+
+# No call of the kernel and no C: tested on the host, by the tests of lib/datafs and lib/sd-window.
+[lib]
+bench = false
+
+[features]
+# The breaks of `cargo xtask datafs-breaks`, turned on by the features of lib/datafs of the same
+# names: `break-datafs-gpt-order`: a new table is written start first.
+# `break-datafs-relocate-order`: the moved backup is announced by the primary header before it is there.
+break-datafs-gpt-order = []
+break-datafs-relocate-order = []

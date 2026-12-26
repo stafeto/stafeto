@@ -358,6 +358,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "cc",
+ "gpt",
  "littlefs",
  "posix-perm",
  "proto-data",
@@ -765,6 +766,10 @@ version = "0.11.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
+
+[[package]]
+name = "gpt"
+version = "0.1.0"
 
 [[package]]
 name = "gpu-probe"
