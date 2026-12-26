@@ -1000,15 +1000,11 @@ const HEAVY: [&str; 15] = [
 /// `script-exec breaks` starts a second xtask that builds libc.so with a break and an image under
 /// the same `target/`. The locks of the builds hold within one process, so a job beside it can
 /// take the broken library, or leave its own init in the image of the probe.
-///
-/// `net-ntp breaks` builds libc.so with a break under the same `target/` as well, and the sound
-/// one after it.
-const SOLO: [&str; 5] = [
+const SOLO: [&str; 4] = [
     "nvme-persist steps",
     "layer-cli",
     "layer-cli breaks",
     "script-exec breaks",
-    "net-ntp breaks",
 ];
 
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
