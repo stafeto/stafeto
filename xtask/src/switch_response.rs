@@ -1708,8 +1708,8 @@ pub fn rest_load_break(rest: Rest) -> Result<(), String> {
     })
 }
 
-/// `break-renewal`: the image whose switch takes 450 us more in the first step of each window of a
-/// renewal. The gate has to name the own time of the window in the rest phase of `rest`.
+/// `break-renewal`: the image whose switch works past the bound of each window of a renewal before
+/// it closes it. The gate has to name the own time of the window in the rest phase of `rest`.
 pub fn renewal_break(rest: Rest) -> Result<(), String> {
     rest_break("break-renewal", RENEWAL_WORK_FEATURE, rest, |w, phase| {
         w.starts_with(&format!("{phase}: the switch worked"))
