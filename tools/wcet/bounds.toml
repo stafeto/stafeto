@@ -1414,7 +1414,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-key = "390ed995e450e7832bf99d5709cfb5b4"
+key = "43e138e9f06f3200449d9dd88b38492f"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/arch/its.rs:1004 | add:0x1;add:0x1;add:0x90;cmp:0x20;tbnz:0x7"
 basis = "POLLS + 1"
 bound = 33
@@ -1782,7 +1782,7 @@ why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, t
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-key = "2ebcbb44ef2c7b5f3a8ddc2222f19dff"
+key = "4f94dbb7f5a60fb61b260e1a1062aaf5"
 review = "core/src/slice/iter/macros.rs:0 kernel/src/testpoint.rs:240 kernel/src/process/maps.rs:497 | add:0x1;add:0x1;cmp:0x10;cmp:0x10;cmp:0x18;cmp:0x20;cmp:0x28;cmp:0x30;cmp:0x38;cmp:0x8;cmp:0x8;guard:cmp:0x10;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:tbnz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;post:ldr:#0x8;subs:0x8;subs:0x8"
 basis = "EXEC_PORTION"
 bound = 8
@@ -1870,7 +1870,7 @@ why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "1c9dfbaea58babfb6bef905cec13cdaf"
+key = "4c3593cabe8a9a89641e309b55300d6e"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:320 | add:0x1;cmp:0x20;cmp:0x20;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1886,7 +1886,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "7dde6a743e6603a93b5f707fa3bc58f5"
+key = "d14d7506856702903475b39e689fdfc6"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:311 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x20;cmp:0x20;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
@@ -1902,7 +1902,7 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "b07af05697d1b9a5d3f38dac295abe61"
+key = "7b7a3d1d5a130222e25b81fd13bd27ab"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:352 kernel/src/smp.rs:328 | add:0x1;add:5;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x1f;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x2;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 32
