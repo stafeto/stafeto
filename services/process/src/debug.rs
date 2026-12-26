@@ -75,6 +75,40 @@ pub fn target<P>(
     Ok(index)
 }
 
+/// What the Take of a new image does for a record that asked to stand at it
+/// (`Method::StopAtImage`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtImage {
+    Nothing,
+    /// Stop it as SIGSTOP does, with the report to its parent.
+    Stop,
+    /// It stands already: its parent hears of it once more.
+    Report(u8),
+}
+
+/// Takes the mark of the record in `index`, whose loader has handed its image
+/// over. `reported` says that the stop which waited for this sends its report.
+/// A record of an orphaned group is left to run: nobody would continue it.
+pub fn at_image<P>(records: &mut Records<P>, index: usize, reported: bool) -> AtImage {
+    let Some(record) = records.get_mut(index) else {
+        return AtImage::Nothing;
+    };
+    if !core::mem::take(&mut record.stop_at_image) || cfg!(feature = "break-debug-stop-at-image") {
+        return AtImage::Nothing;
+    }
+    let (pgid, stopped) = (record.pgid, record.stopped);
+    match stopped {
+        Some(_) if reported => AtImage::Nothing,
+        Some(signal) => AtImage::Report(signal),
+        None if records.orphaned(pgid) != Some(false)
+            && !cfg!(feature = "break-debug-stop-orphan") =>
+        {
+            AtImage::Nothing
+        }
+        None => AtImage::Stop,
+    }
+}
+
 /// The image of a process that holds a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Holder {
@@ -227,6 +261,38 @@ mod tests {
         t.get_mut(program).unwrap().state = State::Zombie(End::Exited(0));
         assert_eq!(ask(&t, stub, program), Err(Refusal::NoProcess));
         assert_eq!(target(&t, stub, 99_999, |_| false), Err(Refusal::NoProcess));
+    }
+
+    #[test]
+    fn a_marked_image_stands_once_and_an_unmarked_one_never() {
+        let (mut t, [_, _, stub, program]) = tree();
+        assert_eq!(at_image(&mut t, program, false), AtImage::Nothing);
+        t.get_mut(program).unwrap().stop_at_image = true;
+        // The mark is the record's own: a child of it has none.
+        let child = make(&mut t, Some(program), Join::NewGroup);
+        assert_eq!(at_image(&mut t, child, false), AtImage::Nothing);
+        assert_eq!(at_image(&mut t, program, false), AtImage::Stop);
+        assert_eq!(at_image(&mut t, program, false), AtImage::Nothing);
+        assert_eq!(at_image(&mut t, stub, false), AtImage::Nothing);
+    }
+
+    #[test]
+    fn a_marked_image_that_stands_already_is_reported_and_not_twice() {
+        let (mut t, [_, _, _, program]) = tree();
+        for (reported, wanted) in [(false, AtImage::Report(19)), (true, AtImage::Nothing)] {
+            let record = t.get_mut(program).unwrap();
+            record.stop_at_image = true;
+            record.stopped = Some(19);
+            assert_eq!(at_image(&mut t, program, reported), wanted);
+        }
+    }
+
+    #[test]
+    fn a_marked_image_of_an_orphaned_group_runs() {
+        let mut t = Records::new();
+        let alone = make(&mut t, None, Join::NewSession);
+        t.get_mut(alone).unwrap().stop_at_image = true;
+        assert_eq!(at_image(&mut t, alone, false), AtImage::Nothing);
     }
 
     #[test]

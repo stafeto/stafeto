@@ -68,7 +68,7 @@ def assemble(kit, series):
         flags.append(f"--remap-path-prefix={path}={replacement}")
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "posix-crt",
                     "--target", "aarch64-unknown-none", "--target-dir", target],
-                   cwd=ROOT, check=True, env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)))
+                   cwd=ROOT, check=True, env=dict(SO["profile_free_env"](), CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)))
     crt = target / "aarch64-unknown-none/release/libposix_crt.a"
     # A Rust program supplies its own panic handler; C keeps the CRT default.
     symbols = subprocess.check_output([SO["llvm"]("llvm-nm"), "--defined-only", crt], text=True)

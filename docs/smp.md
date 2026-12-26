@@ -70,7 +70,13 @@ bounded, and how to measure them.
   fills; a timer whose last reference goes on another CPU than its heap's
   joins a chain of that CPU under `OBJ`. The owner serves up to 8 threads in
   one section and sends itself an SGI for the rest.
-- Freed memory waits for a quiescent period (QSBR) of all CPUs.
+- Freed memory waits for a quiescent period (QSBR) of all CPUs. The rings that
+  ask them to enter go out at the end of the section that wants them, with
+  `OBJ` free: each CPU keeps what it owes, the highest epoch and the set of
+  CPUs. So the CPU that takes `OBJ` next may not find its interrupt pending
+  yet, and nothing may read "no interrupt" as "nobody ended this process": a
+  touch of a lazy page that the end of a process refuses runs again, and the
+  gate parks the thread on the way out.
 - Scheduling is partitioned and fixed-priority: a thread has a CPU mask, by
   default its creator's CPU, and the kernel does not balance. A service on
   another CPU than its client runs at the client's level (a command lifts it).
@@ -114,7 +120,8 @@ above it (`B4_TAKES_ENFORCED`, no exceptions). With `OBJ_HOLD_MAX` 4 000 a
 stretch fits `B4_MAX` with one take and C up to 20 000, or with two and C up
 to 8 000; every stretch takes it once. A turn of the loop of the way out of
 the kernel takes `OBJ` once at most (the handling of an interrupt, the
-freeing of up to `RECLAIM_BATCH` = 8 retired objects, the park of a thread
+freeing of up to `RECLAIM_BATCH` = 8 retired objects, one address space
+among them at most, the park of a thread
 (a turn that took `OBJ` for the park ends there even when the gate opened
 meanwhile), or a portion of cleanup), and polls for an interrupt before the
 next. The portions of the cleanup of memory objects and of the stage Shell,
@@ -173,7 +180,7 @@ come from the single-CPU tests, waits and latencies from HVF.
 
 The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. The end of the window stands among the deadlines of the CPU's timers (`kcore::timer::Levels::hold`), so the decision of the scheduler and the fast path of send arm the timer for it with no step of their own. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
 
-What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. The gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. So the closing by the sixteenth LPI of a real device and the opening by the timer under load are not shown on hardware, and neither is a machine with two vCPUs.
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
 
 What the limit leaves open:
 

@@ -40,6 +40,8 @@ pub struct Local {
     pub ring: Own<Ring<LOG_RECORDS>>,
     /// The objects this CPU retired and has not freed (qsbr).
     pub retired: Own<crate::qsbr::Retired>,
+    /// The rings that a section of this CPU owes to the others (qsbr).
+    pub owed: crate::qsbr::Owed,
     /// The copy of message bytes that waits for the end of a section
     /// (thread::copy_later).
     pub copy: Own<crate::thread::PendingCopy>,
@@ -101,6 +103,7 @@ impl Local {
             queue_spin: kcore::sync::Ticket::new(),
             ring: Own::new(Ring::new()),
             retired: Own::new(crate::qsbr::Retired::new()),
+            owed: crate::qsbr::Owed::new(),
             copy: Own::new(crate::thread::PendingCopy::new()),
             outbox: Own::new(crate::cmd::Outbox::new()),
             deferred: core::sync::atomic::AtomicU32::new(0),

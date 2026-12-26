@@ -33,7 +33,8 @@ const SUMMARY: usize = WORDS / 64;
 /// A tag holds the generation above bit 16 and the ASID below.
 const GEN_SHIFT: u32 = 16;
 const ASID_MASK: u64 = 0xFFFF;
-const ALL_CPUS: u32 = (1 << MAX_CPUS) - 1;
+const ALL_CPUS: u32 = u32::MAX >> (32 - MAX_CPUS);
+const _: () = ::core::assert!(MAX_CPUS <= 32, "a CPU is a bit of flush_pending");
 
 /// ASID width that ID_AA64MMFR0_EL1 allows: 16 bits when ASIDBits (bits
 /// [7:4]) reads 0b0010, else 8. head.S sets TCR_EL1.AS by the same rule.
@@ -215,6 +216,11 @@ pub struct AsidAllocator {
     /// held it (so with that generation): the number stays used in every
     /// generation after, and a tag equal to it takes it into its own.
     reserved: [u64; MAX_CPUS],
+    /// One past the highest CPU that ever took the slow switch. Only that
+    /// switch fills a CPU's `active` word, and `reserved` fills from those
+    /// words, so both are empty at and above it: the walks under the lock
+    /// stop there, and a machine pays for the CPUs it runs.
+    span: usize,
 }
 
 impl AsidAllocator {
@@ -233,6 +239,7 @@ impl AsidAllocator {
             used: Map([0; WORDS]),
             full: [0; SUMMARY],
             reserved: [0; MAX_CPUS],
+            span: 0,
         };
         a.empty_map();
         a
@@ -262,6 +269,7 @@ impl AsidAllocator {
         tag: &AsidTag,
         clear: impl FnOnce(&mut [u64]),
     ) -> Activation {
+        self.span = self.span.max(cpu + 1);
         let mut id = tag.load();
         if id >> GEN_SHIFT != cpus.generation() {
             id = self.new_context(cpus, id, clear);
@@ -303,7 +311,7 @@ impl AsidAllocator {
         }
         let id = cpus.generation() << GEN_SHIFT | (old & ASID_MASK);
         let mut hit = false;
-        for r in self.reserved.iter_mut().filter(|r| **r == old) {
+        for r in self.reserved[..self.span].iter_mut().filter(|r| **r == old) {
             *r = id;
             hit = true;
         }
@@ -316,7 +324,7 @@ impl AsidAllocator {
     fn new_generation(&mut self, cpus: &AsidCpus, clear: impl FnOnce(&mut [u64])) {
         clear(&mut self.used.0);
         self.empty_map();
-        for cpu in 0..MAX_CPUS {
+        for cpu in 0..self.span {
             let running = cpus.active[cpu].0.swap(0, Relaxed);
             if running != 0 {
                 self.reserved[cpu] = running;
@@ -354,12 +362,12 @@ impl AsidAllocator {
             return None;
         }
         let mut owned = id >> GEN_SHIFT == cpus.generation();
-        for r in self.reserved.iter_mut().filter(|r| **r == id) {
+        for r in self.reserved[..self.span].iter_mut().filter(|r| **r == id) {
             *r = 0;
             owned = true;
         }
         // No CPU may take its `active` tag into a later generation.
-        for line in &cpus.active {
+        for line in &cpus.active[..self.span] {
             let _ = line.0.compare_exchange(id, 0, Relaxed, Relaxed);
         }
         let i = (id & ASID_MASK) as usize;
@@ -670,6 +678,21 @@ mod tests {
 
     /// A generation is the same work however many ASIDs there are: the map
     /// goes in one `clear` and the CPUs' words are all it reads.
+    #[test]
+    fn the_walks_reach_the_highest_cpu_that_ran() {
+        let mut s = Sys::new(8);
+        let (mut low, _) = s.fresh(0);
+        let (mut high, act) = s.fresh(MAX_CPUS - 1);
+        for _ in 0..s.a.free_asids() + 1 {
+            let _ = s.fresh(0);
+        }
+        assert_eq!(s.cpus.generation(), 2);
+        assert_eq!(s.a.reserved[MAX_CPUS - 1] & ASID_MASK, u64::from(act.asid));
+        assert_eq!(s.a.release(&s.cpus, &mut high), Some(act.asid));
+        assert_eq!(s.a.reserved[MAX_CPUS - 1], 0);
+        assert_eq!(s.a.release(&s.cpus, &mut low), None);
+    }
+
     #[test]
     fn a_new_generation_clears_the_map_once() {
         let mut s = Sys::new(16);
