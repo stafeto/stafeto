@@ -799,7 +799,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
     ("budget-breaks kernels", 190),
-    ("budget-breaks kernels 2", 150),
+    ("budget-breaks kernels 2", 75),
+    ("budget-breaks kernels 3", 75),
     ("budget-breaks host tests", 300),
     ("budget-breaks host tests 2", 250),
     ("budget-breaks stint", 10),

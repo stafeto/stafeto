@@ -15616,6 +15616,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
         job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
+        job(budget_hog::PARTS[11].0, budget_hog::PARTS[11].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
