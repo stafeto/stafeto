@@ -14,6 +14,9 @@ bench = false
 # A deliberate break, caught by the host tests and by the fuzz target `gdb_session`: a read of
 # memory runs past the end of its page.
 break-gdb-page = []
+# A deliberate break, caught by the host tests of gdbstub: the reply of a stop or an end goes
+# before the program's output.
+break-gdb-output-late = []
 # Deliberate breaks of the serial line, caught by `cargo xtask debug-rule-breaks`: the filter asks
 # again for a broken packet at once, and a server that was told to keep acknowledgements offers to
 # leave them out.

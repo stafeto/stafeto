@@ -694,6 +694,7 @@ dependencies = [
  "libc-ffi",
  "posix-abi",
  "posix-crt",
+ "proto-pipe",
  "proto-process",
  "proto-tty",
  "proto-wire",

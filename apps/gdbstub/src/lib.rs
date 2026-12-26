@@ -13,6 +13,8 @@ pub mod event;
 pub mod kernel;
 pub mod line;
 pub mod options;
+#[cfg(target_os = "none")]
+pub mod output;
 pub mod pages;
 pub mod serial;
 pub mod session;
@@ -52,6 +54,12 @@ pub trait Kernel {
     fn stop(&mut self) -> Result<(), Error>;
     /// The event that waits (object_info DEBUG_EVENT).
     fn event(&mut self) -> Result<DebugEvent, Error>;
+    /// Takes bytes of the output of a program the stub started, without
+    /// waiting. None when no more can come: the program has no pipe of the
+    /// stub's, or no writer of it is left.
+    fn output(&mut self, _into: &mut [u8]) -> Option<usize> {
+        None
+    }
     /// Ends the program, one that the stub started.
     fn kill(&mut self) -> Result<(), Error> {
         Err(Error::AccessDenied)
