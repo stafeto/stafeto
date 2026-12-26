@@ -189,24 +189,20 @@ fn main(_: u64) -> u64 {
     stay(&s, &channel)
 }
 
-/// The service after its run: it beats for init until init stops it. A stop is answered once the
-/// driver's controller neither receives nor sends: init stops the controller after the driver
-/// has ended.
+/// The service after its run: it beats for init until init stops it. A stop ends it at once
+/// (the default of `Service::stop`): after its run it touches no register, and the driver of the
+/// controller uses nothing of it.
 struct Stay {
     timer: Handle<Timer>,
     began: u64,
     used: bool,
-    stopping: bool,
 }
 
 impl Stay {
-    /// A look at the controller: it ends a service that is asked to stop, and the probes of
-    /// restarts. The timer is armed again while there is something to look for.
+    /// The look of the probes of restarts, which arms the timer again; a shipping service has
+    /// nothing to look for.
     fn look(&mut self) {
         let now = time::ticks_to_ns(time::now());
-        if self.stopping && !rp1::in_use(&Board) {
-            sys::process_exit(0);
-        }
         if cfg!(feature = "probe-rp1-cycle") && now - self.began >= CYCLE_NS {
             rt::println!("rp1: probe: ending");
             sys::process_exit(PROBE_END);
@@ -220,7 +216,7 @@ impl Stay {
             }
             self.used |= at_work;
         }
-        let next = if self.stopping || follow {
+        let next = if follow {
             now + LOOK_NS
         } else if cfg!(feature = "probe-rp1-cycle") {
             self.began + CYCLE_NS
@@ -245,11 +241,6 @@ impl Service<0> for Stay {
             self.look();
         }
     }
-
-    fn stop(&mut self) {
-        self.stopping = true;
-        self.look();
-    }
 }
 
 /// Serves `channel`, the one init knows the service by and sends the stop notice on.
@@ -264,7 +255,6 @@ fn stay(s: &rt::startup::Startup, channel: &Handle<Channel>) -> u64 {
         timer,
         began: time::ticks_to_ns(time::now()),
         used: false,
-        stopping: false,
     };
     service.look();
     let config = ServiceConfig {
