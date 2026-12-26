@@ -67,6 +67,21 @@ needs with their seconds, and the seconds it takes besides them; the plan counts
 each build once a share, as serial time. `ci-weights DIR --write` renews that
 table too, from the logs of the shares, one directory a run.
 
+## HVF
+
+No run of `ci` has HVF, so `cargo xtask hvf` runs by hand on a Mac with Apple
+silicon, about 21 minutes (`docs/debugging.md`, "Under HVF"). It runs
+
+- before each release tag;
+- after each update of macOS or QEMU on that Mac;
+- for a change of `karch/`, `kernel/src/arch/`, the code of interrupts, the
+  timer, the idle CPU or the scheduler, or `kernel/src/ktest*`;
+- otherwise once a day on `main`, when `kernel/` or `kcore/` changed.
+
+It never runs while the Mac takes a measurement.
+
+## Weights
+
 Run `cargo xtask ci-weights DIR` to inspect the plan and add `--write` to
 update the weights and the table of times. Each run contributes its median
 successful time per probe. One sample keeps the previous weight and renews the

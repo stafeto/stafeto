@@ -2377,6 +2377,17 @@ fn timer_interrupt_arrives_through_the_gic(_: &Boot) -> Result<(), &'static str>
     nothing_pending("an interrupt is pending after the EOI")
 }
 
+/// Under HVF with QEMU's GIC the virtual CPU's IRQ line keeps the state of
+/// the last exit: a timer that fired and was disarmed since still shows in
+/// ISR_EL1 until the next exit to QEMU, such as a read of a register of the
+/// GIC. The acknowledgement is such a read, and it must find nothing.
+pub(crate) fn drop_stale_signal() -> Result<(), &'static str> {
+    if arch::irq_pending() {
+        nothing_pending("an interrupt is pending before the call")?;
+    }
+    Ok(())
+}
+
 /// Err with `error` when the GIC hands out an interrupt. That interrupt
 /// gets its EOI, so a failed test leaves no line active for the next.
 fn nothing_pending(error: &'static str) -> Result<(), &'static str> {
@@ -2428,19 +2439,16 @@ fn far_deadline_does_not_fire(_: &Boot) -> Result<(), &'static str> {
 }
 
 /// GICC_IAR with nothing to hand out reads a spurious INTID, which gets no
-/// EOI; so does a line the distributor masks. Neither disturbs the next
-/// real interrupt.
+/// EOI; so does a line the distributor or the redistributor masks, and the
+/// line comes once it is unmasked. Neither disturbs the next real interrupt.
+/// The lines are made pending by hand: the GIC that HVF has from macOS hands
+/// out the virtual timer's line while its enable is off.
 fn spurious_interrupt_needs_no_eoi(_: &Boot) -> Result<(), &'static str> {
     nothing_pending("IAR handed out an interrupt with nothing pending")?;
-    gic::mask(timer::INTID);
-    timer::arm(0);
-    let masked = gic::acknowledge();
-    gic::unmask(timer::INTID);
-    if let Some(ack) = masked {
-        timer::disarm();
-        gic::end(ack);
-        return Err("IAR handed out a masked line");
+    for intid in [SPARE_PPI, SPARE_SPI] {
+        masked_line_waits_for_its_unmask(intid)?;
     }
+    timer::arm(0);
     let ack = wait_for_timer()?;
     timer::disarm();
     gic::end(ack);
@@ -2450,14 +2458,50 @@ fn spurious_interrupt_needs_no_eoi(_: &Boot) -> Result<(), &'static str> {
     )
 }
 
+/// A PPI and a shared line with no device on the machines of the tests.
+const SPARE_PPI: u32 = 20;
+const SPARE_SPI: u32 = 40;
+
+fn masked_line_waits_for_its_unmask(intid: u32) -> Result<(), &'static str> {
+    // Open first: the boot leaves every line masked.
+    gic::unmask(intid);
+    gic::mask(intid);
+    gic::set_pending(intid);
+    let clock = timer::clock();
+    let until = clock.deadline_after(timer::now(), 100_000);
+    while timer::now() < until {}
+    let masked = gic::acknowledge();
+    let handed_out = masked.is_some();
+    if let Some(ack) = masked {
+        gic::end(ack);
+    }
+    // The line comes now, so the mask was all that held it.
+    gic::unmask(intid);
+    // A poll with a bound: where the mask did not hold, the line is gone and
+    // no interrupt would end a `wfi`.
+    let until = clock.deadline_after(timer::now(), 100_000_000);
+    let mut came = gic::acknowledge();
+    while came.is_none() && timer::now() < until {
+        came = gic::acknowledge();
+    }
+    gic::mask(intid);
+    let right = came.as_ref().map(Ack::intid) == Some(intid);
+    if let Some(ack) = came {
+        gic::end(ack);
+    }
+    check(!handed_out, "IAR handed out a masked line")?;
+    check(right, "a pending line did not come once it was unmasked")
+}
+
 /// On real hardware a level line may reach the GIC once more after the EOI
 /// that followed a disarm. The handler then finds the timer off and treats
-/// INTID 27 as spurious; the test makes the line pending by hand to get
-/// that late interrupt.
+/// INTID 27 as spurious. The test gets an INTID 27 in hand with the timer
+/// off by disarming after the acknowledgement: the GIC that HVF has from
+/// macOS takes no pending state written for this line.
 fn timer_line_without_istatus_is_spurious(_: &Boot) -> Result<(), &'static str> {
-    timer::disarm();
-    gic::set_pending(timer::INTID);
+    timer::arm(0);
     let ack = wait_for_timer()?;
+    timer::disarm();
     let fired = timer::fired();
     gic::end(ack);
     check(!fired, "a disarmed timer says its deadline has passed")?;
@@ -2478,6 +2522,10 @@ fn pending_interrupt_shows_while_masked(_: &Boot) -> Result<(), &'static str> {
     timer::arm(0);
     let seen = (0..1_000_000).any(|_| arch::irq_pending());
     let ack = wait_for_timer()?;
+    // The acknowledgement shows in ISR_EL1 after a context
+    // synchronization; without it HVF's GIC still shows the line.
+    // SAFETY: a barrier has no other effect.
+    unsafe { core::arch::asm!("isb", options(nostack, preserves_flags)) };
     let after_ack = arch::irq_pending();
     timer::disarm();
     gic::end(ack);
