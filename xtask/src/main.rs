@@ -12653,7 +12653,12 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// 576. With the follow-ups of the core files (#1333: the frame of a handler with
 /// `SA_SIGINFO` and the wait for the stop of the other threads) it holds one page
 /// more, 589, measured in the full run of batch 104 against 588 on its base.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 13;
+/// With programs' threads on every CPU (#1289) it holds one page more, 590,
+/// measured with `process-steps 4` against 589 on 33a1bd895: the text of the
+/// static `posix-procs` grows by 3,244 bytes and crosses a page boundary,
+/// about 2.1 KiB of it the placement cases of the probe (procs.c) and the rest
+/// the layer. The read-only and writable segments keep their pages.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on.
