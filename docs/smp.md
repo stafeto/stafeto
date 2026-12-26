@@ -332,7 +332,10 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   (`Record::cpus`, below). A CPU is busy when it was awake a quarter of
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
-  windows counts as one more; among equals the CPU after the last choice wins,
+  windows counts as one more. Among equals the one with fewer such images
+  wins, then one awake under three quarters of the window, so that a
+  spinning thread whose mark has left the windows stays heavier than a CPU
+  with a quarter of background load; then the CPU after the last choice,
   so images made in a row go to different CPUs. With more than two CPUs to
   choose from, CPU 0 is the last among equals (`BOOT_CPU` in
   `services/process/src/placing.rs`): the boot CPU takes every shared interrupt

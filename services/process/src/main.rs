@@ -4044,7 +4044,8 @@ impl Processes {
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since
-    /// it may not have run enough to show in that time yet.
+    /// it may not have run enough to show in that time yet. Equals are
+    /// ordered by `Crowd::weight`.
     fn place(&mut self, child: usize, parent: usize) -> u8 {
         let Ok(info) = sys::cpu_info(0) else {
             return 0;
