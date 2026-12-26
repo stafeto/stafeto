@@ -268,6 +268,17 @@ pub fn lpi_counted(closed: bool) {
     let mut g = local().sched.lock();
     g.lpis += 1;
     g.lpi_closes += u64::from(closed);
+    LPI_CLOSES_ANYWHERE.fetch_add(u64::from(closed), core::sync::atomic::Ordering::Release);
+}
+
+/// The LPIs that closed a gate, on any CPU: a thread of another CPU reads it
+/// (`lpi_closes_anywhere`).
+#[cfg(feature = "ktest")]
+static LPI_CLOSES_ANYWHERE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "ktest")]
+pub fn lpi_closes_anywhere() -> u64 {
+    LPI_CLOSES_ANYWHERE.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// The LPIs of this CPU that closed its gate (kernel tests).
@@ -311,6 +322,28 @@ pub fn init(clock: Clock) {
 /// The window of the gate of LPIs in ticks, which every CPU's gate takes.
 static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Whether each CPU takes one LPI a window (`lpi_batch_one`).
+#[cfg(feature = "lpi-batch-one")]
+static LPI_BATCH_ONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The limit of a measurement image: one LPI a window on every CPU from now on.
+/// Runs once, after the boot check of the ITS, whose LPIs the product's limit
+/// takes.
+#[cfg(feature = "lpi-batch-one")]
+pub fn lpi_batch_one() {
+    let us = if cfg!(feature = "lpi-window-1ms") {
+        1000
+    } else {
+        LPI_WINDOW_US
+    };
+    LPI_WINDOW.store(
+        timer::clock().ns_to_ticks(us * 1000),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    LPI_BATCH_ONE.store(true, core::sync::atomic::Ordering::Relaxed);
+    log_line!("its: one LPI a window of {us} us, a private measurement image");
+}
+
 /// An LPI came to this CPU (spec 9): true when it closes the gate, which the
 /// caller does (gic::lpis). The end of the window joins the deadlines of the
 /// CPU's timers (timer::hold), so that every way to EL0 or to sleep arms the
@@ -319,7 +352,16 @@ static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64
 #[inline(never)]
 pub fn lpi_arrived() -> bool {
     let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "lpi-batch-one"))]
     let end = local().sched.lock().gate.arrive(window, timer::now);
+    #[cfg(feature = "lpi-batch-one")]
+    let end = {
+        let mut g = local().sched.lock();
+        if LPI_BATCH_ONE.load(core::sync::atomic::Ordering::Relaxed) {
+            g.gate.fill();
+        }
+        g.gate.arrive(window, timer::now)
+    };
     if let Some(end) = end {
         crate::timer::hold(end);
     }
@@ -505,6 +547,33 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
     false
 }
 
+/// What a sender queued behind `t` leaves with it (`Scheduler::expect`): on
+/// this CPU at once, by the command BOOST otherwise, as `boost`. True when it
+/// was done here.
+///
+/// # Safety
+/// As for `Scheduler::boost`.
+pub unsafe fn expect(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: u8) -> bool {
+    if !is_local(t) {
+        // SAFETY: the caller's promise.
+        return unsafe { boost(k, t, level, ceiling) };
+    }
+    // SAFETY: the caller's promise.
+    unsafe { expect_in_place(k, t, level, ceiling) };
+    true
+}
+
+/// `expect` for a thread that runs on this CPU or waits, as `boost_in_place`.
+///
+/// # Safety
+/// As for `boost_in_place`.
+pub unsafe fn expect_in_place(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: u8) {
+    // SAFETY: the caller's promise.
+    unsafe { k.s.expect(t, level, ceiling) };
+    #[cfg(feature = "break-debug-raise-lets-go")]
+    let_go(k, t);
+}
+
 /// A boost of `t` to `level` with no command, for a thread that runs on this
 /// CPU or waits. Another CPU may do it for a thread that waits only: until
 /// the end of its wait its CPU touches it in sections under OBJ alone (the
@@ -632,6 +701,7 @@ pub fn replenish(t: NonNull<Thread>) {
         // and the scheduler's threads are alive.
         unsafe {
             k.s.replenish(t, now);
+            channel::review_level(k, t, now);
             channel::requeue(t, k)
         }
     });
@@ -987,6 +1057,8 @@ pub fn set_priority(
         });
     }
     let waits = locked(|k| {
+        // A level another CPU asked for before this call must not land after it.
+        crate::cmd::drop_level(t);
         // SAFETY: the caller holds a reference to `t`; the scheduler's
         // threads are alive, and so is the channel a thread waits in.
         unsafe {

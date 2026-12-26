@@ -120,14 +120,14 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
             Record {
                 what: "longest hold of OBJ, 512 MB",
-                value: "3,923 ticks (ThreadCreate); bound 4,000",
-                date: Some("2026-12-24"),
+                value: "3,839 ticks (the commands of other CPUs); bound 4,000",
+                date: Some("2026-12-26"),
                 machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
                 from: From::Run("cargo xtask kernel-test 512M icount"),
             },
         ],
         failing: None,
-        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
+        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,839 instructions, 161 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
     },
     Claim {
         id: "kernel-portions",
@@ -228,7 +228,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             from: From::Run("cargo xtask budget-hog"),
         }],
         failing: None,
-        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder whose budget runs out after a higher sender has queued behind it is lifted at the next `send` only (#1303).",
+        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder that runs out in the step of a notification while a second one heads the queue above a request leaves that request waiting for the replenishment when the channel records no sender that still waits (docs/levels.md).",
     },
     Claim {
         id: "service-budgets",
@@ -300,7 +300,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "response-analysis",
-        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms.",
+        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms. Meeting that deadline is not shown.",
         probes: &[Probe {
             command: "cargo xtask rta",
             ci: true,
@@ -334,7 +334,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
+        note: "Conditional on the declared demand; nothing caps the demand of the wire, so the switch has no bound (#1259); the levels below stay protected by its budget. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
     },
     Claim {
         id: "switch-response",
@@ -342,19 +342,38 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask switch-response",
             ci: false,
-            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.",
+            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window, at most two inside it and a bound on the switch's work there), the other runs measure.",
             anchor: ("xtask/src/switch_response.rs", "pub fn command"),
         }],
-        breaks: &[Break {
-            feature: "break-switch-below-stack",
-            command: "cargo xtask switch-response break",
-            caught: "The switch runs one level below the stack.",
-            manifest: "services/netd/Cargo.toml",
-            used: (
-                "xtask/src/switch_response.rs",
-                "\"break-switch-below-stack\"",
-            ),
-        }],
+        breaks: &[
+            Break {
+                feature: "break-switch-below-stack",
+                command: "cargo xtask switch-response break",
+                caught: "The switch runs one level below the stack.",
+                manifest: "services/netd/Cargo.toml",
+                used: (
+                    "xtask/src/switch_response.rs",
+                    "\"break-switch-below-stack\"",
+                ),
+            },
+            Break {
+                feature: "break-switch-rest-load",
+                command: "cargo xtask switch-response break-rest-load",
+                caught: "A step of 450 us once a second at rest spends the budget outside a renewal's window.",
+                manifest: "services/netd/Cargo.toml",
+                used: ("xtask/src/switch_response.rs", "\"break-switch-rest-load\""),
+            },
+            Break {
+                feature: "break-switch-renewal-work",
+                command: "cargo xtask switch-response break-renewal",
+                caught: "A step of 450 us more in a renewal's window passes the bound on the switch's work in it.",
+                manifest: "services/netd/Cargo.toml",
+                used: (
+                    "xtask/src/switch_response.rs",
+                    "\"break-switch-renewal-work\"",
+                ),
+            },
+        ],
         records: &[
             Record {
                 what: "longest response of a period in the quiet and load phases, one CPU, Mac",
@@ -392,8 +411,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Doc("docs/levels.md", "| mean | 18.6 percent | 3.5 percent |"),
             },
         ],
-        failing: Some(1310),
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).",
+        failing: None,
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The analysis has no bound for the switch, and these runs give none (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",

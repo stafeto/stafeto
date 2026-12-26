@@ -13,6 +13,7 @@ use crate::constants::*;
 use core::sync::atomic::Ordering;
 use posix_time::{Deadline, Sleep};
 use posix_types::Timespec;
+use proto_clock::page::{Anchor, RATE_LIMIT};
 use rt::abi::{Error, Source};
 use rt::handle::{Channel, Handle, Timer};
 use rt::sys;
@@ -71,6 +72,31 @@ fn passed(deadline: Sleep) -> Result<bool, i32> {
     }
 }
 
+/// Deliberate breakage (cargo xtask net-ntp breaks): an absolute sleep on CLOCK_REALTIME that
+/// begins under a slew steeper than a one-time correction converts its deadline once, without the
+/// slew, and takes that instant for its end. The instant; None for every other sleep.
+fn converted_once(deadline: Sleep) -> Result<Option<u64>, i32> {
+    if !cfg!(feature = "break-sleep-once-converted") {
+        return Ok(None);
+    }
+    let Sleep::Absolute(deadline) = deadline else {
+        return Ok(None);
+    };
+    if deadline.clock != proto_clock::REALTIME {
+        return Ok(None);
+    }
+    let (anchor, _) = crate::clock::realtime_anchor()?;
+    if anchor.slew_rate.abs() <= RATE_LIMIT {
+        return Ok(None);
+    }
+    let unslewed = Anchor {
+        slew_rate: 0,
+        slew_span: 0,
+        ..anchor
+    };
+    Ok(Some(unslewed.when(deadline.value()).unwrap_or(u64::MAX)))
+}
+
 /// Sleeps `ns` nanoseconds of CLOCK_MONOTONIC, no point of cancellation,
 /// for the probes inside the layer.
 pub(crate) fn probe_pause(ns: u64) {
@@ -111,16 +137,23 @@ fn sleep_in(deadline: Sleep, point: bool) -> Result<(), i32> {
     // (posix_sync::wait_timer): the number is read at each use.
     posix_sync::wait_timer(block);
     let timer = || Handle::<Timer>::borrowed(rt::abi::Handle(block.timer.load(Ordering::Relaxed)));
-    let mut at = target(deadline)?;
+    let once = converted_once(deadline)?;
+    let mut at = match once {
+        Some(at) => at,
+        None => target(deadline)?,
+    };
     // An absolute time of CLOCK_REALTIME follows a set of the calendar, ahead
     // or back, by a look at the anchor every CALENDAR_LOOK.
-    let follows = matches!(deadline, Sleep::Absolute(d) if d.clock == proto_clock::REALTIME);
+    let follows = once.is_none()
+        && matches!(deadline, Sleep::Absolute(d) if d.clock == proto_clock::REALTIME);
+    // Read once: a handler that runs from here on ends the sleep.
+    let entered = block.handled.load(Ordering::SeqCst);
     let result = loop {
         if follows {
             at = target(deadline)?;
         }
         if rt::time::reached(at) {
-            if passed(deadline)? {
+            if once.is_some() || passed(deadline)? {
                 break Ok(());
             }
             // The calendar moved back: sleep to its new instant.
@@ -135,8 +168,20 @@ fn sleep_in(deadline: Sleep, point: bool) -> Result<(), i32> {
         // An entry between the timer and `receive` stays pending and makes
         // `receive` return at once; a handler runs outside this section, and
         // the timer it may have made again is read here.
-        let handled = block.handled.load(Ordering::SeqCst);
+        #[cfg(feature = "thread-probe")]
+        crate::signals::probe_gap();
+        // Deliberate breakage: a handler that ran before this pass is forgotten.
+        let handled = if cfg!(feature = "break-sleep-late-handled") {
+            block.handled.load(Ordering::SeqCst)
+        } else {
+            entered
+        };
         let guard = rt::upcall::defer_entries().expect("sleep entry deferral");
+        // A handler that ran before the deferral left no entry behind.
+        if block.handled.load(Ordering::SeqCst) != handled {
+            drop(guard);
+            break Err(EINTR);
+        }
         let _ = sys::timer_set(&timer(), wake);
         let got = crate::fast::receive(&channel);
         drop(guard);

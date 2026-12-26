@@ -15,7 +15,7 @@ pub(crate) use abi::{
 pub(crate) use bootimg::{Part, Program};
 pub(crate) use child::{Checked, Role, marked, x0_alone};
 pub(crate) use core::mem::ManuallyDrop;
-pub(crate) use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+pub(crate) use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 pub(crate) use rt::handle::{
     Any, Channel, Incoming, Interrupt, Memory, Outgoing, Process, Resource, Thread, Timer,
 };
@@ -100,6 +100,29 @@ pub(crate) fn take_device_tree() -> Handle<Memory> {
     Handle::from_raw(abi::Handle(INIT[6].swap(0, Relaxed)))
 }
 
+/// Whether the run is on a Raspberry Pi 5, which `find_board` read from the
+/// device tree. The tests take QEMU `virt` otherwise.
+static PI5: AtomicBool = AtomicBool::new(false);
+
+/// Reads which board this is. It runs before the tests, one of which closes
+/// the copy of the device tree.
+pub(crate) fn find_board() -> Outcome {
+    let tree: ManuallyDrop<Handle<Memory>> = kept(6);
+    let size = sys::memory_info(&tree)
+        .map_err(|_| "MEMORY of INIT_DEVICE_TREE failed")?
+        .size;
+    map(&tree, 0, size, WINDOW, Access::Read)?;
+    // SAFETY: the window maps the whole object, read-only, until the unmap below.
+    let bytes = unsafe { core::slice::from_raw_parts(WINDOW as *const u8, size as usize) };
+    let name = b"brcm,bcm2712\0";
+    PI5.store(bytes.windows(name.len()).any(|w| w == name), Relaxed);
+    unmap(WINDOW, size)
+}
+
+pub(crate) fn on_pi5() -> bool {
+    PI5.load(Relaxed)
+}
+
 /// Counter ticks of the counted loop the run starts with (main.rs,
 /// `loop_ticks`).
 pub(crate) static LOOP_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -132,8 +155,9 @@ pub(crate) const CHILD_QUOTA: u64 = 64 * 1024;
 pub(crate) const LEAST_QUOTA: u64 = 8 * 1024;
 /// Rounds of `create_kill_cycles_leak_nothing`.
 pub(crate) const CYCLES: u32 = 1000;
-/// Threads of init's own process a test may have at a time.
-pub(crate) const SLOTS: usize = 8;
+/// Threads of init's own process a test may have at a time: the tests of
+/// several CPUs take one for each CPU the kernel runs.
+pub(crate) const SLOTS: usize = kboot::bootinfo::MAX_CPUS;
 /// The label of the copy of a test's exit channel that names its
 /// children (process_create x3).
 pub(crate) const CHILD: u64 = 0xC41D;

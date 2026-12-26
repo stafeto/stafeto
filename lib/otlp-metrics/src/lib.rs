@@ -18,8 +18,8 @@ mod reason;
 
 pub use reason::{Said, reason};
 
-/// The CPUs a snapshot holds (the kernel's most).
-pub const CPUS: usize = 8;
+/// The CPUs a snapshot holds.
+pub const CPUS: usize = 32;
 
 /// The time of one CPU since it started, nanoseconds, and how long ago it started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +60,52 @@ pub struct Net {
     pub tx_dropped: u64,
 }
 
+/// The TCP connections of the network service now, by state, and the flows of its switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connections {
+    /// In the order of `names::CONNECTION_STATES`.
+    pub states: [u64; names::CONNECTION_STATES.len()],
+    pub flows: u64,
+}
+
+/// The data volume since the instance of the data file service started, at `start_ns` of the
+/// monotonic clock; `space` in the order of `names::FILESYSTEM_STATES`, None while the service
+/// does not know it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Volume {
+    pub start_ns: u64,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub read_operations: u64,
+    pub write_operations: u64,
+    pub space: Option<[u64; 3]>,
+}
+
+/// The most services of one report.
+pub const SERVICES: usize = 32;
+/// The bytes of a service's name, zeros after it.
+pub const SERVICE_NAME: usize = 16;
+
+/// A service of init's fixed table and its figures since boot, None for a figure that means
+/// nothing for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Service {
+    pub name: [u8; SERVICE_NAME],
+    pub restarts: Option<u64>,
+    pub overruns: Option<u64>,
+}
+
+impl Service {
+    fn name(&self) -> &str {
+        let end = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(SERVICE_NAME);
+        core::str::from_utf8(&self.name[..end]).unwrap_or("")
+    }
+}
+
 /// The figures of one report; `None` and `cpu_count` 0 for a source that did not answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -68,6 +114,10 @@ pub struct Snapshot {
     pub memory: Option<Memory>,
     pub processes: Option<Processes>,
     pub net: Option<Net>,
+    pub connections: Option<Connections>,
+    pub services: [Service; SERVICES],
+    pub service_count: usize,
+    pub volume: Option<Volume>,
 }
 
 impl Snapshot {
@@ -83,6 +133,14 @@ impl Snapshot {
         memory: None,
         processes: None,
         net: None,
+        connections: None,
+        services: [Service {
+            name: [0; SERVICE_NAME],
+            restarts: None,
+            overruns: None,
+        }; SERVICES],
+        service_count: 0,
+        volume: None,
     };
 }
 
@@ -130,6 +188,9 @@ pub struct State {
     cpu_last: [[u64; 3]; CPUS],
     net_start: Start,
     net_last: [u64; 6],
+    services_start: Start,
+    volume_start: Start,
+    volume_last: [u64; 4],
 }
 
 impl State {
@@ -145,6 +206,15 @@ impl State {
             unix_ns: 0,
         },
         net_last: [0; 6],
+        services_start: Start {
+            instance: 0,
+            unix_ns: 0,
+        },
+        volume_start: Start {
+            instance: 0,
+            unix_ns: 0,
+        },
+        volume_last: [0; 4],
     };
 }
 
@@ -389,6 +459,26 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
     metric(scope, names::UPTIME, Kind::Gauge, at, |p| {
         p.point(0, Value::Seconds(now.mono_ns), &[]);
     });
+    // UpDownCounter in the conventions, a gauge for the same reason as the memory.
+    if let Some(c) = s.connections {
+        metric(scope, names::CONNECTION_COUNT, Kind::Gauge, at, |p| {
+            for (state, count) in names::CONNECTION_STATES.into_iter().zip(c.states) {
+                p.point(
+                    0,
+                    Value::Int(count),
+                    &[
+                        ("network.transport", Label::Text("tcp")),
+                        ("network.connection.state", Label::Text(state)),
+                    ],
+                );
+            }
+        });
+        metric(scope, names::FLOW_COUNT, Kind::Gauge, at, |p| {
+            p.point(0, Value::Int(c.flows), &[]);
+        });
+    }
+    services(scope, state, now, s);
+    volume(scope, state, now, s);
     let Some(net) = s.net else {
         return;
     };
@@ -423,6 +513,95 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
                         ("network.io.direction", Label::Text(direction)),
                     ],
                 );
+            }
+        });
+    }
+}
+
+/// The data volume: its traffic from the start of the data file service, and its space.
+fn volume(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
+    let Some(v) = s.volume else {
+        return;
+    };
+    let at = now.unix_ns;
+    let (start, new) = state.volume_start.of(v.start_ns, now);
+    if new {
+        state.volume_last = [0; 4];
+    }
+    let mut sent = [0; 4];
+    let counts = [
+        v.read_bytes,
+        v.write_bytes,
+        v.read_operations,
+        v.write_operations,
+    ];
+    for ((out, last), value) in sent.iter_mut().zip(&mut state.volume_last).zip(counts) {
+        *out = cumulative(last, value);
+    }
+    for (name, values) in [
+        (names::DISK_IO, &sent[..2]),
+        (names::DISK_OPERATIONS, &sent[2..]),
+    ] {
+        metric(scope, name, Kind::Counter, at, |p| {
+            for (direction, &value) in ["read", "write"].iter().zip(values) {
+                p.point(
+                    start,
+                    Value::Int(value),
+                    &[
+                        ("system.device.name", Label::Text(names::DATA_DISK)),
+                        ("disk.io.direction", Label::Text(direction)),
+                    ],
+                );
+            }
+        });
+    }
+    // UpDownCounter in the conventions, a gauge for the same reason as the memory.
+    if let Some(space) = v.space {
+        let kind = if cfg!(feature = "break-metrics-sum") {
+            Kind::Sum
+        } else {
+            Kind::Gauge
+        };
+        metric(scope, names::FILESYSTEM_USAGE, kind, at, |p| {
+            for (state, bytes) in names::FILESYSTEM_STATES.into_iter().zip(space) {
+                p.point(
+                    0,
+                    Value::Int(bytes),
+                    &[
+                        ("system.device.name", Label::Text(names::DATA_DISK)),
+                        ("system.filesystem.mountpoint", Label::Text("/data")),
+                        ("system.filesystem.state", Label::Text(state)),
+                    ],
+                );
+            }
+        });
+    }
+}
+
+/// Init's figures of its services, from boot on.
+fn services(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
+    let list = &s.services[..s.service_count.min(SERVICES)];
+    let at = now.unix_ns;
+    for (name, figure) in [
+        (
+            names::SERVICE_RESTARTS,
+            (|x| x.restarts) as fn(&Service) -> Option<u64>,
+        ),
+        (names::SERVICE_OVERRUNS, |x| x.overruns),
+    ] {
+        if list.iter().all(|x| figure(x).is_none()) {
+            continue;
+        }
+        let (start, _) = state.services_start.of(0, now);
+        metric(scope, name, Kind::Counter, at, |p| {
+            for service in list {
+                if let Some(value) = figure(service) {
+                    p.point(
+                        start,
+                        Value::Int(value),
+                        &[("stafeto.service.name", Label::Text(service.name()))],
+                    );
+                }
             }
         });
     }

@@ -17,10 +17,12 @@ use abi::{Access, Call, Error, Policy, ProcessState, Rights};
 use child::{
     ARGS, BIND, CEILING, Checked, FAILED, FAULT_AT, FULL, GO, HB_T0, HELPER, IMAGE, MADE, MARKS,
     MISMATCH, MOST_USED, NAMES, NO_FAULT, QUOTA, ROUNDS, Role, SCRATCH, SCRATCH_LAST,
-    SCRATCH_PAGES, SEEN, SERVED_AT, SHARED, SPINS, STARTED, WINDOW, marked, server, x0_alone,
+    SCRATCH_PAGES, SEEN, SERVED_AT, SHARED, SPINS, STARTED, STEP_AT, STEPPED, WINDOW, marked,
+    server, x0_alone,
 };
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use kboot::bootinfo::MAX_CPUS;
 use proto_wire::Status;
 use rt::handle::{Any, Channel, Memory, Outgoing, Process, Resource, Thread, Timer};
 use rt::service::{self, Answer, Config, Heartbeat, Request, Service, Session};
@@ -45,8 +47,13 @@ static HELD: [AtomicU64; HELD_MAX] = [const { AtomicU64::new(0) }; HELD_MAX];
 /// The stacks of the helper threads of a role.
 static STACKS: [Stack<8192>; 2] = [const { Stack::new() }; 2];
 
-/// The stacks of the spinning threads of Role::SmpSpin, which call nothing.
-static SPIN_STACKS: [Stack<512>; 7] = [const { Stack::new() }; 7];
+/// The stacks of the spinning threads of Role::SmpSpin, which call nothing:
+/// those of CPUs 1 to 7 are in the image, those of further CPUs in an object
+/// the child makes, so that the image of every child stays as small as the
+/// quotas of the tests count on.
+static SPIN_STACKS: [Stack<SPIN_STACK>; IMAGE_SPINNERS] = [const { Stack::new() }; IMAGE_SPINNERS];
+const SPIN_STACK: usize = 512;
+const IMAGE_SPINNERS: usize = 7;
 
 /// The role of the start data with its words and the handles that came
 /// under child::NAMES. The child holds the handles until it ends; the
@@ -77,6 +84,13 @@ fn mark(i: usize) -> &'static AtomicU64 {
     // before the child started; it stays while the child lives, and the
     // words are only reached as atomics.
     unsafe { &*(MARKS as *const AtomicU64).add(i) }
+}
+
+/// Counts one in a mark that the calling thread alone writes, with a load and
+/// a store. The marks share their cache lines, and a read-modify-write on a
+/// line that other CPUs keep writing may retry for as long as they write.
+fn bump(word: &AtomicU64) {
+    word.store(word.load(Relaxed) + 1, Relaxed);
 }
 
 /// The start data (rt::startup, spec 13.3): the role, its words and the
@@ -572,14 +586,61 @@ fn smp_spin(s: &Start, cpus: usize, priority: u8) -> u64 {
     sys::thread_exit()
 }
 
+// The function the debugger of Role::Debuggee patches while the threads
+// call it: its first instruction is the one the debugger changes.
+core::arch::global_asm!(
+    ".pushsection .text.debug_step, \"ax\"",
+    ".balign 4",
+    ".global debug_step",
+    "debug_step:",
+    "mov x0, #1",
+    "ret",
+    ".popsection",
+);
+
+unsafe extern "C" {
+    fn debug_step() -> u64;
+}
+
+/// `spinner` that calls `debug_step` on each turn and marks what it gave.
+extern "C" fn stepper(cpu: u64) -> ! {
+    let count = mark(cpu as usize);
+    let stepped = mark(STEPPED + cpu as usize);
+    loop {
+        // SAFETY: the function takes nothing and returns in x0.
+        stepped.store(unsafe { debug_step() }, Relaxed);
+        bump(count);
+    }
+}
+
 /// A spinning thread of the child on each CPU from 1 to `cpus` minus one.
 fn spinners(s: &Start, cpus: usize, priority: u8) -> bool {
+    spinners_at(s, cpus, priority, spinner)
+}
+
+/// `spinners` with a thread of its own function.
+fn spinners_at(s: &Start, cpus: usize, priority: u8, entry: extern "C" fn(u64) -> !) -> bool {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    for cpu in 1..cpus.min(8) {
+    let cpus = cpus.min(MAX_CPUS);
+    let further = cpus.saturating_sub(1 + IMAGE_SPINNERS);
+    if further != 0 {
+        let size = (further * SPIN_STACK).next_multiple_of(PAGE as usize) as u64;
+        let Ok(stacks) = sys::mem_create(size) else {
+            return false;
+        };
+        if sys::mem_map(&own, &stacks, 0, size, SCRATCH, Access::ReadWrite).is_err() {
+            return false;
+        }
+    }
+    for cpu in 1..cpus {
         let mut x = [0; 10];
         x[0] = own.raw().0;
-        x[1] = spinner as *const () as u64;
-        x[2] = SPIN_STACKS[cpu - 1].top() as u64;
+        x[1] = entry as *const () as u64;
+        x[2] = if cpu <= IMAGE_SPINNERS {
+            SPIN_STACKS[cpu - 1].top() as u64
+        } else {
+            (SCRATCH + (cpu - IMAGE_SPINNERS) * SPIN_STACK) as u64
+        };
         x[3] = cpu as u64;
         x[4] = priority.into();
         x[5] = Policy::Fifo as u64 | ((cpu as u64 + 1) << abi::THREAD_CPU_SHIFT);
@@ -601,7 +662,7 @@ fn spinners(s: &Start, cpus: usize, priority: u8) -> bool {
 /// The handler of the entry of Role::Debuggee: counts, and steps over the
 /// instruction that faulted.
 unsafe fn step_over(context: *mut rt::upcall::Context) {
-    mark(HELPER).fetch_add(1, Relaxed);
+    bump(mark(HELPER));
     // SAFETY: the context is the live frame of the entry.
     unsafe { (*context).pc += 4 };
 }
@@ -616,12 +677,21 @@ fn debuggee(s: &Start, cpus: usize, priority: u8) -> u64 {
             && rt::upcall::faults(true).is_ok()
             && rt::upcall::enable().is_ok()
     };
-    if !bound || !spinners(s, cpus, priority) {
+    mark(STEP_AT).store(debug_step as *const () as u64, Relaxed);
+    if !bound || !spinners_at(s, cpus, priority, stepper) {
         return FAILED;
     }
     loop {
-        mark(0).fetch_add(1, Relaxed);
-        match mark(GO).swap(0, Relaxed) {
+        // SAFETY: the function takes nothing and returns in x0.
+        mark(STEPPED).store(unsafe { debug_step() }, Relaxed);
+        bump(mark(0));
+        // A load and a store: the parent writes the next command after it
+        // has seen this one take effect.
+        let go = mark(GO).load(Relaxed);
+        if go != 0 {
+            mark(GO).store(0, Relaxed);
+        }
+        match go {
             // SAFETY: the `brk` is the fault the command asks for, and the
             // handler of the entry steps over it.
             1 => unsafe {
@@ -749,7 +819,7 @@ const TIMED_STACK: usize = 2 * PAGE as usize;
 /// Role::SmpTimed.
 fn smp_timed(s: &Start, threads: usize, priority: u8, cpus: usize) -> u64 {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    if threads > 8 || !(2..=8).contains(&cpus) {
+    if threads > 8 || !(2..=MAX_CPUS).contains(&cpus) {
         return FAILED;
     }
     let Ok(stacks) = sys::mem_create(threads as u64 * TIMED_STACK as u64) else {
@@ -800,14 +870,14 @@ extern "C" fn timed_waiter(i: u64) -> ! {
     count.store(1, Relaxed);
     let _ = sys::receive(&channel);
     loop {
-        count.fetch_add(1, Relaxed);
+        bump(count);
     }
 }
 
 extern "C" fn spinner(cpu: u64) -> ! {
     let count = mark(cpu as usize);
     loop {
-        count.fetch_add(1, Relaxed);
+        bump(count);
     }
 }
 

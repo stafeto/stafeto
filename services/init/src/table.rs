@@ -53,9 +53,15 @@ pub const MSIX_WINDOW: &str = "msix";
 pub const MSIX_PBA_WINDOW: &str = "msixpba";
 
 /// Whether init makes this window for the start data, so that it takes no room in the reply to
-/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
+/// REGISTER: a write-combined window, or one the walk of the functions places over an MSI-X
+/// table or its pending bit array. The kind of the window decides, and its name is the
+/// service's own: a record's `At::Fixed` window called `msix` goes in the reply.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
+    w.write_combine
+        || matches!(
+            w.at,
+            At::MsixTable { .. } | At::MsixPba { .. } | At::MsixFound
+        )
 }
 
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
@@ -165,7 +171,7 @@ pub static LAYERED_ROOT_MARK: [u8; 20] = *b"stafeto-layered-root";
 /// supplementary groups and no file size limit. Every record of any table that connects to
 /// `datafs` and is not a POSIX process is here (a test walks the tables); a POSIX process gets
 /// its session with the service from the process service and binds it with a copy of its identity
-/// session, and never gets the label.
+/// session, and never gets the label. `cwrelay` connects for STATS alone and gets no label either.
 pub const DATA_SERVICE_CLIENTS: &[&str] = &["datakey", "data-probe", "stop-writer", LAYER_SERVICE];
 
 pub fn vpn_mark(client: &Record, service: &[u8], generation: u32) -> Option<u64> {
@@ -428,6 +434,8 @@ pub enum At {
         id: u32,
         index: u8,
     },
+    /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
+    MsixFound,
 }
 
 impl Window {
@@ -684,28 +692,28 @@ pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 /// The CPUs of the services, the drivers and the processes of the shell
 /// (SMP decision): the first two. The hard tasks of realtime get CPUs of
 /// their own (`RT_CPUS`, kernel spec 8), where no ordinary process runs.
-pub const GENERAL_CPUS: u8 = 0b0011;
+pub const GENERAL_CPUS: u64 = 0b0011;
 /// The CPUs of the network service: those of the services (`GENERAL_CPUS`), CPUs 0 and 1. It
 /// runs one stack instance on each CPU of its mask; the thread of the line's interrupts and
 /// the first instance stand on the boot CPU, where every shared interrupt line is delivered, and
 /// CPUs 2 and 3 stay for the tasks of realtime with no thread of the service on them.
-pub const NETD_CPUS: u8 = GENERAL_CPUS;
+pub const NETD_CPUS: u64 = GENERAL_CPUS;
 /// The CPUs of the tasks of realtime, away from the ordinary processes.
-pub const RT_CPUS: u8 = 0b1100;
+pub const RT_CPUS: u64 = 0b1100;
 /// The CPUs of the shell and its processes in the image of the measurement
 /// of stage P7 (`bench::BENCH_VZ_TABLE`): all four, as the Linux guest it is
 /// measured against has them. That image has no tasks of realtime, so the
 /// decision of the SMP stage for the other images stands, and no table but
 /// `bench.rs` names this constant.
-pub const BENCH_CPUS: u8 = 0b1111;
+pub const BENCH_CPUS: u64 = 0b1111;
 /// The CPUs of the shell's processes in the pinned variant of that image
 /// (`bench::BENCH_PINNED_VZ_TABLE`): CPUs 1 to 3, so that no worker of nginx
 /// shares the CPU of the network service.
-pub const BENCH_PINNED_CPUS: u8 = 0b1110;
+pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// Every CPU that is up: a record with it is cut to the CPUs the machine
 /// has (the process service has them all, to give its processes the CPUs
 /// they may use).
-pub const ALL_CPUS: u8 = 0xff;
+pub const ALL_CPUS: u64 = u64::MAX;
 
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -766,7 +774,7 @@ pub struct Record {
     /// The CPUs its threads run on (process_create x8): init cuts it to
     /// the CPUs that are up (`on_cpus`); the POSIX processes of a record
     /// inherit it through the process service.
-    pub cpus: u8,
+    pub cpus: u64,
     /// The services whose READY the record waits for before it starts
     /// (spec 5, section 4; `waits.rs`): at most `WAITS_MAX` (3), each a service
     /// of the table with no waits of its own.
@@ -842,7 +850,7 @@ pub const WAIT_MAX_MS: u32 = 60_000;
 
 /// `cpus` cut to the CPUs that are up (the mask `up`): a record whose mask
 /// names none of them gets all that are up, and `false` says that was so.
-pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
+pub fn on_cpus(cpus: u64, up: u64) -> (u64, bool) {
     match cpus & up {
         0 => (up, false),
         mask => (mask, true),
@@ -855,7 +863,7 @@ pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
 /// has it, and every other instance, or one whose mask lacks CPU 1, is asked
 /// for none, so that the kernel puts it on the CPU of the caller or the
 /// lowest of the mask. An explicit CPU outside the mask is ACCESS_DENIED.
-pub fn first_cpu(log: bool, mask: u8) -> u8 {
+pub fn first_cpu(log: bool, mask: u64) -> u8 {
     if log && mask & 0b0010 != 0 { 2 } else { 0 }
 }
 
@@ -865,7 +873,7 @@ pub fn first_cpu(log: bool, mask: u8) -> u8 {
 /// to a thread of its own CPU (thread_bind_budget answers INVALID_ARGS otherwise), so its budget
 /// is made where the thread is: CPU 1 when `first_cpu` asks for it, else the lowest CPU of the
 /// mask, where the loader leaves a thread it was asked nothing for.
-pub fn budget_cpu(log: bool, mask: u8, table_cpu: u8) -> u8 {
+pub fn budget_cpu(log: bool, mask: u64, table_cpu: u8) -> u8 {
     if !log {
         return table_cpu;
     }
@@ -1442,13 +1450,7 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
             _ => sum,
         };
         // The break: a table whose budgets take all of a CPU passes.
-        // The flood probe puts the tunnel service on CPU 0 (feature `vpn-one-cpu`), which takes
-        // that CPU past the share; the probe measures the budgets, so the check stands aside.
-        if cfg!(not(any(
-            feature = "break-budget-share",
-            feature = "vpn-one-cpu"
-        ))) && sum > BUDGET_SHARE_MAX_PPM
-        {
+        if cfg!(not(feature = "break-budget-share")) && sum > BUDGET_SHARE_MAX_PPM {
             return Err(TableError::BudgetShare {
                 cpu: cpu as u8,
                 ppm: sum,
@@ -1459,8 +1461,7 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
         // The break: the levels at 2 to 32 have no cap of their own.
         if cfg!(not(any(
             feature = "break-budget-share",
-            feature = "break-low-budget-share",
-            feature = "vpn-one-cpu"
+            feature = "break-low-budget-share"
         ))) && sum > LOW_BUDGET_SHARE_MAX_PPM
         {
             return Err(TableError::LowBudgetShare {
@@ -2005,6 +2006,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-net-relay") as usize
+    + cfg!(feature = "table-net-relay-data") as usize
     + cfg!(feature = "table-net-relay-traced") as usize
     + (cfg!(feature = "table-vpn") && !cfg!(feature = "table-aws")) as usize
     + cfg!(feature = "table-nginx-cache") as usize
@@ -2165,6 +2167,7 @@ const _: () = assert!(
     feature = "table-net-probe",
     feature = "table-net-traced",
     feature = "table-net-relay",
+    feature = "table-net-relay-data",
     feature = "table-net-relay-traced",
     feature = "table-vpn",
     feature = "table-nginx-cache",
@@ -2446,6 +2449,8 @@ pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 #[cfg(feature = "table-net-relay")]
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
+#[cfg(feature = "table-net-relay-data")]
+pub const TABLE: &[Record] = net::NET_RELAY_DATA_TABLE;
 #[cfg(feature = "table-net-relay-traced")]
 pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
 #[cfg(all(feature = "table-vpn", not(feature = "table-aws")))]
@@ -2632,6 +2637,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_RELAY_TABLE,
+    net::NET_RELAY_DATA_TABLE,
     net::NET_RELAY_TRACED_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
@@ -2694,6 +2700,12 @@ pub const ALL_TABLES: &[&[Record]] = &[
 #[used]
 pub static DEBUG_OTEL_MARK: [u8; 18] = *b"stafeto-debug-otel";
 
+/// The bytes that only an init built with the feature `debugger-mark` carries: `cargo xtask aws
+/// release` refuses a disk that holds them.
+#[cfg(feature = "debugger-mark")]
+#[used]
+pub static DEBUGGER_MARK: [u8; 21] = *b"stafeto-debug-gdbstub";
+
 /// The bytes that only an init built with the feature `unarmed-mark` carries, an init that
 /// `--no-watchdog` left unarmed in an image that ships: its disk is refused like the debug one.
 #[cfg(feature = "unarmed-mark")]
@@ -2702,6 +2714,25 @@ pub static DEBUG_UNARMED_MARK: [u8; 25] = *b"stafeto-debug-no-watchdog";
 
 #[cfg(test)]
 mod tests {
+    /// The VPN image runs on one vCPU: every budget of its tables stands on CPU 0, and their
+    /// sum stays within the share.
+    #[test]
+    fn the_vpn_tables_hold_one_cpu() {
+        for (table, share) in [(net::VPN_TABLE, 730_000), (aws::VPN_TABLE, 745_000)] {
+            let mut ppm = CPU0_RESERVE_PPM;
+            for r in table {
+                for b in r.budgets {
+                    assert_eq!(b.cpu, 0, "{}/{}", r.name, b.name);
+                    if b.takes_share(r.priority) {
+                        ppm += b.share_ppm();
+                    }
+                }
+            }
+            assert_eq!(ppm, share);
+            assert!(ppm <= BUDGET_SHARE_MAX_PPM);
+        }
+    }
+
     #[test]
     fn only_the_native_vpn_client_gets_a_port_mark() {
         check(net::VPN_TABLE).unwrap();
@@ -2853,7 +2884,7 @@ mod tests {
 
     /// The CPU a thread is left on when the loader is asked nothing for it, and the CPU asked for the
     /// driver of the console, written out apart from `budget_cpu`.
-    fn thread_cpu(log: bool, mask: u8) -> u8 {
+    fn thread_cpu(log: bool, mask: u64) -> u8 {
         if log && mask & 0b0010 != 0 {
             1
         } else {
@@ -2914,7 +2945,7 @@ mod tests {
                     "{}",
                     r.name
                 );
-                for up in [0b0001u8, 0b0011, 0b0111, 0b1111] {
+                for up in [0b0001u64, 0b0011, 0b0111, 0b1111] {
                     let (mask, _) = on_cpus(r.cpus, up);
                     let cpu = budget_cpu(r.log, mask, serve.cpu);
                     assert_eq!(cpu, thread_cpu(r.log, mask), "{} with CPUs {up:#b}", r.name);
@@ -5902,9 +5933,10 @@ mod tests {
                     );
                     found.push(r.name);
                 }
-                // A POSIX process does not connect to the data service by init's table.
+                // A POSIX process does not connect to the data service by init's table: the
+                // reporter alone does, for STATS, and its session has no mark (`data_mark`).
                 assert!(
-                    !(r.connects.contains(&DATA_SERVICE) && r.is_posix()),
+                    !(r.connects.contains(&DATA_SERVICE) && r.is_posix()) || r.name == "cwrelay",
                     "{}",
                     r.name
                 );

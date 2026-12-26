@@ -277,8 +277,9 @@ fn boot_image_is_a_read_only_memory_object() -> Outcome {
 }
 
 /// INIT_SEED is one page of memory with the seed of the boot (spec 13.3):
-/// the u32 length 32, the 32 bytes QEMU puts in `/chosen/rng-seed` (not
-/// all zero), then zeros. The rights are those abi gives it: it maps RW
+/// a u32 length, that many bytes of `/chosen/rng-seed` (not all zero),
+/// then zeros. The length is at most abi::INIT_SEED_MAX: QEMU gives 32
+/// bytes, the firmware of the Raspberry Pi 5 gives 64. The rights are those abi gives it: it maps RW
 /// and travels. Mapped RX it fails with ACCESS_DENIED.
 fn init_seed_page_holds_the_boot_seed() -> Outcome {
     let seed = seed();
@@ -299,13 +300,19 @@ fn init_seed_page_holds_the_boot_seed() -> Outcome {
         Access::ReadExec,
     );
     unmap(WINDOW, PAGE as u64)?;
+    let len = u32::from_le_bytes([page[0], page[1], page[2], page[3]]) as usize;
+    let allowed = if on_pi5() {
+        (1..=abi::INIT_SEED_MAX).contains(&len)
+    } else {
+        len == 32
+    };
     check(
-        page[..4] == 32u32.to_le_bytes(),
-        "the seed page does not start with the length 32",
+        allowed,
+        "the seed page does not start with the seed's length",
     )?;
     check(
-        page[4..36].iter().any(|&b| b != 0) && page[36..].iter().all(|&b| b == 0),
-        "the seed page does not hold 32 bytes and zeros",
+        page[4..4 + len].iter().any(|&b| b != 0) && page[4 + len..].iter().all(|&b| b == 0),
+        "the seed page does not hold the seed and zeros",
     )?;
     check(exec.is_err(), "the seed page mapped RX")
 }
@@ -1700,11 +1707,11 @@ fn process_create_checks_its_arguments() -> Outcome {
         )
     });
     // The shares and the CPU mask (x6-x8) are values too: one share alone
-    // or one above the system's, and a mask above the byte, fail with
+    // or one above the system's, fail with
     // INVALID_ARGS alone; a mask with a CPU the caller lacks, ACCESS_DENIED.
     let up = sys::cpu_info(0).map_err(|_| "CPU info failed")?;
     check(
-        up.allowed == (1 << up.cpus) - 1,
+        up.allowed == abi::first_cpus(up.cpus as usize),
         "init is not on every CPU that is up",
     )?;
     let shares = [(1, 0), (0, 1), (1025, 1), (1, 8193)]
@@ -1715,15 +1722,12 @@ fn process_create_checks_its_arguments() -> Outcome {
                 Error::InvalidArgs.code(),
             )
         });
-    let masks = x0_alone::<N>(
-        &[page, 16, 20, 0, 0, 0, 0, 0, 0x100],
-        Error::InvalidArgs.code(),
-    ) && (up.cpus >= 8
-        // With 8 CPUs up the byte of the mask names no CPU the caller lacks.
-        || x0_alone::<N>(
-            &[page, 16, 20, 0, 0, 0, 0, 0, 1 << up.cpus],
+    let masks = [1 << up.cpus, 0x100, 1 << 63].into_iter().all(|x8| {
+        x0_alone::<N>(
+            &[page, 16, 20, 0, 0, 0, 0, 0, x8],
             Error::AccessDenied.code(),
-        ));
+        )
+    });
     check(
         shares && masks,
         "a bad share or CPU mask did not fail with its error alone",

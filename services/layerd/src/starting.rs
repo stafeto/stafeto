@@ -109,8 +109,31 @@ pub fn episodes() -> [(u64, u32); 9] {
 #[cfg(test)]
 pub const STARTING_CODE: u32 = proto_layer::STARTING;
 
+/// The cause of the last refusal (the probe of the waits reads it).
+#[cfg(feature = "probe-waits")]
+static LAST_CAUSE: AtomicUsize = AtomicUsize::new(0);
+
+/// The cause of the last refusal.
+#[cfg(feature = "probe-waits")]
+pub fn last_cause() -> Cause {
+    const ALL: [Cause; 9] = [
+        Cause::Build,
+        Cause::Notary,
+        Cause::Jobs,
+        Cause::Copies,
+        Cause::Compaction,
+        Cause::Reaper,
+        Cause::Listing,
+        Cause::Lock,
+        Cause::Order,
+    ];
+    ALL[LAST_CAUSE.load(Ordering::Relaxed)]
+}
+
 /// Counts an answer STARTING for `cause`; the code of the answer.
 pub fn code(cause: Cause) -> u32 {
+    #[cfg(feature = "probe-waits")]
+    LAST_CAUSE.store(cause as usize, Ordering::Relaxed);
     COUNTS[cause as usize].fetch_add(1, Ordering::Relaxed);
     note(cause as usize, clock());
     proto_layer::STARTING
@@ -120,6 +143,8 @@ pub fn code(cause: Cause) -> u32 {
 /// built: BUILDING, which a client waits out with WAIT for the event READY. The operations of
 /// `proto_layer` (`layer status`) get STARTING (`ops_code`).
 pub fn building() -> u32 {
+    #[cfg(feature = "probe-waits")]
+    LAST_CAUSE.store(Cause::Build as usize, Ordering::Relaxed);
     COUNTS[Cause::Build as usize].fetch_add(1, Ordering::Relaxed);
     note(Cause::Build as usize, clock());
     proto_layer::BUILDING

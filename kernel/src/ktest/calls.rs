@@ -88,8 +88,19 @@ impl Caller {
     /// A caller whose process has a table of `limit` handles and priority
     /// ceiling `ceiling`; its thread is FIFO at 10.
     fn with_limit(limit: u32, ceiling: u8) -> Result<Caller, &'static str> {
-        let process = process::create_root(QUOTA, limit, ceiling).map_err(|_| "no process")?;
-        match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
+        Caller::with_quota(QUOTA, limit, ceiling, 10)
+    }
+
+    /// As `with_limit`, with a quota of `quota` bytes and the thread FIFO at
+    /// `priority`.
+    fn with_quota(
+        quota: u64,
+        limit: u32,
+        ceiling: u8,
+        priority: u8,
+    ) -> Result<Caller, &'static str> {
+        let process = process::create_root(quota, limit, ceiling).map_err(|_| "no process")?;
+        match thread::create(process, USER_VA, USER_VA, 0, priority, Policy::Fifo) {
             Ok(thread) => Ok(Caller { process, thread }),
             Err(_) => {
                 // SAFETY: the process is the test's, and nothing uses it afterwards.
@@ -213,6 +224,198 @@ impl Caller {
         kprintln!("call {number} with {args:x?}: x0-x9 are {got:x?}, expected {want:x?}");
         Err("a system call returned other registers")
     }
+}
+
+/// The levels of the tests of a child's memory under busy work (#1272): the
+/// parent's thread, a thread that stays ready between, and a low level.
+const PARENT_LEVEL: u8 = 40;
+const BUSY_LEVEL: u8 = 20;
+const LOW_LEVEL: u8 = 5;
+/// Pages of the child's pools, which its shell gives back.
+const SHELL_PAGES: usize = 60;
+
+/// The portions the CPU runs while a thread stays ready at BUSY_LEVEL: the
+/// cleanup goes before a ready thread only at its level or above
+/// (kcore::sched::Scheduler::pick).
+fn portions_above_busy() {
+    while cleanup::top().is_some_and(|top| top >= BUSY_LEVEL) {
+        cleanup::portion();
+    }
+}
+
+/// A spawn of a child with `quota` bytes: its handle, or x0 of the refusal.
+fn spawn(c: &Caller, quota: u64) -> Result<Handle, u64> {
+    let got = c.call(
+        Call::ProcessCreate.number(),
+        &[quota, 16, 20, 0, 0, 0, 0, 0, 0],
+    );
+    if got[0] == 0 {
+        Ok(Handle(got[1]))
+    } else {
+        Err(got[0])
+    }
+}
+
+/// The teardown of `p`, whose handle the test holds, runs up to its shell.
+fn run_to_shell(p: NonNull<Process>) {
+    while process::progress(p).0 != Stage::Shell {
+        cleanup::portion();
+    }
+}
+
+/// One child of a parent at the edge of its quota: all of the parent's free
+/// memory goes to the child, which ends at the parent's level or, by
+/// `end`, lower, and its teardown runs up to the shell. With `third` another
+/// holder keeps a channel the child paid for; the parent closes its handle of
+/// the child, and the holder lets the channel go at LOW_LEVEL. A thread at
+/// BUSY_LEVEL is ready from before the last reference goes. Gives whether the
+/// parent's next spawn of the same size went through at once. Nothing of the
+/// child stays at the end.
+fn child_at_the_edge(c: &Caller, end: u8, third: bool) -> Result<bool, &'static str> {
+    let n = Call::ProcessCreate.number();
+    // The page of the parent's shells and its table are paid from here on.
+    let first = c.created(n, &[CHILD_QUOTA, 16, 20, 0, 0, 0, 0, 0, 0])?;
+    c.succeeds(Call::HandleClose.number(), &[first.0], &[])?;
+    cleanup::drain();
+    let before = process::quota(c.process).used();
+    let left = process::quota(c.process).limit() - before;
+    let child = spawn(c, left).map_err(|_| "a child with all that was left was not made")?;
+    let p = child_of(c, child)?;
+    process::fill_measurement_pages(p, SHELL_PAGES).map_err(|_| "the pages did not go in")?;
+    let channels = channel::in_use();
+    let held = if third {
+        Some(channel::create(p, 1).map_err(|_| "no channel")?)
+    } else {
+        None
+    };
+    check(
+        spawn(c, left) == Err(Error::NoMemory.code()),
+        "the parent is not at the edge of its quota",
+    )?;
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    if let Some(h) = held {
+        // SAFETY: the reference `create` handed out goes.
+        unsafe { channel::release(h, Rights::NONE, LOW_LEVEL) };
+        // The channel's own cleanup runs before the busy thread arrives.
+        while channel::in_use() != channels {
+            cleanup::portion();
+        }
+    }
+    portions_above_busy();
+    let again = spawn(c, left);
+    let through = again.is_ok();
+    if let Ok(h) = again {
+        c.succeeds(Call::HandleClose.number(), &[h.0], &[])?;
+    }
+    cleanup::drain();
+    check(
+        process::quota(c.process).used() == before,
+        "the child's quota did not come back once the busy thread went",
+    )?;
+    Ok(through)
+}
+
+/// A parent has the quota of an ended child back at once, a thread between
+/// their levels staying ready, when it closes its handle last, and when a
+/// third holder lets go last at a low level of a child that ended at the
+/// parent's level (#1272).
+pub fn a_parent_gets_the_memory_of_an_ended_child_under_busy_work(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            child_at_the_edge(&parent, PARENT_LEVEL, false)?,
+            child_at_the_edge(&parent, LOW_LEVEL, false)?,
+            child_at_the_edge(&parent, PARENT_LEVEL, true)?,
+        ])
+    })();
+    parent.release();
+    let [same, low, third] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        same,
+        "a parent that closed last did not have its memory back",
+    )?;
+    check(
+        low,
+        "a parent that closed last lacked the memory of a child ended low",
+    )?;
+    check(
+        third,
+        "the shell of a child stayed low after a third holder let go",
+    )
+}
+
+/// The level of the top of the cleanup queue once the last reference to the
+/// shell of a child of `c` went: the child ends at `end`, its teardown runs
+/// up to the shell, with `hasten` the caller kills the ended process again at
+/// that level, the caller closes its handle, and another holder of the shell
+/// lets go last, at `last`.
+fn shell_queued_at(
+    c: &Caller,
+    end: u8,
+    hasten: Option<u8>,
+    last: u8,
+) -> Result<Option<u8>, &'static str> {
+    let child = spawn(c, CHILD_QUOTA).map_err(|_| "no child")?;
+    let p = child_of(c, child)?;
+    process::retain_shell(p);
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    if let Some(level) = hasten {
+        c.succeeds(Call::ProcessKill.number(), &[child.0, level.into()], &[])?;
+    }
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    let early = cleanup::top();
+    // SAFETY: the test's reference to the shell goes.
+    unsafe { process::release_shell(p, last) };
+    let top = cleanup::top();
+    cleanup::drain();
+    check(early.is_none(), "a shell that is held was queued")?;
+    Ok(top)
+}
+
+/// The shell of an ended process is queued at the higher of R and the level
+/// of its last reference (#1272): R above it, R below it, and R raised by
+/// process_kill on the ended process.
+pub fn a_shell_is_queued_no_lower_than_the_teardown(_: &Boot) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    cleanup::drain();
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            shell_queued_at(&parent, BUSY_LEVEL, None, LOW_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, None, BUSY_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, Some(BUSY_LEVEL), LOW_LEVEL)?,
+        ])
+    })();
+    parent.release();
+    let [teardown, last, hastened] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        teardown == Some(BUSY_LEVEL),
+        "the shell stood below the level of the teardown",
+    )?;
+    check(
+        last == Some(BUSY_LEVEL),
+        "the shell stood below the level of its last reference",
+    )?;
+    check(
+        hastened == Some(BUSY_LEVEL),
+        "process_kill of an ended process did not raise its shell",
+    )
 }
 
 /// `args` followed by marks up to x9: a register the call must not write
@@ -2475,6 +2678,137 @@ fn paid_sessions(owner: &Caller, client: &Caller) -> Result<(), &'static str> {
     result
 }
 
+/// CLIENT_GONE for a receiver with a budget (spec 5.3) waits for a portion
+/// of cleanup at the receiver's level: nobody wakes in the section that
+/// lets the last copy go. Two sessions of one receiver arrive in the order
+/// their copies went. A channel that closed before the portion gets
+/// nothing, and the session and its slot go back; a receiver that left
+/// finds the slot queued.
+pub fn client_gone_for_a_budgeted_receiver_waits_for_a_portion(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    // One round first: the pool of shells of the tests' processes keeps
+    // the page it takes.
+    Caller::new()?.release();
+    let counts = || {
+        (
+            session::in_use(),
+            channel::in_use(),
+            thread::in_use(),
+            crate::budget::in_use(),
+        )
+    };
+    let before = counts();
+    for case in [Gone::InOrder, Gone::ChannelClosed, Gone::ReceiverLeft] {
+        with_caller(|c| client_gone_waits(c, case))?;
+        cleanup::drain();
+        check(
+            counts() == before,
+            "a session, its channel or its receiver stayed",
+        )?;
+    }
+    Ok(())
+}
+
+/// What happens before the portion of a waiting CLIENT_GONE runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    InOrder,
+    ChannelClosed,
+    ReceiverLeft,
+}
+
+/// The level of the receiver of `client_gone_waits`.
+const HEARS_AT: u8 = 20;
+
+fn client_gone_waits(c: &Caller, case: Gone) -> Result<(), &'static str> {
+    let ch = channel::create(c.process, CEILING).map_err(|_| "no channel")?;
+    let receive = c.insert(Object::Channel(ch), Rights::RECEIVE);
+    // SAFETY: the reference `create` handed out goes; the handle, if it
+    // went in, holds the channel.
+    unsafe { channel::release(ch, Rights::NONE, CAUSE) };
+    let receive = receive?;
+    let mut sessions = [7, 8].map(|label| {
+        let s = session::create(c.process, ch, label, 5).map_err(|_| "no session")?;
+        session::retain(s, Rights::NOTIFY);
+        // SAFETY: the reference `create` handed out goes; the copy holds
+        // the session.
+        unsafe { session::unref(s, CAUSE) };
+        Ok::<_, &'static str>(s)
+    });
+    let second = timer::frequency();
+    let made = crate::budget::create(c.process, 0, second / 10, second, 1, 4, None);
+    let b = made.map_err(|_| "no budget")?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, HEARS_AT, Policy::Fifo)
+        .map_err(|_| "no thread")?;
+    let result = (|| {
+        {
+            let _section = crate::obj::lock();
+            crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+        }
+        thread::start(t).map_err(|_| "a thread did not start")?;
+        pick(t)?;
+        channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+        for s in &mut sessions {
+            // SAFETY: the copy goes.
+            unsafe { session::release((*s)?, Rights::NOTIFY, 5) };
+        }
+        check(thread::waits(t), "a budgeted receiver woke in the release")?;
+        check(
+            cleanup::top() == Some(HEARS_AT),
+            "the portion does not wait at the receiver's level",
+        )?;
+        let heard = |label| {
+            // SAFETY: the thread is the test's and never runs.
+            let x = unsafe { t.as_ref() }.regs.x;
+            x[1..10] == labelled(5, label, CLIENT_GONE, 1) && x[10] == label
+        };
+        match case {
+            Gone::InOrder => {
+                cleanup::portion();
+                check(heard(7), "the first session's CLIENT_GONE did not come")?;
+                cleanup::drain();
+                pick(t)?;
+                channel::receive(t, ch, false).map_err(|_| "the second did not queue")?;
+                check(heard(8), "the second session's CLIENT_GONE did not come")
+            }
+            Gone::ChannelClosed => {
+                c.close(receive)?;
+                cleanup::drain();
+                check(!thread::waits(t), "the closed channel kept its receiver")?;
+                check(!heard(7), "a closed channel got CLIENT_GONE")
+            }
+            Gone::ReceiverLeft => {
+                // SAFETY: the test holds the thread; it leaves the
+                // scheduler and the queue.
+                unsafe { sched::exit(t, CAUSE) };
+                cleanup::drain();
+                for label in [7, 8] {
+                    c.succeeds(
+                        Call::Receive.number(),
+                        &[receive.0, NO_WAIT],
+                        &labelled(5, label, CLIENT_GONE, 1),
+                    )?;
+                    check(label_of(c) == label, "a queued slot came out of order")?;
+                }
+                Ok(())
+            }
+        }
+    })();
+    // SAFETY: the test's references go, the kernel's first.
+    unsafe {
+        if case != Gone::ReceiverLeft {
+            sched::exit(t, CAUSE);
+        }
+        thread::release(t, CAUSE);
+        crate::budget::release(b, CAUSE);
+    }
+    if case != Gone::ChannelClosed {
+        c.close(receive)?;
+    }
+    result
+}
+
 /// Sessions of a closed channel go (spec 5.3, 6.8): the stage Close
 /// empties the slot with CLIENT_GONE, and its session goes, queued at the
 /// level of the portion that let it go (spec 7.7); a session whose slot
@@ -3840,6 +4174,15 @@ pub fn upcall_return_keeps_unimplemented_flags_off(_: &Boot) -> Result<(), &'sta
     })
 }
 
+/// Waits until the counter reads later than `start`, so that an interval
+/// that begins after this call has a later start. An emulator's counter may
+/// move in steps of a microsecond, which a short path of the kernel fits in.
+fn counter_past(start: u64) {
+    while timer::now() <= start {
+        core::hint::spin_loop();
+    }
+}
+
 /// A long call polls for an interrupt between two portions (spec 7.7);
 /// that poll ends the interval of its entry (KERNEL_STATS x9) and the next
 /// portion starts one of its own: in `run_portions` on the call's own
@@ -3852,6 +4195,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         let begun = timer::now();
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         let made = make_memory(c, 20);
         let whole = timer::now() - begun;
         let (start, longest) = sched::entry_timing();
@@ -3893,6 +4237,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         })?;
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         c.again(Call::ClockNow.number());
         let (start, _) = sched::entry_timing();
         // As exit_loop polls after the call.
@@ -4783,7 +5128,7 @@ fn ask_end(t: NonNull<Thread>) {
 
 /// Takes the SGI that the commands a test posted left pending: its drain has
 /// run already.
-fn take_command_sgi() -> Result<(), &'static str> {
+pub(super) fn take_command_sgi() -> Result<(), &'static str> {
     while let Some(ack) = gic::acknowledge() {
         let id = ack.intid();
         gic::end(ack);
@@ -4863,6 +5208,45 @@ pub fn drain_serves_a_full_batch_in_one_section(_: &Boot) -> Result<(), &'static
         Ok(())
     });
     for t in threads.into_iter().flatten() {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.release();
+    take_command_sgi()?;
+    result
+}
+
+/// The CPU of a thread gives it a level after another CPU asked for one and
+/// before the command is served: the local level stays when it is, and the
+/// boost asked beside the level still acts.
+pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> {
+    let c = Caller::new()?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+    let result = t.map_err(|_| "no thread").and_then(|t| {
+        sched::start(t).map_err(|_| "a thread did not start")?;
+        // The level word of `pack_level`: a new priority, FIFO.
+        cmd::ask_level(t, 1 << 15 | 30);
+        cmd::ask_boost(t, 40, 63);
+        // A request the thread took: its boost has someone to act for.
+        // SAFETY: the test holds the thread.
+        unsafe { (*t.as_ptr()).boost_token = 1 };
+        post_commands(&[(t, cmd::LEVEL | cmd::BOOST)]);
+        sched::set_priority(t, 20, Policy::Fifo, false).map_err(|_| "no set")?;
+        cmd::drain();
+        // SAFETY: as above.
+        let (base, level) = unsafe { (t.as_ref().sched.base(), t.as_ref().priority()) };
+        // SAFETY: as above.
+        unsafe { (*t.as_ptr()).boost_token = 0 };
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+        cmd::drain();
+        check(
+            base == 20,
+            "a level asked before the thread's own landed after it",
+        )?;
+        check(level == 40, "the boost asked beside the level was lost")
+    });
+    if let Ok(t) = t {
         // SAFETY: the test's reference goes; the kernel's went with the end.
         unsafe { thread::release(t, CAUSE) };
     }
@@ -6171,6 +6555,8 @@ struct CodeWatch {
     mapped: usize,
     early: usize,
     calls: usize,
+    /// Calls that made frames coherent inside a section of OBJ.
+    held: usize,
 }
 
 static CODE: Lock<CodeWatch> = Lock::new(CodeWatch {
@@ -6180,14 +6566,22 @@ static CODE: Lock<CodeWatch> = Lock::new(CodeWatch {
     mapped: 0,
     early: 0,
     calls: 0,
+    held: 0,
 });
+
+/// What a test does at the next coherence of code outside OBJ
+/// (`at_next_sync`).
+static SYNC_ACTION: core::sync::atomic::AtomicPtr<()> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 /// The instruction cache was made coherent for `frames`
 /// (testpoint::code_synced).
+#[inline(never)]
 pub fn code_synced(frames: &[u64]) {
     let mut w = CODE.lock();
     if w.on {
         w.calls += 1;
+        w.held += usize::from(crate::obj::held());
         for &f in frames {
             if w.count < w.synced.len() {
                 let i = w.count;
@@ -6196,6 +6590,48 @@ pub fn code_synced(frames: &[u64]) {
             }
         }
     }
+    drop(w);
+    if !crate::obj::held() {
+        let action = SYNC_ACTION.swap(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+        if !action.is_null() {
+            // SAFETY: `at_next_sync` keeps the closure it points to until its
+            // body returns, and the swap takes it once.
+            unsafe { (*action.cast::<&mut dyn FnMut()>())() }
+        }
+    }
+}
+
+/// Runs `body`; `action` runs at its first coherence of code that is outside
+/// a section of OBJ.
+pub fn at_next_sync<R>(mut action: &mut dyn FnMut(), body: impl FnOnce() -> R) -> R {
+    SYNC_ACTION.store(
+        (&raw mut action).cast(),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    let result = body();
+    SYNC_ACTION.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
+    result
+}
+
+/// How many of the watched calls that made frames coherent ran inside a
+/// section of OBJ.
+pub fn code_synced_under_obj() -> usize {
+    CODE.lock().held
+}
+
+/// Starts or ends the watch of the coherence of code.
+pub fn code_watch(on: bool) {
+    let mut w = CODE.lock();
+    w.on = on;
+    w.count = 0;
+    w.calls = 0;
+    w.held = 0;
+}
+
+/// Whether the watch saw `frame` made coherent.
+pub fn code_synced_has(frame: u64) -> bool {
+    let w = CODE.lock();
+    w.synced[..w.count].contains(&frame)
 }
 
 /// Descriptors that let a program execute `frames` were written
@@ -6234,6 +6670,7 @@ pub fn exec_mapping_syncs_the_instruction_cache(_: &Boot) -> Result<(), &'static
             mapped: 0,
             early: 0,
             calls: 0,
+            held: 0,
         };
         let result = map_whole(c, own, code, 12, USER_VA, Access::ReadExec)
             .and_then(|()| map_whole(c, own, data, 3, data_va, Access::ReadWrite))
@@ -6962,15 +7399,22 @@ pub fn log_wake_post_is_a_turn_of_its_own(_: &Boot) -> Result<(), &'static str> 
     })
 }
 
+/// One round of the race test in this many waits for the record to be in the ring and arms
+/// after it, so that the order the look of `irq_ack` is there for comes on every run,
+/// however late the host lets the writer be.
+const LOG_RACE_MEETS: u32 = 10;
+
 /// The listener of the race test (el0.rs `log_race`), on this CPU: `rounds` armings in a row
 /// against a writer on another CPU that writes exactly one record each time the word `go`
-/// is 1 (it clears it first). Each round sets `go` and, after a delay that grows round by
-/// round, arms with `irq_ack`, so the record lands before the arming, during it and after
-/// it. Each must give exactly one notification: none within the limit is a lost wake, and a
+/// is 1 (it clears it first) and then counts it in `written`. Each round sets `go` and arms
+/// with `irq_ack`: in one round of `LOG_RACE_MEETS` after the writer has counted the record,
+/// in the others after a delay that grows round by round, so the record lands before the
+/// arming, during it and after it. Each must give exactly one notification: none within the limit is a lost wake, and a
 /// second one is a doubled post. The SGI of a claim made on this CPU is handled here, as the
 /// way out of the kernel would; the other CPU handles its own.
 pub fn log_race_listener(
     go: &core::sync::atomic::AtomicU64,
+    written: &core::sync::atomic::AtomicU64,
     rounds: u32,
 ) -> Result<(), &'static str> {
     use core::sync::atomic::Ordering::SeqCst;
@@ -6983,12 +7427,23 @@ pub fn log_race_listener(
     };
     with_log_binding(|c, h, b| {
         let receive = Call::Receive.number();
+        let mut met = 0u32;
         for round in 0..rounds {
             crate::log::pass_all();
             pump();
             go.store(1, SeqCst);
-            for _ in 0..(round % 40) * 6 {
-                core::hint::spin_loop();
+            if round % LOG_RACE_MEETS == 0 {
+                let limit = timer::now() + 10 * timer::frequency();
+                while written.load(SeqCst) <= u64::from(round) {
+                    if timer::now() > limit {
+                        return Err("the writer on the other CPU wrote no record");
+                    }
+                }
+                met += 1;
+            } else {
+                for _ in 0..(round % 40) * 6 {
+                    core::hint::spin_loop();
+                }
             }
             c.succeeds(Call::IrqAck.number(), &[b.0], &[])?;
             // The host may take the other CPU away for a while (more than 200 ms was seen with
@@ -7014,6 +7469,7 @@ pub fn log_race_listener(
             }
             c.fails(receive, &[h.0, NO_WAIT], Error::WouldBlock)?;
         }
+        kprintln!("log race: {met} of {rounds} armings came after the record was in the ring");
         Ok(())
     })
 }
@@ -7815,9 +8271,28 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     cleanup::portion();
     let shell = timer::now() - start;
     cleanup::drain();
-    let session_buffers = session_buffers_ticks()?;
+    let (mut session_buffers, mut session_handles) = (0, 0);
+    for kind in [Receivers::Plain, Receivers::Idle, Receivers::Debt] {
+        let before = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
+        let thread = thread_transit_hold(kind)?;
+        let close = close_transit_hold(kind, abi::MESSAGE_HANDLES)?;
+        let close3 = close_transit_hold(kind, 3)?;
+        let dropped = dropped_message_hold(kind)?;
+        let buffers = session_buffers_ticks(kind)?;
+        let handles = session_handles_ticks(kind)?;
+        // The portions of the sessions whose CLIENT_GONE waited.
+        let session = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
+        crate::obj::swap_hold(crate::obj::CLEAN_SESSION, before.max(session));
+        kprintln!(
+            "release holds: {kind:?} thread={thread} close={close} close3={close3} dropped={dropped} session={session} buffers={} handles={}",
+            buffers.1,
+            handles.1
+        );
+        if kind == Receivers::Plain {
+            (session_buffers, session_handles) = (buffers.0, handles.0);
+        }
+    }
     lone_buffer_thread_clean()?;
-    let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one, chunks_one) =
         threads_teardown(Crowd::Ready { spread: false }, false)?;
     let (_, spread, any_spread, chunks_spread) =
@@ -8593,7 +9068,7 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
                 )?;
                 let _section = crate::obj::lock();
                 // SAFETY: the thread is alive and waits.
-                sched::locked(|k| unsafe { k.s.owe(t, second / 10_000 * 199 / 100) });
+                sched::locked(|k| unsafe { k.s.owe(t, second / 10_000 * 199 / 100, true) });
             }
         }
         if woke == Woke::Continuation {
@@ -8784,6 +9259,8 @@ struct Listeners {
     owner: NonNull<Process>,
     receivers: [Option<NonNull<Thread>>; CHUNK],
     sessions: [Option<NonNull<Session>>; CHUNK],
+    /// The budgets of the receivers, for a kind of `Receivers` that has them.
+    budgets: [Option<NonNull<crate::budget::Budget>>; CHUNK],
 }
 
 #[cfg(feature = "icount")]
@@ -8791,19 +9268,37 @@ impl Listeners {
     /// `n` receivers and sessions, at most CHUNK; the sessions' references
     /// are the caller's to hand over (`copy`).
     fn new(n: usize) -> Result<Listeners, &'static str> {
+        Listeners::make(n, Receivers::Plain)
+    }
+
+    fn make(n: usize, kind: Receivers) -> Result<Listeners, &'static str> {
         let owner = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING)
             .map_err(|_| "no process of receivers")?;
         let mut l = Listeners {
             owner,
             receivers: [None; CHUNK],
             sessions: [None; CHUNK],
+            budgets: [None; CHUNK],
         };
-        let made = (0..n).try_for_each(|i| {
-            let c = owned_channel(owner)?;
-            l.receivers[i] = Some(waiting(owner, c)?);
-            let s = session::create(owner, c, i as u64 + 1, FIRE_LEVEL).map_err(|_| "no session");
-            l.sessions[i] = Some(s?);
-            Ok(())
+        let second = timer::frequency();
+        let budgets = if kind == Receivers::Plain { 0 } else { n };
+        let made = l.budgets.iter_mut().take(budgets).try_for_each(|b| {
+            let made = crate::budget::create(owner, 0, second / 10_000, second / 4, 1, 4, None);
+            *b = Some(made.map_err(|_| "no budget")?);
+            Ok::<_, &'static str>(())
+        });
+        let made = made.and_then(|()| {
+            (0..n).try_for_each(|i| {
+                let c = owned_channel(owner)?;
+                l.receivers[i] = Some(match l.budgets[i] {
+                    Some(b) => waiting_with(owner, c, b, kind == Receivers::Debt)?,
+                    None => waiting(owner, c)?,
+                });
+                let s =
+                    session::create(owner, c, i as u64 + 1, FIRE_LEVEL).map_err(|_| "no session");
+                l.sessions[i] = Some(s?);
+                Ok(())
+            })
         });
         match made {
             Ok(()) => Ok(l),
@@ -8831,7 +9326,9 @@ impl Listeners {
             .iter()
             .flatten()
             // SAFETY: the test holds the receivers.
-            .filter(|t| unsafe { t.as_ref() }.sched.state() == State::Ready)
+            // A receiver in debt is ready or throttled: either way its
+            // wait ended.
+            .filter(|&&t| !thread::waits(t))
             .count()
     }
 
@@ -8849,6 +9346,10 @@ impl Listeners {
         for s in self.sessions.into_iter().flatten() {
             // SAFETY: the reference `create` handed out goes.
             unsafe { session::unref(s, CAUSE) };
+        }
+        for b in self.budgets.into_iter().flatten() {
+            // SAFETY: the reference `create` handed out goes.
+            unsafe { crate::budget::release(b, CAUSE) };
         }
         // SAFETY: the test's reference goes; its handles hold its channels.
         unsafe { process::release(self.owner, CAUSE) };
@@ -8898,12 +9399,17 @@ fn lone_buffer_thread_clean() -> Result<(), &'static str> {
 /// receiver waits (Listeners), and every buffer's frame is alone in a free
 /// block of the highest order (`Apart`), so that its free merges up to it.
 #[cfg(feature = "icount")]
-fn session_buffers_ticks() -> Result<u64, &'static str> {
+fn session_buffers_ticks(kind: Receivers) -> Result<(u64, u64), &'static str> {
     // The stage takes the newest thread first, so the oldest, the first,
     // is the one that waits for the second portion.
     const MOVED: [usize; 3] = [0, 0, 4];
     let free = phys::free_frames() + pages::taken() as u64;
-    let mut l = Listeners::new(20)?;
+    let mut l = Listeners::make(if kind == Receivers::Plain { 20 } else { 4 }, kind)?;
+    let service = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no service")?;
+    let mut payers = [None; FIRE_PAYERS];
+    if kind == Receivers::Debt {
+        fill_heaps(service, &mut payers)?;
+    }
     let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
     let mut threads = [None; MOVED.len()];
     let made = threads.iter_mut().try_for_each(|slot| {
@@ -8937,12 +9443,15 @@ fn session_buffers_ticks() -> Result<u64, &'static str> {
                 // and has no handles in transit yet.
                 unsafe { thread::set_transit(t.expect("a thread"), moving) };
             }
+            let held = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
             let took = buffers_portion(p)?;
+            let hold = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+            crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, held.max(hold));
             check(
                 l.woken() == next,
                 "the last copies in transit did not wake every receiver",
             )?;
-            Ok(took)
+            Ok((took, hold))
         });
         apart.rejoin();
         took
@@ -8956,12 +9465,32 @@ fn session_buffers_ticks() -> Result<u64, &'static str> {
     unsafe { process::release(p, CAUSE) };
     cleanup::drain();
     l.release();
+    for p in payers.into_iter().flatten().chain([service]) {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
     let took = took?;
     check(
         phys::free_frames() + pages::taken() as u64 == free,
         "the measurement of the buffers kept frames",
     )?;
     Ok(took)
+}
+
+/// Runs portions of the cleanup queue until one of a process ran, and
+/// returns its ticks: the portions of the sessions whose CLIENT_GONE waited
+/// stand between those of a teardown.
+#[cfg(feature = "icount")]
+fn process_portion() -> u64 {
+    loop {
+        let start = timer::now();
+        let ((), held) = holding(crate::obj::CLEAN_PROCESS, cleanup::portion);
+        if held != 0 || cleanup::top().is_none() {
+            return timer::now() - start;
+        }
+    }
 }
 
 /// The process `p`, which holds threads with buffers, ends; the portions
@@ -8982,19 +9511,213 @@ fn buffers_portion(p: NonNull<Process>) -> Result<u64, &'static str> {
         process::measurement_stage(p) == Stage::Buffers,
         "the teardown did not reach buffers",
     )?;
-    let start = timer::now();
-    cleanup::portion();
-    let took = timer::now() - start;
+    let took = process_portion();
     check(
         process::measurement_stage(p) == Stage::Buffers,
         "the portion took more than its units, or the seventh thread",
     )?;
-    cleanup::portion();
+    process_portion();
     check(
         process::measurement_stage(p) == Stage::Mappings,
         "the second portion did not take the last buffer",
     )?;
     Ok(took)
+}
+
+/// What the receivers of `Listeners` are: with no budget, with an idle
+/// budget, or each owing its budget, so that its wake settles the debt and
+/// arms an event (woken_section, kind 3).
+#[cfg(feature = "icount")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Receivers {
+    Plain,
+    Idle,
+    Debt,
+}
+
+/// Runs `body` over `n` listeners of the kind `kind`; for those in debt the
+/// heaps of the timers are full too. They all go afterwards.
+#[cfg(feature = "icount")]
+fn with_listeners<T>(
+    n: usize,
+    kind: Receivers,
+    body: impl FnOnce(&mut Listeners) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let mut l = Listeners::make(n, kind)?;
+    let mut payers = [None; FIRE_PAYERS];
+    let service = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no service");
+    let took = service.and_then(|service| {
+        let took = if kind == Receivers::Debt {
+            fill_heaps(service, &mut payers).and_then(|()| body(&mut l))
+        } else {
+            body(&mut l)
+        };
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(service, CAUSE) };
+        took
+    });
+    l.release();
+    for p in payers.into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
+    took
+}
+
+/// Sessions `from` to `from + count` of `l` as a handle's reference on its way each
+/// (`Thread::transit`).
+#[cfg(feature = "icount")]
+fn moving_sessions(l: &mut Listeners, from: usize, count: usize) -> crate::object::Moving {
+    let mut moving = [None; abi::MESSAGE_HANDLES];
+    for (i, m) in moving.iter_mut().take(count).enumerate() {
+        let rights = Rights::NOTIFY | Rights::TRANSFER;
+        *m = Some((Object::Session(l.copy(from + i, rights)), rights));
+    }
+    moving
+}
+
+/// The longest hold of kind `kind` while `body` runs.
+#[cfg(feature = "icount")]
+fn holding<T>(kind: u64, body: impl FnOnce() -> T) -> (T, u64) {
+    let before = crate::obj::swap_hold(kind, 0);
+    let got = body();
+    let held = crate::obj::swap_hold(kind, 0);
+    crate::obj::swap_hold(kind, before.max(held));
+    (got, held)
+}
+
+/// The portion of a thread that goes with a request's four handles on their
+/// way, each the last copy of a session (drop_buffer).
+#[cfg(feature = "icount")]
+fn thread_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
+    with_listeners(abi::MESSAGE_HANDLES, kind, |l| {
+        let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+        let took = (|| {
+            let t = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+            let t = t.map_err(|_| "no thread")?;
+            let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+            // SAFETY: the stopped thread is the test's and has no handles in
+            // transit.
+            unsafe { thread::set_transit(t, moving_sessions(l, 0, abi::MESSAGE_HANDLES)) };
+            let ((), held) = holding(crate::obj::CLEAN_THREAD, || {
+                // SAFETY: the test's reference goes.
+                unsafe { thread::release(t, CAUSE) };
+                cleanup::drain();
+            });
+            given?;
+            check(l.woken() == abi::MESSAGE_HANDLES, "a receiver did not wake")?;
+            Ok(held)
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+        cleanup::drain();
+        took
+    })
+}
+
+/// The stage Close of a channel where eight threads wait, each with `handles`
+/// last copies of sessions on their way. A portion takes one sender with four
+/// handles, or two with three, the most handles a portion can meet.
+#[cfg(feature = "icount")]
+fn close_transit_hold(kind: Receivers, handles: usize) -> Result<u64, &'static str> {
+    const SENDERS: usize = 8;
+    let per_portion = if handles == 3 { 2 * handles } else { handles };
+    with_listeners(SENDERS * handles, kind, |l| {
+        let server = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no server")?;
+        let clients = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no clients")?;
+        let mut threads = [None; SENDERS];
+        let took = (|| {
+            let ch = owned_channel(server)?;
+            for (i, slot) in threads.iter_mut().enumerate() {
+                let t = thread::create(clients, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+                let t = t.map_err(|_| "no thread")?;
+                *slot = Some(t);
+                thread::start(t).map_err(|_| "a thread did not start")?;
+                pick(t)?;
+                let desc = Desc::from_send(0).unwrap();
+                let sent = channel::send(t, Via::Channel(ch), desc, &[]);
+                check(sent == Ok(None), "a sender did not wait in the queue")?;
+                // SAFETY: the thread waits and has no handles in transit.
+                unsafe { thread::set_transit(t, moving_sessions(l, i * handles, handles)) };
+            }
+            // SAFETY: the test holds the process.
+            unsafe { process::end(server, ProcessState::Killed, CAUSE) };
+            // The most receivers one portion wakes: those of the handles it lets go.
+            let mut most = 0;
+            let ((), held) = holding(crate::obj::CLEAN_CHANNEL, || {
+                while cleanup::len() != 0 {
+                    let before = l.woken();
+                    cleanup::portion();
+                    most = most.max(l.woken() - before);
+                }
+            });
+            check(l.woken() == SENDERS * handles, "a receiver did not wake")?;
+            check(
+                most <= per_portion,
+                "a portion of the stage Close let the handles of two senders go",
+            )?;
+            Ok(held)
+        })();
+        for t in threads.into_iter().flatten() {
+            // SAFETY: the test's references go, the kernel's first.
+            unsafe {
+                sched::exit(t, CAUSE);
+                thread::release(t, CAUSE);
+            }
+        }
+        for p in [server, clients] {
+            // SAFETY: the test's references go.
+            unsafe { process::release(p, CAUSE) };
+        }
+        cleanup::drain();
+        took
+    })
+}
+
+/// A `send` to a closed channel with four last copies of sessions: the
+/// message is dropped in the call's section (drop_handles).
+#[cfg(feature = "icount")]
+fn dropped_message_hold(kind: Receivers) -> Result<u64, &'static str> {
+    with_listeners(abi::MESSAGE_HANDLES, kind, |l| {
+        with_caller(|c| {
+            thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+            // A channel whose last handle with RECEIVE went, which leaves a
+            // handle with SEND.
+            let ch = channel::create(c.process, FIRE_LEVEL).map_err(|_| "no channel")?;
+            let closed = c.insert(Object::Channel(ch), Rights::SEND);
+            let receive = c.insert(Object::Channel(ch), Rights::RECEIVE);
+            // SAFETY: the reference `create` handed out goes; the handles,
+            // if they went in, hold the channel.
+            unsafe { channel::release(ch, Rights::NONE, CAUSE) };
+            let closed = closed?;
+            c.close(receive?)?;
+            let mut moved = [(0, 0); abi::MESSAGE_HANDLES];
+            for (i, m) in moved.iter_mut().enumerate() {
+                let rights = Rights::NOTIFY | Rights::TRANSFER;
+                let s = l.copy(i, rights);
+                let h = c.insert(Object::Session(s), rights);
+                // SAFETY: the copy `copy` handed over goes; the handle holds
+                // the session.
+                unsafe { session::release(s, rights, CAUSE) };
+                m.0 = h?.0;
+            }
+            // SAFETY: the thread is the test's and never runs.
+            unsafe { thread::write_handles(c.thread, &moved) };
+            let args = [
+                closed.0,
+                (abi::MESSAGE_HANDLES as u64) << abi::HANDLES_SHIFT,
+            ];
+            let (got, held) = holding(Call::Send.number().into(), || {
+                c.call(Call::Send.number(), &args)
+            });
+            check(got[0] == Error::PeerClosed.code(), "the send did not fail")?;
+            cleanup::drain();
+            check(l.woken() == abi::MESSAGE_HANDLES, "a receiver did not wake")?;
+            Ok(held)
+        })
+    })
 }
 
 /// session_handles of `teardown_portions_are_measured`: the longest
@@ -9003,54 +9726,57 @@ fn buffers_portion(p: NonNull<Process>) -> Result<u64, &'static str> {
 /// (Listeners): a portion takes HANDLES_PORTION entries, an eighth of the
 /// chunk.
 #[cfg(feature = "icount")]
-fn session_handles_ticks() -> Result<u64, &'static str> {
-    let mut l = Listeners::new(CHUNK)?;
-    let p = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING).map_err(|_| "no process");
-    let took = p.and_then(|p| {
-        let took = (|| {
-            for i in 0..CHUNK {
-                let rights = Rights::NOTIFY | Rights::TRANSFER;
-                let s = l.copy(i, rights);
-                let h = process::insert_handle(p, Object::Session(s), rights);
-                // SAFETY: the copy `copy` handed over goes; the handle, if
-                // it went in, holds the session.
-                unsafe { session::release(s, rights, CAUSE) };
-                h.map_err(|_| "a handle did not go in")?;
-            }
-            // SAFETY: the measurement holds the process.
-            unsafe { process::end(p, ProcessState::Killed, CAUSE) };
-            for _ in 0..16 {
-                if process::measurement_stage(p) == Stage::Handles {
-                    break;
+fn session_handles_ticks(kind: Receivers) -> Result<(u64, u64), &'static str> {
+    with_listeners(CHUNK, kind, |l| {
+        let p = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING).map_err(|_| "no process");
+        p.and_then(|p| {
+            let took = (|| {
+                for i in 0..CHUNK {
+                    let rights = Rights::NOTIFY | Rights::TRANSFER;
+                    let s = l.copy(i, rights);
+                    let h = process::insert_handle(p, Object::Session(s), rights);
+                    // SAFETY: the copy `copy` handed over goes; the handle, if
+                    // it went in, holds the session.
+                    unsafe { session::release(s, rights, CAUSE) };
+                    h.map_err(|_| "a handle did not go in")?;
                 }
-                cleanup::portion();
-            }
-            let mut longest = 0;
-            let mut portions = 0;
-            while process::measurement_stage(p) == Stage::Handles {
-                let start = timer::now();
-                cleanup::portion();
-                longest = longest.max(timer::now() - start);
-                portions += 1;
-            }
-            check(longest > 0, "the teardown did not reach handles")?;
-            check(
-                portions == 8,
-                "the chunk did not take eight portions of an eighth of its entries",
-            )?;
-            check(
-                l.woken() == CHUNK,
-                "the last copies in the table did not wake every receiver",
-            )?;
-            Ok(longest)
-        })();
-        // SAFETY: the measurement owns the process reference.
-        unsafe { process::release(p, CAUSE) };
-        cleanup::drain();
-        took
-    });
-    l.release();
-    took
+                cleanup::drain();
+                // SAFETY: the measurement holds the process.
+                unsafe { process::end(p, ProcessState::Killed, CAUSE) };
+                for _ in 0..16 {
+                    if process::measurement_stage(p) == Stage::Handles {
+                        break;
+                    }
+                    cleanup::portion();
+                }
+                let mut longest = 0;
+                let mut portions = 0;
+                // The longest hold of the portions, from the lock's own counter.
+                let held = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+                while process::measurement_stage(p) == Stage::Handles {
+                    longest = longest.max(process_portion());
+                    portions += 1;
+                }
+                let hold = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+                crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, held.max(hold));
+                check(longest > 0, "the teardown did not reach handles")?;
+                check(
+                    portions == 8,
+                    "the chunk did not take eight portions of an eighth of its entries",
+                )?;
+                cleanup::drain();
+                check(
+                    l.woken() == CHUNK,
+                    "the last copies in the table did not wake every receiver",
+                )?;
+                Ok((longest, hold))
+            })();
+            // SAFETY: the measurement owns the process reference.
+            unsafe { process::release(p, CAUSE) };
+            cleanup::drain();
+            took
+        })
+    })
 }
 
 /// Pages of the objects whose first entry of mem_create takes the node of
@@ -9708,7 +10434,9 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full.
+/// table of mappings is full, its buffer above them all and below them all,
+/// with a channel for its end. `map_first_crowd` runs with its range below
+/// the buffers and above them.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
@@ -9716,8 +10444,14 @@ fn hold_rows() -> Result<(), &'static str> {
     let map = Call::MemMap.number();
     let rx = Access::ReadExec.raw();
     // The first mapping of the process of the 128 threads, with and without
-    // the allocator at its scarcest.
-    for scarce in [false, true] {
+    // the allocator at its scarcest, the range below the buffers and above
+    // them.
+    for (name, base, scarce) in [
+        ("below", REGION, false),
+        ("below", REGION, true),
+        ("above", 6 * REGION, false),
+        ("above", 6 * REGION, true),
+    ] {
         let big = Caller::with_limit(256, CEILING)?;
         let done = (|c: &Caller| {
             let (h, _) = make_memory(c, 64)?;
@@ -9745,7 +10479,8 @@ fn hold_rows() -> Result<(), &'static str> {
             }
             let len = 8 * PAGE_SIZE;
             let first = made.and_then(|()| {
-                for at in [REGION - 4 * PAGE, 2 * REGION - 4 * PAGE] {
+                let before = crate::obj::swap_hold(map.into(), 0);
+                for at in [base - 4 * PAGE, base + REGION - 4 * PAGE] {
                     let kept = if scarce { Some(Apart::scarce()?) } else { None };
                     let got = settled(c, map, &[th.0, h.0, 0, len, at as u64, rx]);
                     if let Some(k) = kept {
@@ -9753,6 +10488,9 @@ fn hold_rows() -> Result<(), &'static str> {
                     }
                     check(got[0] == 0, "map_first_crowd: a mapping failed")?;
                 }
+                let held = crate::obj::swap_hold(map.into(), before);
+                crate::obj::swap_hold(map.into(), before.max(held));
+                kprintln!("map_first_crowd hold: {name} scarce={scarce} ticks={held}");
                 Ok(())
             });
             for v in handles {
@@ -9769,16 +10507,36 @@ fn hold_rows() -> Result<(), &'static str> {
         big.release();
         done?;
     }
-    with_caller(map_full_crowd)?;
-    with_caller(thread_create_full)?;
+    // The range below every other mapping, and above every one: the walk of
+    // the range takes another path on each side.
+    for (name, at) in [("below", REGION), ("above", 6 * REGION)] {
+        let map = Call::MemMap.number().into();
+        let before = crate::obj::swap_hold(map, 0);
+        let done = with_caller(|c| map_full_crowd(c, at as u64));
+        let held = crate::obj::swap_hold(map, before);
+        crate::obj::swap_hold(map, before.max(held));
+        done?;
+        kprintln!("map_full_crowd hold: {name}={held}");
+    }
+    // The buffer above every mapping, and below every mapping: the walk
+    // looks at all of them either way.
+    for (name, buffer) in [("above", 7 * REGION), ("below", 3 * REGION)] {
+        let tc = Call::ThreadCreate.number().into();
+        let before = crate::obj::swap_hold(tc, 0);
+        let done = with_caller(|c| thread_create_full(c, buffer as u64));
+        let held = crate::obj::swap_hold(tc, before);
+        crate::obj::swap_hold(tc, before.max(held));
+        done?;
+        kprintln!("thread_create_full hold: {name}={held}");
+    }
     with_caller(map_lazy_present)
 }
 
 /// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
 /// with their buffers and MAX_MAPPINGS - 1 mappings; a mapping of 8 pages
-/// RX takes the last place.
+/// RX at `at` takes the last place.
 #[cfg(feature = "icount")]
-fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
+fn map_full_crowd(c: &Caller, at: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (h, _) = make_memory(c, 64)?;
     let mut others = [None; abi::MAX_THREADS as usize - 1];
@@ -9799,7 +10557,6 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
         unsafe { memory::release(single, CAUSE) };
         filled?;
         let len = 8 * PAGE_SIZE;
-        let at = REGION as u64;
         let got = settled(
             c,
             Call::MemMap.number(),
@@ -9825,16 +10582,19 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
 }
 
 /// `thread_create_full` of `hold_rows`: MAX_MAPPINGS mappings stand in the
-/// table, and a thread is made with its buffer in no mapping, which the
-/// walk of the table finds out at 128 entries.
+/// table, and a thread is made with its buffer at `buffer`, in no mapping,
+/// which the walk of the table finds out at 128 entries.
 #[cfg(feature = "icount")]
-fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
+fn thread_create_full(c: &Caller, buffer: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (one, _) = make_memory(c, 1)?;
     let far = 4 * REGION;
     for i in 0..abi::MAX_MAPPINGS as usize {
         map_whole(c, own, one, 1, far + i * PAGE, Access::Read)?;
     }
+    // The thread ends to a channel of the caller: the call reserves its slot.
+    let ch = owned_channel(c.process)?;
+    let exit = c.insert(Object::Channel(ch), Rights::NOTIFY)?;
     let scarce = Apart::scarce()?;
     let args = [
         own.0,
@@ -9843,14 +10603,15 @@ fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
         0,
         1,
         FIFO,
-        (7 * REGION) as u64,
-        0,
-        0,
+        buffer,
+        exit.0,
+        1,
     ];
     let got = settled(c, Call::ThreadCreate.number(), &args);
     scarce.rejoin();
     check(got[0] == 0, "thread_create_full: no thread")?;
     c.close(Handle(got[1]))?;
+    c.close(exit)?;
     c.close(own)?;
     c.close(one)
 }
@@ -10206,6 +10967,39 @@ fn waiting(owner: NonNull<Process>, ch: NonNull<Channel>) -> Result<NonNull<Thre
         "the new thread did not run",
     )?;
     channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+    Ok(t)
+}
+
+/// `waiting` for a receiver bound to `b`; with `debt` it keeps every
+/// replenishment in use and a debt just under two budgets (`in_debt`).
+#[cfg(feature = "icount")]
+fn waiting_with(
+    owner: NonNull<Process>,
+    ch: NonNull<Channel>,
+    b: NonNull<crate::budget::Budget>,
+    debt: bool,
+) -> Result<NonNull<Thread>, &'static str> {
+    let t = thread::create(owner, USER_VA, USER_VA, 0, 5, Policy::Fifo).map_err(|_| "no thread")?;
+    {
+        let _section = crate::obj::lock();
+        crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+    }
+    thread::start(t).map_err(|_| "a thread did not start")?;
+    pick(t)?;
+    if debt {
+        short_runs(t)?;
+        check(
+            replenishments(t) == kcore::budget::MAX_REPLENISHMENTS,
+            "a waiter holds too few replenishments",
+        )?;
+    }
+    channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+    if !debt {
+        return Ok(t);
+    }
+    let _section = crate::obj::lock();
+    // SAFETY: the thread is alive and waits.
+    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100, true) });
     Ok(t)
 }
 
@@ -10721,6 +11515,10 @@ fn suspension_crowd(kind: u8, stop_again: bool) -> Result<[u64; 6], &'static str
 /// off: the process to end and the point.
 static KILL_AT_POINT: Lock<Option<(usize, KillPoint)>> = Lock::new(None);
 
+/// What another CPU does at the armed point: 0 ends the process, 1 suspends
+/// it, 2 suspends it and resumes it.
+static AT_POINT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
 #[derive(Clone, Copy, PartialEq)]
 enum KillPoint {
     /// After the portion took the item off the queue.
@@ -10755,9 +11553,94 @@ fn kill_at(point: KillPoint) {
         }
     };
     if let Some(process) = armed.and_then(|p| NonNull::new(p as *mut Process)) {
-        // SAFETY: the test holds a reference to the process.
-        unsafe { process::end(process, ProcessState::Killed, CAUSE) };
+        match AT_POINT.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: the test holds a reference to the process.
+            0 => unsafe {
+                process::end(process, ProcessState::Killed, CAUSE);
+            },
+            action => {
+                let stopped = process::control(process, true, CAUSE).is_ok();
+                assert!(stopped, "the suspension at the point failed");
+                if action == 2 {
+                    let went = process::control(process, false, CAUSE).is_ok();
+                    assert!(went, "the resume at the point failed");
+                }
+            }
+        }
     }
+}
+
+/// A process with `crowd` parked threads continues, and at `portion_taken`
+/// another CPU suspends it, and with `again` resumes it. The continuation
+/// keeps its one reference and its one item: the process stands once in the
+/// queue at most, and every thread is parked or ready.
+fn suspended_after_the_queue_gave_it_up(crowd: usize, again: bool) -> Result<(), &'static str> {
+    const CROWD: usize = 80;
+    let counts = (process::in_use(), thread::in_use());
+    cleanup::drain();
+    let p = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no crowd process")?;
+    let mut threads = [None; CROWD];
+    let result = (|| {
+        for slot in threads[..crowd].iter_mut() {
+            let t = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::RoundRobin)
+                .map_err(|_| "no crowd thread")?;
+            thread::start(t).map_err(|_| "crowd start failed")?;
+            *slot = Some(t);
+        }
+        process::control(p, true, CAUSE).map_err(|_| "stop failed")?;
+        park_crowd(crowd)?;
+        process::control(p, false, CAUSE).map_err(|_| "continue failed")?;
+        check(cleanup::len() == 1, "the continuation was not queued")?;
+        AT_POINT.store(1 + u8::from(again), core::sync::atomic::Ordering::Relaxed);
+        *KILL_AT_POINT.lock() = Some((p.as_ptr() as usize, KillPoint::Taken));
+        KILL_ARMED.store(true, core::sync::atomic::Ordering::Relaxed);
+        cleanup::portion();
+        check(
+            KILL_AT_POINT.lock().take().is_none(),
+            "the test point did not run",
+        )?;
+        check(cleanup::len() <= 1, "the process stands twice in the queue")?;
+        cleanup::drain();
+        let parked = |want: State| {
+            threads
+                .iter()
+                .flatten()
+                // SAFETY: the test still holds each thread reference.
+                .all(|t| unsafe { t.as_ref().sched.state() } == want)
+        };
+        if !again {
+            check(parked(State::Parked), "a suspension let a thread go")?;
+            process::control(p, false, CAUSE).map_err(|_| "the last continue failed")?;
+            cleanup::drain();
+        }
+        check(parked(State::Ready), "a thread did not continue")
+    })();
+    *KILL_AT_POINT.lock() = None;
+    KILL_ARMED.store(false, core::sync::atomic::Ordering::Relaxed);
+    AT_POINT.store(0, core::sync::atomic::Ordering::Relaxed);
+    for t in threads.into_iter().flatten() {
+        // SAFETY: each thread has the test's creation reference.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    // SAFETY: the test's reference to the process goes once.
+    unsafe { process::release(p, CAUSE) };
+    cleanup::drain();
+    result?;
+    check(
+        counts == (process::in_use(), thread::in_use()),
+        "an object of the continuation stayed",
+    )
+}
+
+pub fn continuation_suspended_after_the_queue_gave_it_up(_: &Boot) -> Result<(), &'static str> {
+    suspended_after_the_queue_gave_it_up(80, false)
+}
+
+pub fn continuation_resumed_after_the_queue_gave_it_up(_: &Boot) -> Result<(), &'static str> {
+    suspended_after_the_queue_gave_it_up(80, true)
 }
 
 /// The test point after the cleanup portion took an item off the queue.
@@ -11150,7 +12033,7 @@ pub fn process_create_takes_its_shares_before_the_quota(_: &Boot) -> Result<(), 
 
 /// A caller whose process is a child of `c`'s on the CPUs of `mask`, with a
 /// quota of 1 MiB; its thread is FIFO at 10 and never runs.
-fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
+fn masked_child(c: &Caller, mask: u64) -> Result<Caller, &'static str> {
     let process = process::create_child_with(c.process, 1 << 20, LIMIT, CEILING, (0, 0), mask)
         .map_err(|_| "no child on those CPUs")?;
     match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
@@ -11166,13 +12049,13 @@ fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
 }
 
 /// The CPU mask of a process (spec 8, 11): x8 of process_create is 0 for
-/// the caller's own, or a subset of it, else ACCESS_DENIED, with a bit above
-/// the byte INVALID_ARGS first; a child inherits the mask of its creator
+/// the caller's own, or a subset of it, else ACCESS_DENIED, for a bit of any
+/// of the 64 CPUs of the word; a child inherits the mask of its creator
 /// when x8 is 0, and a grandchild of a process on two CPUs cannot take a
 /// third.
 pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(), &'static str> {
     let up = crate::smp::cpus();
-    let all = ((1u32 << up) - 1) as u8;
+    let all = abi::first_cpus(up);
     with_caller(|c| {
         let first = c.insert(Object::Resource, Rights::NONE)?;
         c.close(first)?;
@@ -11182,10 +12065,8 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             "a root is not on every CPU that is up",
         )?;
         let args = |mask| [CHILD_QUOTA, 16, 30, 0, 0, 0, 0, 0, mask];
-        c.fails(n, &args(0x100), Error::InvalidArgs)?;
-        c.fails(n, &args(u64::MAX), Error::InvalidArgs)?;
-        if up < 8 {
-            c.fails(n, &args(1 << up), Error::AccessDenied)?;
+        for mask in [1 << up, 1 << 32, 1 << 63, u64::MAX] {
+            c.fails(n, &args(mask), Error::AccessDenied)?;
         }
         let h = c.created(n, &args(0))?;
         let same = process::cpus(child_of(c, h)?) == all;
@@ -11201,7 +12082,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             let args = |mask| [CHILD_QUOTA / 2, 16, 30, 0, 0, 0, 0, 0, mask];
             k.fails(n, &args(0b0100), Error::AccessDenied)?;
             k.fails(n, &args(0b0110), Error::AccessDenied)?;
-            k.fails(n, &args(0x100), Error::InvalidArgs)?;
+            k.fails(n, &args(1 << 63), Error::AccessDenied)?;
             let inherited = k.created(n, &args(0))?;
             let narrower = k.created(n, &args(0b0010))?;
             let masks = (
@@ -11405,7 +12286,7 @@ pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
             &[m.0, 0, copy.0, 20, TRIGGER_EDGE, 0],
             Error::InvalidArgs,
         )?;
-        c.fails(n, &[m.0, 0, copy.0, 20, 0, 7], Error::InvalidArgs)?;
+        c.fails(n, &[m.0, 0, copy.0, 20, 0, 63], Error::InvalidArgs)?;
         c.fails(n, &[m.0, 0, copy.0, 0, 0, 0], Error::InvalidArgs)?;
         if let Some(weak) = weak {
             c.fails(n, &[weak.0, 0, copy.0, 20, 0, 0], Error::AccessDenied)?;
@@ -12528,6 +13409,9 @@ struct Holder {
 const SERVER_C: u64 = 6_250;
 const CLIENT_C: u64 = 62_500_000;
 const SPIN: u64 = 3_125;
+/// A budget of the server that lasts the steps a test takes before it runs it
+/// out: 10 ms of the counter.
+const WHOLE_C: u64 = 625_000;
 
 /// Spins for `ticks` of the counter.
 fn spin(ticks: u64) {
@@ -12596,13 +13480,24 @@ fn with_holder_at(
     fire: u8,
     body: impl FnOnce(&Holder, &mut [Option<NonNull<Thread>>; 3]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
+    with_holder_under(CEILING, budgets, server_c, fire, body)
+}
+
+/// `with_holder_at` with a service whose ceiling is `ceiling`.
+fn with_holder_under(
+    ceiling: u8,
+    budgets: bool,
+    server_c: u64,
+    fire: u8,
+    body: impl FnOnce(&Holder, &mut [Option<NonNull<Thread>>; 3]) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let counts = (
         process::in_use(),
         thread::in_use(),
         channel::in_use(),
         crate::budget::in_use(),
     );
-    let made = [0; 2].map(|_| process::create_root(QUOTA, 16, CEILING));
+    let made = [ceiling, CEILING].map(|c| process::create_root(QUOTA, 16, c));
     let mut held: Option<Holder> = None;
     let mut others = [None; 3];
     let result = match made {
@@ -12703,7 +13598,22 @@ fn with_holder_at(
 impl Holder {
     /// The server works for a stretch and its budget runs out.
     fn demote(&self) -> Result<(), &'static str> {
-        spin(SERVER_C * 2);
+        self.run_out()?;
+        check(
+            level_of(self.r) == 5,
+            "a server whose budget ran out lost the level its client gave it",
+        )
+    }
+
+    /// The server, which runs, works for a stretch and its budget runs out;
+    /// its level is the test's to check.
+    fn run_out(&self) -> Result<(), &'static str> {
+        self.run_out_of(SERVER_C)
+    }
+
+    /// `run_out` of a server whose budget is `c`.
+    fn run_out_of(&self, c: u64) -> Result<(), &'static str> {
+        spin(c * 2);
         // SAFETY: the scheduler's threads are alive; `r` runs.
         sched::locked(|k| unsafe { k.s.tick(timer::now()) });
         // The timer's deadline passed while the server spun, and it would
@@ -12711,11 +13621,7 @@ impl Holder {
         timer::disarm();
         // SAFETY: the test holds the thread.
         let demoted = unsafe { self.r.as_ref() }.sched.is_demoted();
-        check(demoted, "the server's budget did not run out")?;
-        check(
-            level_of(self.r) == 5,
-            "a server whose budget ran out lost the level its client gave it",
-        )
+        check(demoted, "the server's budget did not run out")
     }
 
     /// A request of `t2` into the channel: queues, with the server holding
@@ -12806,7 +13712,7 @@ pub fn a_request_that_queues_lifts_a_demoted_server_of_another_cpu(
         // SAFETY: the scheduler's threads are alive; `r` runs.
         sched::locked(|k| unsafe { k.s.block(timer::now()) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         // The command waits in the outbox until the section ends.
         cmd::flush_posted();
@@ -13500,7 +14406,7 @@ pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'s
             pick(h.r)?;
             // SAFETY: the scheduler's threads are alive; `r` runs.
             sched::locked(|k| unsafe { k.s.block(timer::now()) });
-            thread::pretend_cpu(h.r, 1);
+            thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
             let fired = fire_replenishment(b);
             cmd::flush_posted();
             let until = timer::now() + 2 * timer::frequency();
@@ -13708,7 +14614,7 @@ pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'stati
         return Ok(());
     }
     with_cycle(false, |a, b, _, _| {
-        thread::pretend_cpu(b, 1);
+        thread::pretend_cpu(b, crate::smp::cpus() - 1);
         let since = lift_steps(0);
         let raised = sched::set_priority(a, 40, Policy::Fifo, false);
         cmd::flush_posted();
@@ -14116,7 +15022,7 @@ pub fn unbinding_a_client_lifts_the_server_that_works_for_it(_: &Boot) -> Result
         // up its budget, and it keeps its level.
         for _ in 0..2 {
             // SAFETY: the client waits; the scheduler's threads are alive.
-            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C) });
+            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C, true) });
         }
         check(
             !is_demoted(h.t) && left_of(c) == 0,
@@ -14704,6 +15610,7 @@ fn takes_a_notification(h: &Holder) -> Result<(), &'static str> {
 pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     _: &Boot,
 ) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
     with_holder(true, |h, others| {
         takes_a_notification(h)?;
         let t2 = *others[0].insert(running_at(h.client, 40)?);
@@ -14730,17 +15637,17 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         )
     })?;
     // The post that finds the receiver waiting takes it the same way.
-    with_holder(true, |h, others| {
+    // The server's budget is long here, SERVER_OWN of each ten: a host that
+    // stops this CPU spends none of it that counts, and the replenishments
+    // that its debt moves stay seconds ahead of the clock `notify` reads.
+    with_holder_of(true, SERVER_OWN, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
-        // A slow host may have spent the budget before the receive, so the
-        // check compares with the state before the debt.
-        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
+        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN, true) });
+        check(!is_demoted(h.r), "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
@@ -14980,7 +15887,7 @@ pub fn a_request_that_queues_lifts_a_notification_holder_of_another_cpu(
         // the test's.
         sched::locked(|_| unsafe { channel::hold_notice(h.r, h.channel) });
         let t2 = *others[0].insert(running_at(h.client, 40)?);
-        thread::pretend_cpu(h.r, 1);
+        thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
         h.queue(t2)?;
         cmd::flush_posted();
         let until = timer::now() + 2 * timer::frequency();
@@ -15047,6 +15954,792 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
     })
 }
 
+/// A sender at 40 queues behind a holder that has its budget (spec 6.6): the
+/// holder keeps its level, and takes the sender's once the budget is gone,
+/// as it would had the budget ended before the request queued. The loan is
+/// the client's of the request the holder works on, and the reply ends what
+/// the sender left.
+pub fn a_holder_that_runs_out_behind_a_queued_sender_takes_its_level(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        check(
+            level_of(h.r) == 5 && !is_demoted(h.r),
+            "a holder with its budget was lifted as a sender queued",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out behind a queued sender did not take its level",
+        )?;
+        let c = h.client_budget.ok_or("no budget")?;
+        let before = left_of(c);
+        spin(SPIN);
+        h.reply()?;
+        check(
+            before >= left_of(c) + SPIN,
+            "the time at the sender's level was not charged to the client of the request",
+        )?;
+        check(
+            level_of(h.r) == 1,
+            "the reply did not end the level the sender had left",
+        )
+    })
+}
+
+/// The same for a holder that takes a notification while the sender at 40
+/// already queues: the holder has its budget at the receive, runs out in the
+/// step the notification asks for, and goes on at 40; the sender pays.
+pub fn a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        let b2 = crate::budget::create(h.client, 0, CLIENT_C, 10 * CLIENT_C, 1, 4, None)
+            .map_err(|_| "no budget")?;
+        crate::budget::bind(t2, b2).map_err(|_| "the sender's budget did not bind")?;
+        h.queue(t2)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        check(
+            level_of(h.r) == 48,
+            "a holder with its budget does not work at the notification's level",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder of a notification that ran out did not take the queued sender's level",
+        )?;
+        let before = left_of(b2);
+        spin(SPIN);
+        // The next receive ends it, with the sender still waiting.
+        channel::receive(h.r, h.channel, false).map_err(|_| "the receive failed")?;
+        let after = left_of(b2);
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        check(
+            before >= after + SPIN,
+            "the time at the sender's level was not charged to the sender",
+        )
+    })
+}
+
+/// Posts into a second slot of the holder's channel, a session of its service
+/// at `level`: it stays queued after the channel's own slot is taken.
+fn second_notification(h: &Holder, level: u8) -> Result<(), &'static str> {
+    let s = session::create(h.service, h.channel, 7, level).map_err(|_| "no session for a slot")?;
+    let posted = session::notify(s, 1, CAUSE);
+    // SAFETY: the reference `create` handed out goes; the queued slot holds
+    // the session.
+    unsafe { session::unref(s, CAUSE) };
+    posted.map_err(|_| "no notification")
+}
+
+/// The holder takes the notification of the channel's own slot, at 48, with
+/// one at 44 left at the head of the queue.
+fn takes_a_notification_over_another(h: &Holder) -> Result<(), &'static str> {
+    channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+    second_notification(h, 44)?;
+    channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")
+}
+
+/// The request that `h.r` holds, its token in x11, is answered.
+fn answers_the_taken(h: &Holder) -> Result<(), &'static str> {
+    // SAFETY: the test holds the thread, which does not run.
+    let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+    x[0] = x[11];
+    x[1] = 0;
+    syscall::dispatch(h.r, Call::Reply.number());
+    // SAFETY: as above.
+    check(
+        unsafe { h.r.as_ref() }.regs.x[0] == 0,
+        "the reply to a taken request failed",
+    )
+}
+
+/// A request queued at 40 stands under a notification when the holder takes
+/// the one above it: the holder runs out in that step and goes on at 40, and
+/// the sender of the request pays (stafeto#1433).
+pub fn a_request_under_a_notification_leaves_its_level_to_the_holder(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            check(
+                level_of(h.r) == 40,
+                "a request under a notification did not leave its level to the holder",
+            )?;
+            check(
+                charges(h, b2),
+                "the sender under a notification did not pay for its level",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The same with the queued sender on another CPU: the holder reads it in the
+/// section of `OBJ` as it waits, takes its level and charges it.
+pub fn a_sender_of_another_cpu_under_a_notification_leaves_its_level(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            thread::pretend_cpu(t2, crate::smp::cpus() - 1);
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            let kept = level_of(h.r) == 40;
+            let paid = charges(h, b2);
+            thread::pretend_cpu(t2, 0);
+            check(
+                kept,
+                "a sender of another CPU under a notification left no level",
+            )?;
+            check(paid, "a sender of another CPU did not pay")
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The same between the halves of `reply_receive`, with a notification at the
+/// head at the reply.
+pub fn a_reply_under_a_notification_keeps_the_lift_of_a_queued_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, SERVER_C, 48, |h, others| {
+        h.demote()?;
+        give_channel(h);
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which does not run.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        holder_precedes_a_lower_thread(h, others)?;
+        check(
+            level_of(h.r) == 40,
+            "the reply left the holder below the request under a notification",
+        )
+    })
+}
+
+/// Of two queued requests the higher is the one a holder of a notification
+/// works for. Once its sender ends, its number names nobody and the level
+/// goes at the replenishment.
+pub fn a_holder_under_a_notification_works_for_the_higher_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        let t3 = *others[1].insert(running_at(h.client, 30)?);
+        h.queue(t3)?;
+        h.reply()?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "the holder did not take the level of the higher request",
+        )?;
+        others[0] = None;
+        end_sender(t2);
+        fire_replenishment(server_budget(h)?)?;
+        check(
+            kept_level(h) == 0,
+            "a level of a sender that ended stayed after the replenishment",
+        )
+    })
+}
+
+/// A number recorded in the channel whose thread waits in a send into another
+/// channel gives no level.
+pub fn a_recorded_sender_that_waits_elsewhere_gives_no_level(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        h.reply()?;
+        let other = channel::create(h.service, FIRE_LEVEL).map_err(|_| "no channel")?;
+        let t3 = *others[0].insert(running_at(h.client, 40)?);
+        let sent = channel::send(
+            t3,
+            Via::Channel(other),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        // SAFETY: the reference `create` handed out goes; the wait of `t3`
+        // holds the channel.
+        unsafe { channel::release(other, Rights::NONE, CAUSE) };
+        check(sent == Ok(None), "a send into another channel did not wait")?;
+        // SAFETY: the test holds the thread; the section is the test's.
+        sched::locked(|_| unsafe { channel::pretend_asker(h.channel, t3) });
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "a sender of another channel gave the holder its level",
+        )
+    })
+}
+
+/// A request that a take brought to the head is recorded: the request below
+/// the one served gives its level under a notification.
+pub fn a_request_left_behind_a_served_one_gives_its_level(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t1 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t1)?;
+        let t2 = *others[1].insert(running_at(h.client, 30)?);
+        h.queue(t2)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "no request was taken")?;
+        answers_the_taken(h)?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 30,
+            "the request behind a served one did not give its level",
+        )
+    })
+}
+
+/// With the queued request served, notifications alone leave the holder at
+/// its low.
+pub fn a_served_request_leaves_no_level_under_a_notification(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "no request was taken")?;
+        answers_the_taken(h)?;
+        takes_a_notification_over_another(h)?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "notifications alone left the holder above its low",
+        )
+    })
+}
+
+/// Notifications keep coming over three periods of the holder's budget while a
+/// request stays queued: the level stays and its sender pays each time.
+pub fn a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            for _ in 0..3 {
+                pick(h.r)?;
+                h.run_out_of(WHOLE_C)?;
+                check(level_of(h.r) == 40, "the holder lost the level in a stream")?;
+                check(charges(h, b2), "the queued sender did not pay in a stream")?;
+                fire_replenishment(server_budget(h)?)?;
+                check(kept_level(h) == 40, "a replenishment dropped a paid level")?;
+                channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+                channel::receive(h.r, h.channel, false).map_err(|_| "no notification taken")?;
+            }
+            Ok(())
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The payer leaves with a notification at the head and a second sender
+/// queued: the recorded one takes the payment over.
+pub fn a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 48, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        // Made while nothing above 40 is ready, so that it runs.
+        let (t3, b3) = paying_sender(h, 40)?;
+        others[1] = Some(t3);
+        let result = (|| {
+            h.reply()?;
+            takes_a_notification_over_another(h)?;
+            h.queue(t3)?;
+            others[0] = None;
+            end_sender(t2);
+            check(
+                charges(h, b3),
+                "the recorded sender did not take the payment",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b3, CAUSE) };
+        result
+    })
+}
+
+/// The level a queued sender left stays when the sender goes, and the next
+/// `receive` of the holder ends it, also one that finds nothing.
+pub fn a_receive_ends_the_level_of_a_sender_that_is_gone(_: &Boot) -> Result<(), &'static str> {
+    // The notification's level is under the sender's, which therefore runs
+    // and sends while the holder works at it.
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        h.reply()?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        // SAFETY: the test holds the thread, and its reference goes here.
+        unsafe {
+            sched::exit(t2, CAUSE);
+            thread::release(t2, CAUSE);
+        }
+        others[0] = None;
+        cleanup::drain();
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out did not take the level of the sender that is gone",
+        )?;
+        check(
+            channel::receive(h.r, h.channel, false) == Err(Error::WouldBlock),
+            "the receive found something in the channel",
+        )?;
+        check(
+            level_of(h.r) == 1,
+            "a receive did not end the level of the sender that is gone",
+        )
+    })
+}
+
+/// The level of a sender or a client that `h.r` keeps (`Node::client`).
+fn kept_level(h: &Holder) -> u8 {
+    // SAFETY: the test holds the thread.
+    unsafe { h.r.as_ref() }.sched.client()
+}
+
+/// The server's budget, which its replenishment event belongs to.
+fn server_budget(h: &Holder) -> Result<NonNull<crate::budget::Budget>, &'static str> {
+    h.server_budget.ok_or("no budget")
+}
+
+/// Ends the thread `t` of a test and drops the test's reference.
+fn end_sender(t: NonNull<Thread>) {
+    // SAFETY: the test holds the thread, and its reference goes here.
+    unsafe {
+        sched::exit(t, CAUSE);
+        thread::release(t, CAUSE);
+    }
+    cleanup::drain();
+}
+
+/// A thread of the client at `level` with a long budget of its own.
+fn paying_sender(
+    h: &Holder,
+    level: u8,
+) -> Result<(NonNull<Thread>, NonNull<crate::budget::Budget>), &'static str> {
+    let t = running_at(h.client, level)?;
+    let b = crate::budget::create(h.client, 0, CLIENT_C, 10 * CLIENT_C, 1, 4, None)
+        .map_err(|_| "no budget")?;
+    crate::budget::bind(t, b).map_err(|_| "the sender's budget did not bind")?;
+    Ok((t, b))
+}
+
+/// Whether what `h.r` ran for the level it keeps is charged to `b`.
+fn charges(h: &Holder, b: NonNull<crate::budget::Budget>) -> bool {
+    let before = left_of(b);
+    // SAFETY: the holder and the senders are alive; `k` is locked.
+    sched::locked(|k| unsafe { channel::pay_loan(k, h.r, SPIN) });
+    before >= left_of(b) + SPIN
+}
+
+/// The holder replies to its request and takes a notification, whose level 20
+/// is below the senders of these tests.
+fn holds_a_notification(h: &Holder) -> Result<(), &'static str> {
+    h.reply()?;
+    channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+    channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")
+}
+
+/// The sender that left its level with a holder of a notification exits, and
+/// nobody else queues: the level goes at the holder's next replenishment.
+pub fn a_replenishment_drops_the_level_of_a_sender_that_is_gone(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        holds_a_notification(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        others[0] = None;
+        end_sender(t2);
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            kept_level(h) == 40,
+            "the level of the sender did not stay until the replenishment",
+        )?;
+        fire_replenishment(server_budget(h)?)?;
+        check(
+            kept_level(h) == 0,
+            "a replenishment left a level that nobody pays for",
+        )
+    })
+}
+
+/// What the holder ran for the level that a replenishment drops is not the
+/// debt of a sender that comes later.
+pub fn a_dropped_level_takes_the_time_lent_for_it(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        holds_a_notification(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        others[0] = None;
+        end_sender(t2);
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        // It goes on in the background at the sender's level, which is lent.
+        pick(h.r)?;
+        fire_replenishment(server_budget(h)?)?;
+        // SAFETY: the holder runs; `k` is locked.
+        let lent = sched::locked(|k| unsafe { k.s.take_loan(h.r, timer::now()) });
+        check(lent == 0, "the time lent for a dropped level is still owed")
+    })
+}
+
+/// The payer exits and a second sender queues: the level becomes the
+/// second's, and the second pays.
+pub fn the_next_queued_sender_takes_the_payment_over(_: &Boot) -> Result<(), &'static str> {
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        holds_a_notification(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        let (t3, b3) = paying_sender(h, 30)?;
+        others[1] = Some(t3);
+        let result = (|| {
+            h.queue(t3)?;
+            others[0] = None;
+            end_sender(t2);
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            fire_replenishment(server_budget(h)?)?;
+            check(
+                kept_level(h) == 30,
+                "the level did not become that of the sender at the head",
+            )?;
+            check(charges(h, b3), "the sender at the head did not pay")
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b3, CAUSE) };
+        result
+    })
+}
+
+/// The client of the request ends while a sender that queued after the accept
+/// waits: the holder keeps the level, and that sender pays.
+pub fn a_queued_sender_pays_for_a_request_whose_client_ended(_: &Boot) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            h.queue(t2)?;
+            // SAFETY: the test holds the thread.
+            unsafe { sched::exit(h.t, CAUSE) };
+            cleanup::drain();
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            fire_replenishment(server_budget(h)?)?;
+            check(
+                kept_level(h) == 40,
+                "a replenishment dropped the level of a sender that waits",
+            )?;
+            check(
+                charges(h, b2),
+                "the queued sender did not pay for a request whose client ended",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// The client of the request ends and nobody queues: the level goes at the
+/// replenishment.
+pub fn a_replenishment_drops_the_level_of_a_client_that_ended(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, _| {
+        // SAFETY: the test holds the thread.
+        unsafe { sched::exit(h.t, CAUSE) };
+        cleanup::drain();
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(kept_level(h) == 5, "the holder kept no level of its client")?;
+        fire_replenishment(server_budget(h)?)?;
+        check(
+            kept_level(h) == 0,
+            "a replenishment left the level of a client that ended",
+        )
+    })
+}
+
+/// A holder of a request waits in a send of its own while a sender queues:
+/// the thread that serves it is still found, so a rise of its priority goes
+/// on to it.
+pub fn a_queued_sender_leaves_the_server_of_the_holder_named(_: &Boot) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let other = owned_channel(h.service)?;
+        let s = *others[1].insert(running_at(h.service, 10)?);
+        channel::receive(s, other, true).map_err(|_| "the inner server did not wait")?;
+        pick(h.r)?;
+        let sent = channel::send(
+            h.r,
+            Via::Channel(other),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent.is_ok(), "the inner server did not take the request")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        check(
+            thread::served_by(h.r) == Some(thread::index(s)),
+            "a queued sender took the place of the thread that serves the holder",
+        )
+    })
+}
+
+/// A sender queues behind a holder of another CPU and is named to pay there:
+/// after a replenishment it pays, and once it is gone the level goes.
+pub fn a_sender_pays_for_a_holder_of_another_cpu(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder_at(true, WHOLE_C, 20, |h, others| {
+        holds_a_notification(h)?;
+        // It waits, so that the other CPU may raise it.
+        pick(h.r)?;
+        // SAFETY: the scheduler's threads are alive; `r` runs.
+        sched::locked(|k| unsafe { k.s.block(timer::now()) });
+        let (t2, b2) = paying_sender(h, 40)?;
+        others[0] = Some(t2);
+        let result = (|| {
+            thread::pretend_cpu(h.r, 1);
+            h.queue(t2)?;
+            cmd::flush_posted();
+            let until = timer::now() + 2 * timer::frequency();
+            while kept_level(h) != 40 && timer::now() < until {
+                core::hint::spin_loop();
+            }
+            thread::pretend_cpu(h.r, 0);
+            // SAFETY: the thread waits, in no queue.
+            sched::locked(|k| unsafe { k.s.wake(h.r, timer::now()) });
+            check(
+                kept_level(h) == 40,
+                "the holder of another CPU took no level of the sender",
+            )?;
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            fire_replenishment(server_budget(h)?)?;
+            check(
+                kept_level(h) == 40 && charges(h, b2),
+                "the sender of another CPU is not named to pay",
+            )?;
+            others[0] = None;
+            end_sender(t2);
+            pick(h.r)?;
+            h.run_out_of(WHOLE_C)?;
+            fire_replenishment(server_budget(h)?)?;
+            check(
+                kept_level(h) == 0,
+                "the level of the sender of another CPU stayed after it went",
+            )
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b2, CAUSE) };
+        result
+    })
+}
+
+/// A holder under a ceiling of 30 keeps senders at 50 and at 40 at that
+/// level: the one at 50 stays named to pay.
+pub fn a_lower_sender_does_not_take_the_payment_under_a_ceiling(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_under(30, true, WHOLE_C, 20, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 50)?);
+        h.queue(t2)?;
+        check(kept_level(h) == 30, "the level was not cut to the ceiling")?;
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        h.queue(t3)?;
+        check(
+            thread::payer(h.r) == Some(thread::index(t2)),
+            "a lower sender took the payment from a higher one",
+        )
+    })
+}
+
+/// The reply of the first half of `reply_receive` ends the boost while a
+/// sender at 40 queues and the holder still has its budget: the holder takes
+/// that level when its budget ends between the halves.
+pub fn a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        give_channel(h);
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        pick(h.r)?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which is the running one.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        check(
+            level_of(h.r) == 5,
+            "a holder with its budget was lifted between the halves",
+        )?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out between the halves did not take the queued sender's level",
+        )
+    })
+}
+
+/// A holder of a notification that a queued sender left its level with sends
+/// a request of its own: it has no payer for a loan of its own any more, so
+/// the work of its server is its own budget's to pay.
+pub fn a_holder_with_a_senders_level_pays_the_debt_of_its_own_request(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
+    with_holder_of(true, SERVER_OWN, |h, others| {
+        h.reply()?;
+        // The inner server waits first: a notification lifts the holder
+        // above it.
+        let other = owned_channel(h.service)?;
+        let s = *others[1].insert(running_at(h.service, 10)?);
+        channel::receive(s, other, true).map_err(|_| "the inner server did not wait")?;
+        pick(h.r)?;
+        channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
+        channel::receive(h.r, h.channel, false).map_err(|_| "the server did not take it")?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        h.queue(t2)?;
+        pick(h.r)?;
+        let sent = channel::send(
+            h.r,
+            Via::Channel(other),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent.is_ok(), "the inner server did not take the request")?;
+        let b = h.server_budget.ok_or("no budget")?;
+        let before = left_of(b);
+        // What the inner server ran for the request in the background.
+        // SAFETY: the threads are the test's; `s` does not run.
+        sched::locked(|k| unsafe { channel::pay_loan(k, s, SPIN) });
+        check(
+            before >= left_of(b) + SPIN,
+            "the debt of a request left the budget of the thread that sent it",
+        )
+    })
+}
+
+/// A sender that rises while it queues leaves its new level with a holder
+/// that has its budget.
+pub fn a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        let t2 = *others[0].insert(running_at(h.client, 10)?);
+        h.queue(t2)?;
+        sched::set_priority(t2, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
+        check(
+            level_of(h.r) == 5,
+            "a holder with its budget was lifted by a sender that rose",
+        )?;
+        pick(h.r)?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 40,
+            "a holder that ran out did not take the level of the sender that rose",
+        )
+    })
+}
+
+/// A service of two threads: one replies in the first half of `reply_receive`
+/// while the other waits in `receive`. The queue holds a receiver, which
+/// leaves no level: the thread that replied runs out at its `low` and takes
+/// no notification's token.
+pub fn a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder_of(true, WHOLE_C, |h, others| {
+        give_channel(h);
+        let b = *others[0].insert(running_at(h.service, 40)?);
+        channel::receive(b, h.channel, true).map_err(|_| "the second thread did not wait")?;
+        pick(h.r)?;
+        syscall::force_poll();
+        // SAFETY: the test holds the thread, which is the running one.
+        let x = unsafe { &mut (*h.r.as_ptr()).regs.x };
+        x[0] = h.token;
+        x[1] = 0;
+        syscall::dispatch(h.r, Call::ReplyReceive.number());
+        check(
+            thread::long(h.r) == Some(thread::Long::Receive(h.handle.0)),
+            "the poll with an interrupt pending did not start the call over",
+        )?;
+        h.run_out_of(WHOLE_C)?;
+        check(
+            level_of(h.r) == 1,
+            "a holder took the level of a thread that waits in receive",
+        )?;
+        // SAFETY: the test holds the thread.
+        check(
+            unsafe { (*h.r.as_ptr()).boost_token } == 0,
+            "a waiting receiver made the holder a notification's",
+        )
+    })
+}
+
 /// The links of a chain: LIFT_DEPTH of the channel.
 #[cfg(feature = "icount")]
 const LINKS: usize = 8;
@@ -15084,9 +16777,12 @@ impl Chains {
         };
         let result = body(&mut all);
         for t in all.threads.iter().rev().flatten() {
-            // SAFETY: the test's reference goes, and the kernel's first.
+            // SAFETY: the test's reference goes, and the kernel's first; a
+            // thread that ended already is left alone.
             unsafe {
-                sched::exit(*t, CAUSE);
+                if !matches!(t.as_ref().sched.state(), State::Dead) {
+                    sched::exit(*t, CAUSE);
+                }
                 thread::release(*t, CAUSE);
             }
         }
@@ -15145,7 +16841,7 @@ impl Chains {
         // SAFETY: the scheduler's threads are alive; `t` runs.
         sched::locked(|k| unsafe { k.s.tick(at) });
         check(is_demoted(t), "the budget did not run out")?;
-        pick(t)
+        pick_at(t, at)
     }
 
     fn send(t: NonNull<Thread>, c: NonNull<Channel>) -> Result<(), &'static str> {
@@ -15244,6 +16940,21 @@ impl Chains {
 /// the ticks of the first portion.
 #[cfg(feature = "icount")]
 pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    chain_firing(false)
+}
+
+/// The same firing with the longest review of the level that a client keeps
+/// (`channel::review_level`): each replenished client also holds a request
+/// whose client ended, one queued sender is named to pay, and another at the
+/// head of its channel takes the payment over. `budget review chain firing
+/// ticks: first=N`.
+#[cfg(feature = "icount")]
+pub fn budget_review_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    chain_firing(true)
+}
+
+#[cfg(feature = "icount")]
+fn chain_firing(holds: bool) -> Result<(), &'static str> {
     const LEVEL: u8 = 40;
     // The units a portion has left beside the lift of the budget.
     const PLAIN: usize = timers::FIRE_PORTION - kcore::timer::LIFT_WEIGHT;
@@ -15273,6 +16984,7 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         for c in plain.into_iter().flatten() {
             held_timer(w.client, c, LEVEL, early)?;
         }
+        let mut holders = [None; WOKEN];
         for chain in 0..WOKEN {
             let t = w.made(w.client, LEVEL)?;
             w.budget(
@@ -15280,8 +16992,33 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
                 t,
                 Some((places[chain].ok_or("no place")?, chain as u64)),
             )?;
+            // What `t` holds before it runs out: the request of a client, a
+            // sender that queued before it was taken, and one that queued
+            // after and is named to pay.
+            let held = if holds {
+                let own = owned_channel(w.client)?;
+                let asks = w.running(w.client, 12)?;
+                Chains::send(asks, own)?;
+                let head = w.running(w.client, 10)?;
+                Chains::send(head, own)?;
+                Some((own, asks, head))
+            } else {
+                None
+            };
             thread::start(t).map_err(|_| "a thread did not start")?;
             pick(t)?;
+            if let Some((own, asks, head)) = held {
+                channel::receive(t, own, false).map_err(|_| "no request was taken")?;
+                Chains::block();
+                let named = w.running(w.client, 10)?;
+                Chains::send(named, own)?;
+                // SAFETY: the thread waits, in no queue.
+                sched::locked(|k| unsafe { k.s.wake(t, timer::now()) });
+                pick(t)?;
+                // SAFETY: the test holds the thread, and its reference stays.
+                unsafe { sched::exit(asks, CAUSE) };
+                holders[chain] = Some((t, head));
+            }
             Chains::spend(t)?;
             Chains::send(t, channels[chain].ok_or("no channel")?)?;
         }
@@ -15294,7 +17031,17 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
         cleanup::drain();
-        kprintln!("budget chain firing ticks: first={took}");
+        if holds {
+            kprintln!("budget review chain firing ticks: first={took}");
+        } else {
+            kprintln!("budget chain firing ticks: first={took}");
+        }
+        let reviewed = holders.iter().flatten().any(|(t, head)| {
+            // SAFETY: the test holds the thread.
+            unsafe { t.as_ref() }.sched.client() == 10
+                && thread::payer(*t) == Some(thread::index(*head))
+        });
+        check(reviewed == holds, "the firing did not review a kept level")?;
         for s in servers.iter().flatten() {
             check(level_of(*s) == LEVEL, "a server of a chain was not lifted")?;
         }
@@ -15539,7 +17286,7 @@ fn in_debt(t: NonNull<Thread>) -> Result<(), &'static str> {
     Chains::block();
     let _section = obj::lock();
     // SAFETY: the thread is alive and waits.
-    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100) });
+    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100, true) });
     Ok(())
 }
 
@@ -15635,7 +17382,7 @@ pub fn lift_walks_are_measured(_: &Boot) -> Result<(), &'static str> {
                         Chains::spend(t)?;
                         Chains::send(t, ch)?;
                         // SAFETY: `t` waits; the scheduler's threads are alive.
-                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C) });
+                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C, true) });
                         let old = budget.ok_or("no budget")?;
                         let old_handle = c.insert(Object::Budget(old), Rights::BUDGET)?;
                         let new = if op == 3 {

@@ -626,9 +626,31 @@ pub const WAKE_LATENCY: Record = Record {
 #[cfg(feature = "wake-latency")]
 pub const WAKE_HIGH: u8 = super::MAX_CEILING;
 
-/// The table of the shell on EC2 with the layer service for the image of the profile: the table
-/// with the layer service, the record of the capture replacing the power service's.
-#[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
+/// The program of the counters of `OBJ` under load (tests/obj-watch, `cargo xtask aws image
+/// --obj-watch`): a client of init with the console and the kernel's counters (KSTATS, `log`), on
+/// CPU 0, above the network service so that it looks at the load on time. It takes the place of
+/// the power button's service, as the capture of the profile does.
+#[cfg(feature = "obj-watch")]
+pub const OBJ_WATCH: Record = Record {
+    name: "obj-watch",
+    program: "obj-watch",
+    priority: 59,
+    ceiling: 59,
+    cpus: 0b0001,
+    quota: 64 * PAGE,
+    args: b"",
+    log: true,
+    ..super::pc_probe::PROBE
+};
+
+/// The table of the shell on EC2 with the layer service for the images with a program in the
+/// place of the power button's service: the table with the layer service, the record of that
+/// program replacing the power service's.
+#[cfg(any(
+    feature = "pc-capture",
+    feature = "wake-latency",
+    feature = "obj-watch"
+))]
 const TABLE_PROFILE: &[Record] = &{
     const N: usize = TABLE_LAYERED.len();
     let mut out = [TABLE_LAYERED[0]; N];
@@ -639,8 +661,10 @@ const TABLE_PROFILE: &[Record] = &{
             swapped += 1;
             #[cfg(feature = "wake-latency")]
             let swap = WAKE_LATENCY;
-            #[cfg(not(feature = "wake-latency"))]
+            #[cfg(all(not(feature = "wake-latency"), not(feature = "obj-watch")))]
             let swap = PC_CAPTURE;
+            #[cfg(feature = "obj-watch")]
+            let swap = OBJ_WATCH;
             swap
         } else {
             TABLE_LAYERED[at]
@@ -653,15 +677,24 @@ const TABLE_PROFILE: &[Record] = &{
 
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
 /// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
-#[cfg(not(any(feature = "pc-capture", feature = "wake-latency", feature = "aws-otel")))]
+#[cfg(not(any(
+    feature = "pc-capture",
+    feature = "wake-latency",
+    feature = "obj-watch",
+    feature = "aws-otel"
+)))]
 pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
     TABLE_LAYERED
 } else {
     TABLE_PLAIN
 };
 
-/// The table of the image of the profile (feature `pc-capture`).
-#[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
+/// The table of the images of the profile, of the wake-up latency and of the counters of `OBJ`.
+#[cfg(any(
+    feature = "pc-capture",
+    feature = "wake-latency",
+    feature = "obj-watch"
+))]
 pub const TABLE: &[Record] = TABLE_PROFILE;
 
 /// The table of the debug image (`cargo xtask aws image --otel`): the table with the layer
@@ -700,7 +733,14 @@ const fn with_traced<const N: usize>(table: &[Record]) -> [Record; N] {
 }
 
 /// The table of the shell on EC2 without the layer service.
-#[cfg(any(not(any(feature = "pc-capture", feature = "wake-latency")), test))]
+#[cfg(any(
+    not(any(
+        feature = "pc-capture",
+        feature = "wake-latency",
+        feature = "obj-watch"
+    )),
+    test
+))]
 const TABLE_PLAIN: &[Record] = &[
     CONSOLE,
     named(DIALOG, "ramfs"),
@@ -721,7 +761,7 @@ const TABLE_PLAIN: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
     POWER,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 const DATAKEY_LAYERED: Record = Record {
@@ -751,7 +791,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
     POWER,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The table of the VPN image on EC2 (feature `table-aws-vpn`, `cargo xtask aws image --kind vpn`):
@@ -763,7 +803,7 @@ pub const VPN_TABLE: &[Record] = &[
     CONSOLE,
     super::ramfs::RAM_LEGACY,
     ENTROPY,
-    NET,
+    super::net::vpn_netd(NET),
     super::net::WGD,
     POWER,
 ];
@@ -798,7 +838,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The table above with the layer service after the data file service.
@@ -819,7 +859,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
-    super::net::CWRELAY,
+    super::net::CWRELAY_DATA,
 ];
 
 /// The pages of RAM of a t4g.small: 2 GiB.
@@ -1042,6 +1082,23 @@ mod tests {
         }
     }
 
+    /// The image of the counters of `OBJ`: the table with the layer service holds the checks of a
+    /// table with the program in the place of the power button's service, on CPU 0 above the
+    /// network service.
+    #[cfg(feature = "obj-watch")]
+    #[test]
+    fn the_obj_watch_table_holds_the_checks_with_the_watcher_above_the_network() {
+        if let Err(e) = crate::table::check(TABLE) {
+            panic!("{e}");
+        }
+        assert_eq!(TABLE.len(), TABLE_LAYERED.len());
+        assert!(TABLE.iter().all(|r| r.name != crate::table::POWER_SERVICE));
+        let watch = TABLE.iter().find(|r| r.name == "obj-watch").unwrap();
+        assert!(watch.log);
+        assert_eq!(watch.cpus, 0b0001);
+        assert!(watch.priority > NET.priority && watch.ceiling >= watch.priority);
+    }
+
     /// The level of the reporter (#1301): above the programs (the ceiling of a program's thread
     /// is below 32), its threads without a budget among them, and once its budget is spent at the
     /// floor.
@@ -1072,10 +1129,14 @@ mod tests {
             assert!(r.quiesce.is_empty() && r.start.is_empty() && r.release.is_empty());
             assert_eq!(r.budgets.len(), 1);
             assert_eq!(r.budgets[0].name, "serve");
+            // `datafs` for STATS alone: the session has no mark of the volume's superuser.
             assert_eq!(
                 r.connects,
-                ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
+                [
+                    "ramfs", "tty", "pipe", "clock", "posix", "entropy", "net", "datafs"
+                ]
             );
+            assert_eq!(crate::table::data_mark(r, b"datafs"), None);
             assert_eq!((r.priority, r.ceiling), (32, 33));
             assert_eq!(r.quota, 2048 * PAGE);
             assert_eq!(r.restart, Restart::Never);
@@ -1551,14 +1612,14 @@ mod tests {
     }
 
     #[test]
-    fn only_datakey_connects_to_datafs_on_both_tables() {
+    fn only_datakey_and_the_reporter_connect_to_datafs_on_both_tables() {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let clients: Vec<&str> = table
                 .iter()
                 .filter(|r| r.connects.contains(&"datafs"))
                 .map(|r| r.name)
                 .collect();
-            assert!(clients.is_empty() || clients == ["datakey"], "{clients:?}");
+            assert_eq!(clients, ["datakey", "cwrelay"]);
             // The launcher is the POSIX launcher: it only waits for the key service.
             let launcher = table.iter().find(|r| r.name == "busybox-probe").unwrap();
             assert!(!launcher.connects.contains(&"datafs"));

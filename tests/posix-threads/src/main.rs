@@ -48,6 +48,9 @@ mod entry_calls;
 #[cfg(not(feature = "cancel-input"))]
 mod futex;
 #[cfg(not(feature = "cancel-input"))]
+#[path = "gap.rs"]
+mod gap;
+#[cfg(not(feature = "cancel-input"))]
 mod guard;
 #[cfg(not(feature = "cancel-input"))]
 mod heap_lock;
@@ -271,7 +274,9 @@ unsafe extern "C" fn last_thread(_: *mut c_void) -> *mut c_void {
     let mut value = ptr::null_mut();
     let passed = unsafe { ffi::pthread_join(MAIN.load(Ordering::Acquire), &mut value) } == 0
         && value as usize == VALUE;
-    if !passed || !specific::main_completed() {
+    // The destructors of main's keys are those of a round of the second boot.
+    let destroyed = cfg!(feature = "rounds-first") || specific::main_completed();
+    if !passed || !destroyed {
         sys::process_exit(70);
     }
     // Files and allocation owners stay usable after main has ended.
@@ -612,33 +617,37 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
     }
     rt::println!("posix-thread-probe: live join interruption retries without EINTR");
 
-    if !tcb::run()
-        || !futex::run()
-        || !relink::run()
-        || !blocks::run()
-        || !heap_lock::run()
-        || !long::run(parent)
-        || !clocks::run(clocks)
-        || !capacity::run()
-        || !guard::run()
-        || !specific::run()
-        || !once::run()
-        || !statstorm::run()
-        || !mutex::run()
-        || !timed::run()
-        || !sleep::run()
-        || !upcall::run()
-        || !borrow_guards::run()
-        || !reentry::run()
-        || !signal_preparation::run()
-        || !signals::run()
-        || !signal_context::run()
-        || !native_jump::run()
-        || !entry_calls::run()
-        || !kill_collect::run()
-        || !table_hold::run()
-        || !signal_wait::run()
-        || !cancellation::run()
+    // The rounds of the first boot and of the second (features `rounds-first` and `rounds-rest`).
+    if !cfg!(feature = "rounds-rest") && (!tcb::run() || !futex::run()) {
+        return false;
+    }
+    if !cfg!(feature = "rounds-first")
+        && (!relink::run()
+            || !gap::run()
+            || !blocks::run()
+            || !heap_lock::run()
+            || !long::run(parent)
+            || !clocks::run(clocks)
+            || !capacity::run()
+            || !guard::run()
+            || !specific::run()
+            || !once::run()
+            || !statstorm::run()
+            || !mutex::run()
+            || !timed::run()
+            || !sleep::run()
+            || !upcall::run()
+            || !borrow_guards::run()
+            || !reentry::run()
+            || !signal_preparation::run()
+            || !signals::run()
+            || !signal_context::run()
+            || !native_jump::run()
+            || !entry_calls::run()
+            || !kill_collect::run()
+            || !table_hold::run()
+            || !signal_wait::run()
+            || !cancellation::run())
     {
         return false;
     }

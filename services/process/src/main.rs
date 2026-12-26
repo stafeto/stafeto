@@ -58,6 +58,8 @@ use rt::{
     sys,
 };
 mod adopt;
+#[cfg(feature = "debug")]
+mod attach;
 mod calendar;
 mod ends;
 mod generations;
@@ -495,6 +497,9 @@ struct Processes {
     /// How many starts of a child were refused, by reason (`REFUSED_*`),
     /// for the Pool probe.
     refused: [u64; proto_process::REFUSALS],
+    /// The debug sessions callers hold (attach.rs).
+    #[cfg(feature = "debug")]
+    debug: posix_process_service::debug::Sessions,
 }
 impl Processes {
     /// What `new` makes, in place in zeroed memory: the records of the
@@ -519,6 +524,12 @@ impl Processes {
             rt::bss::fill_none(addr_of_mut!((*at).later));
             rt::bss::fill_none(addr_of_mut!((*at).tty_walks));
             addr_of_mut!((*at).orphan_walk).write(None);
+            // All zeros read as `Some` here (the niche of `Option` lies in
+            // the layout): the assignment of `main` would drop that value and
+            // close the handle 0.
+            addr_of_mut!((*at).loader).write(None);
+            #[cfg(feature = "debug")]
+            addr_of_mut!((*at).debug).write(posix_process_service::debug::Sessions::new());
             addr_of_mut!((*at).creating).write(None);
             addr_of_mut!((*at).rejoin).write(Rejoin::new());
             Shares::initialize_at(addr_of_mut!((*at).shares));
@@ -928,7 +939,7 @@ impl Processes {
         };
         // A mask of 0 is the service's own: every CPU it may use.
         let cpus = if create.cpus == 0 {
-            sys::cpu_info(0).map_or(1, |info| info.allowed as u8)
+            sys::cpu_info(0).map_or(1, |info| info.allowed)
         } else {
             create.cpus
         };
@@ -4033,7 +4044,8 @@ impl Processes {
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since
-    /// it may not have run enough to show in that time yet.
+    /// it may not have run enough to show in that time yet. Before that
+    /// comes the count of the image's siblings on the CPU (`Records::kin`).
     fn place(&mut self, child: usize, parent: usize) -> u8 {
         let Ok(info) = sys::cpu_info(0) else {
             return 0;
@@ -4047,10 +4059,7 @@ impl Processes {
         let page = self.pages.page(child).map_or(0, |page| {
             page.cpus.load(core::sync::atomic::Ordering::Acquire)
         });
-        let record = self
-            .records
-            .get(child)
-            .map_or(0, |record| u64::from(record.cpus));
+        let record = self.records.get(child).map_or(0, |record| record.cpus);
         let allowed = placing::allowed_cpus(page, record);
         let now = Self::timer_now();
         if self.window_at == 0 || now.saturating_sub(self.window_at) >= LOAD_WINDOW_NS {
@@ -4063,8 +4072,11 @@ impl Processes {
             load: &self.window_load,
             issued: [&self.window_issued[0], &self.window_issued[1]],
             parent,
+            // The siblings of the image, by the parent of its record: for
+            // an exec the argument `parent` is the process itself.
+            kin: self.records.kin(child),
         };
-        // Among the least busy, the first after the CPU of the last
+        // Among equals, the first after the CPU of the last
         // placement: images made one after the other, before any of them
         // has run to show in the time, still go to different CPUs.
         let cpu = placing::choose(cpus, allowed, usize::from(self.placed_last), &crowd) as u8;
@@ -4158,10 +4170,7 @@ impl Processes {
             Work::Thread => {
                 let thread = image.thread(process, making.level, cpu)?;
                 let started = sys::thread_start(&thread);
-                if let Some(record) = self.records.get_mut(child) {
-                    record.cpu = cpu;
-                    record.placed = true;
-                }
+                self.records.set_cpu(child, cpu);
                 let place = self.loaders.get_mut(slot).ok_or(abi::Error::BadState)?;
                 place.held.thread = Some(thread);
                 place.stage = Stage::Booting;
@@ -4259,7 +4268,7 @@ impl Processes {
                                 self.pages.page(i).map_or(0, |page| {
                                     page.cpus.load(core::sync::atomic::Ordering::Acquire)
                                 }),
-                                u64::from(record.cpus),
+                                record.cpus,
                             ),
                             nice: i32::from(record.nice),
                             ticks: record
@@ -4651,6 +4660,9 @@ impl Processes {
         if exec {
             self.abort_load(index, Status::from_code(proto_process::AGAIN));
         }
+        if let Some(record) = self.records.get_mut(index) {
+            record.stop_at_image = false;
+        }
         Answer::Status(Status::Ok)
     }
 
@@ -4938,7 +4950,19 @@ impl Processes {
         #[cfg(not(feature = "image-probe"))]
         self.loaders.free(child);
         self.generations.invalidate(child);
+        #[cfg(feature = "debug")]
+        let reported = self.records.get(child).is_some_and(|r| r.deferred_stop);
         self.apply_deferred_stop(child);
+        #[cfg(feature = "debug")]
+        match posix_process_service::debug::at_image(&mut self.records, child, reported) {
+            posix_process_service::debug::AtImage::Stop => {
+                self.stop_process(child, proto_process::SIGSTOP)
+            }
+            posix_process_service::debug::AtImage::Report(signal) => {
+                self.child_report(child, Some(signal))
+            }
+            posix_process_service::debug::AtImage::Nothing => {}
+        }
         Answer::Reply(handles)
     }
 
@@ -5302,6 +5326,25 @@ impl Service<0> for Processes {
         }
         if method == Method::TakeRoot as u16 {
             return self.take_root(r);
+        }
+        if method == Method::StopAtImage as u16 {
+            #[cfg(feature = "debug")]
+            {
+                if r.body().finish().is_err() || !r.handles.is_empty() {
+                    return Answer::Status(Status::BadSize);
+                }
+                let record = self.records.get_mut(index).expect("the requester");
+                record.stop_at_image = true;
+                return Answer::Status(Status::Ok);
+            }
+            #[cfg(not(feature = "debug"))]
+            return refuse(proto_process::INVALID);
+        }
+        if method == Method::Debug as u16 {
+            #[cfg(feature = "debug")]
+            return self.debug(index, r);
+            #[cfg(not(feature = "debug"))]
+            return refuse(proto_process::INVALID);
         }
         if !r.handles.is_empty() {
             return Answer::Status(Status::BadSize);

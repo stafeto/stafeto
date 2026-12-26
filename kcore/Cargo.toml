@@ -43,6 +43,8 @@ break-model-skip = []
 break-model-early-ring = []
 break-model-full = []
 break-model-repost = []
+# A walk over a set of CPUs drops the highest one.
+break-cpu-top-bit = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []
@@ -106,6 +108,8 @@ break-levels-drop-held = []
 break-levels-stale-top = []
 # A deadline held beside the levels stays after it came.
 break-levels-keep-held = []
+# The walk of the mappings for one page leaves the fourth place of each turn out.
+break-maps-page-turn = []
 # Deliberate breaks of the time budget, for the host tests and the probe that
 # must catch them (xtask budget-breaks): a replenishment that never applies, a
 # period that comes back too soon, chunks that merge whatever their times, an
@@ -136,6 +140,9 @@ break-budget-overrun-silent = []
 break-budget-blocked-no-event = []
 # A debt replaces a smaller usage: of two debts of one wait one is lost.
 break-budget-lose-debt = []
+# What a usage holds above two budgets moves the head alone, in ticks: a long
+# debt is mostly forgiven.
+break-budget-forgive-debt = []
 # A wake takes the due entry of a budget out of the heap, as it did before #1325.
 break-budget-wake-removes = []
 break-fire-lift-weight = []
@@ -144,6 +151,8 @@ break-fire-lift-weight = []
 break-stint-visit = []
 break-budget-unbind-keeps = []
 break-budget-unbind-no-charge = []
+break-unboost-keeps-client = []
+break-review-keeps-loan = []
 break-budget-unbind-keeps-event = []
 break-budget-exit-no-charge = []
 break-budget-exit-forgets = []

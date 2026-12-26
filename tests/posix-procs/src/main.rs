@@ -94,6 +94,40 @@ extern "C" fn arm_exec_signal(site: u32) {
 }
 #[cfg(feature = "names-probe")]
 #[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_deferred_request() {
+    posix_abi::signals::arm_deferred_request();
+}
+/// The hooks of the role forkstop (procs.c).
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_block() -> usize {
+    posix_abi::signals::probe_block()
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_stop_window(block: usize, hook: extern "C" fn()) {
+    posix_abi::signals::arm_stop_window(block, hook);
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_hold_actions(held: &core::sync::atomic::AtomicU32, us: u64) {
+    posix_abi::signals::probe_hold_actions_for(held, us.saturating_mul(1000));
+}
+
+/// The hooks of the role forklock (procs.c).
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_late_reply() {
+    posix_abi::probe_late_reply();
+}
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_probe_take_late_reply() {
+    posix_abi::probe_take_late_reply();
+}
+
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
 extern "C" fn exec_watermark() -> u64 {
     use core::sync::atomic::Ordering::Relaxed;
     use posix_abi::mmap::exec_watermark::{DEPTH, ENTRIES};

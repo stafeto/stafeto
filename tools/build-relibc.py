@@ -277,7 +277,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # Two static TLS templates for a dynamic program with its own PT_TLS, the mark
 # __stafeto_static_tls_two and the TLS modules of dl_iterate_phdr (#1080); branch loader-tls.
 # The two lines merged; tagged pin-c43353cc.
-COMMIT = "c43353ccbf4c4e272b5ee2f519b22ec177c7071d"
+# sem_post on a named semaphore takes no lock (#1217); tagged pin-c11ff7b1.
+# No thread in the section of the table of threads waits for a lock of a thread outside one (#1421);
+# tagged pin-8a250db1.
+COMMIT = "8a250db192cdae373f2dd54594bfddb3951a757b"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
@@ -330,12 +333,13 @@ def output(*args, cwd=None, env=None) -> str:
 
 def clean_env() -> dict:
     """The environment without what the cargo that runs xtask set: the
-    workspace's toolchain and flags must not reach relibc's build."""
+    workspace's toolchain and flags must not reach relibc's build. `CARGO_PROFILE_*` goes too:
+    the stamp does not see it, so relibc comes from the profile of its source tree alone."""
     env = dict(os.environ)
     for name in list(env):
         if name in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTDOC", "RUSTFLAGS",
                     "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR",
-                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith("CARGO_PKG_"):
+                    "CARGO_MAKEFLAGS", "CARGO_BUILD_TARGET") or name.startswith(("CARGO_PKG_", "CARGO_PROFILE_")):
             del env[name]
     return env
 
@@ -438,7 +442,7 @@ def config(env: dict) -> str:
             f" headers={HEADER_POLICY} own={own_headers_digest()} {clang}\n")
 
 
-def build(env: dict) -> None:
+def build_env(env: dict) -> dict:
     rustflags, cflags = remap(env)
     env = dict(env)
     env.update({
@@ -448,8 +452,12 @@ def build(env: dict) -> None:
         "AR_aarch64_unknown_linux_gnu": str(llvm("llvm-ar")),
         "CFLAGS_aarch64_unknown_linux_gnu": cflags,
     })
-    library = WORK / "librelibc.a"
-    feature_args = ["--features", FEATURES] if FEATURES else []
+    return env
+
+
+def build_crate(env: dict, features: str, library: Path) -> None:
+    """relibc's crate as `library`, its symbols ready to link."""
+    feature_args = ["--features", features] if features else []
     run("cargo", f"+{TOOLCHAIN}", "rustc", "--frozen", "--offline", "--release", "--target",
         TARGET, f"-Zbuild-std={BUILD_STD}", *feature_args, "--lib", "--", "--emit",
         f"link={library}",
@@ -457,10 +465,24 @@ def build(env: dict) -> None:
     # relibc's Rust symbols get its prefix and its copies of core's math
     # go, so that it links with the Rust of a stafeto program (relibc's
     # Makefile does the same).
-    env.update({"NM": str(llvm("llvm-nm")), "OBJCOPY": str(llvm("llvm-objcopy"))})
+    env = dict(env, NM=str(llvm("llvm-nm")), OBJCOPY=str(llvm("llvm-objcopy")))
     run("bash", SOURCE / "renamesyms.sh", library, BUILD / TARGET / "release" / "deps",
         cwd=SOURCE, env=env)
     run("bash", SOURCE / "stripcore.sh", library, cwd=SOURCE, env=env)
+
+
+def merge(env: dict, merged: Path, library: Path, math_library: Path) -> None:
+    """Match relibc's archive merge after processing only the Rust symbols."""
+    mri = f"create {merged}\naddlib {library}\naddlib {math_library}\nsave\nend\n"
+    subprocess.run([str(llvm("llvm-ar")), "-M"], input=mri, text=True,
+                   env=env, check=True)
+
+
+def build(env: dict) -> None:
+    cflags = remap(env)[1]
+    env = build_env(env)
+    library = WORK / "librelibc.a"
+    build_crate(env, FEATURES, library)
     math = BUILD / "openlibm"
     shutil.rmtree(math, ignore_errors=True)
     shutil.copytree(SOURCE / "openlibm", math)
@@ -473,11 +495,7 @@ def build(env: dict) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     math_library = math / "libopenlibm.a"
     shutil.copyfile(math_library, destination / "libm.a")
-    # Match relibc's archive merge after processing only the Rust symbols.
-    merged = destination / "libc.a"
-    mri = f"create {merged}\naddlib {library}\naddlib {math_library}\nsave\nend\n"
-    subprocess.run([str(llvm("llvm-ar")), "-M"], input=mri, text=True,
-                   env=env, check=True)
+    merge(env, destination / "libc.a", library, math_library)
     notices = SYSROOT / "share" / "licenses" / "openlibm"
     notices.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SOURCE / "openlibm" / "LICENSE.md", notices / "LICENSE.md")
@@ -507,6 +525,36 @@ def headers(env: dict, generator: Path) -> None:
                         "--config=/dev/stdin", "--output", str(out)],
                        input=config_text + defaults, cwd=SOURCE, env=env, check=True,
                        text=True)
+
+
+# The features of the variant of libc.a that the probes link (WORK/probe): the
+# hooks of the probes, which no shipped library exports.
+PROBE_FEATURES = "probe-sem-locked"
+
+
+def probe_library() -> None:
+    """relibc's crate built a second time with PROBE_FEATURES, after main(),
+    whose dependencies and openlibm it reuses. STAFETO_RELIBC_PROBE_BREAK
+    adds a deliberate break of a local clone to this variant alone."""
+    env = clean_env()
+    toolchain(env, False)
+    features = PROBE_FEATURES
+    broken = LOCAL and os.environ.get("STAFETO_RELIBC_PROBE_BREAK")
+    if broken:
+        features += f",{broken}"
+    work = WORK / "probe"
+    stamp = work / "stamp"
+    wanted = f"{features} {config(env)}"
+    if (work / "libc.a").exists() and stamp.exists() and stamp.read_text() == wanted:
+        return
+    work.mkdir(parents=True, exist_ok=True)
+    stamp.unlink(missing_ok=True)
+    env = build_env(env)
+    library = work / "librelibc.a"
+    build_crate(env, features, library)
+    merge(env, work / "libc.a", library, BUILD / "openlibm" / "libopenlibm.a")
+    stamp.write_text(wanted)
+    print(f"relibc probe variant ready: {work}")
 
 
 def from_archive(archive: Path) -> None:
@@ -565,5 +613,6 @@ if __name__ == "__main__":
             from_archive(args.source_archive)
         else:
             main()
+            probe_library()
     except subprocess.CalledProcessError as error:
         sys.exit(f"build-relibc: {error}")

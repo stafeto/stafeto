@@ -894,6 +894,41 @@ pub const NET_RELAY_TRACED_TABLE: &[Record] = &[
     CWRELAY,
 ];
 
+/// The reporter of a table with the data file service: it asks for STATS (#1274) on a session
+/// straight from init, which carries no mark (`table::data_mark`).
+pub const CWRELAY_DATA: Record = Record {
+    connects: &[
+        "ramfs",
+        "tty",
+        "pipe",
+        "clock",
+        "posix",
+        "entropy",
+        NET_SERVICE,
+        "datafs",
+    ],
+    ..CWRELAY
+};
+
+/// `NET_RELAY_TABLE` with the data volume on the Virtio disk and its file service
+/// (`cargo xtask net-cwrelay`, the figures of the system).
+pub const NET_RELAY_DATA_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    RELAY_PROBE,
+    super::pkg::BLK_DATADISK,
+    super::pkg::DATAFS_CLOCKED,
+    CWRELAY_DATA,
+];
+
 /// The image of the shell with the network service and the CloudWatch reporter after the
 /// launcher's records (`cargo xtask net-cwrelay`): the table of `NET_TABLE`, the stand-in for `traced` and `CWRELAY`.
 pub const NET_RELAY_TABLE: &[Record] = &[
@@ -1033,9 +1068,9 @@ pub const NET_VZ2_TABLE: &[Record] = &[
 /// preemption of a service by others belongs to the analysis of response
 /// time). The image runs on two CPUs. The measurement does not use it: under
 /// -icount the counter holds the instructions of all the CPUs.
-const OTHERS_CPUS: u8 = 0b0010;
+const OTHERS_CPUS: u64 = 0b0010;
 
-const fn on(r: Record, cpus: u8) -> Record {
+const fn on(r: Record, cpus: u64) -> Record {
     Record { cpus, ..r }
 }
 
@@ -1070,11 +1105,20 @@ pub const NET_PROBE_TABLE: &[Record] = if cfg!(feature = "net-passes") {
     ]
 };
 
-/// The probe of the flood runs on one CPU: its budgets stand on CPU 0 (feature `vpn-one-cpu`).
-#[cfg(feature = "vpn-one-cpu")]
-const WGD_CPU: u8 = 0;
-#[cfg(not(feature = "vpn-one-cpu"))]
-const WGD_CPU: u8 = 1;
+const VPN_NETD_BUDGETS: &[Budget] = &[
+    Budget::of("switch", levels::NETD_SWITCH_VPN.budget()),
+    Budget::of("stack0", levels::NETD_STACK0_VPN.budget()),
+];
+
+/// The network service of the VPN image: the image runs on one CPU, so the service has one
+/// instance there, with the rows `netd-switch-vpn` and `netd-stack0-vpn`.
+pub const fn vpn_netd(netd: Record) -> Record {
+    Record {
+        budgets: VPN_NETD_BUDGETS,
+        cpus: 0b0001,
+        ..netd
+    }
+}
 
 pub const WGD: Record = Record {
     name: "wgd",
@@ -1089,22 +1133,10 @@ pub const WGD: Record = Record {
     handle_limit: 64,
     connects: &[NET_SERVICE, "entropy"],
     restart: Restart::Always,
-    cpus: 1 << WGD_CPU,
+    cpus: 0b0001,
     budgets: &[
-        Budget::of(
-            "data",
-            levels::Budget {
-                cpu: WGD_CPU,
-                ..levels::WGD_DATA.budget()
-            },
-        ),
-        Budget::of(
-            "shake",
-            levels::Budget {
-                cpu: WGD_CPU,
-                ..levels::WGD_SHAKE.budget()
-            },
-        ),
+        Budget::of("data", levels::WGD_DATA.budget()),
+        Budget::of("shake", levels::WGD_SHAKE.budget()),
     ],
     ..PROBE
 };
@@ -1113,7 +1145,7 @@ pub const VPN_TABLE: &[Record] = &[
     super::ramfs::RAM_LEGACY,
     super::entropy::RNG,
     super::entropy::ENTROPY,
-    NETD,
+    vpn_netd(NETD),
     WGD,
 ];
 

@@ -79,6 +79,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: 40",
     ),
     (
+        "init/break-status-write",
+        "status::tests::the_reader_of_the_status_page_may_only_read_it",
+        "the reader may only read",
+    ),
+    (
         "init/break-mirror-write",
         "mirror::tests::the_reader_of_the_console_mirror_may_only_read_it",
         "the reader may only read",

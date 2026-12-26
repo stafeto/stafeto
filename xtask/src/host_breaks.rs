@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 68] = [
     (
         "pci",
         "break-measure-console",
@@ -56,6 +56,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
         "break-doorbell-window",
         "tests::data::a_doorbell_outside_the_window_is_refused_with_a_line",
         "the pair came up with a doorbell outside the window",
+    ),
+    (
+        "ena",
+        "break-cq-no-fallback",
+        "tests::data::a_refused_polling_queue_of_sending_is_asked_for_with_interrupts",
+        "the pair did not come up",
+    ),
+    (
+        "ena",
+        "break-cq-interrupt-first",
+        "tests::data::a_device_that_takes_the_polling_queue_is_asked_once_for_each",
+        "assertion `left == right` failed",
     ),
     (
         "init",
@@ -383,6 +395,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
     ),
     (
         "netd",
+        "break-conn-scan-whole",
+        "census::tests::a_step_looks_at_one_portion",
+        "a step looked at",
+    ),
+    (
+        "netd",
         "break-net-bytes-consumer",
         "routed::tests::a_frame_of_a_consumer_goes_out_on_its_account_and_the_account_closes",
         "assertion `left == right` failed",
@@ -399,6 +417,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
         "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
         "fails under break-smmu-ignore",
     ),
+    (
+        "proto-init",
+        "break-cwrelay-pause",
+        "relay::tests::the_pauses_before_the_next_try_for_the_user_data",
+        "assertion `left == right` failed",
+    ),
 ];
 
 pub(crate) fn ena_breaks() -> Result<(), String> {
@@ -410,6 +434,7 @@ pub(crate) fn ena_breaks() -> Result<(), String> {
         "virtio-net",
         "firmware-tree",
         "wgd",
+        "proto-init",
     ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
@@ -487,7 +512,7 @@ pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 42] = [
+pub(crate) const DATAFS_BREAKS: [HostBreak; 44] = [
     (
         "break-datafs-sync",
         "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
@@ -698,6 +723,16 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 42] = [
         "tests_copy::the_copy_of_the_target_is_exact_at_every_length_and_alignment",
         "from 0 to 0 n 1",
     ),
+    (
+        "break-datafs-stats-writes",
+        "tally::tests::the_tally_counts_the_disk_and_splits_the_space",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-iostats-walk",
+        "admit::tests::the_figures_of_the_volume_wait_for_no_job",
+        "assertion failed: answers_at_once(Method::Stats)",
+    ),
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
@@ -758,6 +793,45 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     for words in datafs_test_runs() {
         run_cmd(cargo().args(&words))?;
     }
+    datafs_caught(chosen)
+}
+
+/// The breaks of `lib/datafs` of each job `deep datafs-N`, as places in `DATAFS_BREAKS`: the
+/// job with no host test of its own takes the most.
+pub(crate) const DATAFS_DEEP_BREAKS: [std::ops::Range<usize>; 3] =
+    [0..6, 6..21, 21..DATAFS_BREAKS.len()];
+
+/// The host tests of one job `deep datafs-N` (`part` 0, 1 or 2): together they are the two runs
+/// of `datafs_test_runs`, so that the three jobs end near each other. The first has the heavy
+/// test that walks a whole disk, which takes the most time of them and runs its cases side by
+/// side; the second every other test, and the third none.
+pub(crate) fn datafs_deep_runs(part: usize) -> Vec<Vec<String>> {
+    let [rest, mut heavy] = datafs_test_runs();
+    let walk = DATAFS_HEAVY_TESTS[0];
+    match part {
+        0 => {
+            heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
+            vec![heavy]
+        }
+        1 => {
+            heavy.retain(|a| a != walk);
+            vec![rest, heavy]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// One job of `deep`: its host tests of `lib/datafs` pass with no break, then each break named
+/// fails its test.
+pub(crate) fn datafs_deep(part: usize) -> Result<(), String> {
+    let chosen = DATAFS_BREAKS[DATAFS_DEEP_BREAKS[part].clone()].to_vec();
+    for words in datafs_deep_runs(part) {
+        run_cmd(cargo().args(&words))?;
+    }
+    datafs_caught(chosen)
+}
+
+fn datafs_caught(chosen: Vec<HostBreak>) -> Result<(), String> {
     for (feature, test, words) in chosen {
         let args = ["-p", "datafs", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
@@ -774,6 +848,130 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
         let args = ["-p", "nvme", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
         println!("nvme-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
+
+/// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
+/// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
+/// must fail, words of its failure.
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
+    (
+        "break-debug-any-uid",
+        "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-ancestor",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-group",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-loading",
+        "debug::tests::a_target_between_images_is_asked_again_and_an_ended_one_is_no_process",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-init-started",
+        "debug::tests::a_program_init_started_is_refused_and_its_children_are_not",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-second-session",
+        "debug::tests::one_session_for_a_caller",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-fifth-session",
+        "debug::tests::four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-stop-at-image",
+        "debug::tests::a_marked_image_stands_once_and_an_unmarked_one_never",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-stop-orphan",
+        "debug::tests::a_marked_image_of_an_orphaned_group_runs",
+        "assertion `left == right` failed",
+    ),
+];
+
+/// The breaks of `gdbstub --serial` and of the filter of its line:
+/// (package, feature, the test that must fail).
+const SERIAL_BREAKS: [(&str, &str, &str); 10] = [
+    (
+        "gdbproto",
+        "break-serial-no-barrier",
+        "filter::tests::a_second_copy_after_the_next_command_is_not_its_answer",
+    ),
+    (
+        "gdbproto",
+        "break-serial-resend-at-once",
+        "filter::tests::a_broken_answer_is_asked_for_once_after_a_second",
+    ),
+    (
+        "gdbproto",
+        "break-serial-no-acks",
+        "tests::a_line_that_can_spoil_a_packet_keeps_its_acknowledgements",
+    ),
+    (
+        "gdbstub",
+        "break-serial-idle",
+        "serial::tests::the_limit_counts_only_while_the_program_stands",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-start-runs-on",
+        "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-entry-leaves",
+        "tests::a_program_that_does_not_get_to_its_entry_says_why",
+    ),
+    (
+        "uart",
+        "break-uart-stream-repeats",
+        "output::tests::a_line_of_the_log_writes_no_byte_of_a_stream_twice",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-input-interrupted",
+        "tests::a_hand_over_that_a_signal_broke_off_is_made_again",
+    ),
+    (
+        "gdbstub",
+        "break-gdb-output-late",
+        "tests::the_output_goes_before_the_end",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-output-dropped",
+        "tests::a_detach_leaves_the_output_to_the_stub",
+    ),
+];
+
+pub(crate) fn debug_rule_breaks() -> Result<(), String> {
+    const PACKAGE: &str = "posix-process-service";
+    let mut ok = cargo();
+    ok.args(["test", "--package", PACKAGE, "--lib", "--features", "debug"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in DEBUG_RULE_BREAKS {
+        let args = ["-p", PACKAGE, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
+    }
+    for (package, feature, test) in SERIAL_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, "failed")?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }

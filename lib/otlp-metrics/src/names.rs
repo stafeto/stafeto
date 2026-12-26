@@ -16,6 +16,25 @@ pub const UPTIME: Name = ("system.uptime", "s");
 pub const NETWORK_IO: Name = ("system.network.io", "By");
 pub const NETWORK_PACKETS: Name = ("system.network.packet.count", "{packet}");
 pub const NETWORK_DROPPED: Name = ("system.network.packet.dropped", "{packet}");
+pub const CONNECTION_COUNT: Name = ("system.network.connection.count", "{connection}");
+pub const FLOW_COUNT: Name = ("stafeto.network.flow.count", "{flow}");
+pub const SERVICE_RESTARTS: Name = ("stafeto.service.restarts", "{restart}");
+pub const SERVICE_OVERRUNS: Name = ("stafeto.service.budget.overruns", "{overrun}");
+pub const DISK_IO: Name = ("system.disk.io", "By");
+pub const DISK_OPERATIONS: Name = ("system.disk.operations", "{operation}");
+pub const FILESYSTEM_USAGE: Name = ("system.filesystem.usage", "By");
+/// The name of the data volume's disk.
+pub const DATA_DISK: &str = "datadisk";
+/// The values of `system.filesystem.state`, in the order of `Volume::space`.
+pub const FILESYSTEM_STATES: [&str; 3] = ["used", "free", "reserved"];
+/// The values of `network.connection.state`, in the order of `Connections::states`.
+pub const CONNECTION_STATES: [&str; 5] = [
+    "listen",
+    "established",
+    "syn_received",
+    "close_wait",
+    "time_wait",
+];
 
 /// The counters of the reporter itself, gauges, in the order of `Own`.
 pub const OWN: [&str; 15] = [

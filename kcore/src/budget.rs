@@ -70,10 +70,15 @@
 //! the levels at `low` and below, which the budget does not promise anything.
 //! The time it runs there for a client above `low` is lent: the reply (or the
 //! next receive) gives it to the client's own server (`take_loan`, `owe`), so
-//! that a client with a budget pays for the work it asked for, where the
-//! server has a budget. A client that
-//! is itself a server on loan passes it on along the chain of requests. A
-//! server with no budget runs at its own level, and the kernel's
+//! that a client with a budget pays for the work it asked for, at the rate
+//! of its budget, `c` for each `t`, up to DEBT_PERIODS_MAX periods for one
+//! wait, where the server has a budget. A longer debt costs that many periods,
+//! so a client whose requests take more than about DEBT_PERIODS_MAX `c` of a
+//! server's work can take more than `c / t`. A window holds one request on
+//! top, and the client works at `low` for about `S_srv / c` periods after a
+//! long one.
+//! A client that is itself a server on loan passes it on along the chain of
+//! requests. A server with no budget runs at its own level, and the kernel's
 //! `settle_loan` returns at once for it, so no budget pays its work; the
 //! requests of a client are limited by the client's own budget, so that work
 //! in one period is at most `c / C_send` times `S_srv`, with `C_send` the
@@ -96,6 +101,11 @@ pub struct Replenishment {
 /// The least budget and period and the longest period the kernel accepts, in
 /// nanoseconds: budget_create checks them (spec 11).
 pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
+
+/// The periods one settlement of a debt costs at most (`unblock`). A step of a
+/// service is held to 20,410 ticks, 326 us, which is 13 of the smallest budget
+/// a service has (25 us), so the debt of a step is paid in full.
+pub const DEBT_PERIODS_MAX: u64 = 32;
 
 /// The units of work a section that ends or wakes threads counts more for a
 /// thread whose budget holds an event (`Server::holds_event`), on top
@@ -586,6 +596,25 @@ impl Server {
         // nothing while capacity is left, and a thread that owes nothing and
         // used nothing is left alone.
         if !self.background && self.usage > 0 {
+            // A debt of two budgets or more goes off here in whole budgets,
+            // each of which moves every replenishment a period later: C for
+            // each T, at O(1). `check` alone would forgive it, since the
+            // head's time lies before the wait in which the server ran it up.
+            // One settlement costs DEBT_PERIODS_MAX periods at most, and the
+            // usage above that is dropped: the counter also counts the time
+            // in which a host takes a virtual CPU away, and a long pause of
+            // that kind must not hold a client back for as many periods.
+            if self.usage >= 2 * self.c && !cfg!(feature = "break-budget-forgive-debt") {
+                let whole = (self.usage / self.c - 1).min(DEBT_PERIODS_MAX);
+                self.usage -= whole * self.c;
+                if self.usage >= 2 * self.c {
+                    self.usage = self.c + self.usage % self.c;
+                }
+                let shift = whole.saturating_mul(self.t);
+                for r in &mut self.q[..usize::from(self.len)] {
+                    r.time = r.time.saturating_add(shift);
+                }
+            }
             self.check(now);
         }
         if self.capacity(now) > 0 {
@@ -938,8 +967,8 @@ mod tests {
         assert_eq!(s.usage(), 58);
         s.unblock(5);
         assert!(s.background());
-        assert_eq!(s.queue()[0].time, 240);
-        assert_eq!(s.event_change(), Some(Some(240)));
+        assert_eq!(s.queue()[0].time, 600);
+        assert_eq!(s.event_change(), Some(Some(600)));
         assert_eq!(s.sum(), 10);
         assert_eq!(s.overruns(), 1);
         // One charge of the sum comes to the same budget.
@@ -947,6 +976,72 @@ mod tests {
         once.owe(58, false);
         once.unblock(5);
         assert_eq!(once.queue(), s.queue());
+    }
+
+    /// A client that sends long requests to a server on loan: over a long
+    /// run its own work and the work lent to it take C / T, and one request
+    /// on top at most.
+    #[test]
+    fn a_long_loan_is_paid_at_the_rate_of_the_budget() {
+        let (c, t) = (10, 100);
+        for d in [5 * c, 25 * c] {
+            let mut s = Server::new(c, t, 1, 0);
+            s.run(0);
+            let (mut now, mut taken) = (0u64, 0u64);
+            while now < 2_000_000 {
+                if s.background() {
+                    now = now.max(s.queue()[0].time);
+                    s.replenish(now);
+                    s.event_change();
+                    continue;
+                }
+                s.run(now);
+                now += 1;
+                s.stop(now, true, false);
+                taken += 1;
+                if !s.background() {
+                    now += d;
+                    taken += d;
+                    s.owe(d, false);
+                    s.unblock(now);
+                }
+                s.event_change();
+            }
+            assert!(
+                taken <= now * c / t + d + 2 * c,
+                "requests of {d}: {taken} of {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_debt_beyond_the_limit_costs_the_limit_in_periods() {
+        let (c, t) = (10, 100);
+        let mut s = Server::new(c, t, 1, 0);
+        s.run(0);
+        s.stop(1, true, false);
+        s.owe(500 * c, false);
+        s.unblock(1);
+        assert!(s.background());
+        let time = s.queue()[0].time;
+        assert!(
+            (DEBT_PERIODS_MAX * t..=(DEBT_PERIODS_MAX + 2) * t).contains(&time),
+            "the next replenishment at {time}"
+        );
+    }
+
+    /// An overrun of the thread's own stays where `check` puts it: the limit
+    /// and the whole periods are for debts.
+    #[test]
+    fn an_own_overrun_is_back_within_two_periods() {
+        let (c, t) = (10, 100);
+        let mut s = Server::new(c, t, 1, 0);
+        s.unblock(0);
+        s.run(0);
+        s.stop(125 * c, false, false);
+        assert!(s.background());
+        let time = s.queue()[0].time;
+        assert!(time <= 125 * c + 2 * t, "the next replenishment at {time}");
     }
 
     /// Xorshift: the same numbers on every run.

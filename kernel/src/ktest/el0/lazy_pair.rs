@@ -18,8 +18,9 @@
 //!   restored maps it.
 //!
 //! A sweep of rounds that misses an order is repeated on fresh pages (at most `SWEEPS` sweeps
-//! and 5 s), so that a loaded machine that misses an order by chance gets more tries before the
-//! test fails.
+//! and 5 s). The next sweep waits four times as long on the side whose late arrival is the missing
+//! order (`widen`), so that the offsets find their range on a machine where one of the two
+//! steps takes far longer than the other.
 //!
 //! TLB maintenance is not covered: the touches call `lazy_fault` in the kernel, and the judge
 //! reads descriptors only, so a stale TLB entry after the unmap would go unseen.
@@ -95,6 +96,8 @@ const MAX_ROUNDS: usize = 512;
 /// (`skew`).
 const UNIT: u64 = 16;
 const SPAN: u64 = 256;
+/// The most `STRETCH` grows to.
+const MAX_STRETCH: u64 = 256;
 /// The words of the shared page: the failure code, the round each side reached, the waits of the
 /// unmapper and its results (the program reads the same places).
 const FAILURE: usize = 1;
@@ -112,6 +115,8 @@ static SEEN: [[AtomicU8; MAX_ROUNDS]; 2] = [const { [const { AtomicU8::new(0) };
 static WON: [AtomicU64; MAX_ROUNDS / 64] = [const { AtomicU64::new(0) }; MAX_ROUNDS / 64];
 /// The kind, rounds and the chunk of the running test, for the calls of the CPUs and the reference.
 static KIND: AtomicU8 = AtomicU8::new(0);
+/// How many times the offsets of each role are stretched (`widen`).
+static STRETCH: [AtomicU64; 2] = [const { AtomicU64::new(1) }; 2];
 /// The rounds of a sweep.
 static CHUNK_ROUNDS: AtomicU64 = AtomicU64::new(0);
 static ROUNDS: AtomicU64 = AtomicU64::new(0);
@@ -149,7 +154,7 @@ fn wait_turns(role: usize, r: usize) -> u64 {
     } else {
         1
     };
-    steps as u64 * UNIT * scale
+    steps as u64 * UNIT * scale * STRETCH[role].load(Relaxed)
 }
 
 /// The page round `r` acts on: its own page, or one of the pages its mem_unmap takes, at an
@@ -188,6 +193,24 @@ fn tally(kind: Kind, rounds: usize) -> [usize; 3] {
 fn complete(kind: Kind, rounds: usize) -> bool {
     let n = tally(kind, rounds);
     n[0] > 0 && n[1] > 0 && (kind != Kind::Unmap || n[2] > 0)
+}
+
+/// An order is missing after `rounds` rounds: the side that has to come late for it waits
+/// four times as long from here on. An unmap that met no busy entry alone moves nothing: that order
+/// lies between the other two, which the same offsets reach.
+fn widen(kind: Kind, rounds: usize) {
+    let n = tally(kind, rounds);
+    let late: [bool; 2] = match kind {
+        // Role 0 placed the frame first: role 1 came late. And the other way.
+        Kind::Same | Kind::Place => [n[1] == 0, n[0] == 0],
+        // The touch after the unmap: role 0 late. The touch before the cut: the unmapper late.
+        Kind::Unmap => [n[2] == 0, n[0] == 0],
+    };
+    for (stretch, late) in STRETCH.iter().zip(late) {
+        if late {
+            stretch.store((stretch.load(Relaxed) * 4).min(MAX_STRETCH), Relaxed);
+        }
+    }
 }
 
 fn spin(turns: u64) {
@@ -302,7 +325,22 @@ pub(super) fn run(thread: NonNull<Thread>) {
         if role == 0 && r == limit {
             // Another sweep, on fresh pages, while an order is missing.
             let sweeps = r / sweep;
+            // The other side says it is past its round: until then the last
+            // rounds read as ones it placed first, and a sweep that missed an
+            // order passed for a complete one.
+            if !wait_for(ARRIVED[1], r as u64 + 1) {
+                fail(1);
+                return;
+            }
             if sweeps < SWEEPS && timer::now() < until && !complete(kind, r) {
+                widen(kind, r);
+                // The unmapper reads its waits from the shared page: those of the rounds to
+                // come, which it has not reached.
+                if kind == Kind::Unmap {
+                    for later in limit..limit + sweep {
+                        race_word(WAITS + later).store(wait_turns(1, later), Relaxed);
+                    }
+                }
                 limit += sweep;
                 race_word(LIMIT).store(limit as u64, Release);
             }
@@ -360,6 +398,7 @@ fn start(f: &mut Fixture, pair: &Pair) -> Result<(), &'static str> {
     CHUNK_ROUNDS.store(pair.rounds as u64, Relaxed);
     CHUNK.store(pair.chunk as u64, Relaxed);
     SPARE.store(0, Relaxed);
+    STRETCH.iter().for_each(|s| s.store(1, Relaxed));
     for side in &SEEN {
         side.iter().for_each(|s| s.store(0, Relaxed));
     }

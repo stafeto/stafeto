@@ -5,7 +5,14 @@
 //! reads of the kernel's counters that feed it: tested on the host.
 
 /// The CPUs the service tells apart at most.
-pub const MAX_CPUS: usize = 8;
+pub const MAX_CPUS: usize = 32;
+
+/// The boot CPU: every shared interrupt line is delivered there, and the
+/// first instance of the network service stands there. It is often asleep
+/// while processes are made (a server boots before its first request), so it
+/// counts as free in the load and the marks alike, and a process stays where
+/// it was put.
+pub const BOOT_CPU: usize = 0;
 
 /// What the service knows of the CPUs when it places an image: whether
 /// each was awake enough over the last window (`load` at or above 250 of
@@ -23,6 +30,10 @@ pub struct Crowd<'a> {
     /// and then exec stays on the CPU the fork gave it when nothing else is
     /// lighter. `discounted_parent` says when it is set.
     pub parent: Option<usize>,
+    /// The live placed siblings of the image on each CPU (`Records::kin`).
+    /// A sleeping sibling adds no load and its mark fades; this count stays
+    /// while it lives.
+    pub kin: [u8; MAX_CPUS],
 }
 
 impl Crowd<'_> {
@@ -37,14 +48,25 @@ impl Crowd<'_> {
 }
 
 /// The CPU for an image among the `cpus` of the machine, those of the
-/// mask `allowed` (all when 0): the least busy, and among equals the first
-/// after `last`, the CPU of the last placement, so that images made one
-/// after the other go to different CPUs.
+/// mask `allowed` (all when 0): the one with the fewest siblings of the
+/// image, then the least busy, and among equals the first after `last`, the
+/// CPU of the last placement, so that images made one after the other go to
+/// different CPUs. With more than two CPUs to choose from, `BOOT_CPU` is the
+/// last among equals: it is taken when it is less busy than every other, and
+/// with a sibling alive anywhere only when it has fewer siblings. When the
+/// others carry marks (two servers that start in the same moment) it can
+/// still be taken.
 pub fn choose(cpus: usize, allowed: u64, last: usize, crowd: &Crowd<'_>) -> usize {
+    let open = |c: usize| allowed == 0 || allowed >> c & 1 != 0;
+    let boot_last = (0..cpus).filter(|&c| open(c)).count() > 2;
+    let any_kin = crowd.kin.iter().any(|&n| n != 0);
     (1..=cpus)
         .map(|step| (last + step) % cpus)
-        .filter(|&c| allowed == 0 || allowed >> c & 1 != 0)
-        .min_by_key(|&c| crowd.busy(c))
+        .filter(|&c| open(c))
+        .min_by_key(|&c| {
+            let boot = boot_last && c == BOOT_CPU;
+            (crowd.kin[c], any_kin && boot, crowd.busy(c), boot)
+        })
         .unwrap_or(0)
 }
 
@@ -79,7 +101,7 @@ pub fn discounted_parent<P>(
     allowed: u64,
     parent: usize,
 ) -> Option<usize> {
-    if allowed != 0 && allowed & 1 == 0 {
+    if allowed != 0 && allowed >> BOOT_CPU & 1 == 0 {
         records.placed_cpu(parent)
     } else {
         None
@@ -117,6 +139,7 @@ mod tests {
                 load: &load,
                 issued: [&issued, &before],
                 parent,
+                kin: [0; MAX_CPUS],
             };
             *worker = choose(4, 0b1110, last, &crowd);
             issued[*worker] += 1;
@@ -148,6 +171,7 @@ mod tests {
             load: &load,
             issued: [&issued, &none],
             parent: Some(1),
+            kin: [0; MAX_CPUS],
         };
         assert_eq!(crowd.busy(1), 2);
         let crowd = Crowd {
@@ -187,7 +211,8 @@ mod tests {
     /// first loop on CPU 1 in this one; the subshell has ended when the
     /// second loop is placed.
     fn second_loop(forgotten: bool) -> usize {
-        let load = [1000, 2, 0, 0, 0, 0, 0, 0];
+        let mut load = [0; MAX_CPUS];
+        load[..2].copy_from_slice(&[1000, 2]);
         let mut issued = [[0; MAX_CPUS]; 2];
         issued[1][0] = 1;
         issued[0][1] = 1;
@@ -198,6 +223,7 @@ mod tests {
             load: &load,
             issued: [&issued[0], &issued[1]],
             parent: None,
+            kin: [0; MAX_CPUS],
         };
         choose(4, 0b11, 1, &crowd)
     }
@@ -230,6 +256,56 @@ mod tests {
         assert_eq!((issued[0][1], issued[1][1]), (1, 1));
     }
 
+    /// The network service is on CPU 0 and idle while a server boots, so CPU 0
+    /// counts as free in the marks and the load alike; a process takes it only
+    /// when every other CPU of its mask is busier.
+    #[test]
+    fn an_idle_cpu_of_the_network_service_is_taken_last() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let crowd = Crowd {
+            load: &load,
+            issued: [&none, &none],
+            parent: None,
+            kin: [0; MAX_CPUS],
+        };
+        assert_eq!(choose(4, 0, 3, &crowd), 1);
+        // With two CPUs, and with a mask of two, the images still take turns.
+        assert_eq!(choose(2, 0, 1, &crowd), 0);
+        assert_eq!(choose(4, 0b0011, 1, &crowd), 0);
+        // A CPU less busy than every other is taken.
+        let mut issued = [1; MAX_CPUS];
+        issued[BOOT_CPU] = 0;
+        let marked = Crowd {
+            issued: [&issued, &none],
+            ..crowd
+        };
+        assert_eq!(choose(4, 0, 3, &marked), 0);
+    }
+
+    /// Four images of one window take four CPUs, the boot CPU last: its place
+    /// among equals is no mark.
+    #[test]
+    fn four_images_of_a_window_take_four_cpus() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let mut issued = [0; MAX_CPUS];
+        let mut last = 3;
+        let mut out = [0; 4];
+        for place in &mut out {
+            let crowd = Crowd {
+                load: &load,
+                issued: [&issued, &none],
+                parent: None,
+                kin: [0; MAX_CPUS],
+            };
+            *place = choose(4, 0, last, &crowd);
+            issued[*place] += 1;
+            last = *place;
+        }
+        assert_eq!(out, [1, 2, 3, 0]);
+    }
+
     #[test]
     fn the_mask_limits_the_choice() {
         let load = [0; MAX_CPUS];
@@ -238,9 +314,10 @@ mod tests {
             load: &load,
             issued: [&none, &none],
             parent: None,
+            kin: [0; MAX_CPUS],
         };
         assert_eq!(choose(4, 0b0100, 0, &crowd), 2);
-        assert_eq!(choose(4, 0, 3, &crowd), 0);
+        assert_eq!(choose(4, 0, 3, &crowd), 1);
     }
 
     #[test]
@@ -248,5 +325,50 @@ mod tests {
         assert_eq!(allowed_cpus(0b0110, 0b1110), 0b0110);
         assert_eq!(allowed_cpus(0b0001, 0b1110), 0b1110);
         assert_eq!(allowed_cpus(0, 0), 0);
+    }
+
+    /// The second worker of the web server at boot: the first is on CPU 1
+    /// and sleeps, its mark is gone, the services keep CPUs 0, 2 and 3
+    /// awake.
+    fn second_worker(load_of_boot_cpu: u32) -> usize {
+        let mut load = [0; MAX_CPUS];
+        load[..4].copy_from_slice(&[load_of_boot_cpu, 0, 1000, 300]);
+        let none = [0; MAX_CPUS];
+        let mut kin = [0; MAX_CPUS];
+        kin[1] = 1;
+        let crowd = Crowd {
+            load: &load,
+            issued: [&none, &none],
+            parent: None,
+            kin,
+        };
+        choose(4, 0, 3, &crowd)
+    }
+
+    #[test]
+    fn a_sleeping_sibling_keeps_its_cpu() {
+        assert_eq!(second_worker(300), 2);
+        // With a sibling alive an idle CPU 0 stays behind the others.
+        assert_eq!(second_worker(0), 2);
+    }
+
+    #[test]
+    fn four_sleeping_children_take_four_cpus_the_boot_cpu_last() {
+        let load = [0; MAX_CPUS];
+        let none = [0; MAX_CPUS];
+        let mut kin = [0; MAX_CPUS];
+        let mut last = 0;
+        let out = [(); 4].map(|()| {
+            let crowd = Crowd {
+                load: &load,
+                issued: [&none, &none],
+                parent: None,
+                kin,
+            };
+            last = choose(4, 0, last, &crowd);
+            kin[last] += 1;
+            last
+        });
+        assert_eq!(out, [1, 2, 3, 0]);
     }
 }

@@ -189,6 +189,39 @@ fn enable_cpu_interface_v2() {
     write(cpu + GICC_CTLR, CTLR_ENABLE);
 }
 
+/// ICC_CTLR_EL1 of this CPU, with its system registers on: the boot CPU
+/// reads it before `init` to learn whether SGIs take a range (RSS).
+pub fn boot_icc_ctlr() -> u64 {
+    let sre = read_sysreg!("icc_sre_el1");
+    write_icc!("icc_sre_el1", sre | ICC_SRE_SRE);
+    read_sysreg!("icc_ctlr_el1")
+}
+
+/// GICD_TYPER of the distributor mapped at `dist`.
+///
+/// # Safety
+///
+/// The kernel tables map a GIC distributor at `dist`.
+pub unsafe fn distributor_typer(dist: usize) -> u32 {
+    // SAFETY: the caller vouches for the mapping.
+    unsafe { mmio::read32(dist + GICD_TYPER) }
+}
+
+/// Whether the window of `size` bytes of redistributor frames mapped at
+/// `window` holds the frame of the CPU of `mpidr`.
+///
+/// # Safety
+///
+/// The kernel tables map the redistributor region of a GICv3 there.
+pub unsafe fn redistributor_present(window: usize, size: u64, mpidr: u64) -> bool {
+    let typer = |at: u64| {
+        // SAFETY: the caller vouches for the mapping; GICR_TYPER is a 64-bit
+        // register of each RD_base frame in it.
+        unsafe { mmio::read64(window + at as usize + GICR_TYPER) }
+    };
+    gic::find_redistributor(typer, size, gic::redistributor_affinity(mpidr)).is_some()
+}
+
 /// GICv3 [G39]: the distributor, with every line in Group 1 and the shared
 /// ones routed to this CPU; this CPU's redistributor, found by its
 /// affinity in `redistributors`, the first REDISTRIBUTOR_WINDOW bytes of
@@ -485,6 +518,21 @@ pub fn lpis(open: bool) {
         // SAFETY: a barrier has no other effect.
         unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
     }
+}
+
+/// The INTID of the highest pending interrupt of this CPU by ICC_HPPIR1_EL1
+/// (GICv3), which acknowledges nothing. QEMU and KVM show there an interrupt
+/// that the priority mask holds back.
+#[inline]
+pub fn highest_pending() -> u32 {
+    let id: u64;
+    // SAFETY: reading ICC_HPPIR1_EL1 has no side effects; the caller's CPU
+    // has a GICv3, since it has LPIs.
+    unsafe {
+        asm!("mrs {}, icc_hppir1_el1", "isb", out(reg) id, options(nostack, preserves_flags))
+    };
+    // The INTID is bits [23:0].
+    id as u32 & 0x00FF_FFFF
 }
 
 /// Sleeps until an interrupt is pending at this CPU. PSTATE keeps interrupts

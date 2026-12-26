@@ -463,6 +463,9 @@ impl<T: HeapNode> Levels<T> {
     /// `expired` finds that it came: O(1). One deadline at a time: the
     /// last one has to be let go before the next.
     pub fn hold(&mut self, deadline: u64) {
+        // The gate of LPIs alone holds one, and it cannot close again before this one is let go:
+        // closed, its CPU's priority mask keeps every LPI out until the timer's interrupt that
+        // lets this deadline go has opened it (sched::timer_fired).
         debug_assert!(self.held == NO_DEADLINE);
         self.held = !deadline;
         let near = self.nearest().map_or(deadline, |n| n.min(deadline));

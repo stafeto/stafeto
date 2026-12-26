@@ -256,6 +256,10 @@ impl Stat {
     pub const fn new() -> Self {
         Self([0; 128])
     }
+    /// `st_mode`, 16 bytes on.
+    pub fn mode(&self) -> u32 {
+        u32::from_le_bytes(self.0[16..20].try_into().expect("four bytes"))
+    }
     /// `st_size`, 48 bytes on.
     pub fn size(&self) -> i64 {
         i64::from_le_bytes(self.0[48..56].try_into().expect("eight bytes"))

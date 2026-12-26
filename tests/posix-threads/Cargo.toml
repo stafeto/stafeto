@@ -12,17 +12,33 @@ test = false
 bench = false
 
 [features]
+# Deliberate break (`cargo xtask posix-threads-break-lock-hook`): a wait for a lock of the layer
+# asks which mappings are shared, and the row of a heap held on a second CPU faults.
+break-lock-hook = ["posix-abi/break-lock-hook"]
+# Deliberate break (`cargo xtask posix-threads-break-lock-wait`): a waiter for a lock whose
+# entries are deferred spins once a signal comes.
+break-lock-wait-spin = ["posix-abi/break-lock-wait-spin"]
 cancel-input = ["posix-crt/uart-input"]
+# The rounds run in two boots of about equal time (`cargo xtask posix-threads`): `rounds-first` leaves out
+# the rounds of the second boot, `rounds-rest` those of the first. With neither, one boot runs them all.
+rounds-first = []
+rounds-rest = []
 # Deliberate breakage (`cargo xtask posix-threads-stat-break`): a stat refused for the limit of the path jobs
 # of the RAM file service ends with EMFILE, so the storm of stats of the probe fails.
 break-stat-limit-retry = ["posix-abi/break-stat-limit-retry"]
+# Deliberate breaks (`cargo xtask posix-threads-handler-breaks`): a wait forgets a handler that ran
+# before it blocked.
+break-suspend-late-handled = ["posix-abi/break-suspend-late-handled"]
+break-sleep-late-handled = ["posix-abi/break-sleep-late-handled"]
+break-timerfd-late-restart = ["posix-abi/break-timerfd-late-restart"]
+break-signalfd-late-restart = ["posix-abi/break-signalfd-late-restart"]
 
 [dependencies]
 posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }
 posix-fs = { path = "../../lib/posix-fs" }
 posix-crt = { path = "../../lib/posix-crt" }
 libc-ffi = { path = "../libc-ffi" }
-rt = { path = "../../lib/rt", features = ["count-calls"] }
+rt = { path = "../../lib/rt", features = ["count-calls", "check-retries"] }
 posix-sync = { path = "../../lib/posix-sync" }
 posix-clock = { path = "../../lib/posix-clock" }
 posix-thread = { path = "../../lib/posix-thread" }

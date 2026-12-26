@@ -2,7 +2,7 @@
 
 The README gives the short picture; this page keeps the details of each part of the system and its known limits. The size of the kernel and the number of system calls are those of this tree. A measurement whose section names no step or date of its own is from `main` after #847 (3 December 2026). `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
-**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 32 CPUs and is tested on 4 in QEMU (32 under emulation only); real-time bounds are stated for up to 4. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -19,7 +19,7 @@ on five kinds of machine:
 - a Raspberry Pi 5 on its four CPUs, experimental, with Ethernet and SSH
   (`docs/pi5-boot.md`).
 
-**Kernel.** 44 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 46 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 245,784 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 262,168 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -409,12 +409,15 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   another writer can land between them; whole lines come only through the
   console service. Probe images run on a kernel that keeps the headers, and
   the probe runner puts the lines back whole.
-- SMP runs on up to 8 CPUs (`MAX_CPUS` is 8). `ci` runs the kernel tests,
+- SMP runs on up to 32 CPUs (`MAX_CPUS` is 32). `ci` runs the kernel tests,
   the test init and the guest probes on 4 CPUs in QEMU under emulation (the
   boots of the groups `smp 4`, `posix-threads smp 4`, `posix-procs smp 4` and
   others, `xtask/src/ci.rs`), and HVF and Apple VZ are run by hand with 4 CPUs.
-  No run uses 8 CPUs and nothing is measured on a board, so the bounds of a
-  real-time analysis on several CPUs still wait for one (docs/smp.md). The
+  `ci` also runs the kernel tests once on 32 emulated CPUs
+  (`cargo xtask smp-32`); more than 4 real cores have run no test of the tree.
+  Real-time bounds are stated for up to 4 CPUs, and nothing is measured on a
+  board, so the bounds of a real-time analysis on several CPUs still wait for
+  one (docs/smp.md). The
   public AWS image runs on the 2 CPUs of a t4g.small.
 - Time budgets of the RAM file, pipe and terminal services: each takes at most C of each
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once

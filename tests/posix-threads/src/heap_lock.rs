@@ -181,6 +181,151 @@ fn files_lock_and_stack(fd: i32) -> bool {
     true
 }
 
+static WAITER: AtomicUsize = AtomicUsize::new(0);
+static WAITS: AtomicUsize = AtomicUsize::new(0);
+static DEFERRED_DONE: AtomicUsize = AtomicUsize::new(0);
+/// The waits a waiter for a lock may start: the one before the request of
+/// the signal, the one the request ends, the one that sleeps to the wake.
+const DEFERRED_WAITS: usize = 8;
+
+fn count_waits() {
+    if ffi::pthread_self() as usize == WAITER.load(Ordering::SeqCst) {
+        WAITS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn no_probe() {}
+
+/// dup with the entries deferred in the kernel, as a turn of a lock call
+/// takes the files' lock, while main holds that lock.
+unsafe extern "C" fn deferred_dupper(_: *mut c_void) -> *mut c_void {
+    let fd = FD.load(Ordering::SeqCst) as i32;
+    WAITER.store(ffi::pthread_self() as usize, Ordering::SeqCst);
+    let Ok(deferred) = rt::upcall::defer_entries() else {
+        return ptr::null_mut();
+    };
+    let copy = unsafe { ffi::dup(fd) };
+    let handled = HANDLED.load(Ordering::SeqCst);
+    drop(deferred);
+    // The signal came during the wait and was held to here.
+    if copy >= 0
+        && handled == 0
+        && HANDLED.load(Ordering::SeqCst) == 1
+        && unsafe { ffi::close(copy) } == 0
+    {
+        DEFERRED_DONE.store(1, Ordering::SeqCst);
+    }
+    ptr::null_mut()
+}
+
+/// A waiter for a lock of the layer whose entries are deferred sleeps with
+/// a requested entry: it starts a bounded number of waits while the holder
+/// sleeps, and its handler runs after the deferral.
+fn deferred_waiter() -> bool {
+    let action = SigAction {
+        handler: counted as *const () as u64,
+        mask: 0,
+        flags: 0,
+    };
+    if unsafe { api::sigaction(SIGUSR1, &action, ptr::null_mut()) } != 0 {
+        return failed(705);
+    }
+    HANDLED.store(0, Ordering::SeqCst);
+    posix_sync::set_probe(count_waits);
+    let pause = Timespec {
+        tv_sec: 0,
+        tv_nsec: 5_000_000,
+    };
+    let mut id = 0;
+    let mut created = false;
+    abi::shared::probe_hold(|| {
+        created = unsafe {
+            ffi::pthread_create(&mut id, ptr::null(), Some(deferred_dupper), ptr::null_mut())
+        } == 0;
+        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+        let _ = ffi::pthread_kill(id, SIGUSR1);
+        let _ = unsafe { crate::layer::sleep::nanosleep(&pause, ptr::null_mut()) };
+    });
+    let joined = created && unsafe { ffi::pthread_join(id, ptr::null_mut()) } == 0;
+    posix_sync::set_probe(no_probe);
+    let waits = WAITS.load(Ordering::SeqCst);
+    rt::println!(
+        "heap-lock-probe: a waiter for the files' lock with deferred entries and a requested one started {waits} waits"
+    );
+    if !joined || DEFERRED_DONE.load(Ordering::SeqCst) != 1 || waits == 0 || waits > DEFERRED_WAITS
+    {
+        return failed(706);
+    }
+    true
+}
+
+static HELD: AtomicUsize = AtomicUsize::new(0);
+/// How long the holder keeps the heap's lock.
+const HOLD_NS: u64 = 50_000_000;
+
+/// Holds the heap's lock, at the ceiling, computing on its CPU.
+unsafe extern "C" fn holder(_: *mut c_void) -> *mut c_void {
+    let cpu = abi::cpus::current();
+    abi::allocation::probe_hold(|| {
+        HELD.store(cpu + 1, Ordering::SeqCst);
+        let until = sys::clock_now().map_or(0, |now| now + HOLD_NS);
+        while sys::clock_now().is_ok_and(|now| now < until) {
+            core::hint::spin_loop();
+        }
+    });
+    ptr::null_mut()
+}
+
+/// With a shared mapping in the process, takes the heap's lock while a
+/// thread on a second CPU holds it: the wait of a lock of the layer stays in
+/// the process. On one CPU there is no second holder to wait for.
+fn held_elsewhere() -> bool {
+    let all = abi::cpus::allowed();
+    if all.count_ones() < 2 {
+        return true;
+    }
+    let here = abi::cpus::current();
+    let other = (all & !(1 << here)).trailing_zeros() as usize;
+    let Ok(page) = abi::mmap::mmap(
+        0,
+        4096,
+        abi::mmap::PROT_READ | abi::mmap::PROT_WRITE,
+        abi::mmap::MAP_SHARED | abi::mmap::MAP_ANONYMOUS,
+        None,
+    ) else {
+        return failed(696);
+    };
+    if abi::cpus::setaffinity(0, &(1u64 << other).to_le_bytes()).is_err() {
+        return failed(697);
+    }
+    let mut thread = 0;
+    let made =
+        unsafe { ffi::pthread_create(&mut thread, ptr::null(), Some(holder), ptr::null_mut()) };
+    if abi::cpus::setaffinity(0, &all.to_le_bytes()).is_err() || made != 0 {
+        return failed(697);
+    }
+    while HELD.load(Ordering::SeqCst) == 0 {
+        let _ = sys::yield_now();
+    }
+    rt::println!("posix-thread-probe: the heap's lock held on a second CPU: taking it");
+    let begun = sys::clock_now().unwrap_or(0);
+    let _ = abi::allocation::probe_committed();
+    let waited = sys::clock_now().unwrap_or(0).saturating_sub(begun);
+    if unsafe { ffi::pthread_join(thread, ptr::null_mut()) } != 0
+        || HELD.load(Ordering::SeqCst) != other + 1
+        || abi::mmap::munmap(page, 4096).is_err()
+    {
+        return failed(698);
+    }
+    // Half the hold at least: the call met the lock held.
+    if waited < HOLD_NS / 2 {
+        rt::println!("posix-thread-probe: the heap's lock: waited {waited} ns");
+        return failed(699);
+    }
+    rt::println!("posix-thread-probe: the heap's lock held on a second CPU: taken");
+    true
+}
+
 pub(super) fn run() -> bool {
     let action = SigAction {
         handler: counted as *const () as u64,
@@ -235,7 +380,7 @@ pub(super) fn run() -> bool {
             return failed(694);
         }
     }
-    if !files_lock_and_stack(fd) {
+    if !files_lock_and_stack(fd) || !deferred_waiter() {
         return false;
     }
     if ERRORS.load(Ordering::SeqCst) != 0
@@ -256,5 +401,5 @@ pub(super) fn run() -> bool {
         sent,
         HANDLED.load(Ordering::SeqCst)
     );
-    true
+    held_elsewhere()
 }

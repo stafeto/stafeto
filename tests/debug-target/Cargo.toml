@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+[package]
+name = "debug-target"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "A program of several threads for cargo xtask debug-probe to debug"
+publish = false
+
+[[bin]]
+name = "debug-target"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "none")'.dependencies]
+libc-ffi = { path = "../libc-ffi" }
+posix-crt = { path = "../../lib/posix-crt" }

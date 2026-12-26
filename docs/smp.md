@@ -38,7 +38,12 @@ bounded, and how to measure them.
   writer loses it to another CPU, as for the ticket of `OBJ`.
 - The boot CPU runs on a stack in the image. The stack of each other CPU is a
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
-  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
+  block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
+  and a GICv3 takes a CPU that has a redistributor frame in the window the
+  kernel maps and, unless both ends have the range selector of SGIs (RSS), an
+  Aff0 below 16. The boot log says `N CPUs left out` with the reason
+  (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
   is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
   of the block is mapped and unused. A CPU whose block cannot be
@@ -65,7 +70,13 @@ bounded, and how to measure them.
   fills; a timer whose last reference goes on another CPU than its heap's
   joins a chain of that CPU under `OBJ`. The owner serves up to 8 threads in
   one section and sends itself an SGI for the rest.
-- Freed memory waits for a quiescent period (QSBR) of all CPUs.
+- Freed memory waits for a quiescent period (QSBR) of all CPUs. The rings that
+  ask them to enter go out at the end of the section that wants them, with
+  `OBJ` free: each CPU keeps what it owes, the highest epoch and the set of
+  CPUs. So the CPU that takes `OBJ` next may not find its interrupt pending
+  yet, and nothing may read "no interrupt" as "nobody ended this process": a
+  touch of a lazy page that the end of a process refuses runs again, and the
+  gate parks the thread on the way out.
 - Scheduling is partitioned and fixed-priority: a thread has a CPU mask, by
   default its creator's CPU, and the kernel does not balance. A service on
   another CPU than its client runs at the client's level (a command lifts it).
@@ -93,6 +104,15 @@ bounded, and how to measure them.
 that preempts a vCPU leaves alone. The real-time limit of S5x bounds the longest
 request, and the board (stage 7) gives it.
 
+Real-time bounds are stated for up to 4 CPUs. The kernel takes 32, and past 4
+it promises that the system runs: the wait for `OBJ` grows with every CPU (B_32
+is B + 31 * `OBJ_HOLD_MAX`, about 2 ms at 16 ns an instruction). 32 CPUs are
+checked under emulation alone. The gate that judges each hold of `OBJ` against
+`OBJ_HOLD_MAX` measures on one CPU. No hold has a term for each CPU but the
+reclaim of a space and the walk of a waiting STOP over its CPUs, and with 32
+CPUs marked, measured once on 2026-12-25 with a patched kernel, the longest
+hold was 3,860 instructions.
+
 Each take of `OBJ` waits for at most the holds of the N - 1 other CPUs, so a
 stretch between two polls for an interrupt that runs C instructions and takes
 `OBJ` k times blocks for C + k * (N - 1) * `OBJ_HOLD_MAX` + C_cmd + C_copy,
@@ -109,7 +129,8 @@ above it (`B4_TAKES_ENFORCED`, no exceptions). With `OBJ_HOLD_MAX` 4 000 a
 stretch fits `B4_MAX` with one take and C up to 20 000, or with two and C up
 to 8 000; every stretch takes it once. A turn of the loop of the way out of
 the kernel takes `OBJ` once at most (the handling of an interrupt, the
-freeing of up to `RECLAIM_BATCH` = 8 retired objects, the park of a thread
+freeing of up to `RECLAIM_BATCH` = 8 retired objects, one address space
+among them at most, the park of a thread
 (a turn that took `OBJ` for the park ends there even when the gate opened
 meanwhile), or a portion of cleanup), and polls for an interrupt before the
 next. The portions of the cleanup of memory objects and of the stage Shell,
@@ -135,7 +156,10 @@ stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
 can lift a chain, takes `LIFT_WEIGHT` = 3, so a portion holds one lift at most
 and one timer beside it. Chains are never cut. The measured worst portion,
 one timer and a budget with a notification whose lift walks 8 holders,
-takes 3,094 instructions (`budget chain firing ticks`).
+takes 3,068 instructions (`budget chain firing ticks`), and 3,167 when the
+thread also keeps a level that the replenishment looks at again, with a client
+that ended and a queued sender that takes the payment over (`budget review
+chain firing ticks`).
 
 A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
 `DRAIN_BATCH`, and takes threads from the head of the queue while their weights
@@ -148,7 +172,7 @@ wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
 while threads or timers are left. Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,860
+and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
 thread_set_priority runs the same `set_priority` and requeue as the command
@@ -168,7 +192,7 @@ come from the single-CPU tests, waits and latencies from HVF.
 
 The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. The end of the window stands among the deadlines of the CPU's timers (`kcore::timer::Levels::hold`), so the decision of the scheduler and the fast path of send arm the timer for it with no step of their own. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
 
-What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. The gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. So the closing by the sixteenth LPI of a real device and the opening by the timer under load are not shown on hardware, and neither is a machine with two vCPUs.
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. With the limit of an ordinary image the gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. A test image that allows one LPI a window (`--lpi-batch-one`) made the gate close: under nginx it closed thousands of times in each session on c6g.medium and c6g.large and the timer opened it again, with no reset of the device, no lost or late transmit and no request over 40 ms. The closing by the sixteenth LPI of a real device is not shown on hardware. The second CPU is unchecked: on c6g.large (two vCPUs) both vectors of the network device sat on CPU 0, so no gate closed on CPU 1.
 
 What the limit leaves open:
 
@@ -244,7 +268,7 @@ The rule of the decision: finer locks when, on a representative load, the wait f
   `smp-measure` and fails when the sleeps of an idle CPU count as kernel
   time), `smp 4 window` and `smp 4 asid` on 4 CPUs, the kernel tests
   (`kernel tests smp 4`), and seven guests on 4 CPUs beside their runs on one
-  (`posix-threads` with 2 x 10^4 handoffs on several CPUs and 2 x 10^5 on one, and
+  (`posix-threads`, and
   `posix-procs` with a limit of 180 s). `STAFETO_SMP=N` runs any probe on N
   CPUs; `STAFETO_MACHINE` names the machine of `posix-procs`.
 
@@ -266,9 +290,9 @@ kernel built with the feature, for the reason in the last column.
 | `break-idle-bell` | `smp-window` (`smp-idle-bell`) | One `fetch_or` of BELL by the sender, which sends the SGI only when POLLING was clear in the old value (the look and the write are two steps with a 2 ms wait between them) | A wake-up is lost, and the calls of the smp tests, the 20 000 pairs of `smp_idle_bell_loses_no_wake_up` among them, do not end |
 | `break-idle-drain` | `smp-window` (`smp-idle-bell`) | The drain of the queues after a bell ends the poll | The same |
 | `break-idle-irq` | `smp-window` (`smp-idle-bell`) | The read of ISR_EL1 in every turn of the poll | The probe kernel says that more than two windows of `smp_idle_poll_sees_an_interrupt_at_once` ended with an interrupt pending |
-| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | A test of the pages of processes across generations fails |
-| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | The same |
-| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_asid_of_a_process_that_ended_is_clean_on_every_cpu` |
+| `break-asid-reserved` | `smp-asid` | The numbers a CPU runs stay out of a new generation | The kernel stops on an ASID released while free |
+| `break-asid-flush` | `smp-asid` | The deferred flush of the other CPUs after a generation | `smp_processes_keep_their_pages_across_asid_generations` |
+| `break-asid-aside` | `smp-asid` | `aside1is` at the end of a process | `smp_processes_keep_their_pages_across_asid_generations` |
 | `break-asid-retire` | `smp-asid` | The wait for every CPU to leave the tables before an ASID goes | The kernel stops at the first process whose tables a CPU holds |
 | `break-unmap-local` | `smp-asid` | The broadcast of the TLBI of an unmapped page | `smp_unmap_reaches_a_thread_on_another_cpu` (on TCG; HVF hides it) |
 
@@ -284,9 +308,9 @@ thread whose wake is on its way (`info_in_flight`).
 
 ## Checks of several CPUs on a real machine (#1283)
 
-`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
+`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
 
 ## What programs see of the CPUs
 
@@ -311,8 +335,21 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   (`Record::cpus`, below). A CPU is busy when it was awake a quarter of
   the last window of 10 ms (the time asleep from `object_info` CPU, read once
   per CPU when a window closes) and each image put on it in the last two
-  windows counts as one more; among equals the CPU after the last choice wins,
-  so images made in a row go to different CPUs. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
+  windows counts as one more. Before that load comes the count of the live
+  siblings of the image on the CPU (the processes of the same parent placed
+  there; a zombie, an orphan and the image itself are not counted): a CPU with
+  fewer of them wins, so sleeping workers of one server, which add no load and
+  whose marks have left the windows, stand on different CPUs. With a sibling
+  alive, CPU 0 comes behind every CPU with as few of them. With no living
+  sibling the order is the load alone. Among equals the CPU after the last
+  choice wins,
+  so images made in a row go to different CPUs. With more than two CPUs to
+  choose from, CPU 0 is the last among equals (`BOOT_CPU` in
+  `services/process/src/placing.rs`): the boot CPU takes every shared interrupt
+  and the first netd instance, is often asleep while processes are made, and a
+  worker that landed there ran below the network service. It is taken when it
+  is less busy than every other, which marks of images made in the same moment
+  can bring about. Where the mask of the image leaves CPU 0 out (the launcher of the measurement images keeps CPUs 1 to 3 for its workers) the mark of the parent's own placement does not count against its children, one mark of the parent's CPU whether or not it is still in the windows, and none for a parent the service never placed (an adopted record); everywhere else the parent's mark counts like any other. The parent of an exec is the process itself, so in such a mask an image made by fork and then exec stays on the CPU the fork gave it when no other CPU is lighter (#677). The step reads no process
   record, so it costs the same with a hundred processes (`process-steps`
   places on one CPU too, with 248 children live). A thread starts on the CPU of its creator or, when
   the mask does not allow that, on the lowest CPU it names.

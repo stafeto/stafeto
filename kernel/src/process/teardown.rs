@@ -110,7 +110,7 @@ const EXIT_BITS: u64 = 1;
 /// their steps; the others one. The stages Threads and Stop run at S, the
 /// higher of the process's ceiling and R (`level`); Replies at the higher
 /// of R and its top client; the others at R, but for Shell, which runs at
-/// the level of the last reference. After the stage Notify the queue lets
+/// the higher of R and the level of the last reference. After the stage Notify the queue lets
 /// its reference go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -237,8 +237,10 @@ unsafe fn with_work(p: *mut Process, stage: Stage) -> Stage {
     }
 }
 
-/// Queues the shell of a process for its last portion unless a child
-/// still holds it.
+/// Queues the shell of a process for its last portion unless a child or
+/// an object the process paid for still holds it, at the higher of `cause`,
+/// the level of the last reference, and R: a holder that lets go at a low
+/// level leaves the shell at the level the end of the process was given.
 ///
 /// # Safety
 /// No reference that keeps the process alive is left, and its stages are
@@ -251,7 +253,11 @@ pub(super) unsafe fn queue_shell(process: NonNull<Process>, cause: u8) {
             #[cfg(feature = "teardown-trace")]
             super::trace("queue_shell", process, cause);
             let item = NonNull::new_unchecked(&raw mut (*process.as_ptr()).cleanup);
-            cleanup::enqueue(item, Object::Process(process), cause);
+            #[cfg(not(feature = "break-shell-level"))]
+            let level = cause.max((*process.as_ptr()).level);
+            #[cfg(feature = "break-shell-level")]
+            let level = cause;
+            cleanup::enqueue(item, Object::Process(process), level);
         }
     }
 }
@@ -695,7 +701,7 @@ unsafe fn release_space(p: *mut Process, table: Option<u64>) -> bool {
         } else {
             // SAFETY: the node is in this process, which stays alive until
             // its stage Space is done, and that waits for `reclaim`.
-            unsafe { crate::qsbr::retire(NonNull::from(&mut (*p).space_node), reclaim_asid) };
+            unsafe { crate::qsbr::retire_space(NonNull::from(&mut (*p).space_node), reclaim_asid) };
         }
         return false;
     };

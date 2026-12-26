@@ -133,8 +133,8 @@ pub const CHECKS: [&str; 26] = [
     QUIESCE_CHECK,
 ];
 
-/// The check of the rollback that meets steady writes (stafeto#853).
-const QUIESCE_CHECK: &str = "a rollback that meets steady writes ends and the writes go on";
+/// The check of the rollback and the freeze that meet steady writes (stafeto#853, stafeto#1404).
+const QUIESCE_CHECK: &str = "a rollback and a freeze end beside steady writes, which go on";
 
 /// The checks of the stack of layers, which need the copy (they run with it).
 const FROZEN_CHECKS: [&str; 8] = [
@@ -160,7 +160,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 12] = [
+pub const BREAKS: [(&str, bool); 13] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -188,6 +188,8 @@ pub const BREAKS: [(&str, bool); 12] = [
     // as before the change thread (#910): the ratchet of the calls (kinds 74, 73 and 71).
     ("break-layerd-change-in-loop", false),
     ("break-layerd-reap-in-loop", false),
+    // Sixteen lines of the hasher's jobs printed in one step: the step gate.
+    ("break-layerd-lines-in-one-step", true),
 ];
 
 /// The longest time the order of a write of COMPOSITION may wait for its thread to take it, in
@@ -203,6 +205,9 @@ const HOLD_MAX_TICKS: u64 = 3_125_000;
 const COPY_END: &str = "layer-names: a lower file of 64 MiB is copied up while the checks run ok";
 /// The line of the check before the copy check: the end of the window of a run without the copy.
 const NOCOPY_END: &str = "layer-names: a merged listing of 1,024 names of the layer ok";
+
+/// The lines `probe-line-pile` puts behind the first one that waits.
+const PILED_LINES: usize = 15;
 
 /// The check that makes the copy.
 const COPY_CHECK: &str = "a lower file of 64 MiB is copied up while the checks run";
@@ -438,6 +443,18 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     {
         return Err(
             "layer-steps: the service held no new job for the rollback (no line `a rollback holds new jobs`)"
+                .into(),
+        );
+    }
+    // The freeze beside the same writers (stafeto#1404).
+    if copy
+        && seal
+        && !lines
+            .iter()
+            .any(|l| l.contains("layerd: a freeze holds new jobs, "))
+    {
+        return Err(
+            "layer-steps: the service held no new job for the freeze (no line `a freeze holds new jobs`)"
                 .into(),
         );
     }
@@ -1008,8 +1025,19 @@ fn index_line(lines: &[String]) -> Result<(u32, u32, u32), String> {
 }
 
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = boot(machine, &["steps"])?;
+    let (output, seconds) = boot(machine, &["steps", "probe-line-pile"])?;
     read_lines(&output.lines)?;
+    // The pile of lines the step gate below judges (stafeto#1250).
+    let piled = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: a piled line "))
+        .count();
+    if piled != PILED_LINES {
+        return Err(format!(
+            "layer-steps: {piled} lines of the pile were printed, {PILED_LINES} were due"
+        ));
+    }
     qemu::expect_stopped_on(
         &output,
         "init: layer-names ended: exit code 0, not restarted",
@@ -1245,6 +1273,7 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             "break-layerd-hash-in-loop"
                 | "break-layerd-commit-budgeted"
                 | "break-layerd-no-quiesce"
+                | "break-layerd-lines-in-one-step"
         );
         // The STAT in the step of its request shows without the copy and the seal.
         let ratchet_only = matches!(
@@ -1381,7 +1410,7 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
 /// The row of the cold walk (#922): the data file service ends with its volume unclean and walks
 /// it for about 24 s while the layer service, which met the end and came back, serves. Through the
 /// walk no step of the loop takes over 50 ms of wall time, a step comes in each period of the
-/// heartbeat and the loop takes no more than 200 steps a second, a STAT of a name of the lower set
+/// heartbeat and the loop does not spin (`walk_window`), a STAT of a name of the lower set
 /// and of the layer is answered within a second, the steps of the reaper, the commit and the changes
 /// make no direct call (the ratchet), changes answer WALKING and succeed after the walk, and a
 /// signal ends the wait of a thread. The probe is that of `layer-posix walking` (tests/layer-posix,
@@ -1784,6 +1813,9 @@ mod tests {
         // Nor does it pass when the service held no job for the rollback of the last check.
         assert!(read_lines(&lines).unwrap_err().contains("held no new job"));
         lines.push("layerd: a rollback holds new jobs, 3 in flight".to_owned());
+        // Nor when it held none for the freeze that follows.
+        assert!(read_lines(&lines).unwrap_err().contains("for the freeze"));
+        lines.push("layerd: a freeze holds new jobs, 2 in flight".to_owned());
         assert!(read_lines(&lines).is_ok());
         lines.remove(3);
         assert!(read_lines(&lines).is_err());

@@ -333,7 +333,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
             cpus = a.parse().map_err(|_| USAGE)?;
         }
     }
-    if !(1..=8).contains(&cpus) {
+    if !(1..=kboot::bootinfo::MAX_CPUS).contains(&cpus) {
         return Err(USAGE.into());
     }
     let has = |f: &str| args.iter().any(|a| a == f);
@@ -454,7 +454,8 @@ mod tests {
         );
         let _ = writeln!(
             t,
-            "obj        {n} CPUs, 16000 sections: exclusion ok, longest wait 5 ticks"
+            "obj        {n} CPUs, {} sections: exclusion ok, longest wait 5 ticks",
+            2_000 * n
         );
         let _ = writeln!(t, "qsbr       {n} CPUs: a period ended after 3 ticks");
         let _ = writeln!(t, "smp: {n} CPUs, threads ran together on every CPU");

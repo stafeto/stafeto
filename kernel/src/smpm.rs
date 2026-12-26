@@ -17,9 +17,10 @@ use crate::obj::KINDS;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// CPUs the table has rows for.
-const CPUS: usize = 8;
+const CPUS: usize = kboot::bootinfo::MAX_CPUS;
 
-/// The numbers of one CPU, written by that CPU alone.
+/// The numbers of one CPU, written by that CPU alone, on lines of its own.
+#[repr(align(128))]
 struct Row {
     /// The counter at the start of the stretch in the kernel the CPU is in,
     /// 0 outside one.
@@ -135,26 +136,26 @@ pub fn resumed(now: u64) {
     }
 }
 
-/// A CPU waited `ticks` for `OBJ` (`obj::acquire`).
+/// A CPU waited `ticks` for `OBJ` (`obj::acquire`), which it now holds: the
+/// number is kept and counted when the section is over (`held`).
 pub fn waited(ticks: u64) {
-    let row = row();
-    row.acquires.fetch_add(1, Relaxed);
-    row.wait.fetch_add(ticks, Relaxed);
-    row.waiting.store(ticks, Relaxed);
-    if ticks > row.longest_wait.load(Relaxed) {
-        row.longest_wait.store(ticks, Relaxed);
-    }
+    row().waiting.store(ticks, Relaxed);
 }
 
-/// A section of the kind `kind` ends after `held` ticks (`obj::release`).
+/// A section of the kind `kind` ended after `held` ticks (`obj::release`).
+/// Called with `OBJ` free, so that the count makes no other CPU wait.
 pub fn held(kind: usize, held: u64) {
     let row = row();
+    let waited = row.waiting.swap(0, Relaxed);
+    row.acquires.fetch_add(1, Relaxed);
+    row.wait.fetch_add(waited, Relaxed);
+    if waited > row.longest_wait.load(Relaxed) {
+        row.longest_wait.store(waited, Relaxed);
+    }
     let sections = &row.kinds[kind];
     sections.takes.fetch_add(1, Relaxed);
     sections.hold.fetch_add(held, Relaxed);
-    sections
-        .wait
-        .fetch_add(row.waiting.swap(0, Relaxed), Relaxed);
+    sections.wait.fetch_add(waited, Relaxed);
 }
 
 /// The idle loop slept: with a `window` of poll in ticks (0 for none), the

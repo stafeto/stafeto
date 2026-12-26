@@ -50,6 +50,10 @@ pub struct Numbers {
     /// own CPU and on another ((0, 0) when the phase did not run).
     pub loan_same: (u64, u64),
     pub loan_other: (u64, u64),
+    /// The debt phase: the client's level share in per mille with no request
+    /// and, for requests of 300 us, 1.5 ms and 5 ms, (requests, share).
+    pub debt_alone: u64,
+    pub debt: Vec<(u64, u64)>,
     /// The requests a client at 40 made of a service that held a request
     /// of a client at 5 and had no budget, and the longest wait of one of
     /// them for the service, its own work not counted, in microseconds,
@@ -90,6 +94,9 @@ pub struct Overrun {
 /// 2 ms of the 100 ms, at 500 us a request, make 60 at most (52 measured; a
 /// client that is not charged makes 181 on its CPU).
 const LOAN_MOST: u64 = 64;
+/// How far the debt phase's share may stand above the one of the client that
+/// spins alone, in per mille.
+const DEBT_MARGIN: u64 = 40;
 /// The fewest requests the loan phase's client makes with the service on its
 /// own CPU: the service goes from its reply to its next receive in one entry
 /// (`reply_receive`), so it never waits at its low level behind the spinner
@@ -165,6 +172,13 @@ pub fn parse(lines: &[String]) -> Result<Numbers, String> {
             } else {
                 n.victim_gap_us = gap;
             }
+        } else if line.starts_with("budget debt ") {
+            let share = number(line, "client_level_permille=")?;
+            if line.contains("sends=false") {
+                n.debt_alone = share;
+            } else {
+                n.debt.push((number(line, "requests=")?, share));
+            }
         } else if line.starts_with("budget boost ") {
             n.boost_n = number(line, "n=")?;
             n.boost_max_us = number(line, "max_round_trip_us=")?;
@@ -204,6 +218,8 @@ pub fn parse(lines: &[String]) -> Result<Numbers, String> {
     if n.windows.len() != 3
         || n.boost_n == 0
         || n.loan_same.0 == 0
+        || n.debt_alone == 0
+        || n.debt.len() != 3
         || n.queue_same.0 == 0
         || !n.overrun.seen
         || n.carry.len() != 4
@@ -323,6 +339,18 @@ pub fn verdict(n: &Numbers, cpus: usize) -> Result<(), String> {
             "{}: its work was not lent to the client ({LOAN_LEAST_SAME} to {LOAN_MOST} requests, at least one overrun)",
             lost.join("; ")
         ));
+    }
+    // The debt: a client with 200 us of each 2 ms that sends requests of 300
+    // us, 1.5 ms and 5 ms to a service whose budget is gone keeps the level
+    // above the meter no longer than it does spinning alone, and a little
+    // more for the one request on top.
+    for &(requests, share) in &n.debt {
+        if requests == 0 || share > n.debt_alone + DEBT_MARGIN {
+            return Err(format!(
+                "a long request costs its client too little: {requests} requests took {share} per mille at its level, {} alone",
+                n.debt_alone
+            ));
+        }
     }
     // The queue: a request at 40 that queues behind the request a service
     // without a budget holds lifts the service, which ends that request and
@@ -456,10 +484,11 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 11] = [
+pub const PARTS: [(&str, Part); 12] = [
     ("budget-breaks probes", probe_breaks),
     ("budget-breaks kernels", kernel_breaks_first),
     ("budget-breaks kernels 2", kernel_breaks_second),
+    ("budget-breaks kernels 3", kernel_breaks_third),
     (HOST_PARTS[0], host_breaks_kcore),
     (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
@@ -522,6 +551,11 @@ fn probe_breaks() -> Result<(), String> {
             "its work was not lent to the client",
         ),
         (
+            Variant::BudgetForgiveDebt,
+            "a debt that is forgiven above two budgets",
+            "a long request costs its client too little",
+        ),
+        (
             Variant::BudgetNoQueueLift,
             "a request that queues behind a server without a budget and does not lift it",
             "the request that queued did not lift it",
@@ -550,15 +584,21 @@ fn probe_breaks() -> Result<(), String> {
 }
 
 /// The kernel tests of the level of a process on each kernel with a break.
-/// The rows of `kernel_breaks` that its first part takes.
+/// The rows of `kernel_breaks` that its first part takes, and its second: the third takes the
+/// rest. Three parts of about the same number of kernel builds, `weight_breaks` among the third.
 const KERNEL_BREAKS_FIRST: usize = 14;
+const KERNEL_BREAKS_SECOND: usize = 13;
 
 fn kernel_breaks_first() -> Result<(), String> {
     kernel_breaks(0, KERNEL_BREAKS_FIRST)
 }
 
 fn kernel_breaks_second() -> Result<(), String> {
-    kernel_breaks(KERNEL_BREAKS_FIRST, usize::MAX)?;
+    kernel_breaks(KERNEL_BREAKS_FIRST, KERNEL_BREAKS_SECOND)
+}
+
+fn kernel_breaks_third() -> Result<(), String> {
+    kernel_breaks(KERNEL_BREAKS_FIRST + KERNEL_BREAKS_SECOND, usize::MAX)?;
     weight_breaks()
 }
 
@@ -591,6 +631,71 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a sender that rises in the queue and lifts no holder",
         ),
         (
+            Variant::QueueExpectDemotedOnlyTest,
+            "a_holder_that_runs_out_behind_a_queued_sender_takes_its_level",
+            "a queued sender that leaves no level with a holder that has its budget",
+        ),
+        (
+            Variant::OweNoPayerTest,
+            "a_holder_with_a_senders_level_pays_the_debt_of_its_own_request",
+            "a debt passed on by a thread with no payer",
+        ),
+        (
+            Variant::ReliftReceiverTest,
+            "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
+            "a reply between the halves that takes the level of a waiting receiver",
+        ),
+        (
+            Variant::UnboostKeepsClientTest,
+            "a_receive_ends_the_level_of_a_sender_that_is_gone",
+            "a receive that leaves the level of a sender that is gone",
+        ),
+        (
+            Variant::ReplenishKeepsLevelTest,
+            "a_replenishment_drops_the_level_of_a_sender_that_is_gone",
+            "a replenishment that leaves a level nobody pays for",
+        ),
+        (
+            Variant::ReviewKeepsLoanTest,
+            "a_dropped_level_takes_the_time_lent_for_it",
+            "a dropped level whose lent time stays owed",
+        ),
+        (
+            Variant::PayerNotPassedTest,
+            "the_next_queued_sender_takes_the_payment_over",
+            "a payer that leaves the queue and passes the payment to nobody",
+        ),
+        (
+            Variant::RequestHolderNoPayerTest,
+            "a_queued_sender_pays_for_a_request_whose_client_ended",
+            "a holder of a request that names no queued sender",
+        ),
+        (
+            Variant::PayerOverServingTest,
+            "a_queued_sender_leaves_the_server_of_the_holder_named",
+            "a queued sender named over the server of the holder",
+        ),
+        (
+            Variant::ReliftUnderNoticeTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a holder that takes a notification above a notification leaves the queued request without its level",
+        ),
+        (
+            Variant::AskerNoPayerTest,
+            "a_request_under_a_notification_leaves_its_level_to_the_holder",
+            "a level from under a notification that nobody pays for",
+        ),
+        (
+            Variant::AskerNotNextTest,
+            "a_request_left_behind_a_served_one_gives_its_level",
+            "a request that a take brings to the head and no channel records",
+        ),
+        (
+            Variant::PassPayerNoAskerTest,
+            "a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender",
+            "a payer that leaves under a notification and passes the payment to nobody",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",
@@ -604,6 +709,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             Variant::ParkedTopTest,
             "a_continuation_runs_at_the_top_parked_level",
             "a continuation queued without the top level of its parked threads",
+        ),
+        (
+            Variant::LevelAskStandsTest,
+            "a_local_level_cancels_an_older_ask",
+            "a level asked by another CPU left to land over a newer one",
         ),
         (
             Variant::BudgetOverrunSilentTest,
@@ -734,6 +844,24 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
+    Ok(())
+}
+
+/// The test of the portions of the stage Close fails on a kernel that leaves a
+/// sender's handles out of the weight of its head (`break-close-transit-weight`).
+fn close_transit_break() -> Result<(), String> {
+    let test = "teardown_portions_are_measured";
+    let what = "a sender's handles left out of the weight of its head";
+    let a = build(Variant::CloseTransitWeightTest)?;
+    let report = qemu::parse_report(&crate::icount_lines(&a)?);
+    if !report
+        .failed
+        .iter()
+        .any(|(name, why)| name == test && why.contains("let the handles of two senders go"))
+    {
+        return Err(format!("the kernel with {what} passed {test}"));
+    }
+    println!("lent-breaks: a kernel with {what} fails {test}");
     Ok(())
 }
 
@@ -934,6 +1062,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "assertion `left == right` failed",
         ),
         (
+            "break-budget-forgive-debt",
+            "budget::tests::a_long_loan_is_paid_at_the_rate_of_the_budget",
+            "requests of ",
+        ),
+        (
             "break-budget-wake-removes",
             "budget::tests::a_wake_leaves_the_due_entry_and_an_end_takes_it",
             "the wake took the entry out",
@@ -948,6 +1081,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "timer::tests::the_kept_tops_match_the_heaps",
             "the kept top",
         ),
+        (
+            "break-maps-page-turn",
+            "maps::tests::holds_page_matches_the_mappings",
+            "page 0x",
+        ),
     ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
@@ -958,6 +1096,32 @@ fn host_breaks_rest() -> Result<(), String> {
         "assertion `left == right` failed",
     )?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
+    // The layer service (stafeto#1404): the FREEZE holds new jobs, the one that waits for copies is
+    // given up in time, and FREEZE asks the data service again while a short write closes.
+    for (feature, test, words) in [
+        (
+            "break-layerd-freeze-admits",
+            "queue::tests::a_freeze_held_up_by_writers_quiesces",
+            "assertion failed: quiescing(Some(&freeze), &jobs_only())",
+        ),
+        (
+            "break-layerd-freeze-patient",
+            "queue::tests::a_freeze_that_waits_ten_seconds_for_copies_is_given_up",
+            "assertion failed: p.spent(&freeze, &copying",
+        ),
+        (
+            "break-layerd-writers-at-once",
+            "commit::tests::a_freeze_waits_for_a_short_write_to_close",
+            "1320",
+        ),
+    ] {
+        crate::caught::host_break(
+            &["-p", "layerd", "--lib", "--features", feature],
+            test,
+            words,
+        )?;
+        println!("budget-breaks: {feature} fails the host test {test}");
+    }
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).
@@ -1025,7 +1189,11 @@ fn service_breaks() -> Result<(), String> {
 
 /// `cargo xtask lent-breaks` (part of `budget-breaks`): the kernel tests of the level that
 /// `receive` tells (spec 6.6) fail on a kernel whose request tells the receiver's own base
-/// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`).
+/// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`);
+/// the test of the CLIENT_GONE that waits for a portion fails on a kernel that wakes a
+/// receiver with a budget at once (`break-gone-at-once`), and the test of the portions of the
+/// stage Close on one that leaves a sender's handles out of the weight of its head
+/// (`break-close-transit-weight`).
 pub fn lent_breaks() -> Result<(), String> {
     for (variant, test, what) in [
         (
@@ -1038,6 +1206,11 @@ pub fn lent_breaks() -> Result<(), String> {
             "a_notification_tells_its_level",
             "a wait channel that lends a level",
         ),
+        (
+            Variant::GoneAtOnceTest,
+            "client_gone_for_a_budgeted_receiver_waits_for_a_portion",
+            "a receiver with a budget woken in the release",
+        ),
     ] {
         let a = build(variant)?;
         let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
@@ -1049,7 +1222,7 @@ pub fn lent_breaks() -> Result<(), String> {
         }
         println!("lent-breaks: a kernel with {what} fails {test}");
     }
-    Ok(())
+    close_transit_break()
 }
 
 /// The host tests of kcore with `break-stint-visit` fail, and the two tests of
@@ -1111,6 +1284,10 @@ mod tests {
             format!("budget boost n=40 max_round_trip_us={boost}"),
             "budget loan same requests=52 overruns=50".into(),
             "budget loan other requests=9 overruns=8".into(),
+            "budget debt sends=false client_level_permille=116".into(),
+            "budget debt sends=true requests=136 client_level_permille=116".into(),
+            "budget debt sends=true requests=36 client_level_permille=106".into(),
+            "budget debt sends=true requests=11 client_level_permille=105".into(),
             "budget queue same requests=20 wait_us=400".into(),
             "budget queue other requests=20 wait_us=400".into(),
             format!("budget slot min_share={} max_gap_us={}", slot.0, slot.1),
@@ -1197,6 +1374,17 @@ mod tests {
         }
         let e = verdict(&parse(&l).unwrap(), 1).unwrap_err();
         assert!(e.contains("not lent"), "{e}");
+        let l: Vec<String> = lines(700, 300, 600, (800, 250))
+            .iter()
+            .map(|l| {
+                l.replace(
+                    "requests=11 client_level_permille=105",
+                    "requests=58 client_level_permille=588",
+                )
+            })
+            .collect();
+        let e = verdict(&parse(&l).unwrap(), 1).unwrap_err();
+        assert!(e.contains("costs its client too little"), "{e}");
     }
 
     #[test]

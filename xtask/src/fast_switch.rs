@@ -23,6 +23,11 @@
 //! * `switch steps`: the start and the first pages under -icount with the
 //!   service counting its steps: every step, those of the switch among them
 //!   (kinds 67 to 70), is under 0.9 of term B.
+//! * `switch txfull [break]`: on a switch built with `switch-tx-hold` (it leaves a consumer's ring
+//!   alone for 100 ms at a time) one worker answers 40 and then 200 requests that waited while it
+//!   was stopped. The 40 small answers fit in the ring. The 200 large ones overflow it, and the
+//!   layer's `tx_full_data` must be above zero with as many segments sent again; `break`
+//!   (STAFETO_FAST_BREAK_TX_CLASS) counts every refused frame as a bare segment and must fail.
 //! * `switch saturate`: three programs keep their rings full of entries the switch refuses, on
 //!   four CPUs, while the probe asks `posix-net stat` four times; the switch (a level above the
 //!   stack and the services on its CPU) holds a kernel time budget and budgets the consumers'
@@ -179,8 +184,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [a] if a == "frames" => probe(Scenario::Frames),
         [a] if a == "saturate" => probe(Scenario::Saturate),
         [a] if a == "share" => probe(Scenario::Share),
+        [a] if a == "txfull" => probe(Scenario::TxFull),
+        [a, b] if a == "txfull" && b == "break" => txfull_break(),
         _ => Err(
-            "usage: cargo xtask fast-probe switch [kill|idle|attach|steps|frames|saturate|share]"
+            "usage: cargo xtask fast-probe switch [kill|idle|attach|steps|frames|saturate|share|txfull [break]]"
                 .to_owned(),
         ),
     }
@@ -201,6 +208,12 @@ pub enum Scenario {
     /// `share`: datagrams from the host keep the network service busy on its CPU under
     /// -icount; the share of that CPU a loop below the switch keeps is checked.
     Share,
+    /// `txfull`: one worker answers rounds of requests that waited while it was stopped, on a
+    /// switch that holds its ring (`switch-tx-hold`): the counters of the frames a full ring
+    /// refused are checked against the stack's count of segments sent again.
+    TxFull,
+    /// `txfull` with STAFETO_FAST_BREAK_TX_CLASS: the probe must fail.
+    TxFullBreak,
     /// `share` on the service with the deliberate break `break-budget-unbound`: the probe must fail.
     ShareUnbound,
 }
@@ -386,6 +399,7 @@ fn kind_of(s: Scenario) -> Kind {
     match s {
         Scenario::Steps => Kind::SwitchSteps,
         Scenario::ShareUnbound => Kind::SwitchUnbound,
+        Scenario::TxFull | Scenario::TxFullBreak => Kind::SwitchHeld,
         _ => Kind::Switch,
     }
 }
@@ -402,6 +416,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         match kind {
             Kind::SwitchSteps => fast_nginx::SWITCH_STEPS_IMAGE,
             Kind::SwitchUnbound => fast_nginx::SWITCH_UNBOUND_IMAGE,
+            Kind::SwitchHeld => fast_nginx::SWITCH_HELD_IMAGE,
             _ => fast_nginx::SWITCH_IMAGE,
         },
         fast_nginx::programs(kind),
@@ -471,6 +486,8 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         Scenario::Plain => plain(&mut run, nginx, httpd, &mut notes),
         Scenario::Kill => kill(&mut run, nginx, &mut notes),
         Scenario::Idle => idle(&mut run, nginx, &pcap, &mut notes),
+        Scenario::TxFull => txfull(&mut run, nginx, &mut notes, false),
+        Scenario::TxFullBreak => txfull(&mut run, nginx, &mut notes, true),
         Scenario::Attach => attach(&mut run, nginx, &mut notes),
         Scenario::Steps => steps(&mut run, nginx, &mut notes),
         Scenario::Frames => frames(&mut run, &pcap, &mut notes),
@@ -528,6 +545,189 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
 
 fn start(run: &mut qemu::Run, conf: &str) -> Result<(), String> {
     fast_nginx::started(run, conf).map(drop)
+}
+
+/// The bytes of the file of `txfull`: an answer of 4.4 KiB, three or four cells of the ring.
+const ROUND_FILE: usize = 4096;
+/// Answers later than this after the first of their round were sent again by a timer.
+const LATE: Duration = Duration::from_millis(100);
+
+/// The bytes of the file of the round that fills the ring: an answer of 12 segments, so that
+/// the data of 200 answers is many times the 256 cells.
+const FULL_FILE: usize = 16384;
+
+/// The failure of `txfull` that its deliberate break leads to.
+const NO_DATA: &str = "no refused frame counts as one with data";
+
+/// `txfull break`: the layer counts every refused frame as a bare segment, and the probe
+/// must fail on that alone.
+pub fn txfull_break() -> Result<(), String> {
+    match probe(Scenario::TxFullBreak) {
+        Err(e) if e.contains(NO_DATA) => {
+            println!("fast-switch: break-txfull caught: {e}");
+            Ok(())
+        }
+        Err(e) => Err(format!("txfull break failed for another reason: {e}")),
+        Ok(()) => Err("txfull break passed: the probe does not see the count".to_owned()),
+    }
+}
+
+/// Reads one answer with a body of `body` bytes off the stream.
+fn answer(stream: &mut std::net::TcpStream, body: usize) -> Result<(), String> {
+    use std::io::Read;
+    let mut got = Vec::new();
+    let mut part = [0u8; 8192];
+    loop {
+        if let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n")
+            && got.len() >= head + 4 + body
+        {
+            return Ok(());
+        }
+        match stream.read(&mut part) {
+            Ok(0) => return Err("the server closed the connection".to_owned()),
+            Ok(n) => got.extend_from_slice(&part[..n]),
+            Err(e) => return Err(format!("an answer: {e} after {} bytes", got.len())),
+        }
+    }
+}
+
+/// The last line of the stack's counters, taken after `mark`.
+fn counters(run: &mut qemu::Run, mark: &str) -> Result<String, String> {
+    run.send(&format!("echo {mark}-$S"))?;
+    run.expect(&format!("{mark}-ok"), DIALOG_STEP)?;
+    run.expect_line(
+        "the counters of the stack",
+        |l| l.contains("fast: stats ticks=") && l.contains("tcp_probes="),
+        Duration::from_secs(60),
+    )
+}
+
+/// `round` keep-alive connections, one request on each, sent while the worker is stopped.
+/// Returns how many answers came more than `LATE` after the first.
+fn one_round(
+    run: &mut qemu::Run,
+    nginx: SocketAddr,
+    worker: u32,
+    count: usize,
+    (path, body): (&str, usize),
+) -> Result<(usize, Duration), String> {
+    use std::io::Write;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: stafeto\r\n\r\n");
+    let request = request.as_bytes();
+    let mut streams = Vec::new();
+    for i in 0..count {
+        let mut stream = std::net::TcpStream::connect_timeout(&nginx, READ_WITHIN)
+            .map_err(|e| format!("connection {i}: {e}"))?;
+        stream
+            .set_read_timeout(Some(READ_WITHIN))
+            .map_err(|e| e.to_string())?;
+        stream.set_nodelay(true).map_err(|e| e.to_string())?;
+        stream.write_all(request).map_err(|e| e.to_string())?;
+        answer(&mut stream, body).map_err(|e| format!("connection {i}: {e}"))?;
+        streams.push(stream);
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    run.send(&format!(
+        "kill -STOP {worker}; echo stopped-$S; sleep 1; kill -CONT {worker}; echo resumed-$S"
+    ))?;
+    run.expect("stopped-ok", DIALOG_STEP)?;
+    for stream in &mut streams {
+        stream.write_all(request).map_err(|e| e.to_string())?;
+    }
+    let readers: Vec<_> = streams
+        .into_iter()
+        .map(|mut stream| {
+            std::thread::spawn(move || answer(&mut stream, body).map(|()| (Instant::now(), stream)))
+        })
+        .collect();
+    let mut times = Vec::new();
+    let mut kept = Vec::new();
+    for reader in readers {
+        let (at, stream) = reader
+            .join()
+            .map_err(|_| "a reader panicked".to_owned())??;
+        times.push(at);
+        kept.push(stream);
+    }
+    run.expect("resumed-ok", DIALOG_STEP)?;
+    let first = *times.iter().min().ok_or("no answer")?;
+    let last = *times.iter().max().ok_or("no answer")?;
+    let late = times.iter().filter(|t| **t - first > LATE).count();
+    Ok((late, last - first))
+}
+
+fn txfull(
+    run: &mut qemu::Run,
+    nginx: SocketAddr,
+    notes: &mut Vec<String>,
+    broken: bool,
+) -> Result<(), String> {
+    booted(run)?;
+    let knob = if broken {
+        "export STAFETO_FAST_BREAK_TX_CLASS=1"
+    } else {
+        "true"
+    };
+    run.send(&format!(
+        "head -c {ROUND_FILE} /dev/zero > /www/round.bin; head -c {FULL_FILE} /dev/zero > /www/full.bin; export STAFETO_FAST_STATS=1; {knob}"
+    ))?;
+    run.expect("# ", DIALOG_STEP)?;
+    start(run, CONF1)?;
+    let (_, workers) = fast_nginx::master_and_workers(run, "w", false)?;
+    let worker = *workers.first().ok_or("no worker")?;
+    // 40 answers of three segments fit in the ring; 200 of twelve do not.
+    let rounds = [
+        (40usize, ("/round.bin", ROUND_FILE)),
+        (200, ("/full.bin", FULL_FILE)),
+    ];
+    for (i, (count, file)) in rounds.into_iter().enumerate() {
+        let before = counters(run, &format!("before{i}"))?;
+        let (late, span) = one_round(run, nginx, worker, count, file)?;
+        std::thread::sleep(Duration::from_secs(1));
+        let after = counters(run, &format!("after{i}"))?;
+        let more = |key: &str| {
+            fast_counter(&after, key)
+                .zip(fast_counter(&before, key))
+                .map(|(a, b)| a - b)
+                .ok_or_else(|| format!("no {key} in {after:?}"))
+        };
+        let (full, data) = (more("tx_full")?, more("tx_full_data")?);
+        let again = more("tcp_resent")?;
+        notes.push(format!(
+            "{count} answers of {} bytes: {late} over {} ms after the first, the last {} ms after it; tx_full {full} ({data} with data), tx_waited {}, segments {}, timeouts {}, sent again {again}",
+            file.1,
+            LATE.as_millis(),
+            span.as_millis(),
+            more("tx_waited")?,
+            more("tcp_sent")?,
+            more("tcp_rto")?,
+        ));
+        if i == 0 && full != 0 {
+            return Err(format!("{count} small answers: {full} frames refused"));
+        }
+        if i == 1 {
+            if full == 0 {
+                return Err("the held ring refused no frame".to_owned());
+            }
+            if data == 0 {
+                return Err(format!("{NO_DATA} ({full} frames refused)"));
+            }
+            // Each refused segment of data goes out a second time.
+            if again < data {
+                return Err(format!(
+                    "{data} segments of data refused and only {again} sent again"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The number after `key=` in a line of the stack.
+fn fast_counter(line: &str, key: &str) -> Option<i64> {
+    line.split_whitespace()
+        .find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
+        .and_then(|v| v.parse().ok())
 }
 
 fn requests(
@@ -1756,7 +1956,7 @@ fn parse_spin(line: &str) -> Option<Spin> {
 }
 
 /// A free UDP port of the host.
-fn free_udp_port() -> Result<u16, String> {
+pub(crate) fn free_udp_port() -> Result<u16, String> {
     let socket =
         std::net::UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("a UDP port: {e}"))?;
     Ok(socket.local_addr().map_err(|e| e.to_string())?.port())

@@ -127,7 +127,9 @@
  * nanosleep, one in sigsuspend and one in waitpid go on across forks with
  * no EINTR of theirs, and the forked child has no child; a fork waits for
  * relibc's allocator lock a thread holds while its mapping sleeps in the
- * layer. BusyBox ash from its file runs `/bin/ls /etc && exit
+ * layer; an exec that fails stops a process whose fork waits for the
+ * allocator or for the list of the functions of exit, and one that makes a
+ * thread while the allocator is held (#1421). BusyBox ash from its file runs `/bin/ls /etc && exit
  * 3`, which forks.
  *
  * Stage pipes (5e): the pipe service through pipe and pipe2. Within the
@@ -3150,6 +3152,88 @@ static int fork_malloc(void) {
 }
 
 
+/* Roles forkexec, atexitexec and createexec, forced orders of a stop
+ * against the locks of relibc (#1421). A thread holds a lock while its
+ * mapping sleeps, a second one wants that lock under the lock of relibc's
+ * table of threads (a fork, or the start of a thread), and then a third
+ * one runs an exec that fails: its stop parks the holder and waits for
+ * every thread to leave relibc's section. */
+static void *hold_allocator(void *arg) {
+    (void)arg;
+    stafeto_probe_mmap_sleep(200000);
+    free(malloc(1024 * 1024));
+    __atomic_store_n(&slow_returned, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static void exit_nothing(void) {}
+/* The list of the functions of exit grows under its lock, and one of its
+ * growths is the mapping that sleeps. */
+static void *hold_atexit_list(void *arg) {
+    (void)arg;
+    stafeto_probe_mmap_sleep(200000);
+    for (int i = 0; i < 1000000 && !stafeto_probe_mmap_sleep_entered(); i++) atexit(exit_nothing);
+    __atomic_store_n(&slow_returned, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static int stopping_exec_error;
+static void *stopping_exec(void *arg) {
+    (void)arg;
+    if (slow_wait(NULL)) return NULL;
+    pause_ms(50);
+    fork_trace("stopping-exec-before", -1, 0);
+    char *argv[] = {"data", NULL};
+    char *env[] = {NULL};
+    execve("/bin/data", argv, env);
+    stopping_exec_error = errno;
+    fork_trace("stopping-exec-return", -1, stopping_exec_error);
+    return NULL;
+}
+static int fork_against_stop(void *(*holds)(void *), const char *what) {
+    pthread_t holder, execer;
+    expect("the holder", pthread_create(&holder, NULL, holds, NULL), 0);
+    expect("the execer", pthread_create(&execer, NULL, stopping_exec, NULL), 0);
+    expect("the mapping slept", slow_wait(NULL), 0);
+    fork_trace("stopped-fork-before", -1, 0);
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    fork_trace("stopped-fork-return", -1, pid);
+    expect("a fork against a stop", pid > 0, 1);
+    if (pid > 0) reap(what, pid, 0, 0);
+    expect("join the holder", pthread_join(holder, NULL), 0);
+    expect("join the execer", pthread_join(execer, NULL), 0);
+    expect("the exec while forking", stopping_exec_error, EACCES);
+    if (!failures) printf("posix-procs: an exec stops a process whose fork waits for %s\n", what);
+    return failures;
+}
+
+static volatile int idle_stop;
+static void *idle_until_stop(void *arg) {
+    while (!idle_stop) pause_ms(5);
+    return arg;
+}
+static int create_against_stop(void) {
+    /* Enough threads that a table that allocates would do so for the next
+     * one. */
+    pthread_t idle[9], holder, execer, made;
+    for (int i = 0; i < 9; i++)
+        expect("an idle thread", pthread_create(&idle[i], NULL, idle_until_stop, NULL), 0);
+    expect("the holder", pthread_create(&holder, NULL, hold_allocator, NULL), 0);
+    expect("the execer", pthread_create(&execer, NULL, stopping_exec, NULL), 0);
+    expect("the mapping slept", slow_wait(NULL), 0);
+    fork_trace("stopped-create-before", -1, 0);
+    int created = pthread_create(&made, NULL, idle_until_stop, NULL);
+    fork_trace("stopped-create-return", -1, created);
+    expect("a thread made against a stop", created, 0);
+    idle_stop = 1;
+    if (!created) expect("join the made thread", pthread_join(made, NULL), 0);
+    for (int i = 0; i < 9; i++) expect("join an idle thread", pthread_join(idle[i], NULL), 0);
+    expect("join the holder", pthread_join(holder, NULL), 0);
+    expect("join the execer", pthread_join(execer, NULL), 0);
+    expect("the exec while a thread starts", stopping_exec_error, EACCES);
+    if (!failures) printf("posix-procs: an exec stops a process that makes a thread while the allocator is held\n");
+    return failures;
+}
+
 /* Role forkspin: a thread that spins with no call at all, at the forker's
  * level and with the default policy (SCHED_OTHER, round robin with its
  * quantum), lets a fork stop it: the quantum ends its turn, its entry
@@ -3619,6 +3703,125 @@ static int execloop_role(void) {
     }
 }
 
+#include "fork-stop.c"
+
+/* On four CPUs and more: a child made while every CPU sleeps does not take
+ * CPU 0, which the network service shares, and three children that compute
+ * stand on three CPUs. A child is reaped before the next is made, so that its
+ * mark is gone, and the pause lets the load of the last one out of the
+ * window. The status of the child is its CPU. */
+/* A child that says its CPU on `out` and sleeps until it is killed. */
+static pid_t sleeper(int out, int in, char *cpu) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        char own = (char)sched_getcpu();
+        if (write(out, &own, 1) != 1) _exit(1);
+        for (;;) pause();
+    }
+    if (pid > 0 && read(in, cpu, 1) != 1) *cpu = -1;
+    return pid;
+}
+
+static int end_child(pid_t pid) {
+    int status = -1;
+    return kill(pid, SIGKILL) == 0 && waitpid(pid, &status, 0) == pid;
+}
+
+/* Two sleeping children made 100 ms and two short-lived processes apart, as
+ * a server's workers are: different CPUs, neither on CPU 0. A sleeper adds
+ * no load and its mark fades; without the count of the siblings the turn
+ * comes round to the first one's CPU. */
+static int placed_sleepers(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return 10;
+    char first_cpu = -1, second_cpu = -1;
+    pid_t first = -1;
+    /* A first child with no sibling may take CPU 0 by right on a loaded
+     * machine: it is made again. */
+    for (int tries = 0; tries < 4; tries++) {
+        first = sleeper(ends[1], ends[0], &first_cpu);
+        if (first < 0) return 11;
+        if (first_cpu != 0 || tries == 3) break;
+        if (!end_child(first)) return 12;
+        pause_ms(100);
+    }
+    pause_ms(100);
+    int failed = 0;
+    for (int i = 0; i < 2; i++) {
+        int status = -1;
+        pid_t pid = fork();
+        if (pid == 0) _exit(0);
+        if (pid < 0 || waitpid(pid, &status, 0) != pid) failed = 13;
+    }
+    pid_t second = sleeper(ends[1], ends[0], &second_cpu);
+    if (second < 0) failed = 14;
+    else if (!end_child(second)) failed = 15;
+    if (!end_child(first)) failed = 16;
+    close(ends[0]);
+    close(ends[1]);
+    if (failed) return failed;
+    if (first_cpu <= 0 || second_cpu <= 0 || first_cpu == second_cpu) {
+        printf("posix-procs: placement: two sleeping children on the CPUs %d and %d\n", first_cpu, second_cpu);
+        return 17;
+    }
+    return 0;
+}
+
+static int placed_cpus(void) {
+    enum { ROUNDS = 16, BUSY = 3 };
+    int on_boot = 0;
+    for (int i = 0; i < ROUNDS; i++) {
+        pause_ms(100);
+        pid_t pid = fork();
+        if (pid == 0) _exit(sched_getcpu());
+        int status = -1;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 1;
+        if (WEXITSTATUS(status) == 0) on_boot++;
+    }
+    /* Without the rule that CPU 0 is the last among equals, a quarter of
+     * the children stand there. On a slow machine every other CPU may be
+     * awake a quarter of a window now and then, and CPU 0 is then the
+     * lightest by right. */
+    if (on_boot > 2) {
+        printf("posix-procs: placement: %d of %d children of an idle parent on CPU 0\n", on_boot, ROUNDS);
+        return 2;
+    }
+    int ends[2];
+    if (pipe(ends) != 0) return 3;
+    pid_t busy[BUSY];
+    unsigned long taken = 0;
+    int made = 0, failed = 0;
+    while (made < BUSY && !failed) {
+        busy[made] = fork();
+        if (busy[made] == 0) {
+            char cpu = (char)sched_getcpu();
+            if (write(ends[1], &cpu, 1) != 1) _exit(1);
+            for (;;) __asm__ volatile("");
+        }
+        if (busy[made] < 0) {
+            failed = 4;
+            break;
+        }
+        char cpu = -1;
+        if (read(ends[0], &cpu, 1) != 1) failed = 4;
+        else taken |= 1UL << cpu;
+        made++;
+    }
+    /* Every child that was made is ended, whatever failed. */
+    for (int i = 0; i < made; i++) {
+        int status = -1;
+        if (kill(busy[i], SIGKILL) != 0 || waitpid(busy[i], &status, 0) != busy[i]) failed = 5;
+    }
+    if (failed) return failed;
+    close(ends[0]);
+    close(ends[1]);
+    if (__builtin_popcountl(taken) != BUSY) {
+        printf("posix-procs: placement: three busy children on the CPUs %#lx\n", taken);
+        return 6;
+    }
+    return placed_sleepers();
+}
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -3660,6 +3863,9 @@ static int role(const char *name) {
     if (strcmp(name, "branch") == 0) return steps_branch();
     if (strcmp(name, "armed") == 0) return steps_armed();
 #if NAMES_PROBE
+    if (strcmp(name, "forkstop") == 0) return fork_stop_role();
+    if (strcmp(name, "deferredstop") == 0) return deferred_stop_role();
+    if (strcmp(name, "forklock") == 0) return fork_lock_role();
     if (strcmp(name, "names") == 0) return names_role();
 #endif
     if (strcmp(name, "stepfork") == 0) return steps_fork();
@@ -3710,6 +3916,7 @@ static int role(const char *name) {
         }
         return 0;
     }
+    if (strcmp(name, "placedcpus") == 0) return placed_cpus();
     if (strcmp(name, "forkbare") == 0) return fork_bare();
     if (strcmp(name, "forkpool") == 0) return fork_pool();
     if (strcmp(name, "forkfull") == 0) return fork_full();
@@ -3723,6 +3930,9 @@ static int role(const char *name) {
     if (strcmp(name, "forktable") == 0) return fork_table();
     if (strcmp(name, "forkspin") == 0) return fork_spin();
     if (strcmp(name, "forkmalloc") == 0) return fork_malloc();
+    if (strcmp(name, "forkexec") == 0) return fork_against_stop(hold_allocator, "the allocator");
+    if (strcmp(name, "atexitexec") == 0) return fork_against_stop(hold_atexit_list, "the functions of exit");
+    if (strcmp(name, "createexec") == 0) return create_against_stop();
     if (strcmp(name, "forkmany") == 0) return fork_many();
     if (strcmp(name, "pipefork") == 0) return pipe_fork();
     if (strcmp(name, "setpgidfork") == 0) return setpgid_fork();
@@ -4461,6 +4671,12 @@ static void forks(void) {
 #if PENDING_OPEN_PROBE
     run_role("/bin/procs-child", "pendingfork", NULL);
 #endif
+#if NAMES_PROBE
+    run_role("/bin/procs-child", "forkstop", NULL);
+    run_role("/bin/procs-child", "deferredstop", NULL);
+    run_role("/bin/procs-child", "forklock", NULL);
+#endif
+    if (sysconf(_SC_NPROCESSORS_ONLN) >= 4) run_role("/bin/procs-child", "placedcpus", NULL);
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);
     run_role("/bin/procs-child", "forkquota", NULL);
@@ -4471,6 +4687,9 @@ static void forks(void) {
     run_role("/bin/procs-child", "forktable", NULL);
     run_role("/bin/procs-child", "forkspin", NULL);
     run_role("/bin/procs-child", "forkmalloc", NULL);
+    run_role("/bin/procs-child", "forkexec", NULL);
+    run_role("/bin/procs-child", "atexitexec", NULL);
+    run_role("/bin/procs-child", "createexec", NULL);
     run_role("/bin/procs-child", "forkmany", NULL);
     /* A parent that dies in the window of its fork leaves nothing: its
      * loading child and that child's loader go, and the pool is whole. */

@@ -43,6 +43,97 @@ pub(crate) fn at_ceiling(in_section: bool, solo: bool) -> bool {
     !solo && in_section
 }
 
+/// What the two sides of a change of a level touch: the thread that leaves a section of the
+/// layer, and a thread that changes that thread's level from outside. Each side writes its word
+/// (the mark of the section, the new level), passes a fence, and reads the other's word, so that
+/// one of the two sees the other whatever order the processors give the accesses. A side that has
+/// set a level looks again: the other may have written since it read, and have set its level
+/// before this one's call landed. Both look at one counter of the changes from outside.
+///
+/// The kernel applies a level for a thread of another CPU later, when that CPU serves the ask; a
+/// level the thread gives itself cancels an ask not yet served, so that the last call stands.
+pub trait Levels {
+    /// A sequentially consistent fence.
+    fn fence(&mut self);
+    /// Whether the thread runs at the ceiling for a section (`at_ceiling`).
+    fn inside(&mut self) -> bool;
+    /// The level the thread ought to run at outside its sections.
+    fn own(&mut self) -> u8;
+    /// The count of the changes of a level from outside.
+    fn changes(&mut self) -> u32;
+    /// Counts one.
+    fn changed(&mut self);
+    /// The ceiling of the process.
+    fn ceiling(&mut self) -> u8;
+    /// Sets the level of the thread, by a call of the kernel.
+    fn set(&mut self, level: u8);
+}
+
+/// The side of the thread that leaves: it has taken the mark of its section off. The call that
+/// sets the level orders the second read of the counter after whatever the other side wrote
+/// before its own call.
+///
+/// Every unlock of the layer of a thread that was lifted comes here, so the pass with no change
+/// from outside stands in line (a fence, two loads of the counter and one branch beside the call
+/// that sets the level), and the passes after a change stand in a function of their own.
+#[inline(always)]
+pub(crate) fn leave<L: Levels>(levels: &mut L) {
+    levels.fence();
+    let seen = levels.changes();
+    let level = levels.own();
+    levels.set(level);
+    let again = levels.changes();
+    if again != seen {
+        look_again(levels, again);
+    }
+}
+
+/// The side that leaves, after a change from outside came between its two looks at the counter.
+#[cold]
+#[inline(never)]
+fn look_again<L: Levels>(levels: &mut L, mut seen: u32) {
+    loop {
+        let level = levels.own();
+        levels.set(level);
+        let again = levels.changes();
+        if again == seen {
+            return;
+        }
+        seen = again;
+    }
+}
+
+/// The side that changes the level from outside: it has written the new level. A thread in a
+/// section takes it at the section's end. A thread that entered a section while the change was
+/// made goes back to the ceiling, and one that left it meanwhile gets its level again.
+pub(crate) fn settle<L: Levels>(levels: &mut L) {
+    levels.changed();
+    levels.fence();
+    if levels.inside() {
+        return;
+    }
+    loop {
+        let seen = levels.changes();
+        let level = levels.own();
+        levels.set(level);
+        levels.fence();
+        if levels.inside() {
+            let ceiling = levels.ceiling();
+            levels.set(ceiling);
+            levels.fence();
+            if levels.inside() {
+                return;
+            }
+        } else if levels.changes() == seen {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "raising_model.rs"]
+mod model;
+
 #[cfg(test)]
 mod tests {
     use super::*;

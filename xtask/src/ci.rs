@@ -101,6 +101,19 @@ pub fn probe_groups() -> Vec<(String, String)> {
     all
 }
 
+/// Every step of a run with its group, for the steps that are new in the full run (`ci-scope`).
+pub fn step_groups() -> Vec<(String, String)> {
+    all_steps(1)
+        .into_iter()
+        .map(|s| (s.name, s.group))
+        .chain(
+            super::timing_jobs()
+                .iter()
+                .map(|j| (j.name().to_owned(), "kernel".to_owned())),
+        )
+        .collect()
+}
+
 /// The probes of the job `smoke`: the fixed ones and those the diff touches that the groups of
 /// the run do not hold (`extra`, the comma-separated value of `CI_SMOKE_PROBES`).
 fn smoke_names(known: &[String], extra: &str) -> Vec<String> {
@@ -211,15 +224,36 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
 }
 
 /// The parts of the job `deep` of the workflow, one runner each: the breaks of `lib/datafs` in
-/// two halves, and the breaks of the drivers and of the other crates. All are host tests, and
+/// three jobs, and the breaks of the drivers and of the other crates. All are host tests, and
 /// they run wherever every group runs.
-pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
+pub const DEEP_PARTS: [&str; 4] = ["datafs-1", "datafs-2", "datafs-3", "crates"];
+
+/// The parts of the job `lint` of the workflow, one runner each, with the step of `ci` that each
+/// runs. They need nothing from `build`, so they start with it, and the shares leave these steps
+/// out.
+pub(crate) const LINT_PARTS: [(&str, &str); 2] =
+    [("programs", "clippy"), ("kernel", "clippy kernel")];
+
+/// `cargo xtask ci-lint PART`: one part of the job `lint`.
+pub fn lint_part(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("programs") => {
+            // The build scripts of the C probes link relibc, libc++ and Mesa. The restored
+            // cache holds all three, and each is built here when its stamp is stale.
+            super::mesa()?;
+            super::ci_lints()
+        }
+        Some("kernel") => super::ci_kernel_lints(),
+        _ => Err("usage: cargo xtask ci-lint {programs|kernel}".to_owned()),
+    }
+}
 
 /// `cargo xtask ci-deep PART`: one part of the job `deep`.
 pub fn deep(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("datafs-1") => super::datafs_breaks(&datafs_part(0, NIGHTLY_DATAFS_PARTS)),
-        Some("datafs-2") => super::datafs_breaks(&datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-1") => super::datafs_deep(0),
+        Some("datafs-2") => super::datafs_deep(1),
+        Some("datafs-3") => super::datafs_deep(2),
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
@@ -401,13 +435,20 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 23] = [
+const NET_NAMED: [&str; 32] = [
+    "debug-probe ends",
+    "debug-probe lldb",
+    "debug-probe refusals",
+    "debug-probe session",
+    "debug-probe start",
+    "debug-serial",
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
     "posix-net steps",
     "fstack-probe",
     "fast-probe",
+    "fast-probe break-look",
     "fast-probe-crash",
     "fstack-device",
     "fast-layer",
@@ -425,6 +466,8 @@ const NET_NAMED: [&str; 23] = [
     "fast-switch-saturate",
     "fast-switch-share",
     "switch-probe",
+    "fast-switch-txfull",
+    "fast-switch-txfull break",
 ];
 
 /// Median seconds from successful merge-batch jobs on 22 December 2026.
@@ -433,9 +476,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("ext4ro", 4),
     ("ramfs", 13),
     ("posix-abi", 62),
+    ("posix-abi-strict", 40),
     ("posix-orphans", 30),
-    ("posix-threads", 106),
+    ("posix-threads", 95),
+    ("posix-threads rest", 35),
     ("posix-threads-stat-break", 55),
+    ("posix-threads-handler-breaks", 200),
+    ("posix-threads-break-lock-hook", 60),
+    ("posix-threads-break-lock-wait", 40),
     ("posix-cancel-input", 31),
     ("posix-shared", 38),
     ("posix-input", 36),
@@ -444,6 +492,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
+    ("smp-speedup", 40),
     ("core-probe", 40),
     ("core-probe breaks", 60),
     ("relibc-threads", 50),
@@ -493,6 +542,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-sock", 30),
     ("posix-sock-steps", 20),
     ("posix-ipc", 38),
+    ("posix-ipc-break-fork-ended", 40),
     ("posix-ipc-steps", 30),
     ("posix-pty", 37),
     ("posix-pty-steps", 39),
@@ -523,6 +573,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("smp 4 EL2 GICv2", 1),
     ("smp 4 EL2 GICv3", 1),
     ("smp 4 CPU_ON refused", 7),
+    ("smp 40 CPUs", 30),
+    ("smp 32 CPUs", 300),
     ("smp 4 window", 343),
     ("posix-threads smp 4", 57),
     ("posix-procs smp 4", 117),
@@ -657,6 +709,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break hash-in-loop", 225),
     ("layer-steps break commit-budgeted", 249),
     ("layer-steps break no-quiesce", 220),
+    ("layer-steps break lines-in-one-step", 230),
     // The three faults (`cargo xtask layer-load breaks`) stay out of `ci`: 12 minutes together, in
     // the nightly run.
     ("layer-load", 205),
@@ -746,7 +799,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
     ("budget-breaks kernels", 190),
-    ("budget-breaks kernels 2", 150),
+    ("budget-breaks kernels 2", 75),
+    ("budget-breaks kernels 3", 75),
     ("budget-breaks host tests", 300),
     ("budget-breaks host tests 2", 250),
     ("budget-breaks stint", 10),
@@ -766,6 +820,13 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fstack-device", 235),
     ("random restart breaks", 140),
     ("net-ssh", 53),
+    ("debug-probe refusals", 40),
+    ("debug-probe session", 40),
+    ("debug-probe ends", 110),
+    ("debug-probe lldb", 60),
+    ("debug-probe start", 90),
+    ("debug-serial", 110),
+    ("debug rule breaks", 60),
     ("fast-switch-kill", 66),
     ("fast-nginx", 61),
     ("posix-net", 71),
@@ -774,10 +835,12 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-otel-live", 117),
     ("net-otel-live breaks", 353),
     ("fast-probe", 63),
+    ("fast-probe break-look", 63),
     ("fast-switch-saturate", 56),
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
     ("cmd queue break", 20),
+    ("reclaim spaces break", 20),
     ("smp 4 stacks", 30),
     ("device tree", 10),
     ("pi5 ssh", 60),
@@ -803,6 +866,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
     ("net-cwrelay traced", 220),
+    ("net-cwrelay first", 120),
+    ("net-cwrelay metrics", 150),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -841,11 +906,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break reap-in-loop", 58),
     ("lazy kernel", 209),
     ("quota refund", 40),
+    ("suspend continuation", 30),
+    ("shell level", 30),
     ("llq kernel", 116),
     ("lpi gate", 90),
     ("net-ntp", 250),
     ("net-ntp far", 320),
     ("net-ntp rest", 180),
+    ("net-ntp frequency", 240),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
@@ -853,6 +921,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("power button seen break", 21),
     ("random breaks", 37),
     ("switch-probe", 19),
+    ("switch-response break-renewal", 300),
+    ("fast-switch-txfull", 95),
+    ("fast-switch-txfull break", 95),
+    ("switch-response break-rest-load", 300),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
 
@@ -1950,19 +2022,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[RELIBC, BASE, ADDONS],
         super::net_build,
     ));
-    steps.push(step("build", KERNELS, &[], || {
-        for variant in [
-            Variant::Normal,
-            Variant::KeepPieces,
-            Variant::Test,
-            Variant::TestEl0,
-            Variant::TestIcount,
-            Variant::TestIcountEl0,
-        ] {
-            super::build(variant)?;
-        }
-        Ok(())
-    }));
+    steps.push(step("build", KERNELS, &[], super::build_kernels));
     steps.push(step("build", IMAGES, &[], || {
         super::build_boot_image("boot-test.img", &super::TEST_PROGRAMS, super::TEST_PROFILE)?;
         super::build_boot_image("boot-svc.img", &super::SVC_PROGRAMS, super::TEST_PROFILE)?;
@@ -2009,6 +2069,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // The quota of the network service's records covers what the service
     // charges to it (netd_quota.rs).
     steps.push(step("host", "netd quota", &[], super::netd_quota::check));
+    // Each rule of who may debug whom has a host test that its break fails.
+    steps.push(step(
+        "host",
+        "debug rule breaks",
+        &[],
+        super::host_breaks::debug_rule_breaks,
+    ));
     // The largest restart of a record of the base table fits the pages init
     // keeps free (init_reserve.rs).
     steps.push(step(
@@ -2703,6 +2770,30 @@ fn dated_run(
     Ok(execute(steps))
 }
 
+/// The run of the group `build`. The kernel images and the boot images use nothing that the
+/// package builds make, so once the first step (relibc) has ended they build beside the others;
+/// their output is printed whole at their end.
+fn build_run(steps: Vec<Step>) -> Vec<Report> {
+    let (beside, rest): (Vec<Step>, Vec<Step>) = steps
+        .into_iter()
+        .partition(|s| s.name == KERNELS || s.name == IMAGES);
+    let mut rest = rest.into_iter();
+    let first = execute(rest.by_ref().take(1).collect());
+    let rest: Vec<Step> = rest.collect();
+    std::thread::scope(|scope| {
+        let earlier = &first;
+        let side = scope.spawn(move || {
+            let (reports, text) = crate::out::capture(0, || execute_after(earlier, beside));
+            print!("{text}");
+            reports
+        });
+        let mut reports = first.clone();
+        reports.extend(execute_after(&first, rest));
+        reports.extend(side.join().unwrap_or_else(|_| vec![panicked("images")]));
+        reports
+    })
+}
+
 #[derive(Clone)]
 enum Outcome {
     Ok,
@@ -3007,6 +3098,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             super::clock_probe::date_images_back()?;
             pooled_run(all_steps(pool_jobs), pool_jobs, Env::real())?
         }
+        Some("build") => {
+            let steps = select(all_steps(group_jobs), Some("build"));
+            super::clock_probe::date_images_back()?;
+            (build_run(steps), Vec::new())
+        }
         group => {
             let steps = select(all_steps(group_jobs), group);
             (
@@ -3154,10 +3250,17 @@ mod tests {
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
+                "debug-probe refusals",
+                "debug-probe session",
+                "debug-probe ends",
+                "debug-probe lldb",
+                "debug-probe start",
+                "debug-serial",
                 "net-wget",
                 "net-ntp",
                 "net-ntp far",
                 "net-ntp rest",
+                "net-ntp frequency",
                 "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
@@ -3165,6 +3268,8 @@ mod tests {
                 "net-cwrelay slow",
                 "net-cwrelay restart",
                 "net-cwrelay traced",
+                "net-cwrelay first",
+                "net-cwrelay metrics",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",
@@ -3182,6 +3287,7 @@ mod tests {
                 "posix-net steps",
                 "fstack-probe",
                 "fast-probe",
+                "fast-probe break-look",
                 "fstack-device",
                 "fast-probe-crash",
                 "fast-layer",
@@ -3198,7 +3304,9 @@ mod tests {
                 "fast-switch-steps",
                 "fast-switch-saturate",
                 "fast-switch-share",
-                "switch-probe"
+                "switch-probe",
+                "fast-switch-txfull",
+                "fast-switch-txfull break"
             ]
         );
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
@@ -3675,8 +3783,29 @@ mod tests {
                 .expect("the workflow");
         assert!(workflow.contains(&format!("part: [{}]", DEEP_PARTS.join(", "))));
         assert!(workflow.contains("cargo xtask ci-deep \"$PART\""));
-        assert!(workflow.contains("needs: [build, share, deep]"));
+        assert!(workflow.contains("needs: [build, share, deep, lint]"));
         assert!(workflow.contains("DEEP_RESULT: ${{ needs.deep.result }}"));
+    }
+
+    /// The job `lint` of the workflow runs every part on every run, `ci` waits for it and
+    /// needs it green, and each part is a step of a full run.
+    #[test]
+    fn the_workflow_runs_every_lint_part() {
+        let workflow =
+            std::fs::read_to_string(super::super::root().join(".github/workflows/ci.yml"))
+                .expect("the workflow");
+        let parts = LINT_PARTS.map(|(part, _)| part);
+        assert!(workflow.contains(&format!("part: [{}]", parts.join(", "))));
+        assert!(workflow.contains("cargo xtask ci-lint \"$PART\""));
+        assert!(workflow.contains("test \"$LINT_RESULT\" = success"));
+        for (_, name) in LINT_PARTS {
+            assert!(
+                all_steps(1)
+                    .iter()
+                    .any(|s| s.group == "host" && s.name == name),
+                "{name}"
+            );
+        }
     }
 
     /// The S5x rows of HVF are judged by the last step of a run, alone: no step follows it and no
@@ -3792,6 +3921,63 @@ mod tests {
         let lanes = Lanes::full(8);
         assert_eq!(lanes.widths, [8, 8, QUIET_WIDTH, 1]);
         assert_eq!(Lanes::full(2).widths, [2, 2, 2, 1]);
+    }
+
+    #[test]
+    fn the_images_build_beside_the_packages_after_relibc() {
+        use std::sync::mpsc::channel;
+        let (images_ran, seen) = channel();
+        let (relibc_ran, after_relibc) = channel();
+        let steps = vec![
+            step("build", RELIBC, &[], move || {
+                relibc_ran.send(()).map_err(|e| e.to_string())
+            }),
+            // It ends only when the kernels have started: in a row it would run out of time.
+            step("build", LIBC_SO, &[RELIBC], move || {
+                seen.recv_timeout(Duration::from_secs(30))
+                    .map_err(|e| e.to_string())
+            }),
+            step("build", KERNELS, &[], move || {
+                after_relibc.try_recv().map_err(|e| e.to_string())?;
+                images_ran.send(()).map_err(|e| e.to_string())
+            }),
+            step("build", IMAGES, &[], || Ok(())),
+        ];
+        let reports = build_run(steps);
+        let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, [RELIBC, LIBC_SO, KERNELS, IMAGES]);
+        assert!(reports.iter().all(|r| matches!(r.outcome, Outcome::Ok)));
+    }
+
+    /// docs/ci.md: ci tests the code that ships, so no workflow or action sets a variable
+    /// that reaches the compiler.
+    #[test]
+    fn the_workflows_set_nothing_for_the_compiler() {
+        fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a directory of .github") {
+                let path = entry.expect("an entry of .github").path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&super::super::root().join(".github"), &mut all);
+        for path in all {
+            let text = std::fs::read_to_string(&path).expect("a file of .github");
+            for (at, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                assert!(
+                    code.starts_with('#')
+                        || !(code.contains("CARGO_PROFILE_") || code.contains("RUSTFLAGS")),
+                    "{}:{}: a variable that reaches the compiler: {code}",
+                    path.display(),
+                    at + 1
+                );
+            }
+        }
     }
 
     /// The list of what a full run executes is `tests/ci/full-run.txt`: a probe, a break or a step

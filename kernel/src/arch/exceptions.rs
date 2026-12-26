@@ -176,17 +176,29 @@ fn lazy_touch(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
     let p = unsafe { thread.as_ref() }.process();
     crate::testpoint::lazy_pause(p, far);
     crate::obj::serving(crate::obj::ENTRY_LAZY_FAULT);
-    let resolved = {
+    // A process that ended meanwhile refuses every touch, and that is no fault
+    // of the program. The section that refuses also says so: the end writes
+    // the reason and closes the gate in one section, and the gate stays.
+    let (resolved, ended) = {
         let _section = crate::obj::lock();
-        process::lazy_fault(p, far)
+        let resolved = process::lazy_fault(p, far);
+        (resolved, !resolved && process::check_alive(p).is_err())
     };
     if !resolved {
+        // The way out parks a thread of a gated process, so the instruction
+        // does not run again. The ring that asks this CPU to enter goes out
+        // after the section that ended the process, and may still be on its
+        // way here. The break also hides an interrupt that is pending.
+        let broken = cfg!(feature = "break-lazy-ended-fault") && ended;
+        if ended && !broken {
+            return true;
+        }
         // The fault goes on to its entry or to the end of its process, which
         // take OBJ in a stretch of their own, after a poll for an interrupt
         // as between the portions of a long call: with one pending the access
         // is made again, and the fault comes back once it is served.
         crate::sched::entry_polled();
-        if crate::arch::irq_pending() {
+        if crate::arch::irq_pending() && !broken {
             return true;
         }
         crate::sched::entry_started();
@@ -267,14 +279,18 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     unsafe { process::end(p, reason, cause) };
 }
 
-/// Whether a debug session takes the fault (crate::debug::fault). The look
-/// for a session without OBJ is a hint: one attached after it sees the next
-/// fault.
+/// Whether a debug session takes the fault, or the instruction runs again
+/// for a page that changed (crate::debug::fault). The look for a session or
+/// a shown copy without OBJ is a hint: a session attached after it sees the
+/// next fault.
 #[inline(never)]
 fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
     // SAFETY: the running thread is alive and holds its process.
     let (pc, p) = unsafe { (thread.as_ref().regs.elr, thread.as_ref().process()) };
-    if process::debug_session(p).is_none() && thread::long(thread).is_none() {
+    if process::debug_session(p).is_none()
+        && thread::long(thread).is_none()
+        && !process::was_patched(p)
+    {
         return false;
     }
     crate::obj::serving(crate::obj::ENTRY_FAULT);

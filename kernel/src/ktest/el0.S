@@ -42,6 +42,7 @@
 .equ CALL_DEBUG_WRITE, 28             // abi::Call::DebugWrite
 .equ SVC_LOG_RACE, 0xFF0B               // ktest::el0::SVC_LOG_RACE
 .equ SVC_EXIT_ASK, 0xFF0F               // ktest::el0::SVC_EXIT_ASK
+.equ SVC_OWED_RING, 0xFF11             // ktest::el0::SVC_OWED_RING
 .equ CALL_OBJECT_INFO, 27               // abi::Call::ObjectInfo
 .equ CALL_UPCALL_CONTROL, 32            // abi::Call::ThreadUpcallControl
 .equ UPCALL_ENABLE, 1                   // abi::UpcallControl::Enable
@@ -174,6 +175,12 @@ el0_pattern_close:
 // one data page and take their arguments in x0 and up. Counter readings
 // follow an ISB, so that they are not taken early.
 
+// Asks the test for a section that owes rings, x0 naming the form, and ends.
+.global el0_owed_ring
+el0_owed_ring:
+    svc     #SVC_OWED_RING
+    svc     #SVC_DONE
+
 // Adds 1 to the word at x0 and ends: a mark that the thread ran.
 .global el0_mark
 el0_mark:
@@ -237,6 +244,7 @@ el0_take_loop:
 el0_log_writer:
     mov     x4, x0
     mov     x6, x1
+    mov     x7, #0
 1:  ldr     x2, [x4]
     cbz     x2, 1b
     cmp     x2, #2
@@ -246,6 +254,10 @@ el0_log_writer:
     mov     x1, #2
     mov     x2, #0x0a77
     svc     #CALL_DEBUG_WRITE
+    // The count of the records written, word 1: the record is in the ring.
+    add     x7, x7, #1
+    add     x5, x4, #8
+    stlr    x7, [x5]
     b       1b
 2:  svc     #CALL_THREAD_EXIT
     svc     #SVC_DONE
@@ -1098,11 +1110,13 @@ el0_flood_driver:
     b       1b
 
 // svc #SVC_FLOOD with x0 over and over until the word at x1 is set or the
-// counter reaches x2; the call writes x0 alone. The end of the flood is the
-// sender's own: the thread that sets the word may get no CPU under it.
+// counter reaches x2; then the word at x3 is set. The call writes x0, and x2
+// when the flood has done its work. The end of the flood is the sender's own:
+// the thread that sets the word at x1 may get no CPU under it.
 .global el0_flood
 el0_flood:
     mov     x19, x0
+    mov     x20, x3
 1:  mov     x0, x19
     svc     #SVC_FLOOD
     ldr     x3, [x1]
@@ -1111,19 +1125,25 @@ el0_flood:
     mrs     x3, cntvct_el0
     cmp     x3, x2
     b.lo    1b
-2:  svc     #CALL_THREAD_EXIT
+2:  mov     x3, #1
+    str     x3, [x20]
+    svc     #CALL_THREAD_EXIT
 
-// Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
-// x2 (the last count of the counter) and ends.
+// Adds 1 to the word at x0 until the word at x3 is set or the counter reaches
+// x1, then sets the word at x2 (the last count of the counter) and ends.
 .global el0_flood_judge
 el0_flood_judge:
-1:  ldr     x3, [x0]
-    add     x3, x3, #1
-    str     x3, [x0]
+1:  ldr     x4, [x0]
+    add     x4, x4, #1
+    str     x4, [x0]
+    ldr     x5, [x3]
+    cbnz    x5, 2f
     isb
     mrs     x4, cntvct_el0
     cmp     x4, x1
     b.lo    1b
+2:  isb
+    mrs     x4, cntvct_el0
     str     x4, [x2]
     svc     #SVC_DONE
 

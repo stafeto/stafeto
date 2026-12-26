@@ -325,8 +325,10 @@ dependencies = [
  "otlp-metrics",
  "posix-abi",
  "posix-crt",
+ "proto-data",
  "proto-init",
  "proto-process",
+ "proto-wire",
  "rt",
  "trace",
 ]
@@ -401,6 +403,14 @@ dependencies = [
  "posix-fs",
  "proto-fs",
  "rt",
+]
+
+[[package]]
+name = "debug-target"
+version = "0.11.0-pre.0"
+dependencies = [
+ "libc-ffi",
+ "posix-crt",
 ]
 
 [[package]]
@@ -674,6 +684,22 @@ dependencies = [
 [[package]]
 name = "gdbproto"
 version = "0.1.0"
+
+[[package]]
+name = "gdbstub"
+version = "0.11.0-pre.0"
+dependencies = [
+ "abi",
+ "gdbproto",
+ "libc-ffi",
+ "posix-abi",
+ "posix-crt",
+ "proto-pipe",
+ "proto-process",
+ "proto-tty",
+ "proto-wire",
+ "rt",
+]
 
 [[package]]
 name = "gem"
@@ -1164,6 +1190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "obj-watch"
+version = "0.1.0"
+dependencies = [
+ "pcfold",
+ "rt",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1520,6 +1554,7 @@ dependencies = [
 name = "posix-ipc"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
 ]
 
@@ -2331,6 +2366,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "smp-speedup"
+version = "0.1.0"
+dependencies = [
+ "posix-crt",
+]
+
+[[package]]
 name = "sporadic-probe"
 version = "0.1.0"
 dependencies = [
@@ -2393,6 +2435,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootimg",
+ "kboot",
  "proto-wire",
  "rt",
 ]
@@ -2955,6 +2998,7 @@ dependencies = [
  "firmware-tree",
  "frame-load",
  "fscommon",
+ "gdbproto",
  "init",
  "kboot",
  "kcore",

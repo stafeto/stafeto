@@ -146,6 +146,36 @@ fn snapshot(cpus: usize) -> Snapshot {
             rx_dropped: 5,
             tx_dropped: 6,
         }),
+        connections: Some(Connections {
+            states: [2, 3, 0, 1, 4],
+            flows: 9,
+        }),
+        services: {
+            let mut services = [Service::default(); SERVICES];
+            for (out, (name, restarts, overruns)) in services.iter_mut().zip([
+                ("uart", Some(1), Some(12)),
+                ("net", Some(0), None),
+                ("cwrelay", None, Some(0)),
+            ]) {
+                let mut bytes = [0; SERVICE_NAME];
+                bytes[..name.len()].copy_from_slice(name.as_bytes());
+                *out = Service {
+                    name: bytes,
+                    restarts,
+                    overruns,
+                };
+            }
+            services
+        },
+        service_count: 3,
+        volume: Some(Volume {
+            start_ns: 3 * SECOND,
+            read_bytes: 4096,
+            write_bytes: 8192,
+            read_operations: 1,
+            write_operations: 2,
+            space: Some([10, 20, 30]),
+        }),
         ..Snapshot::default()
     };
     for cpu in &mut s.cpus[..cpus] {
@@ -167,7 +197,7 @@ fn now(mono: u64) -> Now {
 }
 
 fn run(state: &mut State, at: u64, s: &Snapshot) -> Vec<u8> {
-    let mut out = [0; 16384];
+    let mut out = [0; 32 * 1024];
     let own = core::array::from_fn(|i| i as u64);
     let n = encode(&mut out, RESOURCE, state, now(at), s, &own).unwrap();
     out[..n].to_vec()
@@ -216,6 +246,43 @@ fn names_units_kinds_labels_and_starts() {
     );
     check("stafeto.thread.count{}", "{thread}", "gauge", 0, 5.0);
     check("system.uptime{}", "s", "gauge", 0, 100.0);
+    for (state, count) in [
+        ("listen", 2.0),
+        ("established", 3.0),
+        ("syn_received", 0.0),
+        ("close_wait", 1.0),
+        ("time_wait", 4.0),
+    ] {
+        check(
+            &format!(
+                "system.network.connection.count{{network.transport=tcp,network.connection.state={state}}}"
+            ),
+            "{connection}",
+            "gauge",
+            0,
+            count,
+        );
+    }
+    check("stafeto.network.flow.count{}", "{flow}", "gauge", 0, 9.0);
+    let service = |metric: &str, name: &str| format!("{metric}{{stafeto.service.name={name}}}");
+    for (name, value) in [("uart", 1.0), ("net", 0.0)] {
+        check(
+            &service("stafeto.service.restarts", name),
+            "{restart}",
+            "counter",
+            boot,
+            value,
+        );
+    }
+    for (name, value) in [("uart", 12.0), ("cwrelay", 0.0)] {
+        check(
+            &service("stafeto.service.budget.overruns", name),
+            "{overrun}",
+            "counter",
+            boot,
+            value,
+        );
+    }
     for (name, unit, device, rx, tx) in [
         (
             "system.network.io",
@@ -249,9 +316,34 @@ fn names_units_kinds_labels_and_starts() {
             );
         }
     }
+    for (name, unit, direction, value) in [
+        ("system.disk.io", "By", "read", 4096.0),
+        ("system.disk.io", "By", "write", 8192.0),
+        ("system.disk.operations", "{operation}", "read", 1.0),
+        ("system.disk.operations", "{operation}", "write", 2.0),
+    ] {
+        check(
+            &format!("{name}{{system.device.name=datadisk,disk.io.direction={direction}}}"),
+            unit,
+            "counter",
+            boot + 3 * SECOND,
+            value,
+        );
+    }
+    for (state, bytes) in [("used", 10.0), ("free", 20.0), ("reserved", 30.0)] {
+        check(
+            &format!(
+                "system.filesystem.usage{{system.device.name=datadisk,system.filesystem.mountpoint=/data,system.filesystem.state={state}}}"
+            ),
+            "By",
+            "gauge",
+            0,
+            bytes,
+        );
+    }
     check("cwrelay.source_errors{}", "", "gauge", 0, 14.0);
-    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1 and 6 of the wire.
-    assert_eq!(got.len(), 35);
+    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections, 1 of the flows, 4 of the services and 7 of the data volume.
+    assert_eq!(got.len(), 52);
     let rm = inner(&body, 1).remove(0);
     let resource = inner(&rm, 1).remove(0);
     let labels: Vec<String> = inner(&resource, 1).iter().map(|p| label(p)).collect();
@@ -309,16 +401,40 @@ fn starts_hold_and_counters_never_go_back() {
 }
 
 #[test]
+fn a_volume_that_does_not_know_its_space_sends_its_traffic_alone() {
+    let mut state = State::default();
+    let mut s = snapshot(1);
+    let written = "system.disk.io{system.device.name=datadisk,disk.io.direction=write}";
+    let first = series(&run(&mut state, 100 * SECOND, &s));
+    let volume = s.volume.as_mut().unwrap();
+    volume.space = None;
+    // A new instance of the service: a new start, and its own count.
+    volume.start_ns = 115 * SECOND;
+    volume.write_bytes = 512;
+    let second = series(&run(&mut state, 120 * SECOND, &s));
+    assert!(second[written].2 > first[written].2);
+    assert_eq!(second[written].3, 512.0);
+    assert!(!second.keys().any(|k| k.starts_with("system.filesystem.")));
+}
+
+#[test]
 fn the_largest_request_fits_and_a_small_buffer_changes_nothing() {
-    let body = run(&mut State::default(), 100 * SECOND, &snapshot(CPUS));
-    assert!(body.len() <= 16384, "{}", body.len());
+    let mut full = snapshot(CPUS);
+    full.services = [Service {
+        name: [b'n'; SERVICE_NAME],
+        restarts: Some(u64::MAX),
+        overruns: Some(u64::MAX),
+    }; SERVICES];
+    full.service_count = SERVICES;
+    let body = run(&mut State::default(), 100 * SECOND, &full);
+    assert!(body.len() <= 32 * 1024, "{}", body.len());
     std::println!(
-        "bodies: {} bytes with 2 CPUs, {} with 8",
+        "bodies: {} bytes with 2 CPUs, {} with {CPUS}",
         run(&mut State::default(), 100 * SECOND, &snapshot(2)).len(),
         body.len()
     );
     let mut state = State::default();
-    let mut out = [0; 16384];
+    let mut out = [0; 32 * 1024];
     let own = [0; names::OWN.len()];
     let s = snapshot(CPUS);
     assert_eq!(

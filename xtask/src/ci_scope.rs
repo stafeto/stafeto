@@ -7,7 +7,7 @@
 //! the host group, the kernel boots, a small smoke of guests (`ci::SMOKE`), the groups its changed
 //! narrower paths reach and the probes its diff adds or edits. A wide change adds a sample
 //! of images to the smoke job. A label `full-ci` and a draft change this
-//! (`--groups-full`, `--draft`). The merge queue, the merge batches and the release branches run
+//! (`--groups-full`, `--draft`), and a job that is new in `tests/ci/full-run.txt` runs in every tier. The merge queue, the merge batches and the release branches run
 //! every group (`--groups-full`, `--full`). The map from paths to groups is data (`GROUP_RULES`):
 //! the first rule whose prefix starts a changed path decides that path, and a path that no rule
 //! names reaches every group. The deliberate breaks of the probes (`BREAK_FAMILIES`) follow the same paths: a
@@ -148,8 +148,11 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // diff adds or edits run beside the smoke (`probes_of`); the batch runs the rest.
     ("xtask/", TOOLING),
     ("tools/", TOOLING),
-    // No program links it yet: the host tests judge it.
-    ("lib/gdbproto/", TOOLING),
+    // The debugger: `apps/gdbstub` alone links the protocol, and the probe of the group `net`
+    // runs them over SSH.
+    ("lib/gdbproto/", NET),
+    ("apps/gdbstub/", NET),
+    ("tests/debug-target/", NET),
     // Documents: the host tests read them (the figures, the links, the commands).
     ("docs/", DOCS),
     ("notes/", DOCS),
@@ -760,7 +763,7 @@ pub enum Mode {
     GroupsFull,
     /// The short tier of a pull request.
     Short,
-    /// A draft: the host group only.
+    /// A draft: the host group and the jobs that are new in the full run.
     Draft,
 }
 
@@ -830,7 +833,10 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
             extras: Vec::new(),
             smoke_probes: Vec::new(),
             families: Some(Vec::new()),
-            notes: vec!["a draft runs the host group only: mark it ready for review".to_owned()],
+            notes: vec![
+                "a draft runs the host group and the new jobs only: mark it ready for review"
+                    .to_owned(),
+            ],
         };
     }
     let mut targets: Vec<&'static str> = Vec::new();
@@ -991,6 +997,78 @@ fn is_break_name(name: &str) -> bool {
         .any(|word| word == "break" || word == "breaks")
 }
 
+/// The list of what a full run executes; a test of `ci.rs` keeps it equal to the run.
+const FULL_RUN: &str = "tests/ci/full-run.txt";
+
+/// The jobs of the full run that `head` holds and `base` does not: the lines of `FULL_RUN`
+/// without their place (`lane 0`, `tail step`), so a job that moves is no new job.
+fn new_jobs<'a>(base: &str, head: &'a str) -> Vec<&'a str> {
+    fn job(line: &str) -> &str {
+        line.split_once(": ").map_or(line, |(_, job)| job)
+    }
+    let old: Vec<&str> = base.lines().map(job).collect();
+    head.lines()
+        .map(job)
+        .filter(|j| !j.is_empty() && !old.contains(j))
+        .collect()
+}
+
+/// A job that is new in the full run runs in the request's own run, drafts included: a probe
+/// joins the smoke job when the run would leave it out, and a step brings its group. `known` is
+/// every probe with its group, `steps` every step with its group.
+fn add_new(
+    scope: &mut Scope,
+    new: &[&str],
+    known: &[(String, String)],
+    steps: &[(String, String)],
+) {
+    for &job in new {
+        let said = if let Some((_, group)) = known.iter().find(|(name, _)| name == job) {
+            let families = scope.families.as_ref().map(|f| f.join(","));
+            if scope.groups.contains(group) && break_runs(job, families.as_deref()) {
+                format!("its group {group} runs")
+            } else {
+                if !scope.smoke_probes.iter().any(|p| p == job) {
+                    scope.smoke_probes.push(job.to_owned());
+                }
+                if !scope.groups.iter().any(|g| g == SMOKE) {
+                    scope.groups.push(SMOKE.to_owned());
+                }
+                "added to the smoke job".to_owned()
+            }
+        } else if let Some((_, group)) = steps.iter().find(|(name, _)| name == job) {
+            if let Some(extra) = EXTRAS.iter().find(|e| *e == group) {
+                if !scope.extras.contains(extra) {
+                    scope.extras.push(extra);
+                }
+            } else if group != "build" && !scope.groups.contains(group) {
+                scope.groups.push(group.clone());
+            }
+            format!("its group {group} runs")
+        } else {
+            "no probe or step has this name: this run does not hold it".to_owned()
+        };
+        scope
+            .notes
+            .push(format!("new in the full run: {job} ({said})"));
+    }
+}
+
+/// `FULL_RUN` as the commit `base` has it.
+fn full_run_at(base: &str) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(["show", &format!("{base}:{FULL_RUN}")])
+        .output()
+        .map_err(|e| format!("git show: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git show {base}:{FULL_RUN} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// The paths changed from `base` to the checked-out commit.
 fn changed_since(base: &str) -> Result<Vec<String>, String> {
     let out = Command::new("git")
@@ -1028,6 +1106,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ => return Err(usage.to_owned()),
         }
     }
+    let base_list = base
+        .as_deref()
+        .filter(|_| mode != Mode::Everything)
+        .map(full_run_at);
     let (paths, mut read_note) = match (files, base) {
         (Some(files), _) => (files, None),
         (None, Some(base)) if mode != Mode::Everything && mode != Mode::Draft => {
@@ -1046,6 +1128,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     );
     if let Some(note) = read_note.take() {
         scope.notes.insert(0, note);
+    }
+    match base_list {
+        Some(Ok(old)) => {
+            let head = std::fs::read_to_string(super::root().join(FULL_RUN))
+                .map_err(|e| format!("{FULL_RUN}: {e}"))?;
+            add_new(
+                &mut scope,
+                &new_jobs(&old, &head),
+                &super::ci::probe_groups(),
+                &super::ci::step_groups(),
+            );
+        }
+        Some(Err(e)) => scope
+            .notes
+            .push(format!("new in the full run: not read ({e})")),
+        None => {}
     }
     let breaks = scope
         .families
@@ -1318,6 +1416,34 @@ mod tests {
         let s = plan(&[], Mode::Short, &known(), &world());
         assert_eq!(s.groups, all_groups());
         assert_eq!(s.families, None);
+    }
+
+    #[test]
+    fn a_job_is_new_by_its_name_alone() {
+        let base = "lane 0: a\ntail step: s\n";
+        let head = "lane 1: a\npool step: s\nlane 0: b\nquiet boot: c\n";
+        assert_eq!(new_jobs(base, head), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_draft_runs_a_job_that_is_new_in_the_full_run() {
+        let known = [
+            ("smp 10 CPUs".to_owned(), "kernel".to_owned()),
+            ("x".to_owned(), "guests-1".to_owned()),
+        ];
+        let steps = [("obj lock sites".to_owned(), "kernel".to_owned())];
+        let mut scope = plan(&[], Mode::Draft, &known, &World::read(&crate::root()));
+        add_new(&mut scope, &["smp 10 CPUs"], &known, &steps);
+        assert_eq!(scope.groups, ["host", SMOKE]);
+        assert_eq!(scope.smoke_probes, ["smp 10 CPUs"]);
+        add_new(&mut scope, &["obj lock sites", "gone"], &known, &steps);
+        assert_eq!(scope.groups, ["host", SMOKE, "kernel"]);
+        assert!(
+            scope
+                .notes
+                .iter()
+                .any(|n| n.starts_with("new in the full run: gone (no probe"))
+        );
     }
 
     #[test]

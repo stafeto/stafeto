@@ -33,6 +33,8 @@ pub mod mapper;
 pub mod mmio;
 pub mod msgbuf;
 pub mod pipe;
+#[cfg(feature = "check-retries")]
+mod retries;
 pub mod roots;
 pub mod service;
 pub mod startup;
@@ -142,15 +144,20 @@ macro_rules! println {
 
 /// The program's entry point, where the ELF's entry and so the boot
 /// image's point (lld's default name). The frame pointer and the link
-/// register start at zero, which ends every backtrace; the stack is the
-/// one the kernel set.
+/// register start at zero, and the unwind table says that the frame of
+/// `_start` has no caller, which ends every backtrace of the first thread
+/// there; the stack is the one the kernel set.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 extern "C" fn _start() -> ! {
     core::arch::naked_asm!(
+        ".cfi_startproc",
+        ".cfi_undefined x30",
         "mov x29, xzr",
         "mov x30, xzr",
-        "b {start}",
+        "bl {start}",
+        "brk #1",
+        ".cfi_endproc",
         start = sym start,
     )
 }

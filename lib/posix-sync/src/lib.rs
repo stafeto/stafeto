@@ -34,7 +34,7 @@
 use abi::{Error, Policy, Source};
 use core::ptr;
 use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering, fence,
 };
 use posix_thread::{Block, flag};
 use rt::handle::{Channel, Handle, Thread, Timer};
@@ -85,6 +85,64 @@ pub fn solo() -> bool {
 /// so that the change of its level waits for the section's end (`posix_abi::sched`).
 pub fn at_ceiling(block: &Block) -> bool {
     raising::at_ceiling(in_section(block), solo())
+}
+
+/// The changes of a thread's level from outside, counted for all threads
+/// (`raising::Levels::changes`): such changes are rare.
+static LEVEL_CHANGES: AtomicU32 = AtomicU32::new(0);
+
+/// One side of a change of a level (`raising::Levels`) over the block of a thread.
+struct Sides<'a, F: FnMut(u8)> {
+    block: &'a Block,
+    /// Sets the level of the block's thread.
+    set: F,
+}
+
+impl<F: FnMut(u8)> raising::Levels for Sides<'_, F> {
+    fn fence(&mut self) {
+        fence(Ordering::SeqCst);
+    }
+
+    fn inside(&mut self) -> bool {
+        CEILING.load(Ordering::Relaxed) != 0 && at_ceiling(self.block)
+    }
+
+    fn own(&mut self) -> u8 {
+        posix_thread::effective_level(self.block)
+    }
+
+    fn changes(&mut self) -> u32 {
+        LEVEL_CHANGES.load(Ordering::Acquire)
+    }
+
+    fn changed(&mut self) {
+        LEVEL_CHANGES.fetch_add(1, Ordering::Release);
+    }
+
+    fn ceiling(&mut self) -> u8 {
+        CEILING.load(Ordering::Relaxed)
+    }
+
+    fn set(&mut self, level: u8) {
+        (self.set)(level);
+    }
+}
+
+/// Puts the thread of `block` at the level its block now says, once the caller has written it
+/// there; `set` sets a level of that thread. A thread in a section of the layer takes its level
+/// at the section's end.
+pub fn settle_level(block: &Block, set: impl FnMut(u8)) {
+    raising::settle(&mut Sides { block, set });
+}
+
+/// Puts the calling thread, with `block`, back at its own level after the mark of its last
+/// section went.
+#[inline(always)]
+fn restore_level(block: &Block) {
+    raising::leave(&mut Sides {
+        block,
+        set: |level| set_level(block, level),
+    });
 }
 
 /// Whether the thread of `block` is in a section of the layer: it holds or waits for a raising
@@ -275,7 +333,7 @@ impl Drop for Held<'_> {
             debug_assert!(before & flag::BUCKET != 0);
             // A holder of a raising lock of the layer stays at the ceiling.
             if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) && !solo() {
-                set_level(block, posix_thread::effective_level(block));
+                restore_level(block);
             }
         }
         leave();
@@ -563,6 +621,22 @@ pub fn futex_wait(
     // A word in a mapping the service cannot hold a wait for: the wait polls.
     let poll =
         (timer != 0 && in_shared).then(|| rt::time::ticks_to_ns(rt::time::now()) + SHARED_POLL_NS);
+    park(block, channel, timer, word, value, deadline, poll)
+}
+
+/// The wait in the buckets of this process, on the channel and the timer of
+/// `block`: the end of `futex_wait`, and the whole wait of an `OwnWord`. It
+/// takes the lock of the word's bucket alone and calls no hook of the layer.
+fn park(
+    block: &Block,
+    channel: u64,
+    timer: u64,
+    word: &AtomicU32,
+    value: u32,
+    deadline: Option<u64>,
+    poll: Option<u64>,
+) -> Result<Woken, i32> {
+    let address = ptr::from_ref(word) as usize;
     let wake_at = match (deadline, poll) {
         (Some(d), Some(p)) => Some(d.min(p)),
         (d, p) => d.or(p),
@@ -696,6 +770,88 @@ pub fn resume_wait(abandoned: bool) {
     let _ = sys::notify(&channel, bit::WAKE);
 }
 
+/// A word of a lock of the layer: private to this process by construction,
+/// so its waits and wakes stay in the process and never ask which mappings
+/// are shared (`set_shared`). That question takes the heap's lock, itself a
+/// lock of the layer: a wait that asked it while the heap's lock was held
+/// would ask again for every wait it made, to the end of the stack.
+pub struct OwnWord(AtomicU32);
+
+impl OwnWord {
+    pub const fn new(value: u32) -> Self {
+        OwnWord(AtomicU32::new(value))
+    }
+
+    /// Takes the word from `from` to `to`, with acquire ordering.
+    pub fn take(&self, from: u32, to: u32) -> bool {
+        self.0
+            .compare_exchange(from, to, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub fn swap(&self, value: u32, order: Ordering) -> u32 {
+        self.0.swap(value, order)
+    }
+
+    pub fn store(&self, value: u32, order: Ordering) {
+        self.0.store(value, order);
+    }
+
+    /// Waits while the word holds `value`, until `wake` or an entry of
+    /// signals; it may come back early. A thread without its channel yields.
+    pub fn wait(&self, value: u32) {
+        let parked = match self.park_once(value) {
+            // Under a deferral a requested entry cannot run, and the kernel
+            // ends every receive at once with it: the loop of the lock would
+            // spin at its level, and the holder might never run again. With
+            // the entries masked the wait sleeps, and the request enters when
+            // the deferral ends. Deliberate breakage `break-lock-wait-spin`:
+            // the wait goes back as it came.
+            Ok(Woken::Entry)
+                if !cfg!(feature = "break-lock-wait-spin") && rt::upcall::entries_deferred() =>
+            {
+                let was_masked = rt::upcall::mask().unwrap_or(true);
+                let parked = self.park_once(value);
+                if !was_masked {
+                    // SAFETY: the entries were open when the wait began, and
+                    // the deferral still holds a pending request back.
+                    let _ = unsafe { rt::upcall::enable() };
+                }
+                parked
+            }
+            parked => parked,
+        };
+        if parked == Err(EINVAL) {
+            let _ = sys::yield_now();
+        }
+    }
+
+    fn park_once(&self, value: u32) -> Result<Woken, i32> {
+        #[cfg(feature = "break-lock-hook")]
+        let parked = futex_wait(&self.0, value, CLOCK_MONOTONIC, None);
+        #[cfg(not(feature = "break-lock-hook"))]
+        let parked = match current() {
+            Some(block) => match block.channel.load(Ordering::Relaxed) {
+                0 => Err(EINVAL),
+                channel => {
+                    let timer = block.timer.load(Ordering::Relaxed);
+                    park(block, channel, timer, &self.0, value, None, None)
+                }
+            },
+            None => Err(EINVAL),
+        };
+        parked
+    }
+
+    /// Wakes up to `count` threads that wait on the word.
+    pub fn wake(&self, count: u32) {
+        #[cfg(feature = "break-lock-hook")]
+        futex_wake(&self.0, count);
+        #[cfg(not(feature = "break-lock-hook"))]
+        wake_local(&self.0, count);
+    }
+}
+
 /// Wakes up to `count` threads that wait on `word`, the highest level
 /// first; returns how many. Never fails (relibc unwraps its result). With
 /// no waiter in the bucket it makes no call of the kernel.
@@ -810,7 +966,7 @@ pub fn waiters_total() -> u32 {
 /// with waiters) over the table, the holder in a critical section for as
 /// long as it holds it.
 pub struct LayerLock {
-    word: AtomicU32,
+    word: OwnWord,
     raise: bool,
 }
 
@@ -819,7 +975,7 @@ impl LayerLock {
     /// with no rival.
     pub const fn new() -> Self {
         LayerLock {
-            word: AtomicU32::new(0),
+            word: OwnWord::new(0),
             raise: false,
         }
     }
@@ -831,25 +987,21 @@ impl LayerLock {
     /// the ceiling through another such lock.
     pub const fn raising() -> Self {
         LayerLock {
-            word: AtomicU32::new(0),
+            word: OwnWord::new(0),
             raise: true,
         }
     }
 
     /// The word the lock's waiters wait on, for the probes.
     pub fn word(&self) -> &AtomicU32 {
-        &self.word
+        &self.word.0
     }
 
     /// Try one acquisition without registering a waiter or waiting recursively.
     pub fn try_lock(&self) -> Option<LayerGuard<'_>> {
         enter();
         let raised = self.raise && raise();
-        if self
-            .word
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
+        if self.word.take(0, 1) {
             Some(LayerGuard { lock: self, raised })
         } else {
             if raised {
@@ -863,15 +1015,9 @@ impl LayerLock {
     pub fn lock(&self) -> LayerGuard<'_> {
         enter();
         let raised = self.raise && raise();
-        if self
-            .word
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        if !self.word.take(0, 1) {
             while self.word.swap(2, Ordering::Acquire) != 0 {
-                if futex_wait(&self.word, 2, CLOCK_MONOTONIC, None) == Err(EINVAL) {
-                    let _ = sys::yield_now();
-                }
+                self.word.wait(2);
             }
         }
         LayerGuard { lock: self, raised }
@@ -952,7 +1098,7 @@ fn lower() {
         solo(),
         CEILING.load(Ordering::Relaxed),
     ) {
-        set_level(block, posix_thread::effective_level(block));
+        restore_level(block);
     }
 }
 
@@ -970,7 +1116,7 @@ pub struct LayerGuard<'a> {
 impl Drop for LayerGuard<'_> {
     fn drop(&mut self) {
         if self.lock.word.swap(0, Ordering::Release) == 2 {
-            futex_wake(&self.lock.word, 1);
+            self.lock.word.wake(1);
         }
         if self.raised {
             lower();

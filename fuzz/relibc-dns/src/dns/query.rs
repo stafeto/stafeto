@@ -1,4 +1,4 @@
-// Copied from stafeto/relibc at commit c43353ccbf4c4e272b5ee2f519b22ec177c7071d (tag pin-c43353cc), file src/header/netdb/dns/query.rs.
+// Copied from stafeto/relibc at commit 8a250db192cdae373f2dd54594bfddb3951a757b (tag pin-8a250db1), file src/header/netdb/dns/query.rs.
 // The text below the marker is that file, byte for byte; check-pin.py compares it with the
 // source of the pin, and a pin that moves needs the copy refreshed (docs/fuzzing.md).
 // ---- relibc source below ----

@@ -45,6 +45,7 @@ use bootimg::Program;
 use core::fmt;
 use core::mem;
 use core::mem::ManuallyDrop;
+use core::sync::atomic::{AtomicU64, Ordering};
 use init::PAGE;
 use init::feed;
 use init::labels::Labels;
@@ -102,9 +103,12 @@ pub struct Instance {
     /// The process: with the owner's rights, or with none for a POSIX
     /// process, whose end init only reads.
     process: Handle<Process>,
-    /// The first thread init starts; None for a POSIX process, which the
-    /// process service starts.
+    /// The thread the lines of a silence read: the first thread init starts, or the one a
+    /// heartbeat named (`named`). None for a POSIX process, which the process service starts,
+    /// while no heartbeat has named one.
     thread: Option<Handle<Thread>>,
+    /// `thread` is the one a heartbeat named: a thread of netd's besides its first.
+    named: bool,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -127,6 +131,7 @@ impl Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
+            named: false,
             label: spawned.label,
             giver: spawned.giver,
             dma,
@@ -187,6 +192,26 @@ impl Drop for Instance {
         if cfg!(debug_assertions) && !self.released {
             panic!("an instance dropped outside init's worker");
         }
+    }
+}
+
+/// What each record's process had run at the last nudge, ns. The main thread alone uses it.
+static NUDGED_RAN: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
+
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
+struct RanSince<'a>(&'a Init);
+
+impl fmt::Display for RanSince<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let init = self.0;
+        for (place, record) in table::table().iter().enumerate() {
+            let now = init.ran_ns(place).unwrap_or(0);
+            let ran = now.saturating_sub(NUDGED_RAN[place].load(Ordering::Relaxed)) / MS;
+            if ran > 0 {
+                write!(f, " {} {ran} ms", record.name)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -381,10 +406,9 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
 /// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
 /// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
 /// that is up.
-fn slept_ns(cpus: u8) -> Option<u64> {
+fn slept_ns(cpus: u64) -> Option<u64> {
     let (sleep, up, _) = read_cpus();
-    let up_mask = u8::try_from((1u32 << up.clamp(1, 8)) - 1).unwrap_or(u8::MAX);
-    let (mask, _) = table::on_cpus(cpus, up_mask);
+    let (mask, _) = table::on_cpus(cpus, abi::first_cpus(up.max(1)));
     let mut read = false;
     let mut idle_us = 0u64;
     for (n, cpu) in sleep[..up].iter().enumerate() {
@@ -461,6 +485,8 @@ pub struct Init {
     started: usize,
     /// The overruns of the budgets of the table, counted for the journal.
     overruns: &'static mut Overruns,
+    /// The status page init writes for `cwrelay`; None if init could not make it.
+    status: Option<&'static proto_init::status::Page>,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
@@ -519,6 +545,25 @@ struct Cost {
     _view: Handle<Channel>,
 }
 
+/// The status page with a cell for each record of the table, or None with a line on the console.
+fn status_page(own: &Handle<Process>) -> Option<&'static proto_init::status::Page> {
+    let page = match crate::worker::status_page(own) {
+        Ok(page) => page,
+        Err(e) => {
+            println!("init: no status page: {e:?}");
+            return None;
+        }
+    };
+    let table = table::table();
+    for (place, record) in table.iter().enumerate() {
+        let restarts = record.restart == table::Restart::Always;
+        let overruns = !record.budgets.is_empty() && init::overrun::reports(record.name);
+        page.describe(place, record.name, restarts, overruns);
+    }
+    page.publish(table.len());
+    Some(page)
+}
+
 impl Init {
     /// Init with its own process, its channel, the system resource, its
     /// worker, the count of labels the worker's own came from, and the
@@ -531,7 +576,9 @@ impl Init {
         labels: Labels,
         programs: [Option<Program<'static>>; MAX_RECORDS],
     ) -> Init {
+        let status = status_page(&own);
         Init {
+            status,
             own,
             channel: Handle::borrowed(channel.raw()),
             resource,
@@ -1052,7 +1099,7 @@ impl Init {
                 }
             }
         }
-        for cpu in 0..8 {
+        for cpu in 0..u64::from(u64::BITS) {
             let Ok(info) = sys::cpu_info(cpu) else {
                 break;
             };
@@ -1201,6 +1248,14 @@ impl Init {
     /// sleep of each CPU, for the line of the silence that may follow.
     fn nudge_and_note(&mut self, place: usize) {
         let (cpus, up, _) = read_cpus();
+        for (p, ran) in NUDGED_RAN.iter().enumerate().take(table::table().len()) {
+            let ns = self.entries[p]
+                .held
+                .running()
+                .and_then(|instance| sys::process_time(&instance.process).ok())
+                .map_or(0, time::ticks_to_ns);
+            ran.store(ns, Ordering::Relaxed);
+        }
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
@@ -1811,7 +1866,7 @@ impl Init {
             program: Name::new(record.program.as_bytes()).expect("a checked table has names"),
             free: table::free_of(record),
         };
-        // The reply has room for the 56 bytes of an adoption.
+        // The reply has room for the 64 bytes of an adoption.
         let _ = adoption.write(w);
         self.entries[place].ticket = ticket;
         self.entries[place].witness = witness;
@@ -1968,6 +2023,9 @@ impl Init {
         if (record.name, record.program) == ("cwrelay", "cwrelay") {
             crate::worker::mirror_reader(&process)?;
         }
+        if (record.name, record.program) == ("cwrelay", "cwrelay") {
+            crate::worker::status_reader(&process)?;
+        }
         #[cfg(feature = "live-ring")]
         if (record.name, record.program) == ("traced", "traced") {
             crate::worker::live_reader(&process)?;
@@ -1993,6 +2051,7 @@ impl Init {
         Ok(Instance {
             process: watched,
             thread: None,
+            named: false,
             label: ticket,
             giver,
             dma: [const { None }; table::MAX_DMA],
@@ -2106,6 +2165,19 @@ impl Init {
             late_count: late.1,
         };
         self.print_look(place, "silent service", Some(moment), true);
+        let named = self.entries[place]
+            .held
+            .running()
+            .is_some_and(|instance| instance.named);
+        println!(
+            "init: the thread above {}; run since the nudge:{}",
+            if named {
+                "sends the heartbeats"
+            } else {
+                "is the service's first"
+            },
+            RanSince(self)
+        );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
             self.print_look(driver, "console driver", None, false);
@@ -2341,6 +2413,11 @@ impl Init {
             }
             Some(Verdict::Restart { pause_ns }) => {
                 entry.restarts = entry.restarts.saturating_add(1);
+                if let Some(page) = self.status
+                    && !cfg!(feature = "break-restart-silent")
+                {
+                    page.set_restarts(place, u64::from(entry.restarts));
+                }
                 entry.waited = pause_ns;
                 entry.state = if teardown {
                     State::Stopping
@@ -2498,12 +2575,17 @@ impl Init {
         Some(time::ticks_to_ns(ran))
     }
 
-    /// Whether the thread of the instance at `place` that runs its loop waits for a reply: the
-    /// state AWAITING_REPLY. A thread that cannot be read does not.
+    /// Whether the first thread of the instance at `place` waits for a reply: the state
+    /// AWAITING_REPLY. A thread that cannot be read does not. The first thread beats in every
+    /// service but the network one, whose first thread parks for life and so waits for none.
+    /// The thread of netd that beats and names itself makes no CONNECT after its REGISTER, and
+    /// a CONNECT of another of its threads leaves the beat going, so no pause of netd's
+    /// watchdog is needed.
     fn loop_awaits_reply(&self, place: usize) -> bool {
         self.entries[place]
             .held
             .running()
+            .filter(|instance| !instance.named)
             .and_then(|instance| instance.thread.as_ref())
             .and_then(|thread| sys::thread_info(thread).ok())
             .is_some_and(|info| info.state == ThreadState::AwaitingReply)
@@ -2538,6 +2620,14 @@ impl Init {
     fn overran(&mut self, n: Notice) {
         if let Some(line) = self.overruns.note(n.label, n.count, now()) {
             Self::write_line(line);
+        }
+        if let (Some(page), Some((place, _))) = (self.status, init::overrun::decode(n.label))
+            && let Some(record) = table::table().get(place)
+        {
+            let total = (0..record.budgets.len()).fold(0u64, |sum, i| {
+                sum.saturating_add(self.overruns.total(place, i))
+            });
+            page.set_overruns(place, total);
         }
     }
 
@@ -2730,7 +2820,20 @@ impl Init {
         reply: &mut RegisterReply,
         handles: &mut Outgoing,
     ) -> Result<(), Error> {
-        // The windows of the start data (`Window::write_combine`) are not in the reply.
+        // The windows of the start data (`table::is_start_window`) are not in the reply. The
+        // line says so: a service that asks the reply for one of them ends with no other word.
+        for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
+            let why = if w.write_combine {
+                "it is write-combined"
+            } else {
+                "it lies over MSI-X"
+            };
+            rt::println!(
+                "init: {} {}: not in the reply to REGISTER, {why}: it goes in the start data",
+                record.name,
+                w.name
+            );
+        }
         let own = || record.windows.iter().filter(|w| !table::is_start_window(w));
         // The checks of the table keep the names within one reply.
         let mut names = reply.names.iter_mut();
@@ -2958,9 +3061,13 @@ impl Init {
     /// service tells the wait for init from the preemption after the answer
     /// by the counter.
     fn heartbeat(&mut self, place: usize, r: &mut Request<'_>) -> Answer {
-        if r.body().finish().is_err() {
+        if r.body().finish().is_err() || r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
+        let beats = match r.handles.len() {
+            0 => None,
+            _ => r.handles.take::<Thread>(0).ok(),
+        };
         let entry = &mut self.entries[place];
         let registered = !table::table()[place].is_client() && entry.state == State::Running;
         if !registered {
@@ -2968,6 +3075,10 @@ impl Init {
                 w.refuse();
             }
             return refuse(Error::BadState);
+        }
+        if let (Some(beats), Some(instance)) = (beats, entry.held.running_mut()) {
+            instance.thread = Some(beats);
+            instance.named = true;
         }
         let at = now();
         #[cfg(feature = "break-heartbeat-refuse")]

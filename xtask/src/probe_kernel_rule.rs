@@ -29,6 +29,16 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ("main.rs", "ALL", "the list of every variant"),
     (
         "main.rs",
+        "built_kernels",
+        "the list of the kernels that the group build makes",
+    ),
+    (
+        "main.rs",
+        "build",
+        "the plain kernel of a measurement image gives way to the one the measurement names",
+    ),
+    (
+        "main.rs",
         "main",
         "`cargo xtask build` builds the plain kernel and no image",
     ),
@@ -43,7 +53,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "the kernels the steps share, and the disassembly of the shipping kernel",
     ),
     (
-        "main.rs",
+        "tests.rs",
         "each_kind_of_test_build_has_an_el0_image",
         "a host test of the variants",
     ),
@@ -71,6 +81,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ("main.rs", "boot_smoke", "the boot image of the build"),
     ("main.rs", "smp_boots", "the boot image of the build"),
     ("main.rs", "smp_boot", "the boot image of the build"),
+    ("main.rs", "smp_left_out", "the boot image of the build"),
     ("main.rs", "two_gib_boot", "the boot image of the build"),
     ("main.rs", "console_dialog", "the boot image of the build"),
     (
@@ -171,11 +182,6 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     (
         "net_bench.rs",
         "prepare",
-        "the images of the shell with the network (the UART)",
-    ),
-    (
-        "switch_response.rs",
-        "prepare_of",
         "the images of the shell with the network (the UART)",
     ),
     // The probe that takes the plain kernel through `probe_kernel` itself.

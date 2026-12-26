@@ -964,6 +964,17 @@ impl State {
     /// `counted` only the objects the room holds count (the stacks of the
     /// threads): the pages of the main stack, which lies outside the room, are
     /// no part of what RLIMIT_DATA counts, so no frame they lack lowers it.
+    /// Whether the lazy object `object` is the stack of a thread that is past
+    /// its life for the process (`relibc::dead_stacks`).
+    pub(crate) fn dead_stack(&self, object: usize) -> bool {
+        !cfg!(feature = "break-lock-ended-stack")
+            && crate::relibc::dead_stacks().any(|at| {
+                self.map
+                    .find(at)
+                    .is_some_and(|piece| self.map.piece(piece).object() == object)
+            })
+    }
+
     pub(crate) fn lazy_missing(&self, counted: bool) -> Result<usize, rt::abi::Error> {
         let mut missing = 0;
         for (index, object) in self.map.objects().filter(|(_, object)| object.lazy) {
@@ -972,7 +983,7 @@ impl State {
             let counts = !counted
                 || cfg!(feature = "break-data-all-lazy")
                 || self.map.pieces_of(index).next().is_some_and(in_room);
-            if !counts {
+            if !counts || (!counted && self.dead_stack(index)) {
                 continue;
             }
             let pages: usize = self.map.pieces_of(index).map(|piece| piece.pages()).sum();
@@ -1422,6 +1433,15 @@ pub(crate) unsafe fn try_unmap_pages(pointer: NonNull<u8>, size: usize) -> bool 
         .space
         .set(pointer.as_ptr() as usize, size / PAGE, Page::Free);
     true
+}
+
+/// Maps the `pages` pages of `memory`, read and write, at a free address of
+/// the room of the layer's mappings; the address. The layer takes the handle,
+/// and the mapping stays until the process ends. ENOMEM past the room, the
+/// limits or the table. A process with such a mapping can no longer fork or
+/// exec.
+pub fn map_object(memory: Handle<Memory>, pages: usize) -> Result<usize, i32> {
+    heap(|state| state.map_fast(memory, pages, 0))
 }
 
 /// Zeroed whole pages for an anonymous mapping (relibc's mmap): no header,

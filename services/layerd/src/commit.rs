@@ -204,6 +204,31 @@ fn live_has_names<B: Bulk>(bulk: &mut B, live: u8) -> R<bool> {
     Ok(found)
 }
 
+/// The pauses before WRITERS is asked again, in milliseconds, 126 in all. The hold of new jobs ends
+/// with the job in flight, which is often an open for writing, and this thread runs above the programs:
+/// the program that was just answered has not closed its file yet (stafeto#1404). No open for writing
+/// is asked from the order on, so a description that is gone stays gone.
+pub const WRITERS_PAUSES_MS: [u64; 6] = [2, 4, 8, 16, 32, 64];
+
+/// The descriptions open for writing under `root` that stay: asked again after each pause while
+/// there are any.
+fn writers_left<B: Bulk>(bulk: &mut B, root: &[u8]) -> R<u32> {
+    let mut left = bulk.writers(root)?;
+    // The deliberate break: the commit holds the lock 2.5 s longer (`cargo xtask layer-load breaks`).
+    if cfg!(feature = "break-layerd-commit-long") {
+        bulk.pause(2_500);
+    }
+    for ms in WRITERS_PAUSES_MS {
+        // The deliberate break: a short write that has not closed yet refuses the order.
+        if left == 0 || cfg!(feature = "break-layerd-writers-at-once") {
+            break;
+        }
+        bulk.pause(ms);
+        left = bulk.writers(root)?;
+    }
+    Ok(left)
+}
+
 /// Runs the order. A FREEZE, a raise, a ROLLBACK and the first commit of a SQUASH make the
 /// directory of a new layer first and read the time from it (the clock the data file service
 /// stamps files with).
@@ -234,7 +259,7 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         if matches!(order.kind, Kind::Freeze(_) | Kind::Rollback { .. })
             && !cfg!(feature = "break-layerd-freeze-writers")
         {
-            match bulk.writers(&layer_root(c.live().number)) {
+            match writers_left(bulk, &layer_root(c.live().number)) {
                 Ok(0) => {}
                 Ok(_) => return failed(l::WRITERS),
                 Err(_) => return failed(l::IO),
@@ -529,6 +554,39 @@ mod tests {
                 kind,
             },
         )
+    }
+
+    /// A FREEZE over a description that closes after `closes_after` pauses, or never; the end of
+    /// the order and the pauses it made.
+    fn freeze_over_a_writer(closes_after: Option<usize>) -> (Ended, std::vec::Vec<u64>) {
+        let mut v = volume();
+        v.writers_forced = Some(1);
+        let mut lower = FakeLower::new();
+        let mut bulk = FakeBulk::new(&mut v, &mut lower);
+        bulk.writers_close_after = closes_after;
+        let ended = run(
+            &mut bulk,
+            &Order {
+                composition: Composition::first(),
+                kind: Kind::Freeze(Note::NONE),
+            },
+        );
+        (ended, bulk.pauses)
+    }
+
+    #[test]
+    fn a_freeze_waits_for_a_short_write_to_close() {
+        let (ended, pauses) = freeze_over_a_writer(Some(2));
+        assert!(ended.committed && ended.code == 0, "{}", ended.code);
+        assert_eq!(pauses, [2, 4]);
+    }
+
+    #[test]
+    fn a_freeze_beside_a_file_held_open_is_refused_after_126_ms() {
+        let (ended, pauses) = freeze_over_a_writer(None);
+        assert_eq!((ended.committed, ended.code), (false, l::WRITERS));
+        assert_eq!(pauses, WRITERS_PAUSES_MS);
+        assert_eq!(pauses.iter().sum::<u64>(), 126);
     }
 
     fn drop_layer(v: &mut FakeVolume, n: u8) {

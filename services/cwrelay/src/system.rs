@@ -3,7 +3,7 @@
 
 //! The figures of the system for one report (#1274), from what the program holds already: the
 //! kernel's call that needs no handle (CPU time), the list of the process service (processes,
-//! threads, the pool of memory) and STATS of the network service. Of the list only the sums stay:
+//! threads, the pool of memory), STATS of the network service and of the data file service. Of the list only the sums stay:
 //! the names, numbers and users of processes are dropped as each record is read and reach no
 //! log and no metric. A source that does not answer leaves its figures out of the report and
 //! is counted; no service waits for the reporter.
@@ -11,11 +11,12 @@
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
 use otlp_metrics::{
-    CPUS, Cpu, Memory, Net, Now, Processes, Resource, Said, Snapshot, State, names,
+    CPUS, Connections, Cpu, Memory, Net, Now, Processes, Resource, Said, Service, Snapshot, State,
+    Volume, names,
 };
 
 /// The body of one report.
-const BODY: usize = 16 * 1024;
+const BODY: usize = 32 * 1024;
 
 struct Kept {
     state: State,
@@ -112,6 +113,17 @@ fn network(s: &mut Snapshot) -> bool {
     let Some(stats) = posix_abi::net::stats() else {
         return false;
     };
+    s.connections = stats.connections.map(|c| Connections {
+        states: [
+            c.listen,
+            c.established,
+            c.syn_received,
+            c.close_wait,
+            c.time_wait,
+        ]
+        .map(u64::from),
+        flows: u64::from(c.flows),
+    });
     // A driver that counts nothing: no series, and no error.
     s.net = stats.present.then_some(Net {
         start_ns: stats.start_ns,
@@ -123,6 +135,48 @@ fn network(s: &mut Snapshot) -> bool {
         tx_dropped: stats.tx_dropped,
     });
     true
+}
+
+/// Init's figures of its services, from the page init maps read-only; false for a page that is
+/// not ready or has another layout.
+fn services(s: &mut Snapshot) -> bool {
+    use proto_init::status;
+    // SAFETY: init maps the page read-only before this program starts; every field is an atomic.
+    let page = unsafe { &*(status::AT as *const status::Page) };
+    let mut cells = [status::Service::default(); status::CELLS];
+    let Some(count) = page.read(&mut cells) else {
+        return false;
+    };
+    for (out, cell) in s.services.iter_mut().zip(&cells[..count]) {
+        *out = Service {
+            name: cell.name,
+            restarts: cell.restarts,
+            overruns: cell.overruns,
+        };
+    }
+    s.service_count = count.min(s.services.len());
+    true
+}
+
+/// STATS of the data file service; false when it did not answer, or has a disk and no volume.
+fn volume(s: &mut Snapshot) -> bool {
+    let stats = match crate::volume::stats() {
+        Ok(Some(stats)) => stats,
+        // No data file service in this system.
+        Ok(None) => return true,
+        Err(()) => return false,
+    };
+    s.volume = stats.mounted.then_some(Volume {
+        start_ns: stats.start_ns,
+        read_bytes: stats.read_bytes,
+        write_bytes: stats.write_bytes,
+        read_operations: stats.read_operations,
+        write_operations: stats.write_operations,
+        space: stats
+            .space
+            .then_some([stats.used, stats.free, stats.reserved]),
+    });
+    stats.mounted || !stats.disk
 }
 
 /// Collects the figures and writes the request: `own` is the reporter's counters but the last,
@@ -140,7 +194,7 @@ extern "C" fn relay_metrics(
     let began = rt::time::now();
     kept.snapshot = Snapshot::NEW;
     let s = &mut kept.snapshot;
-    for answered in [cpus(s), processes(s), network(s)] {
+    for answered in [cpus(s), processes(s), network(s), services(s), volume(s)] {
         kept.source_errors += u64::from(!answered);
     }
     let ended = rt::time::now();

@@ -347,6 +347,22 @@ struct Command {
     sent_ns: u64,
 }
 
+/// The MSI-X vector of the pair.
+const PAIR_VECTOR: u16 = 1;
+
+/// The mode (`CQ_CAPS_1`) and the vector a queue of completions is asked for with. The receiving
+/// queue interrupts on the pair's vector. The completions of sending are taken in the switch's
+/// own step, so their queue polls, unless the device refused it so (`again`). `msi`: the owner
+/// has a message for the pair's vector.
+fn cq_mode(rx: bool, again: bool, msi: bool) -> (u8, u32) {
+    // `break-cq-interrupt-first`: interrupts for the queue of sending at once.
+    if msi && (rx || again || cfg!(feature = "break-cq-interrupt-first")) {
+        (adm::CQ_INTERRUPT_MODE, u32::from(PAIR_VECTOR))
+    } else {
+        (0, 0)
+    }
+}
+
 /// The driver of one device.
 pub struct Ena<P: Platform> {
     p: P,
@@ -373,9 +389,14 @@ pub struct Ena<P: Platform> {
     aq_phase: u8,
     acq_head: u16,
     acq_phase: u8,
+    /// The extended status of the last answer of the admin queue, for the error lines.
+    acq_extended: u16,
     aenq_head: u16,
     aenq_phase: u8,
     command: Option<Command>,
+    /// The device refused the queue of completions of sending in polling mode in this bring-up,
+    /// and it is asked for with interrupts.
+    tx_cq_again: bool,
     info: Info,
     keep: KeepAlive,
     keep_ns: u64,
@@ -464,9 +485,11 @@ impl<P: Platform> Ena<P> {
             aq_phase: 1,
             acq_head: 0,
             acq_phase: 1,
+            acq_extended: 0,
             aenq_head: 0,
             aenq_phase: 1,
             command: None,
+            tx_cq_again: false,
             info: Info::default(),
             keep: KeepAlive::default(),
             keep_ns: 0,
@@ -786,7 +809,14 @@ impl<P: Platform> Ena<P> {
     /// the three a minute and starts the reset again, until the third ends the
     /// recovery (`Failed`, and the owner of the driver restarts its service).
     fn recover(&mut self, failure: Failure, now: u64) -> Event {
-        self.p.log(format_args!("ena: bring-up failed {failure:?}"));
+        match failure {
+            // A command that got no answer (0xFF) has no extended status.
+            Failure::Admin { status, .. } if status != 0xFF => self.p.log(format_args!(
+                "ena: bring-up failed {failure:?} extended status {:#x}",
+                self.acq_extended
+            )),
+            _ => self.p.log(format_args!("ena: bring-up failed {failure:?}")),
+        }
         match self.start_reset(regs::RESET_INIT_ERR, now) {
             Event::Failed(_) => self.fail(failure),
             e => e,
@@ -1121,6 +1151,7 @@ impl<P: Platform> Ena<P> {
         self.p.rmb();
         let id = self.read_u16(at + adm::ACQ_COMMAND) & adm::AQ_COMMAND_ID_MASK;
         let status = self.read_u8(at + adm::ACQ_STATUS);
+        self.acq_extended = self.read_u16(at + adm::ACQ_EXTENDED_STATUS);
         self.acq_head = self.acq_head.wrapping_add(1);
         // `break-acq-phase`: the phase does not turn at the wrap of the queue.
         if self.acq_head & (adm::ADMIN_DEPTH - 1) == 0 && !cfg!(feature = "break-acq-phase") {
@@ -1512,6 +1543,7 @@ impl<P: Platform> Ena<P> {
         self.stage = if (at + 1) * 4096 < io::IO_BYTES {
             Stage::ZeroIo { at: at + 1 }
         } else {
+            self.tx_cq_again = false;
             Stage::Queues { at: 0 }
         };
         Event::Progress
@@ -1531,15 +1563,12 @@ impl<P: Platform> Ena<P> {
                     } else {
                         (io::TX_CDESC_WORDS, io::TX_CQ_AT)
                     };
-                    // The receiving queue is the one that interrupts; completions of
-                    // sending are taken in the switch's own step.
-                    let interrupt = rx && msi;
+                    let (mode, vector) = cq_mode(rx, self.tx_cq_again, msi);
                     let base = pa(base);
                     self.submit(adm::CREATE_CQ, Pending::CreateCq { rx }, now, |e| {
-                        e[adm::CQ_CAPS_1] = if interrupt { adm::CQ_INTERRUPT_MODE } else { 0 };
+                        e[adm::CQ_CAPS_1] = mode;
                         e[adm::CQ_CAPS_2] = words;
                         e[adm::CQ_DEPTH..][..2].copy_from_slice(&io::DEPTH.to_le_bytes());
-                        let vector: u32 = if interrupt { 1 } else { 0 };
                         e[adm::CQ_MSIX_VECTOR..][..4].copy_from_slice(&vector.to_le_bytes());
                         put_addr(e, adm::CQ_BA, base);
                     });
@@ -1593,12 +1622,35 @@ impl<P: Platform> Ena<P> {
             }
             return Event::Idle;
         };
+        // A c6gn refuses the queue of completions of sending in polling mode (status 6) and
+        // takes it with interrupts on the pair's vector. A refused command makes nothing, so
+        // the same queue with the same memory is asked for once more.
+        if at == 0
+            && matches!(status, adm::UNKNOWN_ERROR | adm::ILLEGAL_PARAMETER)
+            && !self.tx_cq_again
+            && self.p.msi(PAIR_VECTOR).is_some()
+            && !cfg!(feature = "break-cq-no-fallback")
+        {
+            self.p.log(format_args!(
+                "ena: the tx completion queue was refused in polling mode (status {status}): asking for it with interrupts on vector {PAIR_VECTOR}"
+            ));
+            self.tx_cq_again = true;
+            return Event::Progress;
+        }
         if status != adm::SUCCESS {
             let opcode = if at < 2 {
                 adm::CREATE_CQ
             } else {
                 adm::CREATE_SQ
             };
+            let queue = [
+                "tx completion",
+                "rx completion",
+                "tx submission",
+                "rx submission",
+            ][at];
+            self.p
+                .log(format_args!("ena: the {queue} queue was refused"));
             return self.recover(Failure::Admin { opcode, status }, now);
         }
         match command.pending {

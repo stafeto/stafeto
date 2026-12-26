@@ -250,6 +250,9 @@ pub fn process_create(
 /// with NOTIFY and a priority (1-63, no higher than the caller's
 /// ceiling), hears of the child's end once the child gave its quota back:
 /// a notification of that priority, bit 0, with the label of the handle.
+/// To have the child's quota back at once, wait for that notification and
+/// close the handle of the child last; memory of the child that a third
+/// process still holds comes back when that process lets go.
 /// `start`, a channel handle with TRANSFER, moves into the child's entry 0
 /// (abi::START_CHANNEL) with its rights, label and all; when the call
 /// fails it stays the caller's and comes back with the error. `shares` are
@@ -266,7 +269,7 @@ pub fn process_create_with(
     exit: Option<(&Handle<Channel>, u8)>,
     start: Option<Handle<Channel>>,
     shares: Shares,
-    cpus: u8,
+    cpus: u64,
     free: u8,
 ) -> Result<Handle<Process>, (Error, Option<Handle<Channel>>)> {
     let (x3, x4) = exit.map_or((0, 0), |(c, priority)| (c.raw().0, priority.into()));
@@ -280,7 +283,7 @@ pub fn process_create_with(
         x5,
         shares.threads.into(),
         shares.timers.into(),
-        cpus.into(),
+        cpus,
     ];
     match call::<{ Call::ProcessCreate.number() }>(&args) {
         Ok(x) => {
@@ -1138,6 +1141,25 @@ pub fn debug_attach(
     Ok(returned(&x))
 }
 
+/// debug_attach with `copy` as the object of the copies of pages, whose
+/// handle has MAP_EXEC (abi::Call::DebugAttach).
+pub fn debug_attach_with_copy(
+    process: &Handle<Process>,
+    channel: &Handle<Channel>,
+    priority: u8,
+    copy: &Handle<Memory>,
+) -> Result<Handle<DebugSession>, Error> {
+    let args = [
+        process.raw().0,
+        channel.raw().0,
+        priority.into(),
+        0,
+        copy.raw().0,
+    ];
+    let x = call::<{ Call::DebugAttach.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
 fn debug_control(
     session: &Handle<DebugSession>,
     action: u64,
@@ -1157,6 +1179,30 @@ pub fn debug_stop(session: &Handle<DebugSession>) -> Result<(), Error> {
 /// for thread `thread`, 0 and 0 for all threads.
 pub fn debug_resume(session: &Handle<DebugSession>, thread: u64, flags: u64) -> Result<(), Error> {
     debug_control(session, abi::DEBUG_RESUME, thread, flags)
+}
+
+/// debug_registers: the registers of thread `thread` of a stopped process
+/// (abi::DEBUG_REGS_GET or SET) between it and the data of the caller's
+/// message buffer. Returns the flags, abi::DEBUG_REGS_FP.
+pub fn debug_registers(
+    session: &Handle<DebugSession>,
+    thread: u64,
+    action: u64,
+) -> Result<u64, Error> {
+    let args = [session.raw().0, thread, action];
+    Ok(call::<{ Call::DebugRegisters.number() }>(&args)?[1])
+}
+
+/// debug_memory: `action` (abi::DEBUG_MEM_READ and the others) at
+/// `address` of the process, with a length or a page number `x3`.
+pub fn debug_memory(
+    session: &Handle<DebugSession>,
+    action: u64,
+    address: u64,
+    x3: u64,
+) -> Result<(), Error> {
+    let args = [session.raw().0, action, address, x3];
+    call::<{ Call::DebugMemory.number() }>(&args).map(drop)
 }
 
 /// object_info(DEBUG_EVENT): the event that waits, and where the process
@@ -1929,6 +1975,8 @@ fn send_with(
     send_stats::note(channel.raw().0, crate::time::now().saturating_sub(sent_at));
     #[cfg(feature = "step-stats")]
     crate::service::waited(crate::time::now().saturating_sub(began));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&sent);
     reply_of(sent?)
 }
 
@@ -2006,11 +2054,23 @@ fn reply_of(x: Regs) -> Result<Reply, Error> {
 /// the levels above its own (`service::preempted`: term I of its response
 /// time, no limit). A reply with no counter, or one out of the span of the
 /// send, counts whole as the wait for init.
-pub(crate) fn send_beat(channel: &Handle<Channel>, bytes: &[u8]) -> Result<Reply, Error> {
-    let args = message_regs(channel.raw().0, bytes, &[], 0)?;
+pub(crate) fn send_beat(
+    channel: &Handle<Channel>,
+    bytes: &[u8],
+    me: Option<Handle<Thread>>,
+) -> Result<Reply, Error> {
+    let named = me.as_ref().map(|me| [abi::Handle(me.raw().0)]);
+    let handles = named.as_ref().map_or(&[][..], |h| &h[..]);
+    let args = message_regs(channel.raw().0, bytes, handles, 0)?;
     #[cfg(feature = "step-stats")]
     let began = crate::time::now();
     let sent = call::<{ Call::Send.number() }>(&args);
+    // A handle the call moved is no longer this thread's; one it left stays and closes here.
+    if let Some(me) = me
+        && !sent.is_err_and(|error| error.keeps_handles())
+    {
+        core::mem::forget(me);
+    }
     #[cfg(feature = "step-stats")]
     let ended = crate::time::now();
     let reply = match sent.and_then(reply_of) {
@@ -2046,7 +2106,10 @@ pub(crate) fn send_beat(channel: &Handle<Channel>, bytes: &[u8]) -> Result<Reply
 /// An enabled pending upcall within an entry deferral returns INTERRUPTED
 /// before consuming a notification or request. `try_receive` still polls.
 pub fn receive(channel: &Handle<Channel>) -> Result<Received, Error> {
-    received(receive_regs(channel, 0))
+    let got = received(receive_regs(channel, 0));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&got);
+    got
 }
 
 /// receive with abi::NO_WAIT: WOULD_BLOCK when the channel has nothing.
@@ -2060,7 +2123,10 @@ pub fn try_receive(channel: &Handle<Channel>) -> Result<Received, Error> {
 /// notification of a channel that lends the same for its slot, 0 for the
 /// notification of a wait channel.
 pub fn receive_lent(channel: &Handle<Channel>) -> Result<(Received, u8), Error> {
-    received_lent(receive_regs(channel, 0))
+    let got = received_lent(receive_regs(channel, 0));
+    #[cfg(feature = "check-retries")]
+    crate::retries::note(&got);
+    got
 }
 
 /// `try_receive` that also returns the level (`receive_lent`).

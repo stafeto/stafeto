@@ -18,6 +18,9 @@ command ci-weights
 command core
 command data-image
 command data-save
+command debug
+command debug-image
+command debug-run
 command desk
 command doom
 command efi-fixtures
@@ -55,6 +58,8 @@ command gles-probe load ARGS
 command layer-reads
 command layer-time
 command net-bench kill-watch
+command netd-demand break ARGS
+command netd-demand short ARGS
 command nginx-bench
 command rta
 command rtbench
@@ -73,6 +78,7 @@ command switch-response stamps-short
 command switch-response two
 command wake-latency
 command wgd-flood
+feature netd/break-demand-ring-small
 
 [hardware] it needs HVF, VZ or a Raspberry Pi, which no runner of a request has
 command clock-vz
@@ -82,11 +88,13 @@ command efi-vz
 command entropy-vz
 command hvf
 command net-vz
+command netd-demand hvf ARGS
 command pci-walk-vz
 command pi5
 command posix-threads-hvf
 command smp-asid-vz
 command smp-hvf
+command smp-speedup-hvf
 command smp-vz
 command vz
 
@@ -136,6 +144,9 @@ command deqp
 
 [as fast_layer::probe] its jobs call the functions of the command
 command fast-probe layer
+
+[as host_breaks::datafs_deep] the jobs `deep datafs-N` run every break and every test of the command, dealt to three runners
+command datafs-breaks
 
 [as fast_nginx::probe] its jobs call the functions of the command
 command fast-probe nginx
@@ -191,6 +202,7 @@ feature datafsd/break-datafs-worker-at-programs
 feature dynlink/break-relocate-readonly
 feature gdbproto/break-gdb-page
 feature kboot/break-fdt-value-bounds
+feature layerd/break-layerd-commit-long
 feature layerd/break-layerd-freeze-waits-seal
 feature layerd/break-layerd-hasher-below-programs
 feature layerd/break-layerd-lend-off
@@ -228,6 +240,7 @@ command disk-delay ARGS
 command event-suites
 command gles-window
 command kit-probe break-tls-gap
+command posix-ipc-break-sem-lock
 command layer-steps nocopy ARGS
 command libc-test
 command loader-abort
@@ -238,6 +251,7 @@ command ramfs-gc
 command relibc-threads break-create-waits-child
 command rust-overflow
 command smp-check
+command smp-speedup-efi
 command wgd-probe
 command window-poll ARGS
 command window-so ARGS

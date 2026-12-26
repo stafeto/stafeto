@@ -44,6 +44,12 @@ probe-poison = []
 # `probe-die-slow`: the end of `probe-restart` waits 40 ms, so that a request that reaches the service
 # meanwhile is lost with it (`STAFETO_RESTARTLOOP_SLOWDIE=1 cargo xtask layer-posix restartloop`).
 probe-die-slow = ["probe-restart"]
+# `break-layerd-commit-long`: a FREEZE or ROLLBACK holds the lock 2.5 s longer, so a program's run of
+# refusals and the hold both pass their bounds (`cargo xtask layer-load breaks`).
+break-layerd-commit-long = []
+# `probe-waits`: a line for each session that took more than a second between two opens, with where
+# the time went (`probewaits`; #1355).
+probe-waits = []
 # `hold-lines`: a line for each commit of COMPOSITION (`layerd: commit <kind> held the lock <us> us,
 # waited <us> us for the thread, at <ms> ms of uptime`) and the uptime on the lines `layer NN sealed`
 # and `layer NN checked`, for the measurement of the layered root on a machine (`cargo xtask aws
@@ -197,6 +203,12 @@ break-layerd-copy-place-unwoken = []
 break-layerd-hasher-below-programs = []
 break-layerd-lend-off = []
 break-layerd-one-step = []
+# `probe-line-pile`: the queue of the lines of the hasher's jobs is filled once, so that 16 lines wait
+# together; `cargo xtask layer-steps` holds the steps that print them to their bound (#1250).
+probe-line-pile = []
+# `break-layerd-lines-in-one-step`: the loop prints every line that waits in one step, so the step over
+# the pile passes its bound (`cargo xtask layer-steps breaks`: the step gate).
+break-layerd-lines-in-one-step = ["probe-line-pile"]
 # `break-layerd-slots`: a request of a listing looks at 4,096 slots of the index, so the step is over
 # 0.9 B and the step gate of `cargo xtask layer-steps breaks` alone catches it.
 break-layerd-slots = []
@@ -256,6 +268,8 @@ break-layerd-build-order = []
 break-layerd-frozen-no-mark = []
 break-layerd-frozen-copy-source = []
 break-layerd-freeze-writers = []
+# FREEZE and ROLLBACK refuse with WRITERS at the first look, without a wait for a short write to close: `a_freeze_waits_for_a_short_write_to_close` must fail.
+break-layerd-writers-at-once = []
 # `break-layerd-verity-descriptor`: the descriptor of the fs-verity digest has a `log_blocksize` of 0, so
 # no sum is the sum of `fsverity digest` (`cargo test -p layerd`).
 break-layerd-verity-descriptor = []
@@ -276,6 +290,10 @@ break-layerd-hash-in-loop = []
 # for the jobs in flight, so under steady writes the order does not start (`cargo xtask layer-steps
 # breaks`: the probe of the rollback that meets writers fails by its time limit).
 break-layerd-no-quiesce = []
+# A FREEZE that waits for the jobs in flight holds no new job: the host test `a_freeze_held_up_by_writers_quiesces` must fail (`cargo xtask budget-breaks`).
+break-layerd-freeze-admits = []
+# A FREEZE that waits for copies up is never given up: `a_freeze_that_waits_ten_seconds_for_copies_is_given_up` must fail.
+break-layerd-freeze-patient = []
 # `break-layerd-stat-in-request`: a STAT or an ACCESS of a short path, and an FSTAT, ask the data file service in
 # the step of its request, as before the jobs took them (`cargo xtask layer-steps breaks`: the
 # limit of the calls of a step of kind 63).

@@ -10,6 +10,7 @@
 #![no_main]
 
 mod system;
+mod volume;
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char, c_int, c_uint};
@@ -88,6 +89,12 @@ extern "C" fn relay_say(line: *const c_char) {
         "{}",
         line.to_str().unwrap_or("cwrelay: a line that is not text")
     );
+}
+
+/// The seconds before the next try for the user data after `tries` tries with no answer.
+#[unsafe(no_mangle)]
+extern "C" fn relay_config_pause(tries: c_uint) -> c_uint {
+    relay::config_pause_s(tries)
 }
 
 /// Takes the channel `traced` hands its batches on; 1 when init gave one, 0 when not.

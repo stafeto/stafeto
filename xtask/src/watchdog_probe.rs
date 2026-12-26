@@ -63,14 +63,34 @@ fn hang(variant: Option<Variant>) -> Result<(), String> {
     Ok(())
 }
 
+/// The line init writes before it waits for ever.
+const WAITS_FOR_EVER: &str = "init: the probe waits for ever";
+
 /// An init that waits for ever, with every CPU idle, is reset: the idle
 /// CPU's timer holds the deadline.
 fn blocked(variant: Option<Variant>) -> Result<(), String> {
-    let (cmd, _) = machine(variant, "boot-wdog-block.img", &BLOCK)?;
-    expect_reboot(cmd, Some(FIRED))?;
+    let (mut cmd, _) = machine(variant, "boot-wdog-block.img", &BLOCK)?;
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line("the first banner", qemu::is_banner, WITHIN)?;
+        run.expect_line(
+            "the line of the wait",
+            |l| l.contains(WAITS_FOR_EVER),
+            WITHIN,
+        )?;
+        run.expect_line(NO_FIRING_IN_WAIT, |l| l.contains(FIRED), WITHIN)?;
+        run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    run.stop();
+    driven?;
     println!("watchdog: an init blocked for ever is reset");
     Ok(())
 }
+
+/// The words of a second panic that did not wait for the first report.
+const NOT_WAITED: &str = "the second CPU did not wait for the first report";
 
 /// A CPU that panics while another reports waits for that report, whose
 /// cause `cause` names.
@@ -80,10 +100,10 @@ fn second_panic(variant: Variant, cause: &str) -> Result<(), String> {
     let lines = expect_reboot(cmd, None)?;
     let printed = |what: &str| lines.iter().any(|l| l.contains(what));
     if !printed("KERNEL PANIC: ") || !printed(cause) {
-        return Err("the second panic cut off the first report".into());
+        return Err(format!("{NOT_WAITED}: its reset cut off the first report"));
     }
     if !printed("KERNEL PANIC on a second CPU") {
-        return Err("the second CPU did not wait for the first report".into());
+        return Err(format!("{NOT_WAITED}: it did not say that it waits"));
     }
     println!("watchdog: a second panic leaves the first report whole ({cause})");
     Ok(())
@@ -118,7 +138,21 @@ fn unarmed_panic_powers_off() -> Result<(), String> {
 fn off_powers_off(variant: Option<Variant>) -> Result<(), String> {
     let (mut cmd, kernel) = machine(variant, "boot-wdog-off.img", &OFF)?;
     cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, BOOT_TIMEOUT, None, &kernel.elf)?;
+    // A reset in place of the power off boots the same image again, for ever: the second end
+    // ends the run.
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let again = run
+        .expect_times(qemu::SYSTEM_OFF_LINE, 2, BOOT_TIMEOUT)
+        .is_ok();
+    let o = if again {
+        run.stop()
+    } else {
+        run.exit_within(BOOT_TIMEOUT)
+    };
+    symbolize::backtrace(&o.lines, &kernel.elf);
+    if again {
+        return Err("INIT_END_OFF after the arming reset the machine: a second boot".into());
+    }
     qemu::expect_system_off(&o)?;
     println!("watchdog: INIT_END_OFF after the arming powers off");
     Ok(())
@@ -153,9 +187,35 @@ fn stuck_report(variant: Variant) -> Result<(), String> {
     Ok(())
 }
 
+/// The line init writes before it exits into the panic of the probe.
+const PANICS: &str = "init: the watchdog probe exits into a panic";
+
+/// A report that stuck and that nothing ends: init says that it exits into the panic, and no
+/// second boot comes in the time the reset takes many times over.
+fn stuck_for_ever(variant: Variant) -> Result<(), String> {
+    let (mut cmd, _) = machine(Some(variant), "boot-wdog-stuck.img", &PANIC)?;
+    cmd.args(["-smp", "2"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = run
+        .expect_line("the first banner", qemu::is_banner, WITHIN)
+        .and_then(|_| run.expect_line("the line before the panic", |l| l.contains(PANICS), WITHIN));
+    let again = run.expect_line("the second banner", qemu::is_banner, WATCH);
+    run.stop();
+    driven?;
+    if again.is_ok() {
+        return Err("watchdog breaks: break-watchdog-no-last was reset".into());
+    }
+    Ok(())
+}
+
 /// The line of init's thread of load, and of its main loop that hangs.
 const LOAD_ENDS: &str = "init: the load of the probe ends";
 const BLOCKS: &str = "init: the probe blocks the main loop";
+/// The names of the waits for a firing, which a break that keeps the watchdog
+/// quiet ends at.
+const NO_FIRING_IN_WAIT: &str = "a firing after init began to wait";
+const NO_FIRING_IN_LOOP: &str = "a firing after the main loop blocked";
 /// The period the probes of init's own feed arm (init's feature `wdog-short`), and a little.
 const PAST_PERIOD: Duration = Duration::from_secs(12);
 /// How long a boot of an image with its services may take.
@@ -172,12 +232,14 @@ fn with_init(programs: &[ImageProgram], features: &[&'static str]) -> &'static [
     Box::leak(list.into_boxed_slice())
 }
 
+const FIRED_OVER_HEALTHY: &str = "the watchdog fired over a healthy init";
+
 fn quiet_of_the_watchdog(lines: &[String]) -> Result<(), String> {
     match lines
         .iter()
         .find(|l| l.contains(FIRED) || l.contains("KERNEL PANIC"))
     {
-        Some(line) => Err(format!("the watchdog fired over a healthy init: {line}")),
+        Some(line) => Err(format!("{FIRED_OVER_HEALTHY}: {line}")),
         None => Ok(()),
     }
 }
@@ -247,7 +309,7 @@ fn hung_loop(features: &[&'static str]) -> Result<(), String> {
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let driven = (|| {
         run.expect_line(BLOCKS, |l| l.contains(BLOCKS), WITHIN)?;
-        run.expect_line("a firing", |l| l.contains(FIRED), WITHIN)?;
+        run.expect_line(NO_FIRING_IN_LOOP, |l| l.contains(FIRED), WITHIN)?;
         run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
         Ok::<(), String>(())
     })();
@@ -363,8 +425,13 @@ pub fn breaks() -> Result<(), String> {
     kernel_breaks()
 }
 
-fn caught(what: &str, result: Result<(), String>) -> Result<(), String> {
+/// A break is caught by a failure that holds every one of `words`: a failure of another
+/// kind, a slow machine's time limit among them, is red.
+fn caught_by(what: &str, words: &[&str], result: Result<(), String>) -> Result<(), String> {
     match result {
+        Err(why) if !words.iter().all(|w| why.contains(w)) => {
+            Err(format!("watchdog breaks: {what} failed another way: {why}"))
+        }
         Err(why) => {
             println!("watchdog breaks: {what} is caught ({why:.200})");
             Ok(())
@@ -376,29 +443,39 @@ fn caught(what: &str, result: Result<(), String>) -> Result<(), String> {
 /// The first part of `breaks`, a job of `ci`: the breaks of `init` and of the decision, and
 /// those that host tests catch.
 pub fn init_breaks() -> Result<(), String> {
-    caught(
+    caught_by(
         "break-watchdog-no-decide",
+        &[NO_FIRING_IN_WAIT],
         blocked(Some(Variant::WdogNoDecideBreak)),
     )?;
-    caught(
+    caught_by(
         "break-watchdog-second-resets",
+        &[NOT_WAITED],
         second_panic(Variant::WdogSecondResetsBreak, "init exited with code 1"),
     )?;
-    caught(
+    caught_by(
         "break-watchdog-panicking-first",
+        &[NOT_WAITED],
         second_panic(Variant::WdogPanickingFirstBreak, "unexpected exception"),
     )?;
-    caught("break-wdog-low-slot", under_load(&["break-wdog-low-slot"]))?;
-    caught(
+    caught_by(
+        "break-wdog-low-slot",
+        &[FIRED_OVER_HEALTHY],
+        under_load(&["break-wdog-low-slot"]),
+    )?;
+    caught_by(
         "break-wdog-stop-unfed",
+        &[FIRED_OVER_HEALTHY],
         long_stop(&["break-wdog-stop-unfed", "watchdog"]),
     )?;
-    caught(
+    caught_by(
         "break-wdog-feed-thread",
+        &[NO_FIRING_IN_LOOP],
         hung_loop(&["wdog-hang-loop", "break-wdog-feed-thread"]),
     )?;
-    caught(
+    caught_by(
         "break-wdog-arm-first",
+        &["a refused table boots again"],
         refused_table(&["break-wdog-arm-first"]),
     )?;
     // Those that no run of the machine reaches, on the host.
@@ -441,22 +518,26 @@ pub fn init_breaks() -> Result<(), String> {
 
 /// The second part of `breaks`, a job of `ci`: the breaks of the kernel.
 pub fn kernel_breaks() -> Result<(), String> {
-    caught(
+    caught_by(
         "break-watchdog-panic-off",
+        &[
+            "the output ended before the second banner",
+            "init exited with code 1",
+        ],
         panic_resets(Some(Variant::WdogPanicOffBreak)),
     )?;
-    caught(
+    caught_by(
         "break-watchdog-panic-reset",
+        &["INIT_END_OFF after the arming reset the machine"],
         off_powers_off(Some(Variant::WdogPanicResetBreak)),
     )?;
-    caught(
+    caught_by(
         "break-watchdog-off-ignored",
+        &["stafeto.watchdog=off did not keep the watchdog from firing"],
         off_word(Some(Variant::WdogOffIgnoredBreak)),
     )?;
-    caught(
-        "break-watchdog-no-last",
-        stuck_report(Variant::WdogStuckNoLastBreak),
-    )?;
+    stuck_for_ever(Variant::WdogStuckNoLastBreak)?;
+    println!("watchdog breaks: break-watchdog-no-last is caught (no reset after the panic)");
     const CALL: &str = "watchdog_checks_its_call";
     const FIRES: &str = "watchdog_fires_without_a_feed_and_is_quiet_with_one";
     for (variant, cpus, test) in [

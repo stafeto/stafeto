@@ -1560,7 +1560,7 @@ mod tests {
         assert_eq!(www, www_digest(&www_files()));
         // A change in a directive of the http block changes it.
         let changed =
-            nginx_fast_conf().replace("keepalive_requests 100000", "keepalive_requests 100");
+            nginx_fast_conf().replace("keepalive_requests 100000000", "keepalive_requests 100");
         assert_ne!(
             config_digest(&expected_fast_config_output(&changed)),
             config
@@ -1673,7 +1673,7 @@ mod tests {
         use init::table::{bench, net};
         let of = |table: &[init::table::Record]| {
             let launcher = table.iter().find(|r| r.name == net::NET_LAUNCHER.name);
-            let mask = launcher.unwrap().cpus & ((1u8 << CPUS) - 1);
+            let mask = launcher.unwrap().cpus & abi::first_cpus(CPUS);
             mask.count_ones() as usize
         };
         assert_eq!(shell_cpus(BenchImage::Profile), of(bench::BENCH_VZ_TABLE));

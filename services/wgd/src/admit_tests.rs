@@ -209,12 +209,11 @@ fn a_replay_is_refused_before_the_curve_operations_and_changes_nothing() {
 #[test]
 fn the_worst_case_fits_the_shake_budget() {
     let row = levels::WGD_SHAKE.budget();
-    assert_eq!(row.t_ns, admit::WINDOW_NS);
-    // What one window can spend, in work of the reference core: what the pools hold at its
+    // What one period of the budget can spend, in work of the reference core: what the pools hold at its
     // start and what they refill during it. On a core `SPEEDUP` times faster that many real
     // nanoseconds is spent, and that is the most the shake class does in one budget period.
     let shares = admit::COOKIE_SHARE + admit::OPEN_SHARE + admit::FRESH_SHARE + admit::FINISH_SHARE;
-    let refill = admit::WINDOW_NS * shares * admit::SPEEDUP / 10_000;
+    let refill = row.t_ns * shares * admit::SPEEDUP / 10_000;
     let held = admit::COOKIE_MAX + admit::OPEN_MAX + admit::FRESH_MAX + admit::FINISH_MAX;
     let worst = (held + refill) / admit::SPEEDUP;
     assert!(
@@ -227,12 +226,12 @@ fn the_worst_case_fits_the_shake_budget() {
     // One honest handshake is held, finish and all.
     const { assert!(admit::FRESH_MAX >= admit::COST_IDENTIFY) };
     const { assert!(admit::FINISH_MAX >= admit::COST_COMPLETE) };
-    // A worst-case window by simulation: every step at its dearest, from many addresses.
+    // A worst-case period by simulation: every step at its dearest, from many addresses.
     let (mut t, _, mut rng) = tunnel();
     let mut spent = 0;
     let mut last = t.adm.counters();
-    for step in 0..1_000u64 {
-        let ns = step * 1_000;
+    for step in 0..row.t_ns / 10_000 {
+        let ns = step * 10_000;
         let (_, m) = stranger(&t, 70, &mut rng);
         for src in 0..40 {
             t.admit(clock(ns), &m, from(src + 5_000 * (step as u32 % 7)));
@@ -240,9 +239,6 @@ fn the_worst_case_fits_the_shake_budget() {
         let now = t.adm.counters();
         spent += (last.1 + last.2 + last.3).saturating_sub(now.1 + now.2 + now.3);
         last = now;
-        if ns >= admit::WINDOW_NS - 1_000 {
-            break;
-        }
     }
     assert!(
         spent / admit::SPEEDUP <= row.c_ns,

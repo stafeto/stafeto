@@ -68,8 +68,14 @@ its-int-drop = []
 break-lpi-gate-open = []
 break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
 break-lpi-gate-hand-off = []
+break-lpi-gate-mask = []
 break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
+# A private measurement image, never a release (stafeto#937): after the boot
+# check of the ITS each CPU takes one LPI a window of 250 us, so that the gate
+# closes under an ordinary load; `lpi-window-1ms` widens the window to 1 ms.
+lpi-batch-one = []
+lpi-window-1ms = ["lpi-batch-one"]
 # Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
 # its vCPU away for that long: MSI must stay on (xtask its-drop).
 its-int-late = ["its-int"]
@@ -157,6 +163,14 @@ break-asid-reserved = ["asid-probe", "kcore/break-reserved"]
 break-asid-flush = ["asid-probe", "kcore/break-flush"]
 break-asid-aside = ["asid-probe", "kcore/break-aside"]
 break-asid-retire = ["asid-probe"]
+# The way out frees every retired address space it finds in one section
+# (kernel test `a_section_reclaims_one_address_space`).
+break-reclaim-spaces = []
+# The window of the redistributors stays at the 2 MiB of 8 CPUs, and a walk
+# over a set of CPUs drops the highest one (`cargo xtask smp-32`).
+break-redist-window = ["kboot/break-redist-window"]
+break-cpu-top-bit = ["kcore/break-cpu-top-bit"]
+break-wait-top-bit = []
 break-unmap-local = ["karch/break-unmap-local"]
 # Every CPU writes lines at once, with and without a device window over the console's
 # port, and the machine powers off (xtask smp-console).
@@ -198,6 +212,7 @@ break-budget-keep-level = ["kcore/break-budget-keep-level"]
 break-budget-no-free = ["kcore/break-budget-no-free"]
 break-budget-child-free = ["kcore/break-budget-child-free"]
 break-budget-forgive-loan = ["kcore/break-budget-forgive-loan"]
+break-budget-forgive-debt = ["kcore/break-budget-forgive-debt"]
 break-budget-no-queue-lift = []
 break-stint-visit = ["kcore/break-stint-visit"]
 break-budget-overrun-silent = ["kcore/break-budget-overrun-silent"]
@@ -216,6 +231,32 @@ break-log-post-in-call = []
 break-notice-payer-none = []
 break-relift-notice = []
 break-relift-reply = []
+# A queued sender leaves its level only with a holder that has no budget left.
+break-queue-expect-demoted-only = []
+# A debtor passes its debt on whether it has a payer or not.
+break-owe-no-payer = []
+# The reply between the halves takes the level of a thread that waits in receive.
+break-relift-receiver = []
+# The end of a loan leaves the level of the client with the thread.
+break-unboost-keeps-client = ["kcore/break-unboost-keeps-client"]
+# A replenishment leaves the level of a client or sender that nobody pays for.
+break-replenish-keeps-level = []
+# A replenishment keeps the time lent for a level that it drops.
+break-review-keeps-loan = ["kcore/break-review-keeps-loan"]
+# A payer that leaves the queue passes the payment to nobody.
+break-payer-not-passed = []
+# The holder of a request names no queued sender.
+break-request-holder-no-payer = []
+# A queued sender is named over the thread that serves a holder in its send.
+break-payer-over-serving = []
+# A holder takes no level from a request under a notification.
+break-relift-under-notice = []
+# The sender under a notification leaves its level and is not named to pay.
+break-asker-no-payer = []
+# A take does not record the request it brings to the head.
+break-asker-not-next = []
+# A payer that leaves under a notification passes the payment to nobody.
+break-pass-payer-no-asker = []
 break-budget-unbind-no-charge = ["kcore/break-budget-unbind-no-charge"]
 break-budget-unbind-keeps-event = ["kcore/break-budget-unbind-keeps-event"]
 # A thread with a budget weighs as one with none in the stage Threads of a teardown, or a budget with an event in a heap as one with none: the rows `threads_budget` and `threads_event` must catch it (`cargo xtask budget-breaks`).
@@ -223,11 +264,17 @@ break-threads-budget-weight = []
 break-threads-event-weight = []
 # A wake that puts an event into a heap weighs as a plain one in the sections that wake several threads: the rows `debt` and `single` of the wake lines must catch it (`cargo xtask budget-breaks`).
 break-wake-weight = []
+# The last copy of a session wakes a receiver with a budget in the section that lets the copy go: the kernel test `client_gone_for_a_budgeted_receiver_waits_for_a_portion` must fail (`cargo xtask lent-breaks`).
+break-gone-at-once = []
+# The stage Close of a channel leaves a sender's handles in transit out of the weight of its head, so a portion lets two senders' handles go: `teardown_portions_are_measured` must fail (`cargo xtask lent-breaks`).
+break-close-transit-weight = []
 # A lift of a command from another CPU weighs as a plain command: the section of eight lifting commands must pass OBJ_HOLD_MAX (`cargo xtask budget-breaks`).
 break-drain-lift-weight = []
 # A drain rings itself only for timers: the kernel test of the queue must find threads left without a ring (`cargo xtask budget-breaks`).
 break-drain-ring = []
 break-parked-top = []
+# The thread's own priority change leaves an older ask of another CPU to land after it: the kernel test of the two must find the old level (`cargo xtask budget-breaks`).
+break-level-ask-stands = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]
@@ -262,6 +309,12 @@ break-refund-after-quota = []
 # A late refund reaches the parent twice (the same command): the parent's account runs below
 # zero in parent_quota_stage_sees_children_done, where the kernel stops.
 break-refund-twice = ["kcore/break-refund-twice"]
+# The kernel tests of the rule that a continuation keeps its reference
+# while its portion runs (xtask suspend-continuation).
+break-suspend-continuation = []
+# The shell of an ended process is queued at the level of its last
+# reference alone (xtask shell-level): the kernel tests of that level fail.
+break-shell-level = []
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and
@@ -373,4 +426,31 @@ break-debug-only-parked = []
 break-debug-only-ending = ["kcore/break-debug-only-ending"]
 break-debug-kick-all = []
 break-debug-wait-all = []
+# The end of a section drops the rings it owes to every CPU, or to the CPUs of
+# a set: each fails the test of a CPU that runs a program meanwhile.
+break-ring-owed-all = []
+break-ring-owed-set = []
+# A touch of a process that ended goes on as a fault of the program: the test
+# of a touch that races the exit sees it.
+break-lazy-ended-fault = []
 break-debug-raise-lets-go = []
+break-debug-regs-running = []
+break-debug-close-keeps = []
+break-debug-gate-first = []
+break-debug-patch-unmap = []
+break-debug-read-commits = []
+break-debug-shared-page = []
+break-debug-no-icache = []
+break-debug-icache-under-obj = []
+break-debug-patch-unchecked = []
+break-debug-stale-delivered = []
+break-debug-stale-wild = []
+break-debug-own = []
+break-debug-write-busy = []
+break-debug-device = []
+break-debug-pass-copy = []
+break-debug-pass-own-brk = []
+break-debug-nomemory = []
+break-debug-no-poll = []
+break-debug-place-trusted = []
+break-debug-regs-waiting = []

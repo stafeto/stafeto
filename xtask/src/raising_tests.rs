@@ -54,7 +54,14 @@ fn every_lift_of_a_holder_asks_whether_the_process_is_solo() {
         .expect("drop of a bucket");
     assert!(sync[held..held + 900].contains("!raised(block) && !solo()"));
     let sched = text("lib/posix-abi/src/sched.rs");
-    assert!(body(&sched, "fn apply(").contains("posix_sync::at_ceiling(block)"));
+    assert!(body(&sched, "fn apply(").contains("posix_sync::settle_level(block"));
+    let set = body(&sched, "pub fn thread_set(");
+    let raised = set.find("posix_sync::raise_section()").expect("raised");
+    assert!(raised < set.find("apply(block, native, tail)").expect("applies"));
+    let restore = body(&sync, "fn restore_level(");
+    assert!(restore.contains("raising::leave("));
+    assert!(lower.contains("restore_level(block)"));
+    assert!(sync[held..held + 900].contains("restore_level(block)"));
     let threads = text("lib/posix-abi/src/threads.rs");
-    assert!(body(&threads, "pub(crate) fn move_to(").contains("posix_sync::at_ceiling(block)"));
+    assert!(body(&threads, "pub(crate) fn move_to(").contains("posix_sync::settle_level(block"));
 }

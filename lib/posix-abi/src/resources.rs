@@ -2,22 +2,17 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 //! Public resource limits and supplementary groups of the authenticated process.
 use crate::constants::{EAGAIN, EINVAL, EIO, ENOSYS, EPERM};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
+use posix_sync::OwnWord;
 pub use proto_process::Limit;
 use proto_process::{AS, CORE, DATA, FSIZE, NOFILE, STACK};
-static SETTER: AtomicU32 = AtomicU32::new(0);
+static SETTER: OwnWord = OwnWord::new(0);
 struct Guard;
 impl Guard {
     fn lock() -> Self {
         posix_sync::enter();
-        while SETTER
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            if posix_sync::futex_wait(&SETTER, 1, posix_sync::CLOCK_MONOTONIC, None) == Err(EINVAL)
-            {
-                let _ = rt::sys::yield_now();
-            }
+        while !SETTER.take(0, 1) {
+            SETTER.wait(1);
         }
         Self
     }
@@ -25,7 +20,7 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         SETTER.store(0, Ordering::Release);
-        posix_sync::futex_wake(&SETTER, u32::MAX);
+        SETTER.wake(u32::MAX);
         posix_sync::leave();
     }
 }
@@ -98,6 +93,10 @@ fn lock_limit() -> Result<u64, i32> {
 pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
     let limit = lock_limit()?;
     if current {
+        // The stacks of threads that ended give their frames back first.
+        if !cfg!(feature = "break-lock-ended-stack") {
+            crate::relibc::collect();
+        }
         crate::mmap::commit_current(limit)?;
     }
     LOCK_FUTURE.store(future, Ordering::Relaxed);

@@ -95,8 +95,203 @@ fn report_after(fake: &Fake, run: &mut qemu::Run, count: usize) -> Result<Report
     }
 }
 
+/// The series of the connections in `state`.
+fn connections(state: &str) -> String {
+    format!(
+        "system.network.connection.count{{network.transport=tcp,network.connection.state={state}}}"
+    )
+}
+
+/// What the check of the connections holds open, and what the reporter's own connections may add
+/// or take between two reports.
+const PAIRS: u32 = 2;
+const LISTENERS: u32 = 2;
+const NOISE: f64 = 2.0;
+
+/// The reports the service has to show what it holds: a walk of its places is behind the report
+/// it is asked by.
+const REPORTS: usize = 4;
+
+/// The listen and established counts of a report.
+type Pair = dyn Fn(&Report) -> Result<(f64, f64), String>;
+
+/// The first of the next `REPORTS` reports whose listen and established counts satisfy `is`,
+/// or the last of them.
+fn first_report(
+    fake: &Fake,
+    run: &mut qemu::Run,
+    pair: &Pair,
+    is: impl Fn(f64, f64) -> bool,
+) -> Result<(Report, f64, f64), String> {
+    let mut left = REPORTS;
+    loop {
+        let report = report_after(fake, run, reports(fake).len())?;
+        let (l, e) = pair(&report)?;
+        left -= 1;
+        if is(l, e) || left == 0 {
+            return Ok((report, l, e));
+        }
+    }
+}
+
+/// The counts of connections against connections of known number over the loopback: `PAIRS`
+/// connections, and `LISTENERS` listeners that no client reaches.
+fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
+    let pair = |r: &Report| -> Result<(f64, f64), String> {
+        Ok((
+            r.value(&connections("listen"))?,
+            r.value(&connections("established"))?,
+        ))
+    };
+    let (listen, established) = pair(&settled(fake, run)?)?;
+    // A `nc -l` closes its listener once a client is in. The input of every end stays open, or
+    // an end would shut its side down: all of them read the pipe of one `sleep`, since the guest
+    // has memory for a few processes only. The guest's shell has no `seq`.
+    let ports = |n: u32| {
+        (0..n)
+            .map(|i| (7700 + i).to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    capture(
+        run,
+        &format!(
+            "sleep 300 | {{ exec 3<&0; H=; \\
+             for p in {}; do nc -l -p $p <&3 >/dev/null & H=\"$H $!\"; done; \\
+             sleep 1; \\
+             for p in {}; do nc 127.0.0.1 $p <&3 >/dev/null & H=\"$H $!\"; done; \\
+             echo $H >/tmp/held; wait; }} & sleep 3; echo held-$S",
+            ports(PAIRS + LISTENERS),
+            ports(PAIRS),
+        ),
+        "c0",
+        WITHIN,
+    )?;
+    // Both ends of each connection are sockets of the service.
+    let want = (f64::from(LISTENERS), f64::from(2 * PAIRS));
+    let (held, l, e) = first_report(fake, run, &pair, |l, e| {
+        l - listen == want.0 && (e - established - want.1).abs() <= NOISE
+    })?;
+    if l - listen != want.0 || (e - established - want.1).abs() > NOISE {
+        return Err(format!(
+            "connections: listen {listen} then {l}, established {established} then {e}, {} and {} more expected",
+            want.0, want.1
+        ));
+    }
+    capture(
+        run,
+        "kill $(cat /tmp/held); sleep 2; rm /tmp/held; echo gone-$S",
+        "c1",
+        WITHIN,
+    )?;
+    let (_, l2, e2) = first_report(fake, run, &pair, |l, e| {
+        l == listen && (e - established).abs() <= NOISE
+    })?;
+    if l2 != listen || (e2 - established).abs() > NOISE {
+        return Err(format!(
+            "connections after the close: listen {l2} ({listen} before), established {e2} ({established} before)"
+        ));
+    }
+    at(&format!(
+        "connections: {} listeners and {} established sockets more while held, then back (listen {listen} {l} {l2}, established {established} {e} {e2}; flows {})",
+        want.0,
+        want.1,
+        held.value("stafeto.network.flow.count{}")?
+    ));
+    Ok(())
+}
+
+const DISK_IO: &str = "system.disk.io";
+const DISK_OPERATIONS: &str = "system.disk.operations";
+
+fn disk(metric: &str, direction: &str) -> String {
+    format!("{metric}{{system.device.name=datadisk,disk.io.direction={direction}}}")
+}
+
+fn space(state: &str) -> String {
+    format!(
+        "system.filesystem.usage{{system.device.name=datadisk,system.filesystem.mountpoint=/data,system.filesystem.state={state}}}"
+    )
+}
+
+/// What the check of the data volume writes into `/data`.
+const WRITTEN: u64 = 512 * 1024;
+
+/// The first report from now on that knows the space of the volume.
+fn with_space(fake: &Fake, run: &mut qemu::Run) -> Result<Report, String> {
+    let mut left = REPORTS * 2;
+    loop {
+        let report = settled(fake, run)?;
+        left -= 1;
+        if report.series.contains_key(&space("used")) || left == 0 {
+            return Ok(report);
+        }
+    }
+}
+
+/// The traffic and the space of the data volume against a file of known size, and the size of the
+/// volume against the size the service says.
+fn volume_figures(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
+    let before = with_space(fake, run)?;
+    let size = |r: &Report| -> Result<f64, String> {
+        Ok(r.value(&space("used"))? + r.value(&space("free"))? + r.value(&space("reserved"))?)
+    };
+    // The size of the volume, as the service says it at its mount (the guest has no tool that
+    // asks statvfs without a table of mounts).
+    let bytes = run
+        .lines()
+        .iter()
+        .find_map(|l| {
+            let words = l.split("datafs: ").nth(1)?;
+            let blocks = words
+                .split(" blocks, partition")
+                .next()?
+                .rsplit(' ')
+                .next()?;
+            Some(blocks.parse::<f64>().ok()? * 4096.0)
+        })
+        .ok_or("datafs said no size of its volume")?;
+    if size(&before)? != bytes {
+        return Err(format!(
+            "the states add to {} bytes, the volume has {bytes}",
+            size(&before)?
+        ));
+    }
+    capture(
+        run,
+        &format!(
+            "dd if=/dev/urandom of=/data/metrics bs=1024 count={} 2>/dev/null && cat /data/metrics >/dev/null && echo wrote-$S",
+            WRITTEN / 1024
+        ),
+        "v1",
+        WITHIN,
+    )?;
+    // The space is counted at most once a second: two reports later it is the file's.
+    let after = with_space(fake, run)?;
+    let gained = |key: &str| -> Result<f64, String> { Ok(after.value(key)? - before.value(key)?) };
+    let written = gained(&disk(DISK_IO, "write"))?;
+    let used = gained(&space("used"))?;
+    if written < WRITTEN as f64
+        || used < WRITTEN as f64
+        || gained(&disk(DISK_OPERATIONS, "write"))? <= 0.0
+        || after.value(&disk(DISK_IO, "read"))? <= 0.0
+        || after.value(&disk(DISK_OPERATIONS, "read"))? <= 0.0
+        || size(&after)? != bytes
+    {
+        return Err(format!(
+            "the data volume after {WRITTEN} bytes: {written} bytes written, {used} more used: {:?} then {:?}",
+            before.series, after.series
+        ));
+    }
+    capture(run, "rm /data/metrics", "v2", WITHIN)?;
+    at(&format!(
+        "the data volume: {written} bytes written and {used} more used for a file of {WRITTEN}; the states add to the {bytes} bytes of the volume"
+    ));
+    Ok(())
+}
+
 /// The name, unit and kind of each series of the system, and how many points it has on `cpus`.
-fn shape(r: &Report) -> Result<usize, String> {
+fn shape(r: &Report, volume: bool) -> Result<usize, String> {
     let cpus = r
         .series
         .keys()
@@ -105,7 +300,17 @@ fn shape(r: &Report) -> Result<usize, String> {
     let mut want = vec![
         ("system.uptime{}".to_owned(), "s", "gauge"),
         ("stafeto.thread.count{}".to_owned(), "{thread}", "gauge"),
+        ("stafeto.network.flow.count{}".to_owned(), "{flow}", "gauge"),
     ];
+    for state in [
+        "listen",
+        "established",
+        "syn_received",
+        "close_wait",
+        "time_wait",
+    ] {
+        want.push((connections(state), "{connection}", "gauge"));
+    }
     for cpu in 0..cpus {
         for mode in ["user", "system", "idle"] {
             want.push((
@@ -150,6 +355,15 @@ fn shape(r: &Report) -> Result<usize, String> {
             ));
         }
     }
+    if volume {
+        for direction in ["read", "write"] {
+            want.push((disk(DISK_IO, direction), "By", "counter"));
+            want.push((disk(DISK_OPERATIONS, direction), "{operation}", "counter"));
+        }
+        for state in ["used", "free", "reserved"] {
+            want.push((space(state), "By", "gauge"));
+        }
+    }
     for (key, unit, kind) in &want {
         match r.series.get(key) {
             Some(p)
@@ -165,7 +379,7 @@ fn shape(r: &Report) -> Result<usize, String> {
     let system = r
         .series
         .keys()
-        .filter(|k| !k.starts_with("cwrelay."))
+        .filter(|k| !k.starts_with("cwrelay.") && !k.starts_with("stafeto.service."))
         .count();
     if cpus == 0 || system != want.len() {
         return Err(format!(
@@ -174,6 +388,7 @@ fn shape(r: &Report) -> Result<usize, String> {
             r.series.keys()
         ));
     }
+    services(r, 0.0)?;
     for label in [
         "service.name=stafeto-cwrelay",
         "host.id=i-0123456789abcdef0",
@@ -200,6 +415,63 @@ fn shape(r: &Report) -> Result<usize, String> {
         return Err(format!("a figure is not believable: {:?}", r.series));
     }
     Ok(cpus)
+}
+
+/// The series of `metric` for the service `name` of init's table.
+fn service(metric: &str, name: &str) -> String {
+    format!("{metric}{{stafeto.service.name={name}}}")
+}
+
+const RESTARTS: &str = "stafeto.service.restarts";
+const OVERRUNS: &str = "stafeto.service.budget.overruns";
+
+/// Init's figures of its services: which series there are and that the driver has restarted
+/// `uart` times and no other service has.
+fn services(r: &Report, uart: f64) -> Result<(), String> {
+    for (key, unit) in [(RESTARTS, "{restart}"), (OVERRUNS, "{overrun}")] {
+        let found: Vec<_> = r
+            .series
+            .iter()
+            .filter(|(k, _)| k.starts_with(key))
+            .collect();
+        if found.is_empty()
+            || found
+                .iter()
+                .any(|(_, p)| p.unit != unit || p.kind != "counter" || p.start == 0)
+        {
+            return Err(format!("{key}: {found:?}"));
+        }
+    }
+    for (name, restarts) in [("uart", uart), ("net", 0.0), ("entropy", 0.0), ("rng", 0.0)] {
+        let got = r.value(&service(RESTARTS, name))?;
+        if got != restarts {
+            return Err(format!("{name} restarted {got} times, {restarts} expected"));
+        }
+    }
+    if let Some((key, p)) = r
+        .series
+        .iter()
+        .find(|(k, p)| k.starts_with(RESTARTS) && !k.ends_with("=uart}") && p.value != 0.0)
+    {
+        return Err(format!("{key} counts restarts: {p:?}"));
+    }
+    // `cwrelay` and `pipe` are never restarted, and `netd's overruns are not collected.
+    for key in [
+        service(RESTARTS, "cwrelay"),
+        service(RESTARTS, "pipe"),
+        service(OVERRUNS, "net"),
+    ] {
+        if r.series.contains_key(&key) {
+            return Err(format!("a series that means nothing: {key}"));
+        }
+    }
+    r.value(&service(OVERRUNS, "pipe"))?;
+    Ok(())
+}
+
+/// Init's figures after the driver has been restarted once.
+pub(super) fn restarted(fake: &Fake, run: &mut qemu::Run) -> Result<(), String> {
+    services(&settled(fake, run)?, 1.0)
 }
 
 /// The counters of every report against the one before: the same start, no value lower.
@@ -265,10 +537,10 @@ pub(super) fn no_partial(fake: &Fake, run: &mut qemu::Run) -> Result<(), String>
 
 /// The checks, on a running shell. `at` says what passed.
 pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
-    let first = report_after(fake, run, 0)?;
-    let second = report_after(fake, run, 1)?;
-    let cpus = shape(&first)?;
-    shape(&second)?;
+    let first = with_space(fake, run)?;
+    let second = report_after(fake, run, reports(fake).len())?;
+    let cpus = shape(&first, true)?;
+    shape(&second, true)?;
     monotonic(&reports(fake))?;
     busy(&first, &second, cpus)?;
     at(&format!(
@@ -349,6 +621,8 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
             return Err(format!("{key} did not grow"));
         }
     }
+    connection_counts(run, fake, at)?;
+    volume_figures(run, fake, at)?;
     monotonic(&reports(fake))?;
     at(&format!(
         "the bytes of the wire match a transfer of {BLOB} bytes each way within the headers (received {}, sent {})",
@@ -372,8 +646,8 @@ pub(super) fn delta_break(
         let all = reports(&fake);
         // At boot the gains of a counter may grow each time, so the modes of the CPU are held
         // against the time between two reports as well.
-        let held =
-            monotonic(&all).and_then(|()| busy(&all[2], &all[3], shape(&all[3])?).map(|_| ()));
+        let held = monotonic(&all)
+            .and_then(|()| busy(&all[2], &all[3], shape(&all[3], false)?).map(|_| ()));
         match held {
             Err(why) => {
                 println!("net-cwrelay: the break break-metrics-delta is caught: {why}");

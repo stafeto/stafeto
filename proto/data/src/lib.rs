@@ -862,10 +862,13 @@ pub enum Method {
     /// Readable file handle (u32) -> node (u32), stamp (u64), length (u64)
     /// and a MAP_READ copy of this instance's generation page.
     Generation = 49,
+    /// Series 0.11: the figures of the volume for the system metrics (`Stats`), for every
+    /// session, answered from words the worker keeps: no job, no disk.
+    Stats = 50,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 49;
+pub const METHOD_COUNT: usize = 50;
 
 pub mod generations;
 
@@ -920,6 +923,7 @@ impl Method {
         Method::ReadWrite,
         Method::Wait,
         Method::Generation,
+        Method::Stats,
     ];
 
     pub const fn number(self) -> u16 {
@@ -999,7 +1003,8 @@ impl Method {
             | Method::Writers
             // The wait for the end of a walk changes nothing.
             | Method::Generation
-            | Method::Wait => Replay::Read,
+            | Method::Wait
+            | Method::Stats => Replay::Read,
         }
     }
 }
@@ -1058,7 +1063,8 @@ impl Method {
             | Method::Release
             | Method::OpenNumbered
             | Method::MkdirNumbered
-            | Method::Wait => false,
+            | Method::Wait
+            | Method::Stats => false,
         }
     }
 }
@@ -1272,6 +1278,107 @@ pub fn rename(from: &[u8], to: &[u8], w: &mut Writer) -> Result<(), Status> {
 
 pub fn statfs(w: &mut Writer) -> Result<(), Status> {
     start(Method::Statfs, w)
+}
+
+pub fn stats(w: &mut Writer) -> Result<(), Status> {
+    start(Method::Stats, w)
+}
+
+/// The reply of STATS after its status: the flags, then eight words. Counts only: no name of a
+/// file, a path or a user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// The service has finished its start and has a disk; a disk with no volume mounted is a
+    /// failure of the volume.
+    pub disk: bool,
+    /// The volume is mounted; without it every other figure is 0.
+    pub mounted: bool,
+    /// `used`, `free` and `reserved` are known.
+    pub space: bool,
+    /// The start of this instance of the service, the monotonic clock: the counts start there.
+    pub start_ns: u64,
+    /// The bytes and the requests to the disk service that succeeded.
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub read_operations: u64,
+    pub write_operations: u64,
+    /// The bytes of the volume by state; their sum is its size.
+    pub used: u64,
+    pub free: u64,
+    pub reserved: u64,
+}
+
+const STATS_MOUNTED: u32 = 1;
+const STATS_SPACE: u32 = 2;
+const STATS_DISK: u32 = 4;
+
+impl Stats {
+    /// The status OK and the figures.
+    pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
+        w.u32(0)?;
+        let mut flags = 0;
+        if self.mounted {
+            flags |= STATS_MOUNTED;
+        }
+        if self.space {
+            flags |= STATS_SPACE;
+        }
+        if self.disk {
+            flags |= STATS_DISK;
+        }
+        w.u32(flags)?;
+        for word in [
+            self.start_ns,
+            self.read_bytes,
+            self.write_bytes,
+            self.read_operations,
+            self.write_operations,
+            self.used,
+            self.free,
+            self.reserved,
+        ] {
+            w.u64(word)?;
+        }
+        Ok(())
+    }
+
+    /// A whole reply; a status that is not OK is the error.
+    pub fn read(reply: &[u8]) -> Result<Stats, Status> {
+        let mut r = Reader::new(reply);
+        match Status::from_code(r.u32()?) {
+            Status::Ok => {}
+            status => return Err(status),
+        }
+        let flags = r.u32()?;
+        let mut words = [0; 8];
+        for word in &mut words {
+            *word = r.u64()?;
+        }
+        r.finish()?;
+        let [
+            start_ns,
+            read_bytes,
+            write_bytes,
+            read_operations,
+            write_operations,
+            used,
+            free,
+            reserved,
+        ] = words;
+        Ok(Stats {
+            disk: flags & STATS_DISK != 0,
+            mounted: flags & STATS_MOUNTED != 0,
+            space: flags & STATS_SPACE != 0,
+            start_ns,
+            read_bytes,
+            write_bytes,
+            read_operations,
+            write_operations,
+            used,
+            free,
+            reserved,
+        })
+    }
 }
 
 pub fn pread(handle: u32, count: u32, offset: u64, w: &mut Writer) -> Result<(), Status> {
@@ -2016,6 +2123,28 @@ const fn proto_fs_max_path() -> usize {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_figures_of_the_volume_round_trip() {
+        let stats = Stats {
+            disk: true,
+            mounted: true,
+            space: false,
+            start_ns: 1,
+            read_bytes: 2,
+            write_bytes: 3,
+            read_operations: 4,
+            write_operations: 5,
+            used: 6,
+            free: 7,
+            reserved: 8,
+        };
+        let mut w = Writer::new();
+        stats.write(&mut w).unwrap();
+        assert_eq!(w.as_bytes().len(), 72);
+        assert_eq!(Stats::read(w.as_bytes()), Ok(stats));
+        assert!(Stats::read(&w.as_bytes()[..64]).is_err());
+    }
+
+    #[test]
     fn a_request_names_a_description_by_its_method() {
         let mut w = Writer::new();
         write(3, b"x", &mut w).unwrap();
@@ -2114,7 +2243,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(50), None);
+        assert_eq!(Method::from_number(51), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -2130,10 +2259,11 @@ mod tests {
             (Method::ReadWrite, 47),
             (Method::Wait, 48),
             (Method::Generation, 49),
+            (Method::Stats, 50),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 49);
+        assert_eq!(METHOD_COUNT, 50);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -3055,6 +3185,7 @@ mod tests {
         (Method::ReadWrite, Replay::Change),
         (Method::Wait, Replay::Read),
         (Method::Generation, Replay::Read),
+        (Method::Stats, Replay::Read),
     ];
 
     #[test]

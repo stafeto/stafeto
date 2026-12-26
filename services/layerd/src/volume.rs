@@ -295,6 +295,8 @@ pub trait Bulk {
     fn close_frozen(&mut self, handle: u32);
     /// A cut point of the build for `cargo xtask layer-cut` (`crate::cut`).
     fn cut(&mut self, _point: u8) {}
+    /// Waits `ms` milliseconds: the programs go on meanwhile.
+    fn pause(&mut self, ms: u64);
     /// Makes the file at `path` on the volume with the number `ino` (CREATE and EXCLUSIVE).
     fn open_work(&mut self, path: &[u8], mode: u32, ino: u64) -> R<u32>;
     /// Writes `count` bytes of the cell at `offset` of the file `handle` as one part with no

@@ -21,6 +21,7 @@ use core::sync::atomic::{
     AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
+use kcore::cpus::bits;
 use kcore::must::Must;
 use kcore::qsbr::Grace;
 
@@ -37,7 +38,19 @@ pub fn init() {
 /// one load: in the low half the objects retired and not freed yet and the
 /// waits for every CPU, in the high half the waits for a set of CPUs
 /// (`begin_wait_in`).
-static PENDING: AtomicU32 = AtomicU32::new(0);
+static PENDING: Alone = Alone(AtomicU32::new(0));
+
+/// PENDING on a cache line of its own: every CPU writes near it.
+#[repr(align(64))]
+struct Alone(AtomicU32);
+
+impl core::ops::Deref for Alone {
+    type Target = AtomicU32;
+
+    fn deref(&self) -> &AtomicU32 {
+        &self.0
+    }
+}
 
 /// One wait for a set of CPUs in PENDING.
 const MASKED: u32 = 1 << 16;
@@ -53,6 +66,9 @@ pub struct Deferred {
     next: Option<NonNull<Deferred>>,
     epoch: u64,
     reclaim: Option<unsafe fn(NonNull<Deferred>)>,
+    /// A retired address space: its release walks the CPUs, so a section
+    /// frees one at most.
+    space: bool,
 }
 
 impl Deferred {
@@ -61,6 +77,7 @@ impl Deferred {
             next: None,
             epoch: 0,
             reclaim: None,
+            space: false,
         }
     }
 }
@@ -88,12 +105,30 @@ impl Retired {
 /// The object stays in place and alive until `reclaim` runs, and `d` is in
 /// no list.
 pub unsafe fn retire(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>)) {
+    // SAFETY: the caller's promise.
+    unsafe { retire_as(d, reclaim, false) }
+}
+
+/// `retire` for an address space, whose `reclaim` gives its ASID back: no
+/// section of `reclaim` frees two of them.
+///
+/// # Safety
+/// As for `retire`.
+pub unsafe fn retire_space(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>)) {
+    // SAFETY: the caller's promise.
+    unsafe { retire_as(d, reclaim, true) }
+}
+
+/// # Safety
+/// As for `retire`.
+unsafe fn retire_as(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>), space: bool) {
     let epoch = GRACE.retire();
     // SAFETY: the caller's promise; only the node is written.
     unsafe {
         (*d.as_ptr()).epoch = epoch;
         (*d.as_ptr()).reclaim = Some(reclaim);
         (*d.as_ptr()).next = None;
+        (*d.as_ptr()).space = space;
     }
     let mut list = local().retired.lock();
     match list.tail {
@@ -184,7 +219,8 @@ pub fn awake() {
 }
 
 /// Frees up to `RECLAIM_BATCH` of the retired objects of this CPU whose
-/// period passed, in one section under OBJ; true when it took the section,
+/// period passed, one address space among them at most, in one section under
+/// OBJ; true when it took the section,
 /// so that some may be left. The way out of the kernel calls it once a turn
 /// of its loop, with the poll for an interrupt between two turns. The list
 /// is this CPU's own: the nodes come off it outside the section.
@@ -192,9 +228,12 @@ pub fn reclaim() -> bool {
     if !pending() {
         return false;
     }
-    let cpus = crate::smp::cpus();
+    // One look at the CPUs for the whole batch: with a look for each object
+    // the way out would read every CPU up to RECLAIM_BATCH times.
+    let oldest = GRACE.oldest(crate::smp::cpus());
     let mut batch = [None; RECLAIM_BATCH];
     let mut n = 0;
+    let mut spaces = 0;
     {
         let mut list = local().retired.lock();
         while n < RECLAIM_BATCH {
@@ -202,8 +241,16 @@ pub fn reclaim() -> bool {
                 break;
             };
             // SAFETY: a node in the list is alive.
-            let (epoch, next) = unsafe { ((*d.as_ptr()).epoch, (*d.as_ptr()).next) };
-            if !GRACE.passed(epoch, cpus) {
+            let (epoch, next, space) = unsafe {
+                let node = d.as_ptr();
+                ((*node).epoch, (*node).next, (*node).space)
+            };
+            // The next space, and what was retired behind it, waits for the
+            // next section.
+            if space && spaces != 0 && !cfg!(feature = "break-reclaim-spaces") {
+                break;
+            }
+            if oldest < epoch {
                 break;
             }
             list.head = next;
@@ -212,6 +259,7 @@ pub fn reclaim() -> bool {
             }
             batch[n] = Some(d);
             n += 1;
+            spaces += usize::from(space);
         }
     }
     if n == 0 {
@@ -258,9 +306,88 @@ pub fn passed(epoch: u64) -> bool {
     GRACE.passed(epoch, crate::smp::cpus())
 }
 
+/// The rings that the running section owes, which `ring_owed` sends once
+/// `OBJ` is free: a ring is a write to the interrupt controller for each CPU,
+/// which other CPUs would wait through. Each CPU writes its own alone.
+pub struct Owed {
+    /// Nonzero when something is owed: the CPUs of the masked form, one bit
+    /// each, and `OWED_ALL`.
+    what: AtomicU64,
+    /// The highest epoch owed to every CPU, and to the CPUs of the set.
+    epoch_all: AtomicU64,
+    epoch_in: AtomicU64,
+}
+
+/// The bit of `Owed::what` for the form that names every CPU.
+const OWED_ALL: u64 = 1 << 32;
+
+impl Owed {
+    pub const fn new() -> Owed {
+        Owed {
+            what: AtomicU64::new(0),
+            epoch_all: AtomicU64::new(0),
+            epoch_in: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether a ring is owed.
+    #[inline(always)]
+    pub fn any(&self) -> bool {
+        self.what.load(Relaxed) != 0
+    }
+
+    fn add(&self, bits: u64, epoch: &AtomicU64, of: u64) {
+        epoch.store(epoch.load(Relaxed).max(of), Relaxed);
+        self.what.store(self.what.load(Relaxed) | bits, Relaxed);
+    }
+}
+
+/// The deliberate breaks of the owed rings act while the test of one runs: a
+/// ring dropped anywhere else would stop an earlier test first.
+#[cfg(feature = "ktest")]
+pub static BREAKING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn breaking() -> bool {
+    #[cfg(feature = "ktest")]
+    return BREAKING.load(Relaxed);
+    #[cfg(not(feature = "ktest"))]
+    false
+}
+
+/// Sends the rings that this CPU's section owes: the end of a section calls
+/// it, with `OBJ` free. The record is empty before the first ring. A CPU of an
+/// earlier wait of the same section may get one ring more than it needs, since
+/// the set goes with its highest epoch.
+#[cold]
+#[inline(never)]
+pub fn ring_owed() {
+    let owed = &crate::local::local().owed;
+    let what = owed.what.load(Relaxed);
+    let all = owed.epoch_all.load(Relaxed);
+    let of_set = owed.epoch_in.load(Relaxed);
+    owed.what.store(0, Relaxed);
+    owed.epoch_all.store(0, Relaxed);
+    owed.epoch_in.store(0, Relaxed);
+    if what & OWED_ALL != 0 && !(cfg!(feature = "break-ring-owed-all") && breaking()) {
+        ring_all(all);
+    }
+    if what as u32 != 0 && !(cfg!(feature = "break-ring-owed-set") && breaking()) {
+        ring_in(what as u32, of_set);
+    }
+}
+
 /// Asks every CPU that has not passed a point since `epoch` to enter the
-/// kernel: its next way out is one.
+/// kernel: its next way out is one. In a section the rings wait for its end.
 pub fn kick(epoch: u64) {
+    if crate::obj::held() {
+        let owed = &crate::local::local().owed;
+        owed.add(OWED_ALL, &owed.epoch_all, epoch);
+    } else {
+        ring_all(epoch);
+    }
+}
+
+fn ring_all(epoch: u64) {
     let me = cpu::this().index();
     for other in (0..crate::smp::cpus()).filter(|&c| c != me && !GRACE.cpu_passed(c, epoch)) {
         crate::idle::ring(other);
@@ -270,7 +397,7 @@ pub fn kick(epoch: u64) {
 /// The CPUs of `cpus`, or with the deliberate break every CPU that is up.
 fn named(cpus: u32) -> u32 {
     if cfg!(feature = "break-debug-wait-all") {
-        (1 << crate::smp::cpus()) - 1
+        abi::first_cpus(crate::smp::cpus()) as u32
     } else {
         cpus
     }
@@ -282,7 +409,7 @@ pub fn begin_wait_in(cpus: u32) -> u64 {
     PENDING.fetch_add(MASKED, Relaxed);
     let epoch = GRACE.retire();
     #[cfg(feature = "ktest")]
-    for cpu in set(named(cpus)) {
+    for cpu in bits(named(cpus)) {
         counts::RAISED[cpu].fetch_add(1, Relaxed);
     }
     kick_in(epoch, named(cpus));
@@ -304,18 +431,35 @@ pub fn passed_in(epoch: u64, cpus: u32) -> bool {
 /// whose caller's CPU it names and that STOP did not.
 pub fn kick_in(epoch: u64, cpus: u32) {
     let all = cfg!(feature = "break-debug-kick-all");
-    let me = cpu::this().index();
     let cpus = if all {
-        (1 << crate::smp::cpus()) - 1
+        abi::first_cpus(crate::smp::cpus()) as u32
     } else {
         cpus
     };
-    for other in set(cpus) {
-        let passed = GRACE.cpu_passed(other, epoch);
-        if !passed {
+    for other in bits(cpus) {
+        if !GRACE.cpu_passed(other, epoch) {
             NEEDED[other].fetch_max(epoch, Release);
         }
-        if other != me && (all || !passed) {
+    }
+    if crate::obj::held() {
+        let owed = &crate::local::local().owed;
+        owed.add(u64::from(cpus), &owed.epoch_in, epoch);
+    } else {
+        ring_in(cpus, epoch);
+    }
+}
+
+/// Rings the CPUs of `cpus` that still owe a point since `epoch`.
+fn ring_in(cpus: u32, epoch: u64) {
+    let all = cfg!(feature = "break-debug-kick-all");
+    let me = cpu::this().index();
+    for other in bits(cpus) {
+        // The feature `break-wait-top-bit` is the negative build: the last
+        // CPU the kernel takes is never rung for a wait.
+        if cfg!(feature = "break-wait-top-bit") && other == crate::arch::cpu::MAX_CPUS - 1 {
+            continue;
+        }
+        if other != me && (all || !GRACE.cpu_passed(other, epoch)) {
             #[cfg(feature = "ktest")]
             counts::RINGS[other].fetch_add(1, Relaxed);
             crate::idle::ring(other);
@@ -323,9 +467,12 @@ pub fn kick_in(epoch: u64, cpus: u32) {
     }
 }
 
-/// The CPUs of a set.
-fn set(cpus: u32) -> impl Iterator<Item = usize> {
-    (0..MAX_CPUS).filter(move |cpu| cpus & (1 << cpu) != 0)
+/// The CPUs `1..cpus`, which do not run (`smp::mark_running`), hold nothing.
+#[cfg(feature = "ktest")]
+pub fn idle_marked(cpus: usize) {
+    for cpu in 1..cpus {
+        GRACE.idle(cpu);
+    }
 }
 
 /// What the kernel tests read of the waits for a set of CPUs, for each CPU:

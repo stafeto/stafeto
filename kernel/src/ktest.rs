@@ -46,7 +46,7 @@ use crate::boot::Boot;
 use crate::channel;
 use crate::cleanup;
 use crate::memory;
-use crate::mm::aspace::{self, AddressSpace};
+use crate::mm::aspace::{self, AddressSpace, SpaceRelease};
 use crate::mm::pages::{self, KernelPages};
 use crate::mm::phys;
 use crate::mm::phys::LinearMem;
@@ -55,6 +55,7 @@ use crate::process::Stage;
 use crate::thread::Long;
 use crate::{process, sched, session, thread, timer as timers};
 use abi::{Access, Error, Policy, ProcessState, Rights};
+use core::cell::UnsafeCell;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use kboot::bootinfo::{Gic, GicVersion, PsciConduit, Region};
@@ -80,6 +81,10 @@ use kcore::sysreg::{self, CPACR_EL1, MDSCR_EL1, SCTLR_EL1, SPSR_EL0T};
 type TestFn = fn(&Boot) -> Result<(), &'static str>;
 
 const TESTS: &[(&str, TestFn)] = &[
+    (
+        "a_section_reclaims_one_address_space",
+        a_section_reclaims_one_address_space,
+    ),
     ("fp_switch_cost_is_measured", fp_switch_cost_is_measured),
     (
         "debug_calls_check_their_arguments",
@@ -88,6 +93,46 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "debug_stop_waits_for_the_mask_alone",
         calls::debug_stop_waits_for_the_mask_alone,
+    ),
+    (
+        "debug_memory_follows_the_table",
+        calls::debug_memory_follows_the_table,
+    ),
+    (
+        "debug_patch_makes_code_coherent_outside_obj",
+        calls::debug_patch_makes_code_coherent_outside_obj,
+    ),
+    (
+        "debug_memory_refuses_a_lazy_write_that_changed_in_between",
+        calls::debug_memory_refuses_a_lazy_write_that_changed_in_between,
+    ),
+    (
+        "debug_memory_lets_an_interrupt_in_between_its_sections",
+        calls::debug_memory_lets_an_interrupt_in_between_its_sections,
+    ),
+    (
+        "debug_memory_writes_a_lazy_page_at_the_cost_of_the_program",
+        calls::debug_memory_writes_a_lazy_page_at_the_cost_of_the_program,
+    ),
+    (
+        "debug_patch_shows_a_copy_to_one_process",
+        calls::debug_patch_shows_a_copy_to_one_process,
+    ),
+    (
+        "debug_close_gives_the_pages_back_before_the_gate",
+        calls::debug_close_gives_the_pages_back_before_the_gate,
+    ),
+    (
+        "debug_copies_go_with_a_process_that_ends",
+        calls::debug_copies_go_with_a_process_that_ends,
+    ),
+    (
+        "debug_registers_of_a_thread",
+        calls::debug_registers_of_a_thread,
+    ),
+    (
+        "debug_registers_of_a_waiting_thread",
+        calls::debug_registers_of_a_waiting_thread,
     ),
     (
         "debug_gate_stops_and_lets_one_thread_run",
@@ -466,6 +511,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::continuation_ended_after_the_queue_gave_it_up,
     ),
     (
+        "continuation_suspended_after_the_queue_gave_it_up",
+        calls::continuation_suspended_after_the_queue_gave_it_up,
+    ),
+    (
+        "continuation_resumed_after_the_queue_gave_it_up",
+        calls::continuation_resumed_after_the_queue_gave_it_up,
+    ),
+    (
         "continuation_ended_between_its_sections",
         calls::continuation_ended_between_its_sections,
     ),
@@ -522,6 +575,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::session_is_paid_by_the_caller,
     ),
     (
+        "client_gone_for_a_budgeted_receiver_waits_for_a_portion",
+        calls::client_gone_for_a_budgeted_receiver_waits_for_a_portion,
+    ),
+    (
         "sessions_of_a_closed_channel_go",
         calls::sessions_of_a_closed_channel_go,
     ),
@@ -532,6 +589,14 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "teardown_level_is_at_least_the_notice",
         calls::teardown_level_is_at_least_the_notice,
+    ),
+    (
+        "a_parent_gets_the_memory_of_an_ended_child_under_busy_work",
+        calls::a_parent_gets_the_memory_of_an_ended_child_under_busy_work,
+    ),
+    (
+        "a_shell_is_queued_no_lower_than_the_teardown",
+        calls::a_shell_is_queued_no_lower_than_the_teardown,
     ),
     (
         "exit_notice_keeps_the_shell",
@@ -726,6 +791,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "drain_serves_a_full_batch_in_one_section",
         calls::drain_serves_a_full_batch_in_one_section,
+    ),
+    (
+        "a_local_level_cancels_an_older_ask",
+        calls::a_local_level_cancels_an_older_ask,
     ),
     (
         "process_create_polls_between_its_portions",
@@ -1127,6 +1196,102 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel,
     ),
     (
+        "a_holder_that_runs_out_behind_a_queued_sender_takes_its_level",
+        calls::a_holder_that_runs_out_behind_a_queued_sender_takes_its_level,
+    ),
+    (
+        "a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender",
+        calls::a_notification_holder_that_runs_out_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender",
+        calls::a_holder_that_runs_out_between_the_halves_takes_the_level_of_a_queued_sender,
+    ),
+    (
+        "a_holder_with_a_senders_level_pays_the_debt_of_its_own_request",
+        calls::a_holder_with_a_senders_level_pays_the_debt_of_its_own_request,
+    ),
+    (
+        "a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder",
+        calls::a_sender_that_rises_in_the_queue_leaves_its_level_with_the_holder,
+    ),
+    (
+        "a_receive_ends_the_level_of_a_sender_that_is_gone",
+        calls::a_receive_ends_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_replenishment_drops_the_level_of_a_sender_that_is_gone",
+        calls::a_replenishment_drops_the_level_of_a_sender_that_is_gone,
+    ),
+    (
+        "a_dropped_level_takes_the_time_lent_for_it",
+        calls::a_dropped_level_takes_the_time_lent_for_it,
+    ),
+    (
+        "the_next_queued_sender_takes_the_payment_over",
+        calls::the_next_queued_sender_takes_the_payment_over,
+    ),
+    (
+        "a_request_under_a_notification_leaves_its_level_to_the_holder",
+        calls::a_request_under_a_notification_leaves_its_level_to_the_holder,
+    ),
+    (
+        "a_sender_of_another_cpu_under_a_notification_leaves_its_level",
+        calls::a_sender_of_another_cpu_under_a_notification_leaves_its_level,
+    ),
+    (
+        "a_reply_under_a_notification_keeps_the_lift_of_a_queued_request",
+        calls::a_reply_under_a_notification_keeps_the_lift_of_a_queued_request,
+    ),
+    (
+        "a_holder_under_a_notification_works_for_the_higher_request",
+        calls::a_holder_under_a_notification_works_for_the_higher_request,
+    ),
+    (
+        "a_recorded_sender_that_waits_elsewhere_gives_no_level",
+        calls::a_recorded_sender_that_waits_elsewhere_gives_no_level,
+    ),
+    (
+        "a_request_left_behind_a_served_one_gives_its_level",
+        calls::a_request_left_behind_a_served_one_gives_its_level,
+    ),
+    (
+        "a_served_request_leaves_no_level_under_a_notification",
+        calls::a_served_request_leaves_no_level_under_a_notification,
+    ),
+    (
+        "a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for",
+        calls::a_stream_of_notifications_keeps_the_level_a_queued_request_pays_for,
+    ),
+    (
+        "a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender",
+        calls::a_payer_that_leaves_under_a_notification_passes_to_the_recorded_sender,
+    ),
+    (
+        "a_queued_sender_pays_for_a_request_whose_client_ended",
+        calls::a_queued_sender_pays_for_a_request_whose_client_ended,
+    ),
+    (
+        "a_replenishment_drops_the_level_of_a_client_that_ended",
+        calls::a_replenishment_drops_the_level_of_a_client_that_ended,
+    ),
+    (
+        "a_queued_sender_leaves_the_server_of_the_holder_named",
+        calls::a_queued_sender_leaves_the_server_of_the_holder_named,
+    ),
+    (
+        "a_sender_pays_for_a_holder_of_another_cpu",
+        calls::a_sender_pays_for_a_holder_of_another_cpu,
+    ),
+    (
+        "a_lower_sender_does_not_take_the_payment_under_a_ceiling",
+        calls::a_lower_sender_does_not_take_the_payment_under_a_ceiling,
+    ),
+    (
+        "a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver",
+        calls::a_reply_between_the_halves_takes_no_level_from_a_waiting_receiver,
+    ),
+    (
         "a_thread_with_no_budget_works_at_the_free_level",
         calls::a_thread_with_no_budget_works_at_the_free_level,
     ),
@@ -1219,7 +1384,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 16 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 18 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1253,6 +1418,10 @@ pub fn run(boot: &Boot) -> ! {
     #[cfg(feature = "icount")]
     {
         report(
+            "debug_calls_are_measured",
+            calls::debug_calls_are_measured(boot),
+        );
+        report(
             "memory_portions_are_measured",
             calls::memory_portions_are_measured(boot),
         );
@@ -1275,6 +1444,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "budget_chain_firing_is_measured",
             calls::budget_chain_firing_is_measured(boot),
+        );
+        report(
+            "budget_review_chain_firing_is_measured",
+            calls::budget_review_chain_firing_is_measured(boot),
         );
         report(
             "drain_sections_weigh_their_threads",
@@ -2484,6 +2657,148 @@ fn map(space: &mut TestSpace, va: usize, pa: u64, attrs: Attrs) -> Result<(), &'
         .map_err(|_| "a user page did not map")
 }
 
+/// A retired address space, as `release_space` leaves one to qsbr.
+#[repr(C)]
+struct Retiree {
+    /// First: `reclaim_retiree` gets the node and takes it for the whole.
+    node: crate::qsbr::Deferred,
+    release: Option<SpaceRelease>,
+}
+
+const RETIREES: usize = 8;
+
+struct Retirees(UnsafeCell<([Retiree; RETIREES], [crate::qsbr::Deferred; 2])>);
+
+// SAFETY: the tests run one at a time on CPU 0, which alone reaches it.
+unsafe impl Sync for Retirees {}
+
+static RETIRED: Retirees = Retirees(UnsafeCell::new((
+    [const {
+        Retiree {
+            node: crate::qsbr::Deferred::new(),
+            release: None,
+        }
+    }; RETIREES],
+    [const { crate::qsbr::Deferred::new() }; 2],
+)));
+
+unsafe fn reclaim_retiree(d: NonNull<crate::qsbr::Deferred>) {
+    // SAFETY: the node is the first field of a `Retiree` of RETIRED.
+    let release = unsafe { &mut (*d.as_ptr().cast::<Retiree>()).release };
+    release.as_mut().expect("a retired space").drop_asid();
+}
+
+unsafe fn reclaim_nothing(_: NonNull<crate::qsbr::Deferred>) {}
+
+/// Retires RETIREES spaces that ran here and two plain objects behind them,
+/// each space in a section of its own, `around` run before each.
+fn retire_spaces(quota: &mut Account) -> Result<(), &'static str> {
+    let all = RETIRED.0.get();
+    for i in 0..RETIREES {
+        let mut space = AddressSpace::new(quota).map_err(|_| "no frame for a root table")?;
+        space.activate();
+        // SAFETY: CPU 0 alone reaches RETIRED, and the node is in no list:
+        // the last round freed it.
+        unsafe {
+            let retiree = &raw mut (*all).0[i];
+            (*retiree).release = Some(space.retire_quiet());
+            let _section = crate::obj::lock();
+            crate::qsbr::retire_space(
+                NonNull::new_unchecked(&raw mut (*retiree).node),
+                reclaim_retiree,
+            );
+        }
+    }
+    for i in 0..2 {
+        // SAFETY: as above.
+        unsafe {
+            let node = NonNull::new_unchecked(&raw mut (*all).1[i]);
+            crate::qsbr::retire(node, reclaim_nothing);
+        }
+    }
+    Ok(())
+}
+
+/// Gives back the tables of the spaces `retire_spaces` retired.
+fn free_retired(quota: &mut Account) -> Result<(), &'static str> {
+    for i in 0..RETIREES {
+        // SAFETY: CPU 0 alone reaches RETIRED, and the period passed.
+        let release = unsafe { &mut (*RETIRED.0.get()).0[i].release };
+        let space = release.as_mut().ok_or("no retired space")?;
+        for _ in 0..1024 {
+            if space.step(quota) {
+                break;
+            }
+        }
+        check(space.is_spent(), "a space kept its ASID past its section")?;
+        *release = None;
+    }
+    Ok(())
+}
+
+/// A section of the reclaim of qsbr frees one retired address space at most,
+/// whose release walks the CPUs; the objects that are no space go up to
+/// RECLAIM_BATCH a section as before. Under `measure` the holds of the retire
+/// and of the reclaim of a space are printed for 1 CPU and for MAX_CPUS
+/// marked as running: the difference is what the loops over the CPUs cost.
+fn a_section_reclaims_one_address_space(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() > 1 {
+        return Ok(());
+    }
+    crate::qsbr::quiesce();
+    let mut quota = Account::new(QUOTA);
+    retire_spaces(&mut quota)?;
+    let before = crate::obj::takes();
+    crate::qsbr::quiesce();
+    let sections = crate::obj::takes().wrapping_sub(before);
+    free_retired(&mut quota)?;
+    check(
+        usize::from(sections) == RETIREES,
+        "a section freed two address spaces, or a plain object took one of its own",
+    )?;
+    #[cfg(feature = "measure")]
+    {
+        let one = holds_of_a_round(&mut quota, 1)?;
+        crate::mm::aspace::asid_ran_on(MAX_CPUS - 1);
+        let all = holds_of_a_round(&mut quota, MAX_CPUS)?;
+        kprintln!(
+            "hold rows ticks: retire of a space {} with 1 CPU, {} with {MAX_CPUS} marked; \
+             reclaim of one {} and {}",
+            one.0,
+            all.0,
+            one.1,
+            all.1
+        );
+    }
+    Ok(())
+}
+
+/// The longest hold of the sections that retire a space, and of those that
+/// reclaim, with `cpus` CPUs marked as running.
+#[cfg(feature = "measure")]
+fn holds_of_a_round(quota: &mut Account, cpus: usize) -> Result<(u64, u64), &'static str> {
+    const KINDS: [u64; 2] = [0, crate::obj::ENTRY_RECLAIM];
+    let saved = KINDS.map(|k| crate::obj::swap_hold(k, 0));
+    crate::smp::mark_running(cpus);
+    let retired = retire_spaces(quota);
+    // The CPUs marked hold nothing: the periods can end.
+    crate::qsbr::idle_marked(cpus);
+    crate::qsbr::quiesce();
+    crate::smp::mark_running(1);
+    // The retire rang the marked CPUs. They never started, so their blocks
+    // hold no affinity, and a GICv3 took each SGI for CPU 0: it is pending
+    // here.
+    let rung = calls::take_command_sgi();
+    let holds = KINDS.map(|k| crate::obj::swap_hold(k, 0));
+    for (k, (old, new)) in KINDS.into_iter().zip(saved.into_iter().zip(holds)) {
+        crate::obj::swap_hold(k, old.max(new));
+    }
+    retired?;
+    rung?;
+    free_retired(quota)?;
+    Ok((holds[0], holds[1]))
+}
+
 fn user_pages_follow_their_rights(_: &Boot) -> Result<(), &'static str> {
     let frame = frame_with(0x1111)?;
     let result = check_user_rights(frame);
@@ -2598,7 +2913,16 @@ fn check_rollover(first: u64, second: u64) -> Result<(), &'static str> {
         "the first space misses its page",
     )?;
     aspace::use_up_asids();
+    // The slow side of an activation is the one that begins a generation.
+    #[cfg(feature = "measure")]
+    let before = crate::obj::swap_hold(crate::obj::ENTRY_ASID, 0);
     b.activate();
+    #[cfg(feature = "measure")]
+    {
+        let held = crate::obj::swap_hold(crate::obj::ENTRY_ASID, before);
+        crate::obj::swap_hold(crate::obj::ENTRY_ASID, before.max(held));
+        kprintln!("asid_rollover hold: {held}");
+    }
     check(
         aspace::asid_generation() == start + 2 && b.asid() == first_asid,
         "the second rollover did not hand out the first ASID again",

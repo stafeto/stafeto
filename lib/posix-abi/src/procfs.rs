@@ -265,16 +265,16 @@ pub fn pids(pids: &mut [u32; PROCESSES]) -> Result<usize, i32> {
     }
 }
 
-/// The text in a fixed buffer.
-struct Text {
-    bytes: [u8; TEXT],
+/// The text in a buffer of the caller's.
+struct Text<'a> {
+    bytes: &'a mut [u8],
     len: usize,
 }
 
-/// The most bytes a file of `/proc` holds.
-const TEXT: usize = 2048;
+/// The most bytes a short path or line holds.
+const PATH_TEXT: usize = 2048;
 
-impl Write for Text {
+impl Write for Text<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         let room = self.bytes.len() - self.len;
         let n = s.len().min(room);
@@ -284,12 +284,9 @@ impl Write for Text {
     }
 }
 
-impl Text {
-    fn new() -> Self {
-        Self {
-            bytes: [0; TEXT],
-            len: 0,
-        }
+impl<'a> Text<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self {
+        Self { bytes, len: 0 }
     }
 
     fn push(&mut self, bytes: &[u8]) {
@@ -488,20 +485,56 @@ fn render(text: &mut Text, l: &Listing, kind: File, tid: u32) {
     }
 }
 
-fn content(node: &Node) -> Result<Text, i32> {
-    let mut text = Text::new();
+/// The pages the text of `node` may take: the files with a part for each CPU
+/// pass one page from about 16 CPUs on.
+fn pages_of(node: &Node) -> usize {
+    match node {
+        Node::SystemStat | Node::Cpuinfo => 4,
+        _ => 1,
+    }
+}
+
+/// The time of each CPU into `rows`, from the kernel's count of it (user,
+/// system, idle). Without that count (a CPU it does not tell) the one row is
+/// CPU 0: the time the processes ran (`busy`) is its user time and the rest
+/// of the `up` hundredths since the start is idle.
+fn cpu_rows(
+    rows: &mut [crate::cpus::Times; u64::BITS as usize],
+    up: u64,
+    busy: u64,
+) -> &[crate::cpus::Times] {
+    let cpus = crate::cpus::count();
+    let known = (0..cpus)
+        .map(|i| crate::cpus::times(i).map(|row| rows[i] = row))
+        .all(|row| row.is_some());
+    if known {
+        return &rows[..cpus];
+    }
+    rows[0] = crate::cpus::Times {
+        user: busy,
+        system: 0,
+        idle: up.saturating_sub(busy),
+    };
+    &rows[..1]
+}
+
+/// The text of `node` into `out`: its length.
+fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
+    let mut text = Text::new(out);
     match *node {
         Node::Uptime => {
             let ns = rt::time::ticks_to_ns(rt::time::now());
+            let up = ns / 10_000_000;
             let busy = totals().map_or(0, |t| t.busy);
-            // The second number is the idle time of the one processor: the
-            // time since the start less the time the processes ran.
-            let idle = (ns / 10_000_000).saturating_sub(busy);
+            // The second number is the idle time summed over the CPUs, as
+            // Linux counts it: it grows by up to a second a second for each.
+            let mut rows = [crate::cpus::Times::default(); u64::BITS as usize];
+            let idle = posix_fs::cpus::idle(cpu_rows(&mut rows, up, busy));
             let _ = writeln!(
                 text,
                 "{}.{:02} {}.{:02}",
                 ns / 1_000_000_000,
-                (ns / 10_000_000) % 100,
+                up % 100,
                 idle / 100,
                 idle % 100
             );
@@ -509,59 +542,12 @@ fn content(node: &Node) -> Result<Text, i32> {
         Node::SystemStat => {
             let t = totals()?;
             let up = rt::time::ticks_to_ns(rt::time::now()) / 10_000_000;
-            let idle = up.saturating_sub(t.busy);
             // user nice system idle iowait irq softirq steal guest guest_nice
-            // in hundredths of a second. Each CPU has a line of its own from
-            // the kernel's count of its time (user, system, idle); the line
-            // of the sum comes first. Without the kernel's count (a CPU it
-            // does not tell) all the time the processes ran is user time on
-            // CPU 0.
-            let cpus = crate::cpus::count();
-            let (mut rows, mut sum) = (
-                [crate::cpus::Times {
-                    user: 0,
-                    system: 0,
-                    idle: 0,
-                }; 8],
-                crate::cpus::Times {
-                    user: 0,
-                    system: 0,
-                    idle: 0,
-                },
-            );
-            let known = (0..cpus.min(rows.len()))
-                .map(|i| crate::cpus::times(i).map(|row| rows[i] = row))
-                .all(|row| row.is_some());
-            if known {
-                for row in &rows[..cpus.min(8)] {
-                    sum.user += row.user;
-                    sum.system += row.system;
-                    sum.idle += row.idle;
-                }
-            } else {
-                rows[0] = crate::cpus::Times {
-                    user: t.busy,
-                    system: 0,
-                    idle,
-                };
-                sum = rows[0];
-            }
-            let _ = writeln!(
-                text,
-                "cpu  {} 0 {} {} 0 0 0 0 0 0",
-                sum.user, sum.system, sum.idle
-            );
-            for (i, row) in rows
-                .iter()
-                .enumerate()
-                .take(if known { cpus.min(8) } else { 1 })
-            {
-                let _ = writeln!(
-                    text,
-                    "cpu{i} {} 0 {} {} 0 0 0 0 0 0",
-                    row.user, row.system, row.idle
-                );
-            }
+            // in hundredths of a second. Each CPU has a line of its own; the
+            // line of the sum comes first.
+            let mut rows = [crate::cpus::Times::default(); u64::BITS as usize];
+            let rows = cpu_rows(&mut rows, up, t.busy);
+            let _ = posix_fs::cpus::stat(&mut text, rows);
             let _ = write!(
                 text,
                 "intr 0\nctxt 0\nbtime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0\n",
@@ -571,17 +557,7 @@ fn content(node: &Node) -> Result<Text, i32> {
             );
         }
         Node::Cpuinfo => {
-            // One record for each CPU, in the shape of Linux's on aarch64:
-            // the numbers htop and the scripts that count "processor" lines
-            // read.
-            for i in 0..crate::cpus::count() {
-                let _ = write!(
-                    text,
-                    "processor\t: {i}\nBogoMIPS\t: 50.00\nFeatures\t: fp asimd\n\
-                     CPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x0\n\
-                     CPU part\t: 0xd03\nCPU revision\t: 4\n\n"
-                );
-            }
+            let _ = posix_fs::cpus::cpuinfo(&mut text, crate::cpus::count());
         }
         Node::Meminfo => {
             let pool = crate::process::list(0)?.2;
@@ -623,7 +599,7 @@ fn content(node: &Node) -> Result<Text, i32> {
         }
         Node::Process(_) | Node::TaskDir(_) | Node::Task(..) => return Err(EINVAL),
     }
-    Ok(text)
+    Ok(text.len)
 }
 
 /// The descriptions of the open files and directories of `/proc` (the
@@ -648,7 +624,7 @@ struct Description {
 }
 
 struct Table {
-    lock: core::sync::atomic::AtomicU32,
+    lock: posix_sync::OwnWord,
     slots: core::cell::UnsafeCell<[Option<Description>; DESCRIPTIONS]>,
 }
 
@@ -656,7 +632,7 @@ struct Table {
 unsafe impl Sync for Table {}
 
 static TABLE: Table = Table {
-    lock: core::sync::atomic::AtomicU32::new(0),
+    lock: posix_sync::OwnWord::new(0),
     slots: core::cell::UnsafeCell::new([None; DESCRIPTIONS]),
 };
 
@@ -666,20 +642,13 @@ static TABLE: Table = Table {
 fn with_table<R>(run: impl FnOnce(&mut [Option<Description>; DESCRIPTIONS]) -> R) -> R {
     use core::sync::atomic::Ordering;
     posix_sync::enter();
-    while TABLE
-        .lock
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        if posix_sync::futex_wait(&TABLE.lock, 1, posix_sync::CLOCK_MONOTONIC, None) == Err(EINVAL)
-        {
-            let _ = rt::sys::yield_now();
-        }
+    while !TABLE.lock.take(0, 1) {
+        TABLE.lock.wait(1);
     }
     // SAFETY: the lock gives this borrow alone.
     let result = run(unsafe { &mut *TABLE.slots.get() });
     TABLE.lock.store(0, Ordering::Release);
-    posix_sync::futex_wake(&TABLE.lock, u32::MAX);
+    TABLE.lock.wake(u32::MAX);
     posix_sync::leave();
     result
 }
@@ -706,26 +675,31 @@ fn release(id: u32) {
     if let Some(description) = gone
         && description.page != 0
     {
-        free_text(description.page);
+        free_text(&description.node, description.page);
     }
 }
 
 /// The text of `node` in pages of the heap: the page and the length.
 fn make_text(node: &Node) -> Result<(usize, usize), i32> {
-    let text = content(node)?;
-    let page = crate::allocation::map_pages(PAGE as usize).map_err(|_| crate::constants::ENOMEM)?;
-    // SAFETY: the pages are the heap's, given to this caller alone, and the
-    // text fits in one (TEXT is smaller than a page).
-    unsafe {
-        core::ptr::copy_nonoverlapping(text.bytes.as_ptr(), page.as_ptr(), text.len);
+    let size = pages_of(node) * PAGE as usize;
+    let page = crate::allocation::map_pages(size).map_err(|_| crate::constants::ENOMEM)?;
+    // SAFETY: the pages are the heap's, fresh, given to this caller alone.
+    let out = unsafe { core::slice::from_raw_parts_mut(page.as_ptr(), size) };
+    match content(node, out) {
+        Ok(len) => Ok((page.as_ptr() as usize, len)),
+        Err(e) => {
+            free_text(node, page.as_ptr() as usize);
+            Err(e)
+        }
     }
-    Ok((page.as_ptr() as usize, text.len))
 }
 
-fn free_text(page: usize) {
+/// The pages `make_text` gave for `node` go back.
+fn free_text(node: &Node, page: usize) {
     if let Some(pointer) = core::ptr::NonNull::new(page as *mut u8) {
-        // SAFETY: the page came from `map_pages` and nothing reads it now.
-        unsafe { crate::allocation::unmap_pages(pointer, PAGE as usize) };
+        // SAFETY: the pages came from `map_pages` with this size and nothing
+        // reads them now.
+        unsafe { crate::allocation::unmap_pages(pointer, pages_of(node) * PAGE as usize) };
     }
 }
 
@@ -756,7 +730,7 @@ fn text_of(id: u32) -> Result<(), i32> {
         _ => false,
     });
     if !kept {
-        free_text(page);
+        free_text(&node.0, page);
     }
     Ok(())
 }
@@ -907,7 +881,7 @@ pub fn open(path: &[u8], flags: i32) -> Result<i32, i32> {
         Ok(id) => id,
         Err(errno) => {
             if page != 0 {
-                free_text(page);
+                free_text(&node, page);
             }
             return Err(errno);
         }
@@ -945,7 +919,8 @@ pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
         _ => Err(EIO),
     })
     .ok()?;
-    let mut text = Text::new();
+    let mut bytes = [0; PATH_TEXT];
+    let mut text = Text::new(&mut bytes);
     match proc_directory {
         Some(id) => match directory_of(id)? {
             Dir::Process(pid) => write!(text, "/proc/{pid}/").ok()?,

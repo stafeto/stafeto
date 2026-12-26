@@ -7,11 +7,10 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-#[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -917,6 +916,244 @@ pub struct Run {
     /// Puts back the lines that another writer cut into (`Rejoin`): `lines` holds the result.
     rejoin: Rejoin,
     echo: Box<dyn FnMut(&str)>,
+    /// The times of a run of QEMU, printed when the run is dropped, however it ends.
+    _clock: Option<Clock>,
+}
+
+/// The wall and CPU time of one run of QEMU: one line on the output of the job that dropped it,
+/// `== qemu: wall 12.3 s cpu 8.1 s`. The CPU time is that of all the threads of the process, read
+/// from /proc a few times a second; on a host without /proc it is `-`.
+struct Clock {
+    began: Instant,
+    ticks: Arc<AtomicU64>,
+    over: Arc<std::sync::atomic::AtomicBool>,
+    sampler: Option<JoinHandle<()>>,
+    pid: u32,
+    /// What the host said of QEMU's threads in the last `HOST_WINDOW`, the oldest first.
+    host: Arc<std::sync::Mutex<std::collections::VecDeque<Host>>>,
+}
+
+/// How far back the line of the host looks: the guest's line of a silent service comes at most
+/// a few seconds after its CPUs stood.
+const HOST_WINDOW: Duration = Duration::from_secs(3);
+
+/// One look at the host for a QEMU: what each of its threads has run and has waited for a CPU
+/// (`/proc/PID/task/TID/schedstat`, ns), and the time the host's hypervisor took from all CPUs
+/// (`steal` of `/proc/stat`, hundredths of a second).
+struct Host {
+    at: Instant,
+    steal: u64,
+    threads: Vec<HostThread>,
+}
+
+struct HostThread {
+    tid: u32,
+    name: String,
+    ran_ns: u64,
+    waited_ns: u64,
+}
+
+/// A look at the host; None where `/proc` says nothing of the process.
+fn look(pid: u32) -> Option<Host> {
+    let mut threads = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task"))
+        .ok()?
+        .flatten()
+    {
+        let Ok(tid) = task.file_name().to_string_lossy().parse() else {
+            continue;
+        };
+        let read = |file: &str| std::fs::read_to_string(task.path().join(file)).ok();
+        let Some((ran_ns, waited_ns)) = read("schedstat").and_then(|s| schedstat(&s)) else {
+            continue;
+        };
+        threads.push(HostThread {
+            tid,
+            name: read("comm").unwrap_or_default().trim().to_owned(),
+            ran_ns,
+            waited_ns,
+        });
+    }
+    let steal = std::fs::read_to_string("/proc/stat")
+        .ok()
+        .and_then(|s| steal_ticks(&s))
+        .unwrap_or(0);
+    Some(Host {
+        at: Instant::now(),
+        steal,
+        threads,
+    })
+}
+
+/// The first two numbers of a `schedstat`: the time run and the time waited on a run queue.
+fn schedstat(text: &str) -> Option<(u64, u64)> {
+    let mut words = text.split_whitespace();
+    Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+}
+
+/// The eighth number of the line of all CPUs of `/proc/stat`.
+fn steal_ticks(text: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    line.split_whitespace().nth(8)?.parse().ok()
+}
+
+/// The line that tells a stall of the host from one of the guest: what each thread of QEMU that
+/// was busy in the span from `old` to `new` ran and waited for a CPU, and the steal.
+fn host_line(old: &Host, new: &Host) -> String {
+    const MS: u64 = 1_000_000;
+    let mut line = format!(
+        "xtask: the host in the {} ms before the line above, for QEMU's threads:",
+        new.at.duration_since(old.at).as_millis()
+    );
+    for t in &new.threads {
+        let (ran, waited) = old
+            .threads
+            .iter()
+            .find(|o| o.tid == t.tid)
+            .map_or((0, 0), |o| (o.ran_ns, o.waited_ns));
+        let (ran, waited) = (
+            t.ran_ns.saturating_sub(ran) / MS,
+            t.waited_ns.saturating_sub(waited) / MS,
+        );
+        if ran + waited >= 100 {
+            line += &format!(" {} ran {ran} ms waited {waited} ms;", t.name);
+        }
+    }
+    line + &format!(" steal {} ms", new.steal.saturating_sub(old.steal) * 10)
+}
+
+impl Clock {
+    fn start(pid: u32) -> Clock {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, stop) = (Arc::clone(&ticks), Arc::clone(&over));
+        let host = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let looks = Arc::clone(&host);
+        let sampler = std::thread::spawn(move || {
+            let path = format!("/proc/{pid}/stat");
+            loop {
+                // A process that ended and was not waited for still has its file.
+                if let Some(now) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| cpu_ticks(&s))
+                {
+                    seen.fetch_max(now, Ordering::Relaxed);
+                }
+                if let (Some(new), Ok(mut looks)) = (look(pid), looks.lock()) {
+                    // The oldest one kept is the last that is a whole window old.
+                    while looks
+                        .get(1)
+                        .is_some_and(|h: &Host| new.at.duration_since(h.at) >= HOST_WINDOW)
+                    {
+                        looks.pop_front();
+                    }
+                    looks.push_back(new);
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_millis(200));
+            }
+        });
+        Clock {
+            began: Instant::now(),
+            ticks,
+            over,
+            sampler: Some(sampler),
+            pid,
+            host,
+        }
+    }
+
+    /// Prints the line of the host (`host_line`), where the host tells it.
+    fn print_host(&self) {
+        let (Some(new), Ok(looks)) = (look(self.pid), self.host.lock()) else {
+            return;
+        };
+        if let Some(old) = looks.front() {
+            println!("{}", host_line(old, &new));
+        }
+    }
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        let wall = self.began.elapsed().as_secs_f64();
+        self.over.store(true, Ordering::Release);
+        if let Some(sampler) = self.sampler.take() {
+            sampler.thread().unpark();
+            let _ = sampler.join();
+        }
+        println!("{}", times_line(wall, self.ticks.load(Ordering::Relaxed)));
+    }
+}
+
+/// What init's line of a silent service holds.
+const SILENT_LINE: &str = " silent service at ";
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn the_line_of_the_host_tells_what_each_busy_thread_ran_and_waited() {
+        assert_eq!(schedstat("15 7 3\n"), Some((15, 7)));
+        assert_eq!(steal_ticks("cpu  1 2 3 4 5 6 7 8 0 0\ncpu0 1 2\n"), Some(8));
+        let at = Instant::now();
+        let thread = |tid, name: &str, ran_ms: u64, waited_ms: u64| HostThread {
+            tid,
+            name: name.to_owned(),
+            ran_ns: ran_ms * 1_000_000,
+            waited_ns: waited_ms * 1_000_000,
+        };
+        let old = Host {
+            at,
+            steal: 4,
+            threads: vec![thread(1, "CPU 0/TCG", 1_000, 10), thread(2, "idle", 5, 5)],
+        };
+        let new = Host {
+            at: at + Duration::from_millis(3_000),
+            steal: 9,
+            threads: vec![
+                thread(1, "CPU 0/TCG", 1_400, 2_410),
+                thread(2, "idle", 6, 5),
+            ],
+        };
+        assert_eq!(
+            host_line(&old, &new),
+            "xtask: the host in the 3000 ms before the line above, for QEMU's threads: \
+             CPU 0/TCG ran 400 ms waited 2400 ms; steal 50 ms"
+        );
+    }
+}
+
+fn times_line(wall: f64, ticks: u64) -> String {
+    // /proc counts in hundredths of a second on every architecture Linux builds for here.
+    let cpu = match ticks {
+        0 => "-".to_owned(),
+        n => format!("{:.1}", n as f64 / 100.0),
+    };
+    format!("== qemu: wall {wall:.1} s cpu {cpu} s")
+}
+
+/// The user and system time in a line of /proc/PID/stat, in ticks. The name of the program,
+/// in parentheses, may hold spaces, so the fields are counted after the last `)`.
+fn cpu_ticks(stat: &str) -> Option<u64> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let user: u64 = fields.nth(11)?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some(user + system)
+}
+
+/// A run that ends with no `stop`, as on an early `?` of a probe, takes its child with it: a
+/// guest left alive holds its memory and its share of the processor long after xtask ended.
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 }
 
 impl Run {
@@ -941,6 +1178,7 @@ impl Run {
             Input::Pipe => Stdio::piped(),
         };
         let keep = crate::out::capturing();
+        let qemu = cmd.get_program().to_string_lossy().contains("qemu-system");
         let mut child = cmd
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -951,6 +1189,7 @@ impl Run {
             })
             .spawn()
             .map_err(|e| format!("{cmd:?}: {e}"))?;
+        let clock = qemu.then(|| Clock::start(child.id()));
         let errors = child.stderr.take().map(|mut stderr| {
             std::thread::spawn(move || {
                 let mut text = Vec::new();
@@ -989,6 +1228,7 @@ impl Run {
             line_start: 0,
             rejoin: Rejoin::default(),
             echo,
+            _clock: clock,
         })
     }
 
@@ -1001,6 +1241,11 @@ impl Run {
             let raw = &bytes[self.line_start..self.line_start + len];
             let line = String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(raw));
             (self.echo)(&line);
+            if line.contains(SILENT_LINE)
+                && let Some(clock) = &self._clock
+            {
+                clock.print_host();
+            }
             self.rejoin.push(line.into_owned(), &mut self.lines);
             self.line_start += len + 1;
         }
@@ -1951,8 +2196,11 @@ pub fn verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), Str
     match exit {
         Some(code) => expect_init_exit(o, "TESTS DONE ", code)?,
         None => {
-            if let Some(panic) = o.lines.iter().find(|l| l.contains("KERNEL PANIC")) {
-                return Err(format!("the kernel panicked: {panic}"));
+            // The line after the first says what the panic is.
+            if let Some(at) = o.lines.iter().position(|l| l.contains("KERNEL PANIC")) {
+                let next = o.lines[at + 1..].iter().find(|l| !l.trim().is_empty());
+                let next = next.map_or("", String::as_str);
+                return Err(format!("the kernel panicked: {} {next}", o.lines[at]));
             }
         }
     }
@@ -2206,6 +2454,14 @@ pub fn rejoin_lines(lines: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     /// The general disk keeps the host's flush; the frame image's temporary disk drops it.
+    #[test]
+    fn the_times_of_a_run_of_qemu_are_one_line() {
+        let stat = "17 (qemu (tcg) x) S 1 17 17 0 -1 0 1 0 0 0 250 63 0 0 20 0 3 0 9 0 0";
+        assert_eq!(cpu_ticks(stat), Some(313));
+        assert_eq!(times_line(12.34, 313), "== qemu: wall 12.3 s cpu 3.1 s");
+        assert_eq!(times_line(0.5, 0), "== qemu: wall 0.5 s cpu - s");
+    }
+
     #[test]
     fn only_the_frame_disk_swallows_the_flush() {
         let path = std::path::Path::new("/tmp/d.img");
@@ -3218,6 +3474,26 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
         let o = run.stop();
         assert_eq!(*echoed.borrow(), ["one", "two", "prompt> "]);
         assert_eq!(o.lines, ["one", "two", "prompt> "]);
+    }
+
+    /// A run that goes out of scope with no `stop`, as on an early `?`, ends its child.
+    #[test]
+    fn a_dropped_run_ends_its_child() {
+        let mut child = Command::new("sleep");
+        child.arg("60");
+        let run = Run::start_with(child, Input::Null, Box::new(|_| {})).unwrap();
+        let pid = run.child.id().to_string();
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive());
+        drop(run);
+        assert!(!alive());
     }
 
     /// A run's lines come rejoined from `Run::lines` and the outcome, and `expect_seen` finds

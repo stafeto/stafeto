@@ -27,11 +27,29 @@ the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
 `boot_jobs` (with its seconds in `tests/ci/job-times.tsv`) or a step of `ci`.
 
 A full run (a merge batch, the merge queue, the label `full-ci`, a release
-branch) also has the three jobs of `deep`: the deliberate breaks of
-`lib/datafs` in two halves, and those of the drivers and of the other crates
-(`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
-crate-breaks`, one host test and the words of its failure for each). They are host tests, so they run beside the job `build`, and the job
-`ci` fails when one of them does.
+branch) also has the four jobs of `deep`: the deliberate breaks of
+`lib/datafs` dealt to three of them, and those of the drivers and of the other
+crates (`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
+crate-breaks`, one host test and the words of its failure for each). The host
+tests of `lib/datafs` are dealt too: `datafs-1` runs the one heavy
+test that walks a whole disk (it runs its cases side by side), `datafs-2` every
+other. All are host tests, so they run
+beside the job `build`, and the job `ci` fails when one of them does.
+
+The two clippy steps are not in the shares: the job `lint` runs them on every
+run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need
+nothing from the job `build` and start with it.
+
+Every run of QEMU prints one line, `== qemu: wall 12.3 s cpu 8.1 s`, on the
+output of its job: the time from its start to its end and the CPU time of the
+process (`-` where the host has no /proc). The workflows set nothing of the
+release profile: the level of the debug information changes the code of the
+kernel, and ci tests the code that ships.
+
+A variable of a workflow that reaches the compiler changes what is tested.
+Speed settings go into `Cargo.toml`, for every build of the tree, or nowhere.
+The host test `the_workflows_set_nothing_for_the_compiler` fails for
+`CARGO_PROFILE_` and `RUSTFLAGS` in the workflows and actions.
 
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
@@ -43,6 +61,12 @@ two for each group that boots probes: each share names its count in an artifact
 
 Save successful job logs as `DIR/RUN/JOB.log` (one directory per run).
 Use `gh api --allow-escape-sequences repos/stafeto/stafeto/actions/jobs/ID/logs > DIR/RUN/JOB.log`.
+A probe builds programs before it boots them, and one cargo build runs at a
+time in a share. `tests/ci/unit-builds.tsv` holds, for each probe, the builds it
+needs with their seconds, and the seconds it takes besides them; the plan counts
+each build once a share, as serial time. `ci-weights DIR --write` renews that
+table too, from the logs of the shares, one directory a run.
+
 Run `cargo xtask ci-weights DIR` to inspect the plan and add `--write` to
 update the weights and the table of times. Each run contributes its median
 successful time per probe. One sample keeps the previous weight and renews the
