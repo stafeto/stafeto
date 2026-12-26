@@ -4,13 +4,12 @@
 //! The dialog of the CPUs in the shell image: what a program sees of the
 //! machine's CPUs and how the process service spreads work over them. On N
 //! CPUs the CPU lines of `/proc/stat` and `/proc/cpuinfo` and the listing of
-//! `/sys/devices/system/cpu` say N. The processes of the shell stand on the CPUs of the services,
-//! the first two (kernel spec 13.4, `GENERAL_CPUS`): with A = min(N, 2),
-//! `nproc` says A, the mask of `taskset -p` names A CPUs, A loops in the
-//! background land on A different CPUs (the `processor` field of
+//! `/sys/devices/system/cpu` say N. The processes of the shell stand on every CPU (kernel spec
+//! 13.4, `ALL_CPUS`): `nproc` says N, the mask of `taskset -p` names N CPUs, N loops in the
+//! background land on N different CPUs (the `processor` field of
 //! `/proc/<pid>/stat`) and keep each of them busy in its line of
 //! `/proc/stat`, a command under `taskset -c` runs on the CPU the mask
-//! names, one under `taskset -c` on a CPU outside the first two is refused,
+//! names and a shell it starts keeps the mask,
 //! and htop shows a meter for each of the N CPUs under that load. On one CPU
 //! everything is as before: `nproc` says 1 and every process is on CPU 0.
 
@@ -83,9 +82,9 @@ fn dialog(cpus: usize) -> Result<(), String> {
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let talked = (|| {
         let n = cpus.to_string();
-        // The CPUs of the processes of the shell: the mask of the record of
-        // init's table, within the CPUs that are up.
-        let allowed = cpus.min(2);
+        // The processes of the shell have every CPU that is up: the mask of the
+        // record of init's table.
+        let allowed = cpus;
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect("# ", DIALOG_STEP)?;
         // The count of CPUs the shell may use, as BusyBox counts the mask of
@@ -251,17 +250,13 @@ fn dialog(cpus: usize) -> Result<(), String> {
         )?;
         run.send(&format!("kill {pid}"))?;
         run.expect("# ", DIALOG_STEP)?;
-        // A CPU outside the mask of the kernel is refused (EINVAL), though
-        // it is up.
-        if cpus > allowed {
+        // A mask the shell was started with is that of its commands.
+        if cpus > 2 {
             answers(
                 &mut run,
-                &format!(
-                    "if taskset -c {} true 2>/dev/null; then echo pinned:yes; else echo pinned:no; fi",
-                    cpus - 1
-                ),
-                "taskset on a CPU outside the mask",
-                "pinned:no",
+                "taskset -c 1,2 sh -c 'echo inherited:$(nproc):$(sh -c nproc)'",
+                "the mask a shell and its commands inherit",
+                "inherited:2:2",
             )?;
         }
         run.type_raw(b"\x04")?;

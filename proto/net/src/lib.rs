@@ -589,8 +589,8 @@ pub struct Stats {
     pub tx_packets: u64,
     pub rx_dropped: u64,
     pub tx_dropped: u64,
-    /// The connections and flows now; None in a reply of a service that does not count them.
-    pub connections: Option<Connections>,
+    /// The connections and flows now.
+    pub connections: Connections,
 }
 
 /// The TCP connections of the service's own stack by state, and the flows of the switch's
@@ -622,17 +622,16 @@ impl Stats {
         ] {
             w.u64(n)?;
         }
-        if let Some(c) = self.connections {
-            for n in [
-                c.listen,
-                c.established,
-                c.syn_received,
-                c.close_wait,
-                c.time_wait,
-                c.flows,
-            ] {
-                w.u32(n)?;
-            }
+        let c = self.connections;
+        for n in [
+            c.listen,
+            c.established,
+            c.syn_received,
+            c.close_wait,
+            c.time_wait,
+            c.flows,
+        ] {
+            w.u32(n)?;
         }
         Ok(())
     }
@@ -648,8 +647,7 @@ impl Stats {
         if present > 1 || r.u32()? != 0 {
             return Err(Status::BadSize);
         }
-        let mut stats = Stats {
-            connections: None,
+        let stats = Stats {
             present: present == 1,
             start_ns: r.u64()?,
             rx_bytes: r.u64()?,
@@ -658,18 +656,16 @@ impl Stats {
             tx_packets: r.u64()?,
             rx_dropped: r.u64()?,
             tx_dropped: r.u64()?,
-        };
-        if r.left() >= 6 * 4 {
-            stats.connections = Some(Connections {
+            connections: Connections {
                 listen: r.u32()?,
                 established: r.u32()?,
                 syn_received: r.u32()?,
                 close_wait: r.u32()?,
                 time_wait: r.u32()?,
                 flows: r.u32()?,
-            });
-        }
-        // Later versions append fields: the tail is left unread.
+            },
+        };
+        // Fields are only appended: the tail of a longer reply is left unread.
         Ok(stats)
     }
 }
@@ -777,27 +773,23 @@ mod tests {
             tx_packets: 5,
             rx_dropped: 6,
             tx_dropped: u64::MAX,
-            connections: Some(Connections {
+            connections: Connections {
                 listen: 1,
                 established: 2,
                 syn_received: 3,
                 close_wait: 4,
                 time_wait: 5,
                 flows: 6,
-            }),
+            },
         };
         let mut w = Writer::new();
         stats.write(&mut w).unwrap();
         let bytes = w.as_bytes();
         assert_eq!(bytes.len(), 92);
         assert_eq!(Stats::read(bytes), Ok(stats));
-        // A reply of a service without the counts of connections.
-        let before = Stats {
-            connections: None,
-            ..stats
-        };
-        assert_eq!(Stats::read(&bytes[..68]), Ok(before));
-        assert_eq!(Stats::read(&bytes[..60]), Err(Status::BadSize));
+        // A reply a byte short of the fields, and one without the counts of connections.
+        assert_eq!(Stats::read(&bytes[..91]), Err(Status::BadSize));
+        assert_eq!(Stats::read(&bytes[..68]), Err(Status::BadSize));
         let mut longer = [0; 100];
         longer[..92].copy_from_slice(bytes);
         assert_eq!(Stats::read(&longer), Ok(stats));

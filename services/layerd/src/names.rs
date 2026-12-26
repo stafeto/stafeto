@@ -1561,7 +1561,7 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
                 flags: l::ENTRY_SEALED,
                 parent: l::NO_NUMBER,
                 composition: 0,
-                root: self.composition.lower.unwrap_or(zero),
+                root: zero,
                 chain: zero,
                 lower: zero,
                 bytes: 0,

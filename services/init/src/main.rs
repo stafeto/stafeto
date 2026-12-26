@@ -109,7 +109,9 @@ fn main(_: u64) -> u64 {
         feature = "wdog-arm-block"
     ));
     if armed_probe {
-        sys::watchdog(&init.resource, abi::WATCHDOG_MIN_NS).expect("init arms the watchdog");
+        let armed =
+            sys::watchdog(&init.resource, abi::WATCHDOG_MIN_NS).expect("init arms the watchdog");
+        println!("init: the watchdog call answers armed={}", u8::from(armed));
         if cfg!(feature = "wdog-arm-hang") {
             loop {
                 core::hint::spin_loop();

@@ -4040,7 +4040,7 @@ impl Processes {
     /// none of them, the record's), the next after the last placement among
     /// equals. One CPU, or a machine whose CPUs the kernel does not tell, is
     /// CPU 0. The step costs the same however many processes live: it reads
-    /// the one record. A CPU is busy when it was awake a quarter of the last
+    /// the image's record and its parent's. A CPU is busy when it was awake a quarter of the last
     /// window of LOAD_WINDOW_NS (the time it slept, from object_info CPU,
     /// which one call per CPU reads at the close of a window), and each image
     /// put on it in this window and the one before counts as one more, since

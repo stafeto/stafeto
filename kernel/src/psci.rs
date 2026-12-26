@@ -23,6 +23,11 @@ pub fn set_conduit(c: PsciConduit) {
     CONDUIT.store(v, Ordering::Relaxed);
 }
 
+/// Whether the machine can be reset: the device tree named a conduit.
+pub fn can_reset() -> bool {
+    CONDUIT.load(Ordering::Relaxed) != 0
+}
+
 /// Makes a panic end in SYSTEM_RESET (`BootInfo::panic_reset`). A build with the feature
 /// `stop-reset` has that from the start; the command line can only add it.
 pub fn ask_panic_reset(asked: bool) {

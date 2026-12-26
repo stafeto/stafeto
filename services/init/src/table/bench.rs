@@ -11,10 +11,9 @@
 //! interrupt line is delivered), and the other services keep the CPUs of the
 //! services (`GENERAL_CPUS`).
 //!
-//! The image has no tasks of realtime, so the SMP decision of 2026-10-17
-//! (ordinary processes on CPUs 0 and 1, CPUs 2 and 3 for realtime) does not
-//! apply to it; every other image keeps it, and a test below keeps
-//! `BENCH_CPUS` out of their tables.
+//! The image has no tasks of realtime. In the other images of the network
+//! the network service stands on CPUs 0 and 1 (`NETD_CPUS`), and a test
+//! below keeps `BENCH_CPUS` here to the launcher and the network service.
 //!
 //! `boot-net-bench-fast.img` (the row F1) is the image of nginx on the
 //! stack on VZ (`fstack::FAST_NGINX_VZ_TABLE`, both network devices) with the

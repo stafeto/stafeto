@@ -8,10 +8,12 @@ use super::{check, with_caller};
 use crate::arch::{self, gic};
 use crate::boot::Boot;
 use crate::object::Object;
+use crate::psci;
 use crate::watchdog;
 use abi::{Call, Error, Rights, WATCHDOG_MAX_NS, WATCHDOG_MIN_NS};
 use arch::timer;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use kboot::bootinfo::PsciConduit;
 use kcore::gic::SGI_CMD;
 
 /// The firings since the test began, and the CPU of the first.
@@ -58,8 +60,10 @@ fn near(a: u64, b: u64) -> bool {
 }
 
 /// The checks of the call: the values first, then the handle and its right;
-/// the right is WATCHDOG and no other; a call that fails arms nothing.
-pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
+/// the right is WATCHDOG and no other; a call that fails arms nothing. The
+/// answer says whether the call armed: not with the watchdog turned off, nor
+/// on a machine with no PSCI.
+pub fn watchdog_checks_its_call(boot: &Boot) -> Result<(), &'static str> {
     let n = Call::Watchdog.number();
     watchdog::test::disarm();
     let result = with_caller(|c| {
@@ -87,14 +91,29 @@ pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
         )?;
         for period in [WATCHDOG_MIN_NS, WATCHDOG_MAX_NS] {
             let before = timer::now();
-            c.succeeds(n, &[r.0, period, 0], &[])?;
+            c.succeeds(n, &[r.0, period, 0], &[1])?;
             let at = armed_at()?;
             check(
                 at + 3 >= before + ticks(period) && at <= timer::now() + ticks(period) + 3,
                 "the deadline is not a period from the call",
             )?;
         }
-        check(watchdog::test::armed(), "a call did not arm the panic path")
+        check(watchdog::test::armed(), "a call did not arm the panic path")?;
+        let was_off = watchdog::test::is_off();
+        for (off, conduit) in [(true, boot.info.psci), (false, PsciConduit::None)] {
+            watchdog::test::disarm();
+            watchdog::test::set_off(off);
+            psci::set_conduit(conduit);
+            let answer = c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[0]);
+            psci::set_conduit(boot.info.psci);
+            watchdog::test::set_off(was_off);
+            answer?;
+            check(
+                watchdog::test::deadline().is_none() && !watchdog::test::armed(),
+                "a call that said it armed nothing armed the watchdog",
+            )?;
+        }
+        Ok(())
     });
     watchdog::test::disarm();
     result
@@ -110,7 +129,7 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
     let result = with_caller(|c| {
         let r = c.insert(Object::Resource, abi::INIT_RESOURCE_RIGHTS)?;
         let quarter = ticks(WATCHDOG_MIN_NS) / 4;
-        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
+        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[1])?;
         let first = armed_at()?;
         watchdog::check(first - 1);
         check(
@@ -123,18 +142,18 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
             near(armed_at()?, first + quarter),
             "the first expiry did not grant a quarter",
         )?;
-        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
+        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[1])?;
         watchdog::check(first + quarter);
         check(firings() == 0, "a fed watchdog fired")?;
         // A jump of the counter past a fed deadline.
-        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
+        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[1])?;
         let jumped = armed_at()? + 1000 * ticks(WATCHDOG_MIN_NS);
         watchdog::check(jumped);
         check(firings() == 0, "a jump of the counter fired at once")?;
         watchdog::check(armed_at()?);
         check(firings() == 1, "no report without a feed")?;
         // The programs of other CPUs still feed while the report prints.
-        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
+        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[1])?;
         watchdog::check(jumped + 2 * quarter + 8);
         check(firings() == 2, "no silent reset after the report")
     });
@@ -150,7 +169,7 @@ pub fn watchdog_of_a_stuck_cpu_is_caught_by_another(_: &Boot) -> Result<(), &'st
     }
     watchdog::test::disarm();
     expect_no_firing_yet(true);
-    assert!(watchdog::feed(ticks(50_000_000)));
+    assert!(watchdog::feed(ticks(50_000_000)) == Some(true));
     // The command queue is empty: CPU 1 only takes the interrupt and decides
     // again, which arms its timer.
     gic::send_sgi(1, SGI_CMD);

@@ -507,6 +507,7 @@
 150	host: image variants otel
 90	posix-procs deferred-stop-break
 60	host: debug rule breaks
+60	posix-threads-spread-breaks
 240	net-cwrelay metrics
 185	layer-steps break lines-in-one-step
 148	net-ntp frequency

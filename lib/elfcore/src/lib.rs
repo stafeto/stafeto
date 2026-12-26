@@ -65,7 +65,8 @@ pub struct CodeId {
 
 /// The owner and the types of the notes of the code identities. The types are
 /// none that Linux gives its notes: gdb reads a note by its type, whoever owns
-/// it.
+/// it. The type is the version of a note: the layout of these two types never
+/// changes, and a new layout takes a new type.
 pub const NOTE_OWNER: &[u8] = b"STAFETO";
 pub const NT_PROGRAM_CODE: u32 = if cfg!(feature = "break-core-note-type") {
     1

@@ -65,6 +65,17 @@ fn a_superblock_round_trips_and_each_field_is_checked() {
     for at in [24, 32, 40, 48, 79, 96, 127] {
         assert_eq!(broken(at), Err(SuperError::Hash), "byte {at}");
     }
+    for at in [44, 47, 80, 95] {
+        let mut b = good;
+        b[at] = 1;
+        let own = pkgfmt::sha::sha256(&b[..96]);
+        b[96..128].copy_from_slice(&own);
+        assert_eq!(
+            Superblock::decode(&b, DISK),
+            Err(SuperError::Reserved),
+            "byte {at}"
+        );
+    }
     assert_eq!(Superblock::decode(&good, DISK - 1), Err(SuperError::Blocks));
     assert_eq!(
         Superblock::decode(&good[..100], DISK),

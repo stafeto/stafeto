@@ -25,8 +25,9 @@ pub(super) fn clock_now() -> Result<Values, Error> {
 /// is the right to reset the machine. INVALID_ARGS for x2 other than 0 or a
 /// period outside abi::WATCHDOG_MIN_NS to abi::WATCHDOG_MAX_NS; then the
 /// handle (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without WATCHDOG). There is
-/// no way back to unarmed. With `stafeto.watchdog=off` it succeeds and arms
-/// nothing. O(1).
+/// no way back to unarmed. Returns in x1 whether the watchdog is armed: 0,
+/// with nothing armed, under `stafeto.watchdog=off` and on a machine with no
+/// PSCI. O(1).
 #[inline(never)]
 pub(super) fn watchdog(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     if a[2] != 0 || !(WATCHDOG_MIN_NS..=WATCHDOG_MAX_NS).contains(&a[1]) {
@@ -38,10 +39,10 @@ pub(super) fn watchdog(thread: NonNull<Thread>, a: &Args) -> Result<Values, Erro
         Rights::WATCHDOG
     };
     lookup(thread, a[0], right, Object::resource)?;
-    if !crate::watchdog::feed(clock::clock().ns_to_ticks(a[1])) {
-        return Err(Error::WouldBlock);
+    match crate::watchdog::feed(clock::clock().ns_to_ticks(a[1])) {
+        Some(armed) => Ok(Values::new(&[armed.into()])),
+        None => Err(Error::WouldBlock),
     }
-    Ok(Values::none())
 }
 
 /// timer_create(x0 channel with RECEIVE, x1 priority): an unarmed timer on
