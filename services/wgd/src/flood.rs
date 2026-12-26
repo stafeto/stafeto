@@ -237,19 +237,40 @@ pub fn bench() {
     transport_bench();
 }
 
-/// The cost of one encryption and one decryption of a transport message with 64 and 1,420 bytes
-/// of packet inside: the least of 100 tries, so that a pass another thread cut into does not count.
+/// The cost of the two halves of a handshake, and of one encryption and one decryption of a
+/// transport message with 64 and 1,420 bytes of packet inside: each is the least of its tries, so
+/// that a try another thread cut into does not count.
 fn transport_bench() {
     use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
     let mut rng = ChaCha20Rng::from_seed([8; 32]);
     let responder = wg::Responder::new([7; 32]);
     let mut a = wg::Peer::new([9; 32], responder.public(), [0; 32]);
     let mut b = wg::Peer::new([7; 32], wg::Responder::new([9; 32]).public(), [0; 32]);
-    let sessions = a.initiate(1, [1; 12], 0, &mut rng).ok().and_then(|first| {
-        let hint = responder.identify(first).ok()?;
-        let (reply, theirs) = b.complete(hint, 2, 1_000_000_000, &mut rng).ok()?;
-        Some((a.finish(reply, 1).ok()?, theirs))
-    });
+    // Ten handshakes, each with a later timestamp and a later second than the one before.
+    let (mut identify, mut complete) = (u64::MAX, u64::MAX);
+    let mut sessions = None;
+    for i in 1..=10u8 {
+        let Ok(first) = a.initiate(1, [i; 12], 0, &mut rng) else {
+            break;
+        };
+        let began = rt::time::now();
+        let Ok(hint) = responder.identify(core::hint::black_box(first)) else {
+            break;
+        };
+        let identified = rt::time::now();
+        let Ok((reply, theirs)) = b.complete(hint, 2, u64::from(i) * 1_000_000_000, &mut rng)
+        else {
+            break;
+        };
+        complete = complete.min(rt::time::now().saturating_sub(identified));
+        identify = identify.min(identified.saturating_sub(began));
+        sessions = a.finish(reply, 1).ok().map(|ours| (ours, theirs));
+    }
+    rt::println!(
+        "wgd-cost: identify={} complete={}",
+        rt::time::ticks_to_ns(identify),
+        rt::time::ticks_to_ns(complete)
+    );
     let Some((mut ours, mut theirs)) = sessions else {
         rt::println!("wgd-cost: no transport session");
         return;
@@ -260,11 +281,11 @@ fn transport_bench() {
         let (mut seal, mut open) = (u64::MAX, u64::MAX);
         for _ in 0..100 {
             let began = rt::time::now();
-            let Ok(n) = ours.seal(1, core::hint::black_box(&packet[..size]), &mut message) else {
+            let Ok(n) = ours.seal(10, core::hint::black_box(&packet[..size]), &mut message) else {
                 break;
             };
             let sealed = rt::time::now();
-            if theirs.open(1, &mut message[..n]).is_err() {
+            if theirs.open(10, &mut message[..n]).is_err() {
                 break;
             }
             open = open.min(rt::time::now().saturating_sub(sealed));
