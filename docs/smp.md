@@ -310,7 +310,21 @@ thread whose wake is on its way (`info_in_flight`).
 
 `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default, up to the 32 the kernel takes) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
 
-On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "smp-check: log complete"`; the saved console is judged by `cargo xtask smp-check read FILE N`. On more than 8 cores the types are `c6g.4xlarge` (`--cores 12` or 16) and `c6g.8xlarge` (`--cores 20`). The speed-up of a program (#1289) has an image of its own: `cargo xtask aws image --smp-speedup`, then `aws boot ... --end "smp-speedup: result"`, and `cargo xtask smp-speedup-efi read FILE N`, which asks at least 0.75 of one thread's speed for each CPU; `cargo xtask smp-speedup-efi N` boots the same program on N CPUs of QEMU from the disk of the EFI loader. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+
+### What has run on EC2
+
+All runs were in `eu-central-1` on Graviton2, with one thread on each core. The figures of each are in the issue named.
+
+| Date (2026) | Machine, CPUs | What ran | Result | Figures |
+| --- | --- | --- | --- | --- |
+| 25 December | c6gn.2xlarge, 1, 2, 4 and 8 | `smp-check --measure` | 32 of 32 tests passed on each | #1283 |
+| 25 December | c6gn.2xlarge, 8 | the one-hour storm on `OBJ` (`--obj-soak`) | passed | #786 |
+| 26 December | c6g.2xlarge, 4 | `smp-check --measure` and a 10-minute storm | passed | #1283 |
+| 26 December | c6g.large, 1 and 2 | `nginx-fast` and nginx beside Linux nginx | measured | #1283 |
+| 26 December | c6g.xlarge, 4 | `nginx-fast` beside Linux nginx, nginx alone | measured; the link was the limit of both sides with a page of 4,380 bytes | #1283 |
+
+The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and 32 run under emulation only), the web server beside Linux on 8 CPUs, a rate of message passing beside Linux, the wait for `OBJ` under a web load, and the break of the barrier of the idle switch (#786).
 
 ## What programs see of the CPUs
 
