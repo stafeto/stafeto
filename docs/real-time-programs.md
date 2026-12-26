@@ -96,7 +96,7 @@ The price: the main thread and every thread that inherited SCHED_RR 1 give way t
 
 Beside a busy ordinary program on the same CPU the loop waits for that program's turn, up to 4 ms for each ready thread. Where you start that program yourself, start it with SCHED_RR and a low priority (`posix_spawnattr_setschedpolicy` with `POSIX_SPAWN_SETSCHEDULER`), or give the loop a CPU of its own.
 
-`sched_setaffinity` sets the mask of the process: it places the threads made after the call and the programs spawned after it, and a thread that runs stays on its CPU. So set the mask to the loop's CPU just before making the control thread, and set it back afterwards; spawn the other programs while the mask leaves that CPU out.
+`sched_setaffinity` sets the mask of the process: it places the threads made after the call and the programs spawned after it, and a thread that runs stays on its CPU. So set the mask to the loop's CPU just before making the control thread, and set it back afterwards; spawn the other programs while the mask leaves that CPU out. Without a mask the system places the threads of a program on the CPUs by turns, so on a machine with several CPUs a busy thread often has another CPU than the loop. Nothing promises that, and the services of the system and other programs use every CPU too.
 
 ## What was run
 
@@ -111,4 +111,4 @@ These figures come from an emulator with a virtual clock. They show the order in
 | The recipe beside a busy ordinary program | 225 | 4.1 ms |
 | The same, that program started at SCHED_RR 1 | 0 | 0.04 ms |
 
-The run on two CPUs follows the host's time, where periods of an idle system are late too, so it gives no figures here; it checks that the loop of the recipe is never held for 100 ms. Nothing was run on a board.
+The run on two CPUs keeps the threads of each row on one of them, except in the row where the loop has a CPU of its own. It follows the host's time, where periods of an idle system are late too, so it gives no figures here; it checks that the loop of the recipe is never held for 100 ms. Nothing was run on a board.
