@@ -21905,7 +21905,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks,break-serial-no-barrier",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-fixed-resend,break-serial-no-acks,break-serial-no-barrier",
         "--",
         "-D",
         "warnings",
