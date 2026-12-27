@@ -47,7 +47,7 @@ The program reads the link status, the outbound window (it must be at 0x1c_0000_
 - the GEM: the management clock divider (the bus clock of 200 MHz needs 1/96) and the enable bit of the management port, then the operations of the port (if_cad.c);
 - register 0 of the PHY: power-down, then power-up with auto-negotiation restarted (IEEE 802.3 22.2.4). This is the proof of the link going down and coming back; a pulled cable is untested.
 
-The PLLs, the clock dividers and every other register stay as they are. `cargo xtask pi5-rp1 phy` runs the program on QEMU over a flash bank of zeros: the link reads down, and the run fails if the program goes further or writes. `cargo xtask pi5-rp1 break` runs the step 1 probe with the planted fault `break-ignore-link` and wants it caught; the planted fault `break-ungated` of the service is caught by the host tests.
+The PLLs, the clock dividers and every other register stay as they are. `cargo xtask pi5-rp1 phy` runs the program on QEMU over a flash bank of zeros: the link reads down, and the run fails if the program goes further or writes. `cargo xtask pi5-rp1 break` runs the step 1 probe with the planted fault `break-ignore-link` and wants it caught; the planted fault `break-ungated` of the service is caught by the host tests. `cargo xtask pi5-rp1 beat` keeps the service beating on the down link while a loop in the shell keeps the CPU busy, and init must hear it: the timer of the beat stands at the level of the thread, since the kernel fires an expired timer at the timer's level. `beat break` puts the timer at priority 1 and wants the missed heartbeat.
 
 ## Frames by polling (stafeto#1230, step 3)
 
