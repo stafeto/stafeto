@@ -881,6 +881,8 @@ impl Storage<'_> {
         } else {
             self.state.overlays[existing as usize].root as usize
         };
+        let span = requested.min((capacity - offset) as usize);
+        self.reclaim_short(account, span.div_ceil(PAGE) + 1);
         let usage = self.live_usage(account);
         if existing == NONE && (self.state.inode_len == 0 || usage.inodes == INODE_SHARE) {
             return Err(NO_SPACE);
@@ -2600,6 +2602,7 @@ impl<'a> Storage<'a> {
                 (first..=last).filter(|&p| overlay.pages[p] == NONE).count(),
             )
         };
+        self.reclaim_short(a, need);
         if need > self.free_pages()
             || self.state.accounts[a].unwrap().live_pages() as usize + need > PAGE_SHARE as usize
         {
@@ -2694,6 +2697,19 @@ impl<'a> Storage<'a> {
     /// The nodes that wait for reclamation.
     pub fn reclaim_backlog(&self) -> usize {
         self.state.reclaim_len
+    }
+    /// A request of the account `a` that may take `need` pages, and finds too few free or too
+    /// many still charged, reclaims the removed files itself. The maintenance gives them back in
+    /// portions, and a write right after a removal does not wait for it.
+    fn reclaim_short(&mut self, a: usize, need: usize) {
+        while self.state.reclaim_len != 0
+            && (self.free_pages() < need
+                || self.live_usage(a).pages as usize + need > PAGE_SHARE as usize)
+        {
+            if !self.reclaim_inode_step() {
+                break;
+            }
+        }
     }
     /// Whether pages or nodes of removed and truncated files wait for [`Self::reclaim_step`].
     pub fn reclaim_waits(&self) -> bool {
@@ -3024,6 +3040,36 @@ mod page_tests {
             .reserve(FIRST, ROOT, name, (crate::REG, 0o644, 1, 2))
             .unwrap();
         storage.commit(reservation).unwrap()
+    }
+
+    #[test]
+    fn a_write_after_a_removal_reclaims_what_it_needs() {
+        let mut ram = crate::Ram::new(proto_fs::Timestamp::ZERO);
+        let storage = &mut ram.storage;
+        let block = [0x5a; 16 * PAGE];
+        // Three files of 1024 pages: the whole share of the account.
+        for name in [b"a", b"b", b"c"] {
+            let token = create(storage, name);
+            for at in 0..64 {
+                storage
+                    .write(token, FIRST, at * block.len(), &block)
+                    .unwrap();
+            }
+        }
+        let next = create(storage, b"d");
+        assert_eq!(storage.write(next, FIRST, 0, &block), Err(NO_SPACE));
+        storage.unlink(ROOT, b"a", FIRST).unwrap();
+        // No step of the maintenance ran: the writes take their pages from the queue.
+        for at in 0..64 {
+            assert_eq!(
+                storage.write(next, FIRST, at * block.len(), &block),
+                Ok(block.len())
+            );
+        }
+        assert_eq!(
+            storage.write(next, FIRST, 64 * block.len(), &block),
+            Err(NO_SPACE)
+        );
     }
 
     fn drain(storage: &mut Storage<'_>) -> usize {

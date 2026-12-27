@@ -2,20 +2,25 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The room of a removed file (#1640): at the prompt of the shell image, a file of most of the
-//! free room is written, removed, and the next one written at once, several times over. The file
-//! service gives the pages of a removed file back one maintenance step at a time and wakes itself
-//! while any wait; `ramfs-room break` takes them out of what wakes it, and a write must then find
-//! the room still taken.
+//! free room is written, removed, and the next one written at once, several times over, and the
+//! room must come back with nothing asking for it. The file service gives the pages of a removed
+//! file back in portions and wakes itself while any wait; `ramfs-room break` takes them out of
+//! what wakes it, and `df` must then find the room still taken. A write that finds too little room
+//! reclaims what it needs itself (a host test of the service pins that).
 
 use super::*;
 
 const IMAGE: &str = "boot-ramfs-room.img";
 const BREAK_IMAGE: &str = "boot-ramfs-room-break.img";
 
-/// Four turns of 8 MiB, of the 12 MiB a user has in the shell image; the line gives the status of
-/// each write.
+/// Four turns of 8 MiB, of the 12 MiB a user has in the shell image, each written at once after
+/// the removal of the one before (`room:` and the statuses of the writes); then one more, removed
+/// and left for two seconds, after which `df` must show the room free with no write asking for it
+/// (`back:0`).
 const TURNS: &str = "r=; for i in 1 2 3 4; do dd if=/dev/zero of=/tmp/big bs=1048576 count=8 \
-     2>/dev/null; r=$r$?; rm /tmp/big; done; echo room:$r";
+     2>/dev/null; r=$r$?; rm /tmp/big; done; echo room:$r; sleep 2; set -- $(df -k /tmp); a=${11}; \
+     dd if=/dev/zero of=/tmp/big bs=1048576 count=8 2>/dev/null; rm /tmp/big; sleep 2; \
+     set -- $(df -k /tmp); [ ${11} -ge $((a - 64)) ]; echo back:$?";
 
 pub(crate) fn is_image(name: &str) -> bool {
     name == IMAGE || name == BREAK_IMAGE
@@ -53,36 +58,44 @@ pub(crate) fn ramfs_room(planted: bool) -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect("# ", DIALOG_STEP)?;
         run.send(TURNS)?;
-        let said = std::cell::RefCell::new(String::new());
-        run.expect_line(
-            "the status of the four writes",
-            |line| {
-                let found = line.starts_with("room:") && line.len() == "room:0000".len();
-                if found {
-                    said.replace(line.to_string());
-                }
-                found
-            },
-            DIALOG_STEP,
-        )?;
-        Ok::<_, String>(said.into_inner())
+        let mut said = Vec::new();
+        for word in ["room:", "back:"] {
+            let line = std::cell::RefCell::new(String::new());
+            run.expect_line(
+                "the statuses of the writes and of the room",
+                |l| {
+                    let found = l.starts_with(word) && !l.contains('$');
+                    if found {
+                        line.replace(l.to_string());
+                    }
+                    found
+                },
+                DIALOG_STEP,
+            )?;
+            said.push(line.into_inner());
+        }
+        Ok::<_, String>(said.join(" "))
     })();
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     let said = said?;
-    let whole = said == "room:0000";
+    let whole = said == "room:0000 back:0";
     match (planted, whole) {
         (false, true) => {
-            println!("ramfs-room: each file found the room of the one removed before it");
+            println!(
+                "ramfs-room: each file found the room of the one removed before it, and it came back by itself"
+            );
             Ok(())
         }
         (true, false) => {
             println!(
-                "ramfs-room break: the writes met the room still taken ({said}), and is caught"
+                "ramfs-room break: the room did not come back by itself ({said}), and is caught"
             );
             Ok(())
         }
-        (false, false) => Err(format!("ramfs-room: a write met a full disk ({said})")),
+        (false, false) => Err(format!(
+            "ramfs-room: the room of removed files was late ({said})"
+        )),
         (true, true) => Err("ramfs-room break: the planted fault went unseen".into()),
     }
 }

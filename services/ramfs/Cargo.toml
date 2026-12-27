@@ -36,7 +36,7 @@ break-ramfs-bounce-early = []
 # handle goes, so the description it holds (and the flock on it) stays for good.
 break-ramfs-pass-leak = []
 # Deliberate break (`cargo xtask ramfs-room break`): the pages that wait for reclamation do not
-# wake the service, so they come back a few at a time, with whatever else wakes it.
+# wake the service, so they come back a portion at a time, with whatever else wakes it.
 break-ramfs-reclaim-wake = []
 # Read-only retained-session observation for the owner-death regression.
 auth-probe = []
