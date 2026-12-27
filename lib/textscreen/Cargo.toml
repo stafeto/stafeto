@@ -30,5 +30,9 @@ break-text-budget = []
 break-text-alt = []
 # An overlong UTF-8 form is taken as its character.
 break-text-utf8 = []
+# A cursor whose pixels needed no drawing keeps the row it left.
+break-text-cursor-trail = []
+# `feed` ignores its bound of cells.
+break-text-feed-budget = []
 
 [dependencies]

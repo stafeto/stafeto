@@ -46,15 +46,27 @@ pub(crate) struct Parser {
 }
 
 impl Screen<'_> {
-    /// Takes `bytes` of the stream. The answer to a question of the program (`CSI 6 n`) goes
-    /// to `reply`.
-    pub fn feed(&mut self, bytes: &[u8], reply: &mut dyn FnMut(&[u8])) {
+    /// Takes bytes of the stream until about `budget` cells were rewritten, and returns how
+    /// many it took: one byte at least, and the sequence that passes the bound is done whole.
+    /// The caller gives the rest again. The answer to a question of the program (`CSI 6 n`)
+    /// goes to `reply`.
+    ///
+    /// A sequence of three bytes rewrites two whole screens (`ESC c`), so the work of a call
+    /// is bounded by the cells, whatever the bytes are.
+    pub fn feed(&mut self, bytes: &[u8], budget: usize, reply: &mut dyn FnMut(&[u8])) -> usize {
+        self.touched = 0;
+        let mut taken = 0;
         for &byte in bytes {
+            if taken > 0 && self.touched >= budget && !cfg!(feature = "break-text-feed-budget") {
+                break;
+            }
             self.byte(byte, reply);
+            taken += 1;
         }
         if cfg!(feature = "break-text-split") {
             self.parser = Parser::default();
         }
+        taken
     }
 
     fn byte(&mut self, byte: u8, reply: &mut dyn FnMut(&[u8])) {
@@ -165,7 +177,8 @@ impl Screen<'_> {
     }
 
     fn string(&mut self, byte: u8, escape: bool, reply: &mut dyn FnMut(&[u8])) {
-        self.parser.length += 1;
+        // `ESC` after `ESC` passes the bound below.
+        self.parser.length = self.parser.length.saturating_add(1);
         match byte {
             0x07 | 0x18 | 0x1a => self.parser.state = State::Ground,
             0x1b => self.parser.state = State::String { escape: true },

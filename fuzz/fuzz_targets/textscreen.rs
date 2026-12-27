@@ -38,7 +38,7 @@ fuzz_target!(|data: &[u8]| {
     let mut whole_cells = vec![Cell::BLANK; Screen::cells_needed(cols, rows)];
     let mut whole = Screen::new(cols, rows, &mut whole_cells).unwrap();
     let mut whole_reply = Vec::new();
-    whole.feed(stream, &mut |a| whole_reply.extend_from_slice(a));
+    whole.feed(stream, usize::MAX, &mut |a| whole_reply.extend_from_slice(a));
 
     let mut cut_cells = vec![Cell::BLANK; Screen::cells_needed(cols, rows)];
     let mut cut = Screen::new(cols, rows, &mut cut_cells).unwrap();
@@ -47,7 +47,13 @@ fuzz_target!(|data: &[u8]| {
     let budget = usize::from(u16::from_le_bytes([budget_low, budget_high]));
     let mut steps = vec![GUARD; layout.size() + 64];
     for piece in [&stream[..at], &stream[at..]] {
-        cut.feed(piece, &mut |a| cut_reply.extend_from_slice(a));
+        // In calls of a bounded work: the fuzzer's bound of bytes serves as cells too.
+        let mut rest = piece;
+        while !rest.is_empty() {
+            let taken = cut.feed(rest, budget, &mut |a| cut_reply.extend_from_slice(a));
+            assert!(taken > 0);
+            rest = &rest[taken..];
+        }
         cut.draw(&layout, &mut steps, budget);
     }
     assert_eq!(cells_of(&cut), cells_of(&whole), "cells, cut at {at}");

@@ -11,7 +11,7 @@ fn screen(cols: usize, rows: usize) -> Screen<'static> {
 }
 
 fn put(s: &mut Screen, bytes: &str) {
-    s.feed(bytes.as_bytes(), &mut |_| {});
+    s.feed(bytes.as_bytes(), usize::MAX, &mut |_| {});
 }
 
 fn after(cols: usize, rows: usize, bytes: &str) -> Screen<'static> {
@@ -206,7 +206,7 @@ fn reset_gives_a_new_screen() {
 fn the_question_of_the_cursor_is_answered() {
     let mut s = screen(200, 120);
     let mut answer = Vec::new();
-    s.feed(b"\x1b[6n\x1b[105;42H\x1b[6n\x1b[5n", &mut |a| {
+    s.feed(b"\x1b[6n\x1b[105;42H\x1b[6n\x1b[5n", usize::MAX, &mut |a| {
         answer.extend_from_slice(a)
     });
     assert_eq!(answer, b"\x1b[1;1R\x1b[105;42R");
@@ -279,7 +279,7 @@ fn the_colours_of_16_256_and_24_bits_are_taken() {
 fn utf8_gives_characters_and_broken_forms_give_the_replacement() {
     let row = |bytes: &[u8]| {
         let mut s = screen(12, 1);
-        s.feed(bytes, &mut |_| {});
+        s.feed(bytes, usize::MAX, &mut |_| {});
         text(&s).remove(0)
     };
     assert_eq!(
@@ -296,7 +296,7 @@ fn utf8_gives_characters_and_broken_forms_give_the_replacement() {
 fn an_overlong_form_is_refused() {
     let s = {
         let mut s = screen(4, 1);
-        s.feed(b"\xc0\xafx", &mut |_| {});
+        s.feed(b"\xc0\xafx", usize::MAX, &mut |_| {});
         s
     };
     assert_eq!(text(&s)[0], "\u{fffd}x");
@@ -392,7 +392,7 @@ fn a_stream_cut_anywhere_gives_the_same_cells() {
         let mut s = screen(16, 6);
         let mut reply = Vec::new();
         for piece in pieces {
-            s.feed(piece, &mut |a| reply.extend_from_slice(a));
+            s.feed(piece, usize::MAX, &mut |a| reply.extend_from_slice(a));
         }
         state(&s, &reply)
     };
@@ -485,7 +485,7 @@ fn random_bytes_stay_on_the_screen() {
     for round in 0..3000 {
         let (cols, rows) = (1 + random.next(20) as usize, 1 + random.next(8) as usize);
         let mut s = screen(cols, rows);
-        s.feed(&random.stream(400), &mut |_| {});
+        s.feed(&random.stream(400), usize::MAX, &mut |_| {});
         let (row, col) = s.cursor();
         assert!(
             row < rows && col < cols,
@@ -760,14 +760,14 @@ fn drawing_in_steps_gives_the_picture_of_one_full_drawing() {
         let mut stream = Vec::new();
         for _ in 0..8 {
             let piece = random.stream(120);
-            s.feed(&piece, &mut |_| {});
+            s.feed(&piece, usize::MAX, &mut |_| {});
             stream.extend(piece);
             s.draw(&steps.layout, &mut steps.buf, random.next(2000) as usize);
         }
         while s.draw(&steps.layout, &mut steps.buf, 700) {}
         let mut full = Picture::new(96, 80, 96 * format.bytes() + 8, format);
         let mut fresh = screen(cols, rows);
-        fresh.feed(&stream, &mut |_| {});
+        fresh.feed(&stream, usize::MAX, &mut |_| {});
         full.draw(&mut fresh);
         assert!(steps.buf == full.buf, "round {round}");
         assert!(steps.outside_untouched(), "round {round}");
@@ -836,7 +836,7 @@ fn replay(name: &str, bytes: &[u8], screens: &str) {
             .split(' ')
             .map(|n| n.parse::<usize>().unwrap());
         let [at, row, col] = std::array::from_fn(|_| numbers.next().unwrap());
-        s.feed(&bytes[fed..at], &mut |_| {});
+        s.feed(&bytes[fed..at], usize::MAX, &mut |_| {});
         fed = at;
         let want: Vec<String> = lines.by_ref().take(15).map(str::to_string).collect();
         assert_eq!(text(&s), want, "{name} at byte {at}");
@@ -862,3 +862,59 @@ macro_rules! recorded {
 recorded!(a_recorded_session_of_vi_gives_its_screens, "vi");
 recorded!(a_recorded_session_of_less_gives_its_screens, "less");
 recorded!(a_recorded_session_of_top_gives_its_screens, "top");
+
+#[test]
+fn a_cursor_whose_pixels_were_there_already_leaves_no_trail() {
+    let pieces = [
+        "\x1b[2;1H\x1b[7m \x1b[0m\x1b[4;1H",
+        "\x1b[2;1H \x1b[2;1H",
+        "\x1b[4;1H",
+    ];
+    let mut p = Picture::new(64, 64, 256, Format::X8r8g8b8);
+    let mut s = screen(8, 4);
+    for piece in pieces {
+        put(&mut s, piece);
+        p.draw(&mut s);
+    }
+    let mut full = Picture::new(64, 64, 256, Format::X8r8g8b8);
+    full.draw(&mut after(8, 4, &pieces.concat()));
+    assert!(p.buf == full.buf, "a cursor stayed on the screen");
+}
+
+#[test]
+fn a_string_of_escapes_of_any_length_is_taken() {
+    let mut s = screen(8, 2);
+    put(&mut s, "\x1b]");
+    s.feed(&[0x1b; 70_000], usize::MAX, &mut |_| {});
+    put(&mut s, "\\ok");
+    assert_eq!(text(&s), ["ok", ""]);
+}
+
+#[test]
+fn feed_stops_at_its_bound_of_cells_and_goes_on_from_there() {
+    let mut bytes = b"some text\r\n".to_vec();
+    bytes.extend("\x1bc\x1b[2Jx\x1b[6n".repeat(100).bytes());
+    let (cols, rows) = (40, 10);
+    let mut whole = screen(cols, rows);
+    let mut reply = Vec::new();
+    assert_eq!(
+        whole.feed(&bytes, usize::MAX, &mut |a| reply.extend_from_slice(a)),
+        bytes.len()
+    );
+    let mut s = screen(cols, rows);
+    let mut pieces = Vec::new();
+    let (mut at, mut calls) = (0, 0);
+    while at < bytes.len() {
+        let taken = s.feed(&bytes[at..], 1000, &mut |a| pieces.extend_from_slice(a));
+        // One `ESC c` (800 cells) may pass the bound: two of them never go in one call.
+        let resets = bytes[at..at + taken]
+            .windows(2)
+            .filter(|w| w == b"\x1bc")
+            .count();
+        assert!(taken > 0 && resets <= 2, "{resets} resets in one call");
+        at += taken;
+        calls += 1;
+    }
+    assert!(calls >= 50, "{calls} calls");
+    assert_eq!(state(&s, &pieces), state(&whole, &reply));
+}

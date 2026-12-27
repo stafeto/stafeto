@@ -367,6 +367,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: (998, 998)",
     ),
     (
+        "textscreen/break-text-cursor-trail",
+        "tests::a_cursor_whose_pixels_were_there_already_leaves_no_trail",
+        "a cursor stayed on the screen",
+    ),
+    (
+        "textscreen/break-text-feed-budget",
+        "tests::feed_stops_at_its_bound_of_cells_and_goes_on_from_there",
+        "resets in one call",
+    ),
+    (
         "textscreen/break-text-scroll-region",
         "tests::a_scroll_region_keeps_the_rows_outside_it",
         "assertion `left == right` failed\n  left: [\"b2\", \"c3\", \"d4\", \"e5\", \"\"]",

@@ -5,3 +5,5 @@ The bitmap font of the screen console (`lib/textscreen`): Spleen 2.3.0 by Freder
 - `spleen-8x16.bdf`, `spleen-12x24.bdf`: the two files of the release tarball, unchanged. The build script of `lib/textscreen` turns them into the glyph tables.
 - `LICENSE`: the licence of the release tarball, unchanged.
 - `PIN`: the version, the source and the digests.
+
+The crate `lib/textscreen` says `GPL-3.0-or-later` in its manifest and source headers, which is the licence of its code; a binary that holds the glyphs holds BSD-2-Clause data too.

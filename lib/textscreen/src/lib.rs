@@ -9,6 +9,8 @@
 //! The sequences are a subset of xterm (`TERM=xterm-256color`):
 //!
 //! - C0: BS, HT (stops every 8 columns), LF, VT, FF, CR; BEL, SO, SI and DEL do nothing.
+//!   LF moves down alone, as on a terminal behind a PTY: a caller that feeds lines of the
+//!   kernel log adds the CR.
 //! - `ESC 7`, `ESC 8` (save and restore the cursor and the colours), `ESC M` (up, scrolling at
 //!   the top of the region), `ESC c` (reset).
 //! - `CSI` `A` `B` `C` `D` `G` `d` `H` `f` (the cursor), `J` `K` (erase), `L` `M` (lines), `P`

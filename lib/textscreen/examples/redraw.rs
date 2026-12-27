@@ -41,7 +41,7 @@ fn main() {
         let mut buf = vec![0u8; layout.size()];
         for row in 0..rows {
             let text = format!("\r\n{}", line(row, cols));
-            screen.feed(text.as_bytes(), &mut |_| {});
+            screen.feed(text.as_bytes(), usize::MAX, &mut |_| {});
         }
         let full = median(|_, timed| {
             if timed {
@@ -55,7 +55,7 @@ fn main() {
                 screen.draw(&layout, black_box(&mut buf), usize::MAX);
             } else {
                 let text = format!("\r\n{}", line(rows + run, cols));
-                screen.feed(text.as_bytes(), &mut |_| {});
+                screen.feed(text.as_bytes(), usize::MAX, &mut |_| {});
             }
         });
         println!(

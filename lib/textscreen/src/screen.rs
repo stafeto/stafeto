@@ -60,6 +60,8 @@ pub struct Screen<'a> {
     /// The margins beside and below the grid are to be painted.
     pub(crate) margins: bool,
     pub(crate) parser: Parser,
+    /// The cells rewritten since `feed` was called.
+    pub(crate) touched: usize,
 }
 
 impl<'a> Screen<'a> {
@@ -95,6 +97,7 @@ impl<'a> Screen<'a> {
             next: (0, 0),
             margins: true,
             parser: Parser::default(),
+            touched: 0,
         };
         screen.reset();
         screen.invalidate();
@@ -162,6 +165,7 @@ impl<'a> Screen<'a> {
         let to = to.min(self.cols);
         // As xterm does, an erase drops a wrap that waits.
         self.pending = false;
+        self.touched += to - from.min(to);
         self.line(row)[from.min(to)..to].fill(blank);
     }
 
@@ -256,6 +260,7 @@ impl<'a> Screen<'a> {
             cell.fg |= UNDERLINE;
         }
         let col = self.col;
+        self.touched += 1;
         self.line(self.row)[col] = cell;
         if col + 1 < self.cols {
             self.col = col + 1;
@@ -271,6 +276,7 @@ impl<'a> Screen<'a> {
     pub(crate) fn insert_chars(&mut self, n: usize) {
         let (col, blank) = (self.col, self.blank());
         let n = n.min(self.cols - col);
+        self.touched += self.cols - col;
         let tail = &mut self.line(self.row)[col..];
         tail.rotate_right(n);
         tail[..n].fill(blank);
@@ -280,6 +286,7 @@ impl<'a> Screen<'a> {
     pub(crate) fn delete_chars(&mut self, n: usize) {
         let (col, blank) = (self.col, self.blank());
         let n = n.min(self.cols - col);
+        self.touched += self.cols - col;
         let tail = &mut self.line(self.row)[col..];
         tail.rotate_left(n);
         let len = tail.len();
@@ -351,6 +358,7 @@ impl<'a> Screen<'a> {
             }
         }
         let size = self.cols * self.rows;
+        self.touched += 2 * size;
         self.cells[..2 * size].fill(Cell::BLANK);
         self.alternate = false;
         self.pen = Pen::default();

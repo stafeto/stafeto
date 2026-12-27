@@ -189,7 +189,8 @@ impl Screen<'_> {
     /// Draws cells that differ from the pixels, until about `budget` bytes are written (one
     /// cell at least, and the margins of a new buffer whole). Returns true while cells are
     /// left. A buffer shorter than `layout.size()` is left alone and gives false. Cells that
-    /// lie outside the buffer are not drawn.
+    /// lie outside the buffer are not drawn. The budget counts bytes written: comparing cells
+    /// that need no drawing is outside it (a few microseconds for a whole screen).
     pub fn draw(&mut self, layout: &Layout, buf: &mut [u8], budget: usize) -> bool {
         let Some(buf) = buf.get_mut(..layout.size()) else {
             return false;
@@ -230,7 +231,12 @@ impl Screen<'_> {
             };
             for col in from..cols {
                 let cell = self.look(row, col);
+                let under_cursor = self.cursor_shown && (row, col) == (self.row, self.col);
                 if *self.shown(row, col) == cell && !cfg!(feature = "break-text-shown") {
+                    // Pixels that already are the cursor's: its row is this one.
+                    if under_cursor && !cfg!(feature = "break-text-cursor-trail") {
+                        self.cursor_drawn = row;
+                    }
                     continue;
                 }
                 if written >= budget && written > 0 && !cfg!(feature = "break-text-budget") {
@@ -239,7 +245,7 @@ impl Screen<'_> {
                 }
                 layout.cell(buf, font, col, row, cell);
                 *self.shown(row, col) = cell;
-                if self.cursor_shown && (row, col) == (self.row, self.col) {
+                if under_cursor {
                     self.cursor_drawn = row;
                 }
                 written += cell_bytes;
