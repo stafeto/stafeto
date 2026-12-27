@@ -562,6 +562,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("ncdu-dialog", 40),
     ("doom-headless", 82),
     ("ash-shell-exit", 1),
+    ("ramfs-room", 20),
+    ("ramfs-room break", 20),
     ("bash-shell-exit", 17),
     ("bash-dialog", 23),
     ("ls", 21),

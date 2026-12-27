@@ -1059,6 +1059,9 @@ pub fn twin(name: &str) -> &str {
     {
         return crate::pi5::IMAGE;
     }
+    if crate::ramfs_room::is_image(name) {
+        return "boot-ash-dialog.img";
+    }
     if name == crate::pi5::SHELL_NET_QEMU_IMAGE || name == crate::pi5::SHELL_NET_BREAK_IMAGE {
         return crate::pi5::SHELL_NET_IMAGE;
     }

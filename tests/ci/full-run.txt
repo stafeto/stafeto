@@ -187,6 +187,8 @@ lane 3: script-exec breaks
 lane 2: ncdu-dialog
 lane 0: doom-headless
 lane 0: ash-shell-exit
+lane 0: ramfs-room
+lane 0: ramfs-room break
 lane 0: bash-shell-exit
 lane 2: bash-dialog
 lane 0: ls

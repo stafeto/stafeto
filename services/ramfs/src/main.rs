@@ -4213,10 +4213,23 @@ impl Fs {
     }
 
     fn notify_maintenance(&self) {
-        if self.legacy_pending || self.lock_work_pending() || self.ram.storage.parked_backlog() != 0
+        if self.legacy_pending
+            || self.lock_work_pending()
+            || self.ram.storage.parked_backlog() != 0
+            || self.reclaim_pending()
         {
             let _ = sys::notify(&self.channel, 1);
         }
+    }
+    /// Whether the pages of removed files wait for turns of maintenance. A measurement that
+    /// holds the reclamation back (`steps`) asks for none: the service would wake itself and
+    /// find nothing to do.
+    fn reclaim_pending(&self) -> bool {
+        #[cfg(feature = "steps")]
+        if self.steps_reclaim_owner.is_some() {
+            return false;
+        }
+        !cfg!(feature = "break-ramfs-reclaim-wake") && self.ram.storage.reclaim_waits()
     }
     /// A turn of maintenance for the work of locks alone.
     fn notify_lock_work(&self) {
