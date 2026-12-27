@@ -144,15 +144,21 @@ impl Guest {
 
     /// Boots, waits for the reader to end, then asks the shell for an answer.
     fn run(&self, devices: Vec<String>) -> Result<Vec<String>, String> {
+        self.run_until_line(devices, "init: sd-read ended: ", BOOT_TIMEOUT * 4)
+    }
+
+    /// Boots, waits for the line that begins with `end`, then asks the shell for an answer.
+    fn run_until_line(
+        &self,
+        devices: Vec<String>,
+        end: &str,
+        limit: std::time::Duration,
+    ) -> Result<Vec<String>, String> {
         let mut cmd = qemu::command(&qemu::VIRT, &self.kernel.image, Some(&self.image));
         cmd.args(qemu::HEADLESS).args(devices);
         let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
         let driven = (|| {
-            run.expect_line(
-                "the end of the reader",
-                |l| l.starts_with("init: sd-read ended: "),
-                BOOT_TIMEOUT * 4,
-            )?;
+            run.expect_line("the end of the run", |l| l.starts_with(end), limit)?;
             run.send("echo shell-answers-$((40+2))")?;
             run.expect("shell-answers-42", BOOT_TIMEOUT)
         })();
@@ -280,4 +286,32 @@ pub fn breaks() -> Result<(), String> {
         )),
         Ok(()) => Err("sd-read-breaks: break-sd-blk-read-shift is not caught".into()),
     }
+}
+
+/// The experiment of stafeto#1616 on QEMU: every start of every variant succeeds there, the reads
+/// are abandoned, and the card is as it was.
+pub fn starts() -> Result<(), String> {
+    let guest = guest(pi5::SD_STARTS_QEMU_IMAGE, pi5::sd_starts_qemu_programs())?;
+    let card = Card::new("starts", true)?;
+    let before = card.whole()?;
+    let lines = guest.run_until_line(
+        qemu::sd_card(&card.0),
+        "sd-diag: starts done: 0 reads",
+        BOOT_TIMEOUT * 20,
+    )?;
+    if card.whole()? != before {
+        return Err("the card changed".into());
+    }
+    for variant in ["A", "A0", "B", "C", "D"] {
+        let wanted = format!("sd-diag: starts done: variant {variant}: 0 failed of 20");
+        if !lines.iter().any(|l| l == &wanted) {
+            return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
+        }
+    }
+    let wanted = "sd-diag: starts done: 0 reads not abandoned";
+    if !lines.iter().any(|l| l == wanted) {
+        return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
+    }
+    println!("sd-starts-probe: 100 starts in five variants succeed, the card is as it was: ok");
+    Ok(())
 }

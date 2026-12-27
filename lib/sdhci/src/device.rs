@@ -408,6 +408,11 @@ struct Diag {
     /// From CLK_SD to the first command after it, of the last change of the clock.
     gap_ns: u64,
     settled: bool,
+    /// The starts of an experiment differ by these two (`set_experiment`), and a quiet one tells
+    /// nothing when it succeeds.
+    pause_after_clock: bool,
+    mode_with_clock_off: bool,
+    quiet: bool,
 }
 
 /// The facts of one start of the card.
@@ -820,6 +825,10 @@ impl<P: Platform> Sd<P> {
 
     fn fast_clock(&mut self) {
         let signal_18 = self.signal_18();
+        #[cfg(feature = "diagnose")]
+        if self.diag.mode_with_clock_off {
+            self.p.write32(CLOCK, self.clock & !CLK_SD);
+        }
         if self.found.high_speed {
             self.p.write32(HOST, self.p.read32(HOST) | HC_HIGH_SPEED);
             if signal_18 {
@@ -834,6 +843,44 @@ impl<P: Platform> Sd<P> {
         };
         self.step = Step::FastClock;
         self.set_clock(hz.min(self.limit_hz));
+    }
+
+    /// The changes under test for the start that follows: a pause of 1 ms after CLK_SD is set, and
+    /// the clock stopped while the speed mode changes. A start that succeeds then says nothing.
+    #[cfg(feature = "diagnose")]
+    pub fn set_experiment(&mut self, pause_after_clock: bool, mode_with_clock_off: bool) {
+        self.diag.pause_after_clock = pause_after_clock;
+        self.diag.mode_with_clock_off = mode_with_clock_off;
+        self.diag.quiet = true;
+    }
+
+    /// Leaves the card as a driver that is ended under a read leaves it: a CMD18 of several blocks is
+    /// sent, and the lines are reset as init's stop of the record does it, one bit at a time.
+    /// Nothing is waited for. The driver is to be dropped after this.
+    #[cfg(feature = "diagnose")]
+    pub fn abandon_read(&mut self, blocks: ReadBlocks) -> bool {
+        if self.read(0, blocks).is_err() {
+            return false;
+        }
+        for _ in 0..1000 {
+            self.poll();
+            if matches!(self.op, Op::Cmd(run) if matches!(run.phase, Phase::Wait { .. })) {
+                break;
+            }
+        }
+        // A block of the transfer is on the lines by then.
+        let until = self.p.now_ns() + 20 * US;
+        while self.p.now_ns() < until {}
+        for bit in [RESET_CMD, RESET_DAT] {
+            self.p.write32(CLOCK, bit);
+            let deadline = self.p.now_ns() + RESET_NS;
+            while self.p.read32(CLOCK) & bit != 0 {
+                if self.p.now_ns() > deadline {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     #[cfg(feature = "diagnose")]
@@ -1171,7 +1218,9 @@ impl<P: Platform> Sd<P> {
             }
             Step::Sector0 => {
                 #[cfg(feature = "diagnose")]
-                self.tell_start();
+                if !self.diag.quiet {
+                    self.tell_start();
+                }
                 self.started()
             }
             _ => self.fail(Failure::Start),
@@ -1652,6 +1701,10 @@ impl<P: Platform> Sd<P> {
                     #[cfg(feature = "diagnose")]
                     {
                         self.diag.clock_on_at = self.p.now_ns();
+                        if self.diag.pause_after_clock {
+                            self.pause(1_000 * US);
+                            return None;
+                        }
                     }
                     Ok([0; 4])
                 } else if self.expired(deadline) {

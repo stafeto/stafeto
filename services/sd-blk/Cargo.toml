@@ -26,6 +26,11 @@ crash = []
 read-only = ["sdhci/read-only", "sd-window/read-only"]
 # The driver prints what a start left (`sdhci/diagnose`).
 diagnose = ["sdhci/diagnose"]
+# The service runs the starts of the experiment of stafeto#1616 before it serves: 300 of each
+# variant, in turns.
+starts = ["diagnose", "read-only"]
+# A few starts of each variant, for QEMU.
+starts-short = ["starts"]
 # A read is placed one sector past where it was asked.
 break-sd-blk-read-shift = []
 # A range past the partition is placed on the card (with the window's own check off).

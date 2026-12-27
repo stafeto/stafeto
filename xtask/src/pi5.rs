@@ -181,6 +181,26 @@ pub fn sd_read_break_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the experiment of stafeto#1616 (`cargo xtask pi5 --sd-starts`): the reading image
+/// whose driver starts the card 1500 times before it serves.
+pub const SD_STARTS_IMAGE: &str = "boot-pi5-sd-starts.img";
+pub const SD_STARTS_QEMU_IMAGE: &str = "boot-pi5-sd-starts-qemu.img";
+
+pub fn sd_starts_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| sd_programs(&["table-pi5", "pi5-sd-read"], &["crash", "starts"]))
+}
+
+pub fn sd_starts_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["crash", "starts-short"],
+        )
+    })
+}
+
 /// `aa:bb:cc:dd:ee:ff`, the form the build of init takes in `STAFETO_PI5_MAC`.
 fn is_mac(text: &str) -> bool {
     text.split(':').count() == 6
@@ -579,7 +599,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --sd-starts] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -594,6 +614,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut mac = None::<String>;
     let mut read_only = false;
     let mut sd_read = false;
+    let mut sd_starts = false;
     let mut fixed_clock = false;
     let mut break_init = false;
     let mut break_power = false;
@@ -652,6 +673,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--read-only" => read_only = true,
             "--sd-read" => sd_read = true,
+            "--sd-starts" => {
+                sd_read = true;
+                sd_starts = true;
+            }
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
@@ -660,7 +685,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake | --sd-read | --sd-starts] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -712,6 +737,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
+            _ if sd_starts => "pi5-sd-starts",
             _ if sd_read => "pi5-sd-read",
             _ => "pi5",
         })
@@ -757,6 +783,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             None => gem_net_programs(),
         };
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
+    } else if sd_starts {
+        build_boot_image(SD_STARTS_IMAGE, sd_starts_programs(), BOOT_PROFILE)?
     } else if sd_read {
         build_boot_image(SD_IMAGE, sd_read_programs(), BOOT_PROFILE)?
     } else if wake {

@@ -316,6 +316,21 @@ fn main(_: u64) -> u64 {
         pa,
         len: len as usize,
     };
+    #[cfg(feature = "starts")]
+    starts::run(&s.parent, &sleeper, || {
+        Sd::new(
+            Hw {
+                // SAFETY: as above; one driver at a time uses the window.
+                window: unsafe { Window::new(BAR_AT) },
+                parent: &s.parent,
+                sleeper: &sleeper,
+                beat: core::cell::Cell::new(now_ns()),
+            },
+            config,
+            region(TABLE_AT, table_pa, table_len),
+            region(CELLS_AT, cells_pa, cells_len),
+        )
+    });
     let mut sd = Sd::new(
         hw,
         config,
@@ -975,5 +990,94 @@ fn long_answer(r: &mut Request<'_>, reply: long::Reply<'_>) -> Answer {
     match reply.write(r.reply()) {
         Ok(()) => Answer::Reply(Outgoing::new()),
         Err(status) => Answer::Status(status),
+    }
+}
+
+/// The experiment on the restart failure (stafeto#1616): starts of the card in turns of five
+/// variants. `A0` starts from a card at rest; the others after a read abandoned as a stop of init
+/// leaves it (`A`), with a pause of 1 ms after the clock is set (`B`), with the clock stopped while
+/// the speed mode changes (`C`), or both (`D`).
+#[cfg(feature = "starts")]
+mod starts {
+    use super::*;
+
+    /// One cell of the driver, so that the abandoned read is a transfer of several blocks.
+    const CELL_SECTORS: u32 = proto_blk::CELL_BYTES / SECTOR as u32;
+    /// QEMU's card starts slowly: its probe runs a few of each.
+    const PER_VARIANT: u32 = if cfg!(feature = "starts-short") {
+        20
+    } else {
+        300
+    };
+    const NAMES: [&str; 5] = ["A", "A0", "B", "C", "D"];
+    /// The starts end here at the latest, so that the last counts come before the limit of the
+    /// board's image.
+    const BUDGET_NS: u64 = 420_000_000_000;
+
+    pub fn run<'a>(parent: &Handle<Channel>, sleeper: &Sleeper, new: impl Fn() -> Sd<Hw<'a>>) {
+        let began = now_ns();
+        let (mut done, mut failed) = ([0u32; 5], [0u32; 5]);
+        let mut unabandoned = 0u32;
+        let mut last = None;
+        // `bring_up` beats only inside one long start: the loop beats between them.
+        let mut beat = began;
+        'all: for _ in 0..PER_VARIANT {
+            for variant in 0..5 {
+                if now_ns() - began > BUDGET_NS {
+                    break 'all;
+                }
+                if now_ns() - beat > BEAT_NS {
+                    beat = now_ns();
+                    heartbeat(parent);
+                }
+                let mut sd = new();
+                let (pause, clock_off) = [
+                    (false, false),
+                    (false, false),
+                    (true, false),
+                    (false, true),
+                    (true, true),
+                ][variant];
+                sd.set_experiment(pause, clock_off);
+                if variant != 1
+                    && let Some(mut before) = last.take()
+                {
+                    let before: &mut Sd<Hw<'_>> = &mut before;
+                    let sectors = before.info().map_or(0, |i| i.sectors);
+                    let abandoned = Extent::whole_for_reading(sectors)
+                        .place_read(0, CELL_SECTORS)
+                        .is_some_and(|b| before.abandon_read(b));
+                    unabandoned += u32::from(!abandoned);
+                }
+                done[variant] += 1;
+                if bring_up(&mut sd, parent, sleeper) {
+                    last = Some(sd);
+                } else {
+                    failed[variant] += 1;
+                    rt::println!(
+                        "sd-diag: start {} of variant {} failed",
+                        done[variant],
+                        NAMES[variant]
+                    );
+                    last = None;
+                }
+                if done.iter().sum::<u32>().is_multiple_of(PER_VARIANT / 2) {
+                    tell(&done, &failed, unabandoned, "so far");
+                }
+            }
+        }
+        tell(&done, &failed, unabandoned, "done");
+    }
+
+    fn tell(done: &[u32; 5], failed: &[u32; 5], unabandoned: u32, what: &str) {
+        for i in 0..5 {
+            rt::println!(
+                "sd-diag: starts {what}: variant {}: {} failed of {}",
+                NAMES[i],
+                failed[i],
+                done[i]
+            );
+        }
+        rt::println!("sd-diag: starts {what}: {unabandoned} reads not abandoned");
     }
 }
