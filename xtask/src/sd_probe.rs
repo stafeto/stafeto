@@ -457,7 +457,21 @@ fn data() -> Result<(), String> {
     Ok(())
 }
 
+/// How many runs went on only after xtask woke their QEMU (`qemu::woken`).
+fn tell_woken(what: &str) {
+    println!(
+        "{what}: QEMU slept past a timer and was woken in {} runs",
+        qemu::woken()
+    );
+}
+
 pub fn probe() -> Result<(), String> {
+    let rows = all_rows();
+    tell_woken("sd-probe");
+    rows
+}
+
+fn all_rows() -> Result<(), String> {
     blk(&PROGRAMS, "boot-sd-probe.img")?;
     restart(&PROGRAMS, "boot-sd-probe.img")?;
     gone(&PROGRAMS, "boot-sd-probe.img")?;
@@ -467,8 +481,29 @@ pub fn probe() -> Result<(), String> {
 
 type Row = fn(&'static [ImageProgram], &'static str) -> Result<(), String>;
 
-/// Each break of the service, caught by its row with its words.
+/// A machine that is really silent, stopped before its first instruction (`-S`): the connect
+/// to its monitor changes nothing and the run fails at its limit.
+fn silent_guest() -> Result<(), String> {
+    let guest = Guest::new("boot-sd-silent.img", &PROGRAMS)?;
+    let card = Card::new("silent");
+    make_card(&card.0, PROBE_BYTES)?;
+    let mut cmd = guest.command(&card);
+    cmd.arg("-S");
+    let before = qemu::woken();
+    let output = run_until(cmd, Duration::from_secs(20), Some(ENDS), &guest.kernel.elf)?;
+    if !output.timed_out || !output.lines.is_empty() || qemu::woken() != before {
+        return Err(format!(
+            "sd-breaks: a stopped machine did not fail its run: timed out {}, {:?}",
+            output.timed_out, output.lines
+        ));
+    }
+    println!("sd-breaks: a stopped machine fails its run, woken or not");
+    Ok(())
+}
+
+/// Each break of the service, caught by its row with its words, and a silent machine.
 pub fn breaks() -> Result<(), String> {
+    silent_guest()?;
     let rows: [(&str, &[ImageProgram], &str, Row, &str); 4] = [
         ("range", &BREAK_RANGE, "boot-sd-range.img", blk, CHANGED),
         (

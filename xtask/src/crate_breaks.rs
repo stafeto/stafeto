@@ -387,6 +387,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "cut::a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed",
         "what was flushed is not there",
     ),
+    // xtask
+    (
+        "xtask/break-wake-counts-connects",
+        "qemu::wake_tests::a_guest_that_stays_silent_fails",
+        "a silent guest was counted",
+    ),
     // sdhci
     (
         "sdhci/break-cache-on",
