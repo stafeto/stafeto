@@ -209,3 +209,16 @@ runs in the first attempt, which stopped at an overflow in the target's own page
 fresh run of 30 minutes after the fix).
 
 The nightly job runs `fuzz formats` (120 s each) and `fuzz breaks` (90 s each) after `fuzz dns`.
+
+## The bytes of a USB device (#1619)
+
+A USB device is trusted by nobody, and `lib/usb` reads what it answers. `cargo xtask fuzz usb [--seconds N]` runs the two targets; `cargo xtask fuzz breaks` holds one deliberate break for each.
+
+| Target | What it feeds | Checked beside the absence of a panic | Break it finds |
+|---|---|---|---|
+| `usb_descriptors` | A byte of speed and device class, then any bytes, up to 1 KiB: `descriptor::{choose, device, max_packet0, request_length}`, `hub::{hub, PortStatus::read, changed_ports, Route::child}` | A second reader finds every chosen endpoint among the bytes, in an interface of the chosen class, with a packet, an interval and an address the host may poll | `break-usb-endpoint-shared` |
+| `hid_reports` | A keyboard or a mouse: a script of reports of any length, reads of a few changes and the end of the device: `hid::Held` | A model of the keys: a press is handed out for a key that is up, a release for a key that is down, a reader that takes everything agrees with the device, nothing is down after the end | `break-usb-short-report` |
+
+The seeds (`seeds/usb_descriptors`, `seeds/hid_reports`) come from `seeds_usb.rs`: a keyboard, a mouse, a combined device, a hub and short scripts of reports, written from USB 2.0, chapters 9 and 11, and HID 1.11, appendix B.
+
+First run, 27 December 2026, both targets side by side for 570 seconds each on an Apple M-series Mac: `usb_descriptors` 276 794 225 runs (484 753 exec/s, 338 edges, 679 MiB), `hid_reports` 4 097 129 runs (7 175 exec/s, 473 edges, 733 MiB), no crash, timeout or out-of-memory.

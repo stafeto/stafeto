@@ -205,6 +205,7 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("interleave", &["interleave"]),
     ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
     ("fuzz formats", &["fuzz", "formats", "--seconds", "120"]),
+    ("fuzz usb", &["fuzz", "usb", "--seconds", "300"]),
     ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 

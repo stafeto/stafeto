@@ -24,11 +24,14 @@ break-relocate-readonly = ["dynlink/break-relocate-readonly"]
 break-fdt-value-bounds = ["kboot/break-fdt-value-bounds"]
 break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
 break-gdb-page = ["gdbproto/break-gdb-page"]
+break-usb-endpoint-shared = ["usb/break-endpoint-shared"]
+break-usb-short-report = ["usb/break-short-report"]
 
 [dependencies]
 vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 gdbproto = { path = "../lib/gdbproto" }
+usb = { path = "../lib/usb" }
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
 tpm-wire = { path = "../boot/tpm-wire" }
@@ -214,6 +217,20 @@ bench = false
 [[bin]]
 name = "gdb_session"
 path = "fuzz_targets/gdb_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usb_descriptors"
+path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hid_reports"
+path = "fuzz_targets/hid_reports.rs"
 test = false
 doc = false
 bench = false

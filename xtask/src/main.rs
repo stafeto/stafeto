@@ -5174,9 +5174,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
     ),
     ("vpn", &["vpn_userdata"]),
     ("debug", &["gdb_session"]),
+    ("usb", &["usb_descriptors", "hid_reports"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `debug` and `usb`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5191,11 +5192,14 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "fdt_tree" => 256 << 10,
         "vpn_userdata" => 17 << 10,
         "gdb_session" => 16 << 10,
+        // Above the 512 bytes of a configuration the host reads; a script of reports.
+        "usb_descriptors" => 1024,
+        "hid_reports" => 4096,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug` and `usb`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5207,13 +5211,15 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
     ("break-gdb-page", "gdb_session"),
+    ("break-usb-endpoint-shared", "usb_descriptors"),
+    ("break-usb-short-report", "hid_reports"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `debug` and `usb` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
