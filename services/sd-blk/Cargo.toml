@@ -29,15 +29,23 @@ break-sd-blk-write-lost = []
 break-sd-blk-error-ok = []
 # A write lands one sector before where it was asked.
 break-sd-blk-write-offset = []
+# A FLUSH is answered without the card being asked (the host's cut tests).
+break-sd-blk-flush-unasked = []
+# A FLUSH goes to the card before the writes that wait (the host's cut tests).
+break-sd-blk-flush-first = []
 
 [dependencies]
 sd-window = { path = "../../lib/sd-window" }
+sdhci = { path = "../../lib/sdhci" }
 gpt = { path = "../../lib/gpt" }
+
+[dev-dependencies]
+datafs = { path = "../../lib/datafs" }
+sdhci = { path = "../../lib/sdhci", features = ["model"] }
 
 # The program alone runs on stafeto: the host tests of the library build without rt.
 [target.'cfg(target_os = "none")'.dependencies]
 abi = { path = "../../lib/abi" }
-sdhci = { path = "../../lib/sdhci" }
 proto-blk = { path = "../../proto/blk" }
 proto-init = { path = "../../proto/init" }
 proto-wire = { path = "../../proto/wire" }
