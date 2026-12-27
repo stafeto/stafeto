@@ -139,7 +139,8 @@ PID and status to `sigwaitinfo`. Process groups and sessions follow
 the service itself plays. A `SIGTERM`, `SIGUSR1` or `SIGUSR2` that root
 sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
 the whole system: `SIGTERM` restarts the machine and the other two power it
-off, the meanings BusyBox `init` gives them. A script that runs `kill 1` as
+off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
+released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
 root therefore restarts the machine. `reboot -f` and `poweroff -f` go
 the same way, so they do not help when the process service hangs: then the
 power button or a stop from outside remains. Any other user gets `EPERM`, and
