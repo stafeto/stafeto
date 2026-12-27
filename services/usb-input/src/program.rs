@@ -84,15 +84,26 @@ impl Hw for Bus {
         unsafe { mmio::write32(self.registers + offset as usize, value) }
     }
 
+    // The `nop` belongs to the access: the compiler does not see the `ldr` or
+    // `str` of an `asm!`, and may put a multiply-accumulate right after it
+    // (Cortex-A53 erratum 835769).
     fn mem_read(&self, at: u32) -> u32 {
+        let value: u32;
         // SAFETY: `at` is a word of the controller's part of the object, which
         // stays mapped; the controller writes it, so each access is one `ldr`.
-        unsafe { mmio::read32(self.memory + at as usize) }
+        unsafe {
+            asm!("ldr {v:w}, [{a}]", "nop", a = in(reg) self.memory + at as usize,
+                v = out(reg) value, options(nostack, preserves_flags))
+        };
+        value
     }
 
     fn mem_write(&mut self, at: u32, value: u32) {
         // SAFETY: as in `mem_read`.
-        unsafe { mmio::write32(self.memory + at as usize, value) }
+        unsafe {
+            asm!("str {v:w}, [{a}]", "nop", a = in(reg) self.memory + at as usize,
+                v = in(reg) value, options(nostack, preserves_flags))
+        };
     }
 
     /// Sixteen bytes a store: a ring or a context is a page or half of one,
@@ -105,13 +116,15 @@ impl Hw for Bus {
             // which is normal memory and stays mapped; `address` is a
             // multiple of 16, as `at` of every table of `xhci::layout` is.
             unsafe {
-                asm!("stp xzr, xzr, [{a}]", a = in(reg) address, options(nostack, preserves_flags))
+                asm!("stp xzr, xzr, [{a}]", "nop", a = in(reg) address, options(nostack, preserves_flags))
             };
             address += 16;
         }
         while address < end {
             // SAFETY: as above, for a word.
-            unsafe { mmio::write32(address, 0) };
+            unsafe {
+                asm!("str wzr, [{a}]", "nop", a = in(reg) address, options(nostack, preserves_flags))
+            };
             address += 4;
         }
     }
