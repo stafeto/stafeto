@@ -1467,10 +1467,10 @@ impl Compositor {
             }
         });
         if let Err(status) = read {
-            // Another GRANT or a REVOKE took the focus: what it held down
-            // goes up, and the focus is asked for again.
+            // Another GRANT or a REVOKE took the focus. The session init
+            // gave stays: its end would end whatever focus is there now.
             if status == proto_input::code(proto_input::REVOKED) {
-                self.lose(which);
+                self.drop_focus(which);
             }
             return;
         }
@@ -1485,19 +1485,24 @@ impl Compositor {
         self.kick();
     }
 
-    /// The focus at an input service is over, with the service or without
-    /// it: what the device held down goes up, and the focus is to be taken
-    /// again.
-    fn lose(&mut self, which: Which) {
+    /// The focus at an input service is over: what the device held down
+    /// goes up, and the focus is to be taken again.
+    fn drop_focus(&mut self, which: Which) {
         let device = match which {
             Which::Keys => &mut self.keys,
             Which::Pointer => &mut self.pointer,
         };
         device.own = None;
-        device.link = Link::Lost;
         device.down.release(&mut self.scene);
         let _ = sys::notify(&self.notify, WORK);
         self.kick();
+    }
+
+    /// The service of an input device ended: its focus is over, and its next
+    /// instance is to be connected.
+    fn lose(&mut self, which: Which) {
+        self.device(which).link = Link::Lost;
+        self.drop_focus(which);
     }
 
     /// An event of a device into the scene.
