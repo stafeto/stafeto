@@ -913,6 +913,12 @@ enum End {
 
 /// How long a machine with an SD card says nothing before xtask wakes its QEMU.
 const WAKE_AFTER: Duration = Duration::from_secs(5);
+/// The connects one run gets at most.
+const WAKES: u32 = if cfg!(feature = "break-wake-once") {
+    1
+} else {
+    5
+};
 
 /// The connects of the runs of this process after which a silent guest went on.
 static WOKEN: AtomicU32 = AtomicU32::new(0);
@@ -930,10 +936,13 @@ pub fn woken() -> u32 {
 /// synchronously in the thread of a CPU, and the event loop that the read runs takes the wake-up.
 ///
 /// So a run on a machine with an SD card, and no other, gets a monitor of its own, and after
-/// `WAKE_AFTER` with no output xtask connects to it, once. The connect sends the guest nothing:
-/// QEMU looks at its timers again. A guest that goes on within `WAKE_AFTER` of the connect is
-/// told and counted; a guest that stays silent, as one that lost a timer or an interrupt, fails
-/// its run at the run's own limit.
+/// `WAKE_AFTER` with no output xtask connects to it, and again after each further `WAKE_AFTER`
+/// of silence, at most `WAKES` times in a run, each told with its number. The connect sends the
+/// guest nothing: QEMU looks at its timers again. A guest that goes on within `WAKE_AFTER` of a
+/// connect is told and counted; a guest that stays silent, as one that lost a timer or an
+/// interrupt, gets no help from any number of connects and fails its run at the run's own limit.
+/// One connect was not enough: a run fell silent a second time after a wake (no trace of it,
+/// #1740).
 ///
 /// The UEFI rows write their variables to flash, which QEMU does synchronously too. No hang was
 /// traced there and they are not watched: trace a silent run of theirs first
@@ -942,8 +951,9 @@ struct Watch {
     socket: PathBuf,
     after: Duration,
     heard: Instant,
+    /// The connect that no output has followed yet, and the connects of the run.
     connected: Option<Instant>,
-    judged: bool,
+    connects: u32,
     count: &'static AtomicU32,
 }
 
@@ -954,7 +964,7 @@ impl Watch {
             after,
             heard: Instant::now(),
             connected: None,
-            judged: false,
+            connects: 0,
             count,
         }
     }
@@ -965,21 +975,24 @@ impl Watch {
             .any(|a| a.to_string_lossy().starts_with("sd-card"))
     }
 
-    /// The time left until the connect; none once it was made.
+    /// The time left until the next connect; none once the run had them all.
     fn due(&self, now: Instant) -> Option<Duration> {
-        self.connected
-            .is_none()
-            .then(|| (self.heard + self.after).saturating_duration_since(now))
+        (self.connects < WAKES).then(|| {
+            let silent_since = self.connected.unwrap_or(self.heard);
+            (silent_since + self.after).saturating_duration_since(now)
+        })
     }
 
     fn connect(&mut self) {
         self.connected = Some(Instant::now());
+        self.connects += 1;
         #[cfg(feature = "break-wake-counts-connects")]
         self.count.fetch_add(1, Ordering::Relaxed);
         match UnixStream::connect(&self.socket) {
             Ok(_) => println!(
-                "qemu: no output for {} ms, one connect to its monitor",
-                self.after.as_millis()
+                "qemu: no output for {} ms, connect {} of at most {WAKES} to its monitor",
+                self.after.as_millis(),
+                self.connects
             ),
             Err(e) => println!("qemu: no connect to the monitor of a silent run: {e}"),
         }
@@ -988,10 +1001,9 @@ impl Watch {
     /// Output came.
     fn hear(&mut self) {
         self.heard = Instant::now();
-        let Some(connected) = self.connected.filter(|_| !self.judged) else {
+        let Some(connected) = self.connected.take() else {
             return;
         };
-        self.judged = true;
         let late = self.heard - connected;
         if late <= self.after {
             self.count.fetch_add(1, Ordering::Relaxed);
@@ -4364,16 +4376,34 @@ mod wake_tests {
         let _ = std::fs::remove_file(flag);
     }
 
-    /// A child that says nothing after the connect fails the wait, after one connect, and is
-    /// not counted.
+    /// A child that falls silent twice and goes on at each connect.
+    #[test]
+    fn a_guest_that_sleeps_twice_is_woken_twice() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let (socket, flag, connects) = monitor("twice");
+        let wait = "while [ ! -e \"$1\" ]; do sleep 0.02; done; rm \"$1\"";
+        let script = format!("echo one; {wait}; echo two; {wait}; echo three");
+        let mut run = watched(&script, &flag, socket, &COUNT);
+        assert!(
+            run.expect("three", Duration::from_secs(5)).is_ok(),
+            "the second silence got no connect"
+        );
+        run.stop();
+        assert!(connects.load(Ordering::SeqCst) >= 2);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_file(flag);
+    }
+
+    /// A child that says nothing after any connect fails the wait, after all the connects of a
+    /// run, and is not counted.
     #[test]
     fn a_guest_that_stays_silent_fails() {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let (socket, flag, connects) = monitor("silent");
         let mut run = watched("echo one; exec sleep 30", &flag, socket, &COUNT);
-        assert!(run.expect("two", Duration::from_secs(2)).is_err());
+        assert!(run.expect("two", Duration::from_secs(4)).is_err());
         run.stop();
-        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        assert_eq!(connects.load(Ordering::SeqCst) as u32, WAKES);
         assert_eq!(
             COUNT.load(Ordering::SeqCst),
             0,
