@@ -114,16 +114,16 @@ impl Shell {
         }
     }
 
-    /// The terminal and the keys, as far as they are there: a service that is not ready is
-    /// asked again at a later step.
-    /// A service that is missing is asked for once a second. A connect to one that has not
-    /// registered yet is answered when it has, and the picture waits meanwhile.
+    /// The terminal and the keys, as far as they are there: a missing service is asked for once
+    /// a second. A connect to one that has not registered yet is answered when it has, and the
+    /// picture waits meanwhile.
     pub fn start(&mut self, channel: &Handle<Channel>, now: u64) {
         if (self.master.is_some() && self.focus.is_some()) || now < self.next {
             return;
         }
         self.next = now + RETRY_NS;
-        if self.tty.is_none() {
+        // The master holds the session it was opened on.
+        if self.master.is_none() && self.tty.is_none() {
             self.tty = rt::service::connect(&self.parent, "tty").ok();
         }
         if self.master.is_none() {
