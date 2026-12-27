@@ -360,6 +360,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
+    // tty
+    (
+        "tty/break-tty-master-any",
+        "screen::tests::a_session_without_the_mark_and_a_clone_are_refused",
+        "assertion failed: !needs_no_identity(label, Asks::OpenMaster)",
+    ),
     // textscreen
     (
         "textscreen/break-text-alpha",

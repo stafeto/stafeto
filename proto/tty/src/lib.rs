@@ -161,6 +161,15 @@ pub const NO_FOREGROUND: u32 = i32::MAX as u32;
 /// has.
 pub const OWN: u64 = 1 << 63;
 
+/// The mark init puts in the label of the session of the screen's service (services/init
+/// `screen_mark`): that session opens the screen's terminal and sets its window size with no
+/// identity of the process service, which a program of init's has none of. The service's own
+/// labels carry [`OWN`], so a clone of the session has no such right.
+pub const SCREEN: u64 = 1 << 60;
+
+/// The number under `/dev/pts` of the terminal the session of [`SCREEN`] opens.
+pub const SCREEN_PTY: u32 = 7;
+
 /// SET_ATTR's actions (TCSANOW, TCSADRAIN, TCSAFLUSH).
 pub const NOW: u32 = 0;
 pub const DRAIN: u32 = 1;

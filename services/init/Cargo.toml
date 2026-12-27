@@ -564,6 +564,7 @@ proto-net = { path = "../../proto/net", optional = true }
 vpn-userdata = { path = "../../lib/vpn-userdata", optional = true }
 proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
+proto-tty = { path = "../../proto/tty" }
 proto-wire = { path = "../../proto/wire" }
 virtio-pci = { path = "../../lib/virtio-pci" }
 pci = { path = "../../lib/pci" }

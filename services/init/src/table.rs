@@ -239,6 +239,17 @@ pub const COMP_INJECTORS: &[&str] = &["focus-inject", "wm-inject", "lvgl-inject"
 /// compositor's CLONE), and `exec` moves the session as it is.
 pub const COMP_SCENES: &[&str] = &["comp-probe-s", "wfc-demo"];
 
+/// The mark of the terminal service's session that `client` gets by asking for `service`: the
+/// screen's service, a program of init's with no identity of the process service, may open the
+/// screen's terminal with it (`proto_tty::SCREEN`).
+pub fn screen_mark(client: &Record, service: &[u8]) -> Option<u64> {
+    (client.name == "screen"
+        && client.program == "screen"
+        && !client.is_posix()
+        && service == b"tty")
+        .then_some(proto_tty::SCREEN)
+}
+
 /// The mark of the compositor's session that `client` gets by asking for
 /// `service`: the scene's, the manager's, the input's, or none. A record of
 /// POSIX has the scene's mark by `COMP_SCENES` and the manager's by
@@ -5280,6 +5291,20 @@ mod tests {
         }
         assert_eq!(COMP_MANAGER_MARK & COMP_INPUT_MARK, 0);
         assert_eq!(COMP_SCENE_MARK & (COMP_MANAGER_MARK | COMP_INPUT_MARK), 0);
+    }
+
+    /// The terminal service's mark goes to the screen's service alone, and to its session with
+    /// that service alone.
+    #[test]
+    fn the_screen_mark_goes_to_the_screen_alone() {
+        let screen = &screen::SCREEN;
+        assert_eq!(screen_mark(screen, b"tty"), Some(proto_tty::SCREEN));
+        assert_eq!(screen_mark(screen, b"uart"), None);
+        for table in ALL_TABLES {
+            for record in table.iter().filter(|r| r.name != "screen") {
+                assert_eq!(screen_mark(record, b"tty"), None, "{}", record.name);
+            }
+        }
     }
 
     /// The scene's mark goes to the records `COMP_SCENES` names, by the name of
