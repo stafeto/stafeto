@@ -1894,8 +1894,8 @@ static timer_t notice_timer;
  * clock in a pass later than the one that made the notice between them, which
  * found the second one ended. The row keeps one such reading: the last whose two
  * bounds are within 50 ms, or else the narrowest. */
-static long long notice_ends[2], notice_floor, notice_ceiling;
-static int notice_sum;
+static long long notice_ends[2], notice_floor, notice_ceiling, notice_begin;
+static int notice_sum, notice_disarmed;
 static void overrun_notice(union sigval value) {
     (void)value;
     long long begun = now_ns();
@@ -1913,9 +1913,18 @@ static void overrun_notice(union sigval value) {
         notice_floor = floor;
         notice_ceiling = begun;
     }
+    int stop = notice_count >= 15 && begun - notice_begin >= 400000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     sleep_ms(10);
+    if (stop) {
+        /* No other notice is alive: every one that was given has read its
+         * overrun. */
+        struct itimerspec off;
+        memset(&off, 0, sizeof off);
+        CHECK(timer_settime(notice_timer, 0, &off, NULL) == 0);
+    }
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_disarmed |= stop;
     notice_ends[0] = notice_ends[1];
     notice_ends[1] = now_ns();
     notice_running = 0;
@@ -1936,6 +1945,9 @@ static void refused_notice_is_counted(void) {
     memset(&event, 0, sizeof event);
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = after_refusal_notice;
+    /* No thread of an earlier step is still being started: it would take the
+     * refusal. */
+    settled_places();
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &refused_timer) == 0);
     /* The timer's own thread exists by now: the next start is the notice's. */
     relibc_threads_fail_next_start();
@@ -1969,7 +1981,10 @@ static void a_one_shot_armed_from_its_notice_fires(void) {
     rearm_calls = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &rearm_timer) == 0);
     CHECK(timer_settime(rearm_timer, 0, &once, NULL) == 0);
-    for (int i = 0; i < 500 && rearm_calls < 10; i++) sleep_ms(10);
+    for (int i = 0; i < 6000 && rearm_calls < 10; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
     if (rearm_calls != 10) FAIL("a one-shot timer armed from its notice called it %d times of 10", rearm_calls);
     CHECK(timer_delete(rearm_timer) == 0);
     sleep_ms(30);
@@ -1979,8 +1994,10 @@ static void a_one_shot_armed_from_its_notice_fires(void) {
 /* The thread of a one-shot timer's only notice is refused: the timer asks
  * again and the function is called. */
 static volatile int single_calls;
+static long long single_called;
 static void single_notice(union sigval value) {
     (void)value;
+    single_called = now_ns();
     single_calls++;
 }
 static void a_refused_one_shot_notice_is_given_later(void) {
@@ -1991,13 +2008,21 @@ static void a_refused_one_shot_notice_is_given_later(void) {
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = single_notice;
     single_calls = 0;
+    settled_places();
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
     /* The timer's own thread exists by now: the next start is the notice's. */
     relibc_threads_fail_next_start();
+    long long begin = now_ns();
     CHECK(timer_settime(timer, 0, &once, NULL) == 0);
-    for (int i = 0; i < 500 && single_calls < 1; i++) sleep_ms(10);
+    for (int i = 0; i < 6000 && single_calls < 1; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
     sleep_ms(50);
     if (single_calls != 1) FAIL("a one-shot timer whose notice thread was refused called it %d times of 1", single_calls);
+    /* Refused at 20 ms or later and asked again 10 ms after that. */
+    if (single_called - begin < 30000000)
+        FAIL("a refused notice was asked for again after %lld us", (single_called - begin) / 1000 - 20000);
     CHECK(timer_delete(timer) == 0);
     sleep_ms(30);
     printf("relibc-threads: a refused one-shot notice is given later ok\n");
@@ -2005,7 +2030,7 @@ static void a_refused_one_shot_notice_is_given_later(void) {
 
 /* Expiries that wait for the running notice end with the disarming. */
 static timer_t disarmed_timer;
-static volatile int disarmed_calls;
+static volatile int disarmed_calls, disarmed_done;
 static void disarming_notice(union sigval value) {
     (void)value;
     struct itimerspec off;
@@ -2014,6 +2039,7 @@ static void disarming_notice(union sigval value) {
     /* Expiries come and wait meanwhile. */
     sleep_ms(30);
     CHECK(timer_settime(disarmed_timer, 0, &off, NULL) == 0);
+    disarmed_done = 1;
 }
 static void a_disarmed_timer_gives_no_waiting_notice(void) {
     struct sigevent event;
@@ -2021,10 +2047,14 @@ static void a_disarmed_timer_gives_no_waiting_notice(void) {
     memset(&event, 0, sizeof event);
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = disarming_notice;
-    disarmed_calls = 0;
+    disarmed_calls = disarmed_done = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &disarmed_timer) == 0);
     CHECK(timer_settime(disarmed_timer, 0, &every, NULL) == 0);
-    for (int i = 0; i < 500 && disarmed_calls < 1; i++) sleep_ms(10);
+    for (int i = 0; i < 6000 && !disarmed_done; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    CHECK(disarmed_done);
     sleep_ms(200);
     if (disarmed_calls != 1) FAIL("a timer disarmed by its notice called it %d times of 1", disarmed_calls);
     CHECK(timer_delete(disarmed_timer) == 0);
@@ -2041,22 +2071,25 @@ static void one_notice_at_a_time(void) {
     event.sigev_notify_function = overrun_notice;
     notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
     notice_ends[0] = notice_ends[1] = notice_floor = notice_ceiling = 0;
-    notice_sum = 0;
+    notice_sum = notice_disarmed = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
     /* The timer is armed at some time between the two readings. */
     long long begin = now_ns();
+    notice_begin = begin;
     CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
     long long armed = now_ns();
-    /* 400 ms, and longer on a host that gives the guest little time: the count of notices is
-     * reached on every sound system, and the sum below holds for any length. */
-    sleep_ms(400);
-    for (int i = 0; i < 460; i++) {
+    /* The notice that is the 15th or later, 400 ms or more after the arming,
+     * disarms the timer: the count is reached on every sound system, and the
+     * sum below holds for any length. */
+    for (int i = 0; i < 6000; i++) {
         CHECK(pthread_mutex_lock(&notice_mutex) == 0);
-        int enough = notice_count >= 15;
+        int done = notice_disarmed;
         CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
-        if (enough) break;
+        if (done) break;
+        stage_round++;
         sleep_ms(10);
     }
+    CHECK(notice_disarmed);
     CHECK(timer_delete(notice_timer) == 0);
     sleep_ms(30);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);

@@ -283,8 +283,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # A refused notice thread of a SIGEV_THREAD timer leaves its expiries to the next notice (#1623);
 # tagged pin-a779fdc7.
 # The helper of such a timer gives a waiting notice when the running one ends and asks again for a
-# refused one of a timer that fires once (#1623); tagged pin-2e620bd0.
-COMMIT = "2e620bd0424c46e0e78de222755498a16f1d0528"
+# refused one of a timer that fires once (#1623); tagged pin-fd3de07b.
+COMMIT = "fd3de07b41729227fa8358ee63e397d65a7fe976"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
