@@ -149,7 +149,7 @@ fn off_powers_off(variant: Option<Variant>) -> Result<(), String> {
     // ends the run.
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let again = run
-        .expect_times(qemu::SYSTEM_OFF_LINE, 2, BOOT_TIMEOUT)
+        .expect_times(qemu::OFF_RESETS_LINE, 2, BOOT_TIMEOUT)
         .is_ok();
     let o = if again {
         run.stop()
