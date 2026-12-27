@@ -399,6 +399,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: the same card was taken for another",
     ),
     (
+        "sdhci/break-clock-at-once",
+        "tests::the_first_command_after_the_fast_clock_waits_for_the_card",
+        "a command before the card's clock was ready",
+    ),
+    (
+        "sdhci/break-clock-at-once",
+        "tests::the_first_command_after_a_lower_clock_waits_for_the_card",
+        "a command before the card's clock was ready",
+    ),
+    (
         "sdhci/break-crc-kept-fast",
         "tests::data_errors_in_three_requests_lower_the_clock",
         "assertion `left == right` failed: the clock was not lowered",

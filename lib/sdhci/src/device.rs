@@ -104,6 +104,10 @@ const SPIN_NS: u64 = 10 * US;
 const BUSY_PAUSE_NS: u64 = 100 * US;
 /// Supply ramp and the 74 clocks before CMD0.
 const POWER_NS: u64 = 2 * MS;
+/// From the enabling of the card's clock to the first command. A command sent right after it
+/// reaches the card garbled: measured on a Raspberry Pi 5 (stafeto#1616), 574 ns fail and 1 ms
+/// holds. CLK_STABLE says nothing about it.
+const CARD_CLOCK_NS: u64 = MS;
 /// Two starts of the card inside this time, and no third.
 const WINDOW_NS: u64 = 60 * SEC;
 
@@ -410,10 +414,9 @@ struct Diag {
     /// From CLK_SD to the first command after it, of the last change of the clock.
     gap_ns: u64,
     settled: bool,
-    /// The starts of an experiment differ by these two (`set_experiment`), and a quiet one tells
-    /// nothing when it succeeds.
-    pause_after_clock: bool,
-    mode_with_clock_off: bool,
+    /// The control of an experiment leaves out the pause after the card's clock is enabled
+    /// (`set_experiment`), and a quiet start tells nothing when it succeeds.
+    no_pause: bool,
     quiet: bool,
 }
 
@@ -827,10 +830,6 @@ impl<P: Platform> Sd<P> {
 
     fn fast_clock(&mut self) {
         let signal_18 = self.signal_18();
-        #[cfg(feature = "diagnose")]
-        if self.diag.mode_with_clock_off {
-            self.p.write32(CLOCK, self.clock & !CLK_SD);
-        }
         if self.found.high_speed {
             self.p.write32(HOST, self.p.read32(HOST) | HC_HIGH_SPEED);
             if signal_18 {
@@ -847,12 +846,12 @@ impl<P: Platform> Sd<P> {
         self.set_clock(hz.min(self.limit_hz));
     }
 
-    /// The changes under test for the start that follows: a pause of 1 ms after CLK_SD is set, and
-    /// the clock stopped while the speed mode changes. A start that succeeds then says nothing.
+    /// Makes the start that follows one of an experiment: with `no_pause` it sends the first
+    /// command as soon as the card's clock is enabled, as the driver did before the pause. A start
+    /// that succeeds then says nothing.
     #[cfg(feature = "diagnose")]
-    pub fn set_experiment(&mut self, pause_after_clock: bool, mode_with_clock_off: bool) {
-        self.diag.pause_after_clock = pause_after_clock;
-        self.diag.mode_with_clock_off = mode_with_clock_off;
+    pub fn set_experiment(&mut self, no_pause: bool) {
+        self.diag.no_pause = no_pause;
         self.diag.quiet = true;
     }
 
@@ -1721,12 +1720,17 @@ impl<P: Platform> Sd<P> {
                     #[cfg(feature = "diagnose")]
                     {
                         self.diag.clock_on_at = self.p.now_ns();
-                        if self.diag.pause_after_clock {
-                            self.pause(1_000 * US);
-                            return None;
-                        }
                     }
-                    Ok([0; 4])
+                    #[cfg(feature = "diagnose")]
+                    let at_once = self.diag.no_pause;
+                    #[cfg(not(feature = "diagnose"))]
+                    let at_once = false;
+                    if at_once || cfg!(feature = "break-clock-at-once") {
+                        Ok([0; 4])
+                    } else {
+                        self.pause(CARD_CLOCK_NS);
+                        return None;
+                    }
                 } else if self.expired(deadline) {
                     Err(Fault::ClockStuck)
                 } else {

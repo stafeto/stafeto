@@ -74,6 +74,8 @@ break-late-clean = []
 break-no-dat-reset = []
 # A write is answered while the card still programs.
 break-program-unwaited = []
+# The first command goes right after the card's clock is enabled.
+break-clock-at-once = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

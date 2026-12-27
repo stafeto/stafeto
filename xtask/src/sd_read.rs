@@ -302,14 +302,9 @@ pub fn starts() -> Result<(), String> {
     if card.whole()? != before {
         return Err("the card changed".into());
     }
-    // The first start of all has no read abandoned before it.
-    for (variant, of, apart) in [
-        ("A", 19, 1),
-        ("A0", 20, 0),
-        ("B", 20, 0),
-        ("C", 20, 0),
-        ("D", 20, 0),
-    ] {
+    // The first start of all has no read abandoned before it. QEMU's card takes a command at
+    // once, so the control succeeds here too.
+    for (variant, of, apart) in [("F", 19, 1), ("N", 20, 0)] {
         for wanted in [
             format!("sd-diag: starts done: variant {variant}: 0 failed of {of}"),
             format!("sd-diag: starts done: variant {variant}: apart 0 failed of {apart};"),
@@ -319,6 +314,6 @@ pub fn starts() -> Result<(), String> {
             }
         }
     }
-    println!("sd-starts-probe: 100 starts in five variants succeed, the card is as it was: ok");
+    println!("sd-starts-probe: 40 starts in two variants succeed, the card is as it was: ok");
     Ok(())
 }
