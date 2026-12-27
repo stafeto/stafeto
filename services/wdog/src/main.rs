@@ -479,12 +479,13 @@ extern "C" fn poller(parent: u64) -> ! {
             "power: the look thread has used {} bytes",
             POLL_STACK.used()
         );
-        // The step lent the level: back to the base one now that a look is finished.
-        if LENT.load(Ordering::Relaxed) {
-            if poller_to(POLL_LEVEL) {
-                LENT.store(false, Ordering::Relaxed);
-            } else if !STUCK.swap(true, Ordering::Relaxed) {
-                // It stays at the service's level and the next look tries again.
+        // The step lent the level: back to the base one now that a look is finished. The loan is
+        // cleared first: a busy program on this CPU preempts the thread at the lowering, and the
+        // step has to see that it may lend again.
+        if LENT.swap(false, Ordering::Relaxed) && !poller_to(POLL_LEVEL) {
+            // It stays at the service's level and the next look tries again.
+            LENT.store(true, Ordering::Relaxed);
+            if !STUCK.swap(true, Ordering::Relaxed) {
                 rt::println!("power: the look thread did not go back to its level");
             }
         }
