@@ -51,11 +51,24 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
 // layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
 // stack is 80 KiB. What grows with the records and is used by the main thread alone lies in
-// statics (the counts of the overruns, the stamps of the boot timeline). Twelve names in each
-// giver (the windows of MSI-X) add 1 088 bytes: the largest build, `aws-otel` with 18 records, is
-// 29 544 bytes. The limit is 29 KiB, which allows 152 more and
-// leaves 22 KiB for the frames.
-const _: () = assert!(core::mem::size_of::<serve::Init>() <= 29 * 1024);
+// statics (serve::Room: the counts of the overruns, the stamps of the boot timeline, the
+// programs of the records, the note of a first miss). The largest build, `aws-otel` with 18
+// records, is 26 928 bytes, most of it the entries of the records (1 456 bytes each).
+//
+// The bound stands for the stack: two copies are 58 KiB of the 80 KiB at the bound and leave
+// 22 KiB for the frames. `cargo xtask image-variants` prints the size in each variant.
+const INIT_BOUND: usize = 29 * 1024;
+const _: () = assert!(core::mem::size_of::<serve::Init>() <= INIT_BOUND);
+
+// The size and the bound as absolute symbols of the program, which take no room in it:
+// `cargo xtask image-variants` reads them.
+core::arch::global_asm!(
+    ".globl stafeto_init_struct_size, stafeto_init_struct_bound",
+    ".set stafeto_init_struct_size, {size}",
+    ".set stafeto_init_struct_bound, {bound}",
+    size = const core::mem::size_of::<serve::Init>(),
+    bound = const INIT_BOUND,
+);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the
 /// programs it loads are read from there.
