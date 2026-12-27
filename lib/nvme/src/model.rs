@@ -177,6 +177,7 @@ pub struct Inner {
     pub reg_log: Vec<(u32, u32)>,
     /// The register accesses (reads and writes) so far.
     pub reg_accesses: u64,
+    pub reg_reads: u64,
     /// The times CC.EN fell.
     pub controller_resets: u32,
     /// The transfers the controller made to or from the host's memory for
@@ -225,6 +226,7 @@ impl Model {
             commands: Vec::new(),
             reg_log: Vec::new(),
             reg_accesses: 0,
+            reg_reads: 0,
             controller_resets: 0,
             dma_count: 0,
             flush_commands: 0,
@@ -294,6 +296,10 @@ impl Model {
 
     pub fn reg_accesses(&self) -> u64 {
         self.0.borrow().reg_accesses
+    }
+
+    pub fn reg_reads(&self) -> u64 {
+        self.0.borrow().reg_reads
     }
 
     pub fn controller_resets(&self) -> u32 {
@@ -968,6 +974,7 @@ impl Platform for Model {
         let mut m = self.0.borrow_mut();
         m.tick();
         m.reg_accesses += 1;
+        m.reg_reads += 1;
         m.read_reg(offset)
     }
 

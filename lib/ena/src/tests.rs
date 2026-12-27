@@ -1091,6 +1091,8 @@ mod data {
     fn frames_go_out_whole_and_their_buffers_come_back_through_two_wraps() {
         let mut r = rig();
         let mut io = r.up();
+        // A read of a register waits for the device (`ldar`, stafeto#1627): the packet path has none.
+        let reads = r.model.0.borrow().reg_reads;
         let mut sent = 0;
         while sent < 600u32 {
             let n = 256 + (sent % 200) as u16;
@@ -1105,6 +1107,7 @@ mod data {
             sent += 1;
         }
         assert_eq!(r.model.sent_frames().len(), 600);
+        assert_eq!(r.model.0.borrow().reg_reads, reads);
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
@@ -1135,6 +1138,7 @@ mod data {
         }
         io.rx_bell();
         r.model.set_sum_checked(true);
+        let reads = r.model.0.borrow().reg_reads;
         // 1 piece, 2, 3, and the longest frame of the jumbo wire (5 pieces), twice round the queue.
         for (round, len) in [60usize, 2036, 2037, 5000, 9015, 4072, 4073]
             .into_iter()
@@ -1157,6 +1161,7 @@ mod data {
             }
             io.rx_bell();
         }
+        assert_eq!(r.model.0.borrow().reg_reads, reads);
         assert_eq!(r.model.violations(), Vec::<String>::new());
         assert_eq!(r.model.rx_dropped(), 0);
     }

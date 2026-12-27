@@ -693,6 +693,12 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    <ami> --no-data-volume --end "<line>"` once too: the image then comes up with no data disk
    (`datafs: no disk`). Without `--try` the instance is terminated at the end of the command
    (`--stop` stops it and keeps its volume); a `--try` instance has a termination schedule at `expires`. Confirm termination with `sweep`.
+
+   For 0.12.0 run the boot check on two generations of processor, since 0.12.0 is the first release
+   whose programs read device registers with `ldar` (stafeto#1627): Graviton2 (`--type t4g.small`)
+   and Graviton3 (`--type c7g.2xlarge`). On each the image boots, the network and the disks work
+   (the steps above), and the console has no data abort of a driver and no kernel panic. Keep both
+   consoles with the release report.
 5. **Outgoing connections (manual in the sense that the operator reads the table).**
    `cargo xtask aws outbound-check --ami <ami> --session <S>` boots the image as a try-out (t4g.small,
    IMDSv2, no instance role), logs in over SSH and, after the boot, after a reboot and after a stop and a start, runs on the guest:
