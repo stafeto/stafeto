@@ -79,6 +79,7 @@ command switch-response two
 command wake-latency
 command wgd-flood
 feature netd/break-demand-ring-small
+command sd-starts-probe
 
 [hardware] it needs HVF, VZ or a Raspberry Pi, which no runner of a request has
 command clock-vz
