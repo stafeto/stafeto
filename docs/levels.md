@@ -62,6 +62,7 @@ The columns:
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
+| `usb-input` | 34 | 34 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/usb.rs |
 | `display` | 33 | 33 | - | - | - | - | - | fixed | services/init/src/table/gpu.rs |
 | `compositor` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/comp.rs |
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |

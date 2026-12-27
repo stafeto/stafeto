@@ -239,6 +239,7 @@ mod switch_response;
 mod switch_stamps;
 mod symbolize;
 mod untag;
+mod usb_input_probe;
 mod users;
 mod vi_dialog;
 mod vpn_boot_data;
@@ -4981,6 +4982,8 @@ fn main() {
         }
         Some("fstack-probe") => fstack_probe::command(&args[1..]),
         Some("fast-probe") => fast_probe::command(&args[1..]),
+        Some("usb-input-probe") => usb_input_probe::probe(),
+        Some("usb-input-breaks") => usb_input_probe::breaks(),
         Some("input-probe") => match args.get(1).map(String::as_str) {
             None => input_probe::probe(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {

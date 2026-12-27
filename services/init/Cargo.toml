@@ -311,6 +311,14 @@ table-gpu = []
 table-comp = []
 # The probe of focus and composition of two clients (xtask focus-probe).
 table-focus = []
+# The input service over USB and its probe (xtask usb-input-probe).
+table-usb-input = []
+# The same with the compositor and a client that holds a key.
+table-usb-compositor = []
+# Init stops neither controller of the input service before its memory goes.
+break-usb-no-stop = []
+# Init stops the first controller alone.
+break-usb-second-not-stopped = []
 # The probe of the window manager with a keyboard, a client of the first
 # revision and a native client (xtask focus-probe, its second image).
 table-focus-wm = []

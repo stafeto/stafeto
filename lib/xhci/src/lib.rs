@@ -55,6 +55,14 @@ pub trait Hw {
     fn mem_read(&self, at: u32) -> u32;
     fn mem_write(&mut self, at: u32, value: u32);
     fn barrier(&mut self, barrier: Barrier);
+    /// Zeroes `len` bytes of the object from `at`, both multiples of 4. A
+    /// caller with a faster way than a word at a time overrides it: rings and
+    /// contexts are pages, and a step of the driver has a bound.
+    fn clear(&mut self, at: u32, len: u32) {
+        for word in 0..len / 4 {
+            self.mem_write(at + word * 4, 0);
+        }
+    }
     /// The address the controller uses for byte `at` of the object.
     fn address(&self, at: u32) -> u64;
 }

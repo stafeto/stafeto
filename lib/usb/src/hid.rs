@@ -155,6 +155,19 @@ impl Held {
         })
     }
 
+    /// The keys any of `parts` holds, taken as the report of one device: two
+    /// keyboards that hold one key press it once, and it is released when the
+    /// last of them lets go.
+    pub fn merge<'a>(&mut self, parts: impl IntoIterator<Item = &'a Held>) {
+        let mut next = Set::default();
+        for part in parts {
+            for (word, more) in next.0.iter_mut().zip(part.reported.0) {
+                *word |= more;
+            }
+        }
+        self.report(next);
+    }
+
     /// The device is gone or reset: nothing is down.
     pub fn release_all(&mut self) {
         self.report(Set::default());

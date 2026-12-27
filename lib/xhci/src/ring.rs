@@ -23,9 +23,7 @@ pub struct Ring {
 impl Ring {
     /// An empty ring: zeros, the producer's cycle 1.
     pub fn new<H: Hw>(hw: &mut H, base: u32, len: u32) -> Ring {
-        for word in 0..len * 4 {
-            hw.mem_write(base + word * 4, 0);
-        }
+        hw.clear(base, len * 16);
         Ring {
             base,
             len,
@@ -90,9 +88,7 @@ pub struct Events {
 
 impl Events {
     pub fn new<H: Hw>(hw: &mut H, base: u32, len: u32) -> Events {
-        for word in 0..len * 4 {
-            hw.mem_write(base + word * 4, 0);
-        }
+        hw.clear(base, len * 16);
         Events {
             base,
             len,

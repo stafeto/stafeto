@@ -173,6 +173,7 @@ fn main(_: u64) -> u64 {
         b"j" => probe.wm_input(),
         b"t" => probe.top_client(),
         b"w" => probe.top_manager(),
+        b"h" => probe.holder(),
         _ => Err("an unknown role"),
     };
     match result {
@@ -715,6 +716,44 @@ impl Probe<'_> {
                 self.sleep(RETRY_NS);
             }
         }
+    }
+
+    /// The holder of a key (`table-usb-compositor`): a window that has the
+    /// focus, hears a key go down and must hear it released when the input
+    /// service ends.
+    fn holder(self) -> Result<(), &'static str> {
+        let display = self.display()?;
+        self.describe_when_ready(&display)?;
+        let (window, _) = self
+            .create_as(&display, A, FORMAT_XRGB8888)
+            .map_err(say("WINDOW_CREATE"))?;
+        let stride = A.w * 4;
+        let (objects, at) = self.buffers(1, u64::from(stride) * u64::from(A.h))?;
+        self.attach_as(&window, stride, &objects[..1], FORMAT_XRGB8888)
+            .map_err(say("ATTACH"))?;
+        for y in 0..A.h {
+            for x in 0..A.w {
+                // SAFETY: `buffers` mapped this object for writing at this
+                // address; the probe is the only user, in one thread.
+                unsafe {
+                    (at[0] as *mut u32)
+                        .add((y * A.w + x) as usize)
+                        .write(a_point(x, y))
+                };
+            }
+        }
+        self.post(&window, 0, &[]).map_err(say("POST"))?;
+        self.watch(&window, |e| Ok(e.kind == FOCUS_IN))?;
+        rt::println!("focus-probe: h holds the focus");
+        self.watch(&window, |e| {
+            Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 1))
+        })?;
+        rt::println!("focus-probe: h key down");
+        self.watch(&window, |e| {
+            Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 0))
+        })?;
+        rt::println!("focus-probe: h key up");
+        Ok(())
     }
 
     /// A client: a window, its picture, and the list of its events.

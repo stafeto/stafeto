@@ -435,17 +435,13 @@ impl Host {
             ..
         } = self.caps;
         let interrupter = runtime;
-        for word in 0..PAGE / 4 {
-            hw.mem_write(word * 4, 0);
-        }
+        hw.clear(0, PAGE);
         self.commands = Ring::new(hw, COMMANDS, COMMAND_TRBS);
         self.aborted = false;
         self.events = Events::new(hw, EVENTS, EVENT_TRBS);
         if scratchpads > 0 {
             for n in 0..scratchpads {
-                for word in 0..PAGE / 4 {
-                    hw.mem_write(scratchpad(n) + word * 4, 0);
-                }
+                hw.clear(scratchpad(n), PAGE);
                 let page = hw.address(scratchpad(n));
                 write64(hw, SCRATCH_ARRAY + n * 8, page);
             }

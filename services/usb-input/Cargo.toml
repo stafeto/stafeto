@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "usb-input"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The input service over USB: keyboards and mice of the HID boot protocol behind xHCI controllers, one session of focus"
+
+# What the service decides, apart from the controllers and the calls: tested on
+# the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "usb-input"
+test = false
+bench = false
+
+[features]
+# `steps`: each new longest step of the loop goes to the console (rt's
+# feature step-stats), for the measurement under -icount.
+steps = ["rt/step-stats"]
+# `crash`: the key F12 ends the process, for the probe's kills.
+crash = []
+# The deliberate breaks of the probe and of the host tests
+# (`cargo xtask usb-input-breaks`).
+break-usb-irq-not-acked = []
+break-usb-no-timer = []
+break-usb-gone-kept = []
+break-usb-note-unlimited = []
+
+[dependencies]
+input-focus = { path = "../../lib/input-focus" }
+proto-init = { path = "../../proto/init" }
+proto-input = { path = "../../proto/input" }
+proto-wire = { path = "../../proto/wire" }
+usb = { path = "../../lib/usb" }
+xhci = { path = "../../lib/xhci" }
+
+# The program alone runs on stafeto: the host tests of the library build
+# without rt.
+[target.'cfg(target_os = "none")'.dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }

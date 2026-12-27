@@ -631,6 +631,17 @@ pub const INPUT: Row = row(
     How::Fixed,
     "services/init/src/table/input.rs",
 );
+/// The input service over USB (`services/usb-input`), with a budget: a
+/// controller and its devices decide how often it works.
+pub const USB_INPUT: Row = row(
+    "usb-input",
+    34,
+    34,
+    0,
+    budget(0, 100, T10, SERVICE_LOW),
+    How::Fixed,
+    "services/init/src/table/usb.rs",
+);
 /// The driver of the display.
 pub const DISPLAY: Row = row(
     "display",
@@ -702,6 +713,7 @@ pub const TABLE: &[Row] = &[
     POWER_POLL,
     BLK,
     NVME,
+    USB_INPUT,
     RNG,
     NETD_SWITCH,
     NETD_STACK0,

@@ -1462,9 +1462,7 @@ impl Host {
             };
             (hub.route.child(at.port)?, translator)
         };
-        for word in 0..CONTEXT_LEN / 4 {
-            hw.mem_write(device(place) + word * 4, 0);
-        }
+        hw.clear(device(place), CONTEXT_LEN);
         let slot = &mut self.slots[place];
         *slot = Default::default();
         slot.state = SlotState::Used;
@@ -1486,9 +1484,7 @@ impl Host {
     /// control endpoint (bit 1) and the interrupt endpoints.
     fn input_context<H: Hw>(&mut self, hw: &mut H, place: usize, add: u32, packet0: u16) {
         let size = self.context_size();
-        for word in 0..INPUT_LEN / 4 {
-            hw.mem_write(INPUT + word * 4, 0);
-        }
+        hw.clear(INPUT, INPUT_LEN);
         let slot = &self.slots[place];
         let mut set = |context: u32, word: u32, value: u32| {
             hw.mem_write(INPUT + context * size + word * 4, value);
