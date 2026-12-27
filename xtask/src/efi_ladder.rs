@@ -89,8 +89,8 @@ fn expected() -> Vec<String> {
         mode(5, "normal"),
     ]);
     lines.extend((6..=8).map(|n| mode(n, "safe")));
-    for n in 9..=10 {
-        lines.extend([waits(n, 4), mode(n, "console")]);
+    for (n, what) in [(9, "console"), (10, "safe")] {
+        lines.extend([waits(n, 4), mode(n, what)]);
     }
     lines
 }
@@ -104,7 +104,9 @@ fn climb() -> Result<(), String> {
             "efi-ladder: the starts said {got:#?}, expected {want:#?}"
         ));
     }
-    println!("efi-ladder: ten resets in a row climb the ladder: pauses, safe mode, console");
+    println!(
+        "efi-ladder: ten resets in a row climb the ladder: pauses, safe mode, console in turn"
+    );
     // Another process of QEMU with the variables of the first: the count goes on.
     let kept = crate::target_dir().join("efi-vars-ladder-kept.fd");
     std::fs::copy(vars_path(), &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
@@ -112,7 +114,7 @@ fn climb() -> Result<(), String> {
     let at_once = got.iter().find(|l| l.contains("mode")).cloned();
     let goes_on = got
         .iter()
-        .any(|l| l == "start 11 in a row, mode console" || l == "start 12 in a row, mode console");
+        .any(|l| l == "start 11 in a row, mode console" || l == "start 12 in a row, mode safe");
     if !goes_on {
         return Err(format!(
             "efi-ladder: the count did not go on in a new QEMU: {at_once:?}"
@@ -154,7 +156,12 @@ fn full_store() -> Result<(), String> {
 }
 
 /// The breaks of the ladder's order and clock, each caught by a host test of `boot_ladder`.
-const HOST_BREAKS: [(&str, &str, &str); 3] = [
+const HOST_BREAKS: [(&str, &str, &str); 4] = [
+    (
+        "break-no-turns",
+        "tests::a_system_that_never_lasts_climbs_the_ladder",
+        "assertion",
+    ),
     (
         "break-standing-clock",
         "tests::a_clock_that_does_not_move_never_reaches_the_safe_mode",

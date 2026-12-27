@@ -5,7 +5,9 @@
 //! start and its time in a variable of the firmware. A start more than `WINDOW_S` after the one
 //! before it is number 1 again; each start sooner than that adds one. From the fourth start on
 //! the loader pauses, and from the sixth it asks the system for less: first the safe mode with
-//! the network, then the console alone. The loader writes the mode into the file `boot-mode` of
+//! the network, then from the ninth the console alone and the safe mode in turn, so that a
+//! restart from outside (an alarm, the API) out of the console alone brings the network back.
+//! The loader writes the mode into the file `boot-mode` of
 //! the boot image, where init reads it.
 //!
 //! Where the store or the clock fails, the start is a normal one: a ladder that cannot count
@@ -16,8 +18,8 @@
 /// A start that comes later than this after the one before is number 1 again.
 pub const WINDOW_S: u64 = if cfg!(feature = "short") { 45 } else { 600 };
 
-/// The pauses: before the fourth start, before the fifth, and before each start of the console
-/// alone. All are well inside the 5 minutes of the firmware's watchdog timer.
+/// The pauses: before the fourth start, before the fifth, and before each start from the ninth
+/// on. All are well inside the 5 minutes of the firmware's watchdog timer.
 const PAUSE_FOURTH_S: u64 = if cfg!(feature = "short") { 2 } else { 30 };
 const PAUSE_FIFTH_S: u64 = if cfg!(feature = "short") { 3 } else { 60 };
 const PAUSE_LAST_S: u64 = if cfg!(feature = "short") { 4 } else { 120 };
@@ -52,6 +54,9 @@ pub fn step(count: u32, vpn: bool) -> (u64, Mode) {
         5 => (PAUSE_FIFTH_S, Mode::Normal),
         _ if vpn => (PAUSE_LAST_S, Mode::Normal),
         6..=8 => (0, Mode::Safe),
+        _ if count.is_multiple_of(2) && !cfg!(feature = "break-no-turns") => {
+            (PAUSE_LAST_S, Mode::Safe)
+        }
         _ => (PAUSE_LAST_S, Mode::Console),
     }
 }

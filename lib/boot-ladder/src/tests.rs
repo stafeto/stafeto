@@ -100,7 +100,7 @@ fn a_system_that_never_lasts_climbs_the_ladder() {
             (7, Safe),
             (8, Safe),
             (9, Console),
-            (10, Console),
+            (10, Safe),
             (11, Console),
         ]
     );

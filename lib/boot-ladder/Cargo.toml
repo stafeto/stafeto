@@ -26,3 +26,5 @@ break-time-first = []
 break-backwards = []
 # A clock that stands still is believed.
 break-standing-clock = []
+# The console alone at every start from the ninth on.
+break-no-turns = []

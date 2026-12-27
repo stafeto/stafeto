@@ -155,11 +155,12 @@ The EFI loader (EC2 and every other machine it boots) counts the starts that did
 | 4 | a normal start after 30 s |
 | 5 | a normal start after 60 s |
 | 6 to 8 | the loader asks for the safe mode |
-| 9 and on | each start after 120 s: the console and the shell, and the network with SSH after 11 minutes (init does not do this yet) |
+| 9, 11, ... | after 120 s, the loader asks for the console alone |
+| 10, 12, ... | after 120 s, the loader asks for the safe mode |
 
 The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. init does not read that file yet: every mode starts the whole system (stafeto#1536). The VPN image gets the count and the pauses alone: from the sixth start in a row on, its tunnel comes up 120 s later. It writes nothing to its disk; the count is the one thing its loader writes, and it lies in the store of the firmware.
 
-To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: from the ninth start in a row on, each start waits 120 s, and the network with SSH comes 11 minutes after the start (init does not do this yet).
+To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: the start after a ninth or later safe one asks for the console alone, which has no network. With the console alone, the system restarts by itself after 11 minutes, so that the next start is a normal one (init does not do this yet).
 
 A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
 
