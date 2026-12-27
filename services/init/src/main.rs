@@ -16,7 +16,11 @@
 #![no_std]
 #![no_main]
 
-#[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-worker-job"
+))]
 mod feed_probe;
 mod relay;
 mod serve;
@@ -197,7 +201,11 @@ fn main(_: u64) -> u64 {
     // The table is checked, and nothing runs yet: from here on a machine
     // whose init stops answering starts again.
     service.start_feed();
-    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    #[cfg(any(
+        feature = "wdog-load",
+        feature = "break-wdog-feed-thread",
+        feature = "wdog-starve-worker"
+    ))]
     service.start_feed_probe();
     service.start(&channel, &order);
     #[cfg(feature = "steps")]

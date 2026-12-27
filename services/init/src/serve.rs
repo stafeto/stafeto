@@ -518,6 +518,8 @@ struct Feed {
     /// The feeds since every service started, which the probe of a hang counts; the probe of
     /// a feed that stops sets it at its last feed.
     ticks_up: u32,
+    /// The watch over the worker's job (init::feed).
+    worker: feed::WorkerWatch,
 }
 
 /// The schedule of the boot data exchange (`init::bootdata`), the label of its timer, the timer
@@ -647,6 +649,7 @@ impl Init {
             timer,
             _view: view,
             ticks_up: 0,
+            worker: feed::WorkerWatch::new(),
         });
         if self.arm_watchdog() == Some(false) {
             println!("init: the kernel armed no watchdog");
@@ -654,7 +657,11 @@ impl Init {
     }
 
     /// Starts the thread of a probe of the feed (crate::feed_probe).
-    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    #[cfg(any(
+        feature = "wdog-load",
+        feature = "break-wdog-feed-thread",
+        feature = "wdog-starve-worker"
+    ))]
     pub fn start_feed_probe(&self) {
         crate::feed_probe::start(&self.own, &self.resource);
     }
@@ -662,7 +669,7 @@ impl Init {
     /// Arms or feeds the watchdog and sets the timer of the next feed. Returns
     /// whether the kernel says it is armed, when the call succeeded.
     fn arm_watchdog(&mut self) -> Option<bool> {
-        let own = self.feed.as_ref()?;
+        self.feed.as_ref()?;
         let armed = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS));
         if let Err(e) = armed {
             println!("init: the watchdog is not fed: {e:?}");
@@ -672,10 +679,41 @@ impl Init {
         if cfg!(feature = "wdog-no-feed") && at < feed::LAST_FEED_AT_NS {
             next = next.min(feed::LAST_FEED_AT_NS);
         }
-        if let Err(e) = sys::timer_set(&own.timer, next) {
+        self.next_feed(next);
+        armed.ok()
+    }
+
+    /// Sets the timer of the next feed.
+    fn next_feed(&self, at: u64) {
+        let Some(own) = self.feed.as_ref() else {
+            return;
+        };
+        if let Err(e) = sys::timer_set(&own.timer, at) {
             println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
         }
-        armed.ok()
+    }
+
+    /// Whether the worker has waited in its job without running for so many feeds that this one
+    /// is withheld (init::feed::WorkerWatch); the first time it is, a line says so.
+    fn worker_stuck(&mut self) -> bool {
+        let look = self.worker.look();
+        let Some(own) = self.feed.as_mut() else {
+            return false;
+        };
+        let feeds = own.worker.look(look.map(|(look, _)| look));
+        if feeds < feed::STUCK_FEEDS || cfg!(feature = "break-wdog-hung-worker") {
+            return false;
+        }
+        if feeds == feed::STUCK_FEEDS
+            && let (Some(job), Some((_, state))) = (self.jobs.current(), look)
+        {
+            println!(
+                "init: the worker has not run in its job ({:?} of {}) for {feeds} feeds, {state:?}: the watchdog is not fed",
+                job.work,
+                table::table()[job.record].name
+            );
+        }
+        true
     }
 
     /// The timer of the feed expired.
@@ -709,6 +747,24 @@ impl Init {
                 let ms = now() / 1_000_000;
                 println!("init: the probe feeds the watchdog for the last time at {ms} ms");
             }
+        }
+        // The probes of the worker's watch give it their job once every service started.
+        if cfg!(feature = "wdog-worker-job")
+            && self.feed.as_mut().is_some_and(|f| {
+                f.ticks_up += u32::from(up);
+                f.ticks_up == 3
+            })
+        {
+            println!("init: the probe gives the worker its job");
+            self.push(Job {
+                work: Work::ShowLog,
+                record: 0,
+                ceiling: 0,
+            });
+        }
+        if self.worker_stuck() {
+            self.next_feed(now() + feed::INTERVAL_NS);
+            return;
         }
         self.arm_watchdog();
     }

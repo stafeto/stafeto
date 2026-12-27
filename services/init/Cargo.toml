@@ -118,6 +118,12 @@ wdog-short = ["watchdog"]
 wdog-load = ["wdog-short"]
 wdog-hold-stop = ["wdog-short"]
 wdog-hang-loop = ["wdog-short"]
+# The probes of the watch over the worker (stafeto#1537): the worker gets a job that waits for
+# ever, one that waits and runs in turn for 30 s, or one a thread above keeps off the CPU for 30 s.
+wdog-worker-job = ["wdog-short"]
+wdog-hang-worker = ["wdog-worker-job"]
+wdog-slow-worker = ["wdog-worker-job"]
+wdog-starve-worker = ["wdog-worker-job"]
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]
@@ -125,6 +131,10 @@ break-wdog-no-retry = []
 break-wdog-low-slot = ["wdog-load"]
 break-wdog-stop-unfed = ["wdog-hold-stop"]
 break-wdog-feed-thread = ["wdog-hang-loop"]
+break-wdog-hung-worker = ["wdog-hang-worker"]
+break-wdog-worker-ran = []
+break-wdog-worker-state = []
+break-wdog-worker-count = []
 break-wdog-arm-first = ["watchdog"]
 end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in

@@ -279,6 +279,54 @@ fn under_load(features: &[&'static str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The line of init when it withholds the feed over a stuck worker (services/init/src/serve.rs).
+const NOT_FED: &str = "the watchdog is not fed";
+/// The failure of a worker blocked for ever with no reset.
+const NO_FIRING_OVER_WORKER: &str = "the line of the watch over the worker";
+/// The end of the probe's job (services/init/src/feed_probe.rs): 30 s after its start.
+const JOB_ENDS: &str = "init: the probe's job ends";
+
+/// A worker blocked in a call for ever: init withholds the feed, and the machine starts again.
+fn hung_worker(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line("the first banner", qemu::is_banner, WITHIN)?;
+        run.expect_line(NO_FIRING_OVER_WORKER, |l| l.contains(NOT_FED), WITHIN)?;
+        run.expect_line("a firing", |l| l.contains(FIRED), WITHIN)?;
+        run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    run.stop();
+    driven?;
+    println!("watchdog: a worker blocked for ever ends in a reset");
+    Ok(())
+}
+
+/// The controls of the watch over the worker: a long job that waits and runs, and a worker kept
+/// off the CPU, on one CPU. The feed goes on and the job ends.
+fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-smp", "1"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = run
+        .expect_line("the end of the job", |l| l.contains(JOB_ENDS), WITHIN)
+        .map(drop);
+    let outcome = run.stop();
+    quiet_of_the_watchdog(&outcome.lines)?;
+    driven?;
+    println!("watchdog: no reset over a worker that goes on ({features:?})");
+    Ok(())
+}
+
 /// A stop of the system of 15 s, longer than the period: init feeds while it stops.
 fn long_stop(features: &[&'static str]) -> Result<(), String> {
     let programs = with_init(&POWER_BUTTON_PROGRAMS, features);
@@ -462,6 +510,9 @@ pub fn probes() -> Result<(), String> {
     under_load(&["wdog-load"])?;
     long_stop(&["wdog-hold-stop", "watchdog"])?;
     hung_loop(&["wdog-hang-loop"])?;
+    hung_worker(&["wdog-hang-worker"])?;
+    worker_goes_on(&["wdog-slow-worker"])?;
+    worker_goes_on(&["wdog-starve-worker"])?;
     feed_stops(&["wdog-no-feed", "wdog-short"], false)?;
     feed_stops(&["wdog-no-feed", "wdog-short"], true)?;
     refused_table(&["watchdog"])?;
@@ -524,6 +575,11 @@ pub fn init_breaks() -> Result<(), String> {
         hung_loop(&["wdog-hang-loop", "break-wdog-feed-thread"]),
     )?;
     caught_by(
+        "break-wdog-hung-worker",
+        &[NO_FIRING_OVER_WORKER],
+        hung_worker(&["break-wdog-hung-worker"]),
+    )?;
+    caught_by(
         "break-wdog-arm-first",
         &["a refused table boots again"],
         refused_table(&["break-wdog-arm-first"]),
@@ -546,8 +602,11 @@ pub fn init_breaks() -> Result<(), String> {
             "break-wdog-no-retry",
             "a_call_that_stored_nothing_is_made_again",
         ),
+        ("break-wdog-worker-ran", "a_worker_that_runs_is_not_stuck"),
+        ("break-wdog-worker-state", "a_starved_worker_is_not_stuck"),
+        ("break-wdog-worker-count", "two_jobs_are_not_taken_for_one"),
     ] {
-        let (package, filter) = if feature == "break-wdog-no-retry" {
+        let (package, filter) = if feature.starts_with("break-wdog-") {
             ("init", "feed")
         } else {
             ("kcore", "watchdog")

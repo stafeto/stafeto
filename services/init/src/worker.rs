@@ -22,7 +22,7 @@
 //! objects runs at the worker's level, below init (spec 7.7).
 
 use crate::serve::Instance;
-use abi::{Access, Error, Policy, Rights};
+use abi::{Access, Error, Policy, Rights, ThreadState};
 use bootimg::Program;
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
@@ -362,8 +362,25 @@ impl Worker {
             *CELL.gone.get() = gone;
         }
         BEGUN.store(false, Ordering::Relaxed);
+        JOBS_GIVEN.fetch_add(1, Ordering::Relaxed);
         CELL.state.store(GIVEN, Ordering::Release);
         sys::notify(&self.wake, 1)
+    }
+
+    /// The job the worker has begun and not done, as it is now: what the watch of the main loop
+    /// reads at each feed (init::feed::WorkerWatch).
+    pub fn look(&self) -> Option<(init::feed::Look, ThreadState)> {
+        if CELL.state.load(Ordering::Acquire) != GIVEN || !self.begun() {
+            return None;
+        }
+        let state = sys::thread_info(&self.thread).ok()?.state;
+        let ran = sys::thread_ran(&self.thread).ok()?;
+        let waits = matches!(
+            state,
+            ThreadState::Sending | ThreadState::AwaitingReply | ThreadState::Receiving
+        );
+        let job = JOBS_GIVEN.load(Ordering::Relaxed);
+        Some((init::feed::Look { job, ran, waits }, state))
     }
 
     /// Whether the worker took the job it was given and does it.
@@ -423,6 +440,9 @@ extern "C" fn work(_: u64) -> ! {
                 None
             }
             Order::ShowLog => {
+                #[cfg(feature = "wdog-worker-job")]
+                crate::feed_probe::worker_job();
+                #[cfg(not(feature = "wdog-worker-job"))]
                 show_log();
                 None
             }
