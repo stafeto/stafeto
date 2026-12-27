@@ -8168,10 +8168,11 @@ pub fn window_frames_never_go(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
-/// The report of an SError counts the device windows of the running process
-/// (spec 7.9, process::device_windows): none with a page of a memory
-/// object mapped, two with a window mapped twice besides, one after one
-/// of them went.
+/// The report of an SError names the device windows of the running process
+/// (spec 7.9, process::windows): none with a page of a memory object
+/// mapped, two with a window mapped twice besides, each with its address,
+/// its physical address, its length and its rights, one after one of them
+/// went.
 pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'static str> {
     with_caller(|c| {
         let (m, _) = make_memory(c, 1)?;
@@ -8183,6 +8184,15 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
             map_whole(c, th, w, 1, USER_VA + PAGE, Access::Read)?;
             map_whole(c, th, w, 1, USER_VA + 2 * PAGE, Access::ReadWrite)?;
             let two = process::device_windows(t);
+            let named = process::windows(t)
+                .filter(|w| {
+                    (w.va == (USER_VA + PAGE) as u64 || w.va == (USER_VA + 2 * PAGE) as u64)
+                        && w.pa == RTC
+                        && w.len == PAGE as u64
+                        && w.rights.contains(Rights::MAP_WRITE)
+                })
+                .count();
+            check(named == 2, "a window is not named as it is mapped")?;
             unmap_whole(c, th, 1, USER_VA + PAGE)?;
             Ok((none, two, process::device_windows(t)))
         })();
