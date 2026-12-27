@@ -2133,6 +2133,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::window_gate::check(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    steps.push(step(
+        "host",
+        "rp1-window-breaks",
+        &[],
+        super::rp1_window_breaks,
+    ));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
