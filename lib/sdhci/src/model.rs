@@ -103,6 +103,8 @@ pub struct Faults {
     pub program_fails: u32,
     /// A software reset never ends.
     pub reset_stuck: bool,
+    /// The card takes a command at once after its clock is enabled.
+    pub quick_clock: bool,
     /// The internal clock never becomes stable.
     pub clock_stuck: bool,
     /// ACMD41 stays busy for ever.
@@ -157,6 +159,8 @@ struct Card {
     errors: u32,
     ready_at: Option<u64>,
     busy_until: u64,
+    /// A command arrived garbled and was not carried out: the next status says so.
+    command_crc: bool,
 }
 
 impl Card {
@@ -174,6 +178,7 @@ impl Card {
             errors: 0,
             ready_at: None,
             busy_until: 0,
+            command_crc: false,
         }
     }
 
@@ -196,8 +201,9 @@ impl Card {
 
     fn status(&mut self) -> u32 {
         let ready = u32::from(self.state != PRG) << 8;
-        let status = self.errors | (self.state << 9) | ready;
+        let status = self.errors | (u32::from(self.command_crc) << 23) | (self.state << 9) | ready;
         self.errors = 0;
+        self.command_crc = false;
         status
     }
 }
@@ -251,6 +257,9 @@ struct State {
     unordered: bool,
     /// Until when the clock must run, after the data of CMD6.
     clocks_owed: u64,
+    /// When the card's clock was last enabled, and the commands that came too soon after it.
+    clock_on_at: u64,
+    lost_commands: u32,
     /// Software reset bits and when they clear.
     resetting: (u32, u64),
     card: Card,
@@ -316,6 +325,8 @@ impl Model {
                 dma_alive: false,
                 unordered: false,
                 clocks_owed: 0,
+                clock_on_at: 0,
+                lost_commands: 0,
                 resetting: (0, 0),
                 card: Card::new(setup.sectors, 0x1111_2222, setup.signal_18),
                 present: true,
@@ -461,6 +472,11 @@ impl Model {
             s.raise(ERR_DATA_TIMEOUT);
         }
         s.card.reset();
+    }
+
+    /// The commands that reached the card too soon after its clock was enabled.
+    pub fn lost_commands(&self) -> u32 {
+        self.state.borrow().lost_commands
     }
 
     /// The card still programs a write.
@@ -720,6 +736,15 @@ impl State {
             || self.frequency() == 0
             || self.card.signal_18 != (self.host2 & H2_SIGNAL_18 != 0)
         {
+            return fail(self, ERR_CMD_TIMEOUT);
+        }
+        // A command in the first 100 clocks after the card's clock was enabled arrives garbled.
+        // The real limit is not known: a real card failed at 29 clocks and held at 50000.
+        if !self.faults.quick_clock
+            && self.now < self.clock_on_at + 100 * 1_000_000_000 / self.frequency()
+        {
+            self.card.command_crc = true;
+            self.lost_commands += 1;
             return fail(self, ERR_CMD_TIMEOUT);
         }
         let slow = self.card.state <= IDENT;
@@ -1041,6 +1066,9 @@ impl State {
                     clock & CLK_SD != 0 || self.clock & CLK_SD == 0 || self.now >= self.clocks_owed,
                     "the clock stopped within 8 clocks of a switch"
                 );
+                if clock & CLK_SD != 0 && self.clock & CLK_SD == 0 {
+                    self.clock_on_at = self.now;
+                }
                 self.clock = clock;
                 if resets != 0 {
                     self.software_reset(resets);
