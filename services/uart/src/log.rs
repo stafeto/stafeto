@@ -398,6 +398,13 @@ impl Pace {
 /// finds records while the binding is open is a suspicion. It counts as a
 /// missed notification when GRACE_NS passed, none came and the binding is
 /// still open. The driver says the first case and counts them all.
+///
+/// A post lost after its claim is always found: the arming is gone, so no
+/// later record posts. A writer that did not see the arming stays unseen when
+/// another record posts within GRACE_NS, which this check cannot tell from a
+/// late post; the kernel tests of the log's wake cover the arming. A loss in
+/// the last GRACE_NS and one safety period of a run, or while the driver
+/// stops, is not reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Missed {
     cases: u64,

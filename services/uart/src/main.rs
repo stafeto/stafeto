@@ -847,6 +847,8 @@ impl Uart {
             self.safety = drained;
             uart::log::period_bound_ns(drained)
         } else {
+            // No binding: no tick is a safety tick.
+            self.safety = false;
             uart::log::period_ns(self.left, room)
         };
         let ns = if self.poll { ns.min(POLL_NS) } else { ns };

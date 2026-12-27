@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, UART_STACK_SIZE, build_boot_image,
-    probe_command, qemu,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, UART_STACK_SIZE, Variant, build,
+    build_boot_image, caught, probe_command, qemu,
 };
 
 const PROGRAMS: [ImageProgram; 3] = [
@@ -97,6 +97,34 @@ pub fn probe() -> Result<(), String> {
     println!(
         "console-flood: a spinner at 31 and a flood of 60 s: {n} lines came whole and in order, the driver was never suspect or silent"
     );
+    Ok(())
+}
+
+/// The same image on a kernel that posts no wake of the log (`break-log-post`): the console's
+/// driver must say so, and the line must fail the run as it fails every run (qemu.rs).
+pub fn post_break() -> Result<(), String> {
+    const SAID: &str = "uart: log wake missed";
+    let kernel = build(Variant::LogPostBreak)?;
+    let image = build_boot_image("boot-console-flood.img", &PROGRAMS, BOOT_PROFILE)?;
+    let mut run = qemu::on_cpus(2, || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::Run::start(cmd, qemu::Input::Pipe)
+    })?;
+    let said = run.expect_line(
+        "the driver's word of a missed wake",
+        |l| l.contains(SAID),
+        Duration::from_secs(60),
+    )?;
+    // The run is dropped with no end: the end of a run refuses the line by this very judge
+    // and panics, as it does for every run of every image.
+    drop(run);
+    let refused = match qemu::missed_log_wake(&[said]) {
+        Some(missed) => Err(missed),
+        None => Ok(()),
+    };
+    caught::probe(refused, "the kernel that posts no wake of the log", SAID)?;
+    println!("log-wake-break: a kernel that posts no wake of the log fails console-flood");
     Ok(())
 }
 
