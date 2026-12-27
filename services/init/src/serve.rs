@@ -418,47 +418,46 @@ fn spin_for(ns: u64) {
     }
 }
 
-/// The room of the counts of the overruns, which live as long as init: the
-/// table of the budgets is 4 KiB, more than the stack of the main thread
-/// can spare in `Init`.
-struct Counts(core::cell::UnsafeCell<Overruns>);
-
-// SAFETY: `counts` hands it out once, to init's main thread.
-unsafe impl Sync for Counts {}
-
-static COUNTS: Counts = Counts(core::cell::UnsafeCell::new(Overruns::new()));
-static COUNTS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// The counts of the overruns, for the one `Init`.
-fn counts() -> &'static mut Overruns {
-    assert!(
-        !COUNTS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
-        "one init"
-    );
-    // SAFETY: the flag above lets this reference out once, and `Init`, which
-    // keeps it, runs on the main thread alone.
-    unsafe { &mut *COUNTS.0.get() }
+/// Room in a static for what lives as long as init and would crowd `Init`, which lives on the
+/// stack of the main thread (main.rs, the bound of its size). The main thread alone takes it,
+/// once.
+struct Room<T> {
+    value: core::cell::UnsafeCell<T>,
+    taken: core::sync::atomic::AtomicBool,
 }
 
-/// The room of the stamps of the boot timeline, which live as long as init: four of each
-/// record are about 1.2 KiB, which the stack of the main thread cannot spare in `Init`.
-struct Room(core::cell::UnsafeCell<Stamps>);
+// SAFETY: `take` hands the value out once, to init's main thread.
+unsafe impl<T> Sync for Room<T> {}
 
-// SAFETY: `stamps_room` hands it out once, to init's main thread.
-unsafe impl Sync for Room {}
+impl<T> Room<T> {
+    const fn new(value: T) -> Room<T> {
+        Room {
+            value: core::cell::UnsafeCell::new(value),
+            taken: core::sync::atomic::AtomicBool::new(false),
+        }
+    }
 
-static STAMPS: Room = Room(core::cell::UnsafeCell::new(Stamps::new()));
-static STAMPS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// The stamps, for the one `Init`.
-fn stamps_room() -> &'static mut Stamps {
-    assert!(
-        !STAMPS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
-        "one init"
-    );
-    // SAFETY: as for `counts`.
-    unsafe { &mut *STAMPS.0.get() }
+    /// The value, for the one `Init`.
+    #[expect(clippy::mut_from_ref, reason = "the flag gives the reference out once")]
+    fn take(&'static self) -> &'static mut T {
+        assert!(
+            !self.taken.swap(true, core::sync::atomic::Ordering::AcqRel),
+            "one init"
+        );
+        // SAFETY: the flag above lets this reference out once, and `Init`, which keeps it,
+        // runs on the main thread alone.
+        unsafe { &mut *self.value.get() }
+    }
 }
+
+/// The counts of the overruns: the table of the budgets is 4 KiB.
+static COUNTS: Room<Overruns> = Room::new(Overruns::new());
+/// The stamps of the boot timeline: four of each record, about 1.2 KiB.
+static STAMPS: Room<Stamps> = Room::new(Stamps::new());
+/// The program of each record, about 2 KiB.
+static PROGRAMS: Room<[Option<Program<'static>>; MAX_RECORDS]> = Room::new([None; MAX_RECORDS]);
+/// What the last first miss noted (`Init::nudged`), about 600 bytes.
+static NUDGED: Room<Option<(usize, Nudged)>> = Room::new(None);
 
 /// Init as the service of its channel.
 pub struct Init {
@@ -471,12 +470,12 @@ pub struct Init {
     resource: Handle<Resource>,
     worker: Worker,
     labels: Labels,
-    programs: [Option<Program<'static>>; MAX_RECORDS],
+    programs: &'static [Option<Program<'static>>; MAX_RECORDS],
     entries: [Entry; MAX_RECORDS],
     /// What the last first miss noted (`Nudged`) and the record it was of: one place for all, as
     /// the room of init is short, so a silence finds the note of its own record unless another
     /// record's first miss came between.
-    nudged: Option<(usize, Nudged)>,
+    nudged: &'static mut Option<(usize, Nudged)>,
     /// The job the worker does and those that wait.
     jobs: Jobs,
     /// The process service's ADOPT that waits for a POSIX process.
@@ -578,6 +577,8 @@ impl Init {
         programs: [Option<Program<'static>>; MAX_RECORDS],
     ) -> Init {
         let status = status_page(&own);
+        let kept = PROGRAMS.take();
+        *kept = programs;
         Init {
             status,
             own,
@@ -586,14 +587,14 @@ impl Init {
             resource,
             worker,
             labels,
-            programs,
+            programs: kept,
             entries: [Entry::NEW; MAX_RECORDS],
-            nudged: None,
+            nudged: NUDGED.take(),
             jobs: Jobs::new(),
             adoption: None,
             started: 0,
             overruns: {
-                let overruns = counts();
+                let overruns = COUNTS.take();
                 if let Some((place, record)) =
                     table::table().iter().enumerate().find(|(_, r)| r.log)
                 {
@@ -611,7 +612,7 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
-            stamps: stamps_room(),
+            stamps: STAMPS.take(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
             feed: None,
@@ -1283,7 +1284,7 @@ impl Init {
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
-        self.nudged = Some((
+        *self.nudged = Some((
             place,
             Nudged {
                 at_us,
@@ -2604,7 +2605,7 @@ impl Init {
                             if self.other_suspect(place) {
                                 // A note of an earlier miss of this record would tell of this one.
                                 if self.nudged.is_some_and(|(p, _)| p == place) {
-                                    self.nudged = None;
+                                    *self.nudged = None;
                                 }
                                 self.nudge(place);
                             } else {
