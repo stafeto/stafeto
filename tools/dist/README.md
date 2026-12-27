@@ -20,7 +20,8 @@ Ubuntu: `sudo apt install qemu-system-arm`).
 The console is this terminal; the window of QEMU shows the screen and takes
 the keyboard. Wait for the prompt, then try `uname -a`, `pkg list`,
 `pkg install doom` and, once it is installed, `doom -iwad /games/freedoom1.wad`.
-`poweroff` at the prompt or Ctrl-A X ends the machine.
+Ctrl-A X ends the machine. The image has no command that powers it off: `exit`
+ends the shell and the machine stays up.
 
 ## The disk
 
