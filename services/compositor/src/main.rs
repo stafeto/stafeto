@@ -1466,7 +1466,12 @@ impl Compositor {
                 n += 1;
             }
         });
-        if read.is_err() {
+        if let Err(status) = read {
+            // Another GRANT or a REVOKE took the focus: what it held down
+            // goes up, and the focus is asked for again.
+            if status == proto_input::code(proto_input::REVOKED) {
+                self.lose(which);
+            }
             return;
         }
         for e in &batch[..n] {
@@ -1480,8 +1485,9 @@ impl Compositor {
         self.kick();
     }
 
-    /// The service of an input device ended: what it held down goes up, and
-    /// its focus is to be taken again from its next instance.
+    /// The focus at an input service is over, with the service or without
+    /// it: what the device held down goes up, and the focus is to be taken
+    /// again.
     fn lose(&mut self, which: Which) {
         let device = match which {
             Which::Keys => &mut self.keys,

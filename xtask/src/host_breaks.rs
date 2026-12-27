@@ -9,7 +9,7 @@ use super::*;
 
 /// The breaks of the shared focus of the input services and of the
 /// compositor's side of it (package, feature, test, words of its failure).
-pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 5] = [
+pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
     (
         "input-focus",
         "break-rel-unmerged",
@@ -33,6 +33,24 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 5] = [
         "break-reader-kept",
         "focus::tests::a_new_holder_is_told_nothing_of_the_keys_already_down",
         "a key from before the holder",
+    ),
+    (
+        "input-focus",
+        "break-new-source-muted",
+        "focus::tests::a_source_plugged_in_under_a_holder_tells_its_first_key",
+        "the first key of a new device",
+    ),
+    (
+        "input-focus",
+        "break-drained-early",
+        "focus::tests::a_source_pulled_out_over_a_full_ring_is_drained_after_a_read",
+        "the release is owed and the source was let go",
+    ),
+    (
+        "input-focus",
+        "break-loss-unsaid",
+        "focus::tests::a_loss_of_a_source_reaches_the_holder_once",
+        "the loss of the source went unsaid",
     ),
     (
         "compositor",

@@ -35,6 +35,12 @@
 //! stays open: the kernel has no call that closes the service's side of
 //! one label, so the service refuses with a code of its own.
 //!
+//! A holder that gets REVOKED, or whose channel closes, lets go of every key
+//! and button it was told of: the service clears its ring and sends it no
+//! releases. A new holder is told nothing of the keys already down (a
+//! service that keeps the state of its devices, `lib/input-focus`, keeps
+//! them from it; virtio-input passes on the later release of such a key).
+//!
 //! The event is the `struct virtio_input_event` of Virtio 1.2, 5.8.6, and
 //! Linux's `struct input_event` without the time: `type`, `code`, `value`.
 //! The service passes `EV_KEY` events whose value is 0 (release) or 1

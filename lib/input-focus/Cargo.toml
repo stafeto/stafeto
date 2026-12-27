@@ -18,6 +18,9 @@ break-rel-unmerged = []
 break-rel-evicts = []
 break-told-forgotten = []
 break-reader-kept = []
+break-new-source-muted = []
+break-drained-early = []
+break-loss-unsaid = []
 
 [dependencies]
 proto-input = { path = "../../proto/input" }
