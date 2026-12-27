@@ -29,6 +29,10 @@
 //! ends the operation at once; a request the device has keeps its cell
 //! busy until the device answers, and the result is dropped.
 //!
+//! A client labels the handle of TAKE with a label it keeps. A service that was done before the
+//! TAKE closes the handle, and the kernel puts a notice on the client's channel: a client that
+//! makes a label for each operation reads those notices, or the labels fill its quota.
+//!
 //! FLUSH READY means the device answered OK to a flush, so every write that
 //! had its answer before the service took the FLUSH is on the medium. A
 //! WRITE READY means only that the device took the data. A FLUSH is refused

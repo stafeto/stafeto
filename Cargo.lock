@@ -2307,6 +2307,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
 
 [[package]]
+name = "sd-blk"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "gpt",
+ "proto-blk",
+ "proto-init",
+ "proto-wire",
+ "rt",
+ "sd-window",
+ "sdhci",
+ "virtio-blk",
+]
+
+[[package]]
 name = "sd-window"
 version = "0.1.0"
 dependencies = [
@@ -3060,6 +3075,7 @@ dependencies = [
  "quote",
  "rawframe",
  "rtc",
+ "sd-window",
  "sha2",
  "syn 2.0.119",
  "trace",

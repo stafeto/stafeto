@@ -70,9 +70,10 @@ pub const SCRATCH_AT: usize = 512;
 
 /// The tries of one request.
 pub const TRIES: u8 = 3;
-/// The time of one try and of one request.
+/// The time of one try and of one request. A request ends within its time and its last recovery,
+/// under the 10 s after which a client of the disk (`datafs`) gives the disk up for good.
 pub const TRY_NS: u64 = 5 * SEC;
-pub const REQUEST_NS: u64 = 10 * SEC;
+pub const REQUEST_NS: u64 = 8 * SEC;
 /// The time of the start of the host and the card.
 pub const START_NS: u64 = 15 * SEC;
 

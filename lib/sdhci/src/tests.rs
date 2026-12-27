@@ -533,7 +533,7 @@ fn a_request_is_tried_three_times() {
 }
 
 #[test]
-fn a_card_that_stays_busy_costs_ten_seconds_at_most() {
+fn a_card_that_stays_busy_costs_eight_seconds_at_most() {
     let m = Model::new(Setup::default());
     let (mut sd, e) = ready(&m);
     m.faults(|f| f.stuck_busy = true);
@@ -543,7 +543,7 @@ fn a_card_that_stays_busy_costs_ten_seconds_at_most() {
         Outcome::Io
     );
     let ns = m.now() - started;
-    assert!(ns < 11 * SEC, "{ns} ns");
+    assert!(ns < 10 * SEC, "{ns} ns");
 }
 
 #[test]
