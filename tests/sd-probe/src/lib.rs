@@ -8,9 +8,11 @@
 //! command goes to the card.
 //!
 //! Three blocks are printed word by word, each after a pause and a line that names it, so that
-//! the last line on the console names a block whose read stops the machine: the standard
-//! registers, the vendor's block `cfg` at 0x400 of the same page, and 16 words of the
-//! always-on GPIO bank `gio_aon`, whose lines switch the card's power and signalling voltage.
+//! the last line on the console tells which read stopped the machine: the standard registers,
+//! 16 words of the always-on GPIO bank `gio_aon`, whose lines switch the card's power and
+//! signalling voltage, and last the vendor's block `cfg` at 0x400 of the controller's page. The
+//! block is read up to 0x1d0: on the board a read between 0x1d0 and 0x1df raises an SError,
+//! which stops the kernel.
 
 #![no_std]
 
@@ -18,7 +20,7 @@ use core::fmt::Write;
 
 /// The bytes of the standard registers and of the block `cfg`.
 pub const HOST_LEN: usize = 0x100;
-pub const CFG_LEN: usize = 0x200;
+pub const CFG_LEN: usize = 0x1d0;
 /// The words of `gio_aon` printed.
 pub const GIO_WORDS: usize = 16;
 /// The buffer data port: a read takes a word out of the controller's buffer.
@@ -105,12 +107,12 @@ pub fn run(hw: &impl Hw, out: &mut impl Write) {
         |at, v| host.0[at / 4] = v,
     );
     decode(&host, out);
-    let _ = writeln!(out, "sd: reading the block cfg");
-    hw.settle();
-    dump(out, "cfg", CFG_LEN / 4, None, |at| hw.cfg(at), |_, _| {});
     let _ = writeln!(out, "sd: reading gio_aon");
     hw.settle();
     dump(out, "gio", GIO_WORDS, None, |at| hw.gio(at / 4), |_, _| {});
+    let _ = writeln!(out, "sd: reading the block cfg");
+    hw.settle();
+    dump(out, "cfg", CFG_LEN / 4, None, |at| hw.cfg(at), |_, _| {});
     let _ = writeln!(out, "sd: done, nothing written");
 }
 
@@ -282,7 +284,8 @@ mod tests {
             (0..GIO_WORDS).collect::<Vec<_>>()
         );
         assert!(out.contains("sd: host 020: -------- 00000000 00000000 00000000\n"));
-        assert!(out.contains("sd: cfg 1f0: 000001f0 000001f4 000001f8 000001fc\n"));
+        assert!(out.contains("sd: cfg 1c0: 000001c0 000001c4 000001c8 000001cc\n"));
+        assert!(!out.contains("sd: cfg 1d0"));
         assert!(out.ends_with("sd: done, nothing written\n"));
     }
 

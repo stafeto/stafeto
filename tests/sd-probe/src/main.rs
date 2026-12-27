@@ -42,14 +42,35 @@ const NOT_REGISTERED: u64 = 2;
 const NO_WINDOW: u64 = 3;
 const NOT_MAPPED: u64 = 4;
 
-/// The console as `Write`.
-struct Console;
+/// The console as `Write`, a whole line at a time: a line of a dump is written in pieces, and
+/// the pause belongs to the line. The longest line of the probe is well under the buffer; a
+/// longer one goes out in parts.
+struct Console {
+    line: [u8; 160],
+    len: usize,
+}
+
+impl Console {
+    fn send(&mut self) {
+        rt::print!(
+            "{}",
+            core::str::from_utf8(&self.line[..self.len]).unwrap_or("?")
+        );
+        self.len = 0;
+        pause(LINE_MS);
+    }
+}
 
 impl Write for Console {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        for line in text.split_inclusive('\n') {
-            rt::print!("{line}");
-            pause(LINE_MS);
+        for c in text.chars() {
+            if self.len + c.len_utf8() > self.line.len() {
+                self.send();
+            }
+            self.len += c.encode_utf8(&mut self.line[self.len..]).len();
+            if c == '\n' {
+                self.send();
+            }
         }
         Ok(())
     }
@@ -115,6 +136,12 @@ fn main(_: u64) -> u64 {
         return NOT_MAPPED;
     }
     pause(START_MS);
-    sd_probe::run(&Board, &mut Console);
+    sd_probe::run(
+        &Board,
+        &mut Console {
+            line: [0; 160],
+            len: 0,
+        },
+    );
     0
 }
