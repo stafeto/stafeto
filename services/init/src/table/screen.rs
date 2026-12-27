@@ -14,6 +14,16 @@ use crate::watch::Watch;
 
 const MS: u64 = 1_000_000;
 
+/// The window over the buffer the device tree names.
+pub const BUFFER: Window = Window {
+    name: "fb",
+    base: 0,
+    len: 0,
+    duplicate: false,
+    write_combine: true,
+    at: At::Framebuffer,
+};
+
 /// The service. It works on CPU 1, where the console's driver does, so the rings it names as
 /// those of the other CPUs stay the same ones; its budget is the bound behind the rest it
 /// takes after each step (`screen::PAUSE`).
@@ -38,14 +48,7 @@ pub const SCREEN: Record = Record {
     log: true,
     cpus: 0b0010,
     windows: &[
-        Window {
-            name: "fb",
-            base: 0,
-            len: 0,
-            duplicate: false,
-            write_combine: true,
-            at: At::Framebuffer,
-        },
+        BUFFER,
         Window::fixed("fbconfig", fb_qemu::CONFIG, PAGE, false),
         Window::fixed("fbregs", fb_qemu::REGISTERS, PAGE, false),
     ],

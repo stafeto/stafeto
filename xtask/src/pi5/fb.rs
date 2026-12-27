@@ -138,8 +138,7 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
     let out = out.unwrap_or_else(|| target_dir().join(name));
     let kernel = build(Variant::Pi5)?;
     let initrd = build_boot_image(image, programs, BOOT_PROFILE)?;
-    let overlays = out.join("overlays");
-    std::fs::create_dir_all(&overlays).map_err(|e| format!("{}: {e}", overlays.display()))?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     for (from, to) in [(&kernel.image, KERNEL_NAME), (&initrd, INITRD_NAME)] {
         std::fs::copy(from, out.join(to))
             .map_err(|e| format!("{} -> {}: {e}", from.display(), out.join(to).display()))?;
@@ -148,15 +147,34 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
     for (path, bytes) in [
         (out.join(CMDLINE_NAME), CMDLINE.as_bytes().to_vec()),
         (out.join("tryboot.txt"), tryboot.into_bytes()),
-        (overlays.join(format!("{OVERLAY}.dtbo")), overlay()),
     ] {
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    write_overlay(&out)?;
     println!("pi5: files in {}", out.display());
     println!(
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME}, tryboot.txt and overlays/{OVERLAY}.dtbo to the first partition of the card, then `reboot \"0 tryboot\"`"
     );
     Ok(())
+}
+
+/// `overlays/stafeto-fb.dtbo` under `out`.
+fn write_overlay(out: &Path) -> Result<(), String> {
+    let overlays = out.join("overlays");
+    std::fs::create_dir_all(&overlays).map_err(|e| format!("{}: {e}", overlays.display()))?;
+    let path = overlays.join(format!("{OVERLAY}.dtbo"));
+    std::fs::write(&path, overlay()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The files of the shell image with the console on the screen: the settings of the buffer,
+/// added to the `tryboot.txt` already in `out`, and the overlay.
+pub(super) fn add_screen(out: &Path) -> Result<(), String> {
+    let path = out.join("tryboot.txt");
+    let mut text =
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    text += &settings(true, false, 32);
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_overlay(out)
 }
 
 /// Where the double's buffer lies: BAR 0 of `bochs-display`, as init's table puts it.

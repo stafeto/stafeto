@@ -134,9 +134,36 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-wake",
     feature = "pi5-rp1",
     feature = "pi5-rp1-phy",
-    feature = "pi5-fb-probe"
+    feature = "pi5-fb-probe",
+    feature = "pi5-screen"
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The console on the screen (services/screen, `cargo xtask pi5 --hdmi`, stafeto#1620): the
+/// shell image with the service that shows the kernel log on the monitor. It takes no input. The
+/// firmware has set its buffer up, so init writes no register; on QEMU's double it sets up
+/// `bochs-display` as the probe of the service does.
+#[cfg(feature = "pi5-screen")]
+pub const SCREEN: Record = Record {
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[super::screen::BUFFER],
+    #[cfg(not(feature = "pi5-qemu"))]
+    start: &[],
+    ..super::screen::SCREEN
+};
+
+#[cfg(feature = "pi5-screen")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = SCREEN;
+    out
+};
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
 /// with the console, a thread at level 30, later 61, that sleeps to deadlines, and hogs, churn

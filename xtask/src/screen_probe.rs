@@ -14,6 +14,7 @@
 use super::*;
 use crate::gpu_probe::Scratch;
 use crate::monitor::{Monitor, Ppm};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use textscreen::{Cell, Format, Layout};
 
@@ -76,12 +77,21 @@ impl Boot {
             programs,
             BOOT_PROFILE,
         )?;
+        Boot::launch(name, &kernel.image, &image, node, cpus)
+    }
+
+    /// A boot of `kernel` with `image`.
+    fn launch(
+        name: &str,
+        kernel: &Path,
+        image: &Path,
+        node: Node,
+        cpus: usize,
+    ) -> Result<Boot, String> {
         let scratch = Scratch::new()?;
         let dir = target_dir().join("screen-probe");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut cmd = qemu::on_cpus(cpus, || {
-            qemu::command(&qemu::VIRT, &kernel.image, Some(&image))
-        });
+        let mut cmd = qemu::on_cpus(cpus, || qemu::command(&qemu::VIRT, kernel, Some(image)));
         cmd.args(["-display", "none", "-serial", "stdio", "-monitor"]);
         cmd.arg(format!(
             "unix:{},server=on,wait=off",
@@ -330,6 +340,39 @@ fn flooded() -> Result<u64, String> {
 /// The share the flood may reach, per mille: a tenth and what the last step of a span adds.
 const SHARE_MAX: u64 = 120;
 
+/// The shell image of the board with the console on the screen (`cargo xtask pi5 --hdmi`), on
+/// QEMU's double of the board: the shell comes up beside the service and the picture holds
+/// text. The serial port carries the shell too, so the picture is not held to it; it is left in
+/// `target/screen-probe/screen.ppm` to be looked at.
+fn board_shell() -> Result<(), String> {
+    let (kernel, image) = crate::pi5::screen_qemu_images()?;
+    let mut boot = Boot::launch("pi5", &kernel.image, &image, Node::Whole, 4)?;
+    let lit = (|| {
+        boot.run.expect("screen: 1920x1080", BOOT_TIMEOUT)?;
+        boot.run.expect("# ", BOOT_TIMEOUT)?;
+        boot.listen(Duration::from_secs(5));
+        let shot = boot.monitor.screendump(&boot.scratch.picture())?;
+        let path = target_dir().join("screen-probe").join("screen.ppm");
+        std::fs::copy(boot.scratch.picture(), &path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok::<usize, String>(shot.rgb.chunks(3).filter(|p| p != &[0, 0, 0]).count())
+    })();
+    let lines = boot.run.text();
+    boot.run.stop();
+    if let Some(line) = lines
+        .iter()
+        .find(|line| line.starts_with("init: screen ended"))
+    {
+        return Err(format!("screen-probe pi5: {line}"));
+    }
+    let lit = lit?;
+    if lit < 10_000 {
+        return Err(format!("screen-probe pi5: {lit} pixels are lit"));
+    }
+    println!("screen-probe pi5: the shell is up and {lit} pixels of the screen are lit");
+    Ok(())
+}
+
 /// The boot of a planted fault that the probe must see, by the error `want` names: a machine
 /// that does not start or a wait that ends with no line is no proof.
 fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), String> {
@@ -345,12 +388,13 @@ fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), Stri
     }
 }
 
-/// `cargo xtask screen-probe [break]`.
+/// `cargo xtask screen-probe [break | pi5]`; `pi5` is not part of the full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     const DIFFERS: &str = "the screen differs from the log";
     const ABSENT: &str = "no node /chosen/framebuffer";
     match args {
         [] => {}
+        [mode] if mode == "pi5" => return board_shell(),
         [mode] if mode == "break" => {
             caught(
                 "break-screen-log-seen",
@@ -373,7 +417,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 restarts("redraw", &["probe-crash", "break-screen-no-redraw"]),
             );
         }
-        _ => return Err("screen-probe: usage: cargo xtask screen-probe [break]".into()),
+        _ => return Err("screen-probe: usage: cargo xtask screen-probe [break | pi5]".into()),
     }
     shows("boot", &[], 2)?;
     shows("one", &[], 1)?;
