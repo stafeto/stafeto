@@ -3,9 +3,10 @@
 
 //! The reader of the reading build of the SD card driver (`sd-blk` with the feature
 //! `read-only`), a client of init. It reads the first 64 MiB of the card, four requests of 16
-//! KiB at a time, and prints the SHA-256 of each 4 MiB, which another system that reads the
-//! card can compute with `dd` and `sha256sum`. It ends the driver twice with reads in flight
-//! and reads that 4 MiB again. It prints no byte of a sector. It sends a WRITE only to a
+//! KiB at a time, and the last whole 4 MiB of the card, far past them, and prints the SHA-256
+//! of each 4 MiB, which another system that reads the card can compute with `dd` and
+//! `sha256sum`. It ends the driver twice with reads in flight and reads that 4 MiB again. It
+//! prints no byte of a sector. It sends a WRITE only to a
 //! driver whose INFO says the disk is read only, and expects READ_ONLY.
 
 #![no_std]
@@ -31,6 +32,8 @@ const RANGE: u64 = 8_192;
 const ENDS_AT: [u64; 2] = [3, 9];
 const TRIES: usize = 500;
 const PAUSE_NS: u64 = 20_000_000;
+/// The longest the reader waits for the answer of one read.
+const ANSWER_NS: u64 = 15_000_000_000;
 
 type Fail = &'static str;
 
@@ -184,8 +187,8 @@ impl Probe<'_> {
         }
     }
 
-    /// TAKE of `key` until the result is there.
-    fn finish(&self, key: u64) -> Result<(), Status> {
+    /// TAKE of `key`, the read of `sector`, until the result is there.
+    fn finish(&self, key: u64, sector: u64) -> Result<(), Status> {
         // What lies on the channel is of operations that ended (proto_blk, the handle of TAKE).
         while sys::try_receive(&self.channel).is_ok() {}
         let mut w = Writer::new();
@@ -199,6 +202,8 @@ impl Probe<'_> {
             )?
             .erase(),
         );
+        let timer = Waiter::new(&self.channel, 0, self.level)?;
+        let deadline = time::ticks_to_ns(time::now()).saturating_add(ANSWER_NS);
         loop {
             match self.call(w.as_bytes(), notify.take())? {
                 Got::Ready => return Ok(()),
@@ -206,14 +211,18 @@ impl Probe<'_> {
                 Got::Wait(_) => return Err(Status::BadSize),
             }
             loop {
-                match sys::receive(&self.channel)? {
-                    sys::Received::Notification {
+                match timer.receive_until(&self.channel, deadline)? {
+                    Waited::Got(sys::Received::Notification {
                         source: Source::Session,
                         label,
                         bits,
                         ..
-                    } if label == key && bits & 1 != 0 => break,
-                    _ => {}
+                    }) if label == key && bits & 1 != 0 => break,
+                    Waited::Got(_) => {}
+                    Waited::Expired => {
+                        rt::println!("sd-read: no answer for sector {sector}");
+                        return Err(Status::BadSize);
+                    }
                 }
             }
         }
@@ -239,14 +248,14 @@ impl Probe<'_> {
         let mut at = first;
         let mut batches = 0;
         while at < first + count {
-            let mut batch = [(0u32, 0u64); CELLS as usize];
+            let mut batch = [(0u32, 0u64, 0u64); CELLS as usize];
             let mut n = 0;
             while n < batch.len() && at < first + count {
                 let sectors = (first + count - at).min(u64::from(SECTORS_MAX)) as u32;
                 let key = self
                     .start(Method::Read, n as u32, sectors, at)
                     .map_err(|_| "a READ was refused")?;
-                batch[n] = (sectors, key);
+                batch[n] = (sectors, key, at);
                 at += u64::from(sectors);
                 n += 1;
             }
@@ -255,8 +264,8 @@ impl Probe<'_> {
                 self.end_driver()?;
                 return Ok(None);
             }
-            for (i, &(sectors, key)) in batch[..n].iter().enumerate() {
-                self.finish(key).map_err(|_| "a READ failed")?;
+            for (i, &(sectors, key, sector)) in batch[..n].iter().enumerate() {
+                self.finish(key, sector).map_err(|_| "a READ failed")?;
                 sha.update(cell(i, sectors));
             }
         }
@@ -280,27 +289,44 @@ impl Probe<'_> {
         let total = info.sectors.min(TOTAL);
         let mut ends = 0;
         let mut index = 0;
+        let mut spent = 0;
         while index * RANGE < total {
             let first = index * RANGE;
             let count = (total - first).min(RANGE);
             let end = ends < ENDS_AT.len() && ENDS_AT[ends] == index;
+            let began = time::ticks_to_ns(time::now());
             let Some(digest) = self.range(first, count, end)? else {
                 ends += 1;
                 continue;
             };
-            let mut line = Hex::default();
-            for byte in digest {
-                let _ = write!(line, "{byte:02x}");
-            }
-            rt::println!(
-                "sd-read: {count} sectors from {first}: sha256 {}",
-                line.as_str()
-            );
+            spent += time::ticks_to_ns(time::now()).saturating_sub(began);
+            tell(first, count, digest);
             index += 1;
         }
-        rt::println!("sd-read: done: {total} sectors, the driver ended {ends} times");
+        // The last whole range of the card: a block address that lost its high bits shows here.
+        let last = (info.sectors / RANGE).saturating_sub(1) * RANGE;
+        if last >= total {
+            let digest = self.range(last, RANGE, false)?.ok_or("no end was asked")?;
+            tell(last, RANGE, digest);
+        }
+        rt::println!(
+            "sd-read: done: {total} sectors, the driver ended {ends} times, {} ms for the first ranges and their checksums",
+            spent / 1_000_000
+        );
         Ok(())
     }
+}
+
+/// The line of the checksum of `count` sectors from `first`.
+fn tell(first: u64, count: u64, digest: [u8; 32]) {
+    let mut line = Hex::default();
+    for byte in digest {
+        let _ = write!(line, "{byte:02x}");
+    }
+    rt::println!(
+        "sd-read: {count} sectors from {first}: sha256 {}",
+        line.as_str()
+    );
 }
 
 /// The text of a digest.

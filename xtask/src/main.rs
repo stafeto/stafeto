@@ -17030,6 +17030,15 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "table-pi5,pi5-shell-net",
     ]))?;
+    // The table of the reading build of the SD card driver stands on the shell's table.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-pi5,pi5-sd-read",
+    ]))?;
     // The tables of the debug image of EC2 (`aws image --otel`) have a record more.
     run_cmd(cargo().args([
         "test",

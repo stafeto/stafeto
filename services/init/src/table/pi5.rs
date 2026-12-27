@@ -1013,8 +1013,13 @@ mod tests {
         assert_eq!(good.0, [(0x2c, 1 << 25), (0x2c, 1 << 26)]);
         let mut stuck = Regs(Vec::new(), 1 << 26);
         assert!(!crate::device::stop(&SD_SLOT, &mut stuck));
-        let table = [BASE_TABLE, &[SD_SLOT, SD_READ]].concat();
-        assert!(crate::table::check(&table).is_ok());
+        // The reading build stands on the shell's table, which the image with the network has
+        // none of.
+        #[cfg(not(feature = "pi5-shell-net"))]
+        {
+            let table = [BASE_TABLE, &[SD_SLOT, SD_READ]].concat();
+            assert!(crate::table::check(&table).is_ok());
+        }
     }
 
     /// `rp1` takes these four from the reply to REGISTER and ends with no window when one is
@@ -1089,7 +1094,7 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1", feature = "pi5-sd-read"))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();

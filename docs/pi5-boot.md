@@ -83,7 +83,19 @@ The controller drives input 6 of the RP1. `rp1` sets the path up before its READ
 
 `cargo xtask pi5 --sd-read` builds the board's shell with the SD card driver (`services/sd-blk`) built so that it cannot write the card (the feature `read-only`: the library has no write command and the driver answers a WRITE with READ_ONLY) and a reader (`tests/sd-read`). The driver serves the whole card for reading and leaves the card's power alone. The reader reads the first 64 MiB, ends the driver twice with reads in flight, and prints the SHA-256 of each 4 MiB; it prints no byte of a sector. `cargo xtask sd-read-probe` runs the same image on QEMU and compares the checksums with the card file, and `sd-read-breaks` shows that a read one sector off is caught.
 
-Each line `sd-read: 8192 sectors from S: sha256 HEX` is compared in the board's own system with `sudo dd if=/dev/mmcblk0 bs=512 skip=S count=8192 iflag=direct | sha256sum`. The first ranges hold the boot partition, which that system writes to (the files of the tryboot among them), so a range there may differ for that reason; take the sums with the card left as the board left it, and look at the ranges past the boot partition first.
+### A run and its check
+
+The driver's lines to expect: `sd-blk: card of N sectors, H Hz, V, 64-bit descriptors` (or 32-bit), no `sd-blk: no interrupt, polling`, `sd-blk: the last response word after several blocks: 0x........`, `sd-blk: N requests, M interrupts` with M not far below N, `init: datadisk device stopped and confirmed` twice. The reader prints 17 lines `sd-read: 8192 sectors from S: sha256 HEX` (16 ranges of the first 64 MiB and the last whole 4 MiB of the card) and then `sd-read: done:` with the time of the first 64 MiB.
+
+The board's own system writes its card, so its sums are taken twice around the run, and only a range on which the two agree tells anything about the driver. In Raspberry Pi OS:
+
+1. Copy the files of `cargo xtask pi5 --sd-read` to the boot partition.
+2. `sync; sudo umount /boot/firmware` (a mounted FAT volume is marked as in use in its boot sector).
+3. Take the sums: `for i in $(seq 0 15); do sudo dd if=/dev/mmcblk0 bs=512 skip=$((i*8192)) count=8192 iflag=direct status=none | sha256sum; done`, and the sum of the end of the card: `n=$(sudo blockdev --getsz /dev/mmcblk0); sudo dd if=/dev/mmcblk0 bs=512 skip=$(((n/8192-1)*8192)) count=8192 iflag=direct status=none | sha256sum`.
+4. `sudo reboot "0 tryboot"`, and keep the lines of the console.
+5. In the board's system again, unmount `/boot/firmware` and take the same 17 sums.
+
+Where the two sums of a range agree, the driver's sum must be equal to them: one difference fails the run. Where they differ, the range says nothing. The run passes when at least 14 of the 16 first ranges and the range at the end of the card can be compared and are equal; otherwise it is repeated. The range at the end must be one the board's system does not write between the two sums.
 
 ## The image of the release
 

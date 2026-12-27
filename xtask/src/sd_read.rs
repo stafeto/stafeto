@@ -47,12 +47,16 @@ fn open(path: &Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The bytes of the card that the reader reads: every sector differs from its neighbours, and
-/// none is a table this system would take.
-fn pattern() -> Vec<u8> {
-    let mut x = 0x9E37_79B9_7F4A_7C15u64;
-    let mut bytes = Vec::with_capacity(READ_BYTES as usize);
-    while bytes.len() < READ_BYTES as usize {
+/// The last range of the card that the reader reads, and the bytes of it that get a pattern:
+/// the backup table of a card of ours lies behind them.
+const END_AT: u64 = CARD_BYTES - RANGE_BYTES;
+const END_PATTERN: u64 = 3 << 20;
+
+/// `len` bytes of the card: every sector differs from its neighbours, and none is a table this
+/// system would take.
+fn pattern(mut x: u64, len: u64) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(len as usize);
+    while bytes.len() < len as usize {
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
@@ -76,7 +80,11 @@ impl Card {
         let from = 8 << 20;
         let mut file = open(&card.0)?;
         file.seek(SeekFrom::Start(from))
-            .and_then(|_| file.write_all(&pattern()[from as usize..]))
+            .and_then(|_| {
+                file.write_all(&pattern(0x9E37_79B9_7F4A_7C15, READ_BYTES)[from as usize..])
+            })
+            .and_then(|()| file.seek(SeekFrom::Start(END_AT)))
+            .and_then(|_| file.write_all(&pattern(0x2545_F491_4F6C_DD1D, END_PATTERN)))
             .map_err(|e| format!("{}: {e}", card.0.display()))?;
         Ok(card)
     }
@@ -87,6 +95,7 @@ impl Card {
         let mut range = vec![0; RANGE_BYTES as usize];
         let sectors = RANGE_BYTES / SECTOR;
         (0..READ_BYTES / RANGE_BYTES)
+            .chain([END_AT / RANGE_BYTES])
             .map(|i| {
                 file.seek(SeekFrom::Start(i * RANGE_BYTES))
                     .and_then(|_| file.read_exact(&mut range))
@@ -166,6 +175,13 @@ fn read(guest: &Guest, what: &str, ours: bool) -> Result<(), String> {
     let expected = card.expected()?;
     let before = card.whole()?;
     let lines = guest.run(qemu::sd_card(&card.0))?;
+    // A sum that was printed and differs tells more than what failed after it.
+    if let Some(wrong) = lines
+        .iter()
+        .find(|l| l.starts_with("sd-read: ") && l.contains(": sha256 ") && !expected.contains(l))
+    {
+        return Err(format!("a checksum differs from the host's: {wrong:?}"));
+    }
     if let Some(failed) = lines.iter().find(|l| l.starts_with("sd-read: failed")) {
         return Err(failed.clone());
     }
