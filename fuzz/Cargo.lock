@@ -467,6 +467,7 @@ dependencies = [
  "vpn-userdata",
  "wg",
  "wgd",
+ "xhci",
 ]
 
 [[package]]
@@ -930,6 +931,13 @@ dependencies = [
  "curve25519-dalek",
  "rand_core",
  "zeroize",
+]
+
+[[package]]
+name = "xhci"
+version = "0.1.0"
+dependencies = [
+ "usb",
 ]
 
 [[package]]

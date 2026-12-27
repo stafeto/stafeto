@@ -211,6 +211,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("fuzz/", TOOLING),
     // The USB library, in no image yet: its host tests and the lints judge it.
     ("lib/usb/", TOOLING),
+    ("lib/xhci/", TOOLING),
     // The other services: a service with no row runs everything until it gets one (a host test).
     ("services/clock/", SERVICE),
     ("services/entropy/", SERVICE),

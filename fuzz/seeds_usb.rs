@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The seeds of `usb_descriptors` and `hid_reports`: descriptors and boot reports written from
-//! USB 2.0 and HID 1.11, a keyboard, a mouse, a combined device and a hub.
+//! The seeds of `usb_descriptors`, `hid_reports` and `usb_session`: descriptors and boot
+//! reports written from USB 2.0 and HID 1.11, a keyboard, a mouse, a combined device and a
+//! hub, and scripts of plugging them.
 
 use std::path::Path;
 
@@ -75,4 +76,23 @@ pub fn write(root: &Path, put: fn(&Path, &str, &str, &[u8])) {
     ]
     .concat();
     put(root, "hid_reports", "buttons", &buttons);
+    // usb_session: the context size, then steps of an operation, a path, what the operation
+    // reads and the time in units of 8 ms.
+    let session: [&[u8]; 6] = [
+        &[0],
+        // A keyboard at root port 2, a report, its removal.
+        &[0, 0, 0, 0, 100],
+        &[2, 0, 100],
+        // A hub of high speed there, a low-speed mouse behind it.
+        &[0, 0, 3, 0, 150],
+        &[8, 1, 1, 0, 150],
+        &[0x1b, 1, 0, 1, 1, 0, 20],
+    ];
+    put(root, "usb_session", "plug", &session.concat());
+    put(
+        root,
+        "usb_session",
+        "faults",
+        &[1, 5, 0, 2, 0, 0, 0, 0, 100, 2, 0, 100, 5, 0, 0, 200],
+    );
 }

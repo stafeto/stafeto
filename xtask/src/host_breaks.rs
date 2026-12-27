@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks` and
+//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks`,
+//! `xhci-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
@@ -602,6 +603,63 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
         "assertion `left == right` failed: a press nobody saw",
     ),
 ];
+
+/// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
+/// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
+pub(crate) const XHCI_BREAKS: [HostBreak; 8] = [
+    (
+        "break-cycle-first",
+        "tests::every_trb_is_written_before_it_is_handed_over",
+        "a TRB was handed over before it was written",
+    ),
+    (
+        "break-trbs-unpublished",
+        "tests::every_trb_is_written_before_it_is_handed_over",
+        "a TRB was handed over without the barrier",
+    ),
+    (
+        "break-wait-forever",
+        "tests::a_command_that_never_ends_is_aborted",
+        "waits for ever",
+    ),
+    (
+        "break-slot-reused-early",
+        "tests::a_slot_that_cannot_be_disabled_keeps_its_memory",
+        "two slots share a context page",
+    ),
+    (
+        "break-tt-missing",
+        "tests::a_device_behind_two_hubs_has_its_route_and_translator",
+        "no device behind the translator",
+    ),
+    (
+        "break-ehb-kept",
+        "tests::the_busy_bit_is_cleared_so_that_interrupts_go_on",
+        "the busy bit was kept",
+    ),
+    (
+        "break-lost-edge",
+        "tests::a_lost_interrupt_is_found_by_the_heartbeat",
+        "a lost interrupt is never found",
+    ),
+    (
+        "break-neighbour-waits",
+        "tests::a_silent_device_costs_its_neighbour_nothing",
+        "the neighbour waits for the silent device",
+    ),
+];
+
+pub(crate) fn xhci_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "xhci", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in XHCI_BREAKS {
+        let args = ["-p", "xhci", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("xhci-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
 
 pub(crate) fn usb_breaks() -> Result<(), String> {
     let mut ok = cargo();
