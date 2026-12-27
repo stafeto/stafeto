@@ -287,6 +287,7 @@ const BREAK_FAMILIES: &[Family] = &[
             "net-otel-live",
             "net-census",
             "net-census break",
+            "net-census counted-early",
             "net-wgd",
             "wgd-burst",
             "wgd-burst break",

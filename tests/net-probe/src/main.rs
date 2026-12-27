@@ -1548,13 +1548,13 @@ impl Probe<'_> {
         Ok(())
     }
 
-    /// The listening sockets that a STATS counts.
-    fn listening(&self, net: &Handle<Channel>) -> Result<u32, &'static str> {
+    /// The listening sockets that a STATS counts, None while nothing is counted.
+    fn listening(&self, net: &Handle<Channel>) -> Result<Option<u32>, &'static str> {
         let mut buffer = [0; MESSAGE_MAX];
         let request = Method::Stats.header().bytes();
         let bytes = call(net, &request, &mut buffer).map_err(|_| "STATS failed")?;
         let stats = proto_net::Stats::read(bytes).map_err(|_| "STATS refused")?;
-        Ok(stats.connections.listen)
+        Ok(stats.counted.then_some(stats.connections.listen))
     }
 
     /// Role `n` (`cargo xtask net-census`): a listener, then 10 s with no STATS asked, in which
@@ -1580,9 +1580,11 @@ impl Probe<'_> {
         rt::println!("net-probe: census idle");
         self.sleep(10_000_000_000);
         rt::println!("net-probe: census asks");
-        self.listening(&root)?;
+        if self.listening(&root)?.is_some() {
+            return Err("the first STATS counts before any walk");
+        }
         self.sleep(2_000_000_000);
-        if self.listening(&root)? == 0 {
+        if self.listening(&root)?.unwrap_or(0) == 0 {
             return Err("the listener is not counted after a STATS");
         }
         rt::println!("net-probe: census ok");

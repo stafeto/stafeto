@@ -6,11 +6,14 @@
 //! adds up what the instances published and asks each of them for a new walk. A walk starts
 //! only when STATS was asked since the last start, once in `EVERY_NS` at most, so a service
 //! that nobody asks walks nothing. The counts of a reply are those of the walk that the STATS
-//! before it asked for, and the first reply after a start holds zeros. Counts and states only:
-//! no address and no port.
+//! before it asked for, and a reply says that nothing is counted until every instance has
+//! walked once. Counts and states only: no address and no port.
 
 use crate::switchlogic::tables::MAX_INSTANCES;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{
+    AtomicU32,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 /// The places one step looks at.
 pub const PORTION: usize = 64;
@@ -112,6 +115,8 @@ impl Census {
 pub struct Published {
     counts: [[AtomicU32; STATES]; MAX_INSTANCES],
     asked: AtomicU32,
+    /// A bit for each instance that has published.
+    walked: AtomicU32,
 }
 
 pub static CONNECTIONS: Published = Published::new();
@@ -121,6 +126,7 @@ impl Published {
         Published {
             counts: [const { [const { AtomicU32::new(0) }; STATES] }; MAX_INSTANCES],
             asked: AtomicU32::new(0),
+            walked: AtomicU32::new(0),
         }
     }
 
@@ -137,6 +143,13 @@ impl Published {
         for (word, n) in self.counts[instance].iter().zip(counts) {
             word.store(n, Relaxed);
         }
+        self.walked.fetch_or(1 << instance, Release);
+    }
+
+    /// Whether each of `instances` instances has published, so that `total` is a count of all.
+    pub fn counted(&self, instances: usize) -> bool {
+        cfg!(feature = "break-census-counted-early")
+            || self.walked.load(Acquire).count_ones() as usize >= instances
     }
 
     /// The sum over the instances.
@@ -229,6 +242,17 @@ mod tests {
         );
         published.ask();
         assert!(census.due(5 + 2 * EVERY_NS, published.asked()));
+    }
+
+    #[test]
+    fn the_counts_say_nothing_until_every_instance_has_walked() {
+        let p = Published::new();
+        assert!(!p.counted(2), "counted before any walk");
+        p.publish(1, [0; STATES]);
+        p.publish(1, [0; STATES]);
+        assert!(!p.counted(2));
+        p.publish(0, [0; STATES]);
+        assert!(p.counted(2));
     }
 
     #[test]

@@ -142,6 +142,9 @@ break-conn-scan-whole = []
 # Deliberate break (`cargo xtask net-census break` and the host test of the census): a walk of
 # the connections starts whether STATS was asked or not.
 break-census-unasked = []
+# Deliberate break (the host test of the census and `cargo xtask net-census counted-early`): STATS
+# says that the connections are counted before any walk.
+break-census-counted-early = []
 # A line of the console for each walk of the census that starts, for `cargo xtask net-census`.
 census-count = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the admin side takes the switch thread for quiet without its confirmation of the epoch.

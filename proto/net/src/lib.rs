@@ -49,7 +49,7 @@
 //! | PORT_HOLD (38), ATTACH (39), JOIN (40) | `switch` | `switch` |
 //! | HOME (41) | the CPU of the calling thread (u32) and the CPUs of its process (u32, a mask) | status; a handle too when the home is not the instance the session is at: the process's session on the home's channel, which takes the place of the old one |
 //! | HOME_MAKE (42) | the root (u64): only an instance of the service sends it to another | status and one handle: a new session of the root, empty |
-//! | STATS (45) | the header alone | status, `Stats`: whether the device counts (u32, 0 or 1), 4 zero bytes, the start of this instance of the service (u64, nanoseconds of the monotonic clock), then bytes, packets and dropped packets of the wire, receive and transmit each (six u64), totals since that start; then the TCP connections of the service's stack now in LISTEN, ESTABLISHED, SYN-RECEIVED, CLOSE-WAIT and TIME-WAIT and the flows of the switch's table (six u32); no address and no port. A later version appends fields after these: a reader takes a longer reply and leaves the tail, and refuses a shorter one. Any program with a session of the network service may ask and reads the traffic of the whole machine; the method is closed to the session of the tunnel. A later version may refuse this method with NOT_ALLOWED or bring the figures up to date less often: a reader takes a refusal to mean that there are no figures and goes on without them |
+//! | STATS (45) | the header alone | status, `Stats`: whether the device counts (u32, 0 or 1), 4 zero bytes, the start of this instance of the service (u64, nanoseconds of the monotonic clock), then bytes, packets and dropped packets of the wire, receive and transmit each (six u64), totals since that start; then the TCP connections of the service's stack now in LISTEN, ESTABLISHED, SYN-RECEIVED, CLOSE-WAIT and TIME-WAIT and the flows of the switch's table (six u32); then whether those six are counted (u32, 0 or 1): 0 before every instance has walked its connections for the first time, and the five states then say nothing; no address and no port. A later version appends fields after these: a reader takes a longer reply and leaves the tail, and refuses a shorter one. Any program with a session of the network service may ask and reads the traffic of the whole machine; the method is closed to the session of the tunnel. A later version may refuse this method with NOT_ALLOWED or bring the figures up to date less often: a reader takes a refusal to mean that there are no figures and goes on without them |
 //! | PING (62) | an `Address` of port 0 | status, 4 zero bytes, the round-trip time (u64, nanoseconds); NET_DOWN, TIMEOUT after one second of the guest's time, LIMIT_REACHED for a second PING while the first waits |
 //! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers), 4 prints the send queues and the interest records of the streams to the console, 5 holds the steps of waking and of the answers of the waits that cannot block; only a service built with the feature `probe` has it (the value 4 also one built with `probe-dump`) | status |
 //! | PING_WIRE (31) | as PING; the echo request carries 1 472 bytes, a frame of 1 514; only a service built with the feature `probe` has it | as PING |
@@ -591,6 +591,9 @@ pub struct Stats {
     pub tx_dropped: u64,
     /// The connections and flows now.
     pub connections: Connections,
+    /// False before the first walk of the connections has ended: their counts by state say
+    /// nothing yet.
+    pub counted: bool,
 }
 
 /// The TCP connections of the service's own stack by state, and the flows of the switch's
@@ -633,6 +636,7 @@ impl Stats {
         ] {
             w.u32(n)?;
         }
+        w.u32(u32::from(self.counted))?;
         Ok(())
     }
 
@@ -663,6 +667,11 @@ impl Stats {
                 close_wait: r.u32()?,
                 time_wait: r.u32()?,
                 flows: r.u32()?,
+            },
+            counted: match r.u32()? {
+                0 => false,
+                1 => true,
+                _ => return Err(Status::BadSize),
             },
         };
         // Fields are only appended: the tail of a longer reply is left unread.
@@ -781,17 +790,18 @@ mod tests {
                 time_wait: 5,
                 flows: 6,
             },
+            counted: true,
         };
         let mut w = Writer::new();
         stats.write(&mut w).unwrap();
         let bytes = w.as_bytes();
-        assert_eq!(bytes.len(), 92);
+        assert_eq!(bytes.len(), 96);
         assert_eq!(Stats::read(bytes), Ok(stats));
         // A reply a byte short of the fields, and one without the counts of connections.
-        assert_eq!(Stats::read(&bytes[..91]), Err(Status::BadSize));
+        assert_eq!(Stats::read(&bytes[..95]), Err(Status::BadSize));
         assert_eq!(Stats::read(&bytes[..68]), Err(Status::BadSize));
-        let mut longer = [0; 100];
-        longer[..92].copy_from_slice(bytes);
+        let mut longer = [0; 104];
+        longer[..96].copy_from_slice(bytes);
         assert_eq!(Stats::read(&longer), Ok(stats));
     }
 

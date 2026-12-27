@@ -327,7 +327,7 @@ mod pad_probe;
 
 /// STATS: what crossed the wire since the start (#1274), from words that are ready; no step
 /// of the stack or of the device waits for it.
-fn stats(r: &mut Request<'_>) -> Answer {
+fn stats(r: &mut Request<'_>, instances: usize) -> Answer {
     if r.body().left() != 0 || !r.handles.is_empty() {
         return Answer::Status(Status::BadSize);
     }
@@ -346,6 +346,7 @@ fn stats(r: &mut Request<'_>) -> Answer {
                 .flows
                 .load(core::sync::atomic::Ordering::Relaxed),
         },
+        counted: netd::census::CONNECTIONS.counted(instances),
         present,
         start_ns,
         rx_bytes: t.rx_bytes,
@@ -3250,7 +3251,7 @@ impl Driver<'_> {
             }
             Some(Method::Config) => self.config(r),
             Some(Method::Stats) => {
-                let answer = stats(r);
+                let answer = stats(r, self.instances);
                 self.ask_census();
                 answer
             }

@@ -2417,7 +2417,6 @@ fn census_verdict(lines: &[String]) -> Result<(usize, usize), String> {
             .ok_or_else(|| format!("no line `{mark}`"))
     };
     let (idle, asks) = (at("net-probe: census idle")?, at("net-probe: census asks")?);
-    at("net-probe: census ok")?;
     let walks = |part: &[String]| part.iter().filter(|l| l.contains(CENSUS_WALK)).count();
     let unasked = walks(&lines[idle..asks]);
     if unasked != 0 {
@@ -2425,16 +2424,18 @@ fn census_verdict(lines: &[String]) -> Result<(usize, usize), String> {
             "{unasked} walks of the connections with no STATS asked"
         ));
     }
+    at("net-probe: census ok")?;
     match walks(&lines[asks..]) {
         0 => Err("no walk of the connections after a STATS".into()),
         asked => Ok((unasked, asked)),
     }
 }
 
-/// `cargo xtask net-census [break]`: the network service walks its connections when STATS is
+/// `cargo xtask net-census [break|counted-early]`: the network service walks its connections when STATS is
 /// asked and at no other time. `netd` prints a line for each walk (`census-count`), and the role
 /// `n` of `net-probe` idles for 10 s and asks STATS twice. `break` builds `netd` with
-/// `break-census-unasked`, and the walks of the idle time must be found.
+/// `break-census-unasked`, and the walks of the idle time must be found; `counted-early` builds
+/// it with `break-census-counted-early`, and the role must refuse the first reply.
 pub fn net_census(args: &[String]) -> Result<(), String> {
     const fn programs(netd: &'static [&'static str]) -> [ImageProgram; 6] {
         [
@@ -2453,16 +2454,15 @@ pub fn net_census(args: &[String]) -> Result<(), String> {
     }
     const ASKED: [ImageProgram; 6] = programs(&["probe", "census-count"]);
     const UNASKED: [ImageProgram; 6] = programs(&["probe", "census-count", "break-census-unasked"]);
-    let broken = match args {
-        [] => false,
-        [a] if a == "break" => true,
-        _ => return Err("usage: cargo xtask net-census [break]".into()),
+    const EARLY: [ImageProgram; 6] =
+        programs(&["probe", "census-count", "break-census-counted-early"]);
+    let (name, programs, broken) = match args {
+        [] => ("boot-net-census.img", &ASKED, false),
+        [a] if a == "break" => ("boot-net-census-break.img", &UNASKED, true),
+        [a] if a == "counted-early" => ("boot-net-census-early.img", &EARLY, true),
+        _ => return Err("usage: cargo xtask net-census [break|counted-early]".into()),
     };
-    let (name, programs) = if broken {
-        ("boot-net-census-break.img", &UNASKED)
-    } else {
-        ("boot-net-census.img", &ASKED)
-    };
+    let early = name == "boot-net-census-early.img";
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
@@ -2480,8 +2480,18 @@ pub fn net_census(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         (Err(e), false) => Err(format!("net-census: {e}")),
-        (Err(e), true) if e.ends_with("with no STATS asked") => {
+        (Err(e), true) if !early && e.ends_with("with no STATS asked") => {
             println!("net-census break: caught: {e}");
+            Ok(())
+        }
+        (Err(_), true)
+            if early
+                && output
+                    .lines
+                    .iter()
+                    .any(|l| l.contains("the first STATS counts before any walk")) =>
+        {
+            println!("net-census counted-early: caught");
             Ok(())
         }
         (Err(e), true) => Err(format!("net-census break: failed for another reason: {e}")),

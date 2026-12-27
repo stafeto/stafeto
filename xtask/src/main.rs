@@ -4019,8 +4019,9 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
-  net-census [break]  netd walks its TCP connections when STATS is asked and not while idle. break:
-                      netd walks them unasked
+  net-census [break|counted-early]
+                      netd walks its TCP connections when STATS is asked and not while idle. break:
+                      netd walks them unasked. counted-early: a reply before any walk says counted
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
@@ -16797,6 +16798,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-census break", || {
             net_probe::net_census(&["break".to_owned()])
         }),
+        job("net-census counted-early", || {
+            net_probe::net_census(&["counted-early".to_owned()])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
@@ -21324,6 +21328,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
+    "netd/break-census-counted-early",
     "netd/census-count",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
