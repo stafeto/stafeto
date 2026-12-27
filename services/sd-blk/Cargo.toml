@@ -1,0 +1,45 @@
+[package]
+name = "sd-blk"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The disk service over one partition of an SD card behind a standard SD host controller: the data volume of a machine with such a card"
+
+# What the service decides apart from the controller and the calls: tested on the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "sd-blk"
+test = false
+bench = false
+
+# `crash`: the method CRASH of proto_blk, for the restart probe.
+# The breaks of `cargo xtask sd-breaks`: each makes the service do one wrong thing that a run of
+# the probe catches.
+[features]
+crash = []
+# A range past the partition is placed on the card (with the window's own check off).
+break-sd-blk-range = ["sd-window/break-sd-window"]
+# A write is answered when it is taken and never reaches the card.
+break-sd-blk-write-lost = []
+# A request the card failed is answered as done.
+break-sd-blk-error-ok = []
+# A write lands one sector before where it was asked.
+break-sd-blk-write-offset = []
+
+[dependencies]
+sd-window = { path = "../../lib/sd-window" }
+gpt = { path = "../../lib/gpt" }
+
+# The program alone runs on stafeto: the host tests of the library build without rt.
+[target.'cfg(target_os = "none")'.dependencies]
+abi = { path = "../../lib/abi" }
+sdhci = { path = "../../lib/sdhci" }
+proto-blk = { path = "../../proto/blk" }
+proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }
+virtio-blk = { path = "../virtio-blk" }

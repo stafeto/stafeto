@@ -401,6 +401,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::two_partitions_of_the_type_are_refused",
         "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
     ),
+    // xtask
+    (
+        "xtask/break-wake-counts-connects",
+        "qemu::wake_tests::a_guest_that_stays_silent_fails",
+        "a silent guest was counted",
+    ),
     // sdhci
     (
         "sdhci/break-cache-on",
@@ -519,7 +525,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "sdhci/break-wait-forever",
-        "tests::a_card_that_stays_busy_costs_ten_seconds_at_most",
+        "tests::a_card_that_stays_busy_costs_eight_seconds_at_most",
         "the driver never stops waiting",
     ),
     (
