@@ -647,16 +647,28 @@ fn shell_times(screen: &'static [&'static str]) -> Result<(f64, f64), String> {
         }
         Ok((on_screen, on_serial))
     })();
+    for line in boot
+        .run
+        .text()
+        .iter()
+        .filter(|l| l.contains("screen: split "))
+    {
+        println!("screen-probe slow: {line}");
+    }
     boot.run.stop();
     driven
 }
 
 /// The picture against a reader with no screen, three runs each way in turn.
 fn slowdown() -> Result<(), String> {
-    const WAYS: [(&str, &[&str]); 2] = [("picture", &[]), ("no picture", &["probe-discard"])];
+    const WAYS: [(&str, &[&str]); 3] = [
+        ("picture", &["probe-split"]),
+        ("cells, no drawing", &["probe-split", "probe-no-draw"]),
+        ("no screen", &["probe-discard"]),
+    ];
     for round in 0..3 {
-        for turn in 0..2 {
-            let (name, features) = WAYS[(round + turn) % 2];
+        for turn in 0..WAYS.len() {
+            let (name, features) = WAYS[(round + turn) % WAYS.len()];
             let (screen, serial) = shell_times(features)?;
             println!(
                 "screen-probe slow: round {round}, {name}: 10000 lines on the screen's shell {screen:.2} s, 5000 lines on the serial shell under the flood {serial:.2} s"
