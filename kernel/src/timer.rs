@@ -487,11 +487,21 @@ pub fn reap(n: usize) -> bool {
 /// The nearest deadline of the levels whose firing is not queued, in O(1),
 /// for the kernel's timer (sched::decide, spec 8), and the watchdog's: every
 /// place that arms the timer takes its minimum here.
+#[cfg(feature = "locked-decide")]
 pub fn first() -> Option<u64> {
     let guard = local().timers.lock();
     // SAFETY: the levels are alive and locked.
     let word = unsafe { Levels::word_unlocked(&raw const guard.levels) };
     drop(guard);
+    with_watchdog(word)
+}
+
+/// The nearest deadline on the fast path of send, without the lock, as in
+/// `first_for_decide`. The two readers carry a break each, which tells the
+/// two ways apart.
+pub fn first_for_hand_off() -> Option<u64> {
+    // SAFETY: the timers are a static; only the atomic field is read.
+    let word = unsafe { Levels::word_unlocked(&raw const (*local().timers.as_ptr()).levels) };
     if cfg!(feature = "break-watchdog-decide-only") {
         return deadline_of(word);
     }
@@ -519,7 +529,7 @@ pub fn first_for_decide() -> Option<u64> {
     with_watchdog(word)
 }
 
-/// Holds `deadline` among the nearest deadlines of this CPU (`first`) until
+/// Holds `deadline` among the nearest deadlines of this CPU (`first_for_decide`) until
 /// `expire` finds that it came: the end of a closed gate of LPIs
 /// (sched::lpi_arrived).
 pub fn hold(deadline: u64) {
