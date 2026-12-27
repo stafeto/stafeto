@@ -427,7 +427,7 @@ struct Room<T> {
 }
 
 // SAFETY: `take` hands the value out once, to init's main thread.
-unsafe impl<T> Sync for Room<T> {}
+unsafe impl<T: Send> Sync for Room<T> {}
 
 impl<T> Room<T> {
     const fn new(value: T) -> Room<T> {
@@ -472,9 +472,9 @@ pub struct Init {
     labels: Labels,
     programs: &'static [Option<Program<'static>>; MAX_RECORDS],
     entries: [Entry; MAX_RECORDS],
-    /// What the last first miss noted (`Nudged`) and the record it was of: one place for all, as
-    /// the room of init is short, so a silence finds the note of its own record unless another
-    /// record's first miss came between.
+    /// What the last first miss noted (`Nudged`) and the record it was of: one place for all, since a
+    /// snapshot costs time and one suspect at a time is the usual case, so a silence finds the
+    /// note of its own record unless another record's first miss came between.
     nudged: &'static mut Option<(usize, Nudged)>,
     /// The job the worker does and those that wait.
     jobs: Jobs,
