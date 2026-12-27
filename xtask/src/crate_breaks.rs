@@ -383,9 +383,19 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the start was not refused: Up",
     ),
     (
+        "sdhci/break-cid-unmasked",
+        "tests::what_the_last_stop_left_in_the_response_is_no_part_of_the_card",
+        "assertion `left == right` failed: the same card was taken for another",
+    ),
+    (
         "sdhci/break-crc-kept-fast",
         "tests::data_errors_in_three_requests_lower_the_clock",
         "assertion `left == right` failed: the clock was not lowered",
+    ),
+    (
+        "sdhci/break-error-forgotten",
+        "tests::an_error_the_card_tells_once_fails_a_flush",
+        "assertion `left == right` failed: an error was swallowed",
     ),
     (
         "sdhci/break-flush-early",
@@ -398,6 +408,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: a flush after a new start",
     ),
     (
+        "sdhci/break-late-barrier",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "assertion `left == right` failed: the start did not finish",
+    ),
+    (
+        "sdhci/break-late-clean",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "the card does not hold what was written",
+    ),
+    (
         "sdhci/break-no-barrier",
         "tests::the_start_takes_the_card_to_fifty_megahertz",
         "assertion `left == right` failed: the start did not finish",
@@ -408,9 +428,19 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the card does not hold what was written",
     ),
     (
+        "sdhci/break-no-dat-reset",
+        "tests::an_error_of_the_line_is_retried_without_a_reset_of_the_controller",
+        "a cell was given back while the DMA runs",
+    ),
+    (
         "sdhci/break-no-invalidate",
         "tests::what_the_card_returns_is_what_the_cell_holds",
         "the cell does not hold what the card sent",
+    ),
+    (
+        "sdhci/break-no-read-barrier",
+        "tests::what_the_card_returns_is_what_the_cell_holds",
+        "a cell was dropped before the status was ordered",
     ),
     (
         "sdhci/break-no-stop",
@@ -421,6 +451,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-other-card",
         "tests::another_card_in_the_slot_takes_no_request",
         "assertion `left == right` failed: another card answered a request",
+    ),
+    (
+        "sdhci/break-program-unwaited",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "a write was answered while the card still programs",
     ),
     (
         "sdhci/break-removal-ignored",
@@ -441,6 +476,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-start-forever",
         "tests::a_third_start_within_a_minute_puts_the_driver_down",
         "assertion `left == right` failed: a third start was made",
+    ),
+    (
+        "sdhci/break-stop-unchecked",
+        "tests::an_error_in_the_answer_to_the_stop_writes_the_blocks_again",
+        "assertion `left == right` failed: the error of the stop was not seen",
+    ),
+    (
+        "sdhci/break-switch-at-once",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "the clock stopped within 8 clocks of a switch",
     ),
     (
         "sdhci/break-trusted-pointer",

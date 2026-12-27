@@ -7,6 +7,11 @@
 /// The card status of an R1 response (4.10.1): the bits that report an error. `CARD_IS_LOCKED`
 /// (bit 25) is a state and is judged apart.
 pub const R1_ERRORS: u32 = 0xFDF8_0000;
+/// `OUT_OF_RANGE`, which a read that ends at the last block of the card may set (4.3.3).
+pub const R1_OUT_OF_RANGE: u32 = 1 << 31;
+/// `ERROR`, `CC_ERROR`, `CARD_ECC_FAILED` and `WP_VIOLATION`: they may speak of a write that
+/// was already answered, and the card clears them once they are read (4.10.1).
+pub const R1_LOST: u32 = (1 << 19) | (1 << 20) | (1 << 21) | (1 << 26);
 /// `ILLEGAL_COMMAND` and `COM_CRC_ERROR`: they speak of the command before this one.
 pub const R1_PREVIOUS: u32 = (1 << 23) | (1 << 22);
 pub const R1_LOCKED: u32 = 1 << 25;

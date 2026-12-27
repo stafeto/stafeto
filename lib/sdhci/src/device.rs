@@ -159,7 +159,8 @@ pub enum Failure {
     CacheOn,
     /// The start of the card failed.
     Start,
-    /// A reset of the lines did not end.
+    /// A reset of the lines did not end. The DMA may still run: the owner reuses no cell and
+    /// frees neither region until the reset of both lines is confirmed (init's stop writes).
     ResetStuck,
     /// The internal clock did not become stable.
     ClockStuck,
@@ -332,6 +333,7 @@ enum Step {
     Width,
     Check,
     Switch,
+    Switched,
     FastClock,
     Status,
     General,
@@ -415,8 +417,11 @@ pub struct Sd<P: Platform> {
     start_deadline: u64,
     /// The times of the last two starts of a recovery.
     starts: [Option<u64>; 2],
-    /// The next flush answers `Io`: the card was started again.
+    /// The next flush answers `Io`: the card was started again, or told of an error that no
+    /// write made good.
     flush_owed: bool,
+    /// A card status of the request in work had one of `card::R1_LOST`.
+    lost: bool,
     crc_streak: u8,
     errors: u32,
 }
@@ -449,6 +454,7 @@ impl<P: Platform> Sd<P> {
             start_deadline: 0,
             starts: [None; 2],
             flush_owed: false,
+            lost: false,
             crc_streak: 0,
             errors: 0,
         }
@@ -746,6 +752,16 @@ impl<P: Platform> Sd<P> {
         self.read_scratch(Cmd::new(6, arg, Response::R1), 64, SWITCH_NS);
     }
 
+    /// A card needs 8 clocks after the data of CMD6 before the clock may stop (Physical Layer
+    /// 4.3.10 and 4.4): 20 us at 400 kHz.
+    fn switched(&mut self) {
+        self.step = Step::Switched;
+        if cfg!(feature = "break-switch-at-once") {
+            return self.fast_clock();
+        }
+        self.pause(50 * US);
+    }
+
     fn fast_clock(&mut self) {
         let signal_18 = self.signal_18();
         if self.found.high_speed {
@@ -876,7 +892,14 @@ impl<P: Platform> Sd<P> {
             }
             Step::OpPause => self.op_condition(),
             Step::AllCid => {
-                self.found.cid = response;
+                // A response of 136 bits fills bits 119:0 and the controller keeps what was
+                // above them (2.2.7).
+                let above = if cfg!(feature = "break-cid-unmasked") {
+                    u32::MAX
+                } else {
+                    0x00FF_FFFF
+                };
+                self.found.cid = [response[0], response[1], response[2], response[3] & above];
                 self.step = Step::Rca;
                 self.send(Cmd::new(3, 0, Response::R6));
             }
@@ -925,7 +948,7 @@ impl<P: Platform> Sd<P> {
                 if self.found.scr_switch && self.host_high_speed {
                     self.switch_function(Step::Check, false);
                 } else {
-                    self.fast_clock();
+                    self.switched();
                 }
             }
             Step::Check => {
@@ -933,13 +956,14 @@ impl<P: Platform> Sd<P> {
                 if s.supported && s.selected && !s.busy {
                     self.switch_function(Step::Switch, true);
                 } else {
-                    self.fast_clock();
+                    self.switched();
                 }
             }
             Step::Switch => {
                 self.found.high_speed = Switch::parse(&self.scratch()).selected;
-                self.fast_clock();
+                self.switched();
             }
+            Step::Switched => self.fast_clock(),
             Step::FastClock => self.card_status(Step::Status),
             Step::Status => {
                 if card::state(response[0]) != card::STATE_TRAN {
@@ -992,6 +1016,9 @@ impl<P: Platform> Sd<P> {
             version: self.version,
         };
         let first = self.info;
+        if first.is_none() {
+            self.lost = false;
+        }
         self.mode = Mode::Running;
         self.op = Op::None;
         if let Some(first) = first {
@@ -1043,7 +1070,7 @@ impl<P: Platform> Sd<P> {
                 if read {
                     // No dirty line may go back over what the card writes.
                     self.p.clean_invalidate(va, len);
-                } else if !cfg!(feature = "break-no-clean") {
+                } else if !cfg!(feature = "break-no-clean") && !cfg!(feature = "break-late-clean") {
                     self.p.clean(va, len);
                 }
                 self.cells.pa + (usize::from(cell) * CELL) as u64
@@ -1077,7 +1104,21 @@ impl<P: Platform> Sd<P> {
             && !cfg!(feature = "break-no-invalidate")
         {
             let va = self.cells.va + usize::from(cell) * CELL;
+            // The status that ended the transfer comes before the loads of the cell.
+            if !cfg!(feature = "break-no-read-barrier") {
+                self.p.rmb();
+            }
             self.p.clean_invalidate(va, usize::from(r.count) * SECTOR);
+        }
+        // An error the card told once and no write of this request makes good is owed to a
+        // flush; a flush that saw it fails itself.
+        let mut outcome = outcome;
+        if core::mem::take(&mut self.lost) {
+            match r.kind {
+                Kind::Flush => outcome = Outcome::Io,
+                Kind::Write(_) if outcome == Outcome::Ok => {}
+                _ => self.flush_owed = true,
+            }
         }
         if r.kind != Kind::Flush {
             self.crc_streak = if r.crc { self.crc_streak + 1 } else { 0 };
@@ -1106,6 +1147,11 @@ impl<P: Platform> Sd<P> {
         self.op = Op::None;
         self.failure = Some(failure);
         self.ending = Some(failure);
+    }
+
+    /// Every card status that is read passes here.
+    fn observe(&mut self, status: u32) {
+        self.lost |= status & card::R1_LOST != 0 && !cfg!(feature = "break-error-forgotten");
     }
 
     fn log_fault(&mut self, what: &str, block: u32, fault: Fault) {
@@ -1194,7 +1240,9 @@ impl<P: Platform> Sd<P> {
             }
             (Step::Programmed, Ok(response)) => {
                 let status = response[0];
-                if card::state(status) == card::STATE_TRAN && status & card::R1_READY != 0 {
+                let programmed =
+                    card::state(status) == card::STATE_TRAN && status & card::R1_READY != 0;
+                if programmed || cfg!(feature = "break-program-unwaited") {
                     self.finish(Outcome::Ok);
                 } else if now < r.program_deadline || cfg!(feature = "break-wait-forever") {
                     self.step = Step::ProgramPause;
@@ -1363,7 +1411,7 @@ impl<P: Platform> Sd<P> {
             // and the device does not read it: no transfer runs while a command is prepared.
             unsafe { ((self.table.va + 4 * i) as *mut u32).write_volatile(*word) };
         }
-        if !cfg!(feature = "break-no-barrier") {
+        if !cfg!(feature = "break-no-barrier") && !cfg!(feature = "break-late-barrier") {
             self.p.wmb();
         }
     }
@@ -1439,6 +1487,17 @@ impl<P: Platform> Sd<P> {
                 }
                 if self.p.read32(PRESENT) & inhibit == 0 {
                     self.issue(&cmd);
+                    if cfg!(feature = "break-late-barrier") {
+                        self.p.wmb();
+                    }
+                    if cfg!(feature = "break-late-clean")
+                        && let Some(data) = cmd.data
+                        && !data.read
+                    {
+                        let at = (data.pa - self.cells.pa) as usize;
+                        let len = usize::from(data.blocks) * SECTOR;
+                        self.p.clean(self.cells.va + at, len);
+                    }
                     let mut need = INT_COMMAND;
                     if cmd.data.is_some() || cmd.response == Response::R1b {
                         need |= INT_TRANSFER;
@@ -1461,22 +1520,43 @@ impl<P: Platform> Sd<P> {
             } => {
                 seen |= self.take_status();
                 let mut fault = None;
+                if seen & INT_COMMAND != 0
+                    && !checked
+                    && matches!(cmd.response, Response::R1 | Response::R1b)
+                {
+                    checked = true;
+                    let status = self.p.read32(RESPONSE);
+                    self.observe(status);
+                    let errors = status & card::R1_ERRORS & !cmd.ignore;
+                    if errors != 0 {
+                        fault = Some(Fault::Card(errors));
+                    }
+                }
                 if self.removed {
                     fault = Some(Fault::Removed);
                 } else if seen & ERRORS != 0 {
                     fault = Some(Fault::Host(seen & ERRORS));
-                } else if seen & INT_COMMAND != 0 && !checked {
-                    checked = true;
-                    if matches!(cmd.response, Response::R1 | Response::R1b) {
-                        let errors = self.p.read32(RESPONSE) & card::R1_ERRORS & !cmd.ignore;
-                        if errors != 0 {
-                            fault = Some(Fault::Card(errors));
-                        }
-                    }
                 }
                 if fault.is_none() && seen & need == need {
                     let response = self.response();
-                    if run.prefix {
+                    // The answer to Auto CMD12 lies in the last word (2.2.7), and no later
+                    // status repeats its error bits: a controller of version 3.00 leaves
+                    // them to the driver.
+                    if let Some(data) = cmd.data
+                        && data.blocks > 1
+                    {
+                        let stop = response[3];
+                        self.observe(stop);
+                        let mut errors = card::R1_ERRORS;
+                        if data.read {
+                            errors &= !card::R1_OUT_OF_RANGE;
+                        }
+                        if stop & errors != 0 && !cfg!(feature = "break-stop-unchecked") {
+                            fault = Some(Fault::Card(stop & errors));
+                        }
+                    }
+                    if fault.is_some() {
+                    } else if run.prefix {
                         if response[0] & card::R1_APP == 0 {
                             fault = Some(Fault::Card(response[0]));
                         } else {
@@ -1521,6 +1601,8 @@ impl<P: Platform> Sd<P> {
         if let Some(fault) = fault {
             let bits = if cfg!(feature = "break-reset-all") {
                 RESET_ALL
+            } else if cfg!(feature = "break-no-dat-reset") {
+                RESET_CMD
             } else {
                 RESET_CMD | RESET_DAT
             };

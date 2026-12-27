@@ -49,6 +49,23 @@ break-no-stop = []
 break-start-forever = []
 # A pointer of the card's extension page is followed without a bound.
 break-trusted-pointer = []
+# The answer of the card to Auto CMD12 is not looked at.
+break-stop-unchecked = []
+# An error the card tells once is forgotten.
+break-error-forgotten = []
+# The bits the controller keeps above a CID are part of it.
+break-cid-unmasked = []
+# The clock is stopped right after the data of CMD6.
+break-switch-at-once = []
+# A cell is dropped from the cache before the status of the transfer is ordered.
+break-no-read-barrier = []
+# The barrier, and the write back of a cell, only after the command was sent.
+break-late-barrier = []
+break-late-clean = []
+# The recovery resets the command line alone.
+break-no-dat-reset = []
+# A write is answered while the card still programs.
+break-program-unwaited = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

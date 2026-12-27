@@ -54,6 +54,8 @@ pub struct Setup {
     /// The card has the extension registers, with the performance function.
     pub extension: bool,
     pub cache_on: bool,
+    /// The time a card programs what a write gave it.
+    pub program_ns: u64,
 }
 
 impl Default for Setup {
@@ -74,6 +76,7 @@ impl Default for Setup {
             high_speed: true,
             extension: true,
             cache_on: false,
+            program_ns: 300_000,
         }
     }
 }
@@ -104,6 +107,10 @@ pub struct Faults {
     pub clock_stuck: bool,
     /// ACMD41 stays busy for ever.
     pub never_ready: bool,
+    /// Error bits in the card status of the next CMD13.
+    pub late_error: u32,
+    /// Error bits in the answer to the next Auto CMD12.
+    pub stop_error: u32,
 }
 
 fn take(list: &mut [(u8, u32)], index: u8) -> bool {
@@ -216,6 +223,9 @@ struct Transfer {
     payload: Option<Payload>,
     mode: u32,
     command: u8,
+    /// The descriptor and the data of a write, as the device saw them when the command came.
+    target: Option<(u64, usize)>,
+    bytes: Vec<u8>,
 }
 
 struct State {
@@ -235,6 +245,12 @@ struct State {
     /// Command inhibit: the status bits and the time they are set.
     command: Option<(u64, u32)>,
     transfer: Option<Transfer>,
+    /// A transfer failed: the data lines stay taken and the DMA alive until they are reset.
+    dma_alive: bool,
+    /// Data of a read lie in a cell and no barrier has come after the status.
+    unordered: bool,
+    /// Until when the clock must run, after the data of CMD6.
+    clocks_owed: u64,
     /// Software reset bits and when they clear.
     resetting: (u32, u64),
     card: Card,
@@ -297,6 +313,9 @@ impl Model {
                 adma: 0,
                 command: None,
                 transfer: None,
+                dma_alive: false,
+                unordered: false,
+                clocks_owed: 0,
                 resetting: (0, 0),
                 card: Card::new(setup.sectors, 0x1111_2222, setup.signal_18),
                 present: true,
@@ -422,9 +441,34 @@ impl Model {
     }
 
     /// The card loses its power for a moment: it forgets everything but its blocks.
+    /// A write in work leaves the first half of its blocks on the card and the next one torn.
     pub fn lose_power(&self) {
         let mut s = self.state.borrow_mut();
+        if let Some(t) = s.transfer.take() {
+            if let Some(Payload::Write(block)) = t.payload {
+                let kept = t.bytes.len() / SECTOR / 2;
+                for i in 0..=kept {
+                    let mut data = s.card.blocks.get(&(block + i as u32)).copied();
+                    let data = data.get_or_insert([0; SECTOR]);
+                    let n = if i < kept { SECTOR } else { SECTOR / 2 };
+                    if let Some(new) = t.bytes.get(i * SECTOR..i * SECTOR + n) {
+                        data[..n].copy_from_slice(new);
+                        s.card.blocks.insert(block + i as u32, *data);
+                    }
+                }
+            }
+            s.dma_alive = true;
+            s.raise(ERR_DATA_TIMEOUT);
+        }
         s.card.reset();
+    }
+
+    /// The card still programs a write.
+    pub fn programming(&self) -> bool {
+        let mut s = self.state.borrow_mut();
+        let now = s.now;
+        s.card.settle(now);
+        s.card.state == PRG
     }
 
     /// Another card in the slot, with no detection.
@@ -496,8 +540,8 @@ impl State {
         Some((pa, want))
     }
 
-    fn complete(&mut self, t: Transfer) {
-        let Some(payload) = t.payload else {
+    fn complete(&mut self, mut t: Transfer) {
+        let Some(payload) = t.payload.take() else {
             // The end of the busy of a response.
             self.raise(INT_TRANSFER);
             return;
@@ -510,24 +554,31 @@ impl State {
             "the direction of {}",
             t.command
         );
-        let target = self.dma_target();
-        if count_down(&mut self.faults.adma) || target.is_none() {
+        if count_down(&mut self.faults.adma) || t.target.is_none() {
+            self.dma_alive = true;
             self.raise(ERR_ADMA);
             return;
         }
-        let (pa, len) = target.expect("checked");
+        let (pa, len) = t.target.expect("checked");
         let wide = self.host & HC_WIDTH4 != 0;
         let fast = self.frequency() > 25_000_000;
         if count_down(&mut self.faults.data_crc)
             || (fast && self.faults.data_crc_fast)
             || (matches!(payload, Payload::Read(_) | Payload::Write(_)) && wide != self.card.wide)
         {
+            // A read that fails has already put a part into memory.
+            if read {
+                self.device_write(pa, &std::vec![0xEE; len.min(SECTOR / 2)]);
+            }
             self.fail_data(many, read);
             return;
         }
         match payload {
             Payload::Register(bytes) => {
                 assert_eq!(bytes.len(), len, "the size of the block of {}", t.command);
+                if t.command == 6 {
+                    self.clocks_owed = self.now + 8 * 1_000_000_000 / self.frequency();
+                }
                 self.device_write(pa, &bytes);
             }
             Payload::Read(block) => {
@@ -537,12 +588,14 @@ impl State {
                     bytes.extend_from_slice(b.unwrap_or(&[0; SECTOR]));
                 }
                 self.device_write(pa, &bytes);
-                if !many || t.mode & MODE_AUTO_CMD12 != 0 {
-                    self.card.state = TRAN;
+                self.unordered |= pa >= self.setup.cells_pa;
+                if many && t.mode & MODE_AUTO_CMD12 != 0 {
+                    self.auto_stop();
                 }
+                self.card.state = TRAN;
             }
             Payload::Write(block) => {
-                let bytes = self.device_read(pa, len);
+                let bytes = t.bytes;
                 let mut count = (len / SECTOR) as u32;
                 let mut stop = None;
                 if let Some((at, times)) = &mut self.faults.write_stops_at
@@ -570,10 +623,11 @@ impl State {
                     self.fail_data(many, read);
                     return;
                 }
-                if !many || t.mode & MODE_AUTO_CMD12 != 0 {
-                    self.card.state = PRG;
-                    self.card.busy_until = self.now;
+                if many && t.mode & MODE_AUTO_CMD12 != 0 {
+                    self.auto_stop();
                 }
+                self.card.state = PRG;
+                self.card.busy_until = self.now + self.setup.program_ns;
                 if self.faults.stuck_busy {
                     self.card.state = PRG;
                     self.card.busy_until = u64::MAX;
@@ -584,7 +638,15 @@ impl State {
         self.raise(INT_TRANSFER);
     }
 
+    /// The answer to Auto CMD12 goes into the last word of the response, and the card clears
+    /// the error bits it told.
+    fn auto_stop(&mut self) {
+        let error = core::mem::take(&mut self.faults.stop_error);
+        self.response[3] = self.card.status() | error;
+    }
+
     fn fail_data(&mut self, many: bool, read: bool) {
+        self.dma_alive = true;
         // A card in a transfer of many blocks waits for CMD12.
         self.card.state = match (many, read) {
             (false, _) => TRAN,
@@ -641,7 +703,16 @@ impl State {
             "CMD{index} must never be sent"
         );
         self.commands.push(index);
-        self.response = [0; 4];
+        if data && (index == 24 || index == 25) {
+            let (b, count) = (self.argument, self.block >> 16);
+            self.writes.push((b, count));
+            if let Some((first, last)) = self.window {
+                assert!(
+                    b >= first && b + count - 1 <= last,
+                    "a write outside the window: {b} {count}"
+                );
+            }
+        }
         let done = self.now + 1_000;
         let fail = |s: &mut State, bits| s.command = Some((done, bits));
         // What never reaches the card.
@@ -677,10 +748,17 @@ impl State {
             return fail(self, ERR_CMD_CRC);
         }
         if index == 12 {
-            // The data lines are free again.
+            // The card stops its transfer; the controller's lines are reset apart.
             self.transfer = None;
         }
-        self.response = answer.response;
+        // A response of 48 bits fills the first word, one of 136 bits the bits 119:0.
+        if kind == CMD_RESP_136 {
+            let above = self.response[3] & 0xFF00_0000;
+            self.response = answer.response;
+            self.response[3] = (self.response[3] & 0x00FF_FFFF) | above;
+        } else {
+            self.response[0] = answer.response[0];
+        }
         self.command = Some((done, INT_COMMAND));
         assert_eq!(data, answer.payload.is_some(), "the data of CMD{index}");
         if data {
@@ -696,20 +774,18 @@ impl State {
                 count > 1,
                 "the stop of CMD{index}"
             );
-            if let Some(Payload::Write(b)) = answer.payload {
-                self.writes.push((b, count));
-                if let Some((first, last)) = self.window {
-                    assert!(
-                        b >= first && b + count - 1 <= last,
-                        "a write outside the window: {b} {count}"
-                    );
-                }
-            }
+            let target = self.dma_target();
+            let bytes = match (&answer.payload, target) {
+                (Some(Payload::Write(_)), Some((pa, len))) => self.device_read(pa, len),
+                _ => Vec::new(),
+            };
             self.transfer = Some(Transfer {
                 at: done + 20_000 * u64::from(count),
                 payload: answer.payload,
                 mode,
                 command: index,
+                target,
+                bytes,
             });
         } else if busy_kind {
             self.transfer = Some(Transfer {
@@ -717,6 +793,8 @@ impl State {
                 payload: None,
                 mode,
                 command: index,
+                target: None,
+                bytes: Vec::new(),
             });
         }
     }
@@ -776,7 +854,10 @@ impl State {
                 busy = 10_000;
                 [status, 0, 0, 0]
             }
-            (13, false) if addressed && state >= STBY => [self.card.status(), 0, 0, 0],
+            (13, false) if addressed && state >= STBY => {
+                let error = core::mem::take(&mut self.faults.late_error);
+                [self.card.status() | error, 0, 0, 0]
+            }
             (12, false) if state == DATA => {
                 self.card.state = TRAN;
                 [self.card.status(), 0, 0, 0]
@@ -874,12 +955,14 @@ impl State {
             self.host2 = 0;
             self.command = None;
             self.transfer = None;
+            self.dma_alive = false;
         }
         if bits & RESET_CMD != 0 {
             self.command = None;
             self.status &= !INT_COMMAND;
         }
         if bits & RESET_DAT != 0 {
+            self.dma_alive = false;
             self.transfer = None;
             self.status &= !INT_TRANSFER;
         }
@@ -896,7 +979,7 @@ impl State {
                 if self.command.is_some() {
                     v |= PS_CMD_INHIBIT;
                 }
-                if self.transfer.is_some() {
+                if self.transfer.is_some() || self.dma_alive {
                     v |= PS_DAT_INHIBIT | PS_DAT_ACTIVE;
                 }
                 if self.present {
@@ -953,6 +1036,10 @@ impl State {
                         || clock & CLK_SD == 0
                         || self.clock & divisor == clock & divisor,
                     "the divisor changed under a running clock"
+                );
+                assert!(
+                    clock & CLK_SD != 0 || self.clock & CLK_SD == 0 || self.now >= self.clocks_owed,
+                    "the clock stopped within 8 clocks of a switch"
                 );
                 self.clock = clock;
                 if resets != 0 {
@@ -1061,13 +1148,24 @@ impl Platform for &Model {
         self.state.borrow_mut().descriptors = copy;
     }
 
-    fn rmb(&self) {}
+    fn rmb(&self) {
+        self.state.borrow_mut().unordered = false;
+    }
 
     fn clean(&self, va: usize, len: usize) {
         self.lines(va, len, false);
     }
 
     fn clean_invalidate(&self, va: usize, len: usize) {
+        let (unordered, alive) = {
+            let s = self.state.borrow();
+            (s.unordered, s.dma_alive)
+        };
+        assert!(!alive, "a cell was given back while the DMA runs");
+        assert!(
+            !unordered,
+            "a cell was dropped before the status was ordered"
+        );
         self.lines(va, len, true);
     }
 

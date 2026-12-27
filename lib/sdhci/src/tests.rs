@@ -416,6 +416,10 @@ fn blocks_written_come_back_and_stay_inside_the_window() {
             on_card(&m, sector, data.len()) == data,
             "the card does not hold what was written"
         );
+        assert!(
+            !m.programming(),
+            "a write was answered while the card still programs"
+        );
     }
     let last = u64::from(LAST - FIRST);
     let data = pattern(40, SECTOR);
@@ -461,14 +465,19 @@ fn a_flush_asks_the_card_for_its_state() {
 fn a_write_whose_programming_failed_is_written_again() {
     let m = Model::new(Setup::default());
     let (mut sd, e) = ready(&m);
-    m.faults(|f| f.program_fails = 1);
-    let data = pattern(8, 2 * SECTOR);
-    assert_eq!(write(&mut sd, &m, &e, 0, 16, &data), Outcome::Ok);
-    assert!(
-        on_card(&m, 16, data.len()) == data,
-        "an answered write is not on the card"
-    );
-    assert_eq!(m.writes().len(), 2);
+    // A single block tells it in the status that follows, many blocks in the answer to Auto
+    // CMD12.
+    for (sector, blocks) in [(16, 1), (32, 2)] {
+        m.faults(|f| f.program_fails = 1);
+        let data = pattern(8, blocks * SECTOR);
+        let writes = m.writes().len();
+        assert_eq!(write(&mut sd, &m, &e, 0, sector, &data), Outcome::Ok);
+        assert!(
+            on_card(&m, sector, data.len()) == data,
+            "an answered write is not on the card"
+        );
+        assert_eq!(m.writes().len(), writes + 2);
+    }
 }
 
 #[test]
@@ -791,4 +800,84 @@ fn an_extension_page_that_lies_names_no_function() {
         Some((0xF, 0x1_FFFF))
     );
     assert_eq!(card::read_extension(2, 260, 1), (2 << 27) | (260 << 9));
+}
+
+/// `ERROR` of a card status.
+const CARD_ERROR: u32 = 1 << 19;
+
+#[test]
+fn an_error_the_card_tells_once_fails_a_flush() {
+    let m = Model::new(Setup::default());
+    let (mut sd, e) = ready(&m);
+    let data = pattern(3, SECTOR);
+    // The flush that reads it.
+    assert_eq!(write(&mut sd, &m, &e, 0, 0, &data), Outcome::Ok);
+    m.faults(|f| f.late_error = CARD_ERROR);
+    assert_eq!(flush(&mut sd, &m), Outcome::Io, "an error was swallowed");
+    assert_eq!(flush(&mut sd, &m), Outcome::Ok);
+    // The recovery of a read reads it.
+    m.faults(|f| {
+        f.response_crc = vec![(17, 1)];
+        f.late_error = CARD_ERROR;
+    });
+    assert_eq!(read(&mut sd, &m, &e, 0, 0, 1).0, Outcome::Ok);
+    assert_eq!(flush(&mut sd, &m), Outcome::Io, "an error was swallowed");
+    assert_eq!(flush(&mut sd, &m), Outcome::Ok);
+    // A write that is written again leaves nothing owed.
+    m.faults(|f| f.program_fails = 1);
+    assert_eq!(write(&mut sd, &m, &e, 0, 0, &data), Outcome::Ok);
+    assert_eq!(flush(&mut sd, &m), Outcome::Ok);
+    // A write that ends in `Io` does.
+    m.faults(|f| {
+        f.late_error = CARD_ERROR;
+        f.response_crc = vec![(24, u32::MAX)];
+    });
+    assert_eq!(write(&mut sd, &m, &e, 0, 0, &data), Outcome::Io);
+    m.faults(|f| f.response_crc.clear());
+    assert_eq!(flush(&mut sd, &m), Outcome::Io);
+}
+
+#[test]
+fn what_the_last_stop_left_in_the_response_is_no_part_of_the_card() {
+    let m = Model::new(Setup::default());
+    let (mut sd, e) = ready(&m);
+    // `OUT_OF_RANGE` in the answer to Auto CMD12 stays above the next 136-bit response.
+    m.faults(|f| f.stop_error = 1 << 31);
+    assert_eq!(read(&mut sd, &m, &e, 0, 0, 2).0, Outcome::Ok);
+    m.lose_power();
+    assert_eq!(
+        read(&mut sd, &m, &e, 0, 0, 1).0,
+        Outcome::Ok,
+        "the same card was taken for another"
+    );
+}
+
+#[test]
+fn an_error_in_the_answer_to_the_stop_writes_the_blocks_again() {
+    let m = Model::new(Setup::default());
+    let (mut sd, e) = ready(&m);
+    let data = pattern(4, 4 * SECTOR);
+    m.faults(|f| f.stop_error = CARD_ERROR);
+    assert_eq!(write(&mut sd, &m, &e, 0, 0, &data), Outcome::Ok);
+    assert_eq!(m.writes().len(), 2, "the error of the stop was not seen");
+}
+
+#[test]
+fn power_lost_during_a_write_is_made_good_by_the_next_try() {
+    let m = Model::new(Setup::default());
+    let (mut sd, e) = ready(&m);
+    let data = pattern(77, CELL);
+    m.fill(0, &data);
+    sd.write(0, e.place_write(0, 32).expect("inside"))
+        .expect("taken");
+    while m.writes().is_empty() {
+        sd.poll();
+    }
+    m.lose_power();
+    // A prefix and a torn block are on the card.
+    assert!(on_card(&m, 0, CELL) != data);
+    assert!(on_card(&m, 0, 8 * SECTOR) == data[..8 * SECTOR]);
+    assert_eq!(outcome(&mut sd, &m), Outcome::Ok);
+    assert!(on_card(&m, 0, CELL) == data);
+    assert_eq!(flush(&mut sd, &m), Outcome::Io);
 }
