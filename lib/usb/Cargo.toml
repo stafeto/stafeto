@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "usb"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "USB descriptors, hub data and HID boot reports read from bytes a device gave: no_std, no allocation, no call of the kernel"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask usb-breaks`): each
+# makes the library do one wrong thing a test catches.
+break-zero-length = []
+break-total-trusted = []
+break-rollover-releases = []
+break-short-report = []
+break-endpoint-shared = []
+break-endpoint-packet = []
+break-endpoint-interval = []
+break-hub-ports = []
+break-route-depth = []
+break-lost-unmarked = []
+
+[dependencies]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks` and
+//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
@@ -516,6 +516,74 @@ pub(crate) const NVME_BREAKS: [(&str, &str, &str); 10] = [
         "assertion `left == right` failed",
     ),
 ];
+
+/// The deliberate breaks of the USB library (`cargo xtask usb-breaks`): each is a feature of
+/// `lib/usb` that does one wrong thing with the bytes of a device, and its host tests pass
+/// without it and fail with it.
+pub(crate) const USB_BREAKS: [HostBreak; 10] = [
+    (
+        "break-zero-length",
+        "tests::a_descriptor_of_length_zero_ends_in_an_error",
+        "called `Result::unwrap_err()` on an `Ok` value",
+    ),
+    (
+        "break-total-trusted",
+        "tests::a_total_length_above_the_answer_reads_the_answer_alone",
+        "out of range for slice of length",
+    ),
+    (
+        "break-rollover-releases",
+        "tests::a_roll_over_report_changes_nothing",
+        "assertion `left == right` failed: a roll over released keys",
+    ),
+    (
+        "break-short-report",
+        "tests::a_short_report_is_dropped",
+        "assertion `left == right` failed: a short report was taken",
+    ),
+    (
+        "break-endpoint-shared",
+        "tests::two_endpoints_of_one_address_give_one_interface_at_most",
+        "assertion `left == right` failed: an address given twice",
+    ),
+    (
+        "break-endpoint-packet",
+        "tests::a_packet_of_no_bytes_or_too_many_is_refused",
+        "assertion `left == right` failed: packet of 0 bytes",
+    ),
+    (
+        "break-endpoint-interval",
+        "tests::an_interval_out_of_range_is_refused",
+        "assertion `left == right` failed: interval 0",
+    ),
+    (
+        "break-hub-ports",
+        "tests::a_hub_descriptor_keeps_the_limits",
+        "assertion `left == right` failed: a hub of 255 ports",
+    ),
+    (
+        "break-route-depth",
+        "tests::a_chain_of_hubs_ends_at_five",
+        "assertion `left == right` failed: a sixth hub",
+    ),
+    (
+        "break-lost-unmarked",
+        "tests::a_change_nobody_took_is_marked_lost",
+        "assertion `left == right` failed: a press nobody saw",
+    ),
+];
+
+pub(crate) fn usb_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "usb", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in USB_BREAKS {
+        let args = ["-p", "usb", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("usb-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
 
 /// A break that a host test catches: the feature, the test that must fail and words of its
 /// failure (`caught::host_break`).
