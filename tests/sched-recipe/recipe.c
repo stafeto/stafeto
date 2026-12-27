@@ -96,7 +96,48 @@ struct loop {
     int cpu;
     /* The programs main started and saw end while the loop ran. */
     unsigned starts;
+    /* The mode `loop` keeps each long pause. */
+    int record;
 };
+
+/* What the CPU counted about its own time (object_info CPU, the call 27 with
+ * kind 15): the ticks since it started, those it slept and those in the kernel
+ * for calls from EL0. */
+struct cpu_times {
+    unsigned long since, idle, system;
+};
+
+static struct cpu_times cpu_times(int cpu) {
+    register unsigned long x0 __asm__("x0") = 0;
+    register unsigned long x1 __asm__("x1") = 15;
+    register unsigned long x2 __asm__("x2") = (unsigned long)cpu;
+    register unsigned long x3 __asm__("x3");
+    register unsigned long x4 __asm__("x4");
+    register unsigned long x5 __asm__("x5");
+    register unsigned long x6 __asm__("x6");
+    register unsigned long x7 __asm__("x7");
+    register unsigned long x8 __asm__("x8");
+    register unsigned long x9 __asm__("x9");
+    __asm__ volatile("svc #27" : "+r"(x0), "+r"(x1), "+r"(x2), "=r"(x3), "=r"(x4), "=r"(x5), "=r"(x6),
+                     "=r"(x7), "=r"(x8), "=r"(x9) : : "memory");
+    CHECK(x0 == 0);
+    struct cpu_times t = {x2, x3, x4};
+    return t;
+}
+
+static long long ticks_us(unsigned long ticks) {
+    unsigned long hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return (long long)(ticks * 1000000ULL / hz);
+}
+
+/* The pauses of 3 periods or more of the mode `loop`: when it woke, how late,
+ * and what its CPU counted between the wake before and this one. */
+#define PAUSES 48
+static struct {
+    long long at, late, since, idle, system;
+} pauses[PAUSES];
+static unsigned pause_count;
 
 static void *loop_thread(void *arg) {
     struct loop *l = arg;
@@ -104,6 +145,8 @@ static void *loop_thread(void *arg) {
     l->cpu = sched_getcpu();
     long long deadline = l->start, end = deadline + l->length;
     if (deadline > now()) sleep_until(deadline);
+    struct cpu_times before = {0};
+    if (l->record) before = cpu_times(l->cpu);
     while (deadline < end) {
         deadline += PERIOD_NS;
         sleep_until(deadline);
@@ -113,6 +156,18 @@ static void *loop_thread(void *arg) {
         if (late >= 3 * PERIOD_NS) l->very_late++;
         l->sum += late;
         if (late > l->longest) l->longest = late;
+        if (l->record) {
+            struct cpu_times t = cpu_times(l->cpu);
+            if (late >= 3 * PERIOD_NS && pause_count < PAUSES) {
+                pauses[pause_count].at = (deadline - l->start) / 1000000;
+                pauses[pause_count].late = late / 1000;
+                pauses[pause_count].since = ticks_us(t.since - before.since);
+                pauses[pause_count].idle = ticks_us(t.idle - before.idle);
+                pauses[pause_count].system = ticks_us(t.system - before.system);
+                pause_count++;
+            }
+            before = t;
+        }
     }
     return NULL;
 }
@@ -262,10 +317,14 @@ static int alone_loop(int priority, int periods, int cpu) {
     pthread_t thread;
     l.start = now() + 10000000LL;
     l.length = periods * PERIOD_NS;
+    l.record = 1;
     start_loop(&thread, priority, &l);
     CHECK(pthread_join(thread, NULL) == 0);
     printf("loop: priority %d level %u cpu %d, %u periods, %u late, %u late by 3 periods, mean %lld us, longest %lld us\n",
            priority, l.level, l.cpu, l.periods, l.late, l.very_late, l.sum / l.periods / 1000, l.longest / 1000);
+    for (unsigned n = 0; n < pause_count; n++)
+        printf("pause: at %lld ms, late %lld us, of %lld us on the CPU since the wake before: %lld us asleep, %lld us in calls\n",
+               pauses[n].at, pauses[n].late, pauses[n].since, pauses[n].idle, pauses[n].system);
     return 0;
 }
 
