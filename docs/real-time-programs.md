@@ -23,7 +23,7 @@ POSIX asks for at least 32 distinct priorities for SCHED_FIFO and SCHED_RR. An o
 
 - A fixed priority such as 80 or 90 gives EINVAL: `sched_get_priority_min` is 1 and `sched_get_priority_max` is 32.
 - Without root, a change to SCHED_FIFO or SCHED_RR gives EPERM, and a `PTHREAD_PRIO_PROTECT` mutex leaves a SCHED_OTHER thread at its level.
-- A busy real-time thread stops the ordinary programs of its CPU, SSH among them. There is no share held back for them.
+- A busy real-time thread stops the ordinary programs of its CPU, SSH among them. There is no share held back for them. A library that works through ordinary helper threads stops with them: name resolution in libcurl is one, so a new connection waits until the CPU is free.
 - `mlockall(MCL_CURRENT | MCL_FUTURE)` succeeds; call it before the loop begins.
 - A program cannot put its threads under a budget: SCHED_SPORADIC gives EINVAL.
 

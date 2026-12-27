@@ -32,7 +32,7 @@
 //! change of a level is one `thread_set_priority`.
 
 use crate::constants::*;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use posix_sync::{LayerLock, Woken};
 use posix_thread::{Block, effective_level};
 use rt::abi::Policy;
@@ -427,25 +427,28 @@ fn protect_level(priority: i32) -> Result<u8, i32> {
     )
 }
 
-/// Whether the process runs as root, as the process service last said: 0 not
-/// asked, 1 root, 2 another user, 3 the question is out.
-static ROOT: AtomicU8 = AtomicU8::new(0);
+/// Whether the process runs as root, as the process service last said. The
+/// low two bits: 0 not known, 1 root, 2 another user. The bits above count the
+/// changes of the identifiers, so an answer asked before a change finds
+/// another word and stays out.
+static ROOT: AtomicU32 = AtomicU32::new(0);
 
 /// A call changed an identifier of the process: ask again at the next need.
 pub(crate) fn forget_user() {
-    ROOT.store(0, Ordering::SeqCst);
+    let next = |word: u32| Some((word & !3).wrapping_add(4));
+    // The closure always gives a word, so the update cannot fail.
+    let _ = ROOT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, next);
 }
 
 fn is_root() -> bool {
-    match ROOT.load(Ordering::SeqCst) {
+    let word = ROOT.load(Ordering::SeqCst);
+    match word & 3 {
         1 => true,
         2 => false,
         _ => {
-            ROOT.store(3, Ordering::SeqCst);
             let root = crate::process::geteuid() == 0;
-            // A change since the question was put keeps the answer out.
-            let answer = if root { 1 } else { 2 };
-            let _ = ROOT.compare_exchange(3, answer, Ordering::SeqCst, Ordering::SeqCst);
+            let answer = word | if root { 1 } else { 2 };
+            let _ = ROOT.compare_exchange(word, answer, Ordering::SeqCst, Ordering::SeqCst);
             root
         }
     }

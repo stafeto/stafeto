@@ -8,8 +8,8 @@
 //! session of its own for a child (CLONE), the buffer of a client, the copy of
 //! the bytes of a package that are fed, and the start and the result of the
 //! changes of the store (INSTALL_BEGIN and the rest, which are long operations
-//! with TAKE). The worker thread (`worker.rs`, `jobs.rs`, level 30) reads the store
-//! from the disk, receives and checks the packages, makes the transactions, attaches
+//! with TAKE). The worker thread (`worker.rs`, `jobs.rs`, the level of the
+//! ordinary programs or the one lent) reads the store from the disk, receives and checks the packages, makes the transactions, attaches
 //! and detaches the layers of the file service and takes all the long calls, so the
 //! main thread never waits for them. A change asks for UID 0 of the process service
 //! (Vouch). The packages of the boot image are read here, before the service registers.

@@ -1125,7 +1125,7 @@ INSTALL_COMMIT, INSTALL_CANCEL, REMOVE, SETTINGS_SET, SERIAL_SET, REVOKED_SET an
 **Two threads.** The main thread (level 32) is the loop of a service and answers its clients in
 steps of a few thousand ticks: the reads (LIST, INFO, SETTINGS_GET, SERIAL, STATUS), CLONE and
 BUFFER, the copy of 16 KiB that a FEED brings, and the start and the result (TAKE) of each change
-of the store, which is a long operation. The worker thread (level 30, round robin) takes everything
+of the store, which is a long operation. The worker thread (at the level of the ordinary programs, lent the level of the request whose job it does, up to 30; round robin) takes everything
 long: it reads the store through the disk service, creates and maps the object of each package,
 hashes it as the bytes arrive (SHA-256 in software takes some 690,000 ticks for 16 KiB under `-icount`, so no step
 could hold a portion), checks the signature and attaches the object as a layer, and runs the

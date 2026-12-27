@@ -147,7 +147,7 @@ How to read them:
 
 Reports go up while programs keep every CPU busy. `cwrelay` runs at level 32, above every program, under a budget of 500 us of each 25 ms on CPU 0: it takes 2 % of that CPU at most, and only while it has something to send (the run on a t4g.small took 0.015 %). Once the budget is spent it runs only when nothing else does, so a report that does not fit goes on in the next period.
 
-What this means for real time: the reporter delays nothing above level 33, so no driver and no service above 33, and no real-time thread above 45 on CPUs 2 and 3. At 33 (the loop of the layer service) it can delay only while it holds a lock of the layer, within its portion. A program's thread on CPU 0, a SCHED_FIFO one started from the shell as well, may wait for it for 1 ms at most. An endless SCHED_FIFO thread at level 30 stops the resolution of names, and a report that needs a new connection then does not go. The levels are on [the levels page](levels.md).
+What this means for real time: the reporter delays nothing above level 33, so no driver and no service above 33, and no real-time thread above 45 on CPUs 2 and 3. At 33 (the loop of the layer service) it can delay only while it holds a lock of the layer, within its portion. A program's thread on CPU 0, a SCHED_FIFO one started from the shell as well, may wait for it for 1 ms at most. The helper threads that resolve names are ordinary threads (SCHED_OTHER), so a busy thread of SCHED_FIFO or SCHED_RR, of any priority, on the CPU they need stops name resolution: reports go on over a connection that is already open, and a new connection waits until that thread gives up the CPU. The levels are on [the levels page](levels.md).
 
 ## The debug image with spans
 

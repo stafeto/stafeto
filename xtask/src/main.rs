@@ -17363,7 +17363,10 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "host-tests",
         "--lib",
-    ]))
+    ]))?;
+    // The POSIX thread block, whose manifest sets `test = false` too: the rule of the levels of
+    // the priorities is held by its unit tests.
+    run_cmd(cargo().args(["test", "--package", "posix-thread", "--lib"]))
 }
 
 /// A normal build boots on machine `m`, prints its report (boot_report)
