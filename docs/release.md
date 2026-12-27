@@ -698,7 +698,8 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    whose programs read device registers with `ldar` (stafeto#1627): Graviton2 (`--type t4g.small`)
    and Graviton3 (`--type c7g.2xlarge`). On each the image boots, the network and the disks work
    (the steps above), and the console has no data abort of a driver and no kernel panic. Keep both
-   consoles with the release report.
+   consoles with the release report, and note there the packets and interrupts a second of the
+   network and the read speed of the disk.
 5. **Outgoing connections (manual in the sense that the operator reads the table).**
    `cargo xtask aws outbound-check --ami <ami> --session <S>` boots the image as a try-out (t4g.small,
    IMDSv2, no instance role), logs in over SSH and, after the boot, after a reboot and after a stop and a start, runs on the guest:
