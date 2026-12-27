@@ -8,6 +8,7 @@ mod low_lpi;
 mod out;
 mod pi5;
 mod pi5_ssh;
+mod ramfs_room;
 mod step_line;
 
 mod caught;
@@ -3815,6 +3816,8 @@ commands:
             file of a release (of an update)
   release-pack [--packages-only (--tag TAG | --trial)]  the archives of a release (the files of an update)
             in target/dist from target/stafeto-release after it is signed
+  ramfs-room [break]
+                  write a file of most of the free room, remove it and write the next at once
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
   libc-test [audit|--ramfs|--layered|--data]  run upstream libc-test executables against guest relibc
@@ -4805,6 +4808,7 @@ fn main() {
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
         Some("ash-shell-exit") => ash_shell_exit(),
+        Some("ramfs-room") => ramfs_room::ramfs_room(args.get(1).is_some_and(|a| a == "break")),
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
@@ -16055,6 +16059,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
         job("doom-headless", || doom::doom_headless(&qemu::VIRT)),
         job("ash-shell-exit", ash_shell_exit),
+        job("ramfs-room", || ramfs_room::ramfs_room(false)),
+        job("ramfs-room break", || ramfs_room::ramfs_room(true)),
         job("bash-shell-exit", bash_dialog::bash_shell_exit),
         job("bash-dialog", bash_dialog::bash_dialog),
         job("ls", ls_probe),
@@ -21311,6 +21317,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pipe/break-memfd-zero-floor",
     "pipe/pipe-counters",
     "ramfs/break-ramfs-pass-leak",
+    "ramfs/break-ramfs-reclaim-wake",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",
