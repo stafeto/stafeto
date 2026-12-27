@@ -3103,6 +3103,13 @@ impl Init {
             instance.named = true;
         }
         let at = now();
+        #[cfg(feature = "break-beat-spin")]
+        {
+            let until = now() + 500_000;
+            while now() < until {
+                core::hint::spin_loop();
+            }
+        }
         #[cfg(feature = "break-heartbeat-refuse")]
         if at > 40 * 1_000_000_000 {
             // The planted fault: init answers every heartbeat with a refusal from now on.

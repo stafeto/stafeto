@@ -386,6 +386,18 @@ const fn service_budget_unbound(at: usize) -> [ImageProgram; 6] {
     programs
 }
 const SERVICE_BUDGET_RAMFS_UNBOUND: [ImageProgram; 6] = service_budget_unbound(1);
+/// The image with init's replies to HEARTBEATs slowed (`service-budget breaks`).
+const SERVICE_BUDGET_BEAT_SPIN: [ImageProgram; 6] = {
+    let mut programs = SERVICE_BUDGET_PROGRAMS;
+    programs[0].3 = &["table-service-budget", "break-beat-spin"];
+    programs
+};
+/// The image with a thread above the victim that no counter covers (`service-budget breaks`).
+const SERVICE_BUDGET_UNCOUNTED: [ImageProgram; 6] = {
+    let mut programs = SERVICE_BUDGET_PROGRAMS;
+    programs[5].3 = &["break-uncounted"];
+    programs
+};
 const SERVICE_BUDGET_PIPE_UNBOUND: [ImageProgram; 6] = service_budget_unbound(2);
 const SERVICE_BUDGET_TTY_UNBOUND: [ImageProgram; 6] = service_budget_unbound(3);
 /// rtbench 2 (rtbench2.rs): the POSIX benchmark with the RAM files, the
