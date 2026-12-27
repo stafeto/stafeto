@@ -1623,7 +1623,7 @@ pub fn take_stuck(place: usize) -> bool {
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
     let stopped = init::device::stop(record, &mut Hw);
-    if !record.release.is_empty() {
+    if !record.quiesce.is_empty() || !record.release.is_empty() {
         let what = if stopped {
             "stopped and confirmed"
         } else {
