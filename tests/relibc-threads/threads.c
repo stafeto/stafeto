@@ -1945,8 +1945,10 @@ static void one_notice_at_a_time(void) {
     notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
     notice_last_begin = notice_end_before_last = notice_last_end = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
+    /* The timer is armed at some time between the two readings. */
     long long begin = now_ns();
     CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
+    long long armed = now_ns();
     /* 400 ms, and longer on a host that gives the guest little time: the count of notices is
      * reached on every sound system, and the sum below holds for any length. */
     sleep_ms(400);
@@ -1964,10 +1966,11 @@ static void one_notice_at_a_time(void) {
     /* The sum holds the expiries up to the last notice: those still pending at
      * the deletion are discarded. */
     long long elapsed_ms = (notice_last_begin - begin) / 1000000;
-    long long least_ms = (notice_end_before_last - begin) / 1000000;
+    long long least_ms = (notice_end_before_last - armed) / 1000000;
+    long long arming_ms = (armed - begin) / 1000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     long long total = count + over;
-    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms, %d overlaps\n", count, over, elapsed_ms, overlaps);
+    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms (armed within %lld ms), %d overlaps\n", count, over, elapsed_ms, arming_ms, overlaps);
     if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
     if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
     if (total > elapsed_ms + 5 || total < least_ms - least_ms / 5 - 12)
