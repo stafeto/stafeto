@@ -1888,9 +1888,14 @@ static void ordered_notice(union sigval value) {
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
 static timer_t notice_timer;
-/* When the last notice began, and when the one before it ended: the last
- * notice's overrun counts the expiries up to a time between the two. */
-static long long notice_last_begin, notice_end_before_last, notice_last_end;
+/* The sum of notices and overruns at one notice counts the expiries up to the
+ * moment the timer's helper took its count. That moment is before the notice
+ * began, and after the second notice before it ended: the helper reads the
+ * clock in a pass later than the one that made the notice between them, which
+ * found the second one ended. The row keeps one such reading: the last whose two
+ * bounds are within 50 ms, or else the narrowest. */
+static long long notice_ends[2], notice_floor, notice_ceiling;
+static int notice_sum;
 static void overrun_notice(union sigval value) {
     (void)value;
     long long begun = now_ns();
@@ -1900,12 +1905,19 @@ static void overrun_notice(union sigval value) {
     notice_running = 1;
     notice_count++;
     notice_overrun_sum += over;
-    notice_last_begin = begun;
-    notice_end_before_last = notice_last_end;
+    long long floor = notice_ends[0], width = begun - floor;
+    int narrow = width <= 50000000;
+    int narrower = notice_ceiling - notice_floor > 50000000 && width < notice_ceiling - notice_floor;
+    if (notice_count >= 15 && (narrow || notice_sum == 0 || narrower)) {
+        notice_sum = notice_count + notice_overrun_sum;
+        notice_floor = floor;
+        notice_ceiling = begun;
+    }
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     sleep_ms(10);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
-    notice_last_end = now_ns();
+    notice_ends[0] = notice_ends[1];
+    notice_ends[1] = now_ns();
     notice_running = 0;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
@@ -1943,7 +1955,8 @@ static void one_notice_at_a_time(void) {
     /* A function that sleeps 10 ms under a period of 1 ms. */
     event.sigev_notify_function = overrun_notice;
     notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
-    notice_last_begin = notice_end_before_last = notice_last_end = 0;
+    notice_ends[0] = notice_ends[1] = notice_floor = notice_ceiling = 0;
+    notice_sum = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
     /* The timer is armed at some time between the two readings. */
     long long begin = now_ns();
@@ -1963,18 +1976,16 @@ static void one_notice_at_a_time(void) {
     sleep_ms(30);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     int count = notice_count, over = notice_overrun_sum, overlaps = notice_overlaps;
-    /* The sum holds the expiries up to the last notice: those still pending at
-     * the deletion are discarded. */
-    long long elapsed_ms = (notice_last_begin - begin) / 1000000;
-    long long least_ms = (notice_end_before_last - armed) / 1000000;
+    int total = notice_sum;
+    long long most_ms = (notice_ceiling - begin) / 1000000;
+    long long least_ms = (notice_floor - armed) / 1000000;
     long long arming_ms = (armed - begin) / 1000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
-    long long total = count + over;
-    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms (armed within %lld ms), %d overlaps\n", count, over, elapsed_ms, arming_ms, overlaps);
+    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns, %d overlaps; a sum of %d for %lld to %lld ms (armed within %lld ms)\n", count, over, overlaps, total, least_ms, most_ms, arming_ms);
     if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
-    if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
-    if (total > elapsed_ms + 5 || total < least_ms - least_ms / 5 - 12)
-        FAIL("%d notices and %d overruns do not add up to the expiries, between %lld and %lld", count, over, least_ms, elapsed_ms);
+    if (count < 15) FAIL("only %d notices", count);
+    if (total > most_ms + 2 || total < least_ms - 2)
+        FAIL("a sum of %d notices and overruns for %lld to %lld expiries", total, least_ms, most_ms);
     /* A notice that ends with pthread_exit, many times the limit of one. */
     event.sigev_notify_function = ordered_notice;
     notice_mode = 1;
