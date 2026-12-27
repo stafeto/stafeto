@@ -5335,6 +5335,7 @@ fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
     });
     pick(h.r)?;
     h.run_out()?;
+    pick(h.r)?;
     // SAFETY: the scheduler's threads are alive; `r` runs.
     sched::locked(|k| unsafe { k.s.block(timer::now()) });
     Ok(())
