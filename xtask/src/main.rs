@@ -21735,6 +21735,10 @@ fn ci_lints() -> Result<(), String> {
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",
+        "break-wdog-stop-withhold,table-power-button",
+        "wdog-slow-worker",
+        "wdog-starve-worker",
+        "break-wdog-hung-worker",
         "break-wdog-arm-first,table-cycle",
         "break-wdog-no-retry,watchdog",
     ] {
