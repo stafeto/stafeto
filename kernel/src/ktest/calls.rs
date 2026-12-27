@@ -14305,6 +14305,67 @@ fn with_spent_client(
     result
 }
 
+/// Whether the timer of this CPU is armed for the event of `b` or before it,
+/// with `runs` the thread the scheduler runs.
+fn armed_for_the_event(
+    runs: NonNull<Thread>,
+    b: NonNull<crate::budget::Budget>,
+) -> Result<(), &'static str> {
+    let view = sched::view();
+    let armed = view.armed;
+    sched::forget_deadline();
+    let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    check(
+        view.running == Some(runs),
+        "the thread that was to run did not",
+    )?;
+    check(
+        armed.is_some_and(|at| at <= due),
+        "the timer was not armed for the replenishment",
+    )
+}
+
+/// A thread whose budget ran out is preempted by the decision itself, which
+/// puts its replenishment in the heap: the deadline the same decision arms
+/// includes it.
+pub fn a_replenishment_that_a_decision_arms_is_in_its_deadline(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, others| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |_, b| {
+            let above = thread::create(h.client, USER_VA, USER_VA, 0, 50, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            others[0] = Some(above);
+            thread::start(above).map_err(|_| "a thread did not start")?;
+            sched::decide_now();
+            armed_for_the_event(above, b)
+        })
+    })
+}
+
+/// The same on the fast path of send: the sender's wait ends its stint with
+/// the budget gone, and the deadline armed for the receiver includes the
+/// replenishment.
+pub fn a_replenishment_that_a_fast_send_arms_is_in_its_deadline(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            let sent = channel::send(
+                t,
+                Via::Channel(h.channel),
+                Desc::from_send(0).expect("a send"),
+                &[],
+            );
+            // Only the fast path names a receiver to run at once.
+            check(sent == Ok(Some(h.r)), "the send did not take the fast path")?;
+            armed_for_the_event(h.r, b)
+        })
+    })
+}
+
 /// Waits for the time of the replenishment of `b` and fires its event.
 fn fire_replenishment(b: NonNull<crate::budget::Budget>) -> Result<(), &'static str> {
     let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;

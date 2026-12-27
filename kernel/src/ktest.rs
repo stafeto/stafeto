@@ -1067,6 +1067,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_parked_thread_is_replenished_and_stays_parked,
     ),
     (
+        "a_replenishment_that_a_decision_arms_is_in_its_deadline",
+        calls::a_replenishment_that_a_decision_arms_is_in_its_deadline,
+    ),
+    (
+        "a_replenishment_that_a_fast_send_arms_is_in_its_deadline",
+        calls::a_replenishment_that_a_fast_send_arms_is_in_its_deadline,
+    ),
+    (
         "a_thread_at_63_runs_between_the_firings_of_budgets",
         calls::a_thread_at_63_runs_between_the_firings_of_budgets,
     ),

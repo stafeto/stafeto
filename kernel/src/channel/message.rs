@@ -450,10 +450,9 @@ fn fast_send(
     mark: crate::obj::Mark,
 ) -> Option<Option<NonNull<Thread>>> {
     let c = via.channel();
-    // The hints are the CPU's own, read before the section.
+    // The hint is the CPU's own, read before the section.
     let cleanup = cleanup::top();
-    let next_timer = timer::first();
-    let r = sched::hand_off(next_timer, cleanup, |k, now| {
+    let r = sched::hand_off(cleanup, |k, now| {
         // SAFETY: the running thread and the channel, which its handle
         // holds, are alive; a thread that waits in receive is alive, and
         // its slot lies in it.
