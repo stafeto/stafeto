@@ -17,6 +17,8 @@
 #![no_std]
 #![no_main]
 
+mod shell;
+
 use abi::{Access, LOG_BATCH, LOG_SHOWN_AT, LogBatch, Rights};
 use core::cell::UnsafeCell;
 use proto_init::ServiceArgs;
@@ -25,6 +27,7 @@ use rt::handle::{Channel, Memory, Resource, Timer};
 use rt::service::{Answer, Config, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, sys, time};
 use screen::{CELLS, DRAW_BYTES, Pace, Pending, Shown, grid};
+use shell::Shell;
 use textscreen::handoff::{HANDOFF_LEN, Handoff, Refusal};
 use textscreen::{Cell, Layout, Screen};
 use uart::boot::Boot;
@@ -145,13 +148,24 @@ struct Picture {
     pending: &'static mut Pending,
     timer: Handle<Timer>,
     _view: Handle<Channel>,
+    /// The terminal and the keys, for a record that says `shell`.
+    shell: Option<Shell>,
+    channel: core::mem::ManuallyDrop<Handle<Channel>>,
 }
 
 impl Picture {
     /// One step, and the timer of the next one.
     fn step(&mut self) {
         let began = now();
-        if self.pending.is_empty() {
+        if let Some(shell) = &mut self.shell {
+            shell.start(&self.channel);
+            shell.read_keys(began);
+            shell.write_typed();
+            shell.read_terminal(&self.channel, self.pending);
+        }
+        // Once the terminal has spoken the log stays off the screen: its lines would break
+        // what a program drew there.
+        if self.pending.is_empty() && !self.shell.as_ref().is_some_and(|s| s.spoke) {
             self.reader.read(&self.log, self.pending);
         }
         self.pace.stale |= self.pending.feed(&mut self.screen);
@@ -166,10 +180,15 @@ impl Picture {
                 unsafe { core::arch::asm!("dsb st", options(nostack, preserves_flags)) };
             }
         }
-        let waiting = !self.pending.is_empty() || self.reader.left > 0;
+        let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
+        let waiting = !self.pending.is_empty() || (!spoke && self.reader.left > 0);
+        let mut next = self.pace.next(began, now(), waiting);
+        if let Some(at) = self.shell.as_ref().and_then(Shell::next_repeat) {
+            next = next.min(at);
+        }
         // With no timer the picture stands for good while the heartbeats go on: the service
         // ends and init starts it again.
-        if sys::timer_set(&self.timer, self.pace.next(began, now(), waiting)).is_err() {
+        if sys::timer_set(&self.timer, next).is_err() {
             sys::process_exit(NO_TIMER);
         }
     }
@@ -255,6 +274,19 @@ impl core::fmt::Display for Why {
     }
 }
 
+/// Whether the record's arguments ahead of the handoff say `shell`.
+fn wants_shell(args: &[u8]) -> bool {
+    ServiceArgs::read(args)
+        .ok()
+        .and_then(|args| {
+            args.own
+                .len()
+                .checked_sub(HANDOFF_LEN)
+                .map(|at| &args.own[..at])
+        })
+        .is_some_and(|own| own == b"shell")
+}
+
 /// The picture over the buffer init told of, or why there is none.
 fn picture(
     s: &mut rt::startup::Startup,
@@ -309,6 +341,9 @@ fn picture(
         pending,
         timer,
         _view: view,
+        shell: wants_shell(s.args())
+            .then(|| Shell::new(Handle::borrowed(s.parent.raw()), level, cols, rows)),
+        channel: Handle::borrowed(channel.raw()),
     })
 }
 

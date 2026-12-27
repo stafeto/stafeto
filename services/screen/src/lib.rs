@@ -105,6 +105,22 @@ impl Pending {
         }
     }
 
+    /// The bytes that still fit.
+    pub fn room(&self) -> usize {
+        PENDING - if self.is_empty() { 0 } else { self.len }
+    }
+
+    /// Takes the output of a terminal behind what waits, as it is: the terminal service ends
+    /// its lines itself. The caller looked at `room`.
+    pub fn push_terminal(&mut self, bytes: &[u8]) {
+        if self.is_empty() {
+            (self.len, self.at) = (0, 0);
+        }
+        let n = bytes.len().min(PENDING - self.len);
+        self.bytes[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+    }
+
     /// Gives `screen` what waits, up to about FEED_CELLS cells rewritten. Returns whether it
     /// took anything.
     pub fn feed(&mut self, screen: &mut Screen) -> bool {

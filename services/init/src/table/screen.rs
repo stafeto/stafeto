@@ -8,6 +8,8 @@
 
 #[cfg(feature = "screen-flood")]
 use super::Wait;
+#[cfg(feature = "screen-shell")]
+use super::ramfs;
 use super::{At, Budget, Kind, Record, Restart, Window, fb_qemu};
 use crate::PAGE;
 use crate::watch::Watch;
@@ -79,6 +81,46 @@ const FLOOD: Record = Record {
     ..super::console_flood::TABLE[1]
 };
 
+/// The service with a shell and a keyboard (`cargo xtask screen-probe shell`): it opens the
+/// screen's terminal with the terminal service and takes the focus of the input service.
+#[cfg(feature = "screen-shell")]
+const SCREEN_SHELL: Record = Record {
+    args: b"shell",
+    connects: &["tty", "input"],
+    ..SCREEN
+};
+
+/// The launcher of the shell: beside the shell of the serial console it starts one on the
+/// screen's terminal (`/dev/pts/7`). One POSIX process of init's has root, so both shells are
+/// its children.
+#[cfg(feature = "screen-shell")]
+const LAUNCHER: Record = Record {
+    args: b"ash-launch\0--screen\0",
+    ..ramfs::BUSYBOX_DIALOG_TABLE[5]
+};
+
+/// The image with the shell on the screen: the dialog's services, the input service, the
+/// screen's service and the launcher of the two shells.
+#[cfg(feature = "screen-shell")]
+pub const TABLE: &[Record] = &[
+    ramfs::BUSYBOX_DIALOG_TABLE[0],
+    super::input::INPUT,
+    SCREEN_SHELL,
+    ramfs::BUSYBOX_DIALOG_TABLE[1],
+    Record {
+        // Two shells and their commands.
+        quota: ramfs::BUSYBOX_DIALOG_TABLE[2].quota + ramfs::BUSYBOX_DIALOG_POOL,
+        ..ramfs::BUSYBOX_DIALOG_TABLE[2]
+    },
+    ramfs::BUSYBOX_DIALOG_TABLE[3],
+    ramfs::BUSYBOX_DIALOG_TABLE[4],
+    LAUNCHER,
+    ramfs::BUSYBOX_DIALOG_TABLE[6],
+    ramfs::BUSYBOX_DIALOG_TABLE[7],
+    ramfs::BUSYBOX_DIALOG_TABLE[8],
+];
+
+#[cfg(not(feature = "screen-shell"))]
 pub const TABLE: &[Record] = &[
     super::normal::TABLE[0],
     SCREEN,

@@ -84,3 +84,17 @@ fn a_record_of_the_boot_log_is_known_in_a_ring() {
     shown.boot(5);
     assert!(shown.holds(7) && shown.holds(3) && !shown.holds(8));
 }
+
+#[test]
+fn the_output_of_a_terminal_goes_as_it_is() {
+    let mut pending = Pending::new();
+    assert_eq!(pending.room(), PENDING);
+    pending.push_terminal(b"a\nb");
+    assert_eq!(pending.room(), PENDING - 3);
+    let mut cells = vec![Cell::BLANK; CELLS];
+    let (cols, rows) = grid(&layout());
+    let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
+    while pending.feed(&mut screen) {}
+    // A line feed alone goes down one row and keeps the column.
+    assert_eq!(screen.cell(1, 1).unwrap().ch, 'b');
+}

@@ -2322,7 +2322,10 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "console-line",
+ "keymap",
  "proto-init",
+ "proto-input",
+ "proto-tty",
  "proto-wire",
  "rt",
  "textscreen",

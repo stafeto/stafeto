@@ -26,6 +26,8 @@ break-screen-needs-fb = []
 break-screen-no-redraw = []
 # The own ring gives the lines of the boot log again (a machine of one CPU).
 break-screen-boot-twice = []
+# The terminal gets no window size (`cargo xtask screen-probe break`).
+break-screen-winsize = []
 
 [dependencies]
 textscreen = { path = "../../lib/textscreen" }
@@ -33,5 +35,8 @@ uart = { path = "../uart" }
 console-line = { path = "../../lib/console-line" }
 abi = { path = "../../lib/abi" }
 proto-wire = { path = "../../proto/wire" }
+proto-tty = { path = "../../proto/tty" }
+proto-input = { path = "../../proto/input" }
+keymap = { path = "../../lib/keymap" }
 proto-init = { path = "../../proto/init" }
 rt = { path = "../../lib/rt" }

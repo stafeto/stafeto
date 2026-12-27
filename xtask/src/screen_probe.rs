@@ -77,7 +77,7 @@ impl Boot {
             programs,
             BOOT_PROFILE,
         )?;
-        Boot::launch(name, &kernel.image, &image, node, cpus)
+        Boot::launch(name, &kernel.image, &image, node, cpus, &[])
     }
 
     /// A boot of `kernel` with `image`.
@@ -87,6 +87,7 @@ impl Boot {
         image: &Path,
         node: Node,
         cpus: usize,
+        devices: &[&str],
     ) -> Result<Boot, String> {
         let scratch = Scratch::new()?;
         let dir = target_dir().join("screen-probe");
@@ -98,6 +99,7 @@ impl Boot {
             scratch.socket().display()
         ));
         cmd.args(["-device", "bochs-display,addr=05.0"]);
+        cmd.args(devices);
         if node != Node::None {
             let tree = crate::pi5::with_framebuffer(
                 // QEMU writes the CPUs of the machine into its tree.
@@ -131,6 +133,23 @@ impl Boot {
         let layout = layout()?;
         let shot = self.monitor.screendump(&self.scratch.picture())?;
         Ok(compare(&shot, &layout, &log_text(&self.run.text())))
+    }
+
+    /// Waits until the screen shows the picture of `text` and the cursor.
+    fn shows(&mut self, text: &str, time: Duration) -> Result<(), String> {
+        let layout = layout()?;
+        let until = Instant::now() + time;
+        loop {
+            self.listen(Duration::from_millis(500));
+            let shot = self.monitor.screendump(&self.scratch.picture())?;
+            match compare(&shot, &layout, text) {
+                None => return Ok(()),
+                Some(how) if Instant::now() > until => {
+                    return Err(format!("the screen does not show {text:?}: {how}"));
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     /// Waits until the screen shows the picture of the transcript; an error says how it
@@ -346,7 +365,7 @@ const SHARE_MAX: u64 = 120;
 /// `target/screen-probe/screen.ppm` to be looked at.
 fn board_shell() -> Result<(), String> {
     let (kernel, image) = crate::pi5::screen_qemu_images()?;
-    let mut boot = Boot::launch("pi5", &kernel.image, &image, Node::Whole, 4)?;
+    let mut boot = Boot::launch("pi5", &kernel.image, &image, Node::Whole, 4, &[])?;
     let lit = (|| {
         boot.run.expect("screen: 1920x1080", BOOT_TIMEOUT)?;
         boot.run.expect("# ", BOOT_TIMEOUT)?;
@@ -373,6 +392,132 @@ fn board_shell() -> Result<(), String> {
     Ok(())
 }
 
+/// The image with a shell on the screen and a keyboard (`screen-probe shell`).
+pub const SHELL_IMAGE: &str = "boot-screen-shell.img";
+
+/// The programs of that image: the shell image's, the service and the input service's.
+fn shell_screen_programs(screen: &'static [&'static str]) -> &'static [ImageProgram] {
+    let mut list = shell_programs().to_vec();
+    list[0] = (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-screen", "screen-shell"],
+    );
+    list.push(("screen", "screen", SVC_STACK_SIZE, screen));
+    list.push((
+        "virtio-input",
+        "virtio-input",
+        crate::input_probe::INPUT_STACK_SIZE,
+        &[],
+    ));
+    Box::leak(list.into_boxed_slice())
+}
+
+/// The keys of QEMU's monitor that type `c` on a US keyboard.
+fn key_of(c: char) -> Result<String, String> {
+    let shifted = |name: &str| format!("shift-{name}");
+    Ok(match c {
+        'a'..='z' | '0'..='9' => c.to_string(),
+        'A'..='Z' => shifted(&c.to_ascii_lowercase().to_string()),
+        ' ' => "spc".into(),
+        '\n' => "ret".into(),
+        '-' => "minus".into(),
+        '=' => "equal".into(),
+        '/' => "slash".into(),
+        '.' => "dot".into(),
+        ';' => "semicolon".into(),
+        '\'' => "apostrophe".into(),
+        '>' => shifted("dot"),
+        '+' => shifted("equal"),
+        '%' => shifted("5"),
+        '$' => shifted("4"),
+        '*' => shifted("8"),
+        '(' => shifted("9"),
+        ')' => shifted("0"),
+        other => return Err(format!("screen-probe: no key types {other:?}")),
+    })
+}
+
+impl Boot {
+    fn press(&mut self, key: &str) -> Result<(), String> {
+        self.monitor.sendkey(key, Some(20))?;
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(())
+    }
+
+    fn types(&mut self, text: &str) -> Result<(), String> {
+        for c in text.chars() {
+            self.press(&key_of(c)?)?;
+        }
+        Ok(())
+    }
+}
+
+/// The shell on the screen: what is typed on the keyboard runs in it, its terminal has the size
+/// of the picture, Ctrl-C ends a command, the picture shows what it wrote, and the serial shell
+/// lives beside it. The lines `>/dev/console` carry its answers to the serial port.
+fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let programs = shell_screen_programs(screen);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(SHELL_IMAGE, programs, BOOT_PROFILE)?;
+    let mut boot = Boot::launch(
+        "shell",
+        &kernel.image,
+        &image,
+        Node::Whole,
+        4,
+        qemu::KEYBOARD,
+    )?;
+    let driven = (|| {
+        let step = Duration::from_secs(20);
+        boot.run.expect("screen: 1920x1080", BOOT_TIMEOUT)?;
+        boot.run.expect("# ", BOOT_TIMEOUT)?;
+        boot.listen(Duration::from_secs(10));
+        boot.types("echo key-$((6*7)) >/dev/console\n")?;
+        boot.run.expect("key-42", step)?;
+        boot.types("stty size >/dev/console\n")?;
+        boot.run.expect("45 160", step)?;
+        boot.types("sleep 100\n")?;
+        boot.listen(Duration::from_secs(2));
+        boot.press("ctrl-c")?;
+        boot.types("echo after-$((1+1)) >/dev/console\n")?;
+        boot.run.expect("after-2", step)?;
+        boot.types("PS1='> '\n")?;
+        boot.types("clear;echo marker\n")?;
+        boot.shows("marker\n> ", step)?;
+        // The serial shell still answers.
+        boot.run.send("echo serial-$((2+3))")?;
+        boot.run.expect("serial-5", step)?;
+        if costs {
+            boot.types(
+                "s=$(date +%s);seq 10000;e=$(date +%s);echo seq $((e-s)) s >/dev/console\n",
+            )?;
+            boot.run.expect(" s", Duration::from_secs(300))?;
+            boot.types("echo yes-starts >/dev/console;yes\n")?;
+            boot.run.expect("yes-starts", step)?;
+            boot.listen(Duration::from_secs(20));
+            boot.press("ctrl-c")?;
+            boot.types("echo yes-ends >/dev/console\n")?;
+            boot.run.expect("yes-ends", step)?;
+        }
+        Ok::<(), String>(())
+    })();
+    let lines = boot.run.text();
+    boot.run.stop();
+    for line in lines
+        .iter()
+        .filter(|l| l.starts_with("seq ") || l.starts_with("screen: cpu "))
+    {
+        println!("screen-probe shell: {line}");
+    }
+    driven
+}
+
 /// The boot of a planted fault that the probe must see, by the error `want` names: a machine
 /// that does not start or a wait that ends with no line is no proof.
 fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), String> {
@@ -388,13 +533,28 @@ fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), Stri
     }
 }
 
-/// `cargo xtask screen-probe [break | pi5]`; `pi5` is not part of the full run.
+/// `cargo xtask screen-probe [break | pi5 | shell [break]]`; `pi5` and `shell` are not part of
+/// the full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     const DIFFERS: &str = "the screen differs from the log";
     const ABSENT: &str = "no node /chosen/framebuffer";
     match args {
         [] => {}
         [mode] if mode == "pi5" => return board_shell(),
+        [mode] if mode == "shell" => {
+            shell_on_screen(&["probe-cpu"], true)?;
+            println!(
+                "screen-probe shell: the keyboard drives a shell on the screen, sized 45x160, and the serial shell lives beside it"
+            );
+            return Ok(());
+        }
+        [mode, fault] if mode == "shell" && fault == "break" => {
+            return caught(
+                "break-screen-winsize",
+                "45 160",
+                shell_on_screen(&["break-screen-winsize"], false),
+            );
+        }
         [mode] if mode == "break" => {
             caught(
                 "break-screen-log-seen",
@@ -417,7 +577,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 restarts("redraw", &["probe-crash", "break-screen-no-redraw"]),
             );
         }
-        _ => return Err("screen-probe: usage: cargo xtask screen-probe [break | pi5]".into()),
+        _ => {
+            return Err(
+                "screen-probe: usage: cargo xtask screen-probe [break | pi5 | shell [break]]"
+                    .into(),
+            );
+        }
     }
     shows("boot", &[], 2)?;
     shows("one", &[], 1)?;

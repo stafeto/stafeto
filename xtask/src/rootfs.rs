@@ -1039,6 +1039,10 @@ pub fn twin(name: &str) -> &str {
     if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
         return crate::net::IMAGE;
     }
+    // The image with the shell on the screen has the files of the shell's.
+    if name == crate::screen_probe::SHELL_IMAGE {
+        return "boot-ash-dialog.img";
+    }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
         || name == crate::pi5::RP1_IMAGE

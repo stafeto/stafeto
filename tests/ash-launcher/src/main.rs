@@ -33,6 +33,8 @@ use core::ffi::{c_char, c_int};
 #[used]
 static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
+const SIGKILL: c_int = 9;
+
 /// The first argument of the getty (BusyBox's own, tests/busybox).
 const GETTY: &core::ffi::CStr = c"ash-getty";
 
@@ -47,25 +49,27 @@ unsafe extern "C" {
     ) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
     static environ: *const *const c_char;
 }
 
-/// Starts the getty, which becomes the shell, and waits for it: its exit
-/// status, 128 plus the signal that ended it, or 125 when it did not
-/// start. `script` is the boot script to run beside it, if the record names
-/// one, with `key` as its argument when init gave one.
-fn launch_ash(script: Option<&core::ffi::CStr>, key: Option<&core::ffi::CStr>) -> c_int {
-    const EINTR: c_int = 4;
-    // The console of a machine like EC2 shows complete lines only, and the
-    // prompt has none: this line says that the shell is on its way.
-    rt::println!("ash-launch: ash on tty");
-    let rc = script
-        .filter(|_| cfg!(feature = "break-rc-every-start") || posix_crt::instance() == 0)
-        .map(|script| start_script(script, key));
-    let argv = [GETTY.as_ptr(), core::ptr::null()];
+/// The argument of the record that asks for a second shell, on the screen's terminal
+/// (stafeto#1620).
+const SCREEN: &core::ffi::CStr = c"--screen";
+/// The other side of the terminal the screen's service holds.
+const SCREEN_TTY: &core::ffi::CStr = c"/dev/pts/7";
+
+/// Starts the getty on `terminal`, or on the console; its pid, or None with a line that says
+/// why.
+fn getty(terminal: Option<&core::ffi::CStr>) -> Option<c_int> {
+    let argv = [
+        GETTY.as_ptr(),
+        terminal.map_or(core::ptr::null(), core::ffi::CStr::as_ptr),
+        core::ptr::null(),
+    ];
     let mut pid: c_int = 0;
-    // SAFETY: the path and the arguments are NUL-terminated and live on;
-    // no file actions or attributes (null); environ is relibc's.
+    // SAFETY: the path and the arguments are NUL-terminated and live on; no file actions or
+    // attributes (null); environ is relibc's.
     let started = unsafe {
         posix_spawn(
             &mut pid,
@@ -78,17 +82,50 @@ fn launch_ash(script: Option<&core::ffi::CStr>, key: Option<&core::ffi::CStr>) -
     };
     if started != 0 {
         rt::println!("ash-launch: cannot start the getty: error {started}");
-        return 125;
+        return None;
     }
+    Some(pid)
+}
+
+fn screen_getty() -> Option<c_int> {
+    getty(Some(SCREEN_TTY))
+}
+
+/// Starts the getty, which becomes the shell, and waits for it: its exit
+/// status, 128 plus the signal that ended it, or 125 when it did not
+/// start. `script` is the boot script to run beside it, if the record names
+/// one, with `key` as its argument when init gave one.
+fn launch_ash(
+    script: Option<&core::ffi::CStr>,
+    key: Option<&core::ffi::CStr>,
+    screen: bool,
+) -> c_int {
+    const EINTR: c_int = 4;
+    // The console of a machine like EC2 shows complete lines only, and the
+    // prompt has none: this line says that the shell is on its way.
+    rt::println!("ash-launch: ash on tty");
+    let rc = script
+        .filter(|_| cfg!(feature = "break-rc-every-start") || posix_crt::instance() == 0)
+        .map(|script| start_script(script, key));
+    let mut on_screen = screen.then(screen_getty).flatten();
+    // Without a terminal of its own the getty opens the console.
+    let Some(pid) = getty(None) else {
+        return 125;
+    };
     let mut status: c_int = 0;
     // With a script the launcher has two children and takes whichever ends
     // first until the getty has: the script's status is not the shell's.
-    let wanted = if rc.is_some() { -1 } else { pid };
+    let wanted = if rc.is_some() || screen { -1 } else { pid };
     loop {
         // SAFETY: `status` is writable and `wanted` is a child of this process or -1.
         let ended = unsafe { waitpid(wanted, &mut status, 0) };
         if ended == pid {
             break;
+        }
+        if on_screen == Some(ended) {
+            // The shell on the screen comes back on its own; the serial one goes on.
+            on_screen = screen_getty();
+            continue;
         }
         if ended < 0 {
             // SAFETY: relibc's errno of this thread.
@@ -96,6 +133,11 @@ fn launch_ash(script: Option<&core::ffi::CStr>, key: Option<&core::ffi::CStr>) -
                 return 125;
             }
         }
+    }
+    if let Some(screen) = on_screen {
+        // The launcher that init starts again starts a screen shell of its own.
+        // SAFETY: a signal to a child of this process.
+        unsafe { kill(screen, SIGKILL) };
     }
     if status & 0x7f == 0 {
         (status >> 8) & 0xff
@@ -138,5 +180,8 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
     let argument = |at: usize| {
         (argc > at as isize).then(|| unsafe { core::ffi::CStr::from_ptr(*argv.add(at)) })
     };
-    launch_ash(argument(1), argument(2))
+    if argument(1) == Some(SCREEN) {
+        return launch_ash(None, None, true);
+    }
+    launch_ash(argument(1), argument(2), false)
 }

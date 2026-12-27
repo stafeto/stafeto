@@ -314,6 +314,8 @@ table-screen = []
 screen-flood = ["table-screen"]
 # The writer of `screen-flood` writes numbered lines at a pace the serial port carries.
 screen-count = ["screen-flood"]
+# The screen with a shell of its own and a keyboard (`cargo xtask screen-probe shell`).
+screen-shell = ["table-screen"]
 # The probe of the sampler of the program counter (xtask pc-profile).
 table-pc-probe = []
 # The probe of the time budgets of the RAM, pipe and terminal services (xtask service-budget).

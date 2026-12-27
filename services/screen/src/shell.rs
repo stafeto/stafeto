@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The shell's side of the service (stafeto#1620 step 4), for a record whose arguments say
+//! `shell`: the master of the screen's terminal in the terminal service, whose other side a
+//! shell opens (`/dev/pts/7`), and the focus of the input service, whose keys go to the master
+//! as the bytes of a terminal (lib/keymap).
+//!
+//! The master is read only when nothing waits for the picture, so a program that writes to the
+//! terminal goes at the pace of the screen. Every call here ends at once: a read with nothing to
+//! give is a long operation the terminal service tells of, and a write it has no room for is
+//! taken back and tried again at the next step.
+
+use abi::{MESSAGE_MAX, Rights};
+use core::mem::ManuallyDrop;
+use keymap::Keymap;
+use proto_input::{EV_KEY, LOST, Method as Input, PRESS, read_events, write_read};
+use proto_tty::{Cancel, Method, Open, Read, SetWinsize, Winsize, Write};
+use proto_wire::{Status, Writer, long};
+use rt::handle::{Any, Channel};
+use rt::{Handle, sys};
+use screen::Pending;
+
+/// The labels of the handles of the service's channel the two services tell by.
+const TTY_LABEL: u64 = 2;
+const INPUT_LABEL: u64 = 3;
+
+/// The bytes typed and not yet taken by the terminal.
+const TYPED: usize = 256;
+
+/// The most reads of the master in one step.
+const READS: usize = 16;
+
+/// The events of one READ of the focus.
+const EVENTS: u32 = 64;
+
+/// The master: the session, the description and the read that waits.
+struct Master {
+    session: Handle<Channel>,
+    description: u32,
+    read: Option<u64>,
+}
+
+pub struct Shell {
+    level: u8,
+    cols: u16,
+    rows: u16,
+    parent: ManuallyDrop<Handle<Channel>>,
+    tty: Option<Handle<Channel>>,
+    master: Option<Master>,
+    focus: Option<Handle<Channel>>,
+    keys: Keymap,
+    typed: [u8; TYPED],
+    held: usize,
+    /// The terminal has said something: the log stays off the screen from here on.
+    pub spoke: bool,
+}
+
+/// A request to the terminal service and its reply in `buffer`.
+fn call<'a>(
+    session: &Handle<Channel>,
+    request: &[u8],
+    notify: Option<Handle<Channel>>,
+    buffer: &'a mut [u8; MESSAGE_MAX],
+) -> Result<&'a [u8], Status> {
+    let reply = match notify {
+        None => sys::send(session, request)?,
+        Some(handle) => {
+            sys::send_handles(session, request, [handle.erase()]).map_err(|r| r.error)?
+        }
+    };
+    Ok(reply.bytes(buffer))
+}
+
+/// The value of a reply of status and one word.
+fn word(reply: &[u8]) -> Result<u32, Status> {
+    let status = reply.get(..4).ok_or(Status::BadSize)?;
+    match Status::from_code(u32::from_le_bytes(status.try_into().expect("4 bytes"))) {
+        Status::Ok => Ok(reply
+            .get(4..8)
+            .map_or(0, |w| u32::from_le_bytes(w.try_into().expect("4 bytes")))),
+        status => Err(status),
+    }
+}
+
+impl Shell {
+    pub fn new(
+        parent: ManuallyDrop<Handle<Channel>>,
+        level: u8,
+        cols: usize,
+        rows: usize,
+    ) -> Shell {
+        Shell {
+            level,
+            cols: cols as u16,
+            rows: rows as u16,
+            parent,
+            tty: None,
+            master: None,
+            focus: None,
+            keys: Keymap::new(),
+            typed: [0; TYPED],
+            held: 0,
+            spoke: false,
+        }
+    }
+
+    /// The terminal and the keys, as far as they are there: a service that is not ready is
+    /// asked again at a later step.
+    pub fn start(&mut self, channel: &Handle<Channel>) {
+        if self.tty.is_none() {
+            self.tty = rt::service::connect(&self.parent, "tty").ok();
+        }
+        if self.master.is_none() {
+            self.master = self.open().ok();
+        }
+        if self.focus.is_none() {
+            self.focus = self.grant(channel);
+        }
+    }
+
+    fn open(&mut self) -> Result<Master, Status> {
+        let session = self.tty.as_ref().ok_or(Status::BadSize)?;
+        let mut buffer = [0; MESSAGE_MAX];
+        let mut w = Writer::new();
+        Open {
+            kind: proto_tty::OPEN_MASTER,
+            flags: 2,
+            number: 0,
+        }
+        .write(&mut w)?;
+        let description = word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+        let mut w = Writer::new();
+        proto_tty::description(Method::Lock, description, Some(0), &mut w)?;
+        word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+        if !cfg!(feature = "break-screen-winsize") {
+            let mut w = Writer::new();
+            SetWinsize {
+                description,
+                blocked: 0,
+                size: Winsize {
+                    row: self.rows,
+                    column: self.cols,
+                    xpixel: 0,
+                    ypixel: 0,
+                },
+            }
+            .write(&mut w)?;
+            word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+        }
+        let session = self.tty.take().ok_or(Status::BadSize)?;
+        Ok(Master {
+            session,
+            description,
+            read: None,
+        })
+    }
+
+    /// GRANT of the focus, with a handle the input service tells of new events by.
+    fn grant(&self, channel: &Handle<Channel>) -> Option<Handle<Channel>> {
+        let input = rt::service::connect(&self.parent, "input").ok()?;
+        let tell = sys::handle_label(
+            channel,
+            Rights::NOTIFY | Rights::TRANSFER,
+            INPUT_LABEL,
+            self.level,
+        )
+        .ok()?;
+        let mut reply =
+            sys::send_handles(&input, &Input::Grant.header().bytes(), [tell.erase()]).ok()?;
+        let mut buffer = [0; MESSAGE_MAX];
+        word(reply.bytes(&mut buffer)).ok()?;
+        let focus = reply.handles.take::<Any>(0).ok()?;
+        Some(Handle::from_raw(focus.into_raw()))
+    }
+
+    /// The keys pressed since the last step, and the repeat of a held one.
+    pub fn read_keys(&mut self, now: u64) {
+        if let Some(focus) = &self.focus {
+            let mut w = Writer::new();
+            let mut buffer = [0; MESSAGE_MAX];
+            if write_read(EVENTS, &mut w).is_ok()
+                && let Ok(reply) = sys::send(focus, w.as_bytes())
+            {
+                let (keys, typed, held) = (&mut self.keys, &mut self.typed, &mut self.held);
+                let flags = read_events(reply.bytes(&mut buffer), |event| {
+                    if event.kind == EV_KEY
+                        && let Some(bytes) = keys.key(event.code, event.value == PRESS, now)
+                    {
+                        push(typed, held, bytes.as_slice());
+                    }
+                });
+                if flags.is_ok_and(|flags| flags & LOST != 0) {
+                    keys.forget();
+                }
+            }
+        }
+        if let Some(bytes) = self.keys.repeat(now) {
+            push(&mut self.typed, &mut self.held, bytes.as_slice());
+        }
+    }
+
+    /// The time of the next repeat of a held key.
+    pub fn next_repeat(&self) -> Option<u64> {
+        self.keys.next_repeat()
+    }
+
+    /// Gives the terminal what was typed, as far as it has room.
+    pub fn write_typed(&mut self) {
+        let Some(master) = &self.master else {
+            return;
+        };
+        if self.held == 0 {
+            return;
+        }
+        let mut w = Writer::new();
+        let request = Write {
+            key: None,
+            terminal: master.description,
+            blocked: 0,
+            bytes: &self.typed[..self.held],
+        };
+        let mut buffer = [0; MESSAGE_MAX];
+        if request.write_side(&mut w, true).is_err() {
+            return;
+        }
+        let Ok(reply) = call(&master.session, w.as_bytes(), None, &mut buffer) else {
+            return;
+        };
+        match long::Reply::read(reply) {
+            Ok(long::Reply::Ready(count)) => {
+                let n = count.try_into().map_or(0, u32::from_le_bytes) as usize;
+                self.typed.copy_within(n.min(self.held)..self.held, 0);
+                self.held -= n.min(self.held);
+            }
+            Ok(long::Reply::Wait(key)) => {
+                let mut w = Writer::new();
+                let cancel = Cancel {
+                    key,
+                    terminal: master.description,
+                };
+                if cancel.write(Method::MasterWriteCancel, &mut w).is_ok() {
+                    let _ = call(&master.session, w.as_bytes(), None, &mut buffer);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes what the terminal has to say into `pending`, while there is room.
+    pub fn read_terminal(&mut self, channel: &Handle<Channel>, pending: &mut Pending) {
+        let level = self.level;
+        let Some(master) = &mut self.master else {
+            return;
+        };
+        for _ in 0..READS {
+            if pending.room() < proto_tty::MAX_READ {
+                return;
+            }
+            let mut w = Writer::new();
+            let request = Read {
+                key: master.read,
+                terminal: master.description,
+                blocked: 0,
+                count: proto_tty::MAX_READ as u32,
+            };
+            let notify = match master.read {
+                None => None,
+                Some(_) => match sys::handle_label(
+                    channel,
+                    Rights::NOTIFY | Rights::TRANSFER,
+                    TTY_LABEL,
+                    level,
+                ) {
+                    Ok(handle) => Some(handle),
+                    Err(_) => return,
+                },
+            };
+            if request.write_side(&mut w, true).is_err() {
+                return;
+            }
+            let mut buffer = [0; MESSAGE_MAX];
+            let Ok(reply) = call(&master.session, w.as_bytes(), notify, &mut buffer) else {
+                return;
+            };
+            match long::Reply::read(reply) {
+                Ok(long::Reply::Ready(bytes)) => {
+                    master.read = None;
+                    if bytes.is_empty() {
+                        // No shell has the terminal open: ask at a later step.
+                        return;
+                    }
+                    self.spoke = true;
+                    pending.push_terminal(bytes);
+                }
+                // The next round arms the read with a handle to be told by.
+                Ok(long::Reply::Wait(key)) => master.read = Some(key),
+                _ => return,
+            }
+        }
+    }
+}
+
+fn push(typed: &mut [u8; TYPED], held: &mut usize, bytes: &[u8]) {
+    // A key that does not fit whole is left out.
+    if let Some(room) = typed.get_mut(*held..*held + bytes.len()) {
+        room.copy_from_slice(bytes);
+        *held += bytes.len();
+    }
+}
