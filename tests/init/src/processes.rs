@@ -17,7 +17,7 @@ use proto_init::Method;
 use rt::startup::{Answered, Giver};
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 28] = [
+pub(crate) const TESTS: [Test; 29] = [
     (
         "child_with_code_runs_and_exits",
         child_with_code_runs_and_exits,
@@ -37,6 +37,10 @@ pub(crate) const TESTS: [Test; 28] = [
     ("child_cannot_write_its_code", child_cannot_write_its_code),
     ("child_cannot_run_its_data", child_cannot_run_its_data),
     ("child_stack_has_a_guard_page", child_stack_has_a_guard_page),
+    (
+        "child_thread_stack_has_a_guard_page",
+        child_thread_stack_has_a_guard_page,
+    ),
     (
         "child_read_only_mapping_refuses_a_write",
         child_read_only_mapping_refuses_a_write,
@@ -176,8 +180,9 @@ pub(crate) const PROVIDER_QUOTA: u64 = LEAF_QUOTA + (child::SHARED_PAGES as u64 
 /// ahead: an estimated upper bound with room. Two pages more than before
 /// `reply_receive`: the loop of `rt::service` grew the child's program, and
 /// once more with the nudge of a suspect service and the counts of the
-/// heartbeat. One page more with Role::Debuggee.
-const GRANDPARENT_QUOTA: u64 = 67 * PAGE as u64;
+/// heartbeat. One page more with Role::Debuggee, and three with the statics
+/// and the guarded stack of Role::ThreadOverflow.
+const GRANDPARENT_QUOTA: u64 = 70 * PAGE as u64;
 /// What `Kid::load` says when the child's quota fell short.
 const KID_NO_MEMORY: &str = "the child's quota fell short of its loading";
 /// The parts of a fault's ESR the tests compare (spec 7.9, [G22]): the
@@ -602,7 +607,11 @@ pub(crate) fn quota_of(role: Role) -> u64 {
     match role {
         Role::WriteProtected | Role::ReadUnmapped => SCRATCH_QUOTA,
         Role::Grandparent => GRANDPARENT_QUOTA,
-        Role::LastThread | Role::ExitProcess | Role::KillItself | Role::BufferBack => THREADS_QUOTA,
+        Role::LastThread
+        | Role::ExitProcess
+        | Role::KillItself
+        | Role::BufferBack
+        | Role::ThreadOverflow => THREADS_QUOTA,
         Role::Ceiling => CEILING_QUOTA,
         Role::Service => SERVICE_QUOTA,
         Role::Provider => PROVIDER_QUOTA,
@@ -893,6 +902,24 @@ fn child_stack_has_a_guard_page() -> Outcome {
     check(
         (bottom - PAGE as u64..bottom).contains(&f.far),
         "the fault is not in the page under the stack",
+    )
+}
+
+/// rt::GuardedStack: a thread on a static stack that overflows ends its
+/// process with a data abort from EL0, a permission fault of a write in the
+/// guard page, and the statics below the stack are not written.
+fn child_thread_stack_has_a_guard_page() -> Outcome {
+    let state = ran(Role::ThreadOverflow, &[], &[Gift::Own])?;
+    let esr = match state {
+        ProcessState::Fault { esr, .. } => esr,
+        ProcessState::Exited {
+            code: child::OVERFLOW_WRITTEN,
+        } => return Err("the overflow wrote into the statics below the stack"),
+        _ => return Err("the overflow of a thread's stack did not fault the child"),
+    };
+    check(
+        (esr >> 26 & 0x3F, esr >> 2 & 0xF, esr >> 6 & 1) == (DATA_ABORT, PERMISSION, 1),
+        "the fault is not a permission fault of a write from EL0",
     )
 }
 

@@ -40,7 +40,7 @@ use proto_wire::Writer;
 use rt::handle::{Budget, Channel, Memory, MsiDevice, Process, Resource, Thread};
 use rt::loader::{self, SpawnParams, Spawned};
 use rt::startup::Giver;
-use rt::{Handle, Stack, mmio, sys};
+use rt::{GuardedStack, Handle, mmio, sys};
 
 /// Where the worker maps the objects of a program it loads, in init's
 /// space: a window only the loader uses (rt::loader::load).
@@ -141,7 +141,7 @@ const PAGE: u64 = 4096;
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 const STACK_SIZE: usize = 32 * 1024;
 
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 
 /// A job the main thread gives the worker.
 enum Order {
@@ -280,7 +280,15 @@ impl Worker {
         }
         // SAFETY: STACK is the worker's alone.
         let thread = unsafe {
-            sys::thread_create(own, work, STACK.top(), 0, WORKER_IDLE, Policy::Fifo, BUFFER)
+            sys::thread_create(
+                own,
+                work,
+                STACK.guard(own)?,
+                0,
+                WORKER_IDLE,
+                Policy::Fifo,
+                BUFFER,
+            )
         }?;
         sys::thread_start(&thread)?;
         Ok(Worker {

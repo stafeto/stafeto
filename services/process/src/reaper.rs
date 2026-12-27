@@ -25,10 +25,10 @@ use posix_process_service::reaping::Places;
 use proto_process::IMAGES;
 use rt::handle::{Channel, Handle, Memory, Process, Thread};
 use rt::sys::Received;
-use rt::{Stack, abi, sys};
+use rt::{GuardedStack, abi, sys};
 
 const STACK_SIZE: usize = 8 * 1024;
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 /// The thread's message buffer, five pages after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 5 * 4096;
 
@@ -67,7 +67,7 @@ pub fn start(
         sys::thread_create_with(
             own,
             serve,
-            STACK.top(),
+            STACK.guard(own)?,
             0,
             level,
             abi::Policy::Fifo,

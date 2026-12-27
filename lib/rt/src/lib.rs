@@ -207,8 +207,8 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
 /// Memory for a thread's stack in a static, which the linker puts in
 /// `.bss`: `static STACK: Stack<16384> = Stack::new();`, and the thread
 /// starts with `STACK.top()`. No guard page: an overflow overwrites the
-/// statics next to it; stacks with a guard page come with mem_map
-/// (milestone 1.3).
+/// statics next to it. It is for test programs; a service takes
+/// `GuardedStack`.
 #[repr(C, align(16))]
 pub struct Stack<const N: usize>(UnsafeCell<[u8; N]>);
 
@@ -251,5 +251,67 @@ impl<const N: usize> Stack<N> {
 impl<const N: usize> Default for Stack<N> {
     fn default() -> Stack<N> {
         Stack::new()
+    }
+}
+
+/// The bytes of the guard of a `GuardedStack`.
+const GUARD: usize = 4096;
+
+/// A static stack with a guard page below it, taken from EL0 by `guard`: an
+/// overflow is then a data abort of the process that made it. The guard costs
+/// a page of the program's `.bss` and two entries of its mapping table (the
+/// guard and the split of the mapping around it). Rust probes a frame larger
+/// than a page page by page, so no frame steps over the guard.
+#[repr(C, align(4096))]
+pub struct GuardedStack<const N: usize> {
+    guard: UnsafeCell<[u8; GUARD]>,
+    stack: Stack<N>,
+}
+
+// SAFETY: as `Stack`; nothing reads or writes the guard.
+unsafe impl<const N: usize> Sync for GuardedStack<N> {}
+
+impl<const N: usize> GuardedStack<N> {
+    pub const fn new() -> GuardedStack<N> {
+        GuardedStack {
+            guard: UnsafeCell::new([0; GUARD]),
+            stack: Stack::new(),
+        }
+    }
+
+    /// Takes the guard page of the stack from EL0 in `process`, the program's
+    /// own with MANAGE, and returns the stack pointer a thread on this stack
+    /// starts with. A second call changes nothing.
+    pub fn guard(&self, process: &handle::Handle<handle::Process>) -> Result<usize, abi::Error> {
+        #[cfg(not(feature = "stack-guard-off"))]
+        // SAFETY: the page holds the guard alone, which nothing uses.
+        unsafe {
+            sys::mem_protect(
+                process,
+                self.guard.get() as usize,
+                GUARD as u64,
+                abi::Access::None,
+            )?
+        };
+        #[cfg(feature = "stack-guard-off")]
+        let _ = process;
+        Ok(self.stack.top())
+    }
+
+    /// Whether `sp` is a stack pointer of this stack.
+    pub fn contains(&self, sp: usize) -> bool {
+        let top = self.stack.top();
+        sp <= top && top - sp < N
+    }
+
+    /// `Stack::used`.
+    pub fn used(&self) -> usize {
+        self.stack.used()
+    }
+}
+
+impl<const N: usize> Default for GuardedStack<N> {
+    fn default() -> GuardedStack<N> {
+        GuardedStack::new()
     }
 }

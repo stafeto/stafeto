@@ -10,14 +10,14 @@
 
 use crate::abi::{Access, Error, Policy};
 use crate::handle::{Channel, Handle, Memory, Process, Thread};
-use crate::{Stack, sys};
+use crate::{GuardedStack, sys};
 use core::cell::{Cell as Level, UnsafeCell};
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 const STACK_SIZE: usize = 16 * 1024;
 
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 
 /// What the thread does. A mapping borrows the object's handle: its owner keeps it until the
 /// outcome is taken.
@@ -105,8 +105,17 @@ impl Mapper {
             HANDLES[i].store(raw.0, Ordering::Relaxed);
         }
         // SAFETY: STACK is the thread's alone.
-        let thread =
-            unsafe { sys::thread_create(process, work, STACK.top(), 0, 1, Policy::Fifo, buffer) }?;
+        let thread = unsafe {
+            sys::thread_create(
+                process,
+                work,
+                STACK.guard(process)?,
+                0,
+                1,
+                Policy::Fifo,
+                buffer,
+            )
+        }?;
         sys::thread_start(&thread)?;
         Ok(Mapper {
             thread,

@@ -15,10 +15,10 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use rt::handle::{Channel, Handle, Process, Thread};
-use rt::{Stack, abi, sys};
+use rt::{GuardedStack, abi, sys};
 
 const STACK_SIZE: usize = 4 * 1024;
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 /// The thread's message buffer, three pages after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 /// The identity channel, which the service keeps for good, and the
@@ -37,7 +37,15 @@ pub fn start(
     // SAFETY: STACK is the thread's alone, and the page three after the
     // main thread's buffer is free.
     let thread = unsafe {
-        sys::thread_create(own, taker, STACK.top(), 0, level, abi::Policy::Fifo, BUFFER)
+        sys::thread_create(
+            own,
+            taker,
+            STACK.guard(own)?,
+            0,
+            level,
+            abi::Policy::Fifo,
+            BUFFER,
+        )
     }?;
     // The thread lives as long as the service.
     THREAD.store(thread.into_raw().0, Ordering::Release);

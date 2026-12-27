@@ -92,7 +92,7 @@ const STOPPED: u64 = 5;
 /// The registrar's stack and message buffer (the page after the worker's), and the raw handles
 /// of the parent and the channel it registers the root from.
 const REGISTRAR_STACK: usize = 16 * 1024;
-static REGISTRAR: rt::Stack<REGISTRAR_STACK> = rt::Stack::new();
+static REGISTRAR: rt::GuardedStack<REGISTRAR_STACK> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 static PARENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static CHANNEL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -173,7 +173,9 @@ fn main(_: u64) -> u64 {
         sys::thread_create(
             &s.process,
             register_root,
-            REGISTRAR.top(),
+            REGISTRAR
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             0,
             level,
             abi::Policy::Fifo,

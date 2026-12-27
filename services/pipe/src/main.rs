@@ -244,7 +244,9 @@ fn main(_: u64) -> u64 {
         sys::thread_create(
             &start.process,
             register_root,
-            REGISTRAR.top(),
+            REGISTRAR
+                .guard(&start.process)
+                .expect("the guard of the registrar's stack"),
             0,
             level,
             rt::abi::Policy::Fifo,
@@ -334,7 +336,7 @@ static LEVEL: AtomicU64 = AtomicU64::new(1);
 /// The root is registered with the process service, which is up then (the registrar's flag).
 static PROCESS_SERVICE_UP: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
-static REGISTRAR: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static REGISTRAR: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = rt::abi::INIT_MSGBUF as usize + 4096;
 
 extern "C" fn register_root(_: u64) -> ! {

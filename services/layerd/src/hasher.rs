@@ -89,7 +89,7 @@ const WINDOW_AT: usize = 0x58_6000_0000;
 /// The label of the kick the loop gives the thread.
 const LABEL_KICK: u64 = 1;
 
-static STACK: rt::Stack<{ 64 * 1024 }> = rt::Stack::new();
+static STACK: rt::GuardedStack<{ 64 * 1024 }> = rt::GuardedStack::new();
 
 const FREE: u8 = 0;
 const ORDERED: u8 = 1;
@@ -427,7 +427,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
         sys::thread_create_on(
             start.process,
             run,
-            STACK.top(),
+            STACK.guard(start.process)?,
             0,
             LEVEL_UNBUDGETED,
             abi::Policy::RoundRobin,

@@ -214,7 +214,9 @@ fn main(_: u64) -> u64 {
         sys::thread_create(
             &s.process,
             register_root,
-            REGISTRAR.top(),
+            REGISTRAR
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             0,
             level,
             abi::Policy::Fifo,
@@ -236,7 +238,7 @@ fn main(_: u64) -> u64 {
 static PARENT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static CHANNEL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static LEVEL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-static REGISTRAR: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static REGISTRAR: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 
 extern "C" fn register_root(_: u64) -> ! {

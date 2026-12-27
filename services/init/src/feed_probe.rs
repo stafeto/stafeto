@@ -6,14 +6,14 @@
 //! image that ships has them.
 
 use rt::handle::{Process, Resource};
-use rt::{Handle, Stack, println, sys, time};
+use rt::{GuardedStack, Handle, println, sys, time};
 
 const STACK_SIZE: usize = 8 * 1024;
 /// A message buffer above those of the main thread and the worker.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 const S: u64 = 1_000_000_000;
 
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 
 /// Starts the thread of this build's probe at `level`, with the raw handle of
 /// the resource: a process's handles are its threads' alike.
@@ -24,7 +24,7 @@ pub fn start(own: &Handle<Process>, resource: &Handle<Resource>) {
         sys::thread_create(
             own,
             run,
-            STACK.top(),
+            STACK.guard(own).expect("the guard of the probe's stack"),
             resource.raw().0,
             level,
             abi::Policy::Fifo,

@@ -36,7 +36,7 @@ const MSGBUF: usize = abi::INIT_MSGBUF as usize + 5 * 4096;
 /// The label of the kick the loop gives the thread.
 const LABEL_KICK: u64 = 1;
 
-static STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static STACK: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 
 static DATA_THREAD: AtomicU64 = AtomicU64::new(0);
 static BASE: AtomicU8 = AtomicU8::new(LEVEL_UNBUDGETED);
@@ -111,7 +111,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
         sys::thread_create_on(
             start.process,
             run,
-            STACK.top(),
+            STACK.guard(start.process)?,
             0,
             LEVEL_UNBUDGETED,
             abi::Policy::RoundRobin,

@@ -16,10 +16,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use proto_process::Method;
 use proto_wire::{Reader, Writer};
 use rt::handle::{Handle, Thread};
-use rt::{Stack, abi, sys};
+use rt::{GuardedStack, abi, sys};
 
 const STACK_SIZE: usize = 16 * 1024;
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 /// The thread's message buffer, two pages after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 /// The value of the thread's own handle, which the service keeps for good.
@@ -33,7 +33,7 @@ pub fn start(own: &Handle<rt::handle::Process>, level: u8) -> Result<(), abi::Er
         sys::thread_create(
             own,
             replacer,
-            STACK.top(),
+            STACK.guard(own)?,
             0,
             level,
             abi::Policy::Fifo,

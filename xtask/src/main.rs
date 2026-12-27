@@ -1979,6 +1979,16 @@ const TEST_TIMER_LOW_PROGRAMS: [ImageProgram; 2] = [
     ("init", "test-init", INIT_STACK_SIZE, &["break-timer-low"]),
     ("child", "test-child", CHILD_STACK_SIZE, &[]),
 ];
+/// The test child whose guarded static stack keeps its guard page open (`smp_test_breaks`).
+const TEST_STACK_OPEN_PROGRAMS: [ImageProgram; 2] = [
+    ("init", "test-init", INIT_STACK_SIZE, &[]),
+    (
+        "child",
+        "test-child",
+        CHILD_STACK_SIZE,
+        &["break-stack-open"],
+    ),
+];
 const SVC_PROGRAMS: [ImageProgram; 2] = [
     ("init", "init", INIT_STACK_SIZE, &["table-test"]),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
@@ -2255,11 +2265,12 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// the port (spec 7.9): the child with no code of
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
-/// that faults, of a load through a device window on a hole and the two of
-/// `unaligned_load_in_a_device_window_faults`. The child
+/// that faults, of a load through a device window on a hole, the two of
+/// `unaligned_load_in_a_device_window_faults` and the child whose thread
+/// overflows its guarded stack. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 15;
+const CHILD_FAULTS: usize = 16;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -2304,7 +2315,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 287;
+const INIT_TESTS: u32 = 288;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -19337,6 +19348,12 @@ fn smp_test_breaks() -> Result<(), String> {
             "wait_channel_timer_fires_at_its_level",
             "the timer of a wait channel at the level of its receiver",
         ),
+        (
+            "boot-test-stack-open.img",
+            &TEST_STACK_OPEN_PROGRAMS,
+            "child_thread_stack_has_a_guard_page",
+            "the guard page of a static stack left open",
+        ),
     ] {
         let a = probe_kernel(programs)?;
         let image = build_boot_image(name, programs, TEST_PROFILE)?;
@@ -22134,11 +22151,11 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 15);
-        assert_eq!(test_init_faults(true, 1), 14);
-        assert_eq!(test_init_faults(false, 2), 20);
-        assert_eq!(test_init_faults(false, 4), 22);
-        assert_eq!(test_init_faults(false, 8), 26);
+        assert_eq!(test_init_faults(false, 1), 16);
+        assert_eq!(test_init_faults(true, 1), 15);
+        assert_eq!(test_init_faults(false, 2), 21);
+        assert_eq!(test_init_faults(false, 4), 23);
+        assert_eq!(test_init_faults(false, 8), 27);
     }
 }
 #[cfg(test)]
