@@ -1947,6 +1947,91 @@ static void refused_notice_is_counted(void) {
     printf("relibc-threads: the expiry of a refused notice thread is counted by the next notice ok\n");
 }
 
+static timer_t rearm_timer;
+static volatile int rearm_calls;
+
+static void rearm_notice(union sigval value) {
+    (void)value;
+    struct itimerspec once = {{0, 0}, {0, 1000000}};
+    if (++rearm_calls < 10) CHECK(timer_settime(rearm_timer, 0, &once, NULL) == 0);
+    /* The new expiry comes while this notice is alive. */
+    sleep_ms(10);
+}
+
+/* A one-shot timer whose function arms it again: the expiry that comes while
+ * the notice is alive gets its own notice after it. */
+static void a_one_shot_armed_from_its_notice_fires(void) {
+    struct sigevent event;
+    struct itimerspec once = {{0, 0}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = rearm_notice;
+    rearm_calls = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &rearm_timer) == 0);
+    CHECK(timer_settime(rearm_timer, 0, &once, NULL) == 0);
+    for (int i = 0; i < 500 && rearm_calls < 10; i++) sleep_ms(10);
+    if (rearm_calls != 10) FAIL("a one-shot timer armed from its notice called it %d times of 10", rearm_calls);
+    CHECK(timer_delete(rearm_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a one-shot timer armed from its notice fires each time ok\n");
+}
+
+/* The thread of a one-shot timer's only notice is refused: the timer asks
+ * again and the function is called. */
+static volatile int single_calls;
+static void single_notice(union sigval value) {
+    (void)value;
+    single_calls++;
+}
+static void a_refused_one_shot_notice_is_given_later(void) {
+    struct sigevent event;
+    struct itimerspec once = {{0, 0}, {0, 20000000}};
+    timer_t timer;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = single_notice;
+    single_calls = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    CHECK(timer_settime(timer, 0, &once, NULL) == 0);
+    for (int i = 0; i < 500 && single_calls < 1; i++) sleep_ms(10);
+    sleep_ms(50);
+    if (single_calls != 1) FAIL("a one-shot timer whose notice thread was refused called it %d times of 1", single_calls);
+    CHECK(timer_delete(timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a refused one-shot notice is given later ok\n");
+}
+
+/* Expiries that wait for the running notice end with the disarming. */
+static timer_t disarmed_timer;
+static volatile int disarmed_calls;
+static void disarming_notice(union sigval value) {
+    (void)value;
+    struct itimerspec off;
+    memset(&off, 0, sizeof off);
+    if (++disarmed_calls > 1) return;
+    /* Expiries come and wait meanwhile. */
+    sleep_ms(30);
+    CHECK(timer_settime(disarmed_timer, 0, &off, NULL) == 0);
+}
+static void a_disarmed_timer_gives_no_waiting_notice(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 1000000}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = disarming_notice;
+    disarmed_calls = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &disarmed_timer) == 0);
+    CHECK(timer_settime(disarmed_timer, 0, &every, NULL) == 0);
+    for (int i = 0; i < 500 && disarmed_calls < 1; i++) sleep_ms(10);
+    sleep_ms(200);
+    if (disarmed_calls != 1) FAIL("a timer disarmed by its notice called it %d times of 1", disarmed_calls);
+    CHECK(timer_delete(disarmed_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a disarmed timer gives no waiting notice ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -2041,6 +2126,9 @@ static void creation_has_no_inversion(void) {
     many_threads_and_timers();
     one_notice_at_a_time();
     refused_notice_is_counted();
+    a_one_shot_armed_from_its_notice_fires();
+    a_refused_one_shot_notice_is_given_later();
+    a_disarmed_timer_gives_no_waiting_notice();
 }
 
 
