@@ -189,9 +189,9 @@ fn share_on(
         // it binds its budget, and a thread it makes. The priority of the bound main thread
         // moves with its budget.
         for want in [
-            "cwrelay: level of main before its budget: base 32 priority 30",
+            "cwrelay: level of main before its budget: base 2 priority 2",
             "cwrelay: level of main: base 32",
-            "cwrelay: level of a made thread: base 32 priority 30",
+            "cwrelay: level of a made thread: base 2 priority 2",
         ] {
             if !run.lines().iter().any(|l| l.contains(want)) {
                 let said: Vec<&String> = run
@@ -421,6 +421,37 @@ pub(super) fn hog_break(
         }
     })();
     finish(run, elf, &fake, result, "hog")
+}
+
+/// Beside a SCHED_FIFO program of priority 32 that never waits, the reports go on over the
+/// connection that the reporter opened before it started, on one CPU.
+pub(super) fn beside_fifo(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    qemu::on_cpus(1, || {
+        let fake = Fake::start("fifo", Some(USER_DATA_ON.as_bytes()))?;
+        let mut run = boot(machine, kernel, image, &fake)?;
+        let result = (|| -> Result<(), String> {
+            run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+            report_by(&fake, &mut run, 1, Instant::now() + WITHIN)
+                .ok_or("no two reports before the program of real time")?;
+            run.expect("beat-spin: SCHED_FIFO", Duration::from_secs(120))?;
+            let count = reports(&fake).len();
+            report_by(
+                &fake,
+                &mut run,
+                count + 2,
+                Instant::now() + 3 * PERIOD + LATE,
+            )
+            .ok_or("no three reports beside the program of real time")?;
+            println!("net-cwrelay: the reports go on beside a SCHED_FIFO program of priority 32");
+            Ok(())
+        })();
+        finish(run, elf, &fake, result, "fifo")
+    })
 }
 
 #[cfg(test)]

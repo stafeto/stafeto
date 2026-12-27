@@ -225,7 +225,7 @@ file of `/dev/shm`.
 **Real time and timers.** The kernel counts the ticks every thread has run, which
 `getrusage`, `times` and the CPU-time clocks report. `SCHED_FIFO` and
 `SCHED_RR` run at priorities 1 to 32, `sched_*` and `pthread_*sched*` set them,
-and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`. A real-time priority does not by itself put a thread above ordinary ones: in a program whose top level is 30, `SCHED_OTHER` runs at level 30, which is also priority 32, so a `SCHED_FIFO` or `SCHED_RR` thread of priority 1 to 31 runs below a busy ordinary thread of its CPU and may get no time there, unlike on Linux (#1568; the order of the levels is to be decided for 0.12.0, #1569).
+and `posix_spawn` takes `POSIX_SPAWN_SETSCHEDULER` and `SETSCHEDPARAM`. A real-time thread runs above every ordinary one: in a program whose top level is 30, `SCHED_OTHER` runs at level 2 and the `SCHED_FIFO` and `SCHED_RR` priorities 1 to 32 at the levels 3 to 30, four pairs of them on a shared level (#1569).
 `PTHREAD_PRIO_INHERIT` mutexes pass priority along chains up to depth 8 and
 report a cycle with `EDEADLK`; `PTHREAD_PRIO_PROTECT` uses ceilings. POSIX
 timers, `alarm` and `sigqueue` live in the process service, and faults reach

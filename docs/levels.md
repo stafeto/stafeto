@@ -32,7 +32,7 @@ The columns:
 | `pipe-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/pipe/src/main.rs |
 | `clock` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/ramfs.rs |
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
-| `power-poll` | 20 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
+| `power-poll` | 1 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `nvme` | 39 | 39 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
@@ -46,13 +46,13 @@ The columns:
 | `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
-| `datafs-worker` | 30 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
-| `datakey` | 32 | 32 | - | 100 | 10000 | 30 | 0 | fixed | services/init/src/table/pkg.rs |
+| `datafs-worker` | 2 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
+| `datakey` | 32 | 32 | - | 100 | 10000 | 2 | 0 | fixed | services/init/src/table/pkg.rs |
 | `layerd` | 33 | 34 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
-| `layerd-worker` | 33 | 34 | 30 | 500 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/worker.rs |
+| `layerd-worker` | 33 | 34 | 2 | 500 | 10000 | 2 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/worker.rs |
 | `layerd-hasher` | 33 | 34 | 1 | 1500 | 10000 | 1 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/hasher.rs |
-| `layerd-data` | 33 | 34 | 30 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/datathread.rs |
-| `layerd-changes` | 33 | 34 | 30 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
+| `layerd-data` | 33 | 34 | 2 | 25 | 10000 | 2 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/datathread.rs |
+| `layerd-changes` | 33 | 34 | 2 | 25 | 10000 | 2 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `cwrelay` | 32 | 33 | - | 500 | 25000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
@@ -60,12 +60,12 @@ The columns:
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 5500 | 50000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
-| `pkgd-worker` | 30 | 30 | - | - | - | - | - | base level, lent the level of the highest request it serves | services/pkgd/src/worker.rs |
+| `pkgd-worker` | 2 | 30 | - | - | - | - | - | base level, lent the level of the highest request it serves | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
 | `display` | 33 | 33 | - | - | - | - | - | fixed | services/init/src/table/gpu.rs |
 | `compositor` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/comp.rs |
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |
-| `desk` | 22 | 23 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
+| `desk` | 30 | 31 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
 The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
@@ -91,9 +91,13 @@ The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`
 
 ### The CloudWatch reporter (`cwrelay`, level 32)
 
-The reporter of an EC2 instance stands at 32, just above every program (1 to 31), so that its report goes up while programs keep every CPU busy (#1301). Its budget is 500 us of each 25 ms on CPU 0, and once that is spent it works at level 1 until the budget comes back: a long-run share of 2 % of CPU 0 at most. It delays nothing above level 33, so no driver, no network switch and no service above 33. At 33 (the loop of the layer service `layerd`) it can delay only while it holds a lock of the layer, within its portion. No real-time thread above 45 on CPUs 2 and 3 is touched. It does delay the programs' threads on CPU 0, a SCHED_FIFO thread of a program as well (the shell stands at 30, so 30 is the highest level its children reach), by 1 ms at most in a short window (two portions in a row). Work with a deadline gets a level above 32 from its record in the tables of init, and the reporter does not preempt it. Programs have no guaranteed share of a CPU: the budgets of the records above level 32 take at most 75 % of a CPU with the reserve, which protects the levels at 33 and above, and the budgets of the records at levels 2 to 32 at most 4 % (the reporter 2 %, the exporter `traced` 1 %, the key service `datakey` 1 %; on the Pi 5 the service `rp1` 1 %). The services that have spent their budgets work at 32 with no limit. While it holds a lock of the layer the reporter stands at its ceiling, 33, for no longer than its portion, so the response analysis counts it as interference for level 33 too. Threads of the reporter without a budget (the resolver of libcurl) stand at 30 at most, the `free` of the record. The process service gives the same `free` to its children of fork and spawn (up to their ceilings) and to its images after exec, so the kernel holds the share whatever the program does (`cargo xtask posix-procs free`); an endless SCHED_FIFO thread at 30 stops the resolution of a name, and a report that needs a new connection does not go. The reporter is in the AWS images alone and ends at once without the opt-in block, so no other machine pays for it.
+The reporter of an EC2 instance stands at 32, just above every program (1 to 31), so that its report goes up while programs keep every CPU busy (#1301). Its budget is 500 us of each 25 ms on CPU 0, and once that is spent it works at level 1 until the budget comes back: a long-run share of 2 % of CPU 0 at most. It delays nothing above level 33, so no driver, no network switch and no service above 33. At 33 (the loop of the layer service `layerd`) it can delay only while it holds a lock of the layer, within its portion. No real-time thread above 45 on CPUs 2 and 3 is touched. It does delay the programs' threads on CPU 0, a SCHED_FIFO thread of a program as well (30 is the highest level a program of the shell reaches), by 1 ms at most in a short window (two portions in a row). Work with a deadline gets a level above 32 from its record in the tables of init, and the reporter does not preempt it. Programs have no guaranteed share of a CPU: the budgets of the records above level 32 take at most 75 % of a CPU with the reserve, which protects the levels at 33 and above, and the budgets of the records at levels 2 to 32 at most 4 % (the reporter 2 %, the exporter `traced` 1 %, the key service `datakey` 1 %; on the Pi 5 the service `rp1` 1 %). The services that have spent their budgets work at 32 with no limit. While it holds a lock of the layer the reporter stands at its ceiling, 33, for no longer than its portion, so the response analysis counts it as interference for level 33 too. Its main thread stands at 32 only once its budget is bound; without one it is an ordinary thread. Threads of the reporter without a budget (the resolver of libcurl) are ordinary ones, at 2 (`levels::ORDINARY`), and go up to 30 at most, the `free` of the record, while they hold a lock of the POSIX layer. The process service gives the same `free` to its children of fork and spawn (up to their ceilings) and to its images after exec, so the kernel holds the share whatever the program does (`cargo xtask posix-procs free`); an endless SCHED_FIFO thread at any level on the reporter's CPU stops the resolution of a name, and a report that needs a new connection does not go. The reporter is in the AWS images alone and ends at once without the opt-in block, so no other machine pays for it.
 
 The slowest named machine for it is an EC2 t4g (Neoverse N1). It parses the root certificates once at its start, outside the timers of every request, about 27 ms of CPU time there by an estimate from instruction counts, which at 2 % takes 1.35 s and delays the first report by as much. The first request to an endpoint has 25 s to connect and 30 s in total, later ones 4 s and 6 s. A report that does not fit in one portion goes on in the next period.
+
+## The levels of a program's priorities
+
+An ordinary program has the top level 30: its SCHED_OTHER threads stand at level 2 and its SCHED_FIFO and SCHED_RR priorities 1 to 32 are spread over the levels 3 to 30 (`posix_thread::levels`), so every real-time thread runs before every ordinary program. POSIX asks for at least 32 distinct priorities. There are 28 levels free for them, and the priorities 4 and 5, 12 and 13, 20 and 21, 28 and 29 share one: a known departure from the standard. Closing it takes a move of the levels of the services. A process with a top of 35 or more has a level for each priority. A busy real-time thread stops the ordinary programs of its CPU, SSH among them.
 
 ## Conditional response times
 

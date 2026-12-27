@@ -17,3 +17,4 @@ bench = false
 break-outer-restart-nested-clears = []
 
 [dependencies]
+levels = { path = "../levels" }

@@ -2912,6 +2912,10 @@ int main(void) {
     stage = 6;
     long_jump();
     stage = 7;
+    /* The sections up to delivery_limits() have threads that spin at priorities under the
+     * top while main goes on: main, SCHED_OTHER below them all, takes the top. */
+    struct sched_param top = {.sched_priority = 32};
+    CHECK(sched_setscheduler(0, SCHED_RR, &top) == SCHED_OTHER);
     clock_page();
     lowered_thread();
     lowered_by_another_thread();
@@ -2920,6 +2924,8 @@ int main(void) {
     creation_has_no_inversion();
     stage = 16;
     delivery_limits();
+    top.sched_priority = 0;
+    CHECK(sched_setscheduler(0, SCHED_OTHER, &top) == SCHED_RR);
     stage = 14;
     lazy_stacks();
     lock_after_join();

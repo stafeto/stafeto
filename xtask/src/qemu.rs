@@ -1297,6 +1297,25 @@ impl Run {
         Ok(())
     }
 
+    /// Whether `what` comes within `timeout`, after the last text found: false when the time
+    /// ran out with the output still open, an error when the output ended first.
+    pub fn comes(&mut self, what: &str, timeout: Duration) -> Result<bool, String> {
+        let deadline = Instant::now() + guard(timeout);
+        while !self.transcript.find(what) {
+            match self.wait(deadline) {
+                Wait::Deadline => return Ok(false),
+                Wait::Came => {}
+                Wait::Ended => {
+                    return Err(format!(
+                        "the output ended before {what:?}; last lines: {:?}",
+                        tail(&self.transcript.lines())
+                    ));
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Waits up to `timeout` for a whole line that `wanted` takes after the
     /// last text found (Transcript::find_line), which `what` names in the
     /// error when it did not come; gives the line.

@@ -82,7 +82,7 @@ fn the_levels_above_the_programs_have_a_reason() {
     // compositor stands above it.
     assert_eq!(COMPOSITOR_PREP.ceiling, POSIX_CEILING);
     assert!(COMPOSITOR.level > COMPOSITOR_PREP.ceiling);
-    assert!(DESK.ceiling < POSIX_CEILING);
+    assert!(DESK.ceiling <= POSIX_CEILING);
 }
 
 #[test]
@@ -317,10 +317,8 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
                 "the level of the ordinary programs"
             } else if base == SERVICE_FREE {
                 "a registrar waits for one call and stands with the highest programs"
-            } else if r.how == How::Overdue {
-                "a look that waits for the CPU the programs leave, lent its service's level when late"
             } else if r.name == DESK.name {
-                "the holder of the desk starts the programs of the desk below itself"
+                "the manager of the desk sets itself lower and starts its programs below it"
             } else {
                 ""
             };

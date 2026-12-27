@@ -1604,10 +1604,7 @@ fn nvme_key_busy(planted: bool) -> Result<(), String> {
     cmd.args(["-smp", "1"]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let spinning = run.expect("beat-spin: SCHED_FIFO", WITHIN);
-    let missed = spinning.map(|()| {
-        run.expect("init: datakey missed its heartbeat", BUSY_WAIT)
-            .is_ok()
-    });
+    let missed = spinning.and_then(|()| run.comes("init: datakey missed its heartbeat", BUSY_WAIT));
     run.stop();
     match (planted, missed?) {
         (false, false) => println!("nvme-persist key busy: init hears datakey beside a FIFO spin"),

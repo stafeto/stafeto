@@ -64,14 +64,15 @@ pub(super) fn run() -> bool {
     if unsafe { api::sigaction(SIGUSR1, &action, &mut old) } != 0 || !crate::settled(1) {
         return failed(1901);
     }
+    let Some(small) = crate::small_stacks() else {
+        return failed(1902);
+    };
     let mut least = u64::MAX;
     for _ in 0..ROUNDS {
         let _ = abi::relibc::probe_collect_hold();
         let mut children = [0; CHILDREN];
         for child in &mut children {
-            if unsafe { ffi::pthread_create(child, ptr::null(), Some(sender), ptr::null_mut()) }
-                != 0
-            {
+            if unsafe { ffi::pthread_create(child, &small, Some(sender), ptr::null_mut()) } != 0 {
                 return failed(1902);
             }
             while matches!(sys::receive(&ready), Err(rt::abi::Error::Interrupted)) {}

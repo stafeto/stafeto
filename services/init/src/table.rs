@@ -2445,8 +2445,10 @@ pub const TABLE: &[Record] = net::NET_TABLE;
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 #[cfg(feature = "table-net-traced")]
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
-#[cfg(feature = "table-net-relay")]
+#[cfg(all(feature = "table-net-relay", not(feature = "probe-beat-spin")))]
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
+#[cfg(all(feature = "table-net-relay", feature = "probe-beat-spin"))]
+pub const TABLE: &[Record] = net::NET_RELAY_FIFO_TABLE;
 #[cfg(feature = "table-net-relay-data")]
 pub const TABLE: &[Record] = net::NET_RELAY_DATA_TABLE;
 #[cfg(feature = "table-net-relay-traced")]
@@ -6316,12 +6318,18 @@ mod tests {
             .iter()
             .find(|b| b.name == "copy")
             .unwrap();
-        assert_eq!((copy.cpu, copy.share_ppm(), copy.low), (1, 50_000, 30));
+        assert_eq!(
+            (copy.cpu, copy.share_ppm(), copy.low),
+            (1, 50_000, levels::ORDINARY)
+        );
         let data = pkg::LAYERD_BUDGETS
             .iter()
             .find(|b| b.name == "data")
             .unwrap();
-        assert_eq!((data.cpu, data.share_ppm(), data.low), (1, 2_500, 30));
+        assert_eq!(
+            (data.cpu, data.share_ppm(), data.low),
+            (1, 2_500, levels::ORDINARY)
+        );
         // The change thread (#910) has the other half of the 50 us the data thread had.
         let changes = pkg::LAYERD_BUDGETS
             .iter()
@@ -6329,7 +6337,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (changes.cpu, changes.share_ppm(), changes.low),
-            (1, 2_500, 30)
+            (1, 2_500, levels::ORDINARY)
         );
         let on_one: u64 = [net::NETD.budgets, pkg::DATAFS.budgets, pkg::LAYERD.budgets]
             .iter()

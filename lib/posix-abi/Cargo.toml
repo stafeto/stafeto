@@ -24,6 +24,12 @@ fast-sendfile = ["posix-map/fast-sendfile"]
 # thread starts on the CPU of its creator; a thread of real time takes a turn as any other.
 break-threads-stay = []
 break-realtime-turns = []
+# Deliberate break (`cargo xtask sched-recipe break`): a main thread that starts below
+# its top keeps the ceiling of its start level.
+break-no-raise-ceiling = []
+# Deliberate break (`cargo xtask sched-recipe break`): a mutex of PTHREAD_PRIO_PROTECT raises a
+# SCHED_OTHER thread of any user.
+break-protect-unprivileged = []
 # Deliberate breakage (`STAFETO_LAYER_EXTRA_FEATURES=break-fast-room cargo xtask fast-probe
 # nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections
 # with a page of 64 KiB each get no memory for all their answers.

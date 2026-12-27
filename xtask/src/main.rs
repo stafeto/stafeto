@@ -1253,6 +1253,19 @@ const SCHED_RECIPE_PROGRAMS: [ImageProgram; 10] = {
     programs[5] = ("posix-procs", "sched-recipe", POSIX_STACK_SIZE, &[]);
     programs
 };
+/// The same with a mutex of PTHREAD_PRIO_PROTECT that raises any user
+/// (`break-protect-unprivileged`) and with a process ceiling that stays at the start level of a
+/// program's main thread (`break-no-raise-ceiling`).
+const SCHED_RECIPE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = SCHED_RECIPE_PROGRAMS;
+    programs[5] = (
+        "posix-procs",
+        "sched-recipe",
+        POSIX_STACK_SIZE,
+        &["break-protect-unprivileged", "break-no-raise-ceiling"],
+    );
+    programs
+};
 /// The image of the core file probe (tests/core-probe): the services of the
 /// probe of POSIX processes and the loader, for `fork`, with the probe under
 /// the name of its program.
@@ -4757,7 +4770,11 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
-        Some("sched-recipe") => sched_recipe(),
+        Some("sched-recipe") => match &args[1..] {
+            [] => sched_recipe(),
+            [word] if word == "break" => sched_recipe_break(),
+            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+        },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
@@ -11163,7 +11180,7 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
         "spawn base 32 priority 30",
         "fork base 32 priority 30",
         "fork-exec base 32 priority 30",
-        "lowered base 20 priority 20",
+        "lowered base 21 priority 21",
         "exec base 32 priority 30",
     ];
     relibc()?;
@@ -13515,6 +13532,50 @@ fn sched_recipe() -> Result<(), String> {
         qemu::expect_marker(&output, "recipe: ok")?;
     }
     println!("sched-recipe: ok");
+    Ok(())
+}
+
+/// `cargo xtask sched-recipe break`: a user's thread that takes a mutex of ceiling 32 rises
+/// to a real-time level, a holder of a lock of the layer is preempted by a busy thread, and
+/// the recipe's checks of both must say so.
+fn sched_recipe_break() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&SCHED_RECIPE_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-sched-recipe-break.img",
+        &SCHED_RECIPE_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let output = qemu::on_cpus(1, || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        cmd.args(qemu::ICOUNT);
+        run_until(
+            cmd,
+            Duration::from_secs(120),
+            Some("init: posix-procs ended"),
+            &kernel.elf,
+        )
+    })?;
+    qemu::expect_marker(
+        &output,
+        "recipe: a mutex of ceiling 32 held by a user: level 30",
+    )?;
+    let waited = output
+        .lines
+        .iter()
+        .find_map(|l| l.strip_prefix("recipe: ceiling: a SCHED_FIFO 32 thread waited "))
+        .and_then(|l| l.split(' ').next())
+        .and_then(|n| n.parse::<u64>().ok());
+    if waited.is_none_or(|us| us < 20_000) {
+        return Err(format!(
+            "sched-recipe break: break-no-raise-ceiling went unseen: waited {waited:?} us"
+        ));
+    }
+    if output.lines.iter().any(|l| l.contains("recipe: ok")) {
+        return Err("sched-recipe break: the planted fault went unseen".into());
+    }
+    println!("sched-recipe break: the rise of a user's thread and the low ceiling are caught");
     Ok(())
 }
 
@@ -15936,6 +15997,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
+        job("sched-recipe break", sched_recipe_break),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -21338,6 +21400,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/probe-beat-spin",
     "init/break-rp1-plain",
     "init/break-datakey-plain",
+    "posix-abi/break-protect-unprivileged",
+    "posix-abi/break-no-raise-ceiling",
 ];
 
 /// The lints of `ci` of the host crates and the programs. All of them run and the error names

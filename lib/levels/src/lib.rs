@@ -143,9 +143,10 @@ const fn budget(cpu: u8, c_us: u64, t_us: u64, low: u8) -> Option<Budget> {
     })
 }
 
-/// The level of an ordinary program. Every thread of a service that shares the CPU with the
+/// The level of an ordinary program (SCHED_OTHER), below every priority of SCHED_FIFO and
+/// SCHED_RR (`posix_thread::levels`). Every thread of a service that shares the CPU with the
 /// programs on equal terms stands here by this name.
-pub const ORDINARY: u8 = 30;
+pub const ORDINARY: u8 = 2;
 /// The level a worker of the layer service falls to once its budget is spent.
 pub const WORKER_LOW: u8 = ORDINARY;
 
@@ -298,12 +299,12 @@ pub const POWER: Row = row(
     "services/init/src/table/aws.rs",
 );
 /// The thread of the power service that looks for the reset request once a second
-/// (`services/wdog`). It stands below every program of the shell; the service's step moves it to
+/// (`services/wdog`). It stands below the ordinary programs; the service's step moves it to
 /// the level of the service when its last finished look is older than 5 s, so that the request is
 /// answered in bounded time even under a busy program.
 pub const POWER_POLL: Row = row(
     "power-poll",
-    20,
+    1,
     45,
     45,
     None,
@@ -681,8 +682,8 @@ pub const COMPOSITOR_PREP: Row = row(
 /// The window manager of the desk image, a POSIX process.
 pub const DESK: Row = row(
     "desk",
-    22,
-    23,
+    30,
+    31,
     0,
     None,
     How::Fixed,

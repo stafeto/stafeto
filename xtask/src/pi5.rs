@@ -477,10 +477,7 @@ fn rp1_fifo_beat(planted: bool) -> Result<(), String> {
     ]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let spinning = run.expect("beat-spin: SCHED_FIFO", BOOT_TIMEOUT);
-    let missed = spinning.map(|()| {
-        run.expect("init: rp1 missed its heartbeat", FIFO_WAIT)
-            .is_ok()
-    });
+    let missed = spinning.and_then(|()| run.comes("init: rp1 missed its heartbeat", FIFO_WAIT));
     run.stop();
     match (planted, missed?) {
         (false, false) => println!("pi5-rp1 beat fifo: init hears the service beside a FIFO spin"),
@@ -544,10 +541,7 @@ fn rp1_beat(planted: bool) -> Result<(), String> {
         run.expect("# ", BOOT_TIMEOUT)?;
         run.send("while :; do :; done &")
     })();
-    let missed = driven.map(|()| {
-        run.expect("init: rp1 missed its heartbeat", BEAT_WAIT)
-            .is_ok()
-    });
+    let missed = driven.and_then(|()| run.comes("init: rp1 missed its heartbeat", BEAT_WAIT));
     let outcome = run.stop();
     let missed = missed?;
     if outcome

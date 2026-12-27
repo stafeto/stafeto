@@ -57,3 +57,11 @@ pub(super) const fn beat_spin(waits: &'static [Wait]) -> Record {
         ..SPINNER
     }
 }
+
+/// The same, after a wait at level 1 (`cargo xtask net-cwrelay`).
+pub(super) const fn beat_spin_later() -> Record {
+    Record {
+        args: b"L",
+        ..beat_spin(&[])
+    }
+}

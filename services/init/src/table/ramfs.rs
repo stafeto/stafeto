@@ -952,11 +952,11 @@ pub const OS_TEST_TABLE: &[Record] = &[
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
         root: true,
         quota: OS_TEST_QUOTA,
-        // 35 and a ceiling of 36, as high as the entropy service allows: the
-        // 32 real-time priorities of the tests are the levels 4 to 35, and
-        // SCHED_OTHER stands below them at 3.
-        priority: 35,
-        ceiling: 36,
+        // The top of an ordinary program, 30: the 32 real-time priorities of the
+        // tests are the levels 3 to 30 (`posix_thread::levels`), and
+        // SCHED_OTHER stands below them at 2.
+        priority: 30,
+        ceiling: 31,
         ..POSIX
     },
     super::entropy::RNG,
@@ -986,8 +986,8 @@ pub const OS_TEST_DATA_TABLE: &[Record] = &[
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
         root: true,
         quota: OS_TEST_QUOTA,
-        priority: 35,
-        ceiling: 36,
+        priority: 30,
+        ceiling: 31,
         waits: &[super::Wait {
             service: "datafs",
             deadline_ms: 60_000,
@@ -1023,8 +1023,8 @@ pub const OS_TEST_LAYER_TABLE: &[Record] = &[
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
         root: true,
         quota: OS_TEST_LAYER_QUOTA,
-        priority: 35,
-        ceiling: 36,
+        priority: 30,
+        ceiling: 31,
         waits: &[super::Wait {
             service: "layerd",
             deadline_ms: super::base::LAYERD_READY_MS,

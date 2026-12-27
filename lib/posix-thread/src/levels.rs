@@ -6,6 +6,9 @@
 //! its ceiling, and what level and top a child of a spawn or exec starts
 //! with (`posix_abi::sched` makes the calls).
 //!
+//! SCHED_OTHER stands at `levels::ORDINARY`, below every priority of
+//! SCHED_FIFO and SCHED_RR, whatever the top is.
+//!
 //! The top is the level SCHED_FIFO and SCHED_RR priority 32 map to; a child
 //! that starts below its parent keeps the parent's top (carried in its start
 //! word), so that its own priorities map as its parent's did. The ceiling
@@ -22,14 +25,35 @@ pub const MAX_PRIORITY: i32 = 32;
 const EPERM: i32 = 1;
 const EINVAL: i32 = 22;
 
-/// The level of SCHED_OTHER under `top`: below the room of the priorities
-/// when there is room for them; a process with less room keeps it at the top.
+/// The level of SCHED_OTHER under `top`: the level of the ordinary programs, or
+/// the top of a process whose top is below it.
 pub const fn other_level(top: u8) -> u8 {
-    if top as i32 > MAX_PRIORITY {
-        top - MAX_PRIORITY as u8
-    } else {
+    if top < levels::ORDINARY {
         top
+    } else {
+        levels::ORDINARY
     }
+}
+
+/// The level of SCHED_FIFO and SCHED_RR `priority` under `top`: `n`, one
+/// less than the number of levels the priorities have, is at most 31 and ends
+/// at `top`, so that they stand from `top - n`, above SCHED_OTHER, to `top`.
+/// The 32 priorities are spread over them in order, rounded to the nearest
+/// level. A top of 35 and more gives each priority its own level (`top - 32 +
+/// priority`); the top of the ordinary programs, 30, gives 28 levels, where
+/// the pairs 4 and 5, 12 and 13, 20 and 21, 28 and 29 share one.
+const fn real_time_level(priority: i32, top: u8) -> i32 {
+    let lowest = levels::ORDINARY as i32 + 1;
+    let steps = MAX_PRIORITY - MIN_PRIORITY;
+    let room = top as i32 - lowest;
+    let n = if room < 0 {
+        0
+    } else if room > steps {
+        steps
+    } else {
+        room
+    };
+    top as i32 - n + ((priority - MIN_PRIORITY) * n + steps / 2) / steps
 }
 
 /// The highest level a thread of a process with `ceiling` may have: one
@@ -68,8 +92,8 @@ pub fn level_for(
     match policy {
         SCHED_OTHER if priority == 0 => Ok(other_level(top).min(most)),
         SCHED_FIFO | SCHED_RR if (MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) => {
-            // At least one above SCHED_OTHER, at most the top.
-            let level = (i32::from(top) - MAX_PRIORITY + priority).max(1);
+            // Above SCHED_OTHER, at most the top.
+            let level = real_time_level(priority, top);
             if level > i32::from(most) {
                 Err(EPERM)
             } else {
@@ -88,8 +112,34 @@ pub fn protect_level(priority: i32, top: u8, ceiling: u8, inherited: bool) -> Re
     if !(MIN_PRIORITY..=MAX_PRIORITY).contains(&priority) {
         return Err(EINVAL);
     }
-    let level = (i32::from(top) - MAX_PRIORITY + priority).max(1);
+    let level = real_time_level(priority, top);
     Ok(level.min(i32::from(most(top, ceiling, inherited))) as u8)
+}
+
+/// The mark of a level in `Block::protect` that no unlock takes back.
+pub const KEPT: u8 = 0x80;
+
+/// Puts `level` into a free place of the levels a thread holds for mutexes of
+/// PTHREAD_PRIO_PROTECT (a byte each, 0 for a free one); None when all eight
+/// are taken.
+pub fn hold(levels: u64, level: u8) -> Option<u64> {
+    let mut bytes = levels.to_le_bytes();
+    let free = bytes.iter().position(|b| *b == 0)?;
+    bytes[free] = level;
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// Frees one place with `level`, if there is one. An unlock asks for the level
+/// its mutex raises to, whoever the caller is by then: a lock that raised
+/// nothing (a user's SCHED_OTHER thread) finds no place or takes back the raise
+/// of another mutex of that level, whose own unlock then finds none. No raise
+/// stays after the last unlock.
+pub fn release(levels: u64, level: u8) -> u64 {
+    let mut bytes = levels.to_le_bytes();
+    if let Some(at) = bytes.iter().position(|b| *b == level) {
+        bytes[at] = 0;
+    }
+    u64::from_le_bytes(bytes)
 }
 
 /// Where a child of a spawn or exec starts.
@@ -154,16 +204,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_process_with_a_ceiling_above_its_top_maps_as_it_did() {
+    fn ordinary_stands_below_every_real_time_priority() {
         // Top 30, ceiling 31.
+        assert_eq!(level_for(SCHED_OTHER, 0, 30, 31, false), Ok(2));
+        assert_eq!(level_for(SCHED_FIFO, 1, 30, 31, false), Ok(3));
+        assert_eq!(level_for(SCHED_FIFO, 2, 30, 31, false), Ok(4));
+        assert_eq!(level_for(SCHED_RR, 10, 30, 31, false), Ok(11));
         assert_eq!(level_for(SCHED_RR, 32, 30, 31, false), Ok(30));
-        assert_eq!(level_for(SCHED_FIFO, 30, 30, 31, false), Ok(28));
-        assert_eq!(level_for(SCHED_RR, 1, 30, 31, false), Ok(1));
-        assert_eq!(level_for(SCHED_OTHER, 0, 30, 31, false), Ok(30));
         assert_eq!(level_for(SCHED_OTHER, 1, 30, 31, false), Err(EINVAL));
         assert_eq!(level_for(SCHED_RR, 33, 30, 31, false), Err(EINVAL));
-        // Room for the priorities under the top: SCHED_OTHER is below them.
-        assert_eq!(level_for(SCHED_OTHER, 0, 40, 41, false), Ok(8));
+        // A top above the priorities: the same rule.
+        assert_eq!(level_for(SCHED_OTHER, 0, 40, 41, false), Ok(2));
+        assert_eq!(level_for(SCHED_RR, 1, 40, 41, false), Ok(9));
+        // A process at or below the level of the programs has one level.
+        assert_eq!(level_for(SCHED_OTHER, 0, 2, 3, false), Ok(2));
+        assert_eq!(level_for(SCHED_RR, 1, 2, 3, false), Ok(2));
+        assert_eq!(level_for(SCHED_OTHER, 0, 1, 2, false), Ok(1));
+        assert_eq!(level_for(SCHED_RR, 32, 1, 2, false), Ok(1));
+    }
+
+    #[test]
+    fn the_priorities_spread_over_the_levels_of_every_top() {
+        for top in 1..=35u8 {
+            let at = |p| level_for(SCHED_FIFO, p, top, top + 1, false).unwrap();
+            let levels: [u8; 32] = core::array::from_fn(|i| at(i as i32 + 1));
+            assert!(levels.windows(2).all(|w| w[0] <= w[1]), "top {top}");
+            assert_eq!(levels[31], top);
+            if top >= 3 {
+                assert!(levels[0] > other_level(top), "top {top}");
+            }
+        }
+        for p in 1..32 {
+            let shares = |top| real_time_level(p, top) == real_time_level(p + 1, top);
+            assert_eq!(shares(30), matches!(p, 4 | 12 | 20 | 28), "priority {p}");
+            assert!(!shares(35), "priority {p}");
+        }
     }
 
     #[test]
@@ -171,7 +246,7 @@ mod tests {
         // init's POSIX_FILES_TABLE: priority 40, ceiling 40.
         assert_eq!(level_for(SCHED_RR, 32, 40, 40, false), Ok(40));
         assert_eq!(level_for(SCHED_RR, 1, 40, 40, false), Ok(9));
-        assert_eq!(level_for(SCHED_OTHER, 0, 40, 40, false), Ok(8));
+        assert_eq!(level_for(SCHED_OTHER, 0, 40, 40, false), Ok(2));
         assert_eq!(most(40, 40, false), 40);
         assert_eq!(most(40, 40, true), 39);
         assert_eq!(most(30, 31, false), 30);
@@ -182,7 +257,8 @@ mod tests {
         // A lowered child: top 30 inherited, ceiling 29.
         assert_eq!(protect_level(30, 30, 29, true), Ok(28));
         assert_eq!(protect_level(32, 30, 29, true), Ok(28));
-        assert_eq!(protect_level(5, 30, 29, true), Ok(3));
+        assert_eq!(protect_level(5, 30, 29, true), Ok(6));
+        assert_eq!(protect_level(1, 30, 31, false), Ok(3));
         // A process at its top: the mapping stays, also with ceiling == top.
         assert_eq!(protect_level(32, 40, 40, false), Ok(40));
         assert_eq!(protect_level(32, 30, 31, false), Ok(30));
@@ -198,8 +274,8 @@ mod tests {
         assert_eq!(level_for(SCHED_RR, 31, 30, 29, true), Err(EPERM));
         assert_eq!(level_for(SCHED_RR, 32, 30, 29, true), Err(EPERM));
         assert_eq!(level_for(SCHED_FIFO, 32, 30, 29, true), Err(EPERM));
-        // SCHED_OTHER is not above what the process can take.
-        assert_eq!(level_for(SCHED_OTHER, 0, 30, 29, true), Ok(28));
+        // SCHED_OTHER stands where every program's does.
+        assert_eq!(level_for(SCHED_OTHER, 0, 30, 29, true), Ok(2));
         assert_eq!(highest(29), 28);
         assert_eq!(highest(1), 1);
     }
@@ -247,21 +323,22 @@ mod tests {
         );
         // An explicit scheduling it may take.
         let lower = child_start(Some((SCHED_RR, 20)), (SCHED_RR, 30), 28, 30, true, 29).unwrap();
-        assert_eq!(lower.level, 18);
+        assert_eq!(lower.level, 20);
         assert!(lower.lowered);
         // One it may not take.
         assert_eq!(
             child_start(Some((SCHED_RR, 32)), (SCHED_RR, 30), 28, 30, true, 29),
             Err(EPERM)
         );
-        // A process that started at its top passes nothing on.
-        let plain = child_start(None, (SCHED_OTHER, 0), 30, 30, false, 31).unwrap();
+        // The child of an ordinary program starts with the ordinary programs
+        // and keeps the top.
+        let plain = child_start(None, (SCHED_OTHER, 0), 2, 30, false, 31).unwrap();
         assert_eq!(
             plain,
             Child {
-                level: 30,
+                level: 2,
                 lowered: false,
-                top: None,
+                top: Some(30),
                 inherits: false
             }
         );
@@ -269,22 +346,45 @@ mod tests {
 
     #[test]
     fn a_plain_spawn_below_the_top_starts_at_the_level_of_its_program() {
-        // The caller runs at RR 1 under a top of 30: the loader too, and the
-        // top goes on as the child's own.
+        // The caller runs at RR 1 under a top of 30, level 3: the loader too,
+        // and the top goes on as the child's own.
         assert_eq!(
-            child_start(None, (SCHED_RR, 1), 1, 30, false, 31),
+            child_start(None, (SCHED_RR, 1), 3, 30, false, 31),
             Ok(Child {
-                level: 1,
+                level: 3,
                 lowered: false,
                 top: Some(30),
                 inherits: false
             })
         );
         // SCHED_OTHER under a top with room for the priorities.
-        let other = child_start(None, (SCHED_OTHER, 0), 3, 35, false, 36).unwrap();
+        let other = child_start(None, (SCHED_OTHER, 0), 2, 35, false, 36).unwrap();
         assert_eq!(
             (other.level, other.top, other.inherits),
-            (3, Some(35), false)
+            (2, Some(35), false)
         );
+    }
+
+    #[test]
+    fn a_release_takes_back_one_level_and_no_more() {
+        let held = hold(hold(0, 30).unwrap(), 8).unwrap();
+        let held = release(held, 30);
+        assert_eq!(held.to_le_bytes(), [0, 8, 0, 0, 0, 0, 0, 0]);
+        // The unlock of a mutex that raised nothing finds no place.
+        assert_eq!(release(held, 30), held);
+        assert_eq!(release(held, 8), 0);
+    }
+
+    #[test]
+    fn a_thread_holds_eight_and_a_kept_level_stays() {
+        let mut held = hold(0, KEPT | 30).unwrap();
+        for _ in 0..7 {
+            held = hold(held, 30).unwrap();
+        }
+        assert_eq!(hold(held, 30), None);
+        for _ in 0..8 {
+            held = release(held, 30);
+        }
+        assert_eq!(held.to_le_bytes(), [KEPT | 30, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

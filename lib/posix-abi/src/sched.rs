@@ -7,14 +7,13 @@
 //!
 //! SCHED_OTHER and SCHED_RR are the kernel's round-robin policy and
 //! SCHED_FIFO its FIFO policy. A priority of the last two runs from 1 to 32;
-//! SCHED_OTHER has only 0. The top level of the application threads of a
-//! process is the level its main thread starts at (the layer keeps the level
-//! above it); priority 32 stands there, and priority p below it, down to
-//! level 1: the level of priority p is `top - 32 + p`, at least 1 and at
-//! most the top. A process whose top is above 32 has SCHED_OTHER at `top - 32`,
-//! below priority 1: a thread of a real-time policy runs before the threads
-//! that have none, and the main thread moves there when the process starts.
-//! With a top of 32 or less SCHED_OTHER stays at the top, the base level.
+//! SCHED_OTHER has only 0 and stands at `levels::ORDINARY`, below every
+//! priority of the other two, so that a thread of a real-time policy runs
+//! before the threads that have none. The top level of the application threads
+//! of a process is the level its record or its parent gave it (the layer keeps
+//! the level above it); priority 32 stands there and the others are spread
+//! over the levels below it, above SCHED_OTHER (`posix_thread::levels`). The main
+//! thread moves to the level of its scheduling when the process starts.
 //!
 //! A thread's POSIX policy and priority are in its block (`sched`); its
 //! base level follows from them (`base_level`). The level it runs at is the
@@ -33,7 +32,7 @@
 //! change of a level is one `thread_set_priority`.
 
 use crate::constants::*;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use posix_sync::{LayerLock, Woken};
 use posix_thread::{Block, effective_level};
 use rt::abi::Policy;
@@ -324,6 +323,9 @@ pub(crate) fn start_apply(word: u64) -> Result<(), i32> {
     if parent_top != 0 {
         set_top(parent_top);
         TOP_INHERITED.store(word & OWN_TOP == 0, Ordering::Relaxed);
+        if !cfg!(feature = "break-no-raise-ceiling") {
+            crate::raise_ceiling(parent_top);
+        }
     }
     let Ok((level, kernel)) = level_of(policy, priority) else {
         return Ok(());
@@ -425,8 +427,35 @@ fn protect_level(priority: i32) -> Result<u8, i32> {
     )
 }
 
+/// Whether the process runs as root, as the process service last said: 0 not
+/// asked, 1 root, 2 another user, 3 the question is out.
+static ROOT: AtomicU8 = AtomicU8::new(0);
+
+/// A call changed an identifier of the process: ask again at the next need.
+pub(crate) fn forget_user() {
+    ROOT.store(0, Ordering::SeqCst);
+}
+
+fn is_root() -> bool {
+    match ROOT.load(Ordering::SeqCst) {
+        1 => true,
+        2 => false,
+        _ => {
+            ROOT.store(3, Ordering::SeqCst);
+            let root = crate::process::geteuid() == 0;
+            // A change since the question was put keeps the answer out.
+            let answer = if root { 1 } else { 2 };
+            let _ = ROOT.compare_exchange(3, answer, Ordering::SeqCst, Ordering::SeqCst);
+            root
+        }
+    }
+}
+
 /// The caller takes a mutex of ceiling `priority` (POSIX, 1 to 32): it runs
-/// at least at that priority's level until `protect_leave`. EINVAL for a
+/// at least at that priority's level until `protect_leave`. A SCHED_OTHER
+/// thread of a user other than root keeps its own level (`permitted`: it may
+/// not rise to a real-time level, and the mutex does not give it one); a
+/// thread of SCHED_FIFO or SCHED_RR is not asked who it is. EINVAL for a
 /// priority out of range or a caller with a higher priority than the
 /// ceiling; EAGAIN when it holds eight such mutexes.
 pub fn protect_enter(priority: i32) -> Result<(), i32> {
@@ -436,14 +465,28 @@ pub fn protect_enter(priority: i32) -> Result<(), i32> {
         return Err(EINVAL);
     }
     let level = protect_level(priority)?;
-    let mut bytes = block.protect.load(Ordering::Relaxed).to_le_bytes();
-    let Some(free) = bytes.iter_mut().find(|b| **b == 0) else {
-        return Err(EAGAIN);
-    };
-    *free = level;
-    block
-        .protect
-        .store(u64::from_le_bytes(bytes), Ordering::SeqCst);
+    if policy == SCHED_OTHER && !cfg!(feature = "break-protect-unprivileged") && !is_root() {
+        return Ok(());
+    }
+    hold(block, level)
+}
+
+/// The calling thread stands at the level of priority 32, the level of its
+/// process's record when init gave the process that record, until it ends. No
+/// user is asked: the level is init's. For a service that is a POSIX program
+/// (`cwrelay`); no C function calls it.
+pub fn hold_record_level() -> Result<(), i32> {
+    let level = protect_level(posix_thread::levels::MAX_PRIORITY)?;
+    hold(
+        crate::threads::own_block(),
+        posix_thread::levels::KEPT | level,
+    )
+}
+
+fn hold(block: &Block, level: u8) -> Result<(), i32> {
+    let levels =
+        posix_thread::levels::hold(block.protect.load(Ordering::Relaxed), level).ok_or(EAGAIN)?;
+    block.protect.store(levels, Ordering::SeqCst);
     crate::relibc::with_target(crate::threads::thread_number(), |block, native| {
         apply(block, native, false)
     })
@@ -455,13 +498,12 @@ pub fn protect_leave(priority: i32) {
     let Ok(level) = protect_level(priority) else {
         return;
     };
-    let mut bytes = block.protect.load(Ordering::Relaxed).to_le_bytes();
-    if let Some(slot) = bytes.iter_mut().find(|b| **b == level) {
-        *slot = 0;
+    let held = block.protect.load(Ordering::Relaxed);
+    let levels = posix_thread::levels::release(held, level);
+    if levels == held {
+        return;
     }
-    block
-        .protect
-        .store(u64::from_le_bytes(bytes), Ordering::SeqCst);
+    block.protect.store(levels, Ordering::SeqCst);
     let _ = crate::relibc::with_target(crate::threads::thread_number(), |block, native| {
         apply(block, native, false)
     });
