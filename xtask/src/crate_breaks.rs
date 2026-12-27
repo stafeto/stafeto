@@ -365,6 +365,42 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
+    // sd-window
+    (
+        "sd-window/break-sd-window",
+        "tests::a_range_that_leaves_the_partition_has_no_blocks",
+        "a range outside: 4096 1",
+    ),
+    (
+        "sd-window/break-sd-window-align",
+        "tests::a_partition_between_two_blocks_of_the_volume_is_refused",
+        "assertion `left == right` failed: 4097\n  left: Ok((4097, 4095))",
+    ),
+    (
+        "sd-window/break-sd-window-backup-writes",
+        "tests::the_old_backup_of_a_larger_card_never_takes_a_write",
+        "a write by the backup",
+    ),
+    (
+        "sd-window/break-sd-window-kept-only",
+        "tests::an_entry_outside_the_usable_sectors_refuses_the_table",
+        "assertion `left == right` failed: 16384 65503\n  left: Ok((16384, 49120))",
+    ),
+    (
+        "sd-window/break-sd-window-overlap",
+        "tests::a_partition_that_shares_a_sector_with_another_is_refused",
+        "assertion `left == right` failed: 2048 4096\n  left: Ok((4096, 4096))",
+    ),
+    (
+        "sd-window/break-sd-window-reach",
+        "tests::a_partition_past_the_reach_of_a_command_is_refused",
+        "assertion `left == right` failed: 4294967288 4294967296\n  left: Ok((4294967288, 9))",
+    ),
+    (
+        "sd-window/break-sd-window-twice",
+        "tests::two_partitions_of_the_type_are_refused",
+        "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
+    ),
     // tpm-wire
     (
         "tpm-wire/break-identity-label",
