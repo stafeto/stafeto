@@ -852,6 +852,7 @@ dependencies = [
  "proto-net",
  "proto-pipe",
  "proto-process",
+ "proto-tty",
  "proto-wire",
  "rt",
  "textscreen",
