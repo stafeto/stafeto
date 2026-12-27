@@ -766,16 +766,21 @@ const SAMPLE_TRIES: usize = 8;
 /// microseconds of the victim's own time; `look` is told the clock before and after each, and
 /// the sample is clean when no call took longer than GAP_NS (a longer one had the victim off the
 /// CPU, and what ran then is in a counter and not in the loss).
-fn read_once(slot: &Sample, look: &mut impl FnMut(u64)) -> bool {
+fn read_once(slot: &Sample, look: &mut impl FnMut(u64)) -> (bool, u64) {
     let gap_ticks = time::ns_to_ticks(GAP_NS);
     let mut clean = true;
+    let mut last = time::now();
+    look(last);
+    let mut mark = || {
+        let now = time::now();
+        look(now);
+        clean &= now - last <= gap_ticks;
+        last = now;
+    };
     let mut timed = |call: &mut dyn FnMut()| {
-        let before = time::now();
-        look(before);
+        mark();
         call();
-        let after = time::now();
-        look(after);
-        clean &= after - before <= gap_ticks;
+        mark();
     };
     let served = SERVED.load(Relaxed) as usize;
     for (j, raw) in BUDGET_RAW.iter().enumerate() {
@@ -803,12 +808,20 @@ fn read_once(slot: &Sample, look: &mut impl FnMut(u64)) -> bool {
             }
         });
     }
-    clean
+    (clean, last)
 }
 
-/// `read_once` until a clean one, at most SAMPLE_TRIES times; whether the last was clean.
-fn sample(slot: &Sample, look: &mut impl FnMut(u64)) -> bool {
-    (0..SAMPLE_TRIES).any(|_| read_once(slot, look))
+/// `read_once` until a clean one, at most SAMPLE_TRIES times; whether the last was clean, and
+/// its last look at the clock.
+fn sample(slot: &Sample, look: &mut impl FnMut(u64)) -> (bool, u64) {
+    let mut taken = read_once(slot, look);
+    for _ in 1..SAMPLE_TRIES {
+        if taken.0 {
+            break;
+        }
+        taken = read_once(slot, look);
+    }
+    taken
 }
 
 /// The ticks `serve` of the service has charged (`BudgetInfo::ran`), or None when init gave the
@@ -921,8 +934,13 @@ extern "C" fn victim_duty(_: u64) -> ! {
     loop {
         let c = CYCLES.load(Relaxed) as usize;
         let kept = c < SAMPLE_START.len();
-        let mut clean = !kept || sample(&SAMPLE_START[c], &mut |_| {});
-        let awake = time::now();
+        // The span starts at the last look of the start sample: no look of a clean sample lies
+        // further than GAP_NS from the one before it.
+        let (mut clean, awake) = if kept {
+            sample(&SAMPLE_START[c], &mut |_| {})
+        } else {
+            (true, time::now())
+        };
         let (mut run, mut last) = (0u64, awake);
         // The victim's own time: what lies between two looks no further apart than GAP_NS.
         let mut look = |run: &mut u64, now: u64| {
@@ -939,11 +957,15 @@ extern "C" fn victim_duty(_: u64) -> ! {
             look(&mut run, time::now());
         }
         // The end sample is inside the span: what its reads take counts on both sides.
-        if kept {
-            clean &= sample(&SAMPLE_END[c], &mut |now| look(&mut run, now));
-        }
-        let ended = time::now();
-        look(&mut run, ended);
+        let ended = if kept {
+            let (taken, ended) = sample(&SAMPLE_END[c], &mut |now| look(&mut run, now));
+            clean &= taken;
+            ended
+        } else {
+            let ended = time::now();
+            look(&mut run, ended);
+            ended
+        };
         let wall = ended - awake;
         if c < CYC_RUN.len() {
             CYC_RUN[c].store(run, Relaxed);

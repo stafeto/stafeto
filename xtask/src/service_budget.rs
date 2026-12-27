@@ -954,6 +954,27 @@ mod tests {
         assert!(verdict_starve(&[one.clone(), one.clone(), one]).is_ok());
     }
 
+    /// The bound counts the budgets of the probe's table by `terms::BUDGETS`, and the cap on
+    /// init's time counts them too: every record but the probe has its one budget there, with
+    /// the same C and T.
+    #[test]
+    fn the_budgets_of_the_bound_are_those_of_the_table() {
+        let of_table: Vec<(&str, u64, u64)> = init::table::ramfs::SERVICE_BUDGET_TABLE
+            .iter()
+            .filter(|r| r.name != "ramfs-probe")
+            .map(|r| {
+                assert_eq!(r.budgets.len(), 1, "{}: one budget", r.name);
+                let b = &r.budgets[0];
+                (r.name, b.c_ns / 1_000, b.t_ns / 1_000)
+            })
+            .collect();
+        let mut counted = terms::BUDGETS.to_vec();
+        let mut given = of_table.clone();
+        counted.sort_unstable();
+        given.sort_unstable();
+        assert_eq!(given, counted);
+    }
+
     #[test]
     fn a_worst_window_whose_loss_is_not_w_minus_r_is_a_fault_of_the_probe() {
         let mut lines = run_lines(2175);
