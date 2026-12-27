@@ -5190,6 +5190,92 @@ fn drain_queue() -> u32 {
     sections
 }
 
+/// Commands for a process below the services' levels (spec 8, stafeto#936):
+/// the drain of the SGI leaves them to the turn of the way out, which serves
+/// them while nothing at those levels runs or is ready, and one section in a
+/// window while something does, with the end of the window among the timer's
+/// deadlines and the CPU marked for their senders.
+pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'static str> {
+    const N: usize = 2 * cmd::DRAIN_BATCH;
+    let me = crate::arch::cpu::this().index();
+    let low = process::create_root(QUOTA, 32, 20).map_err(|_| "no process")?;
+    let high = process::create_root(QUOTA, 4, CEILING).map_err(|_| "no process")?;
+    let mut waiters = [None; N];
+    for slot in &mut waiters {
+        let t = running_at(low, 10)?;
+        *slot = Some(t);
+        // SAFETY: the scheduler's threads are alive; the running thread waits.
+        sched::locked(|k| unsafe { k.s.block(timer::now()) });
+    }
+    let mut posts = [(NonNull::dangling(), cmd::LEVEL); N];
+    for (post, t) in posts.iter_mut().zip(waiters) {
+        post.0 = t.expect("a thread");
+    }
+    let urgent = running_at(high, 40)?;
+    post_commands(&posts);
+    let queued = || cmd::queued_to(me);
+    let window = timer::clock().ns_to_ticks(kcore::cmdgate::WINDOW_NS);
+    cmd::drain();
+    check(
+        queued() == N as u64,
+        "the drain of the SGI served an ordinary command",
+    )?;
+    let began = timer::now();
+    check(
+        !cmd::ordinary_turn() && !cmd::ordinary_turn() && queued() == N as u64,
+        "an ordinary command went while a thread at the services' levels ran",
+    )?;
+    check(
+        cmd::is_parked(),
+        "the CPU deferred commands and was not marked",
+    )?;
+    check(
+        crate::timer::window_end().is_some_and(|d| d > began && d <= timer::now() + window),
+        "the deferred commands have no deadline",
+    )?;
+    while timer::now() < began + window + window / 8 {
+        core::hint::spin_loop();
+    }
+    check(
+        cmd::ordinary_turn() && !cmd::ordinary_turn() && queued() == (N - cmd::DRAIN_BATCH) as u64,
+        "a window that passed did not take one section",
+    )?;
+    // SAFETY: the test holds the thread.
+    unsafe { sched::exit(urgent, CAUSE) };
+    check(
+        cmd::ordinary_turn() && queued() == 0,
+        "the commands waited with nothing at the services' levels",
+    )?;
+    check(
+        !cmd::ordinary_turn() && !cmd::is_parked(),
+        "the mark of a deferring CPU stayed",
+    )?;
+    check(
+        crate::timer::window_end().is_none(),
+        "a deadline stayed with nothing deferred",
+    )?;
+    for t in waiters.into_iter().flatten() {
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+    }
+    let mut turns = 0;
+    while queued() > 0 && turns < N {
+        cmd::ordinary_turn();
+        turns += 1;
+    }
+    // SAFETY: the test's references go; the kernel's went with the ends.
+    unsafe {
+        for t in waiters.into_iter().flatten() {
+            thread::release(t, CAUSE);
+        }
+        thread::release(urgent, CAUSE);
+        process::release(low, CAUSE);
+        process::release(high, CAUSE);
+    }
+    cleanup::drain();
+    take_command_sgi()
+}
+
 /// The service of the commands other CPUs posted, a full batch (spec 8.1,
 /// 10): cmd::DRAIN_BATCH threads that wait, each with its wake, a new level
 /// and its end asked, are served in one section by `drain`: an ended thread
@@ -17527,7 +17613,7 @@ fn drain_sections_by_weight(_: &Boot) -> Result<(), &'static str> {
             post.0 = t;
         }
         post_commands(&posts);
-        let rang = cmd::serve_section();
+        let rang = cmd::serve_section(cmd::URGENT);
         check(
             cmd::queued_to(me) == N as u64 - 1,
             "a section took more than one lift",
@@ -17657,7 +17743,7 @@ fn drain_sections_by_weight(_: &Boot) -> Result<(), &'static str> {
         Chains::block();
         thread::pretend_copy(t, true);
         post_commands(&[(t, cmd::WAKE)]);
-        let rang = cmd::serve_section();
+        let rang = cmd::serve_section(cmd::URGENT);
         let queued = cmd::queued_to(me);
         thread::pretend_copy(t, false);
         check(

@@ -439,7 +439,7 @@ fn bind(t: NonNull<Timer>) -> Result<(), Error> {
 static REAPED: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
 
 /// Puts `t` in the chain of CPU `owner`, under OBJ, and asks that CPU in
-/// (cmd::kick) when the chain was empty: a chain that was not has an SGI on
+/// (cmd::kick_reap) when the chain was empty: a chain that was not has an SGI on
 /// its way, or its owner left timers and sent itself one (`reap`).
 ///
 /// # Safety
@@ -451,11 +451,11 @@ unsafe fn post_reap(t: NonNull<Timer>, owner: usize) {
     unsafe { (*t.as_ptr()).next_reaped = first };
     REAPED[owner].store(t.as_ptr() as usize, Relaxed);
     if first == 0 {
-        crate::cmd::kick(owner);
+        crate::cmd::kick_reap(owner);
     }
 }
 
-/// Whether a dying timer waits for this CPU (cmd::drain): a hint read
+/// Whether a dying timer waits for this CPU (cmd::ordinary_turn): a hint read
 /// outside OBJ, which the SGI of the kick follows.
 pub fn reaps_waiting() -> bool {
     REAPED[crate::arch::cpu::this().index()].load(Relaxed) != 0
@@ -534,6 +534,19 @@ pub fn first_for_decide() -> Option<u64> {
 /// (sched::lpi_arrived).
 pub fn hold(deadline: u64) {
     local().timers.lock().levels.hold(deadline);
+}
+
+/// Holds the end of a window of deferred commands (sched::command_turn)
+/// among the nearest deadlines of this CPU, or lets it go: a walk of up to
+/// 63 levels, when the window changes.
+pub fn window(end: Option<u64>) {
+    local().timers.lock().levels.set_window(end);
+}
+
+/// The end of a window of deferred commands that is held (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn window_end() -> Option<u64> {
+    local().timers.lock().levels.window()
 }
 
 /// Lets the held deadline of this CPU go (kernel tests).

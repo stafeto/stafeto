@@ -809,6 +809,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_boost_of_another_cpu_is_asked_once_for_each_rise,
     ),
     (
+        "ordinary_commands_wait_for_the_services_levels",
+        calls::ordinary_commands_wait_for_the_services_levels,
+    ),
+    (
         "process_create_polls_between_its_portions",
         calls::process_create_polls_between_its_portions,
     ),
