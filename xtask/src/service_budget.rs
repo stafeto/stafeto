@@ -354,99 +354,65 @@ pub struct One {
 }
 
 /// The worst window of ten cycles of one phase, as the probe prints it (`svcbudget1 <name>
-/// worst`), in microseconds: the terms of the loss and of its bound (`terms`).
+/// worst`), in microseconds, with the counters the gate judges it by (`terms::Account`).
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 pub struct Worst {
     pub r_us: u64,
     pub w_us: u64,
-    pub l_us: u64,
     pub n: u64,
-    pub loss_us: u64,
-    /// What the budgets counted over the victim's awake spans (the sum over the cycles of the two
-    /// samples around each), the terms of `left_us`.
-    pub serve_ran_us: u64,
-    pub serve_overruns: u64,
-    /// The same counters over the whole window, sleeps included (the bound's `S` is over it).
-    pub serve_ran_l_us: u64,
-    pub serve_overruns_l: u64,
+    pub account: terms::Account,
+    /// The cost of one timer event of each budget of `terms::BUDGETS`, from the control phase.
+    pub e: [u64; 4],
     pub pending_max: u64,
-    pub drv_ran_us: u64,
-    pub drv_overruns: u64,
-    pub drv_ran_l_us: u64,
-    /// The overruns of the driver's budget over the awake spans (`drv_overruns`) and over the
-    /// whole window, and the timer events of its budget the bound counts (`E_d`).
-    pub drv_overruns_l: u64,
-    pub driver_events_us: u64,
-    pub service_us: u64,
-    pub events_us: u64,
-    pub init_us: u64,
-    pub driver_term_us: u64,
-    pub bound_loss_us: u64,
-    pub bound_share: u64,
+    /// The windows of the phase and those an invalid cycle left out.
+    pub windows: u64,
+    pub invalid: u64,
     pub share: u64,
-    pub left_us: i64,
 }
 
-fn signed(line: &str, key: &str) -> Result<i64, String> {
-    line.split_whitespace()
+fn four(line: &str, key: &str) -> Result<[u64; 4], String> {
+    let text = line
+        .split_whitespace()
         .find_map(|part| part.strip_prefix(key))
-        .ok_or_else(|| format!("missing {key} in {line:?}"))?
-        .parse()
-        .map_err(|e| format!("bad {key} in {line:?}: {e}"))
+        .ok_or_else(|| format!("missing {key} in {line:?}"))?;
+    let numbers: Vec<u64> = text
+        .split(',')
+        .map(|n| n.parse().map_err(|e| format!("bad {key} in {line:?}: {e}")))
+        .collect::<Result<_, String>>()?;
+    numbers
+        .try_into()
+        .map_err(|_| format!("{key} is not four numbers in {line:?}"))
 }
 
 impl Worst {
     fn read(line: &str) -> Result<Worst, String> {
+        let (e250, e75) = (number(line, "e250=")?, number(line, "e75=")?);
         let w = Worst {
             r_us: number(line, "R_us=")?,
             w_us: number(line, "W_us=")?,
-            l_us: number(line, "l_us=")?,
             n: number(line, "n=")?,
-            loss_us: number(line, "loss_us=")?,
-            serve_ran_us: number(line, "serve_ran_us=")?,
-            serve_overruns: number(line, "serve_overruns=")?,
-            serve_ran_l_us: number(line, "serve_ran_l_us=")?,
-            serve_overruns_l: number(line, "serve_overruns_l=")?,
+            account: terms::Account {
+                loss: number(line, "loss_us=")?,
+                l: number(line, "l_us=")?,
+                ran_w: four(line, "ran_w=")?,
+                k_w: four(line, "k_w=")?,
+                ran_l: four(line, "ran_l=")?,
+                k_l: four(line, "k_l=")?,
+                init_w: number(line, "init_us=")?,
+            },
+            // The RAM service's budget is the one of 250 us.
+            e: [e250, e75, e75, e75],
             pending_max: number(line, "pending_max=")?,
-            drv_ran_us: number(line, "drv_ran_us=")?,
-            drv_overruns: number(line, "drv_overruns=")?,
-            drv_ran_l_us: number(line, "drv_ran_l_us=")?,
-            drv_overruns_l: number(line, "drv_overruns_l=")?,
-            driver_events_us: number(line, "events_d_us=")?,
-            service_us: number(line, "s_us=")?,
-            events_us: number(line, "events_us=")?,
-            init_us: number(line, "init_us=")?,
-            driver_term_us: number(line, "d_us=")?,
-            bound_loss_us: number(line, "bound_loss_us=")?,
-            bound_share: number(line, "bound_share=")?,
+            windows: number(line, "windows=")?,
+            invalid: number(line, "invalid=")?,
             share: number(line, "share=")?,
-            left_us: signed(line, "x_us=")?,
         };
-        // The probe's loss is W - R and its bound is the sum of its terms: a line that says
-        // otherwise is a fault of the probe.
-        let sum = terms::bound_us(
-            w.service_us,
-            w.events_us,
-            w.init_us,
-            w.driver_term_us,
-            w.driver_events_us,
-        );
-        if w.loss_us != terms::loss_us(w.r_us, w.w_us) || w.bound_loss_us != sum {
+        if w.account.loss != terms::loss_us(w.r_us, w.w_us) {
             return Err(format!(
-                "the terms of the worst window do not add up: {line:?}"
+                "the loss of the worst window is not W - R: {line:?}"
             ));
         }
         Ok(w)
-    }
-
-    /// The lowest `left_us` the account allows, `-e (k_W + 1)` (`terms::left_floor_us`).
-    pub fn left_floor_us(&self, e: u64) -> i64 {
-        terms::left_floor_us(e, self.serve_overruns)
-    }
-
-    /// The loss over its bound, in microseconds: positive when the terms do not explain it.
-    pub fn over_us(&self) -> i64 {
-        terms::over_bound(self.loss_us, self.bound_loss_us)
     }
 }
 
@@ -544,13 +510,10 @@ pub fn verdict_ran(all: &[One]) -> Result<(), String> {
     Ok(())
 }
 
-/// The starvation gate of the one-CPU probe: each budget's account holds (`verdict_ran`) and the
-/// victim made its cycles. The victim's loss in its worst window of ten cycles against the sum of
-/// its terms (`S + E + 20 + I`, plus the driver's budget and its events for the terminal) is
-/// printed with every term and does not fail the gate: the bound counts the budget of the phase's
-/// own service only (stafeto/stafeto#493). What is left (X) is only printed too. The checks that
-/// do not depend on the neighbours stay hard: the account of each budget (`verdict_ran`) and the
-/// cycles of the victim.
+/// The starvation gate of the one-CPU probe: each budget's account over the phase holds
+/// (`verdict_ran`), the victim made its cycles, and half of its windows or more have clean
+/// samples. The three checks of its worst window (`terms::Account::breaches`, stafeto/stafeto#493)
+/// are printed; they become hard after three runs of ci in which every phase keeps them.
 pub fn verdict_starve(all: &[One]) -> Result<(), String> {
     verdict_ran(all)?;
     for (name, o) in SERVICES.iter().zip(all) {
@@ -561,51 +524,37 @@ pub fn verdict_starve(all: &[One]) -> Result<(), String> {
             ));
         }
         let Some(w) = &o.worst else {
-            println!("service-budget: {name}: no window of ten cycles to judge");
-            continue;
+            return Err(format!("{name}: no window of ten cycles to judge"));
         };
+        if 2 * (w.windows - w.invalid) < w.windows {
+            return Err(format!(
+                "{name}: {} of {} windows hold a cycle with no clean sample",
+                w.invalid, w.windows
+            ));
+        }
+        let a = &w.account;
         println!(
-            "service-budget: {name}: worst window R {} us, W {} us, l {} us, n {}, loss {} us = serve ran {} + driver ran {} + events {} + 20 + left {} (over the awake spans; serve overruns {}, pending at most {}, driver overruns {}; over the whole window serve ran {}, driver ran {}, serve overruns {}; the work of init and the heartbeats are in the left term)",
+            "service-budget: {name}: worst window R {} us, W {} us, l {} us, n {}, loss {} us = ran {:?} + init {} + events {} + 20 + left {} (left from {} to {}; over the whole window ran {:?}, overruns {:?}; loose bound {} us; pending at most {}; {} of {} windows invalid)",
             w.r_us,
             w.w_us,
-            w.l_us,
+            a.l,
             w.n,
-            w.loss_us,
-            w.serve_ran_us,
-            w.drv_ran_us,
-            terms::events_us(o.e_us, w.serve_overruns),
-            w.left_us,
-            w.serve_overruns,
+            a.loss,
+            a.ran_w,
+            a.init_w,
+            a.events_w(w.e),
+            a.left(w.e),
+            a.floor(w.e),
+            terms::B_K_US,
+            a.ran_l,
+            a.k_l,
+            a.loose_bound(w.e),
             w.pending_max,
-            w.drv_overruns,
-            w.serve_ran_l_us,
-            w.drv_ran_l_us,
-            w.serve_overruns_l
+            w.invalid,
+            w.windows,
         );
-        if w.left_us < w.left_floor_us(o.e_us) {
-            println!(
-                "service-budget: {name}: left {} us is under -e (k + 1) = {} us: the events and the spans of the service and the driver overlap by more than the account allows (printed for information)",
-                w.left_us,
-                w.left_floor_us(o.e_us)
-            );
-        }
-        // Printed for information: the bound counts the budget of the phase's own service, while
-        // the budgets of the other services and the driver, and init with none, also run above
-        // the victim on that CPU, so a window may lose more than the bound (stafeto/stafeto#493).
-        if w.over_us() > 0 || w.share < w.bound_share {
-            println!(
-                "{name}: the victim kept {} per mille of its active time in its worst 10 cycles, under {}: the loss of {} us is over S {} + E {} + 20 + I {} + D {} + E_d {} = {} us by {} us (printed for information: the bound counts one budget, see stafeto/stafeto#493)",
-                w.share,
-                w.bound_share,
-                w.loss_us,
-                w.service_us,
-                w.events_us,
-                w.init_us,
-                w.driver_term_us,
-                w.driver_events_us,
-                w.bound_loss_us,
-                w.over_us()
-            );
+        for broken in a.breaches(w.e) {
+            println!("service-budget: {name}: BREACH (printed): {broken}");
         }
     }
     Ok(())
@@ -633,14 +582,15 @@ fn one_table(all: &[One]) {
             "service-budget: {name}: worst 10 cycles {} per mille of the victim's active time (median {}, bound {}; C {} us, e {} us, left {} us of the loss); budget charged {} us of at most {} (at least {}); level 40: {} requests a ping, worst request {} us, worst wait {} us, bound {} us, headroom {} us (s_max {} us from the probe's own unloaded measurement, s0 {} us)",
             o.worst10,
             o.median10,
-            o.worst
-                .as_ref()
-                .map_or_else(|| "n/a".to_owned(), |w| w.bound_share.to_string()),
+            o.worst.as_ref().map_or_else(
+                || "n/a".to_owned(),
+                |w| terms::share_bound_permille(w.r_us, w.account.loose_bound(w.e)).to_string()
+            ),
             o.c_us,
             o.e_us,
             o.worst
                 .as_ref()
-                .map_or_else(|| "n/a".to_owned(), |w| w.left_us.to_string()),
+                .map_or_else(|| "n/a".to_owned(), |w| w.account.left(w.e).to_string()),
             o.ran_us,
             o.ran_bound_us,
             o.ran_floor_us,
@@ -666,7 +616,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [word, only] if word == "breaks" => return breaks(Some(only)),
         _ => {
             return Err(
-                "usage: cargo xtask service-budget [two-cpu | breaks [ramfs|pipe|tty|free|relift]]"
+                "usage: cargo xtask service-budget [two-cpu | breaks [ramfs|pipe|tty|init|uncounted|free|relift]]"
                     .into(),
             );
         }
@@ -780,6 +730,39 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
                     one.ran_us
                 ));
             }
+        }
+    }
+    for (what, key, name, programs, word) in [
+        (
+            "init spinning 500 us in each reply to a HEARTBEAT",
+            "init",
+            "boot-service-budget-beat-spin.img",
+            &crate::SERVICE_BUDGET_BEAT_SPIN,
+            "init ran",
+        ),
+        (
+            "a thread above the victim that no counter covers",
+            "uncounted",
+            "boot-service-budget-uncounted.img",
+            &crate::SERVICE_BUDGET_UNCOUNTED,
+            "explained by no counter",
+        ),
+    ] {
+        if only.is_some_and(|only| only != key) {
+            continue;
+        }
+        let lines = run_image_on(name, programs, 1)
+            .map_err(|e| format!("the one-CPU probe with {what}: {e}"))?;
+        let all = parse_one(&lines).map_err(|e| format!("the one-CPU probe with {what}: {e}"))?;
+        let caught = SERVICES.iter().zip(&all).find_map(|(service, o)| {
+            let w = o.worst.as_ref()?;
+            let broken = w.account.breaches(w.e);
+            let found = broken.into_iter().find(|b| b.contains(word))?;
+            Some(format!("{service}: {found}"))
+        });
+        match caught {
+            Some(found) => println!("budget-breaks: the gate sees {what} ({found})"),
+            None => return Err(format!("the gate sees nothing of {what}")),
         }
     }
     for (what, variant, key) in [
@@ -944,116 +927,78 @@ mod tests {
         [
             "svcbudget replies whole_with_handle=1 server_saw=3 took_handles=1".to_owned(),
             format!("svcbudget1 tty starve clients=24 cycles=150 worst10=923 median10=957 c_us=75 e_us=30 ran_us={ran} ran_bound_us=2919 ran_floor_us=75 phase_us=155000 driver_budget=1 driver_ran_us=900 driver_overruns=0"),
-            "svcbudget1 tty worst R_us=8000 W_us=8667 l_us=10470 n=2 loss_us=667 serve_ran_us=225 serve_overruns=2 serve_ran_l_us=260 serve_overruns_l=2 pending_max=3 drv_ran_us=150 drv_overruns=0 drv_overruns_l=0 drv_ran_l_us=400 beats=na c_us=75 e_us=30 s_us=375 events_us=180 entries_us=20 init_us=70 d_us=150 events_d_us=0 bound_loss_us=795 bound_share=909 share=923 x_us=92".to_owned(),
+            "svcbudget1 tty worst R_us=8000 W_us=8667 l_us=10470 n=2 loss_us=667 ran_w=0,0,225,150 k_w=0,0,2,0 ran_l=0,0,260,400 k_l=0,0,2,0 init_us=40 pending_max=3 windows=150 invalid=2 e250=40 e75=30 share=923".to_owned(),
             "svcbudget DONE".to_owned(),
         ]
         .to_vec()
     }
 
     #[test]
-    fn the_worst_window_is_read_with_its_terms_and_never_fails_the_gate() {
+    fn the_worst_window_is_read_with_its_counters() {
         let one = parse_starve_only(&run_lines(2175), "tty").unwrap();
         let w = one.worst.clone().unwrap();
-        assert_eq!((w.r_us, w.l_us, w.n, w.loss_us), (8000, 10470, 2, 667));
         assert_eq!(
-            (w.serve_overruns, w.pending_max, w.drv_ran_us, w.left_us),
-            (2, 3, 150, 92)
+            (w.r_us, w.account.l, w.n, w.account.loss),
+            (8000, 10470, 2, 667)
         );
+        assert_eq!(
+            (w.account.ran_w, w.account.k_w, w.account.init_w),
+            ([0, 0, 225, 150], [0, 0, 2, 0], 40)
+        );
+        assert_eq!((w.windows, w.invalid, w.e), (150, 2, [40, 30, 30, 30]));
         assert!(one.driver_budget && one.driver_ran_us == 900);
-        // The counters over the whole window are read beside the awake ones.
-        assert_eq!(
-            (w.serve_ran_l_us, w.serve_overruns_l, w.drv_ran_l_us),
-            (260, 2, 400)
-        );
-        assert_eq!(w.left_floor_us(one.e_us), -90);
-        // 667 is under its bound of 795: nothing over.
-        assert_eq!(w.over_us(), -128);
-        // A window over its bound by the loss or by the share is printed and the gate passes
-        // (#493); the account of a budget still fails it.
-        let mut over = one.clone();
-        over.cycles = 150;
-        over.worst.as_mut().unwrap().bound_loss_us = 600;
-        over.worst.as_mut().unwrap().driver_term_us = 0;
-        over.worst.as_mut().unwrap().service_us = 330;
-        assert!(over.worst.as_ref().unwrap().over_us() > 0);
-        assert!(verdict_starve(&[over.clone(), over.clone(), over.clone()]).is_ok());
-        over.worst.as_mut().unwrap().share = 908;
-        assert!(verdict_starve(&[over.clone(), over.clone(), over.clone()]).is_ok());
-        let mut unbound = over.clone();
-        unbound.ran_us = 0;
-        assert!(verdict_starve(&[over.clone(), unbound, over]).is_err());
-    }
-
-    /// The pipe window of run abf7dedc: loss 650 us against a bound of 585 and 538 us that no
-    /// counter accounts for. The line is printed and the gate passes.
-    #[test]
-    fn the_pipe_window_of_run_abf7dedc_is_printed_and_does_not_fail_the_gate() {
-        let mut lines = run_lines(2175);
-        lines[2] = "svcbudget1 tty worst R_us=8005 W_us=8655 l_us=11054 n=2 loss_us=650 serve_ran_us=0 serve_overruns=0 serve_ran_l_us=75 serve_overruns_l=1 pending_max=1 drv_ran_us=32 drv_overruns=0 drv_overruns_l=0 drv_ran_l_us=32 beats=na c_us=75 e_us=30 s_us=375 events_us=120 entries_us=20 init_us=70 d_us=0 events_d_us=0 bound_loss_us=585 bound_share=931 share=924 x_us=538".to_owned();
-        let one = parse_starve_only(&lines, "tty").unwrap();
-        let w = one.worst.clone().unwrap();
-        assert_eq!((w.loss_us, w.bound_loss_us, w.left_us), (650, 585, 538));
-        assert_eq!(w.over_us(), 65);
-        assert!(w.share < w.bound_share);
+        // Events of the two active budgets: tty 2 * 30 * 3, the driver 2 * 30 * 1; left
+        // 667 - 375 - 40 - 240 - 20.
+        assert_eq!(w.account.left(w.e), -8);
+        assert!(w.account.breaches(w.e).is_empty());
         assert!(verdict_starve(&[one.clone(), one.clone(), one]).is_ok());
     }
 
+    /// The bound counts the budgets of the probe's table by `terms::BUDGETS`, and the cap on
+    /// init's time counts them too: every record but the probe has its one budget there, with
+    /// the same C and T.
     #[test]
-    fn the_terminal_window_of_run_44389680495_reads_with_both_sets_of_terms() {
-        // Loss 630, serve ran 205 and driver ran 538 over the window (l 11008), events 480 (e 40,
-        // 5 overruns): left -613 with those terms. The awake terms of the example (serve 150,
-        // driver 120, 3 overruns) leave 20, inside the allowance.
-        let mut lines = run_lines(2175);
-        lines[1] = lines[1].replace("e_us=30", "e_us=40");
-        lines[2] = "svcbudget1 tty worst R_us=8005 W_us=8635 l_us=11008 n=2 loss_us=630 serve_ran_us=150 serve_overruns=3 serve_ran_l_us=205 serve_overruns_l=5 pending_max=3 drv_ran_us=120 drv_overruns=2 drv_overruns_l=3 drv_ran_l_us=538 beats=na c_us=75 e_us=40 s_us=375 events_us=480 entries_us=20 init_us=70 d_us=450 events_d_us=320 bound_loss_us=1715 bound_share=823 share=927 x_us=20".to_owned();
-        let one = parse_starve_only(&lines, "tty").unwrap();
-        let w = one.worst.clone().unwrap();
-        assert_eq!(
-            terms::left_us(
-                w.loss_us,
-                w.serve_ran_l_us,
-                w.drv_ran_l_us,
-                40,
-                w.serve_overruns_l
-            ),
-            -613
-        );
-        assert_eq!(
-            terms::left_us(
-                w.loss_us,
-                w.serve_ran_us,
-                w.drv_ran_us,
-                40,
-                w.serve_overruns
-            ),
-            w.left_us
-        );
-        assert!(w.left_us >= w.left_floor_us(40));
-        // The driver's term is the bound of its budget (150 us of each 10 ms over l = 11,008 us
-        // with one overrun at the edge), no longer the 538 us it ran: the loss of 630 us is
-        // inside the bound of 1,715 us (the driver's events, 320 us, included) and the share of
-        // 927 above the 823 it promises.
-        assert_eq!(
-            w.driver_term_us,
-            terms::service_us(150, 10_000, 150, w.l_us)
-        );
-        assert_eq!((w.over_us(), w.bound_share), (-1085, 823));
-        assert!(w.share >= w.bound_share);
-        assert!(verdict_starve(&[one.clone(), one.clone(), one]).is_ok());
+    fn the_budgets_of_the_bound_are_those_of_the_table() {
+        let of_table: Vec<(&str, u64, u64)> = init::table::ramfs::SERVICE_BUDGET_TABLE
+            .iter()
+            .filter(|r| r.name != "ramfs-probe")
+            .map(|r| {
+                assert_eq!(r.budgets.len(), 1, "{}: one budget", r.name);
+                let b = &r.budgets[0];
+                (r.name, b.c_ns / 1_000, b.t_ns / 1_000)
+            })
+            .collect();
+        let mut counted = terms::BUDGETS.to_vec();
+        let mut given = of_table.clone();
+        counted.sort_unstable();
+        given.sort_unstable();
+        assert_eq!(given, counted);
     }
 
     #[test]
-    fn a_worst_window_whose_terms_do_not_add_up_is_a_fault_of_the_probe() {
+    fn a_worst_window_whose_loss_is_not_w_minus_r_is_a_fault_of_the_probe() {
         let mut lines = run_lines(2175);
-        lines[2] = lines[2].replace("bound_loss_us=795", "bound_loss_us=796");
+        lines[2] = lines[2].replace("loss_us=667", "loss_us=668");
         assert!(
             parse_starve_only(&lines, "tty")
                 .unwrap_err()
-                .contains("do not add up")
+                .contains("not W - R")
         );
+    }
+
+    #[test]
+    fn a_phase_with_no_window_or_mostly_invalid_windows_fails() {
         let mut lines = run_lines(2175);
-        lines[2] = lines[2].replace("loss_us=667", "loss_us=668");
-        assert!(parse_starve_only(&lines, "tty").is_err());
+        lines[2] = lines[2].replace("invalid=2", "invalid=76");
+        let one = parse_starve_only(&lines, "tty").unwrap();
+        assert!(
+            verdict_starve(&[one.clone(), one.clone(), one])
+                .unwrap_err()
+                .contains("no clean sample")
+        );
+        let mut none = parse_starve_only(&run_lines(2175), "tty").unwrap();
+        none.worst = None;
+        assert!(verdict_starve(&[none.clone(), none.clone(), none]).is_err());
     }
 
     #[test]

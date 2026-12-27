@@ -18,6 +18,9 @@ bench = false
 break-only-ramfs = []
 break-only-pipe = []
 break-only-tty = []
+# A planted fault of `cargo xtask service-budget breaks`: a thread above the victim that no counter
+# covers.
+break-uncounted = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }
