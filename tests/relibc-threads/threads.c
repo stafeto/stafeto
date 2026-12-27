@@ -51,13 +51,15 @@ static void sleep_ms(long ms) {
 
 /* A watchdog: ends the process if a stage hangs. */
 static volatile int stage;
+/* The place inside a stage of many rounds, each bounded by itself. */
+static volatile int stage_round;
 /* The watchdog starts with SIGUSR1 blocked; open_watchdog() lets it take the signals of the
  * process, so that every one cuts its sleep short. */
 static pthread_t dog;
 static volatile int dog_is_to_open, dog_open;
 static void *watchdog(void *arg) {
     (void)arg;
-    int last = -1;
+    int last = -1, last_round = 0;
     for (;;) {
         struct timespec t = {20, 0};
         while (nanosleep(&t, &t) != 0 && errno == EINTR) {
@@ -69,11 +71,12 @@ static void *watchdog(void *arg) {
                 dog_open = 1;
             }
         }
-        if (stage == last) {
-            printf("relibc-threads: watchdog: stage %d hangs\n", stage);
+        if (stage == last && stage_round == last_round) {
+            printf("relibc-threads: watchdog: stage %d hangs at round %d\n", stage, stage_round);
             exit(9);
         }
         last = stage;
+        last_round = stage_round;
     }
     return NULL;
 }
@@ -2502,6 +2505,7 @@ static void delivery_limits(void) {
     action.sa_sigaction = note_raised_info;
     CHECK(sigaction(SIGTERM, &action, NULL) == 0);
     for (int i = 0; i < AGAIN; i++) {
+        stage_round = i;
         stream_start(400);
         raised_seen = 0;
         CHECK(raise(SIGTERM) == 0);
@@ -2518,6 +2522,7 @@ static void delivery_limits(void) {
     CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
     CHECK(sigemptyset(&action.sa_mask) == 0);
     for (int i = 0; i < AGAIN; i++) {
+        stage_round = i;
         stream_start(400);
         raised_seen = 0;
         CHECK(raise(SIGTERM) == 0);
