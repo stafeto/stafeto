@@ -8,7 +8,7 @@
 //! request it serves while work is queued for it (`rt::lend`, from the loop: the level of the
 //! program that waits for a copy, of the FREEZE, ROLLBACK or REMOVE whose write is ordered, of the
 //! change that waits for the lock). With no budget (a table with no CPU 1, or a budget the kernel
-//! refuses) the thread stands at 29 below the programs on the CPUs of the service, and the level a
+//! refuses) the thread stands at the level of the ordinary programs on the CPUs of the service, and the level a
 //! waiting program lends is what keeps it from starving behind programs that poll on one CPU. A
 //! write of COMPOSITION holds the lock of the changes for its data calls, and a thread that spent
 //! its budget and fell to the level 1 in the middle of one holds every change of a name and every
@@ -48,7 +48,7 @@ use rt::{Handle, sys};
 
 /// The base of the thread under its budget (see the top of the file).
 pub const LEVEL: u8 = levels::LAYERD_WORKER.level;
-/// The base of the thread with no budget: below the programs.
+/// The base of the thread with no budget: the level of the ordinary programs.
 pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_WORKER.other;
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
 pub const BUDGET: &str = "copy";
@@ -77,7 +77,7 @@ pub fn thread() -> Option<core::mem::ManuallyDrop<Handle<Thread>>> {
 
 /// Gives the thread the level `lend` asks for (the highest level of the requests it serves, never
 /// below its base): the call is made by the loop, which owns the counts, and only on a change. The
-/// break `break-layerd-lend-off` lends nothing and leaves the thread at 29, and the break
+/// break `break-layerd-lend-off` lends nothing and leaves the thread at that base, and the break
 /// `break-layerd-copy-in-loop` has no thread.
 pub fn lend(lend: &mut rt::lend::Lend) -> bool {
     let raw = WORKER_THREAD.load(Acquire);
@@ -387,7 +387,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
         Err(_) => return Err("no thread"),
     };
     // The budget is bound before the thread begins, and with it the thread goes up to its base:
-    // above the programs only under a budget. The break `break-layerd-lend-off` leaves it at 29.
+    // above the programs only under a budget. The break `break-layerd-lend-off` leaves it there.
     let base = if matches!(
         rt::budget::bind("layerd", "the worker", budget, &thread),
         Ok(Some(_))

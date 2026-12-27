@@ -288,8 +288,8 @@ pub const RP1_SERVICE: Record = Record {
         period_ns: 6_000_000_000,
         deadline_ns: 30_000_000_000,
     }),
-    priority: 30,
-    ceiling: 30,
+    priority: levels::DATAKEY.level,
+    ceiling: levels::DATAKEY.ceiling,
     quota: 32 * crate::PAGE,
     handle_limit: 32,
     restart: Restart::Always,
@@ -377,8 +377,8 @@ pub const RP1_SERVICE: Record = Record {
     bindings: &[],
     connects: &[],
     args: &[],
-    budgets: &[],
-    free: 0,
+    budgets: &[crate::table::Budget::of("serve", levels::DATAKEY.budget())],
+    free: levels::ORDINARY,
     ..super::aws::CONSOLE
 };
 

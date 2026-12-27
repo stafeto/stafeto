@@ -102,6 +102,10 @@ pub struct Child {
     pub lowered: bool,
     /// The top its priorities map from, when it is not its start level.
     pub top: Option<u8>,
+    /// `top` is one the child took from a parent: it cuts the child's levels
+    /// at its ceiling less one. False for a child that starts below its own
+    /// top only because its scheduling stands there: its top stays its own.
+    pub inherits: bool,
 }
 
 /// What a child starts with. `spec` is the scheduling the spawn asks for (None:
@@ -124,6 +128,7 @@ pub fn child_start(
             level,
             lowered: true,
             top: Some(top),
+            inherits: true,
         });
     }
     if inherited {
@@ -131,12 +136,16 @@ pub fn child_start(
             level: if spec.is_some() { level } else { own_level },
             lowered: false,
             top: Some(top),
+            inherits: true,
         });
     }
+    // The loader runs at the level the program gets, so that it takes no time
+    // from the threads that stand above the program.
     Ok(Child {
-        level: top,
+        level: level.min(top),
         lowered: false,
-        top: None,
+        top: (level < top).then_some(top),
+        inherits: false,
     })
 }
 
@@ -203,7 +212,8 @@ mod tests {
             Child {
                 level: 28,
                 lowered: true,
-                top: Some(30)
+                top: Some(30),
+                inherits: true
             }
         );
         // The same priority as the top: not below it.
@@ -213,7 +223,8 @@ mod tests {
             Child {
                 level: 30,
                 lowered: false,
-                top: None
+                top: None,
+                inherits: false
             }
         );
         // SCHED_OTHER asked for explicitly does not lower the ceiling.
@@ -230,7 +241,8 @@ mod tests {
             Child {
                 level: 28,
                 lowered: false,
-                top: Some(30)
+                top: Some(30),
+                inherits: true
             }
         );
         // An explicit scheduling it may take.
@@ -249,8 +261,30 @@ mod tests {
             Child {
                 level: 30,
                 lowered: false,
-                top: None
+                top: None,
+                inherits: false
             }
+        );
+    }
+
+    #[test]
+    fn a_plain_spawn_below_the_top_starts_at_the_level_of_its_program() {
+        // The caller runs at RR 1 under a top of 30: the loader too, and the
+        // top goes on as the child's own.
+        assert_eq!(
+            child_start(None, (SCHED_RR, 1), 1, 30, false, 31),
+            Ok(Child {
+                level: 1,
+                lowered: false,
+                top: Some(30),
+                inherits: false
+            })
+        );
+        // SCHED_OTHER under a top with room for the priorities.
+        let other = child_start(None, (SCHED_OTHER, 0), 3, 35, false, 36).unwrap();
+        assert_eq!(
+            (other.level, other.top, other.inherits),
+            (3, Some(35), false)
         );
     }
 }

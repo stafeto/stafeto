@@ -22,7 +22,9 @@
  * program:    the loop at SCHED_FIFO 10 beside a busy ordinary program.
  * starts:     the loop at SCHED_FIFO 10 while main starts short programs.
  * starts-low: the same with main at SCHED_RR 1 and no scheduling attributes
- *             for the program: its loader starts at the top level.
+ *             for the program: its loader starts at the level the program gets,
+ *             below the loop, so the loop at 10 is held no longer than the loop
+ *             at 32: what is left is the time of the services.
  *
  * Each has a row with the loop at SCHED_FIFO 32 under the same load (program30,
  * starts30, starts-low30), and idle30 is that loop alone. Today the loop at 32
@@ -379,8 +381,11 @@ int main(int argc, char **argv) {
         CHECK(alone.late == 0 && recipe.late == 0 && low.late == 0);
         CHECK(other.late > 0);
         CHECK(idle.late == 0 && idle30.late == 0);
-        /* What SCHED_OTHER above SCHED_FIFO 10 does today (#1569). */
-        CHECK(program.late > 0 && starts.late > 0 && starts_low.late > 0);
+        /* What SCHED_OTHER above SCHED_FIFO 10 does today (#1569). A main at
+         * SCHED_RR 1 starts its programs below the loop. */
+        CHECK(program.late > 0 && starts.late > 0);
+        CHECK(starts_low.late <= starts_low30.late + 10);
+        CHECK(starts_low.longest <= starts_low30.longest + 200 * 1000);
         CHECK(starts.starts >= LEAST_STARTS && starts30.starts >= LEAST_STARTS);
         CHECK(starts_low.starts >= LEAST_STARTS && starts_low30.starts >= LEAST_STARTS);
     } else {

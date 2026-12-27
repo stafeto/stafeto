@@ -451,7 +451,8 @@ pub const BLK_PROBE_TABLE: &[Record] = &[super::normal::TABLE[0], BLK, BLK_PROBE
 /// the programs (31) and the `SERVICE_LOW` (32) and below the loop of the layer service (34) and
 /// the loop of this service (36), which wait for its work: a program that spins on CPU 1 gives way
 /// at each wake-up of the worker, and the worker never waits out a quantum of 4 ms. A worker with no budget
-/// (a machine with one CPU, a kernel that refuses the budget) stays at 30. It stands on CPU 1 because the budgets
+/// (a machine with one CPU, a kernel that refuses the budget) stays at `levels::ORDINARY`
+/// and is lent the level of the request it serves. It stands on CPU 1 because the budgets
 /// of CPU 0 already take 74.5 % of the 75 % the table allows on EC2 (the admission check refuses
 /// 30 % more there); the service puts the worker thread on CPU 1 when it has the budget, and a
 /// machine with one CPU gets no `work` budget (init gives a budget only to an instance whose mask
@@ -719,8 +720,9 @@ pub const DATA_PROBE_TABLE: &[Record] =
 /// the volume. It is a service for init (READY and the heartbeat, one a second while it waits for
 /// the key of the boot script) and, with a volume, stays to keep the account files (`keep.rs`); with
 /// no volume it ends once it has said READY. It follows `datafs` in the table, its first
-/// request waits for the end of the start of `datafs`, the volume mounted or not, and it works at 30
-/// like the other clients of the volume. Its start (the format of a blank volume may be what it waits
+/// request waits for the end of the start of `datafs`, the volume mounted or not, and it stands above
+/// the programs under a budget (`levels::DATAKEY`), so that a busy program cannot silence its
+/// heartbeat. Its start (the format of a blank volume may be what it waits
 /// for) is watched for 30 s.
 pub const DATAKEY: Record = Record {
     name: "datakey",
@@ -754,8 +756,8 @@ pub const DATAKEY: Record = Record {
     // No wait: a request to `datafs` is answered once its start is over, the volume mounted or not,
     // and the POSIX launcher may wait for this service (a waited service has no waits of its own).
     waits: &[],
-    budgets: &[],
-    free: 0,
+    budgets: &[Budget::of("serve", levels::DATAKEY.budget())],
+    free: levels::ORDINARY,
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
