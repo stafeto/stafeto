@@ -92,6 +92,7 @@ command netd-demand hvf ARGS
 command pci-walk-vz
 command pi5
 command posix-threads-hvf
+command sched-load
 command smp-asid-vz
 command smp-hvf
 command smp-speedup-hvf

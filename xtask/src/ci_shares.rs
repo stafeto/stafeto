@@ -614,7 +614,7 @@ mod tests {
         dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw efi-disk-smp-speedup.raw net-try-cores efi-disk-identity.raw image-variants \
         efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
-        efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
+        efi-disk-nvme-shutdown.raw efi-disk-sched-load.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \
         fast-nginx fast-switch fault-init.img kernel-variants kit-probe layer-time linux-guest \
         listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts netd-demand \
@@ -622,7 +622,7 @@ mod tests {
         net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
         os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \
         pi5-debug pi5-release pi5-rp1-flash.img pi5-ssh pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
-        private-images release repo repo-identity repo-remote stafeto-release stafeto.elf \
+        private-images release repo repo-identity repo-remote sched-load-loop sched-load-repository stafeto-release stafeto.elf \
         tail.pftrace tail.tl timeline.tl trace-tail.log trace.pftrace users vpn-image vz-run \
         wake-latency.log watchdog-efi wcet wcet-stack wgd-burst.console wgd-burst.verdict \
         wgd-flood.console wgd-flood.verdict";
