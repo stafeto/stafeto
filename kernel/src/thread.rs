@@ -149,7 +149,9 @@ pub(crate) struct Numbers {
     /// start until it ends. These stand in for the states Stopped and Dead,
     /// which the scheduler's own field gives only to the CPU of the thread.
     /// ALONE (kcore::debug::FLAG_ALONE): it runs while a debug session
-    /// holds the others; LISTED: it stands in its process's parked list.
+    /// holds the others; LISTED: it stands in its process's parked list;
+    /// BOOSTED: a level asked of its CPU by the command BOOST is recorded
+    /// (cmd::raises_asked).
     /// Written under OBJ; the gate reads ALONE without it.
     flags: AtomicU8,
     /// What other CPUs asked of the thread's CPU and it has not served
@@ -165,6 +167,7 @@ const STARTED: u8 = 1;
 const HELD: u8 = 2;
 const ALONE: u8 = kcore::debug::FLAG_ALONE;
 const LISTED: u8 = 8;
+const BOOSTED: u8 = 16;
 
 /// The bits of the notification of a thread's end (spec 6.5): bit 0, once.
 const EXIT_BITS: u64 = 1;
@@ -360,6 +363,16 @@ pub fn set_listed(t: NonNull<Thread>, on: bool) {
 
 pub fn is_listed(t: NonNull<Thread>) -> bool {
     flags(t) & LISTED != 0
+}
+
+/// The record of the boost asked of `t` stands, or no more.
+pub fn set_boosted(t: NonNull<Thread>, on: bool) {
+    set_flags(t, BOOSTED, on);
+}
+
+#[inline(always)]
+pub fn is_boosted(t: NonNull<Thread>) -> bool {
+    flags(t) & BOOSTED != 0
 }
 
 /// The number a debugger names `t` by: its thread number plus 1.
@@ -672,9 +685,6 @@ pub fn payer(holder: NonNull<Thread>) -> Option<u16> {
 pub unsafe fn give_number(t: NonNull<Thread>, tokens: &mut Tokens) {
     // SAFETY: the caller's promise; only the field is touched.
     if let Some(index) = try_index(t) {
-        // What was asked of the CPU of this thread goes before the number is
-        // another thread's.
-        crate::cmd::forget_boost(t);
         // SAFETY: the caller's promise; only the field is written.
         unsafe { (*t.as_ptr()).numbers.index = NONE };
         tokens.free(index);

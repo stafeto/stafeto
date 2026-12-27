@@ -220,6 +220,9 @@ break-stint-visit = ["kcore/break-stint-visit"]
 break-budget-overrun-silent = ["kcore/break-budget-overrun-silent"]
 break-budget-blocked-no-event = ["kcore/break-budget-blocked-no-event"]
 break-requeue-no-holder-lift = []
+# A lift along a chain goes on with no rise of the level. The record of the
+# boosts asked of other CPUs ends a cycle of two CPUs too, so the break posts
+# every ask as well (`cargo xtask budget-breaks`).
 break-lift-no-rise = []
 break-fire-lift-weight = ["kcore/break-fire-lift-weight"]
 break-budget-unbind-keeps = ["kcore/break-budget-unbind-keeps"]
@@ -280,6 +283,8 @@ break-level-ask-stands = []
 # A boost of a thread of another CPU is posted even when one as high was posted for the same
 # request: the kernel test of the record must count the second ask (`cargo xtask budget-breaks`).
 break-boost-repeat = []
+# The review of a level keeps the record of the boost asked: the kernel test
+# of the record must ask again after a replenishment (`cargo xtask budget-breaks`).
 break-boost-keep-review = []
 # Every request for the entry of a thread of another CPU interrupts it, and a
 # raise of a queued object to its own level interrupts the CPU of its queue

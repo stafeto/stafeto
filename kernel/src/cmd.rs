@@ -62,12 +62,12 @@ static ASKED: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
 const LEVEL_SHIFT: u32 = 0;
 const BOOST_SHIFT: u32 = 16;
 const EXIT_SHIFT: u32 = 32;
-/// The highest level a command BOOST has asked for the thread, 0 for none
-/// (`raises_asked`). The level written here is either the thread's already or
-/// stands in a command not yet served, so every place that takes a level a
-/// boost gave calls `forget_boost`: `unboost` in `receive` and in
-/// `reply_on`, the review of `review_level`, the ask `serve_level` drops, and
-/// the end of the thread's number.
+/// The highest level a command BOOST has asked for the thread, which counts
+/// while the thread is marked (`thread::is_boosted`). The level written here
+/// is either the thread's already or stands in a command not yet served, so
+/// every place that takes a level a boost gave calls `forget_boost`:
+/// `unboost` in `receive` and in `reply_on`, the review of `review_level` and
+/// the ask `serve_level` drops.
 const RAISED_SHIFT: u32 = 48;
 const WORD: u64 = 0xffff;
 
@@ -119,18 +119,22 @@ pub fn raises_asked(t: NonNull<Thread>, level: u8) -> bool {
         feature = "break-boost-repeat",
         feature = "break-lift-no-rise"
     ));
-    if u16::from(level) <= peek(t, RAISED_SHIFT) && !every {
+    if thread::is_boosted(t) && u16::from(level) <= peek(t, RAISED_SHIFT) && !every {
         return false;
     }
     put(t, RAISED_SHIFT, level.into());
+    thread::set_boosted(t, true);
     true
 }
 
-/// The next boost of `t` is posted whatever its level (`RAISED_SHIFT`). One
-/// load for a thread with nothing recorded.
+/// The next boost of `t` is posted whatever its level (`RAISED_SHIFT`), under
+/// OBJ. One load for a thread with nothing recorded, on the way of `receive`
+/// and of a reply.
+#[inline(always)]
 pub fn forget_boost(t: NonNull<Thread>) {
-    if peek(t, RAISED_SHIFT) != 0 {
-        put(t, RAISED_SHIFT, 0);
+    crate::obj::assert_held();
+    if thread::is_boosted(t) {
+        thread::set_boosted(t, false);
     }
 }
 
