@@ -157,7 +157,14 @@ fn main(_: u64) -> u64 {
     if worker::begin(&thread).is_err() {
         return NOT_REGISTERED;
     }
-    let lend = rt::lend::Lend::new(worker::level(), levels::DATAFS_WORKER.ceiling);
+    // The break `break-datafs-worker-at-programs` lends nothing either: the level of the layer
+    // service's requests would take the worker back above the programs.
+    let ceiling = if cfg!(feature = "break-datafs-worker-at-programs") {
+        worker::level()
+    } else {
+        levels::DATAFS_WORKER.ceiling
+    };
+    let lend = rt::lend::Lend::new(worker::level(), ceiling);
     #[cfg(feature = "steps")]
     {
         rt::service::report_steps(17);

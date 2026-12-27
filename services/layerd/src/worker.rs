@@ -48,8 +48,13 @@ use rt::{Handle, sys};
 
 /// The base of the thread under its budget (see the top of the file).
 pub const LEVEL: u8 = levels::LAYERD_WORKER.level;
-/// The base of the thread with no budget: the level of the ordinary programs.
-pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_WORKER.other;
+/// The base of the thread with no budget: the level of the ordinary programs. The break
+/// `break-layerd-lend-off` puts it one level below them, where a program that spins holds it back.
+pub const LEVEL_UNBUDGETED: u8 = if cfg!(feature = "break-layerd-lend-off") {
+    levels::ORDINARY - 1
+} else {
+    levels::LAYERD_WORKER.other
+};
 /// The name of the worker's budget in the start data (init's table, `LAYERD_BUDGETS`).
 pub const BUDGET: &str = "copy";
 /// The thread's handle (0 before it starts), and the base level it stands at.
@@ -77,7 +82,7 @@ pub fn thread() -> Option<core::mem::ManuallyDrop<Handle<Thread>>> {
 
 /// Gives the thread the level `lend` asks for (the highest level of the requests it serves, never
 /// below its base): the call is made by the loop, which owns the counts, and only on a change. The
-/// break `break-layerd-lend-off` lends nothing and leaves the thread at that base, and the break
+/// break `break-layerd-lend-off` lends nothing and leaves the thread below the programs, and the break
 /// `break-layerd-copy-in-loop` has no thread.
 pub fn lend(lend: &mut rt::lend::Lend) -> bool {
     let raw = WORKER_THREAD.load(Acquire);
@@ -387,7 +392,7 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
         Err(_) => return Err("no thread"),
     };
     // The budget is bound before the thread begins, and with it the thread goes up to its base:
-    // above the programs only under a budget. The break `break-layerd-lend-off` leaves it there.
+    // above the programs only under a budget. The break `break-layerd-lend-off` leaves it below them.
     let base = if matches!(
         rt::budget::bind("layerd", "the worker", budget, &thread),
         Ok(Some(_))
