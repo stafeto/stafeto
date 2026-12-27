@@ -17,6 +17,8 @@ bench = false
 # pending times and passes over one whose copy of a tail failed, so that it hands out blocks of an
 # open file; `tests_unsynced` catches it.
 break-datafs-walk-unsynced = []
+# `break-datafs-close-unsynced`: the last close of a file whose sync failed does not sync it again.
+break-datafs-close-unsynced = []
 break-generation-write = []
 break-generation-truncate = []
 break-generation-open = []

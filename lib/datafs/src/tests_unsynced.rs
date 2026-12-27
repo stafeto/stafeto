@@ -235,3 +235,133 @@ fn a_walk_after_a_failed_copy_of_the_tail_keeps_the_blocks_of_the_file() {
 fn a_walk_at_once_counts_the_open_files_itself() {
     go(Way::WalkAtOnce);
 }
+
+/// Who syncs the written file first and meets the failure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum First {
+    /// The walk beside the changes: the program is told nothing.
+    Walk,
+    /// The program's own FSYNC, which answers the error.
+    Fsync,
+    /// A RENAME of the file, which answers the error to its caller.
+    Rename,
+}
+
+/// A file of 1 MiB with no sync, a sync of it that meets one failed write of the device, and the
+/// last close with the device sound (`again` false) or failing still.
+fn close_after_a_failed_sync(first: First, again: bool) {
+    let mut rig = Rig::on(MemDevice::new(32_768));
+    rig.mkdir(ROOT, b"/d", 0o777).unwrap();
+    let f = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    let one = [1u8; 900];
+    let mut end = 0u64;
+    while end < MIB {
+        rig.call(OWNER, |w| p::pwrite(f, end, &one, w)).unwrap();
+        end += 900;
+    }
+    match first {
+        First::Walk => {
+            assert!(rig.server.begin_live_walk(&mut rig.fs));
+            rig.fs.device().fail_write_after(Some(0));
+            rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+        }
+        First::Fsync => {
+            rig.fs.device().fail_write_after(Some(0));
+            assert!(
+                rig.call(OWNER, |w| p::handle_call(p::Method::Fsync, f, w))
+                    .is_err()
+            );
+        }
+        First::Rename => {
+            rig.fs.device().fail_write_after(Some(0));
+            assert!(rig.call(OWNER, |w| p::rename(b"/d/f", b"/d/e", w)).is_err());
+        }
+    }
+    rig.fs.device().fail_write_after(None);
+    rig.fs.device().fail_writes(again);
+    let closed = rig
+        .call(OWNER, |w| p::handle_call(p::Method::Close, f, w))
+        .map(|_| ());
+    rig.fs.device().fail_writes(false);
+    if again {
+        assert!(
+            closed.is_err(),
+            "{first:?}: the close lost the file in silence"
+        );
+    } else {
+        assert!(closed.is_ok(), "{first:?}: {closed:?}");
+        assert_eq!(
+            rig.stat(OWNER, b"/d/f").unwrap().size,
+            end,
+            "{first:?}: the file is short after its close"
+        );
+    }
+}
+
+#[test]
+fn a_close_after_a_sync_that_failed_in_a_walk_keeps_the_file() {
+    close_after_a_failed_sync(First::Walk, false);
+}
+
+#[test]
+fn a_close_that_cannot_sync_after_a_walk_answers_the_error() {
+    close_after_a_failed_sync(First::Walk, true);
+}
+
+#[test]
+fn a_close_after_a_failed_rename_syncs_again() {
+    close_after_a_failed_sync(First::Rename, false);
+    close_after_a_failed_sync(First::Rename, true);
+}
+
+#[test]
+fn a_close_after_a_failed_fsync_syncs_again() {
+    close_after_a_failed_sync(First::Fsync, false);
+    close_after_a_failed_sync(First::Fsync, true);
+}
+
+/// A rewrite that has no room left to be flushed: the walk's sync gives up, the close answers the
+/// error, and the file stays as it was last synced.
+#[test]
+fn a_close_on_a_full_volume_after_a_walk_answers_the_error() {
+    let mut rig = Rig::on(MemDevice::new(8_192));
+    rig.mkdir(ROOT, b"/d", 0o777).unwrap();
+    let f = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::CREATE, 0o644)
+        .unwrap();
+    let one = [1u8; 900];
+    let mut end = 0u64;
+    while end < 60 * 1024 {
+        rig.call(OWNER, |w| p::pwrite(f, end, &one, w)).unwrap();
+        end += 900;
+    }
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.call(OWNER, |w| p::pwrite(f, end, &one, w)).unwrap();
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    rig.call(OWNER, |w| p::pwrite(f, 0, &[2u8], w)).unwrap();
+    // The volume is filled to the last block, the reserve of the service included.
+    let h = rig
+        .fs
+        .open(
+            b"/d/h",
+            crate::fs::Open::READ_WRITE.with(crate::fs::Open::CREATE),
+        )
+        .unwrap();
+    // It stays open, so its blocks stay taken.
+    while rig.fs.write(h, &one).is_ok() {}
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    let closed = rig
+        .call(OWNER, |w| p::handle_call(p::Method::Close, f, w))
+        .map(|_| ());
+    assert!(
+        closed.is_err(),
+        "the close answered success and the rewrite is gone"
+    );
+    assert_eq!(
+        rig.stat(OWNER, b"/d/f").unwrap().size,
+        end,
+        "the synced file lost bytes"
+    );
+}
