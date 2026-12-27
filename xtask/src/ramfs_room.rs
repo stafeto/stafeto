@@ -5,7 +5,8 @@
 //! free room is written, removed, and the next one written at once, several times over, and the
 //! room must come back with nothing asking for it. The file service gives the pages of a removed
 //! file back in portions and wakes itself while any wait; `ramfs-room break` takes them out of
-//! what wakes it, and `df` must then find the room still taken. A write that finds too little room
+//! what wakes it and out of its maintenance, and `df` must then find the room still taken. Taking
+//! the wake alone would leave the outcome to whatever else starts a turn of maintenance. A write that finds too little room
 //! reclaims what it needs itself (a host test of the service pins that).
 
 use super::*;
@@ -14,13 +15,13 @@ const IMAGE: &str = "boot-ramfs-room.img";
 const BREAK_IMAGE: &str = "boot-ramfs-room-break.img";
 
 /// Four turns of 8 MiB, of the 12 MiB a user has in the shell image, each written at once after
-/// the removal of the one before (`room:` and the statuses of the writes); then one more, removed
-/// and left for two seconds, after which `df` must show the room free with no write asking for it
-/// (`back:0`).
-const TURNS: &str = "r=; for i in 1 2 3 4; do dd if=/dev/zero of=/tmp/big bs=1048576 count=8 \
-     2>/dev/null; r=$r$?; rm /tmp/big; done; echo room:$r; sleep 2; set -- $(df -k /tmp); a=${11}; \
-     dd if=/dev/zero of=/tmp/big bs=1048576 count=8 2>/dev/null; rm /tmp/big; sleep 2; \
-     set -- $(df -k /tmp); [ ${11} -ge $((a - 64)) ]; echo back:$?";
+/// the removal of the one before (`room:` and the statuses of the writes); two seconds after the
+/// last removal `df` must show the room that was free before the first write, with nothing asking
+/// for it (`back:0`). The baseline is taken before any file is removed: a later one would count
+/// pages that still wait as taken, and the check would pass while they stay.
+const TURNS: &str = "set -- $(df -k /tmp); a=${11}; r=; for i in 1 2 3 4; do \
+     dd if=/dev/zero of=/tmp/big bs=1048576 count=8 2>/dev/null; r=$r$?; rm /tmp/big; done; \
+     echo room:$r; sleep 2; set -- $(df -k /tmp); [ ${11} -ge $((a - 64)) ]; echo back:$?";
 
 pub(crate) fn is_image(name: &str) -> bool {
     name == IMAGE || name == BREAK_IMAGE

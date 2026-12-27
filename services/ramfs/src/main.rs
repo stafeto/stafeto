@@ -4426,7 +4426,9 @@ impl Fs {
                 let retained = self.steps_reclaim_owner.is_some();
                 #[cfg(not(feature = "steps"))]
                 let retained = false;
-                if !retained && !self.reclaim_paused {
+                // The break leaves the pages of removed files to the writes that need them.
+                if !retained && !self.reclaim_paused && !cfg!(feature = "break-ramfs-reclaim-wake")
+                {
                     rt::service::step_detail(own_step::RECLAIM);
                     let began = rt::time::ticks_to_ns(rt::time::now());
                     for _ in 0..RECLAIM_PAGES {
