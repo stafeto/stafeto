@@ -193,6 +193,41 @@ fn the_start_takes_the_card_to_fifty_megahertz() {
     assert_eq!(m.full_resets(), 0, "the controller was reset whole");
 }
 
+#[test]
+fn the_first_command_after_the_fast_clock_waits_for_the_card() {
+    let m = Model::new(Setup::default());
+    let mut sd = driver(&m);
+    let event = next(&mut sd, &m);
+    assert_eq!(
+        m.lost_commands(),
+        0,
+        "a command before the card's clock was ready"
+    );
+    assert_eq!(event, Event::Up, "{:?}", m.log_lines());
+}
+
+#[test]
+fn the_first_command_after_a_lower_clock_waits_for_the_card() {
+    let m = Model::new(Setup::default());
+    // The start is left alone, so that the change of the clock before a request is what is seen.
+    m.faults(|f| f.quick_clock = true);
+    let (mut sd, e) = ready(&m);
+    m.faults(|f| {
+        f.quick_clock = false;
+        f.data_crc_fast = true;
+    });
+    for _ in 0..3 {
+        assert_eq!(read(&mut sd, &m, &e, 0, 0, 1).0, Outcome::Io);
+    }
+    assert_eq!(read(&mut sd, &m, &e, 0, 0, 1).0, Outcome::Ok);
+    assert_eq!(m.card_clock(), 25_000_000);
+    assert_eq!(
+        m.lost_commands(),
+        0,
+        "a command before the card's clock was ready"
+    );
+}
+
 /// A started driver with the window of the partition.
 fn ready(m: &Model) -> (Driver<'_>, Extent) {
     let mut sd = up(m);
