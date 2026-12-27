@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 70] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 71] = [
     (
         "pci",
         "break-measure-console",
@@ -410,6 +410,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 70] = [
         "break-conn-scan-whole",
         "census::tests::a_step_looks_at_one_portion",
         "a step looked at",
+    ),
+    (
+        "netd",
+        "break-census-unasked",
+        "census::tests::a_walk_starts_only_when_asked",
+        "a walk with no STATS asked",
     ),
     (
         "netd",

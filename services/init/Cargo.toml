@@ -472,6 +472,9 @@ net-timers = []
 net-wire = []
 # Role `W`: the host's datagrams of full frames through a forwarded port.
 net-wire-echo = []
+# With table-net-probe: the probe checks when the network service walks its connections
+# (`cargo xtask net-census`).
+net-census = []
 # Roles `C` (CLONE and CLONE_MORE of 1 000 descriptions) and `A` (ABANDON of 16
 # operations).
 net-clone = []

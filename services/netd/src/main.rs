@@ -1749,9 +1749,23 @@ impl Driver<'_> {
         false
     }
 
+    /// STATS was asked: each instance is told, so that an idle one walks too. A walk starts
+    /// after the notification, in `start_census`.
+    fn ask_census(&mut self) {
+        netd::census::CONNECTIONS.ask();
+        for k in 0..self.instances {
+            switch::INNER.lanes[k].poke(CENSUS);
+        }
+    }
+
     /// A walk of the census starts when one is due (`netd::census`).
     fn start_census(&mut self, now: u64) {
-        if self.census.due(now) && !self.tell(CENSUS) {
+        if !self.census.due(now, netd::census::CONNECTIONS.asked()) {
+            return;
+        }
+        #[cfg(feature = "census-count")]
+        rt::println!("net: census walk");
+        if !self.tell(CENSUS) {
             self.census.cancel();
         }
     }
@@ -3235,7 +3249,11 @@ impl Driver<'_> {
                 })
             }
             Some(Method::Config) => self.config(r),
-            Some(Method::Stats) => stats(r),
+            Some(Method::Stats) => {
+                let answer = stats(r);
+                self.ask_census();
+                answer
+            }
             #[cfg(feature = "probe")]
             Some(Method::Ping) => self.ping(r, stack::ECHO_DATA),
             #[cfg(feature = "probe")]

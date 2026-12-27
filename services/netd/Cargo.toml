@@ -139,6 +139,11 @@ break-net-bytes-consumer = []
 # Deliberate break of the host tests (`cargo test -p netd --lib --features break-conn-scan-whole`,
 # #1274): a step of the census of connections walks every place. The test of the portion catches it.
 break-conn-scan-whole = []
+# Deliberate break (`cargo xtask net-census break` and the host test of the census): a walk of
+# the connections starts whether STATS was asked or not.
+break-census-unasked = []
+# A line of the console for each walk of the census that starts, for `cargo xtask net-census`.
+census-count = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the admin side takes the switch thread for quiet without its confirmation of the epoch.
 break-epoch-unconfirmed = []
 probe = []

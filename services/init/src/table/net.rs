@@ -610,6 +610,8 @@ pub const ROLES: &[u8] = if cfg!(feature = "net-sockets-8") {
     b"cik"
 } else if cfg!(feature = "net-listen") {
     b"clk"
+} else if cfg!(feature = "net-census") {
+    b"cn"
 } else if cfg!(feature = "net-timers") {
     b"crk"
 } else if cfg!(feature = "net-buffers") {

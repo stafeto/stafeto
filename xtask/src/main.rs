@@ -4019,6 +4019,8 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
+  net-census [break]  netd walks its TCP connections when STATS is asked and not while idle. break:
+                      netd walks them unasked
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
@@ -4927,6 +4929,7 @@ fn main() {
         Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
         Some("wgd-burst") => net_probe::wgd_burst(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
+        Some("net-census") => net_probe::net_census(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
@@ -16788,6 +16791,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-cwrelay metrics", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[6])
         }),
+        // The network service walks its connections when STATS is asked and at no other time;
+        // the break walks them unasked. Both also in the group `net`.
+        job("net-census", || net_probe::net_census(&[])),
+        job("net-census break", || {
+            net_probe::net_census(&["break".to_owned()])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
@@ -21314,6 +21323,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-epoch-unconfirmed",
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
+    "netd/break-census-unasked",
+    "netd/census-count",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
     "layerd/break-layerd-copy-full-starting",
