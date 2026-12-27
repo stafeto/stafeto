@@ -2466,9 +2466,9 @@ static void delivery_limits(void) {
     fifo.sched_priority = 10;
     CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &fifo) == 0);
     stream_start(400);
-    /* Some forty entries: a few milliseconds where a deadline brings each one, seconds where
-     * each waits for an interrupt of the machine. */
-    stream_wait(300);
+    /* Some forty entries: a few milliseconds on an idle machine, far more on a busy one. That
+     * a deadline brings each one is judged under -icount by the test init (upcall window). */
+    stream_wait(2000);
     CHECK(stream_seen == 400);
     printf("relibc-threads: a stream longer than a delivery takes ends with no further send ok\n");
     CHECK(pthread_setschedparam(pthread_self(), policy, &old) == 0);

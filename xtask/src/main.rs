@@ -13993,12 +13993,6 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "relibc-threads: raise returns after its handler while lower signals keep coming ok",
         ),
         (
-            "break-entry-no-deadline",
-            Some(Variant::EntryNoDeadline),
-            LIMITS_BEFORE,
-            STREAM,
-        ),
-        (
             "break-entry-no-skip",
             Some(Variant::EntryNoSkip),
             STREAM,
