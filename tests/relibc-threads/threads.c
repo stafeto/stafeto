@@ -1931,8 +1931,9 @@ static void overrun_notice(union sigval value) {
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
 /* A notice whose thread is refused leaves its expiries to the next one. The
- * timer fires every 100 ms and the start of the first notice's thread is
- * refused: the first notice that runs counts the refused expiry as overrun. */
+ * timer fires every 5 ms and the start of the first notice's thread is
+ * refused: the notice asked for 10 ms later finds a further expiry due, and
+ * counts the refused one as overrun. */
 static volatile int after_refusal = -1;
 static timer_t refused_timer;
 static void after_refusal_notice(union sigval value) {
@@ -1941,7 +1942,7 @@ static void after_refusal_notice(union sigval value) {
 }
 static void refused_notice_is_counted(void) {
     struct sigevent event;
-    struct itimerspec every = {{0, 100000000}, {0, 100000000}};
+    struct itimerspec every = {{0, 5000000}, {0, 5000000}};
     memset(&event, 0, sizeof event);
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = after_refusal_notice;
@@ -2062,6 +2063,44 @@ static void a_disarmed_timer_gives_no_waiting_notice(void) {
     printf("relibc-threads: a disarmed timer gives no waiting notice ok\n");
 }
 
+/* A periodic timer whose notice thread is refused asks again soon: it does
+ * not wait for its next expiry, here an hour later. */
+static timer_t hourly_timer;
+static volatile int hourly_calls, hourly_overrun;
+static long long hourly_called;
+static void hourly_notice(union sigval value) {
+    (void)value;
+    hourly_called = now_ns();
+    hourly_overrun = timer_getoverrun(hourly_timer);
+    hourly_calls++;
+}
+static void a_refused_hourly_notice_is_given_soon(void) {
+    struct sigevent event;
+    struct itimerspec hourly = {{3600, 0}, {0, 20000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = hourly_notice;
+    hourly_calls = 0;
+    settled_places();
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &hourly_timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    long long begin = now_ns();
+    CHECK(timer_settime(hourly_timer, 0, &hourly, NULL) == 0);
+    for (int i = 0; i < 6000 && hourly_calls < 1; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    sleep_ms(50);
+    if (hourly_calls != 1) FAIL("a periodic timer whose notice thread was refused called it %d times of 1", hourly_calls);
+    CHECK(hourly_overrun == 0);
+    /* Refused at 20 ms or later and asked again 10 ms after that. */
+    CHECK(hourly_called - begin >= 30000000);
+    CHECK(timer_delete(hourly_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a refused periodic notice is given soon ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -2162,6 +2201,7 @@ static void creation_has_no_inversion(void) {
     a_one_shot_armed_from_its_notice_fires();
     a_refused_one_shot_notice_is_given_later();
     a_disarmed_timer_gives_no_waiting_notice();
+    a_refused_hourly_notice_is_given_soon();
 }
 
 

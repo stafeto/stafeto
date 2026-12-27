@@ -284,7 +284,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-a779fdc7.
 # The helper of such a timer gives a waiting notice when the running one ends and asks again for a
 # refused one of a timer that fires once (#1623); tagged pin-fd3de07b.
-COMMIT = "fd3de07b41729227fa8358ee63e397d65a7fe976"
+# A refused notice of a periodic SIGEV_THREAD timer is asked for again after 10 ms (#1651);
+# tagged pin-612fc17d.
+COMMIT = "612fc17d23cf7ef1379fd95057120b6a3ec9221a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
