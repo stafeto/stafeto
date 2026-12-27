@@ -4,7 +4,8 @@
 //! `cargo xtask reboot`: the commands `reboot` and `poweroff` of BusyBox (stafeto#1699), on the
 //! image of the SSH probe (`boot-ssh-probe.img`) on QEMU. The table of that image has no power
 //! service: the process service asks init for the stop. From the root shell on the serial port,
-//! `nobody` is refused both commands and nothing stops; `reboot` then stops the services in their
+//! `nobody` is refused both commands and a `kill -TERM 1`, root's `kill -0 1` and
+//! `kill -HUP 1` do nothing, and nothing stops; `reboot` then stops the services in their
 //! waves and resets the machine, which starts again; `poweroff` stops them and ends QEMU.
 //!
 //! `cargo xtask reboot break` plants a process service that lets any user stop the system
@@ -36,6 +37,28 @@ fn programs(broken: bool) -> Vec<ImageProgram> {
         }
     }
     programs
+}
+
+/// What leaves the system alone: a signal of root's to PID 1 that asks for no stop (0 and
+/// SIGHUP succeed), and a SIGTERM of `nobody`'s, which is refused.
+fn untouched(run: &mut qemu::Run) -> Result<(), String> {
+    for (command, marker, want) in [
+        ("kill -0 1; echo rc=$?", "kill0", "rc=0"),
+        ("kill -HUP 1; echo rc=$?", "killhup", "rc=0"),
+        (
+            "su -s /bin/ash nobody -c 'kill -TERM 1' 2>&1; echo rc=$?",
+            "killterm",
+            "rc=1",
+        ),
+    ] {
+        let said = net_tls::capture(run, command, marker, DIALOG_STEP)?.join("\n");
+        let refusal = marker != "killterm" || said.contains(REFUSED);
+        if !said.contains(want) || !refusal {
+            return Err(format!("{command}: {said:?}"));
+        }
+    }
+    println!("reboot: kill -0 and -HUP of PID 1 do nothing, nobody's -TERM is refused");
+    Ok(())
 }
 
 /// The refused rows: `nobody` asks for both commands, each with and without -f.
@@ -84,6 +107,7 @@ fn probe(broken: bool) -> Result<(), String> {
     let talked = (|| -> Result<(), String> {
         prompt(&mut run)?;
         refused(&mut run)?;
+        untouched(&mut run)?;
         run.send("reboot")?;
         run.expect(RESET, STOP_WITHIN)?;
         run.expect("init: stopped in ", STOP_WITHIN)?;

@@ -33,7 +33,7 @@
 //! ask init to stop the system with SHUTDOWN, kind reset. A thread of the service at level 20
 //! looks for the file once a second (`poller`); the look is a call to the file service, which runs
 //! above level 30, so it stays out of the step at the heartbeat. Init stops its records and
-//! exits, and the kernel calls PSCI SYSTEM_RESET. The record is named `power`, the one init
+//! exits, and the kernel calls PSCI SYSTEM_RESET. The record is named `power`, a name init
 //! answers SHUTDOWN for. When init asks the service to stop, it feeds once more, so that the
 //! board does not reset before the stop is over.
 //!

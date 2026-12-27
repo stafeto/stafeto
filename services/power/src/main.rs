@@ -6,8 +6,8 @@
 //! `irq`. On the interrupt it clears the edge (GPIOIC), prints `power: button` and asks init to
 //! stop the system with SHUTDOWN, kind off, once. The guest cannot tell a request to reboot from
 //! a request to stop, so the answer to the button is always the power-off (`power` of
-//! `proto_init`). The service is a native one of init's table: init answers SHUTDOWN only to the
-//! record named `power`.
+//! `proto_init`). The service is a native one of init's table: init answers SHUTDOWN to the
+//! record named `power` and to the process service.
 
 #![no_std]
 #![no_main]

@@ -74,11 +74,17 @@ pub fn shutdown(kind: u32) -> bool {
     if written.is_err() {
         return false;
     }
-    let reply = sys::send(&init(), w.as_bytes()).map(|reply| {
+    let reply = loop {
+        match sys::send(&init(), w.as_bytes()) {
+            Err(abi::Error::Interrupted) => continue,
+            reply => break reply,
+        }
+    };
+    let status = reply.map(|reply| {
         let mut buffer = [0; abi::MESSAGE_MAX];
         Reader::new(reply.bytes(&mut buffer)).u32()
     });
-    reply == Ok(Ok(Status::Ok.code()))
+    status == Ok(Ok(Status::Ok.code()))
 }
 
 /// The service's channel with no label.
