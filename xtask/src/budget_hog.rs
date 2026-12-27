@@ -731,6 +731,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a level asked by another CPU left to land over a newer one",
         ),
         (
+            Variant::BoostRepeatTest,
+            "a_boost_is_asked_once_for_each_rise",
+            "a boost posted again for a level already asked",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",

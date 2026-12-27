@@ -5297,6 +5297,59 @@ pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> 
     result
 }
 
+/// A boost of a thread of another CPU is asked once for a request and once
+/// more for each higher level (cmd::BOOST): a new token, and a CPU that
+/// dropped the ask, let the same level be asked again.
+pub fn a_boost_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
+    let c = Caller::new()?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+    let result = t.map_err(|_| "no thread").and_then(|t| {
+        sched::start(t).map_err(|_| "a thread did not start")?;
+        let asked = {
+            let _section = obj::lock();
+            // SAFETY: the test holds the thread; under OBJ.
+            unsafe { thread::set_boost_token(t, 1) };
+            let first = cmd::raises_asked(t, 30);
+            let same = cmd::raises_asked(t, 30);
+            let lower = cmd::raises_asked(t, 20);
+            let higher = cmd::raises_asked(t, 31);
+            // SAFETY: as above.
+            unsafe { thread::set_boost_token(t, 2) };
+            let next = cmd::raises_asked(t, 31);
+            // SAFETY: as above.
+            unsafe { thread::set_boost_token(t, 0) };
+            [first, same, lower, higher, next]
+        };
+        // An ask that arrives for no request is dropped, and asked again.
+        cmd::ask_boost(t, 40, 63);
+        post_commands(&[(t, cmd::BOOST)]);
+        let recorded = {
+            let _section = obj::lock();
+            cmd::raises_asked(t, 40)
+        };
+        cmd::drain();
+        let dropped = {
+            let _section = obj::lock();
+            cmd::raises_asked(t, 40)
+        };
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+        cmd::drain();
+        check(
+            asked == [true, false, false, true, true],
+            "a boost was not asked once for each rise of a request",
+        )?;
+        check(recorded && dropped, "a dropped boost was not asked again")
+    });
+    if let Ok(t) = t {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.release();
+    take_command_sgi()?;
+    result
+}
+
 /// Pages of the objects of the tests of long changes of a mapping: four
 /// portions of process::PORTION.
 const LONG_PAGES: u64 = 128;

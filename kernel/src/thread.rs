@@ -672,6 +672,9 @@ pub fn payer(holder: NonNull<Thread>) -> Option<u16> {
 pub unsafe fn give_number(t: NonNull<Thread>, tokens: &mut Tokens) {
     // SAFETY: the caller's promise; only the field is touched.
     if let Some(index) = try_index(t) {
+        // What was asked of the CPU of this thread goes before the number is
+        // another thread's.
+        crate::cmd::forget_boost(t);
         // SAFETY: the caller's promise; only the field is written.
         unsafe { (*t.as_ptr()).numbers.index = NONE };
         tokens.free(index);
@@ -1647,4 +1650,15 @@ pub fn run(next: NonNull<Thread>) -> ! {
 #[cfg(feature = "ktest")]
 pub fn in_use() -> usize {
     LIVE.count()
+}
+
+/// Sets the token of the request whose client boosts `t`: what was asked of
+/// its CPU for the request before goes with it.
+///
+/// # Safety
+/// `t` is alive; under OBJ.
+pub unsafe fn set_boost_token(t: NonNull<Thread>, token: u64) {
+    // SAFETY: the caller's promise.
+    unsafe { (*t.as_ptr()).boost_token = token };
+    crate::cmd::forget_boost(t);
 }

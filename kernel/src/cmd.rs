@@ -62,6 +62,9 @@ static ASKED: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
 const LEVEL_SHIFT: u32 = 0;
 const BOOST_SHIFT: u32 = 16;
 const EXIT_SHIFT: u32 = 32;
+/// The highest level a command BOOST has asked for the thread since its
+/// `boost_token` last changed (`raises_asked`).
+const RAISED_SHIFT: u32 = 48;
 const WORD: u64 = 0xffff;
 
 fn asked<'a>(t: NonNull<Thread>) -> &'a AtomicU64 {
@@ -99,6 +102,23 @@ pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
     if old == 0 || stands < level.min(ceiling) {
         put(t, BOOST_SHIFT, ask);
     }
+}
+
+/// Whether a boost of `t`, a thread of another CPU, to `level` raises what
+/// its CPU was asked for since the token last changed, which it then records.
+pub fn raises_asked(t: NonNull<Thread>, level: u8) -> bool {
+    // The break: every ask is posted, however many came before it.
+    if u16::from(level) <= peek(t, RAISED_SHIFT) && !cfg!(feature = "break-boost-repeat") {
+        return false;
+    }
+    put(t, RAISED_SHIFT, level.into());
+    true
+}
+
+/// The next boost of `t` is posted again whatever its level: the token of
+/// its boost changed, its CPU dropped the ask, or its number goes back.
+pub fn forget_boost(t: NonNull<Thread>) {
+    put(t, RAISED_SHIFT, 0);
 }
 
 /// The end of `t`: the cause in bits 0-7, bit 8 when the owner drops the

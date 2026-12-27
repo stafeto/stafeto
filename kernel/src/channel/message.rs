@@ -152,11 +152,11 @@ pub fn receive(t: NonNull<Thread>, c: NonNull<Channel>, wait: bool) -> Result<()
             // goes on holding it for the lift of the queue.
             #[cfg(not(feature = "break-notice-holder-keeps"))]
             {
-                (*t.as_ptr()).boost_token = 0;
+                thread::set_boost_token(t, 0);
             }
             #[cfg(feature = "break-notice-holder-keeps")]
             if !is_notice((*t.as_ptr()).boost_token) {
-                (*t.as_ptr()).boost_token = 0;
+                thread::set_boost_token(t, 0);
             }
             let q = queue(c, k.s);
             if !q.has_receivers()
@@ -664,7 +664,7 @@ unsafe fn accept(
         to[10] = via.label();
         to[11] = token;
         sched::boost_in_place(k, r, level, ceiling, true);
-        (*r.as_ptr()).boost_token = token;
+        thread::set_boost_token(r, token);
         thread::set_server(client, r);
         let ch = via.channel().as_ptr();
         (*ch).server = u32::from(thread::index(r));
@@ -975,7 +975,7 @@ pub unsafe fn hold_notice(t: NonNull<Thread>, c: NonNull<Channel>) {
     // SAFETY: the caller's promise.
     unsafe {
         let token = notice_token(c);
-        (*t.as_ptr()).boost_token = token;
+        thread::set_boost_token(t, token);
         thread::clear_payer(t);
         (*c.as_ptr()).server = u32::from(thread::index(t));
         (*c.as_ptr()).token = token;
@@ -990,7 +990,7 @@ unsafe fn end_notice(t: NonNull<Thread>) {
     // SAFETY: the caller's promise.
     unsafe {
         if is_notice((*t.as_ptr()).boost_token) {
-            (*t.as_ptr()).boost_token = 0;
+            thread::set_boost_token(t, 0);
         }
     }
 }
@@ -1034,7 +1034,7 @@ pub fn reply_on(
             if ended {
                 settle_loan(k, t);
                 k.s.unboost(t);
-                (*t.as_ptr()).boost_token = 0;
+                thread::set_boost_token(t, 0);
             }
             let checked = match k.tokens.check(token) {
                 Ok(client)
