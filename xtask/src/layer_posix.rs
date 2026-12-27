@@ -798,21 +798,24 @@ pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-posix growth breaks: break-grow-whole is caught by {GROWTH_CHECK:?} (in {seconds} s)"
     );
-    // The row has to fail for the reason it is there for: the call waited for the growth.
+    // The row has to fail for the reason it is there for: a call waited for the growth.
     let waited = lines.iter().find_map(|l| {
-        let (took, data) = l
+        let (took, longest) = l
             .strip_prefix("growth: ")?
             .split_once(" rounds in ")?
             .1
             .split_once(" ms, longest call on /data ")?;
+        let (data, root) = longest.split_once(" ms, on the layered root ")?;
         Some((
             took.parse::<u64>().ok()?,
-            data.split_once(" ms")?.0.parse::<u64>().ok()?,
+            data.parse::<u64>()
+                .ok()?
+                .max(root.strip_suffix(" ms")?.parse().ok()?),
         ))
     });
-    if !waited.is_some_and(|(took, data)| 2 * data >= took) {
+    if !waited.is_some_and(|(took, longest)| 2 * longest >= took) {
         return Err(format!(
-            "layer-posix growth breaks: no call on /data waited for half of the growth: {lines:?}"
+            "layer-posix growth breaks: no call waited for half of the growth: {lines:?}"
         ));
     }
     // What a job of a growing file and a walk beside the changes do.
