@@ -69,7 +69,7 @@ const SERVER_LINE: [&str; 8] = ["dropbear", "-F", "-s", "-j", "-k", "-w", "-r", 
 
 /// How long one login may take: the key exchange and the first command run
 /// on an emulated CPU.
-const LOGIN_WITHIN: Duration = Duration::from_secs(120);
+pub(crate) const LOGIN_WITHIN: Duration = Duration::from_secs(120);
 /// The whole run may take this long.
 const RUN_WITHIN: Duration = Duration::from_secs(600);
 /// The sessions with a terminal the run opens at most: more than the pairs
@@ -228,6 +228,27 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    /// The host's `sftp` or `scp` (`program`) towards the forwarded port, with the options of
+    /// [`Client::command`].
+    pub(crate) fn copy_command(&self, program: &str, key: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(["-F", "/dev/null", "-P", &self.port.to_string()])
+            .args(["-o", "StrictHostKeyChecking=no"])
+            .arg("-o")
+            .arg(format!(
+                "UserKnownHostsFile={}",
+                self.dir.join("known_hosts").display()
+            ))
+            .args(["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"])
+            .args(["-o", "HostKeyAlgorithms=ssh-ed25519"])
+            .args(["-o", "KexAlgorithms=curve25519-sha256"])
+            .args(["-o", "ConnectTimeout=60", "-o", "BatchMode=yes"])
+            .arg("-i")
+            .arg(key);
+        command
+    }
+
     pub(crate) fn command(&self, user: &str, key: Option<&Path>, batch: bool) -> Command {
         let mut command = Command::new("ssh");
         command
@@ -317,7 +338,11 @@ fn image_check() -> Result<(), String> {
 }
 
 /// The lines between the markers of `command` in the guest.
-fn guest(run: &mut qemu::Run, command: &str, marker: &str) -> Result<Vec<String>, String> {
+pub(crate) fn guest(
+    run: &mut qemu::Run,
+    command: &str,
+    marker: &str,
+) -> Result<Vec<String>, String> {
     net_tls::capture(run, command, marker, DIALOG_STEP)
 }
 
@@ -543,7 +568,7 @@ const DROPBEAR_PROCESSES: &str = "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $
 /// Waits until the guest shows one process named dropbear, the server's own: the children of
 /// the sessions have ended and been waited for, so the memory they held is free. Gives the time
 /// it took; an error where more than `SESSIONS_END_WITHIN` did not suffice.
-fn sessions_ended(run: &mut qemu::Run) -> Result<Duration, String> {
+pub(crate) fn sessions_ended(run: &mut qemu::Run) -> Result<Duration, String> {
     let began = Instant::now();
     loop {
         let found = guest(run, DROPBEAR_PROCESSES, "alone")?;
@@ -653,6 +678,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     image_check()?;
     crate::notices::image_has_package_notices(&image, IMAGE, "dropbear")?;
+    crate::notices::image_has_package_notices(&image, IMAGE, "sftp-server")?;
     let port = crate::net_curl::free_tcp_port()?;
     let http = crate::net_curl::free_tcp_port()?;
     let client = Client {
@@ -820,6 +846,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         println!(
             "net-ssh: a session with a terminal runs a shell, {LINES} lines come back in order and its exit status is 3"
         );
+        crate::net_sftp::files(&mut run, &client, &good, &dir)?;
         methods(&client)?;
         forwarding(&client, &good)?;
         // 4.

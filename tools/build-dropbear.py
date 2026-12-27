@@ -14,7 +14,7 @@ no syslog (the server then logs to stderr and has no option `-E`). No zlib, no P
 hardening flags of `configure` (the compiler options below carry the stack
 protector). `localoptions.h` (tools/dropbear/localoptions.h) turns off what
 the image does not hold: the re-execution of the server for each connection
-(it needs /proc/self/exe), the SFTP server, the agent and X11 forwarding, the
+(it needs /proc/self/exe), the agent and X11 forwarding, the
 password login and every kind of port forwarding; it also sets the limits of
 connections that have not authenticated. The server and `dropbearkey` are one
 program that runs as the name in argv[0] says. The boot script still starts

@@ -1280,7 +1280,14 @@ files = [
                 .all(|p| !matches!(p.group(), Group::Net | Group::Fstack))
         );
         let net = of_image("boot-net.img").unwrap();
-        for name in ["openssl", "curl", "ca-bundle", "f-stack", "dropbear"] {
+        for name in [
+            "openssl",
+            "curl",
+            "ca-bundle",
+            "f-stack",
+            "dropbear",
+            "sftp-server",
+        ] {
             assert!(net.iter().any(|p| p.name == name), "{name}");
         }
         let probe = of_image("boot-fstack-probe.img").unwrap();
@@ -1347,7 +1354,7 @@ files = [
     #[test]
     fn the_descriptions_of_the_workspace_are_good() {
         let packages = load().unwrap();
-        assert_eq!(packages.len(), 35);
+        assert_eq!(packages.len(), 36);
         let get = |n: &str| packages.iter().find(|p| p.name == n).unwrap();
         // FreeType: the library of the text of stage G4, no file of its own.
         let freetype = get("freetype");
