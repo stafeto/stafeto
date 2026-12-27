@@ -121,6 +121,14 @@ impl Pending {
         self.len += n;
     }
 
+    /// Drops what waits of a terminal that is gone and puts in its place the bytes that bring
+    /// the screen back to the log: a sequence left open is ended, the first screen comes to the
+    /// front, and the region, the colours, the cursor and the wrap are those of the start.
+    pub fn restore(&mut self) {
+        (self.len, self.at) = (0, 0);
+        self.push_terminal(b"\x18\x1b[?1049l\x1b[r\x1b[m\x1b[?25h\x1b[?7h\r\n");
+    }
+
     /// Gives `screen` what waits, up to about FEED_CELLS cells rewritten. What the terminal
     /// answers to a question in those bytes (`ESC [6n`) goes to `reply`. Returns whether it
     /// took anything.

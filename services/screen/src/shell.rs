@@ -67,6 +67,8 @@ pub struct Shell {
     next: u64,
     /// The terminal has said something: the log stays off the screen from here on.
     pub spoke: bool,
+    /// The terminal went and the screen is not restored yet.
+    lost: bool,
 }
 
 /// A request to the terminal service and its reply in `buffer`.
@@ -119,6 +121,7 @@ impl Shell {
             asked: 0,
             next: 0,
             spoke: false,
+            lost: false,
         }
     }
 
@@ -298,6 +301,12 @@ impl Shell {
         self.asked = 0;
         // With no terminal the log comes back to the screen.
         self.spoke = false;
+        self.lost = true;
+    }
+
+    /// Whether the terminal went since the last look.
+    pub fn take_lost(&mut self) -> bool {
+        core::mem::take(&mut self.lost)
     }
 
     /// Takes what the terminal has to say into `pending`, while there is room.

@@ -173,6 +173,9 @@ impl Picture {
             shell.read_keys(began);
             shell.write_typed();
             shell.read_terminal(&self.channel, self.pending);
+            if shell.take_lost() {
+                self.pending.restore();
+            }
         }
         // Once the terminal has spoken the log stays off the screen: its lines would break
         // what a program drew there.

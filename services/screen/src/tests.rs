@@ -110,3 +110,19 @@ fn a_question_of_the_program_on_the_terminal_is_answered() {
     while pending.feed(&mut screen, &mut |bytes| answer.extend_from_slice(bytes)) {}
     assert_eq!(answer, b"\x1b[1;3R");
 }
+
+#[test]
+fn the_log_returns_to_a_screen_a_program_left_in_another_mode() {
+    let mut cells = vec![Cell::BLANK; CELLS];
+    let (cols, rows) = grid(&layout());
+    let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
+    let mut pending = Pending::new();
+    pending.push_terminal(b"first\x1b[?1049h\x1b[2;5r\x1b[7m\x1b[?25l\x1b]");
+    assert!(pending.feed(&mut screen, &mut |_| {}));
+    pending.restore();
+    pending.push(b"log\n");
+    while pending.feed(&mut screen, &mut |_| {}) {}
+    assert_eq!(screen.cell(0, 0).unwrap().ch, 'f');
+    assert_eq!(screen.cell(1, 0).unwrap().ch, 'l');
+    assert_eq!(screen.cursor(), (2, 0));
+}
