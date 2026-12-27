@@ -14059,6 +14059,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(&output, ENDED)?;
     qemu::expect_marker(
         &output,
+        "relibc-threads: a refused periodic notice is given soon ok",
+    )?;
+    qemu::expect_marker(
+        &output,
         "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
     )?;
     qemu::expect_marker(
