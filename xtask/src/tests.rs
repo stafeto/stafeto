@@ -2339,13 +2339,14 @@ fn probe_scratch_names_use_the_job_sequence() {
     assert!(found.is_empty(), "use crate::unique_id(): {found:?}");
 }
 
-/// Each access of arch::mmio and rt::mmio is one plain `ldr` or `str`
-/// (or a byte of it) with the address in a register, with no writeback
+/// Each access of arch::mmio and rt::mmio is one `ldr` or `str` (or a
+/// byte of it; rt::mmio reads with `ldar`, stafeto#1627) with the address
+/// in a register, with no writeback
 /// and no pair, or the `dmb oshst` of `wmb` [G34]: a hypervisor
 /// emulates only such an access from the syndrome.
 #[test]
 fn mmio_is_one_plain_load_or_store() {
-    let allowed = [
+    let kernel = [
         "ldr {v:w}, [{a}]",
         "str {v:w}, [{a}]",
         "ldrb {v:w}, [{a}]",
@@ -2356,7 +2357,21 @@ fn mmio_is_one_plain_load_or_store() {
         "str {v}, [{a}]",
         "dmb oshst",
     ];
-    for file in ["karch/src/mmio.rs", "lib/rt/src/mmio.rs"] {
+    let programs = [
+        "ldar {v:w}, [{a}]",
+        "str {v:w}, [{a}]",
+        "ldarb {v:w}, [{a}]",
+        "strb {v:w}, [{a}]",
+        "ldarh {v:w}, [{a}]",
+        "strh {v:w}, [{a}]",
+        "ldar {v}, [{a}]",
+        "str {v}, [{a}]",
+        "dmb oshst",
+    ];
+    for (file, allowed) in [
+        ("karch/src/mmio.rs", kernel),
+        ("lib/rt/src/mmio.rs", programs),
+    ] {
         let text = std::fs::read_to_string(root().join(file)).expect("an mmio file");
         let mut accesses = 0;
         for line in text.lines().filter(|line| line.contains("asm!(")) {
