@@ -252,6 +252,12 @@ pub fn service_line(line: &str) -> bool {
     if let Some(n) = line.strip_prefix("ramfs: layers bytes=") {
         return number(n);
     }
+    // The layered root's service prints measurements of its start in many
+    // forms, after the first test may have begun. No program of the suite has
+    // its name or writes it.
+    if line.starts_with("layerd: ") {
+        return true;
+    }
     // `clock: ready (started at S from F)`
     if line.starts_with("clock: ready (started at ") && line.ends_with(')') {
         return true;
@@ -1959,6 +1965,8 @@ mod tests {
             "init: tty budget serve: at least 1 overruns, at least 1 in all, kernel counts 1",
             "tty: serve runs under its budget",
             "uart: serve runs under its budget",
+            "layerd: STARTING answered 1: build 1 (1 episodes, longest 0 ms)",
+            "layerd: index of 0 names and 0 deletions built in 378 ms, 10 steps, 5 overruns, READY at 502 ms of uptime",
             "@@os-test end basic/service-lines exit 0",
             "@@os-test begin basic/service-lines-fail",
             "entropy: seeded from the boot page (32 bytes)",
