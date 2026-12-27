@@ -15,9 +15,9 @@ use crate::keys;
 /// the device's own and stay unread.
 pub const KEYBOARD_LEN: usize = 8;
 pub const MOUSE_LEN: usize = 3;
-/// The usage a keyboard puts in all six places when too many keys are down
-/// (HID 1.11, appendix C).
-const ROLL_OVER: u8 = 1;
+/// The usages that report an error and name no key: ErrorRollOver, POSTFail
+/// and ErrorUndefined (HID Usage Tables 1.5, chapter 10; HID 1.11, appendix C).
+const ERRORS: core::ops::RangeInclusive<u8> = 1..=3;
 /// The numbers of the three buttons of a mouse (`BTN_LEFT` and the two after
 /// it).
 pub const BUTTON_LEFT: u16 = 0x110;
@@ -68,18 +68,27 @@ impl Set {
     }
 }
 
-/// The keys one interface holds down.
+/// The keys one interface holds down. Two keyboards may hold the same key:
+/// merging the interfaces is the work of the service.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Held {
     reported: Set,
     told: Set,
+    /// Down since before the reader came: it hears nothing of them.
+    muted: Set,
     lost: bool,
 }
 
 impl Held {
     fn report(&mut self, next: Set) {
         for i in 0..WORDS {
-            let (old, new, told) = (self.reported.0[i], next.0[i], self.told.0[i]);
+            let quiet = !self.muted.0[i];
+            let (old, new, told) = (
+                self.reported.0[i] & quiet,
+                next.0[i] & quiet,
+                self.told.0[i],
+            );
+            self.muted.0[i] &= next.0[i];
             // A key that went down and up again, or up and down again, before
             // the reader took either change.
             let unseen = (old & !new & !told) | (!old & new & told);
@@ -100,7 +109,10 @@ impl Held {
             bytes.copy_from_slice(report.get(..KEYBOARD_LEN).ok_or(Short)?);
         }
         let [modifiers, _, pressed @ ..] = bytes;
-        if pressed == [ROLL_OVER; 6] && !cfg!(feature = "break-rollover-releases") {
+        // Such a report says nothing about which keys are down: it is dropped
+        // whole.
+        if pressed.iter().any(|u| ERRORS.contains(u)) && !cfg!(feature = "break-rollover-releases")
+        {
             return Ok(());
         }
         let mut next = Set::default();
@@ -148,10 +160,25 @@ impl Held {
         self.report(Set::default());
     }
 
+    /// Another reader takes over: it has been told of nothing, and the keys
+    /// down now are kept from it, press and release, until the device reports
+    /// them up.
+    pub fn new_reader(&mut self) {
+        self.told = Set::default();
+        self.lost = false;
+        if !cfg!(feature = "break-new-reader") {
+            self.muted = self.reported;
+        }
+    }
+
     /// The next change the reader has yet to be told, marked as told: releases
     /// come first, modifiers last among them and first among the presses.
     pub fn take(&mut self) -> Option<Change> {
-        let (told, reported) = (self.told, self.reported);
+        let told = self.told;
+        let mut reported = self.reported;
+        for i in 0..WORDS {
+            reported.0[i] &= !self.muted.0[i];
+        }
         let release = told
             .first_beyond(&reported, false)
             .or_else(|| told.first_beyond(&reported, true));

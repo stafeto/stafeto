@@ -10,7 +10,7 @@
 use libfuzzer_sys::fuzz_target;
 use usb::Speed;
 use usb::descriptor::{Function, choose, device, max_packet0, request_length};
-use usb::hub::{PortStatus, Route, changed_ports, hub};
+use usb::hub::{HubStatus, PortStatus, Route, changed_ports, hub, hub_changed};
 
 /// The descriptors of the bytes, as far as they are whole.
 fn split(mut bytes: &[u8]) -> Vec<&[u8]> {
@@ -39,7 +39,16 @@ fuzz_target!(|data: &[u8]| {
         assert!((1..=15).contains(&h.ports));
         assert!((100..=510).contains(&h.power_good_ms));
     }
-    let _ = PortStatus::read(bytes);
+    if let Ok(port) = PortStatus::read(bytes)
+        && let Ok(found) = port.speed(speed)
+    {
+        assert!(found != Speed::High || speed == Speed::High);
+    }
+    let _ = HubStatus::read(bytes);
+    assert_eq!(
+        hub_changed(bytes),
+        bytes.first().is_some_and(|b| b & 1 != 0)
+    );
     let ports = head & 0x1f;
     assert!(u32::from(changed_ports(bytes, ports)) < 2 << ports.min(15));
     let mut route = Route::default();
@@ -71,11 +80,17 @@ fuzz_target!(|data: &[u8]| {
             .collect(),
     };
     assert!(!chosen.is_empty());
+    assert!(class != 9 || speed != Speed::Low);
     let records = endpoints(&all);
     for (k, (number, class, e)) in chosen.iter().enumerate() {
         let limit = if speed == Speed::Low { 8 } else { 64 };
-        assert!(e.address & 0x80 != 0 && e.address & 0x0f != 0);
-        assert!((1..=limit).contains(&e.packet));
+        assert!(e.address & 0x80 != 0 && e.address & 0x0f != 0 && e.address & 0x70 == 0);
+        let report = match (number, class[2]) {
+            (None, _) => 1,
+            (_, 1) => 8,
+            _ => 3,
+        };
+        assert!((report..=limit).contains(&e.packet));
         assert!(e.interval >= 1 && (speed != Speed::High || e.interval <= 16));
         assert!(
             chosen[..k]

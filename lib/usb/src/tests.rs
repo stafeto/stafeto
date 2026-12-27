@@ -6,7 +6,7 @@
 
 use crate::descriptor::*;
 use crate::hid::{Change, Held, Motion, Short};
-use crate::hub::{self, PortStatus, Route};
+use crate::hub::{self, HubStatus, PortStatus, Route};
 use crate::{Error, Speed, keys};
 
 fn device_bytes(class: u8, packet0: u8) -> Vec<u8> {
@@ -230,6 +230,65 @@ fn with_endpoint(packet: u16, interval: u8, speed: Speed) -> usize {
 }
 
 #[test]
+fn a_packet_smaller_than_the_boot_report_is_refused() {
+    for (class, packet, taken) in [
+        (KEYBOARD, 7, 0),
+        (KEYBOARD, 8, 1),
+        (MOUSE, 2, 0),
+        (MOUSE, 3, 1),
+    ] {
+        let c = configuration(&[interface(0, 0, class), endpoint(0x81, 3, packet, 10)]);
+        assert_eq!(
+            served(&c, Speed::Full).len(),
+            taken,
+            "a packet of {packet} bytes"
+        );
+    }
+}
+
+#[test]
+fn an_address_with_a_reserved_bit_is_refused() {
+    for address in [0x91, 0xa1, 0xc1, 0xf1] {
+        let c = configuration(&[boot(0, KEYBOARD, address)]);
+        assert_eq!(served(&c, Speed::Full), [], "address {address:#x}");
+    }
+}
+
+#[test]
+fn a_hub_at_low_speed_is_refused() {
+    let c = configuration(&[interface(0, 0, [9, 0, 0]), endpoint(0x81, 3, 1, 12)]);
+    assert_eq!(choose(&c, CLASS_HUB, Speed::Low), Err(Error::Field));
+}
+
+#[test]
+fn a_port_names_a_speed_its_hub_can_carry() {
+    let port = |status: u16| {
+        let s = status.to_le_bytes();
+        PortStatus::read(&[s[0], s[1], 0, 0]).unwrap()
+    };
+    assert_eq!(port(0x003).speed(Speed::Full), Ok(Speed::Full));
+    assert_eq!(port(0x203).speed(Speed::High), Ok(Speed::Low));
+    assert_eq!(
+        port(0x403).speed(Speed::Full),
+        Err(Error::Field),
+        "high speed behind a full-speed hub"
+    );
+    assert_eq!(port(0x603).speed(Speed::High), Err(Error::Field));
+}
+
+#[test]
+fn the_change_of_the_hub_itself_is_told() {
+    assert!(hub::hub_changed(&[0x01]), "bit 0 of the bitmap");
+    assert!(!hub::hub_changed(&[0x02]) && !hub::hub_changed(&[]));
+    let s = HubStatus::read(&[0x03, 0, 0xff, 0]).unwrap();
+    assert!(s.power_lost() && s.over_current());
+    assert_eq!(s.change, 3);
+    assert_eq!(HubStatus::read(&[0; 3]), Err(Error::Short));
+    let ports = |n| hub::hub(&[9, 0x29, n, 0, 0, 0, 0]).unwrap().status_bytes();
+    assert_eq!((ports(7), ports(8), ports(15)), (1, 2, 2));
+}
+
+#[test]
 fn a_packet_of_no_bytes_or_too_many_is_refused() {
     for (packet, speed) in [
         (0, Speed::Full),
@@ -305,9 +364,9 @@ fn a_port_tells_its_state_and_the_hub_its_changed_ports() {
     let p = PortStatus::read(&[0x03, 0x03, 0x11, 0x00]).unwrap();
     assert!(p.connected() && p.enabled() && p.powered());
     assert!(!p.in_reset() && !p.over_current());
-    assert_eq!((p.speed(), p.change), (Speed::Low, 0x11));
+    assert_eq!((p.speed(Speed::Full), p.change), (Ok(Speed::Low), 0x11));
     let fast = PortStatus::read(&[0x01, 0x05, 0, 0]).unwrap();
-    assert_eq!(fast.speed(), Speed::High);
+    assert_eq!(fast.speed(Speed::High), Ok(Speed::High));
     assert_eq!(PortStatus::read(&[1, 1, 0]), Err(Error::Short));
     assert_eq!(hub::changed_ports(&[0xff, 0xff], 4), 0x1e);
     assert_eq!(hub::changed_ports(&[0x02], 15), 2);
@@ -349,8 +408,34 @@ fn a_roll_over_report_changes_nothing() {
     let mut h = Held::default();
     h.keyboard(&keyboard(0, &[0x04, 0x05])).unwrap();
     taken(&mut h);
-    h.keyboard(&keyboard(0x02, &[1; 6])).unwrap();
-    assert_eq!(taken(&mut h), [], "a roll over released keys");
+    for usages in [
+        [1; 6],
+        [2; 6],
+        [3; 6],
+        [1, 1, 1, 1, 1, 0],
+        [4, 5, 1, 0, 0, 0],
+    ] {
+        h.keyboard(&keyboard(0x02, &usages)).unwrap();
+        assert_eq!(taken(&mut h), [], "a roll over released keys");
+    }
+}
+
+#[test]
+fn a_new_reader_hears_nothing_of_the_keys_already_down() {
+    let mut h = Held::default();
+    h.keyboard(&keyboard(0x02, &[0x04])).unwrap();
+    taken(&mut h);
+    h.keyboard(&keyboard(0x02, &[])).unwrap();
+    h.new_reader();
+    assert_eq!(taken(&mut h), [], "a key held before the reader");
+    assert!(!h.take_lost());
+    h.keyboard(&keyboard(0x02, &[0x05])).unwrap();
+    assert_eq!(taken(&mut h), [(48, true)]);
+    h.keyboard(&keyboard(0, &[])).unwrap();
+    assert_eq!(taken(&mut h), [(48, false)], "a release nobody pressed");
+    h.keyboard(&keyboard(0x02, &[])).unwrap();
+    assert_eq!(taken(&mut h), [(42, true)]);
+    assert!(!h.take_lost());
 }
 
 #[test]
@@ -445,7 +530,7 @@ fn no_prefix_and_no_changed_byte_panics() {
             let mut changed = c.clone();
             changed[at] = value;
             let _ = choose(&changed, 0, Speed::High);
-            let _ = choose(&changed, CLASS_HUB, Speed::Low);
+            let _ = choose(&changed, CLASS_HUB, Speed::Full);
         }
     }
 }

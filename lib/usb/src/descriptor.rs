@@ -9,6 +9,7 @@
 //! whole. [`choose`] takes every decision from the second reading alone, so a
 //! device that changes its answer between the two gains nothing.
 
+use crate::hid::{KEYBOARD_LEN, MOUSE_LEN};
 use crate::{Error, Speed, word};
 
 /// Descriptor types (USB 2.0, table 9-5).
@@ -109,9 +110,10 @@ pub fn request_length(head: &[u8]) -> Result<u16, Error> {
 /// An interrupt IN endpoint the host can poll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoint {
-    /// `bEndpointAddress`: bit 7 set, the number in bits 0 to 3.
+    /// `bEndpointAddress`: bit 7 set, the number 1 to 15 in bits 0 to 3, the
+    /// reserved bits 4 to 6 clear.
     pub address: u8,
-    /// `wMaxPacketSize`, 1 to 64.
+    /// `wMaxPacketSize`, 1 to 64; for a boot interface at least its report.
     pub packet: u16,
     /// `bInterval` as the device gave it: frames at low and full speed, the
     /// exponent of microframes at high speed (USB 2.0, table 9-13).
@@ -210,6 +212,14 @@ fn close(
         [CLASS_HID, SUBCLASS_BOOT, PROTOCOL_MOUSE] => Boot::Mouse,
         _ => return,
     };
+    // A transfer takes one packet: a smaller one would cut every report.
+    let report = match boot {
+        Boot::Keyboard => KEYBOARD_LEN,
+        Boot::Mouse => MOUSE_LEN,
+    };
+    if usize::from(endpoint.packet) < report && !cfg!(feature = "break-report-room") {
+        return;
+    }
     if hid.iter().flatten().any(|i| i.number == number) {
         return;
     }
@@ -227,9 +237,15 @@ fn close(
 /// that arrived. `Ok(None)`: a sound configuration with nothing to serve.
 ///
 /// Only alternate setting 0 counts. An interface with an endpoint of number 0,
-/// or of an address another endpoint has, stays unserved.
+/// of an address with a reserved bit, or of an address another endpoint has,
+/// stays unserved, and so does a boot interface whose packet is smaller than
+/// its report. A hub at low speed is refused: USB 2.0 has none.
 pub fn choose(bytes: &[u8], device_class: u8, speed: Speed) -> Result<Option<Choice>, Error> {
     let total = total_length(bytes)?;
+    let hub = device_class == CLASS_HUB;
+    if hub && speed == Speed::Low && !cfg!(feature = "break-low-speed-hub") {
+        return Err(Error::Field);
+    }
     let configuration = bytes[5];
     if configuration == 0 {
         return Err(Error::Field);
@@ -240,7 +256,6 @@ pub fn choose(bytes: &[u8], device_class: u8, speed: Speed) -> Result<Option<Cho
         total.min(bytes.len()).min(CONFIGURATION_MAX)
     };
     let mut rest = &bytes[..end];
-    let hub = device_class == CLASS_HUB;
     let mut open: Option<Open> = None;
     let mut hid = [None; INTERFACES];
     let mut status = None;
@@ -285,7 +300,8 @@ pub fn choose(bytes: &[u8], device_class: u8, speed: Speed) -> Result<Option<Cho
                 let bit = 1u32 << ((address & 0x0f) + if address & 0x80 != 0 { 16 } else { 0 });
                 let shared = seen & bit != 0 && !cfg!(feature = "break-endpoint-shared");
                 seen |= bit;
-                if shared || address & 0x0f == 0 {
+                let reserved = address & 0x70 != 0 && !cfg!(feature = "break-endpoint-reserved");
+                if shared || reserved || address & 0x0f == 0 {
                     interface.refused = true;
                 }
                 if interface.endpoint.is_none() {

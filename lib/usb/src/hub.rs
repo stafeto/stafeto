@@ -27,6 +27,13 @@ pub struct Hub {
     pub power_good_ms: u16,
 }
 
+impl Hub {
+    /// The bytes of the status change bitmap: bit 0 and one bit a port.
+    pub fn status_bytes(self) -> u16 {
+        u16::from(self.ports) / 8 + 1
+    }
+}
+
 /// The hub descriptor from the bytes that arrived.
 pub fn hub(bytes: &[u8]) -> Result<Hub, Error> {
     let d = bytes.get(..HUB_LEN).ok_or(Error::Short)?;
@@ -88,21 +95,66 @@ impl PortStatus {
     pub fn powered(self) -> bool {
         self.status & 0x100 != 0
     }
-    /// The speed of the device; it holds once the port is enabled.
-    pub fn speed(self) -> Speed {
-        if self.status & 0x200 != 0 {
-            Speed::Low
-        } else if self.status & 0x400 != 0 {
-            Speed::High
-        } else {
-            Speed::Full
+    /// The speed of the device on a port of a hub that runs at `hub`; it
+    /// holds once the port is enabled. Refused: both speed bits, and a
+    /// high-speed device behind a hub below high speed (USB 2.0, 11.8.2).
+    pub fn speed(self, hub: Speed) -> Result<Speed, Error> {
+        if cfg!(feature = "break-port-speed") {
+            return Ok(match self.status & 0x600 {
+                0 => Speed::Full,
+                0x400 => Speed::High,
+                _ => Speed::Low,
+            });
+        }
+        match (self.status & 0x200 != 0, self.status & 0x400 != 0) {
+            (false, false) => Ok(Speed::Full),
+            (true, false) => Ok(Speed::Low),
+            (false, true) if hub == Speed::High => Ok(Speed::High),
+            _ => Err(Error::Field),
         }
     }
 }
 
+/// The answer of GetHubStatus (USB 2.0, 11.24.2.6): the hub itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HubStatus {
+    /// `wHubStatus`, table 11-19.
+    pub status: u16,
+    /// `wHubChange`, table 11-20: the bits to clear.
+    pub change: u16,
+}
+
+impl HubStatus {
+    pub fn read(bytes: &[u8]) -> Result<HubStatus, Error> {
+        match (word(bytes, 0), word(bytes, 2)) {
+            (Some(status), Some(change)) => Ok(HubStatus {
+                status,
+                change: change & 3,
+            }),
+            _ => Err(Error::Short),
+        }
+    }
+
+    pub fn power_lost(self) -> bool {
+        self.status & 1 != 0
+    }
+    pub fn over_current(self) -> bool {
+        self.status & 2 != 0
+    }
+}
+
+/// Whether the status change bitmap names the hub itself (bit 0): the host
+/// then reads [`HubStatus`] and clears its changes, or the hub repeats the bit
+/// at every poll.
+pub fn hub_changed(bytes: &[u8]) -> bool {
+    !cfg!(feature = "break-hub-change") && bytes.first().is_some_and(|b| b & 1 != 0)
+}
+
 /// The ports the status change endpoint names, a bit for each port number:
-/// bit 0 (the hub itself) and the ports the hub lacks are left out
-/// (USB 2.0, 11.12.4).
+/// bit 0 (the hub itself, [`hub_changed`]) and the ports the hub lacks are
+/// left out (USB 2.0, 11.12.4). An endpoint with a packet below
+/// [`Hub::status_bytes`] cannot name the last ports: the host refuses such a
+/// hub.
 pub fn changed_ports(bytes: &[u8], ports: u8) -> u16 {
     let low = bytes.first().copied().unwrap_or(0);
     let high = bytes.get(1).copied().unwrap_or(0);
@@ -122,7 +174,8 @@ pub struct Route {
 impl Route {
     /// The route to the device on `port` of the hub this route leads to.
     /// `None`: the port number is out of range, or the chain of hubs is at its
-    /// limit.
+    /// limit. A hub found at a route with `hubs == HUBS` is a sixth hub: the
+    /// host refuses it.
     pub fn child(self, port: u8) -> Option<Route> {
         let limit = if cfg!(feature = "break-route-depth") {
             8

@@ -520,7 +520,37 @@ pub(crate) const NVME_BREAKS: [(&str, &str, &str); 10] = [
 /// The deliberate breaks of the USB library (`cargo xtask usb-breaks`): each is a feature of
 /// `lib/usb` that does one wrong thing with the bytes of a device, and its host tests pass
 /// without it and fail with it.
-pub(crate) const USB_BREAKS: [HostBreak; 10] = [
+pub(crate) const USB_BREAKS: [HostBreak; 16] = [
+    (
+        "break-endpoint-reserved",
+        "tests::an_address_with_a_reserved_bit_is_refused",
+        "assertion `left == right` failed: address 0x91",
+    ),
+    (
+        "break-report-room",
+        "tests::a_packet_smaller_than_the_boot_report_is_refused",
+        "assertion `left == right` failed: a packet of 7 bytes",
+    ),
+    (
+        "break-low-speed-hub",
+        "tests::a_hub_at_low_speed_is_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-port-speed",
+        "tests::a_port_names_a_speed_its_hub_can_carry",
+        "assertion `left == right` failed: high speed behind a full-speed hub",
+    ),
+    (
+        "break-hub-change",
+        "tests::the_change_of_the_hub_itself_is_told",
+        "bit 0 of the bitmap",
+    ),
+    (
+        "break-new-reader",
+        "tests::a_new_reader_hears_nothing_of_the_keys_already_down",
+        "assertion `left == right` failed: a key held before the reader",
+    ),
     (
         "break-zero-length",
         "tests::a_descriptor_of_length_zero_ends_in_an_error",
@@ -549,7 +579,7 @@ pub(crate) const USB_BREAKS: [HostBreak; 10] = [
     (
         "break-endpoint-packet",
         "tests::a_packet_of_no_bytes_or_too_many_is_refused",
-        "assertion `left == right` failed: packet of 0 bytes",
+        "assertion `left == right` failed: packet of 65 bytes",
     ),
     (
         "break-endpoint-interval",

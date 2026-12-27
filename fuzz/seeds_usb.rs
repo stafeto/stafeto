@@ -57,6 +57,11 @@ pub fn write(root: &Path, put: fn(&Path, &str, &str, &[u8])) {
         read,
         &k(0, 0, 0),
         read,
+        &k(2, 4, 0),
+        &[7],
+        read,
+        &k(0, 0, 0),
+        read,
         &[3],
     ]
     .concat();
