@@ -814,7 +814,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("budget-breaks stint", 10),
     ("budget-breaks log-wake", 63),
     ("budget-breaks lent", 40),
-    ("budget-breaks journal", 11),
+    ("budget-breaks journal", 64),
     ("budget-breaks services", 41),
     ("budget-breaks unbound", 229),
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.

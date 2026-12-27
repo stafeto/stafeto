@@ -153,57 +153,66 @@ fn push(lines: &mut Lines, line: Line) {
     lines[at] = Some(line);
 }
 
+/// What init holds for one budget, in every image, `SLOTS` times: the fields
+/// are as narrow as their values allow. A window's number fits `u32` for more
+/// than a thousand years.
 #[derive(Clone, Copy)]
 struct Slot {
     total: u64,
     /// The overruns that no written line has told (`Rule::Windows`).
+    #[cfg(any(test, feature = "probe-overrun-lines"))]
     unwritten: u64,
     /// The overruns of the window that is open.
     window: u64,
     /// When the last line was due, in nanoseconds on init's clock
     /// (`Rule::Windows`), or when the last line of a beginning was written.
     last: Option<u64>,
-    /// The periods of the budget in a window.
-    periods: u64,
-    /// The number of the open window on init's clock (`Rule::Spells`).
-    at: u64,
-    /// The hot windows in a row, while no spell is on, and their overruns.
-    hot: u64,
+    /// The overruns of the hot windows in a row.
     hot_overruns: u64,
+    /// The periods of the budget in a window.
+    periods: u32,
+    /// The number of the open window on init's clock (`Rule::Spells`).
+    at: u32,
     /// The first hot window of the spell, or of the run that may become one.
-    from: u64,
+    from: u32,
+    /// The first quiet window of the run of them during a spell.
+    quiet_from: u32,
+    /// The spells that began without a line since the last one with a line.
+    untold: u32,
+    /// The hot windows in a row, while no spell is on.
+    hot: u8,
+    /// The quiet windows in a row during a spell.
+    quiet: u8,
     /// A spell is on.
     on: bool,
-    /// The quiet windows in a row during a spell, and the first of them.
-    quiet: u64,
-    quiet_from: u64,
     /// The line of this spell's beginning was written.
     told: bool,
-    /// The spells that began without a line since the last one with a line.
-    untold: u64,
 }
+
+const _: () = assert!(size_of::<Slot>() <= 72);
 
 const EMPTY: Slot = Slot {
     total: 0,
+    #[cfg(any(test, feature = "probe-overrun-lines"))]
     unwritten: 0,
     window: 0,
     last: None,
+    hot_overruns: 0,
     periods: 0,
     at: 0,
-    hot: 0,
-    hot_overruns: 0,
     from: 0,
-    on: false,
-    quiet: 0,
     quiet_from: 0,
-    told: false,
     untold: 0,
+    hot: 0,
+    quiet: 0,
+    on: false,
+    told: false,
 };
 
 impl Slot {
     /// Closes the windows before the window `to`, at time `now`, and puts the
     /// lines that are due into `lines`.
-    fn advance(&mut self, place: usize, index: usize, to: u64, now: u64, lines: &mut Lines) {
+    fn advance(&mut self, place: usize, index: usize, to: u32, now: u64, lines: &mut Lines) {
         if to <= self.at {
             return;
         }
@@ -217,6 +226,7 @@ impl Slot {
                 if self.quiet == 0 {
                     self.quiet_from = self.at + 1;
                 }
+                let empty = u8::try_from(empty).unwrap_or(u8::MAX);
                 self.quiet = self.quiet.saturating_add(empty);
                 self.end(place, index, lines);
             }
@@ -242,14 +252,14 @@ impl Slot {
             );
             return;
         }
-        let hot = count > 0 && count.saturating_mul(2) >= self.periods;
-        let quiet = count == 0 || count.saturating_mul(4) < self.periods;
+        let hot = count > 0 && count.saturating_mul(2) >= u64::from(self.periods);
+        let quiet = count == 0 || count.saturating_mul(4) < u64::from(self.periods);
         if self.on {
             if quiet {
                 if self.quiet == 0 {
                     self.quiet_from = self.at;
                 }
-                self.quiet += 1;
+                self.quiet = self.quiet.saturating_add(1);
                 self.end(place, index, lines);
             } else {
                 self.quiet = 0;
@@ -262,7 +272,9 @@ impl Slot {
             self.hot += 1;
             self.hot_overruns = self.hot_overruns.saturating_add(count);
             // The break: a spell never begins.
-            if self.hot >= SPELL_WINDOWS && cfg!(not(feature = "break-overrun-never-begins")) {
+            if u64::from(self.hot) >= SPELL_WINDOWS
+                && cfg!(not(feature = "break-overrun-never-begins"))
+            {
                 self.begin(place, index, now, lines);
             }
         } else {
@@ -291,7 +303,7 @@ impl Slot {
                 total: self.total,
                 what: What::Began {
                     overruns: self.hot_overruns,
-                    untold,
+                    untold: u64::from(untold),
                 },
             },
         );
@@ -300,7 +312,7 @@ impl Slot {
     /// Ends the spell when the quiet run is long enough.
     fn end(&mut self, place: usize, index: usize, lines: &mut Lines) {
         // The break: a spell never ends.
-        if self.quiet < SPELL_WINDOWS || cfg!(feature = "break-overrun-never-ends") {
+        if u64::from(self.quiet) < SPELL_WINDOWS || cfg!(feature = "break-overrun-never-ends") {
             return;
         }
         self.on = false;
@@ -313,12 +325,18 @@ impl Slot {
                     index,
                     total: self.total,
                     what: What::Ended {
-                        seconds: (self.quiet_from - self.from) * (WINDOW_NS / 1_000_000_000),
+                        seconds: u64::from(self.quiet_from - self.from)
+                            * (WINDOW_NS / 1_000_000_000),
                     },
                 },
             );
         }
     }
+}
+
+/// The number of the window of init's clock that holds the time `now`.
+fn window_of(now: u64) -> u32 {
+    u32::try_from(now / WINDOW_NS).unwrap_or(u32::MAX)
 }
 
 /// The counts of the overruns of every budget of the table.
@@ -353,7 +371,7 @@ impl Overruns {
     pub fn set_periods(&mut self, place: usize, periods_ns: impl IntoIterator<Item = u64>) {
         for (index, t) in periods_ns.into_iter().take(START_DATA_MAX).enumerate() {
             if let Some(slot) = self.slots.get_mut(place * START_DATA_MAX + index) {
-                slot.periods = WINDOW_NS / t.max(1);
+                slot.periods = u32::try_from(WINDOW_NS / t.max(1)).unwrap_or(u32::MAX);
             }
         }
     }
@@ -385,12 +403,15 @@ impl Overruns {
         let rule = self.rule;
         let slot = &mut self.slots[place * START_DATA_MAX + index];
         if rule == Rule::Spells {
-            slot.advance(place, index, now / WINDOW_NS, now, &mut lines);
+            slot.advance(place, index, window_of(now), now, &mut lines);
         }
         // A notification stands for one overrun at least.
         let count = u64::from(count).max(1);
         slot.total = slot.total.saturating_add(count);
-        slot.unwritten = slot.unwritten.saturating_add(count);
+        #[cfg(any(test, feature = "probe-overrun-lines"))]
+        {
+            slot.unwritten = slot.unwritten.saturating_add(count);
+        }
         slot.window = slot.window.saturating_add(count);
         if rule == Rule::Windows {
             let due = slot
@@ -424,7 +445,11 @@ impl Overruns {
         if window <= floor && cfg!(not(feature = "break-overrun-log-each")) {
             return None;
         }
+        #[cfg(any(test, feature = "probe-overrun-lines"))]
         let since = core::mem::take(&mut slot.unwritten);
+        // An image without the rule of windows writes no line of it.
+        #[cfg(not(any(test, feature = "probe-overrun-lines")))]
+        let since = window;
         Some(Line {
             place,
             index,
@@ -444,7 +469,7 @@ impl Overruns {
             return lines;
         };
         if rule == Rule::Spells {
-            slot.advance(place, index, now / WINDOW_NS, now, &mut lines);
+            slot.advance(place, index, window_of(now), now, &mut lines);
             return lines;
         }
         let open = slot

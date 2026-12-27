@@ -359,6 +359,8 @@ pub fn run(_: &[String]) -> Result<(), String> {
 /// The deliberate breaks of init that the probe and the host tests of init
 /// must catch (`cargo xtask budget-breaks`).
 pub fn breaks() -> Result<(), String> {
+    // The sound images first: a rule that writes nothing by itself would pass for a caught break.
+    run(&[])?;
     for (name, programs, feature, test, words) in [
         (
             "budget-journal-ignore.img",

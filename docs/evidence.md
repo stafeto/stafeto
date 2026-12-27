@@ -10,7 +10,7 @@ How to read it:
 - `not recorded` under date means the repository holds the number with no date.
 - The page covers claims about time and priority in `README.md` and `docs/`. Release notes are history and protocol time limits (leases, heartbeats, start deadlines) are no claims of speed; neither is listed.
 
-24 claims: 21 with a probe (8 of them with probes run by hand alone), 11 with a break, 3 with no evidence yet.
+24 claims: 21 with a probe (7 of them with probes run by hand alone), 11 with a break, 3 with no evidence yet.
 
 | Claim | Evidence |
 |---|---|
@@ -136,9 +136,9 @@ The RAM file, pipe and terminal services each take at most C of each T from leve
 `init` keeps a journal of the overruns of the budgets.
 
 - Claimed in: [README.md](../README.md), "What works today".
-- Probe (by hand): `cargo xtask budget-journal`. On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; on the image as it ships, one line as a spell of 80 s begins and one as it ends.
+- Probe (CI): `cargo xtask budget-journal`. On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; on the image as it ships, one line as a spell of 80 s begins and one as it ends.
 - Break: `break-overrun-ignore` (`cargo xtask budget-breaks`). The probe fails.
-- Limits: CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe.
+- Limits: CI runs the probe and its breaks (`budget-breaks`).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
