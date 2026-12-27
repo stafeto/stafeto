@@ -9,12 +9,16 @@
 //! any order. A new start mounts the volume, and the tree is the one before the call the cut fell in
 //! or the one after it: nothing a call had answered is lost.
 //!
+//! The first life of a disk is swept too: a cut at every point of `volume::open` of a blank
+//! partition, which writes the table, formats and marks the volume.
+//!
 //! A FLUSH goes to the queue right behind the writes, without waiting for their answers: the
 //! order of the queue is what keeps it behind them.
 
 use crate::{Kind, PLACES, Pending, Queue, Sent, send};
 use datafs::fs::{File, Fs, Kind as Node, Open, Storage};
-use datafs::{Device, DeviceError, SECTOR};
+use datafs::volume::{self, Did, Refusal};
+use datafs::{Device, DeviceError, SECTOR, Window};
 use sd_window::{Extent, TYPE_STAFETO};
 use sdhci::device::{CELL, CELLS};
 use sdhci::model::{Model, Setup, Survive};
@@ -24,6 +28,8 @@ use std::collections::BTreeMap;
 /// The partition of this system on the card: 2 MiB.
 const FIRST: u32 = 8192;
 const SECTORS: u32 = 4096;
+/// A partition that takes the table and the data partition of `volume::open`: 16 MiB.
+const SECTORS_OPEN: u32 = 32_768;
 const CELL_SECTORS: usize = CELL / SECTOR;
 /// The files of the series.
 const FILES: u32 = 8;
@@ -37,6 +43,7 @@ struct Disk<'m> {
     model: &'m Model,
     sd: Sd<&'m Model>,
     window: Extent,
+    sectors: u32,
     queue: Queue,
     current: Option<usize>,
     /// The places of the protocol with a request that is not answered.
@@ -44,17 +51,36 @@ struct Disk<'m> {
     failed: bool,
 }
 
-fn setup(holds_writes: bool) -> Setup {
+/// How the machine left the card, and what the service may do with its power.
+#[derive(Clone, Copy)]
+struct Machine {
+    signal_18: bool,
+    power_when_off: bool,
+}
+
+const QEMU: Machine = Machine {
+    signal_18: false,
+    power_when_off: true,
+};
+/// The settings of the board: the firmware leaves the lines at 1.8 V, and the power of the card
+/// is not switched.
+const BOARD: Machine = Machine {
+    signal_18: true,
+    power_when_off: false,
+};
+
+fn setup(machine: Machine, holds_writes: bool) -> Setup {
     Setup {
+        signal_18: machine.signal_18,
         holds_writes,
         ..Setup::default()
     }
 }
 
-fn start(model: &Model) -> Sd<&Model> {
+fn start(model: &Model, machine: Machine) -> Sd<&Model> {
     let config = Config {
         irq: true,
-        power_when_off: true,
+        power_when_off: machine.power_when_off,
     };
     let mut sd = Sd::new(model, config, model.table(), model.cells());
     for _ in 0..100_000 {
@@ -68,21 +94,22 @@ fn start(model: &Model) -> Sd<&Model> {
     panic!("the start does not end");
 }
 
-fn partition(model: &Model, sd: &mut Sd<&Model>) -> Extent {
+fn partition(model: &Model, sd: &mut Sd<&Model>, size: u32) -> Extent {
     let sectors = sd.info().expect("up").sectors;
     let window = sd_window::find(sd, sectors, &TYPE_STAFETO).expect("the partition");
-    model.window(FIRST, FIRST + SECTORS - 1);
+    model.window(FIRST, FIRST + size - 1);
     window
 }
 
 impl<'m> Disk<'m> {
-    fn new(model: &'m Model) -> Disk<'m> {
-        let mut sd = start(model);
-        let window = partition(model, &mut sd);
+    fn new(model: &'m Model, machine: Machine, sectors: u32) -> Disk<'m> {
+        let mut sd = start(model, machine);
+        let window = partition(model, &mut sd, sectors);
         Disk {
             model,
             sd,
             window,
+            sectors,
             queue: Queue::default(),
             current: None,
             busy: [false; PLACES],
@@ -156,7 +183,7 @@ impl<'m> Disk<'m> {
 
 impl Device for Disk<'_> {
     fn sectors(&self) -> u64 {
-        u64::from(SECTORS)
+        u64::from(self.sectors)
     }
 
     fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError> {
@@ -185,6 +212,23 @@ impl Device for Disk<'_> {
         let place = PLACES - 1;
         self.push(place, Kind::Flush, 0, 0);
         self.until(|d| d.busy.iter().all(|b| !b))
+    }
+}
+
+/// Whether the power of the machine under a disk has gone.
+trait Gone {
+    fn gone(&self) -> bool;
+}
+
+impl Gone for Disk<'_> {
+    fn gone(&self) -> bool {
+        self.model.is_cut()
+    }
+}
+
+impl Gone for Window<Disk<'_>> {
+    fn gone(&self) -> bool {
+        self.device.gone()
     }
 }
 
@@ -242,7 +286,7 @@ fn after(tree: &Tree, call: Call, open: u32) -> Tree {
 }
 
 /// Runs the series until a call fails; the tree before that call and the one after it.
-fn run(fs: &mut Fs<'_, Disk<'_>>) -> (Tree, Tree) {
+fn run<D: Device + Gone>(fs: &mut Fs<'_, D>) -> (Tree, Tree) {
     let mut tree = Tree::new();
     let (mut file, mut open): (Option<File>, u32) = (None, 0);
     for call in series() {
@@ -262,7 +306,7 @@ fn run(fs: &mut Fs<'_, Disk<'_>>) -> (Tree, Tree) {
                 .and_then(|()| fs.close(file.take().expect("open"))),
             Call::Rename(f) => fs.rename(name(f).as_bytes(), b"/last"),
         };
-        if done.is_err() || fs.device().model.is_cut() {
+        if done.is_err() || fs.device().gone() {
             return (tree, next);
         }
         tree = next;
@@ -270,9 +314,9 @@ fn run(fs: &mut Fs<'_, Disk<'_>>) -> (Tree, Tree) {
     (tree.clone(), tree)
 }
 
-/// The card with its table and an empty volume, everything on it for good.
-fn made() -> Blocks {
-    let model = Model::new(setup(false));
+/// The card with its table and a blank partition of `size` sectors, everything on it for good.
+fn blank(size: u32) -> Blocks {
+    let model = Model::new(setup(QEMU, false));
     {
         struct Raw<'a>(&'a Model, u64);
         impl gpt::Device for Raw<'_> {
@@ -298,27 +342,33 @@ fn made() -> Blocks {
         let parts = [gpt::New {
             kind: TYPE_STAFETO,
             first: u64::from(FIRST),
-            last: u64::from(FIRST + SECTORS - 1),
+            last: u64::from(FIRST + size - 1),
             name: "stafeto",
         }];
-        let sectors = u64::from(FIRST + SECTORS) + 64;
+        let sectors = u64::from(FIRST + size) + 64;
         gpt::create(&mut Raw(&model, sectors), &parts, 9).expect("a table");
     }
+    model.survivors(Survive::All)
+}
+
+/// The card with its table and an empty volume, everything on it for good.
+fn made() -> Blocks {
+    let model = fresh(&blank(SECTORS), QEMU, false);
     let mut state = Storage::boxed();
-    let mut fs = Fs::new(Disk::new(&model), &mut state).expect("a volume");
+    let mut fs = Fs::new(Disk::new(&model, QEMU, SECTORS), &mut state).expect("a volume");
     fs.format().expect("formatted");
     fs.device().flush().expect("flushed");
     fs.into_device();
     model.survivors(Survive::All)
 }
 
-fn fresh(card: &Blocks, holds_writes: bool) -> Model {
-    let model = Model::new(setup(holds_writes));
+fn fresh(card: &Blocks, machine: Machine, holds_writes: bool) -> Model {
+    let model = Model::new(setup(machine, holds_writes));
     model.load(card);
     model
 }
 
-fn read_tree(fs: &mut Fs<'_, Disk<'_>>) -> Result<Tree, String> {
+fn read_tree<D: Device>(fs: &mut Fs<'_, D>) -> Result<Tree, String> {
     let mut tree = Tree::new();
     let files = (1..=FILES).map(name).chain(["/last".to_string()]);
     for path in files {
@@ -341,19 +391,21 @@ fn read_tree(fs: &mut Fs<'_, Disk<'_>>) -> Result<Tree, String> {
 }
 
 /// The series with a cut at `point`; then a new start over what `survive` left.
-fn cut(card: &Blocks, point: u64, survive: Survive) -> Result<(), String> {
-    let model = fresh(card, true);
+fn cut(card: &Blocks, machine: Machine, point: u64, survive: Survive) -> Result<(), String> {
+    let model = fresh(card, machine, true);
     let mut state = Storage::boxed();
-    let mut fs = Fs::new(Disk::new(&model), &mut state).expect("a volume");
+    let disk = Disk::new(&model, machine, SECTORS);
+    let mut fs = Fs::new(disk, &mut state).expect("a volume");
     fs.mount().expect("the volume made");
     model.cut_at(point);
     let (before, next) = run(&mut fs);
     assert!(model.is_cut(), "the cut at {point} never came");
     fs.into_device();
     let left = model.survivors(survive);
-    let again = fresh(&left, false);
+    let again = fresh(&left, machine, false);
     let mut state = Storage::boxed();
-    let mut fs = Fs::new(Disk::new(&again), &mut state).expect("a volume");
+    let disk = Disk::new(&again, machine, SECTORS);
+    let mut fs = Fs::new(disk, &mut state).expect("a volume");
     fs.mount()
         .map_err(|e| format!("the volume does not mount: {e:?}"))?;
     let found = read_tree(&mut fs)?;
@@ -374,10 +426,11 @@ fn cut(card: &Blocks, point: u64, survive: Survive) -> Result<(), String> {
 }
 
 /// The points of the whole series.
-fn points(card: &Blocks) -> u64 {
-    let model = fresh(card, true);
+fn points(card: &Blocks, machine: Machine) -> u64 {
+    let model = fresh(card, machine, true);
     let mut state = Storage::boxed();
-    let mut fs = Fs::new(Disk::new(&model), &mut state).expect("a volume");
+    let disk = Disk::new(&model, machine, SECTORS);
+    let mut fs = Fs::new(disk, &mut state).expect("a volume");
     fs.mount().expect("the volume made");
     let before = model.points();
     let (done, _) = run(&mut fs);
@@ -386,12 +439,12 @@ fn points(card: &Blocks) -> u64 {
 }
 
 /// Every point, with what `survive` says for it.
-fn sweep(survive: impl Fn(u64) -> Survive) {
+fn sweep(machine: Machine, survive: impl Fn(u64) -> Survive) {
     let card = made();
-    let total = points(&card);
+    let total = points(&card, machine);
     assert!(total > 100, "{total} points");
     for point in 0..total {
-        if let Err(why) = cut(&card, point, survive(point)) {
+        if let Err(why) = cut(&card, machine, point, survive(point)) {
             panic!("cut at {point} of {total}, {:?}: {why}", survive(point));
         }
     }
@@ -399,46 +452,136 @@ fn sweep(survive: impl Fn(u64) -> Survive) {
 
 #[test]
 fn a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed() {
-    sweep(|_| Survive::None);
+    sweep(QEMU, |_| Survive::None);
 }
 
 #[test]
 fn a_cut_at_any_point_with_every_held_write_kept_keeps_what_was_flushed() {
-    sweep(|_| Survive::All);
+    sweep(QEMU, |_| Survive::All);
 }
 
 #[test]
 fn a_cut_at_any_point_with_the_last_writes_lost_keeps_what_was_flushed() {
-    sweep(|point| Survive::AllButLast(1 + point as usize % 7));
+    sweep(QEMU, |point| Survive::AllButLast(1 + point as usize % 7));
 }
 
 #[test]
 fn a_cut_at_any_point_with_writes_lost_in_any_order_keeps_what_was_flushed() {
-    sweep(|point| Survive::Random(point * 2 + 1));
+    sweep(QEMU, |point| Survive::Random(point * 2 + 1));
 }
 
 #[test]
 fn a_cut_at_any_point_with_writes_lost_in_another_order_keeps_what_was_flushed() {
-    sweep(|point| Survive::Random(point * 977 + 12345));
+    sweep(QEMU, |point| Survive::Random(point * 977 + 12345));
 }
 
-/// A card that lies: it answers a FLUSH and loses what it held anyway. Nothing is promised but
-/// that the volume either mounts and reads, or says no.
 #[test]
-fn a_card_that_loses_flushed_writes_stops_nothing_with_a_panic() {
-    let card = made();
-    let total = points(&card);
-    for point in (0..total).step_by(5) {
-        let model = fresh(&card, true);
+fn a_cut_at_any_point_on_the_settings_of_the_board_keeps_what_was_flushed() {
+    sweep(BOARD, |point| Survive::Random(point * 31 + 7));
+}
+
+/// The five ways to lose held writes, one for each point in turn.
+fn kind(point: u64) -> Survive {
+    match point % 5 {
+        0 => Survive::None,
+        1 => Survive::All,
+        2 => Survive::AllButLast(1 + (point / 5) as usize % 7),
+        3 => Survive::Random(point * 2 + 1),
+        _ => Survive::Random(point * 977 + 12345),
+    }
+}
+
+/// Opens the volume of the card, as the data service does with its disk.
+fn open<'s, 'm>(
+    model: &'m Model,
+    state: &'s mut Storage,
+) -> Result<(Fs<'s, Window<Disk<'m>>>, Did), Refusal> {
+    volume::open(Disk::new(model, QEMU, SECTORS_OPEN), state, 7).map(|(fs, did, _)| (fs, did))
+}
+
+/// A blank partition, a cut at any point of its first open: the next open makes a volume or
+/// mounts one, never refuses the disk, and keeps a file written and synced then.
+#[test]
+fn a_cut_at_any_point_of_the_first_open_leaves_a_disk_that_opens() {
+    let card = blank(SECTORS_OPEN);
+    let total = {
+        let model = fresh(&card, QEMU, true);
         let mut state = Storage::boxed();
-        let mut fs = Fs::new(Disk::new(&model), &mut state).expect("a volume");
-        fs.mount().expect("the volume made");
+        let disk = Disk::new(&model, QEMU, SECTORS_OPEN);
+        let before = model.points();
+        let (mut fs, did, _) = volume::open(disk, &mut state, 7).expect("opened");
+        assert_eq!(did, Did::Partitioned);
+        fs.device().flush().expect("flushed");
+        model.points() - before
+    };
+    assert!(total > 1000, "{total} points");
+    let data = bytes(1);
+    for point in 0..total {
+        let survive = kind(point);
+        let fail = |why: String| -> ! { panic!("cut at {point} of {total}, {survive:?}: {why}") };
+        let model = fresh(&card, QEMU, true);
+        let mut state = Storage::boxed();
+        let disk = Disk::new(&model, QEMU, SECTORS_OPEN);
+        model.cut_at(point);
+        if let Ok((mut fs, _, _)) = volume::open(disk, &mut state, 7) {
+            let _ = fs.device().flush();
+        }
+        assert!(model.is_cut(), "the cut at {point} never came");
+        let second = fresh(&model.survivors(survive), QEMU, false);
+        let mut state = Storage::boxed();
+        let (mut fs, _) = match open(&second, &mut state) {
+            Ok(opened) => opened,
+            Err(why) => fail(format!("the second open: {why:?}")),
+        };
+        let file = fs
+            .open(b"/kept", Open::WRITE.with(Open::CREATE))
+            .expect("made");
+        assert_eq!(fs.write(file, &data).expect("written"), BYTES);
+        fs.sync(file).expect("synced");
+        fs.close(file).expect("closed");
+        let third = fresh(&second.survivors(Survive::All), QEMU, false);
+        let mut state = Storage::boxed();
+        let (mut fs, _) = match open(&third, &mut state) {
+            Ok(opened) => opened,
+            Err(why) => fail(format!("the third open: {why:?}")),
+        };
+        let file = fs.open(b"/kept", Open::READ).expect("the file");
+        let mut found = vec![0; BYTES];
+        assert_eq!(fs.read(file, &mut found).expect("read"), BYTES);
+        if found != data {
+            fail("the file differs".into());
+        }
+    }
+}
+
+/// A card that lies: it answers a FLUSH and loses what it held anyway. The open of the next
+/// start mounts the volume or says that it is damaged, and never makes a new one over it.
+#[test]
+fn a_card_that_loses_flushed_writes_never_gets_the_volume_made_again() {
+    let made = {
+        let model = fresh(&blank(SECTORS_OPEN), QEMU, false);
+        let mut state = Storage::boxed();
+        let (mut fs, _) = open(&model, &mut state).expect("opened");
+        fs.device().flush().expect("flushed");
+        model.survivors(Survive::All)
+    };
+    let total = {
+        let model = fresh(&made, QEMU, true);
+        let mut state = Storage::boxed();
+        let (mut fs, _) = open(&model, &mut state).expect("opened");
+        let before = model.points();
+        run(&mut fs);
+        model.points() - before
+    };
+    for point in (0..total).step_by(5) {
+        let model = fresh(&made, QEMU, true);
+        let mut state = Storage::boxed();
+        let (mut fs, _) = open(&model, &mut state).expect("opened");
         model.cut_at(point);
         run(&mut fs);
-        fs.into_device();
         // Of everything written since the volume was made, a part.
         let held = model.survivors(Survive::All);
-        let mut left = card.clone();
+        let mut left = made.clone();
         let mut seed = point + 1;
         for (block, data) in held {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -446,11 +589,17 @@ fn a_card_that_loses_flushed_writes_stops_nothing_with_a_panic() {
                 left.insert(block, data);
             }
         }
-        let again = fresh(&left, false);
+        let again = fresh(&left, QEMU, false);
         let mut state = Storage::boxed();
-        let mut fs = Fs::new(Disk::new(&again), &mut state).expect("a volume");
-        if fs.mount().is_ok() {
-            let _ = read_tree(&mut fs);
+        match open(&again, &mut state) {
+            Ok((mut fs, did)) => {
+                assert!(
+                    !matches!(did, Did::Partitioned | Did::Formatted),
+                    "cut at {point}: the volume was made again: {did:?}"
+                );
+                let _ = read_tree(&mut fs);
+            }
+            Err(why) => assert_eq!(why, Refusal::Damaged, "cut at {point}"),
         }
     }
 }
