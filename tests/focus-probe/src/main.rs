@@ -745,13 +745,15 @@ impl Probe<'_> {
         self.post(&window, 0, &[]).map_err(say("POST"))?;
         self.watch(&window, |e| Ok(e.kind == FOCUS_IN))?;
         rt::println!("focus-probe: h holds the focus");
-        self.watch(&window, |e| {
-            Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 1))
-        })?;
+        self.watch(
+            &window,
+            |e| Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 1)),
+        )?;
         rt::println!("focus-probe: h key down");
-        self.watch(&window, |e| {
-            Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 0))
-        })?;
+        self.watch(
+            &window,
+            |e| Ok((e.kind, e.code, e.value) == (KEY, KEY_A, 0)),
+        )?;
         rt::println!("focus-probe: h key up");
         Ok(())
     }

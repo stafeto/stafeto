@@ -178,6 +178,8 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/compositor/", GRAPHICS),
     ("services/virtio-gpu/", GRAPHICS),
     ("services/virtio-input/", GRAPHICS),
+    ("services/usb-input/", GRAPHICS),
+    ("tests/usb-input-probe/", GRAPHICS),
     ("proto/comp/", GRAPHICS),
     ("proto/gpu/", GRAPHICS),
     ("proto/input/", GRAPHICS),

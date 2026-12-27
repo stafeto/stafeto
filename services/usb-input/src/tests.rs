@@ -45,7 +45,11 @@ fn a_key_held_by_two_keyboards_is_pressed_and_released_once() {
     inputs.report(&mut focus, 1, 3, 0, &keys(&[A]));
     assert_eq!(read(&mut focus, label), [down(30)]);
     inputs.report(&mut focus, 0, 0, 0, &keys(&[]));
-    assert_eq!(read(&mut focus, label), [], "released with a keyboard holding it");
+    assert_eq!(
+        read(&mut focus, label),
+        [],
+        "released with a keyboard holding it"
+    );
     inputs.report(&mut focus, 1, 3, 0, &keys(&[]));
     assert_eq!(read(&mut focus, label), [up(30)]);
 }
@@ -72,7 +76,11 @@ fn a_report_of_a_device_that_never_attached_or_left_says_nothing() {
     inputs.attached(0, 0, 0, Boot::Keyboard);
     inputs.detached(&mut focus, 0, 0);
     assert!(!inputs.report(&mut focus, 0, 0, 0, &keys(&[A])));
-    for (c, d, i) in [(CONTROLLERS, 0, 0), (0, DEVICES as u8, 0), (0, 0, INTERFACES as u8)] {
+    for (c, d, i) in [
+        (CONTROLLERS, 0, 0),
+        (0, DEVICES as u8, 0),
+        (0, 0, INTERFACES as u8),
+    ] {
         inputs.attached(c, d, i, Boot::Keyboard);
         assert!(!inputs.report(&mut focus, c, d, i, &keys(&[A])));
     }
@@ -152,7 +160,10 @@ fn a_port_says_one_thing_once_a_minute() {
     assert_eq!(limit.pass(0, 1, Kind::Muted, 2000), Some(0));
     assert_eq!(limit.pass(1, 1, Kind::OverCurrent, 2000), Some(0));
     assert_eq!(limit.pass(0, 2, Kind::OverCurrent, 2000), Some(0));
-    assert_eq!(limit.pass(0, 1, Kind::OverCurrent, 1000 + QUIET_MS), Some(5));
+    assert_eq!(
+        limit.pass(0, 1, Kind::OverCurrent, 1000 + QUIET_MS),
+        Some(5)
+    );
 }
 
 #[test]

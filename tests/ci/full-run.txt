@@ -431,6 +431,8 @@ lane 2: frame-probe
 lane 0: focus-probe
 lane 2: lvgl-probe
 lane 0: input-probe
+lane 0: usb-input-probe
+lane 0: usb-input-breaks
 lane 1: net-probe
 lane 0: net-curl
 lane 0: net-curl break-udp-close

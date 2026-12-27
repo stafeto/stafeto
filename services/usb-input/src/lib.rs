@@ -35,7 +35,11 @@ pub struct Plan {
 impl Plan {
     pub fn read(own: &[u8]) -> Option<Plan> {
         let (dma, rest) = own.split_first_chunk::<8>()?;
-        let mut words = rest.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w));
+        let mut words = rest
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w));
         let count = words.next()? as usize;
         let caplength = words.next()?;
         let mut registers = [0; CONTROLLERS];
@@ -177,9 +181,14 @@ impl Inputs {
     }
 
     fn merge(&mut self) {
-        self.merged
-            .0
-            .merge(self.parts.iter().flatten().flatten().flatten().map(|p| &p.held));
+        self.merged.0.merge(
+            self.parts
+                .iter()
+                .flatten()
+                .flatten()
+                .flatten()
+                .map(|p| &p.held),
+        );
     }
 
     /// What the ring had no room for, and a new holder: after GRANT and after

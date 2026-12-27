@@ -155,6 +155,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
+| `usb-input` | 0 | 490560 | - | - | no deadline | 0 | - | - | 622560 |
 | `wgd-data` | 0 | 1950560 | - | - | no deadline | 0 | - | - | 2313560 |
 | `wgd-shake` | 0 | 17250560 | - | - | no deadline | 0 | - | - | 26897560 |
 

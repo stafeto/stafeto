@@ -15,8 +15,7 @@
 //! not answer leaves the other stopped, and its memory stays with init.
 
 use super::{
-    At, Binding, Budget, Confirm, Dma, Gate, Kind, Record, Restart, Window, Write, comp,
-    ramfs,
+    At, Binding, Budget, Confirm, Dma, Gate, Kind, Record, Restart, Window, Write, comp, ramfs,
 };
 use crate::PAGE;
 use crate::watch::Watch;
@@ -95,7 +94,10 @@ const fn off(controller: usize) -> Write {
     place(config(controller) + COMMAND, 0, 0xFFFF)
 }
 
-#[cfg(not(any(feature = "break-usb-no-stop", feature = "break-usb-second-not-stopped")))]
+#[cfg(not(any(
+    feature = "break-usb-no-stop",
+    feature = "break-usb-second-not-stopped"
+)))]
 static RELEASE: [Write; 4] = [halt(0), halt(1), off(0), off(1)];
 #[cfg(feature = "break-usb-no-stop")]
 static RELEASE: [Write; 0] = [];
@@ -222,3 +224,76 @@ const HOLDER: Record = Record {
 
 /// The image in which the compositor releases the keys of a service that ended.
 pub const COMPOSITOR_TABLE: &[Record] = &[comp::DISPLAY, USB_INPUT, COMPOSITOR, HOLDER];
+
+#[cfg(all(
+    test,
+    not(any(
+        feature = "break-usb-no-stop",
+        feature = "break-usb-second-not-stopped"
+    ))
+))]
+mod tests {
+    use super::*;
+
+    /// Two controllers behind the windows of the record.
+    struct Model {
+        command: [u32; 2],
+        usbcmd: [u32; 2],
+        /// Whether the controller halts when its `RUN` is cleared.
+        halts: [bool; 2],
+    }
+
+    impl Model {
+        fn running() -> Model {
+            Model {
+                command: [COMMAND_WORD; 2],
+                usbcmd: [RUN; 2],
+                halts: [true; 2],
+            }
+        }
+    }
+
+    impl crate::device::Regs for Model {
+        fn write(&mut self, _: &Record, q: &Write) -> bool {
+            for c in 0..2 {
+                if q.window == "ecam" && q.offset == config(c) + COMMAND {
+                    self.command[c] = q.value;
+                    return true;
+                }
+                if q.window == "usb" && q.offset == c as u64 * PART + USBCMD {
+                    self.usbcmd[c] = q.value;
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn confirmed(&mut self, _: &Record, at: Confirm) -> bool {
+            let c = usize::from(at.offset >= PART);
+            self.usbcmd[c] & RUN == 0 && self.halts[c]
+        }
+
+        fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
+            let c = usize::from(g.offset >= config(1));
+            self.command[c] & g.bits != 0
+        }
+    }
+
+    #[test]
+    fn a_stop_halts_both_controllers_and_takes_their_bus_mastering() {
+        let mut model = Model::running();
+        assert!(crate::device::stop(&USB_INPUT, &mut model));
+        assert_eq!(model.usbcmd, [0, 0]);
+        assert_eq!(model.command, [0, 0]);
+    }
+
+    #[test]
+    fn a_controller_that_does_not_halt_leaves_the_other_stopped() {
+        let mut model = Model::running();
+        model.halts[0] = false;
+        // Not confirmed: init keeps the DMA object.
+        assert!(!crate::device::stop(&USB_INPUT, &mut model));
+        assert_eq!(model.usbcmd, [0, 0]);
+        assert_eq!(model.command, [0, 0]);
+    }
+}

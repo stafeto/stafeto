@@ -16728,6 +16728,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The input service on virtio-input: keys from the monitor reach
         // the focus, then its steps under -icount.
         job("input-probe", || input_probe::probe(&qemu::VIRT)),
+        // The input service on two qemu-xhci controllers: hot plug, hubs,
+        // the ends of the service, then its steps under -icount and the
+        // breaks of the probe.
+        job("usb-input-probe", usb_input_probe::probe),
+        job("usb-input-breaks", usb_input_probe::breaks),
         // The network service on virtio-net and QEMU's user network: the
         // address by DHCP and by file, 300 pings of the gateway, a restart,
         // then its steps under -icount. A boot named `net-` runs in the
@@ -17148,6 +17153,8 @@ fn host_tests() -> Result<(), String> {
         "usb",
         "--package",
         "xhci",
+        "--package",
+        "usb-input",
         "--package",
         "traced",
         "--package",
@@ -21102,6 +21109,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "focus-probe",
     "virtio-input",
     "input-probe",
+    "usb-input",
+    "usb-input-probe",
     "netd",
     "net-probe",
     "pci-walk",
@@ -21206,6 +21215,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "comp-probe/quick",
     "focus-probe/quick",
     "virtio-input/steps",
+    "usb-input/crash",
+    "usb-input/steps",
     "input-probe/quick",
     "netd/probe",
     "netd/break-udp-close-drop",
@@ -21370,6 +21381,8 @@ fn ci_lints() -> Result<(), String> {
         "usb",
         "--package",
         "xhci",
+        "--package",
+        "usb-input",
         "--package",
         "pbw",
         "--package",

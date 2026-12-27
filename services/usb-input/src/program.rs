@@ -86,13 +86,13 @@ impl Hw for Bus {
 
     fn mem_read(&self, at: u32) -> u32 {
         // SAFETY: `at` is a word of the controller's part of the object, which
-        // stays mapped; the controller writes it, so the read is volatile.
-        unsafe { ((self.memory + at as usize) as *const u32).read_volatile() }
+        // stays mapped; the controller writes it, so each access is one `ldr`.
+        unsafe { mmio::read32(self.memory + at as usize) }
     }
 
     fn mem_write(&mut self, at: u32, value: u32) {
         // SAFETY: as in `mem_read`.
-        unsafe { ((self.memory + at as usize) as *mut u32).write_volatile(value) }
+        unsafe { mmio::write32(self.memory + at as usize, value) }
     }
 
     /// Sixteen bytes a store: a ring or a context is a page or half of one,
@@ -111,7 +111,7 @@ impl Hw for Bus {
         }
         while address < end {
             // SAFETY: as above, for a word.
-            unsafe { (address as *mut u32).write_volatile(0) };
+            unsafe { mmio::write32(address, 0) };
             address += 4;
         }
     }
@@ -145,11 +145,21 @@ fn now_ms() -> u64 {
 #[derive(Clone, Copy)]
 enum What {
     Up,
-    Attached { device: u8, interface: u8, boot: Boot },
-    Gone { device: u8 },
+    Attached {
+        device: u8,
+        interface: u8,
+        boot: Boot,
+    },
+    Gone {
+        device: u8,
+    },
     Note(Note),
     /// A line a port may bring about again and again (`Limit`).
-    Port { port: u8, kind: Kind, held: u32 },
+    Port {
+        port: u8,
+        kind: Kind,
+        held: u32,
+    },
 }
 
 /// The lines that wait, oldest first.
@@ -301,10 +311,7 @@ impl Sink for Heard<'_> {
 
 impl Heard<'_> {
     fn limited(&mut self, port: u8, kind: Kind) {
-        if let Some(held) = self
-            .limit
-            .pass(self.controller as u8, port, kind, self.now)
-        {
+        if let Some(held) = self.limit.pass(self.controller as u8, port, kind, self.now) {
             self.lines
                 .push(self.controller, What::Port { port, kind, held });
         }

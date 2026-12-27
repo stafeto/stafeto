@@ -140,7 +140,10 @@ fn command(
         // Behind a hub the disk is at full speed: by itself QEMU puts it on a
         // SuperSpeed port, which the service leaves alone.
         device(&mut cmd, "usb-hub,bus=c1.0,port=2,id=base");
-        device(&mut cmd, "usb-storage,bus=c1.0,port=2.1,drive=stick,id=storage");
+        device(
+            &mut cmd,
+            "usb-storage,bus=c1.0,port=2.1,drive=stick,id=storage",
+        );
     }
     cmd
 }
@@ -192,10 +195,16 @@ impl Rig {
 
     /// What a line says about the events and the run.
     fn note(&mut self, line: &str, what: &str) -> Result<(), String> {
-        if ["usb-input-probe: failed", "no interrupt, polling", "given up", "DMA memory written",
-            "did not stop", "focus-probe: failed"]
-            .iter()
-            .any(|bad| line.contains(bad))
+        if [
+            "usb-input-probe: failed",
+            "no interrupt, polling",
+            "given up",
+            "DMA memory written",
+            "did not stop",
+            "focus-probe: failed",
+        ]
+        .iter()
+        .any(|bad| line.contains(bad))
         {
             return Err(format!("the run said {line:?} while waiting for {what}"));
         }
@@ -225,7 +234,9 @@ impl Rig {
         let end = Instant::now() + time;
         while Instant::now() < end {
             // Silence is no error here.
-            if let Ok(line) = self.run.expect_line("any line", |_| true, Duration::from_millis(100))
+            if let Ok(line) = self
+                .run
+                .expect_line("any line", |_| true, Duration::from_millis(100))
             {
                 self.note(&line, "the rest")?;
             }
@@ -432,9 +443,7 @@ const PLUGS: usize = 100;
 fn plugs(rig: &mut Rig) -> Result<(), String> {
     rig.plug("usb-hub,bus=c1.0,port=3,id=farm")?;
     std::thread::sleep(Duration::from_millis(500));
-    let places = [
-        "4", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8",
-    ];
+    let places = ["4", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8"];
     for n in 0..PLUGS {
         // A port at the hub's row is used once in nine plugs.
         let port = places[n % places.len()];
@@ -490,7 +499,11 @@ fn kill(rig: &mut Rig) -> Result<(), String> {
     rig.event(1, code("a"), 1)?;
     rig.input(r#"{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"f12"}}},{"type":"key","data":{"down":false,"key":{"type":"qcode","data":"f12"}}}"#)?;
     rig.until("usb-input: crashing on F12")?;
-    let end = Instant::now() + Duration::from_millis(450);
+    // The dead instance left one transfer at the mouse and none at the
+    // keyboard: the first move completes it, and a controller that still
+    // runs writes the report. The move comes well inside init's watch.
+    std::thread::sleep(Duration::from_millis(500));
+    let end = Instant::now() + Duration::from_millis(200);
     while Instant::now() < end {
         rig.tap("b")?;
         rig.input(r#"{"type":"rel","data":{"axis":"x","value":1}}"#)?;
@@ -519,29 +532,38 @@ macro_rules! image {
     };
 }
 
-const PROGRAMS: [ImageProgram; 3] = image!(&["table-usb-input", "dma-watch"], &["crash"]);
+const PROGRAMS: [ImageProgram; 3] = image!(&["table-usb-input", "dma-watch-long"], &["crash"]);
 /// The image of the run under -icount: the service counts its steps.
 const STEPS_PROGRAMS: [ImageProgram; 3] = image!(&["table-usb-input"], &["steps"]);
 const NO_STOP: [ImageProgram; 3] = image!(
-    &["table-usb-input", "dma-watch", "break-usb-no-stop"],
+    &["table-usb-input", "dma-watch-long", "break-usb-no-stop"],
     &["crash"]
 );
 const SECOND_NOT_STOPPED: [ImageProgram; 3] = image!(
-    &["table-usb-input", "dma-watch", "break-usb-second-not-stopped"],
+    &[
+        "table-usb-input",
+        "dma-watch-long",
+        "break-usb-second-not-stopped"
+    ],
     &["crash"]
 );
 const IRQ_NOT_ACKED: [ImageProgram; 3] = image!(
-    &["table-usb-input", "dma-watch"],
+    &["table-usb-input", "dma-watch-long"],
     &["crash", "break-usb-irq-not-acked"]
 );
 const NO_TIMER: [ImageProgram; 3] = image!(
-    &["table-usb-input", "dma-watch"],
+    &["table-usb-input", "dma-watch-long"],
     &["crash", "break-usb-no-timer"]
 );
 /// The image of the compositor's row.
 const COMPOSITOR_PROGRAMS: [ImageProgram; 5] = [
     ("init", "init", INIT_STACK_SIZE, &["table-usb-compositor"]),
-    ("virtio-gpu", "virtio-gpu", crate::gpu_probe::GPU_STACK_SIZE, &[]),
+    (
+        "virtio-gpu",
+        "virtio-gpu",
+        crate::gpu_probe::GPU_STACK_SIZE,
+        &[],
+    ),
     ("usb-input", "usb-input", SERVICE_STACK, &["crash"]),
     ("compositor", "compositor", comp_probe::COMP_STACK_SIZE, &[]),
     ("focus-probe", "focus-probe", CHILD_STACK_SIZE, &[]),
@@ -633,7 +655,14 @@ fn absent(kernel: &Path) -> Result<(), String> {
     // The probe's line is the proof that the system runs: it is no failure here.
     let outcome = rig.run.stop();
     match result {
-        Err(e) if !outcome.lines.iter().any(|l| l.contains("no service gave the focus")) => Err(e),
+        Err(e)
+            if !outcome
+                .lines
+                .iter()
+                .any(|l| l.contains("no service gave the focus")) =>
+        {
+            Err(e)
+        }
         _ => Ok(()),
     }
 }
@@ -726,9 +755,18 @@ pub fn probe() -> Result<(), String> {
 /// A break of the image and the words the probe must say about it.
 const BREAKS: [(Broken, &str); 4] = [
     (Broken::Init("break-usb-no-stop"), "DMA memory written"),
-    (Broken::Init("break-usb-second-not-stopped"), "DMA memory written"),
-    (Broken::Service("break-usb-irq-not-acked"), "no interrupt, polling"),
-    (Broken::Service("break-usb-no-timer"), "usb-input: controller 0 up"),
+    (
+        Broken::Init("break-usb-second-not-stopped"),
+        "DMA memory written",
+    ),
+    (
+        Broken::Service("break-usb-irq-not-acked"),
+        "no interrupt, polling",
+    ),
+    (
+        Broken::Service("break-usb-no-timer"),
+        "usb-input: controller 0 up",
+    ),
 ];
 
 /// `cargo xtask usb-input-breaks`: each break fails the probe with its words.

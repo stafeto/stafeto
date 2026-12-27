@@ -491,6 +491,21 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 70] = [
     ),
 ];
 
+/// The breaks of the input service over USB, run with those of the focus:
+/// (feature, test, words of its failure).
+pub(crate) const USB_INPUT_BREAKS: [(&str, &str, &str); 2] = [
+    (
+        "break-usb-gone-kept",
+        "tests::a_device_that_leaves_releases_what_it_held",
+        "the key of the keyboard that left stayed down",
+    ),
+    (
+        "break-usb-note-unlimited",
+        "tests::a_port_says_one_thing_once_a_minute",
+        "a port that stays over current filled the console",
+    ),
+];
+
 pub(crate) fn input_focus_breaks() -> Result<(), String> {
     for package in ["input-focus", "compositor"] {
         let mut ok = cargo();
@@ -499,6 +514,14 @@ pub(crate) fn input_focus_breaks() -> Result<(), String> {
     }
     for (package, feature, test, words) in INPUT_FOCUS_BREAKS {
         let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("input-focus-breaks: {feature} is caught by {test}");
+    }
+    let mut ok = cargo();
+    ok.args(["test", "--package", "usb-input", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in USB_INPUT_BREAKS {
+        let args = ["-p", "usb-input", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
         println!("input-focus-breaks: {feature} is caught by {test}");
     }
