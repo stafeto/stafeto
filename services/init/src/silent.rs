@@ -10,15 +10,18 @@
 //!
 //! The place of the thread (`object_info` THREAD_PLACE: its CPU, what the CPU does, whether a wake
 //! command stands for it) is read at the nudge and at the silence, and the line tells both in
-//! words, with a verdict that a wake-up is lost only by the rule of `judge`. What a blocked thread
+//! words, with a verdict that a wake-up is lost only by the rule of `judge`. The timers of the
+//! thread's CPU (`object_info` CPU_TIMERS) are read at the nudge and at the silence too, and
+//! `firing` tells from them whether the timer of the service's heartbeat waits, was not armed or
+//! is missing. What a blocked thread
 //! waits on the kernel does not give init: the state says whether it waits for a request to be
 //! taken or for a reply, and names no one.
 //!
 //! This module only renders values; `serve.rs` reads them and prints.
 
 use abi::{
-    BUDGET_FREE, BUDGET_FULL, BUDGET_GONE, PLACE_BELL, PLACE_IDLE, PLACE_POLLING, PlaceState,
-    ThreadPlace, ThreadState,
+    BUDGET_FREE, BUDGET_FULL, BUDGET_GONE, CpuTimers, PLACE_BELL, PLACE_IDLE, PLACE_POLLING,
+    PlaceState, ThreadPlace, ThreadState,
 };
 use core::fmt;
 
@@ -98,6 +101,8 @@ pub struct Nudged {
     /// Where the service's thread stood then (`object_info` THREAD_PLACE), None when init could
     /// not read it.
     pub place: Option<PlaceReading>,
+    /// The timers of that thread's CPU then, None when init could not read them.
+    pub timers: Option<TimersReading>,
 }
 
 impl Nudged {
@@ -142,6 +147,8 @@ pub struct Diag<'a> {
     pub nudged: Option<Nudged>,
     /// Where the service's thread stands, read at the nudge and at the silence.
     pub place: Option<PlaceLook>,
+    /// The timers of the thread's CPU at the silence.
+    pub timers: Option<TimersLook>,
 }
 
 /// One reading of `object_info` THREAD_PLACE with init's counter before and after the call, in
@@ -151,6 +158,140 @@ pub struct PlaceReading {
     pub place: ThreadPlace,
     pub before: u64,
     pub after: u64,
+}
+
+/// One reading of the timers of a CPU (`object_info` CPU_TIMERS) with init's counter, in ticks,
+/// just before the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimersReading {
+    pub cpu: u64,
+    pub at: u64,
+    pub timers: CpuTimers,
+}
+
+/// What init knows of a silent service's heartbeat, to judge the timers of its CPU by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beat {
+    /// The level of the heartbeat's timer: the service's base level.
+    pub level: u8,
+    /// The level of the last thread the service's CPU let go to EL0.
+    pub cpu_level: u64,
+    /// The time by which the next heartbeat's timer expires, in ticks: a period after the
+    /// last heartbeat, or after REGISTER with none. None when init knows neither.
+    pub due: Option<u64>,
+    /// The service's thread waits in receive with nothing queued in its channel: no expiry
+    /// has reached it.
+    pub waits: bool,
+}
+
+/// What the timers of the CPU say of the service's heartbeat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Firing {
+    /// The expiry is known to the kernel and waits: the service's level is pending, or a
+    /// deadline passed while the CPU works above that level.
+    Waits,
+    /// A deadline passed and the CPU's timer is off or armed for a later time.
+    NotArmed,
+    /// The heartbeat is due, none reached the service, and no timer of the CPU stands at or
+    /// before the time it was due.
+    NoEntry,
+    /// The timers show nothing amiss.
+    InOrder,
+    /// The two readings disagree, or a deadline is just passing.
+    Unclear,
+}
+
+fn firing_of(r: &TimersReading, beat: &Beat) -> Firing {
+    let t = &r.timers;
+    if t.pending & (1 << (beat.level & 63)) != 0 {
+        return Firing::Waits;
+    }
+    if t.nearest != 0 && t.nearest <= r.at {
+        return if beat.cpu_level > u64::from(beat.level) {
+            Firing::Waits
+        } else if t.armed == 0 || t.armed > t.nearest {
+            Firing::NotArmed
+        } else {
+            Firing::Unclear
+        };
+    }
+    match beat.due {
+        Some(due) if beat.waits && due <= r.at && (t.nearest == 0 || t.nearest > due) => {
+            Firing::NoEntry
+        }
+        _ => Firing::InOrder,
+    }
+}
+
+/// The verdict of two readings taken one after the other: what both say, else `Unclear`.
+pub fn firing(first: &TimersReading, second: &TimersReading, beat: &Beat) -> Firing {
+    let (a, b) = (firing_of(first, beat), firing_of(second, beat));
+    if a == b { a } else { Firing::Unclear }
+}
+
+impl fmt::Display for Firing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Firing::Waits => "firing waits",
+            Firing::NotArmed => "not armed",
+            Firing::NoEntry => "no entry",
+            Firing::InOrder => "in order",
+            Firing::Unclear => "unclear",
+        })
+    }
+}
+
+/// The timers of the silent service's CPU as the line tells them.
+#[derive(Clone, Copy)]
+pub struct TimersLook {
+    /// Read at the silence, one after the other.
+    pub first: TimersReading,
+    pub second: TimersReading,
+    pub beat: Beat,
+    /// Counter ticks to microseconds.
+    pub to_us: fn(u64) -> u64,
+}
+
+/// The words of one reading: `cpu C, pending 0xM, nearest <when>, armed <when>, cleanup top L
+/// of Q items`.
+struct Timers<'a>(&'a TimersReading, fn(u64) -> u64);
+
+/// A deadline against the reading's clock.
+struct Due {
+    deadline: u64,
+    at: u64,
+    to_us: fn(u64) -> u64,
+}
+
+impl fmt::Display for Due {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.deadline {
+            0 => f.write_str("none"),
+            d if d > self.at => write!(f, "in {}", Ms((self.to_us)(d - self.at))),
+            d => write!(f, "passed {} ago", Ms((self.to_us)(self.at - d))),
+        }
+    }
+}
+
+impl fmt::Display for Timers<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Timers(r, to_us) = *self;
+        let due = |deadline| Due {
+            deadline,
+            at: r.at,
+            to_us,
+        };
+        write!(
+            f,
+            "cpu {}, pending {:#x}, nearest {}, armed {}, cleanup top {} of {}",
+            r.cpu,
+            r.timers.pending,
+            due(r.timers.nearest),
+            due(r.timers.armed),
+            r.timers.cleanup_top,
+            r.timers.cleanup_len
+        )
+    }
 }
 
 /// The least time between the two readings that may call a wake-up lost, in microseconds
@@ -401,6 +542,17 @@ impl fmt::Display for Diag<'_> {
         }
         if let Some(place) = &self.place {
             write!(f, "{place}")?;
+        }
+        if let Some(look) = &self.timers {
+            if let Some(then) = self.nudged.and_then(|n| n.timers) {
+                write!(f, "; timers at the nudge: {}", Timers(&then, look.to_us))?;
+            }
+            write!(
+                f,
+                "; timers now: {}; timer verdict: {}",
+                Timers(&look.second, look.to_us),
+                firing(&look.first, &look.second, &look.beat)
+            )?;
         }
         for (n, c) in self.cpus.iter().enumerate() {
             write!(f, "; cpu {n} slept {} of {}", Ms(c.idle_us), Ms(c.since_us))?;
@@ -689,6 +841,7 @@ mod tests {
                 cpus: &cpus,
                 nudged: None,
                 place: None,
+                timers: None,
             }),
         };
         let line = look.to_string();
@@ -715,6 +868,7 @@ mod tests {
             cpus: &[],
             nudged: None,
             place: None,
+            timers: None,
         };
         assert_eq!(
             diag.to_string(),
@@ -742,6 +896,7 @@ mod tests {
         then[0] = at(2_000_000, 88_000);
         then[1] = at(1_950_000, 190_000);
         let nudged = Nudged {
+            timers: None,
             at_us: 2_133_940,
             up: 2,
             cpus: then,
@@ -761,6 +916,7 @@ mod tests {
             "a counter that reads lower saturates at 0"
         );
         let diag = Diag {
+            timers: None,
             registered_us: None,
             connect_answered_us: None,
             held_us: None,
@@ -1003,6 +1159,7 @@ mod tests {
     #[test]
     fn the_place_is_one_clause_of_the_line_of_a_silent_service() {
         let diag = Diag {
+            timers: None,
             registered_us: None,
             connect_answered_us: None,
             held_us: None,
@@ -1022,5 +1179,115 @@ mod tests {
         let line = diag.to_string();
         assert!(line.contains("; init on cpu 0; place at the nudge: unknown"));
         assert!(!line.contains('\n'));
+    }
+
+    fn timers_at(at: u64, pending: u64, nearest: u64, armed: u64) -> TimersReading {
+        TimersReading {
+            cpu: 0,
+            at,
+            timers: CpuTimers {
+                pending,
+                nearest,
+                armed,
+                cleanup_top: 0,
+                cleanup_len: 0,
+            },
+        }
+    }
+
+    const BEAT: Beat = Beat {
+        level: 48,
+        cpu_level: 48,
+        due: Some(1_000),
+        waits: true,
+    };
+
+    fn verdict(r: TimersReading, beat: Beat) -> Firing {
+        firing(&r, &r, &beat)
+    }
+
+    #[test]
+    fn a_pending_level_and_a_passed_deadline_under_a_busy_cpu_are_a_firing_that_waits() {
+        assert_eq!(
+            verdict(timers_at(2_000, 1 << 48, 0, 0), BEAT),
+            Firing::Waits
+        );
+        let busy = Beat {
+            cpu_level: 63,
+            ..BEAT
+        };
+        assert_eq!(verdict(timers_at(2_000, 0, 900, 900), busy), Firing::Waits);
+    }
+
+    #[test]
+    fn a_passed_deadline_with_a_timer_off_or_later_is_not_armed() {
+        assert_eq!(verdict(timers_at(2_000, 0, 900, 0), BEAT), Firing::NotArmed);
+        assert_eq!(
+            verdict(timers_at(2_000, 0, 900, 5_000), BEAT),
+            Firing::NotArmed
+        );
+        assert_eq!(
+            verdict(timers_at(2_000, 0, 900, 900), BEAT),
+            Firing::Unclear
+        );
+    }
+
+    #[test]
+    fn a_beat_that_is_due_with_no_timer_before_it_has_no_entry() {
+        assert_eq!(verdict(timers_at(2_000, 0, 0, 0), BEAT), Firing::NoEntry);
+        assert_eq!(
+            verdict(timers_at(2_000, 0, 9_000, 9_000), BEAT),
+            Firing::NoEntry
+        );
+        // An expiry that reached the service, or a beat not yet due, is no lost entry.
+        let reached = Beat {
+            waits: false,
+            ..BEAT
+        };
+        assert_eq!(verdict(timers_at(2_000, 0, 0, 0), reached), Firing::InOrder);
+        assert_eq!(verdict(timers_at(500, 0, 900, 900), BEAT), Firing::InOrder);
+        let unknown = Beat { due: None, ..BEAT };
+        assert_eq!(verdict(timers_at(2_000, 0, 0, 0), unknown), Firing::InOrder);
+    }
+
+    #[test]
+    fn two_readings_that_disagree_are_unclear() {
+        let first = timers_at(2_000, 1 << 48, 0, 0);
+        let second = timers_at(2_001, 0, 9_000, 9_000);
+        assert_eq!(firing(&first, &second, &BEAT), Firing::Unclear);
+    }
+
+    #[test]
+    fn the_line_tells_the_timers_at_the_nudge_and_at_the_silence() {
+        let look = TimersLook {
+            first: timers_at(2_000, 0, 1_500, 0),
+            second: timers_at(2_000, 0, 1_500, 0),
+            beat: BEAT,
+            to_us: |ticks| ticks,
+        };
+        let diag = Diag {
+            registered_us: None,
+            connect_answered_us: None,
+            held_us: None,
+            refused: 0,
+            last_beat_us: None,
+            channel: None,
+            init_cpu: None,
+            cpus: &[],
+            nudged: Some(Nudged {
+                at_us: 1_000,
+                up: 0,
+                cpus: [CpuSleep::default(); DIAG_CPUS],
+                place: None,
+                timers: Some(timers_at(1_000, 0, 1_500, 1_500)),
+            }),
+            place: None,
+            timers: Some(look),
+        };
+        assert!(diag.to_string().ends_with(
+            "; timers at the nudge: cpu 0, pending 0x0, nearest in 0.500 ms, armed in 0.500 ms, \
+             cleanup top 0 of 0; timers now: cpu 0, pending 0x0, nearest passed 0.500 ms ago, \
+             armed none, cleanup top 0 of 0; timer verdict: not armed"
+        ));
     }
 }

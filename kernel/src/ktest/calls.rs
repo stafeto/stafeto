@@ -922,6 +922,46 @@ pub fn object_info_cpu_reads_the_time_of_a_cpu(_: &Boot) -> Result<(), &'static 
     })
 }
 
+/// object_info CPU_TIMERS (abi::INFO_CPU_TIMERS) needs no handle: it gives the
+/// nearest deadline of the CPU's timers, the deadline its timer is armed for,
+/// the pending levels and the cleanup queue; a CPU past those up and a handle
+/// in x0 are INVALID_ARGS.
+pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::ObjectInfo.number();
+        let here = arch::cpu::this().index() as u64;
+        let ch = owned_channel(c.process)?;
+        let t = timers::create(c.process, ch, 0, 10).map_err(|_| "no timer")?;
+        let at = timer::now() + 1_000_000_000;
+        let armed = timers::set(t, at, CAUSE);
+        let h = process::insert_handle(c.process, Object::Timer(t), OWNER_RIGHTS);
+        // SAFETY: the reference `create` handed out goes; the handle, if it
+        // went in, holds the timer.
+        unsafe { timers::release(t, CAUSE) };
+        armed.map_err(|_| "a timer was not armed")?;
+        h.map_err(|_| "a handle did not go in")?;
+        cleanup::drain();
+        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 0 && got.cleanup_top == 0 && got.cleanup_len == 0,
+            "a queue that was drained is not empty",
+        )?;
+        check(got.nearest == at, "the nearest deadline is not the timer's")?;
+        check(
+            got.armed == sched::view().armed.unwrap_or(0),
+            "the armed deadline is not the scheduler's",
+        )?;
+        let cpus = crate::smp::cpus() as u64;
+        c.fails(n, &[0, abi::INFO_CPU_TIMERS, cpus], Error::InvalidArgs)?;
+        c.fails(n, &[0, abi::INFO_CPU_TIMERS, u64::MAX], Error::InvalidArgs)?;
+        let own = c.created(n, &[0, abi::INFO_THREAD_SELF, 0])?;
+        c.fails(n, &[own.0, abi::INFO_CPU_TIMERS, here], Error::InvalidArgs)?;
+        c.close(own)
+    })
+}
+
 /// object_info STAMPS (abi::INFO_STAMPS) belongs to the build with the
 /// feature `stamps`: any other kernel does not know the kind and answers
 /// INVALID_ARGS whatever the handle is. The stamps build answers a handle

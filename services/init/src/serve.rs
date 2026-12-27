@@ -54,8 +54,8 @@ use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
 use init::silent::{
-    BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, PlaceLook,
-    PlaceReading, STUCK_GAP_US, ThreadLook,
+    Beat, BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, PlaceLook,
+    PlaceReading, STUCK_GAP_US, ThreadLook, TimersLook, TimersReading,
 };
 use init::stamps::{self, Kind as Stamp, Stamps};
 use init::table::{self, MAX_RECORDS, Record, Restart};
@@ -400,6 +400,14 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
         up += 1;
     }
     (cpus, up, init_cpu)
+}
+
+/// The timers of CPU `cpu` (`object_info` CPU_TIMERS) with init's counter, None when the call
+/// failed.
+fn read_timers(cpu: u64) -> Option<TimersReading> {
+    let at = time::now();
+    let timers = sys::cpu_timers(cpu).ok()?;
+    Some(TimersReading { cpu, at, timers })
 }
 
 /// The time the CPUs of the mask `cpus` have slept in all, in ns, as the kernel counts it (`object_info`
@@ -1281,6 +1289,7 @@ impl Init {
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
+        let timers = place_then.and_then(|r| read_timers(r.place.cpu));
         self.nudged = Some((
             place,
             Nudged {
@@ -1288,6 +1297,7 @@ impl Init {
                 up,
                 cpus,
                 place: place_then,
+                timers,
             },
         ));
     }
@@ -2254,6 +2264,7 @@ impl Init {
             ([CpuSleep::default(); DIAG_CPUS], 0, None)
         };
         let nudged = self.nudged.filter(|(p, _)| *p == place).map(|(_, n)| n);
+        let second = diag.then(|| self.read_place(place)).flatten();
         let diag = diag.then(|| {
             let (refused, last) = self.entries[place]
                 .watch
@@ -2272,6 +2283,29 @@ impl Init {
                 .watch
                 .as_ref()
                 .map_or((None, None), |w| w.marks());
+            // The readings at the silence stand on their own: the note of the nudge is one
+            // place for all records, and another service's first miss may have taken it.
+            let timers = second.and_then(|r| {
+                let first = read_timers(r.place.cpu)?;
+                let again = read_timers(r.place.cpu)?;
+                let period = record.watch().map(|w| w.period_ns);
+                let due = last
+                    .or_else(|| self.entries[place].watch.as_ref().and_then(|w| w.marks().0))
+                    .zip(period)
+                    .map(|(at, period)| time::ns_to_ticks(at.saturating_add(period)));
+                Some(TimersLook {
+                    first,
+                    second: again,
+                    beat: Beat {
+                        level: thread.map_or(0, |t| t.base),
+                        cpu_level: r.place.level,
+                        due,
+                        waits: thread.is_some_and(|t| t.state == ThreadState::Receiving)
+                            && channel.is_some_and(|c| c.queued == 0),
+                    },
+                    to_us: |ticks| time::ticks_to_ns(ticks) / 1000,
+                })
+            });
             Diag {
                 registered_us: registered.map(|ns| ns / 1000),
                 connect_answered_us: answered.map(|ns| ns / 1000),
@@ -2288,10 +2322,11 @@ impl Init {
                 nudged,
                 place: Some(PlaceLook {
                     first: nudged.and_then(|n| n.place),
-                    second: self.read_place(place),
+                    second,
                     min_gap_ticks: time::ns_to_ticks(STUCK_GAP_US * 1000),
                     to_us: |ticks| time::ticks_to_ns(ticks) / 1000,
                 }),
+                timers,
             }
         });
         let look = Look {

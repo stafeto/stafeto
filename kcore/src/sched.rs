@@ -1925,15 +1925,37 @@ pub trait Timer {
 /// when the deadline changes: a return to the same thread writes nothing.
 /// The kernel arms and disarms the timer through `set`; only the timer's
 /// interrupt handler turns it off directly, since the line must drop before
-/// the EOI whatever this remembers, and then starts over with `new`.
+/// the EOI whatever this remembers, and then starts over with `forget`.
 pub struct Armed {
     deadline: Option<u64>,
+    /// `deadline` again, 0 for none, for a CPU that reads it through
+    /// `word_unlocked` (object_info CPU_TIMERS).
+    word: AtomicU64,
 }
 
 impl Armed {
     /// The timer is off, as after boot.
     pub const fn new() -> Armed {
-        Armed { deadline: None }
+        Armed {
+            deadline: None,
+            word: AtomicU64::new(0),
+        }
+    }
+
+    /// The deadline as another CPU sees it, 0 while the timer is off.
+    ///
+    /// # Safety
+    /// `this` points to an `Armed` that is alive.
+    pub unsafe fn word_unlocked(this: *const Self) -> u64 {
+        // SAFETY: the caller's promise; no reference to the other field.
+        unsafe { (*this).word.load(Ordering::Relaxed) }
+    }
+
+    /// Forgets the deadline with no word to the timer: after the interrupt
+    /// handler turned it off.
+    pub fn forget(&mut self) {
+        self.deadline = None;
+        self.word.store(0, Ordering::Relaxed);
     }
 
     pub fn get(&self) -> Option<u64> {
@@ -1951,6 +1973,7 @@ impl Armed {
             None => timer.disarm(),
         }
         self.deadline = deadline;
+        self.word.store(deadline.unwrap_or(0), Ordering::Relaxed);
     }
 }
 

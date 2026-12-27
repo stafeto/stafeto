@@ -519,6 +519,18 @@ pub fn first_for_decide() -> Option<u64> {
     with_watchdog(word)
 }
 
+/// The pending levels and the nearest deadline (0 for none) of the levels of
+/// the CPU whose data `local` is, each one load with no lock (object_info
+/// CPU_TIMERS).
+pub fn unlocked(local: &crate::local::Local) -> (u64, u64) {
+    // SAFETY: the timers are a static; only atomic fields are read.
+    unsafe {
+        let levels = &raw const (*local.timers.as_ptr()).levels;
+        let nearest = deadline_of(Levels::word_unlocked(levels));
+        (Levels::pending_unlocked(levels), nearest.unwrap_or(0))
+    }
+}
+
 /// Holds `deadline` among the nearest deadlines of this CPU (`first`) until
 /// `expire` finds that it came: the end of a closed gate of LPIs
 /// (sched::lpi_arrived).
