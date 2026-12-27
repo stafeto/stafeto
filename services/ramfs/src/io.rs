@@ -10,6 +10,14 @@ use proto_fs::{BAD_FD, INVALID_ARGUMENT, IS_DIRECTORY, OFFSET_OVERFLOW, READ_ONL
 /// EFBIG. The protocol owner publishes this status with the data-operation wire.
 pub use proto_fs::FILE_TOO_LARGE;
 
+/// The answer to a write or a truncation past the room of one file of this file system
+/// (`storage::FILE_PAGES`): EFBIG with no SIGXFSZ, since no limit of the process refused it.
+pub(crate) const PAST_CAPACITY: u32 = if cfg!(feature = "break-ramfs-capacity-signal") {
+    proto_fs::FILE_SIZE_LIMIT
+} else {
+    FILE_TOO_LARGE
+};
+
 pub(crate) struct Held {
     description: Token,
     pub(crate) open: Open,
@@ -89,7 +97,7 @@ fn write_extent(offset: u64, count: usize, physical: u64, limit: u64) -> Result<
         return Err(proto_fs::FILE_SIZE_LIMIT);
     }
     if offset >= physical {
-        return Err(FILE_TOO_LARGE);
+        return Err(PAST_CAPACITY);
     }
     Ok(count.min((physical.min(limit) - offset) as usize))
 }
@@ -312,7 +320,7 @@ impl Ram<'_> {
                 } else if length > current && length > lease.held.file_size_limit {
                     Err(proto_fs::FILE_SIZE_LIMIT)
                 } else if length > lease.held.capacity {
-                    Err(FILE_TOO_LARGE)
+                    Err(PAST_CAPACITY)
                 } else {
                     Ok(())
                 }
@@ -440,7 +448,7 @@ impl Ram<'_> {
             return Err(proto_fs::FILE_SIZE_LIMIT);
         }
         if length > io_capacity(open.file) {
-            return Err(FILE_TOO_LARGE);
+            return Err(PAST_CAPACITY);
         }
         let held = self.io_retain(fds, fd)?;
         match self
@@ -484,7 +492,7 @@ impl WritePreparation {
                 return Err(proto_fs::FILE_SIZE_LIMIT);
             }
             if data.offset + self.count as u64 > held.capacity {
-                return Err(FILE_TOO_LARGE);
+                return Err(PAST_CAPACITY);
             }
             ram.storage
                 .commit_data_write(data, &self.bytes[..self.count], now)?;
@@ -556,7 +564,7 @@ impl TruncatePreparation {
             return Err(proto_fs::FILE_SIZE_LIMIT);
         }
         if self.data.length > held.capacity {
-            return Err(FILE_TOO_LARGE);
+            return Err(PAST_CAPACITY);
         }
         ram.storage.commit_data_truncate(&mut self.data, now)?;
         self.result = Some(self.data.length);

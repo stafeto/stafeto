@@ -1340,6 +1340,22 @@ static int fsize_efbig_and_sigxfsz(void) {
     return 0;
 }
 
+/* A process starts with no limit on the size of a file: the room of the volume is the bound. */
+static int file_past_8_mib(void) {
+    static unsigned char block[65536];
+    struct rlimit limit;
+    DATA_CHECK(getrlimit(RLIMIT_FSIZE, &limit) == 0);
+    DATA_CHECK(limit.rlim_cur == RLIM_INFINITY && limit.rlim_max == RLIM_INFINITY);
+    int fd = open("/data/w-large", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    for (int i = 0; i < 9 * 16; i++) DATA_CHECK(write(fd, block, sizeof block) == sizeof block);
+    struct stat st;
+    DATA_CHECK(fstat(fd, &st) == 0 && st.st_size == 9 * 1024 * 1024);
+    DATA_CHECK(close(fd) == 0);
+    DATA_CHECK(unlink("/data/w-large") == 0);
+    return 0;
+}
+
 static int refused_forms(void) {
     int fd = open("/data/w-links", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
@@ -1670,6 +1686,7 @@ static int write_run(void) {
     run_check("setuid then write", setuid_then_write);
     run_check("set-ID program writes through the descriptor", setid_program_writes_through_a_descriptor);
     run_check("fsize EFBIG and SIGXFSZ", fsize_efbig_and_sigxfsz);
+    run_check("a file of 9 MiB under the default limit", file_past_8_mib);
     run_check("link symlink lock and exec refused", refused_forms);
     run_check("scm_rights passes a data descriptor", scm_rights_of_a_data_descriptor);
     run_check("access W_OK utimensat and O_EXCL", access_w_utimensat_and_o_excl);

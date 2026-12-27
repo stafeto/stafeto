@@ -369,6 +369,8 @@ static void fsize(void) {
     int before = failures;
     struct rlimit saved;
     check("read FSIZE", getrlimit(RLIMIT_FSIZE, &saved) == 0);
+    check("FSIZE is unlimited at start",
+        saved.rlim_cur == RLIM_INFINITY && saved.rlim_max == RLIM_INFINITY);
     int file = open("/tmp/resource-fsize", O_CREAT | O_TRUNC | O_RDWR, 0600);
     if (file < 0) { check("FSIZE source", 0); return; }
     struct sigaction action = {.sa_handler = size_handler};
@@ -468,6 +470,67 @@ static void fsize(void) {
     check("restore SIGXFSZ action", sigaction(SIGXFSZ, &previous, NULL) == 0);
     close(file);
     if (failures == before) puts("posix-resources: FSIZE writes append and SIGXFSZ ok");
+}
+
+/* The room of one file of the RAM file system (ramfs `FILE_PAGES`), and of the pages one
+ * account may hold in it (`PAGE_SHARE`). */
+#define RAM_FILE_ROOM (8 * 1024 * 1024)
+
+/* Writes `path` until a write fails; the bytes that went, errno of the failure. */
+static size_t write_until_refused(const char *path, size_t at_most) {
+    static char block[65536];
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    if (fd < 0) return 0;
+    size_t total = 0;
+    errno = 0;
+    while (total < at_most) {
+        ssize_t n = write(fd, block, sizeof block);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    int error = errno;
+    close(fd);
+    errno = error;
+    return total;
+}
+
+/* The limits of a file are the room of its file system: past the room of one RAM file a write
+ * is EFBIG with no SIGXFSZ, a full file system is ENOSPC, and the services go on. */
+static void room(void) {
+    int before = failures;
+    struct sigaction action = {.sa_handler = size_handler}, previous;
+    sigemptyset(&action.sa_mask);
+    check("install the room handler", sigaction(SIGXFSZ, &action, &previous) == 0);
+    int signals = size_signals;
+    size_t first = write_until_refused("/tmp/room-a", 2 * RAM_FILE_ROOM);
+    int error = errno;
+    int fd = open("/tmp/room-a", O_WRONLY);
+    errno = 0;
+    int grown = fd >= 0 ? ftruncate(fd, RAM_FILE_ROOM + 1) : 0;
+    check("a write past the room of a RAM file is EFBIG with no SIGXFSZ",
+        first == RAM_FILE_ROOM && error == EFBIG && grown == -1 && errno == EFBIG
+        && size_signals == signals);
+    if (fd >= 0) close(fd);
+    size_t second = write_until_refused("/tmp/room-b", RAM_FILE_ROOM);
+    error = errno;
+    check("a full RAM file system is ENOSPC",
+        second > 0 && second < RAM_FILE_ROOM && error == ENOSPC && size_signals == signals);
+    check("remove the large files", unlink("/tmp/room-a") == 0 && unlink("/tmp/room-b") == 0);
+    /* The pages of a removed file come back step by step. */
+    int again = 0;
+    for (int attempt = 0; attempt < 100 && !again; attempt++) {
+        again = write_until_refused("/tmp/room-c", 65536) == 65536;
+        if (!again) nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+    }
+    struct stat info;
+    pid_t child = fork();
+    if (child == 0) _exit(0);
+    check("the services stay after a full file system",
+        again && stat("/tmp/room-c", &info) == 0 && info.st_size == 65536
+        && child > 0 && reaped(child, 0));
+    unlink("/tmp/room-c");
+    check("restore the action after the room rows", sigaction(SIGXFSZ, &previous, NULL) == 0);
+    if (failures == before) puts("posix-resources: room of the RAM file system ok");
 }
 
 static int copy_image(const char *path) {
@@ -1117,5 +1180,6 @@ int main(int argc, char **argv) {
     long_paths();
     long_paths_more();
     main_stack();
+    room();
     return failures ? 1 : 0;
 }

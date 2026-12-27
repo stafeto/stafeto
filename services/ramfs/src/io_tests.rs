@@ -877,6 +877,28 @@ fn process_fsize_truncate_is_atomic_and_physical_refusal_is_distinct() {
     ));
 }
 
+/// With no limit of the process, the room of one file is what refuses: EFBIG, never the code
+/// of RLIMIT_FSIZE, which would end the program with SIGXFSZ. A write that crosses it is short.
+#[test]
+fn a_write_past_the_room_of_a_file_is_short_then_efbig() {
+    let mut ram = Ram::new(proto_fs::Timestamp::ZERO);
+    let (mut fds, fd, _) = create(&mut ram, FIRST, b"fsize-room");
+    process_fsize(&mut fds, u64::MAX);
+    let room = (FILE_PAGES * PAGE) as u64;
+    assert_eq!(
+        ram.pwrite(&mut fds, fd, room - 2, b"abcd", proto_fs::Timestamp::ZERO),
+        Ok(2)
+    );
+    assert_eq!(
+        ram.pwrite(&mut fds, fd, room, b"x", proto_fs::Timestamp::ZERO),
+        Err(FILE_TOO_LARGE)
+    );
+    assert!(matches!(
+        ram.prepare_truncate(&fds, fd, room + 1),
+        Err(FILE_TOO_LARGE)
+    ));
+}
+
 #[test]
 fn process_fsize_applies_to_held_truncate_growth_only() {
     let mut ram = Ram::new(proto_fs::Timestamp::ZERO);

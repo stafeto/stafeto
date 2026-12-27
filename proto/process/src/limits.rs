@@ -17,6 +17,29 @@ pub const AS: usize = 5;
 /// services that ask `Who` read; Get and SetLimit take this number.
 pub const MEMLOCK: usize = 6;
 
+/// The soft and hard `RLIMIT_FSIZE` a program starts with: none.
+const FSIZE_DEFAULT: u64 = if cfg!(feature = "break-fsize-finite") {
+    8 * 1024 * 1024
+} else {
+    u64::MAX
+};
+
+/// The bytes of a core under an unlimited `RLIMIT_CORE` (`ulimit -c unlimited`). A core is
+/// written by the process that dies, to a disk of the system or to RAM, so it has a bound of
+/// its own; a number in `RLIMIT_CORE` raises it.
+pub const CORE_UNLIMITED_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The bytes a core may take under the soft limits `core` (`RLIMIT_CORE`) and `fsize`
+/// (`RLIMIT_FSIZE`); 0 for no core.
+pub fn core_bytes(core: u64, fsize: u64) -> u64 {
+    let core = if core == u64::MAX && !cfg!(feature = "break-core-unbounded") {
+        CORE_UNLIMITED_BYTES
+    } else {
+        core
+    };
+    core.min(fsize)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Groups {
@@ -116,9 +139,11 @@ impl ResourceLimits {
             hard: quota,
         }; LIMITS];
         values[CORE] = Limit { soft: 0, hard: 0 };
+        // No limit on the size of a file, as on Linux: the room of each file system is the
+        // bound.
         values[FSIZE] = Limit {
-            soft: 8 * 1024 * 1024,
-            hard: 8 * 1024 * 1024,
+            soft: FSIZE_DEFAULT,
+            hard: FSIZE_DEFAULT,
         };
         // The layer's table of descriptors names 1 024 numbers: the limit
         // cannot go higher (`posix_fd::Table::set_allocation_limit`).
@@ -282,6 +307,20 @@ mod tests {
             }
         );
         assert_eq!(limits.values[NOFILE].hard, 1024);
+    }
+
+    #[test]
+    fn a_program_starts_with_no_limit_on_the_size_of_a_file() {
+        let fsize = ResourceLimits::initial(32 << 20).values[FSIZE];
+        assert_eq!((fsize.soft, fsize.hard), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn an_unlimited_core_takes_the_bound_of_cores() {
+        assert_eq!(core_bytes(0, u64::MAX), 0);
+        assert_eq!(core_bytes(u64::MAX, u64::MAX), CORE_UNLIMITED_BYTES);
+        assert_eq!(core_bytes(64 << 20, u64::MAX), 64 << 20);
+        assert_eq!(core_bytes(u64::MAX, 4096), 4096);
     }
 
     #[test]

@@ -198,7 +198,8 @@ fn dumps(signal: i32) -> bool {
 }
 
 /// The bytes a core of this process may take: RLIMIT_CORE, within
-/// RLIMIT_FSIZE; 0 for no core.
+/// RLIMIT_FSIZE, and `proto_process::CORE_UNLIMITED_BYTES` for an unlimited
+/// RLIMIT_CORE; 0 for no core.
 fn limit() -> u64 {
     let refused = REFUSED.load(Ordering::Relaxed)
         || (!cfg!(feature = "break-core-credentials") && crate::process::credentials_changed())
@@ -209,7 +210,7 @@ fn limit() -> u64 {
     }
     let soft = |resource| crate::resources::get(resource).map_or(0, |l| l.soft);
     // RLIMIT_CORE is 4, RLIMIT_FSIZE 1.
-    soft(4).min(soft(1))
+    proto_process::core_bytes(soft(4), soft(1))
 }
 
 /// The end of the process by `signal`, with its core where one is wanted.
