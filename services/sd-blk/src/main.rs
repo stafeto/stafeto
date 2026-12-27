@@ -384,6 +384,8 @@ fn main(_: u64) -> u64 {
         requests: 0,
         #[cfg(feature = "read-only")]
         interrupts: 0,
+        #[cfg(feature = "read-only")]
+        busy: Busy::default(),
         polling: false,
         buffer: None,
         process: Handle::borrowed(s.process.raw()),
@@ -398,9 +400,15 @@ fn main(_: u64) -> u64 {
             priority: level,
         }),
     };
-    if rt::budget::bind("sd-blk", rt::budget::SERVE, serve, &s.thread).is_err() {
+    let Ok(bound) = rt::budget::bind("sd-blk", rt::budget::SERVE, serve, &s.thread) else {
         return BUDGET;
+    };
+    #[cfg(feature = "read-only")]
+    {
+        disk.busy.budget = bound;
     }
+    #[cfg(not(feature = "read-only"))]
+    drop(bound);
     disk.pump();
     let _ = sys::irq_ack(&disk.irq);
     let _ = rt::service::run::<Disk, SESSIONS, 0>(&channel, &mut disk, config);
@@ -432,12 +440,48 @@ struct Disk<'a> {
     requests: u64,
     #[cfg(feature = "read-only")]
     interrupts: u64,
+    #[cfg(feature = "read-only")]
+    busy: Busy,
     polling: bool,
     /// The label of the session whose buffer is mapped at BUFFER_AT.
     buffer: Option<u64>,
     process: core::mem::ManuallyDrop<Handle<Process>>,
     _objects: [Handle<Memory>; 2],
     _window: Handle<Memory>,
+}
+
+/// What the reading build measures for the budget of the service: the time its handlers took and
+/// the time the kernel charged the budget, both since the last line of the report.
+#[cfg(feature = "read-only")]
+#[derive(Default)]
+struct Busy {
+    handlers_ns: u64,
+    budget: Option<Handle<rt::handle::Budget>>,
+    charged: u64,
+    overruns: u64,
+}
+
+#[cfg(feature = "read-only")]
+impl Busy {
+    /// The microseconds in the handlers, the microseconds charged and the overruns since the last
+    /// call. The kernel does not charge what the thread runs below its own level after an
+    /// overrun, so the charged time is a lower bound then.
+    fn take(&mut self) -> (u64, u64, u64) {
+        let (ran, overruns) = self
+            .budget
+            .as_ref()
+            .and_then(|b| sys::budget_info(b).ok())
+            .map_or((0, 0), |info| (info.ran, info.overruns));
+        let told = (
+            self.handlers_ns / 1000,
+            time::ticks_to_ns(ran - self.charged) / 1000,
+            overruns - self.overruns,
+        );
+        self.handlers_ns = 0;
+        self.charged = ran;
+        self.overruns = overruns;
+        told
+    }
 }
 
 /// `count` sectors between cell `place` of the DMA object and the client's cell of the same
@@ -544,11 +588,70 @@ impl Disk<'_> {
         }
         self.requests += 1;
         if self.requests.is_multiple_of(1024) {
+            let (handlers, charged, overruns) = self.busy.take();
             rt::println!(
-                "sd-blk: {} requests, {} interrupts",
+                "sd-blk: {} requests, {} interrupts; the last 1024: {handlers} us in the handlers, {charged} us charged, {overruns} overruns",
                 self.requests,
                 self.interrupts
             );
+        }
+    }
+
+    /// Runs a handler of the service; the reading build adds its time to what it reports.
+    fn timed<R>(&mut self, handler: impl FnOnce(&mut Self) -> R) -> R {
+        #[cfg(feature = "read-only")]
+        let began = now_ns();
+        let result = handler(self);
+        #[cfg(feature = "read-only")]
+        {
+            self.busy.handlers_ns += now_ns() - began;
+        }
+        result
+    }
+
+    /// One request of a session.
+    fn serve(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
+        if self.window.is_none() {
+            return Answer::Status(code(proto_blk::IO));
+        }
+        match Method::from_number(r.method()) {
+            Some(Method::Info) => self.info(r),
+            Some(Method::Read) => self.io(s, r, Kind::Read),
+            Some(Method::Write) => self.io(s, r, Kind::Write),
+            Some(Method::Flush) => self.flush(s, r),
+            Some(Method::Buffer) => self.give_buffer(r),
+            Some(Method::Take) => self.take(s, r),
+            Some(Method::Cancel) => self.cancel(s, r),
+            #[cfg(feature = "crash")]
+            Some(Method::Crash) => crash(r),
+            _ => Answer::Status(Status::UnknownMethod),
+        }
+    }
+
+    /// The interrupt of the controller or the timer of the service.
+    fn notified(&mut self, n: Notice) {
+        match n.source {
+            Source::Interrupt => {
+                // The status is cleared by the steps, then the line opens again.
+                self.interrupted = true;
+                #[cfg(feature = "read-only")]
+                {
+                    self.interrupts += 1;
+                }
+                self.pump();
+                let _ = sys::irq_ack(&self.irq);
+            }
+            Source::Timer if n.label == TIMER_LABEL && time::reached(self.deadline) => {
+                self.armed = false;
+                // The first wait for an interrupt ran out while the controller had its status.
+                let missed = !self.interrupted && !self.polling && self.current.is_some();
+                self.pump();
+                if missed && self.current.is_none() {
+                    rt::println!("sd-blk: no interrupt, polling");
+                    self.polling = true;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -825,21 +928,7 @@ impl Service<0> for Disk<'_> {
     type Data = LongSession;
 
     fn request(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
-        if self.window.is_none() {
-            return Answer::Status(code(proto_blk::IO));
-        }
-        match Method::from_number(r.method()) {
-            Some(Method::Info) => self.info(r),
-            Some(Method::Read) => self.io(s, r, Kind::Read),
-            Some(Method::Write) => self.io(s, r, Kind::Write),
-            Some(Method::Flush) => self.flush(s, r),
-            Some(Method::Buffer) => self.give_buffer(r),
-            Some(Method::Take) => self.take(s, r),
-            Some(Method::Cancel) => self.cancel(s, r),
-            #[cfg(feature = "crash")]
-            Some(Method::Crash) => crash(r),
-            _ => Answer::Status(Status::UnknownMethod),
-        }
+        self.timed(|disk| disk.serve(s, r))
     }
 
     fn gone(&mut self, s: &mut Session<LongSession, 0>) {
@@ -857,35 +946,13 @@ impl Service<0> for Disk<'_> {
     }
 
     fn notification(&mut self, n: Notice) {
-        match n.source {
-            Source::Interrupt => {
-                // The status is cleared by the steps, then the line opens again.
-                self.interrupted = true;
-                #[cfg(feature = "read-only")]
-                {
-                    self.interrupts += 1;
-                }
-                self.pump();
-                let _ = sys::irq_ack(&self.irq);
-            }
-            Source::Timer if n.label == TIMER_LABEL && time::reached(self.deadline) => {
-                self.armed = false;
-                // The first wait for an interrupt ran out while the controller had its status.
-                let missed = !self.interrupted && !self.polling && self.current.is_some();
-                self.pump();
-                if missed && self.current.is_none() {
-                    rt::println!("sd-blk: no interrupt, polling");
-                    self.polling = true;
-                }
-            }
-            _ => {}
-        }
+        self.timed(|disk| disk.notified(n));
     }
 
     /// The heartbeat wakes the service every period: a card that was pulled out is seen.
     fn between_notifications(&mut self, n: Notice) {
         if n.source == Source::Timer && n.label == 0 {
-            self.pump();
+            self.timed(Disk::pump);
         }
     }
 }

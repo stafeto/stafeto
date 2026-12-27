@@ -55,6 +55,7 @@ fn main(_: u64) -> u64 {
         level,
         service: None,
         object: None,
+        hashed_ns: 0,
     };
     match probe.run() {
         Ok(()) => 0,
@@ -74,6 +75,8 @@ struct Probe<'a> {
     service: Option<Handle<Channel>>,
     /// The shared buffer's object, mapped at BUFFER_AT for the run.
     object: Option<Handle<Memory>>,
+    /// The time spent in SHA-256, to tell it apart from the reading.
+    hashed_ns: u64,
 }
 
 enum Got {
@@ -266,7 +269,9 @@ impl Probe<'_> {
             }
             for (i, &(sectors, key, sector)) in batch[..n].iter().enumerate() {
                 self.finish(key, sector).map_err(|_| "a READ failed")?;
+                let began = time::ticks_to_ns(time::now());
                 sha.update(cell(i, sectors));
+                self.hashed_ns += time::ticks_to_ns(time::now()).saturating_sub(began);
             }
         }
         Ok(Some(sha.finalize().into()))
@@ -295,7 +300,10 @@ impl Probe<'_> {
             let count = (total - first).min(RANGE);
             let end = ends < ENDS_AT.len() && ENDS_AT[ends] == index;
             let began = time::ticks_to_ns(time::now());
+            let hashed = self.hashed_ns;
             let Some(digest) = self.range(first, count, end)? else {
+                // The attempt the end of the driver cut short is not counted.
+                self.hashed_ns = hashed;
                 ends += 1;
                 continue;
             };
@@ -303,6 +311,7 @@ impl Probe<'_> {
             tell(first, count, digest);
             index += 1;
         }
+        let hashed = self.hashed_ns;
         // The last whole range of the card: a block address that lost its high bits shows here.
         let last = (info.sectors / RANGE).saturating_sub(1) * RANGE;
         if last >= total {
@@ -310,8 +319,9 @@ impl Probe<'_> {
             tell(last, RANGE, digest);
         }
         rt::println!(
-            "sd-read: done: {total} sectors, the driver ended {ends} times, {} ms for the first ranges and their checksums",
-            spent / 1_000_000
+            "sd-read: done: {total} sectors, the driver ended {ends} times, {} ms for the first ranges and their checksums, {} ms of it in SHA-256",
+            spent / 1_000_000,
+            hashed / 1_000_000
         );
         Ok(())
     }
