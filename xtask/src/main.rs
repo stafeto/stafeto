@@ -14206,6 +14206,10 @@ fn ash_probe() -> Result<(), String> {
     let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;
     expect_ash_names(&output.lines)?;
+    // An ordinary set of commands is no long spell of overruns.
+    if let Some(line) = output.lines.iter().find(|l| init_lines::spell_line(l)) {
+        return Err(format!("init told of a spell of overruns: {line:?}"));
+    }
     println!("BusyBox ash builtin guest probe passed");
     Ok(())
 }

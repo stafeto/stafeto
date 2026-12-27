@@ -136,7 +136,7 @@ The RAM file, pipe and terminal services each take at most C of each T from leve
 `init` keeps a journal of the overruns of the budgets.
 
 - Claimed in: [README.md](../README.md), "What works today".
-- Probe (by hand): `cargo xtask budget-journal`. On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; the rule of the shipped images (a line at the first overrun and at each power of ten) has host tests of `init`.
+- Probe (by hand): `cargo xtask budget-journal`. On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; on the image as it ships, one line as a spell of 80 s begins and one as it ends.
 - Break: `break-overrun-ignore` (`cargo xtask budget-breaks`). The probe fails.
 - Limits: CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe.
 

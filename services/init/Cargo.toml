@@ -61,6 +61,11 @@ break-record-free = []
 # writes a line for each notification.
 break-overrun-ignore = []
 break-overrun-log-each = []
+# The breaks of the rule of long spells (init::overrun, `cargo xtask budget-breaks`): no spell
+# begins, every closed window writes a line, no spell ends.
+break-overrun-never-begins = []
+break-overrun-each-window = []
+break-overrun-never-ends = []
 # A line of the journal in each window of 10 s for a budget that goes on overrunning, for the
 # probes that read the counts over time. No image that ships has it.
 probe-overrun-lines = []

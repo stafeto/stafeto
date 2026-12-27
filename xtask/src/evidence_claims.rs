@@ -278,7 +278,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask budget-journal",
             ci: false,
-            checks: "On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; the rule of the shipped images (a line at the first overrun and at each power of ten) has host tests of `init`.",
+            checks: "On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; on the image as it ships, one line as a spell of 80 s begins and one as it ends.",
             anchor: ("xtask/src/budget_journal.rs", "pub fn run"),
         }],
         breaks: &[Break {

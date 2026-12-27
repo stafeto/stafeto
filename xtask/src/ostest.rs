@@ -1943,7 +1943,8 @@ mod tests {
             "service step: 12 kind 64 3480 ticks detail 3",
             "service wait: 15 kind 64 3480 ticks of 23806",
             "service gap: 9 kind 1 120 ticks of 900",
-            "init: tty budget serve: at least 1 overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page",
+            "init: tty budget serve: overrunning for 60 s, at least 3000 overruns in that time, 3000 in all",
+            "init: tty budget serve: overrun ended after 70 s, at least 3500 in all",
             "tty: serve runs under its budget",
             "uart: serve runs under its budget",
             "@@os-test end basic/service-lines exit 0",
@@ -1961,7 +1962,7 @@ mod tests {
             "clock: ready twice",
             "init: oops",
             "service step: x kind 1 2 ticks",
-            "init: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page",
+            "init: tty budget serve: overrun ended after 70 s, at least x in all",
             "@@os-test end basic/own-lines exit 1",
         ]);
         assert_eq!(
@@ -1971,7 +1972,7 @@ mod tests {
         assert_eq!(
             outcome(&log, "basic/own-lines"),
             Ended::Exited(
-                "net: something failed\nclock: ready twice\ninit: oops\nservice step: x kind 1 2 ticks\ninit: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page\n"
+                "net: something failed\nclock: ready twice\ninit: oops\nservice step: x kind 1 2 ticks\ninit: tty budget serve: overrun ended after 70 s, at least x in all\n"
                     .to_owned(),
                 1
             )

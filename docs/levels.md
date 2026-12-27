@@ -324,7 +324,18 @@ A client with no budget pays for nothing: a service works for it at its level fo
 
 ## The lines about overrun budgets
 
-`init` counts the overruns of every budget of its table but the network service's and says so on the console: `init: NAME budget THREAD: at least N overruns, at least M in all, kernel counts K; next line at L in all, the count is on the status page`. A line comes at the first overrun of a budget, and then when its total passes 10, 100, 1000 and so on: a budget that overruns in every period writes a handful of lines, and one that goes wrong hours after the start still shows its growth. The count of every service is on the status page, which `cwrelay` exports as `stafeto.service.budget.overruns` ([aws-monitoring.md](aws-monitoring.md)). The images of the probes that read the counts over time (`budget-journal`, the frame probe, `switch-response`) build `init` with `probe-overrun-lines`, which writes a line in each window of 10 s for a budget that goes on overrunning; no image that ships has it, and a host test of xtask holds that.
+`init` counts the overruns of every budget of its table but the network service's since the start of the system. The console hears of a long spell of them alone, when it begins and when it ends:
+
+```
+init: NAME budget THREAD: overrunning for 60 s, at least N overruns in that time, M in all
+init: NAME budget THREAD: overrun ended after S s, at least M in all
+```
+
+Init cuts its clock into windows of 10 s. A spell begins after six windows in a row that each hold at least half as many overruns as the budget has periods in a window (500 for a period of 10 ms, 200 for 25 ms), and ends after six windows in a row with fewer than a quarter. A window between a quarter and a half breaks both counts. A window that is partly over when a budget starts to overrun counts against the whole threshold, so a spell is reported late at worst and never early. `S` runs from the start of the first of the six hot windows to the start of the first of the six quiet ones, so it is a multiple of 10 s. A budget has one such pair of lines in an hour at most; the next first line says how many spells went untold. A single overrun, or a burst shorter than a minute, has no line. A restart of a service keeps its total and its spell.
+
+A line about a spell says that a service has been using up its budget for a minute or longer, so its clients above the level `low` of the budget wait longer than the computed times, and the second line says when this is over. It says nothing about the deadlines of a program's own threads: a program that has them watches them itself.
+
+The count of every service is on the status page, which `cwrelay` exports as `stafeto.service.budget.overruns` ([aws-monitoring.md](aws-monitoring.md)). The images of the probes that read the counts over time (`budget-journal`, the frame probe, `switch-response`) build `init` with `probe-overrun-lines`, which writes a line at the first overrun and then one in each window of 10 s for a budget that goes on overrunning; no image that ships has it, and a host test of xtask holds that.
 
 ## What is wrong with today's map
 
