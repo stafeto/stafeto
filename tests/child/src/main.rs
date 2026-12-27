@@ -285,7 +285,7 @@ fn run(s: &Start) -> u64 {
         Role::Churn => churn(s, a[0]),
         Role::SmpSpin => smp_spin(s, a[0] as usize, a[1] as u8),
         Role::Debuggee => debuggee(s, a[0] as usize, a[1] as u8),
-        Role::ThreadOverflow => thread_overflow(s),
+        Role::ThreadOverflow => thread_overflow(s, a[0]),
         Role::SmpTimers => smp_timers(),
         Role::SmpSpawners => smp_spawners(),
         Role::Greedy => greedy(s, a[0], a[1], a[2], a[3] as usize),
@@ -553,15 +553,23 @@ static OVERFLOW: Overflow = Overflow {
     stack: GuardedStack::new(),
 };
 
-/// Role::ThreadOverflow: the thread on the stack overflows it; the first waits.
-fn thread_overflow(s: &Start) -> u64 {
+/// How far above the bottom of the stack the big frame of Role::ThreadOverflow is entered, and
+/// that frame: larger than the guard page, so its lowest bytes lie in the statics below unless
+/// the code touches the pages of a frame one by one.
+const BIG_FROM: usize = 512;
+const BIG_FRAME: usize = 6144;
+
+/// Role::ThreadOverflow: the thread on the stack overflows it; the first waits. With `big` the
+/// thread does it by one frame larger than a page, else by a recursion of small frames.
+fn thread_overflow(s: &Start, big: u64) -> u64 {
     let own = Handle::<Process>::borrowed(s.handles[0]);
     // Twice, as a service that starts a second thread on one stack does.
     let (Ok(_), Ok(top)) = (OVERFLOW.stack.guard(&own), OVERFLOW.stack.guard(&own)) else {
         return FAILED;
     };
     // SAFETY: the stack is the thread's alone.
-    let made = unsafe { sys::thread_create(&own, overflowing, top, 0, 1, Policy::Fifo, buffer(1)) };
+    let made =
+        unsafe { sys::thread_create(&own, overflowing, top, big, 1, Policy::Fifo, buffer(1)) };
     if made.and_then(|t| sys::thread_start(&t)).is_err() {
         return FAILED;
     }
@@ -572,23 +580,39 @@ fn thread_overflow(s: &Start) -> u64 {
     FAILED
 }
 
-extern "C" fn overflowing(_: u64) -> ! {
+extern "C" fn overflowing(big: u64) -> ! {
     let below = OVERFLOW.below.get().cast::<u8>();
-    descend(below as usize + BELOW - REACH);
+    if big != 0 {
+        // The stack starts a page above the statics, past the guard.
+        descend(below as usize + BELOW + 4096 + BIG_FROM, big_frame);
+    } else {
+        descend(below as usize + BELOW - REACH, || 0);
+    }
     // SAFETY: this thread wrote there, if anyone did; a volatile read.
     let written = (0..BELOW).any(|at| unsafe { below.add(at).read_volatile() } != 0);
     sys::process_exit(if written { child::OVERFLOW_WRITTEN } else { 0 })
 }
 
-/// Recurses until its frame lies under `limit`; each frame writes its bytes.
+/// Writes the lowest byte of a frame larger than a page, and nothing above it.
 #[inline(never)]
-fn descend(limit: usize) -> u64 {
+fn big_frame() -> u64 {
+    let mut frame = core::mem::MaybeUninit::<[u8; BIG_FRAME]>::uninit();
+    let at = core::hint::black_box(&mut frame).as_mut_ptr().cast::<u8>();
+    // SAFETY: the byte is the frame's own.
+    unsafe { at.write_volatile(0xA5) };
+    // SAFETY: the byte was just written.
+    u64::from(unsafe { at.read_volatile() })
+}
+
+/// Recurses until its frame lies under `limit`, then runs `last`; each frame writes its bytes.
+#[inline(never)]
+fn descend(limit: usize, last: fn() -> u64) -> u64 {
     let mut frame = [0xA5u8; 256];
     let at = core::hint::black_box(&mut frame).as_ptr() as usize;
     if at > limit {
-        descend(limit) + u64::from(core::hint::black_box(frame)[255])
+        descend(limit, last) + u64::from(core::hint::black_box(frame)[255])
     } else {
-        0
+        last()
     }
 }
 

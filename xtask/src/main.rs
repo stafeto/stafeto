@@ -2266,11 +2266,11 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
 /// that faults, of a load through a device window on a hole, the two of
-/// `unaligned_load_in_a_device_window_faults` and the child whose thread
-/// overflows its guarded stack. The child
+/// `unaligned_load_in_a_device_window_faults` and the two children whose threads
+/// overflow their guarded stacks. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 16;
+const CHILD_FAULTS: usize = 17;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -22151,11 +22151,11 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 16);
-        assert_eq!(test_init_faults(true, 1), 15);
-        assert_eq!(test_init_faults(false, 2), 21);
-        assert_eq!(test_init_faults(false, 4), 23);
-        assert_eq!(test_init_faults(false, 8), 27);
+        assert_eq!(test_init_faults(false, 1), 17);
+        assert_eq!(test_init_faults(true, 1), 16);
+        assert_eq!(test_init_faults(false, 2), 22);
+        assert_eq!(test_init_faults(false, 4), 24);
+        assert_eq!(test_init_faults(false, 8), 28);
     }
 }
 #[cfg(test)]

@@ -909,7 +909,13 @@ fn child_stack_has_a_guard_page() -> Outcome {
 /// process with a data abort from EL0, a permission fault of a write in the
 /// guard page, and the statics below the stack are not written.
 fn child_thread_stack_has_a_guard_page() -> Outcome {
-    let state = ran(Role::ThreadOverflow, &[], &[Gift::Own])?;
+    // By a recursion of small frames, and by one frame larger than the guard.
+    thread_overflow_faults(0)?;
+    thread_overflow_faults(1)
+}
+
+fn thread_overflow_faults(big: u64) -> Outcome {
+    let state = ran(Role::ThreadOverflow, &[big], &[Gift::Own])?;
     let esr = match state {
         ProcessState::Fault { esr, .. } => esr,
         ProcessState::Exited {

@@ -1543,7 +1543,7 @@ fn steps(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Res
     booted(run)?;
     // Eight consumers attach at once: their rings map in chunks, one chunk of pages in all
     // for a step of the stack, and the longest step stays under the bound. The service maps
-    // at most 128 pieces (the kernel's limit); its budget for rings and buffers is 108 and a
+    // at most 128 pieces (the kernel's limit); its budget for rings and buffers is 102 and a
     // ring takes 11, so all eight fit.
     let from = run.lines().len();
     run.send("switch-probe hold 9001 9002 9003 9004 9005 9006 9007 9008; echo sw-eight-\"end\"")?;
