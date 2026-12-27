@@ -155,7 +155,7 @@ pub fn usb_probe_qemu(args: &[String]) -> Result<(), String> {
         &format!("if=pflash,format=raw,unit=1,file={}", zeros.display()),
     ]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
-    // Init starts a record when the one before it has ended.
+    // The groups run one after another, at one level on one CPU.
     let driven = run.expect("usb: group 8 done, nothing written", BOOT_TIMEOUT);
     let outcome = run.stop();
     let said = |line: &str| outcome.lines.iter().filter(|l| l.contains(line)).count();

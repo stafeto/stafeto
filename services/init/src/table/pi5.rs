@@ -326,7 +326,9 @@ mod usb_probe {
         }
     }
 
-    /// The record of one group: it ends by itself, and init then starts the next.
+    /// The record of one group: it ends by itself. All eight stand at one level on CPU 0 and
+    /// run first come, first served in the order of the records, and a group keeps the CPU
+    /// through its pause: their lines do not mix. Another policy or CPU would mix them.
     const fn group(number: u8, name: &'static str, args: &'static [u8]) -> Record {
         Record {
             name,

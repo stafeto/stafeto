@@ -170,3 +170,36 @@ fn every_block_is_announced_before_its_first_read_and_stays_in_its_window() {
         }
     }
 }
+
+#[test]
+fn a_controller_that_does_not_answer_is_read_once_and_left() {
+    for first in [0, u32::MAX, 0xdead_dead] {
+        for group in 3..=7 {
+            let mut model = Model::board();
+            model.words.insert(BAR1 + XHCI[0], first);
+            let out = model.printed(group);
+            let inside = |n: usize| {
+                let window = BAR1 + XHCI[n]..BAR1 + XHCI[n] + XHCI_LEN;
+                model
+                    .reads
+                    .borrow()
+                    .iter()
+                    .filter(|&a| window.contains(a))
+                    .count()
+            };
+            assert_eq!(inside(0), 1, "read past a dead controller: {out}");
+            assert!(out.contains("usb: STOP xhci0 does not answer"), "{out}");
+            assert!(inside(1) > 1, "the other controller was not read: {out}");
+        }
+    }
+}
+
+#[test]
+fn all_ones_in_the_middle_leaves_that_controller() {
+    let mut model = Model::board();
+    model.words.insert(BAR1 + XHCI[0] + 0x20, u32::MAX);
+    let out = model.printed(5);
+    assert!(out.contains("usb: STOP xhci0 does not answer at"), "{out}");
+    assert!(!out.contains("usb: xhci0 usbcmd"), "{out}");
+    assert!(out.contains("usb: xhci1 usbcmd"), "{out}");
+}

@@ -109,13 +109,29 @@ pub fn reach(hw: &impl Hw, out: &mut impl Write) -> bool {
     true
 }
 
-/// A read that the line before it announced. `None` ends the group with a line.
+/// The controller whose window holds `address`.
+fn controller_of(address: u64) -> Option<usize> {
+    XHCI.iter()
+        .position(|&x| (BAR1 + x..BAR1 + x + XHCI_LEN).contains(&address))
+}
+
+/// A read that the line before it announced. `None`, with a line, ends what reads there. All
+/// ones from a controller is a read nothing answered: no register read here holds it.
 fn read(hw: &impl Hw, out: &mut impl Write, address: u64) -> Option<u32> {
-    let value = hw.read(address);
-    if value.is_none() {
+    let Some(value) = hw.read(address) else {
         let _ = writeln!(out, "usb: no window holds {address:#x}");
+        return None;
+    };
+    if value == u32::MAX
+        && let Some(n) = controller_of(address)
+    {
+        let _ = writeln!(
+            out,
+            "usb: STOP xhci{n} does not answer at {address:#x} ({value:#010x})"
+        );
+        return None;
     }
-    value
+    Some(value)
 }
 
 /// Says what is about to be read, and waits.
@@ -139,11 +155,14 @@ fn capabilities(hw: &impl Hw, out: &mut impl Write, n: usize, say: bool) -> Opti
     let base = BAR1 + XHCI[n];
     announce(hw, out, format_args!("the capability registers of xhci{n}"));
     let first = read(hw, out, base)?;
-    if first == 0 || first == u32::MAX {
+    let length = u64::from(first & 0xff);
+    // A controller in reset or without a clock answers with a pattern of the bus. Only a
+    // plausible first word lets anything else of it be read: the offset of the operational
+    // registers comes from its low byte.
+    if length < 0x20 || !length.is_multiple_of(4) || !(0x0100..=0x0120).contains(&(first >> 16)) {
         let _ = writeln!(out, "usb: STOP xhci{n} does not answer ({first:#010x})");
         return None;
     }
-    let length = u64::from(first & 0xff);
     let structural1 = read(hw, out, base + 0x04)?;
     let structural2 = read(hw, out, base + 0x08)?;
     let parameters = read(hw, out, base + 0x10)?;
@@ -210,7 +229,7 @@ fn extended(hw: &impl Hw, out: &mut impl Write, n: usize, c: Controller) -> Opti
                 out,
                 "usb: xhci{n} ports {}..{} speak USB {}.{:02x}",
                 ports & 0xff,
-                (ports & 0xff) + (ports >> 8 & 0xff) - 1,
+                ((ports & 0xff) + (ports >> 8 & 0xff)).saturating_sub(1),
                 header >> 24,
                 header >> 16 & 0xff,
             );
@@ -414,7 +433,7 @@ pub fn run(group: u8, hw: &impl Hw, out: &mut impl Write) {
                             capabilities(hw, out, n, false).and_then(|c| ports(hw, out, n, c));
                         }
                         _ => {
-                            globals(hw, out, n);
+                            capabilities(hw, out, n, false).and_then(|_| globals(hw, out, n));
                         }
                     }
                 }
