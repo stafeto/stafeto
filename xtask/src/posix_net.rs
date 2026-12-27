@@ -304,6 +304,7 @@ fn kit_probe_with(broken: bool) -> Result<(), String> {
         crate::build_script(crate::root().join("tools/kit-probe.py"))
             .arg(env!("CARGO_PKG_VERSION")),
     )?;
+    kit_errata()?;
     run_suite("boot-kit.img", |run| {
         for (command, expected) in [
             ("kit-static", "kit c ok"),
@@ -350,6 +351,37 @@ pub fn event_suites(overflow: bool) -> Result<(), String> {
     };
     crate::run_cmd(&mut builder)?;
     run_suite(name, |run| run_events(run, overflow))
+}
+
+/// The errata of the Cortex-A53 in the programs the kit linked: no sequence of 843419 in any of
+/// them (the linker rewrites them), and no pair of 835769 in the C ones (`stafeto-cc` compiles
+/// them with the fix). The prebuilt `std` of Rust holds such pairs, so the Rust programs are not
+/// read for them.
+fn kit_errata() -> Result<(), String> {
+    let objdump = crate::llvm_tool("llvm-objdump")?;
+    let out = crate::root().join("target/kit-probe");
+    for (name, c) in [
+        ("kit-static", true),
+        ("kit-dynamic", true),
+        ("kit-echo", true),
+        ("kit-tls", true),
+        ("kit-tls-dynamic", true),
+        ("kit-math", true),
+        ("kit-c11", true),
+        ("kit-std", false),
+        ("kit-fmt", false),
+        ("kit-align", false),
+    ] {
+        let elf = out.join(name);
+        if let Some(found) = crate::disasm::report_843419(&elf)? {
+            return Err(found);
+        }
+        if c {
+            crate::disasm::kit_erratum_835769(&elf, &objdump)?;
+        }
+    }
+    println!("kit-probe: no sequence of erratum 843419, no pair of 835769 in the C programs ok");
+    Ok(())
 }
 
 fn run_suite(

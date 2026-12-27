@@ -424,7 +424,17 @@ pub fn erratum_835769(elf: &Path, objdump: &Path) -> Result<(), String> {
             elf.display()
         ));
     }
-    let found = pairs_835769(&text);
+    no_pairs_835769(elf, &text)
+}
+
+/// The same for a program that stafeto's own build did not make (the build kit's): the pairs
+/// alone, since the outliner of its toolchain is no rule of ours.
+pub fn kit_erratum_835769(elf: &Path, objdump: &Path) -> Result<(), String> {
+    no_pairs_835769(elf, &disassemble(elf, objdump)?)
+}
+
+fn no_pairs_835769(elf: &Path, text: &str) -> Result<(), String> {
+    let found = pairs_835769(text);
     if !found.is_empty() {
         return Err(format!(
             "{}: {} erratum 835769 pairs (memory access, then a 64-bit multiply-accumulate):\n{}",
