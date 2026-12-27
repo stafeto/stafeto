@@ -112,8 +112,14 @@ pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
 /// its CPU was asked for and still holds or will serve, which it then
 /// records.
 pub fn raises_asked(t: NonNull<Thread>, level: u8) -> bool {
-    // The break: every ask is posted, however many came before it.
-    if u16::from(level) <= peek(t, RAISED_SHIFT) && !cfg!(feature = "break-boost-repeat") {
+    // The breaks: every ask is posted, however many came before it. A lift
+    // that goes on with no rise (`break-lift-no-rise`) goes round a cycle of
+    // two CPUs only when this record does not stop it either.
+    let every = cfg!(any(
+        feature = "break-boost-repeat",
+        feature = "break-lift-no-rise"
+    ));
+    if u16::from(level) <= peek(t, RAISED_SHIFT) && !every {
         return false;
     }
     put(t, RAISED_SHIFT, level.into());
