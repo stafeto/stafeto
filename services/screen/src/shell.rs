@@ -355,7 +355,10 @@ impl Shell {
                         return;
                     }
                     self.spoke = true;
-                    pending.push_terminal(bytes);
+                    // For the measure of the picture's cost: a reader with no screen.
+                    if !cfg!(feature = "probe-discard") {
+                        pending.push_terminal(bytes);
+                    }
                 }
                 // The next round arms the read with a handle to be told by.
                 Ok(long::Reply::Wait(key)) => master.read = Some(key),

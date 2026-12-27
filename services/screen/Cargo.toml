@@ -20,6 +20,8 @@ bench = false
 probe-cpu = []
 # The first instance ends once it drew the log, for the probe of the restart.
 probe-crash = []
+# The shell's terminal is read and dropped, for `cargo xtask screen-probe shell slow`.
+probe-discard = []
 # Planted faults, each caught by `cargo xtask screen-probe break`.
 break-screen-log-seen = []
 break-screen-needs-fb = []

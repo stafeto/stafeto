@@ -605,6 +605,67 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
     driven
 }
 
+/// One boot for the measure of the picture's cost: the seconds 10000 lines take on the
+/// screen's shell, and the seconds 5000 lines take on the serial shell while the screen's one
+/// writes without end.
+fn shell_times(screen: &'static [&'static str]) -> Result<(f64, f64), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let programs = shell_screen_programs(screen);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(SHELL_IMAGE, programs, BOOT_PROFILE)?;
+    let mut boot = Boot::launch(
+        "slow",
+        &kernel.image,
+        &image,
+        Node::Whole,
+        4,
+        qemu::KEYBOARD,
+    )?;
+    let driven = (|| {
+        let long = Duration::from_secs(600);
+        boot.run.expect("# ", BOOT_TIMEOUT)?;
+        boot.listen(Duration::from_secs(10));
+        boot.types(
+            "i=0;while [ $i -lt 10000 ];do echo $i;i=$((i+1));done;echo lines-done >/dev/console",
+        )?;
+        let began = std::time::Instant::now();
+        boot.press("ret")?;
+        boot.run.expect("lines-done", long)?;
+        let on_screen = began.elapsed().as_secs_f64();
+        boot.types("while :;do echo y;done\n")?;
+        boot.listen(Duration::from_secs(5));
+        let began = std::time::Instant::now();
+        boot.run
+            .send("i=0;while [ $i -lt 5000 ];do echo s$i;i=$((i+1));done;echo ser$((1-1))done")?;
+        boot.run.expect("ser0done", long)?;
+        let on_serial = began.elapsed().as_secs_f64();
+        if !boot.run.text().iter().any(|line| line.ends_with("s4999")) {
+            return Err("screen-probe slow: the serial port lost the last line".into());
+        }
+        Ok((on_screen, on_serial))
+    })();
+    boot.run.stop();
+    driven
+}
+
+/// The picture against a reader with no screen, three runs each way in turn.
+fn slowdown() -> Result<(), String> {
+    const WAYS: [(&str, &[&str]); 2] = [("picture", &[]), ("no picture", &["probe-discard"])];
+    for round in 0..3 {
+        for turn in 0..2 {
+            let (name, features) = WAYS[(round + turn) % 2];
+            let (screen, serial) = shell_times(features)?;
+            println!(
+                "screen-probe slow: round {round}, {name}: 10000 lines on the screen's shell {screen:.2} s, 5000 lines on the serial shell under the flood {serial:.2} s"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The boot of a planted fault that the probe must see, by the error `want` names: a machine
 /// that does not start or a wait that ends with no line is no proof.
 fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), String> {
@@ -620,8 +681,8 @@ fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), Stri
     }
 }
 
-/// `cargo xtask screen-probe [break | pi5 | shell [break | costs]]`; `pi5` and `shell costs`
-/// are not part of the full run.
+/// `cargo xtask screen-probe [break | pi5 | shell [break | costs | slow]]`; `pi5`, `shell costs` and
+/// `shell slow` are not part of the full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     const DIFFERS: &str = "the screen differs from the log";
     const ABSENT: &str = "no node /chosen/framebuffer";
@@ -635,6 +696,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             );
             return Ok(());
         }
+        [mode, slow] if mode == "shell" && slow == "slow" => return slowdown(),
         [mode, costs] if mode == "shell" && costs == "costs" => {
             return shell_on_screen(&["probe-cpu"], true);
         }
@@ -669,7 +731,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(
-                "screen-probe: usage: cargo xtask screen-probe [break | pi5 | shell [break | costs]]"
+                "screen-probe: usage: cargo xtask screen-probe [break | pi5 | shell [break | costs | slow]]"
                     .into(),
             );
         }
