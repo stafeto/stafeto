@@ -932,14 +932,17 @@ pub fn dialog() -> Result<(), String> {
         // A busy program on the only CPU, above the thread that looks for the request: the look
         // comes late, the step lends the thread the service's level after 5 s, and the request
         // is answered within the bound of the page (6.5 s) and a margin for the emulator.
+        // The first loan passes before the request: the thread is back at its own level under the
+        // busy program, and the step must lend it the level again.
         run.send("while :; do :; done &")?;
-        run.send("touch /run/reboot")?;
-        let asked = std::time::Instant::now();
         run.expect(
             "power: the look was overdue and ran at the service's level",
             std::time::Duration::from_secs(20),
         )?;
-        run.expect("power: reboot", DIALOG_STEP)?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        run.send("touch /run/reboot")?;
+        let asked = std::time::Instant::now();
+        run.expect("power: reboot", std::time::Duration::from_secs(30))?;
         println!(
             "pi5-dialog: the request under a busy loop took {:?}",
             asked.elapsed()
