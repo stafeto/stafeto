@@ -29,6 +29,7 @@ stream step: image variants full
 stream step: counter read sites
 stream step: device window gate
 stream step: layer C names
+stream step: rp1-window-breaks
 stream step: interleave
 stream step: cache generation breaks
 stream step: tools tests

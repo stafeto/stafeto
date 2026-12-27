@@ -69,6 +69,9 @@ break-gem-full-missed = []
 break-gem-send-ends = []
 break-gem-send-unlimited = []
 break-gem-busy-ends = []
+# The netd of the Raspberry Pi 5 images stays off an RP1 while the firmware's window for the USB
+# controllers is open (stafeto#1731).
+pi5-usb-window-check = ["gem/usb-window-check"]
 # A probe of the stop of a driver that dies (`cargo xtask pi5 --gem-net --gem-die`): the Ethernet
 # switch thread ends the process once 1000 frames arrived.
 probe-gem-die = []

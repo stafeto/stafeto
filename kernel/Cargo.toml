@@ -137,6 +137,9 @@ early-marks-pl011 = ["karch/early-marks-pl011", "early-marks"]
 # A panic and the power-off of init end in PSCI SYSTEM_RESET, with no word on the command line
 # (the builds for the Raspberry Pi 5, whose firmware halts after a SYSTEM_OFF).
 stop-reset = []
+# The Raspberry Pi 5 booted with `pciex4_reset=0`: the RAM the firmware's USB controllers still
+# name is not handed out (stafeto#1731).
+rp1-usb-window = []
 # Probe images of the ITS: the ladder of page sizes starts at 64 KiB, as on
 # Graviton (QEMU takes all three), and the tables are treated as non-shareable
 # (cleaned to the point of coherency by hand).
