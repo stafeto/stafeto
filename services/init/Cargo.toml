@@ -202,6 +202,8 @@ table-rtbench-posix-vz = []
 # The probe of a device's stop (console-restart-vz): init watches the DMA
 # object of a driver that ended for 300 ms after the stop.
 dma-watch = []
+# The service is told a CAPLENGTH its controllers do not have (usb-input-probe).
+usb-wrong-caplength = []
 # A watch of 1.5 s, for usb-input-probe.
 dma-watch-long = ["dma-watch"]
 table-ramfs = []

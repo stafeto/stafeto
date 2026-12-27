@@ -352,6 +352,32 @@ fn a_controller_that_does_not_reset_is_given_up() {
 }
 
 #[test]
+fn a_controller_that_never_starts_is_given_up_and_stopped() {
+    let mut rig = Rig::unstarted();
+    rig.model.faults.no_start = true;
+    rig.model.tick(rig.now);
+    rig.host.start(&mut rig.model, rig.now, &mut rig.log);
+    rig.run(5000);
+    assert!(rig.host.dead());
+    assert!(
+        !rig.model.running(),
+        "a controller that was given up still runs"
+    );
+}
+
+#[test]
+fn an_interrupt_while_the_controller_starts_is_cleared() {
+    let mut rig = Rig::unstarted();
+    rig.model.faults.no_start = true;
+    rig.model.tick(rig.now);
+    rig.host.start(&mut rig.model, rig.now, &mut rig.log);
+    rig.run(100);
+    rig.model.raise();
+    assert!(!rig.host.interrupt(&mut rig.model, rig.now, &mut rig.log));
+    assert!(!rig.model.raised(), "the pending bit stayed");
+}
+
+#[test]
 fn a_controller_that_does_not_halt_is_reset_all_the_same() {
     let mut rig = Rig::new(false);
     rig.model.plug(&[1], Device::keyboard(Speed::Full));

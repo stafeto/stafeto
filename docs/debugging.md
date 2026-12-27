@@ -501,7 +501,7 @@ The run fails when a test of `layer-pass.txt` does not pass. `open-posix --layer
 
 ## The input service over USB
 
-`cargo xtask usb-input-probe` boots `services/usb-input` over two `qemu-xhci` controllers with `usb-kbd`, `usb-mouse` and `usb-hub`. Keys, movements and buttons go in through QMP, plugging and unplugging through the monitor: hubs, 100 plugs, a port that flaps, a controller that is full, 20 ends of the service after each of which init stops both controllers and watches the DMA object, a run without controllers, the steps under `-icount`, and a compositor that releases the keys of a service that ended. `cargo xtask usb-input-breaks` runs the four broken images, each caught by its own line; the two breaks of its host tests run with `input-focus-breaks`. The table is for the probe only: no image that ships has the service.
+`cargo xtask usb-input-probe` boots `services/usb-input` over two `qemu-xhci` controllers with `usb-kbd`, `usb-mouse` and `usb-hub`. Keys, movements and buttons go in through QMP, plugging and unplugging through the monitor: hubs, 100 plugs, a port that flaps, a controller that is full, 20 ends of the service after each of which init stops both controllers and watches the DMA object, a run without controllers, one whose controllers do not fit the table, the steps under `-icount`, and a compositor that releases the keys of a service that ended. `cargo xtask usb-input-breaks` runs the four broken images, each caught by its own line; the two breaks of its host tests run with `input-focus-breaks`. The table is for the probe only: no image that ships has the service.
 
 ## Debugger
 

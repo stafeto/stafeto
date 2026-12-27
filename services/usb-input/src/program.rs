@@ -166,6 +166,8 @@ enum What {
     Gone {
         device: u8,
     },
+    /// Reports too short for their protocol, so far.
+    Short(u32),
     Note(Note),
     /// A line a port may bring about again and again (`Limit`).
     Port {
@@ -224,6 +226,9 @@ impl Lines {
                 rt::println!("usb-input: c{c} d{device} i{interface} {kind}");
             }
             What::Gone { device } => rt::println!("usb-input: c{c} d{device} gone"),
+            What::Short(count) => {
+                rt::println!("usb-input: c{c} {count} short reports dropped")
+            }
             What::Port { port, kind, held } => {
                 let what = match kind {
                     Kind::Muted => "connects too often",
@@ -299,9 +304,15 @@ impl Sink for Heard<'_> {
             rt::println!("usb-input: crashing on F12");
             sys::process_exit(CRASHED);
         }
+        let short = self.inputs.short();
         self.pushed |= self
             .inputs
             .report(self.focus, self.controller, device, interface, bytes);
+        // A line at 1, 2, 4 and so on: a device cannot fill the console.
+        let now = self.inputs.short();
+        if now != short && now.is_power_of_two() {
+            self.lines.push(self.controller, What::Short(now));
+        }
     }
 
     fn detached(&mut self, device: u8) {
@@ -418,6 +429,7 @@ fn main(_: u64) -> u64 {
         level,
         notify,
         timer,
+        served: 0,
         turn: 0,
         armed: None,
         saying: false,
@@ -470,6 +482,8 @@ struct Driver {
     notify: Handle<Channel>,
     level: u8,
     timer: Handle<Timer>,
+    /// The notification bit served last.
+    served: u64,
     /// The controller the last timer's step was for.
     turn: usize,
     /// The deadline the timer is armed for, in milliseconds.
@@ -578,6 +592,10 @@ impl Driver {
     fn events(&mut self, c: usize) {
         rt::service::step_own();
         let more = self.step(c, |host, bus, now, heard| host.interrupt(bus, now, heard));
+        // The line of a controller that was given up stays closed.
+        if self.hosts[c].dead() {
+            return;
+        }
         if more && sys::notify(&self.notify, MORE << c).is_ok() {
             return;
         }
@@ -703,19 +721,28 @@ impl Service<1> for Driver {
                 self.timer();
             }
             // One thing a step: what else the bits name comes with the next
-            // notification.
+            // notification, or in this step when that one cannot be sent.
+            // The bits take turns.
             Source::Unlabeled => {
-                let bit = n.bits & n.bits.wrapping_neg();
-                if n.bits != bit {
-                    let _ = sys::notify(&self.notify, n.bits & !bit);
-                }
-                if bit == SAY {
-                    rt::service::step_own();
-                    self.saying = false;
-                    self.lines.say();
-                    self.say_later();
-                } else if let Some(c) = (0..self.count).find(|&c| bit == MORE << c) {
-                    self.events(c);
+                let mut bits = n.bits;
+                while bits != 0 {
+                    let above = bits & !(self.served | self.served.wrapping_sub(1));
+                    let from = if above != 0 { above } else { bits };
+                    let bit = from.isolate_lowest_one();
+                    bits &= !bit;
+                    self.served = bit;
+                    let handed = bits != 0 && sys::notify(&self.notify, bits).is_ok();
+                    if bit == SAY {
+                        rt::service::step_own();
+                        self.saying = false;
+                        self.lines.say();
+                        self.say_later();
+                    } else if let Some(c) = (0..self.count).find(|&c| bit == MORE << c) {
+                        self.events(c);
+                    }
+                    if handed {
+                        break;
+                    }
                 }
             }
             _ => {}

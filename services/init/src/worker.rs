@@ -1779,6 +1779,8 @@ fn watch(record: &Record, gone: &Instance) {
         })
     };
     let before = sum();
+    // A probe that types at the device types after this line.
+    rt::println!("init: {} watches its DMA memory", record.name);
     let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(WATCH_NS);
     if let Ok(channel) = sys::channel_create(1)
         && let Ok(waiter) = rt::wait::Waiter::new(&channel, 0, 1)

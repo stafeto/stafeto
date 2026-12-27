@@ -301,7 +301,7 @@ impl Host {
     /// written when a capability is missing.
     pub fn start<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
         if !self.capabilities(hw) {
-            return self.give_up(Fatal::Capability, sink);
+            return self.give_up(hw, Fatal::Capability, sink);
         }
         self.halt(hw, now);
     }
@@ -384,7 +384,13 @@ impl Host {
         self.phase_look = now;
     }
 
-    pub(crate) fn give_up(&mut self, why: Fatal, sink: &mut impl Sink) {
+    pub(crate) fn give_up<H: Hw>(&mut self, hw: &mut H, why: Fatal, sink: &mut impl Sink) {
+        // A controller nobody serves neither runs nor raises its line. With
+        // a capability missing the offsets are not trusted and nothing is
+        // written.
+        if !matches!(why, Fatal::Capability) && !cfg!(feature = "break-dead-left-running") {
+            hw.write(self.caps.op + USBCMD, 0);
+        }
         self.phase = Phase::Dead;
         self.job = None;
         sink.note(Note::Dead(why));
@@ -412,14 +418,14 @@ impl Host {
                     self.phase = Phase::Starting;
                     self.phase_until = now + HALT_MS;
                 } else if late {
-                    self.give_up(Fatal::NoAnswer, sink);
+                    self.give_up(hw, Fatal::NoAnswer, sink);
                 }
             }
             Phase::Starting => {
                 if hw.read(op + USBSTS) & STS_HALTED == 0 {
                     self.running(hw, now, sink);
                 } else if late {
-                    self.give_up(Fatal::NoAnswer, sink);
+                    self.give_up(hw, Fatal::NoAnswer, sink);
                 }
             }
             _ => {}
@@ -529,8 +535,7 @@ impl Host {
         self.resets = recent;
         self.resets_count = n + 1;
         if self.resets_count >= RESETS_A_MINUTE {
-            hw.write(self.caps.op + USBCMD, 0);
-            return self.give_up(Fatal::TooManyResets, sink);
+            return self.give_up(hw, Fatal::TooManyResets, sink);
         }
         self.halt(hw, now);
     }
@@ -569,6 +574,11 @@ impl Host {
     /// event, its status, and for what the worker begins. True: more events
     /// wait; the caller acknowledges the interrupt and calls again.
     pub fn interrupt<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) -> bool {
+        // The controller runs with interrupts on before the start saw it: the
+        // pending bit is cleared, or a level line fires again at once.
+        if self.phase == Phase::Starting && !cfg!(feature = "break-start-interrupt-kept") {
+            hw.write(self.caps.runtime + IMAN, IMAN_PENDING | IMAN_ENABLE);
+        }
         if self.phase != Phase::Running {
             return false;
         }

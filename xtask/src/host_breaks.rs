@@ -696,7 +696,17 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
 
 /// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
 /// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
-pub(crate) const XHCI_BREAKS: [HostBreak; 24] = [
+pub(crate) const XHCI_BREAKS: [HostBreak; 26] = [
+    (
+        "break-dead-left-running",
+        "tests::a_controller_that_never_starts_is_given_up_and_stopped",
+        "a controller that was given up still runs",
+    ),
+    (
+        "break-start-interrupt-kept",
+        "tests::an_interrupt_while_the_controller_starts_is_cleared",
+        "the pending bit stayed",
+    ),
     (
         "break-cycle-first",
         "tests::every_trb_is_written_before_it_is_handed_over",

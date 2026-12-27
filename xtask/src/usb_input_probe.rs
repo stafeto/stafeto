@@ -231,17 +231,24 @@ impl Rig {
     /// Reads the lines of the next `time`, so that what was said before is
     /// behind.
     fn drain(&mut self, time: Duration) -> Result<(), String> {
+        self.listen(time).map(drop)
+    }
+
+    /// The lines that come within `time`.
+    fn listen(&mut self, time: Duration) -> Result<Vec<String>, String> {
         let end = Instant::now() + time;
+        let mut seen = Vec::new();
         while Instant::now() < end {
             // Silence is no error here.
             if let Ok(line) = self
                 .run
-                .expect_line("any line", |_| true, Duration::from_millis(100))
+                .expect_line("any line", |_| true, Duration::from_millis(20))
             {
                 self.note(&line, "the rest")?;
+                seen.push(line);
             }
         }
-        Ok(())
+        Ok(seen)
     }
 
     /// The lines up to one that holds `what`.
@@ -501,19 +508,26 @@ fn kill(rig: &mut Rig) -> Result<(), String> {
     rig.until("usb-input: crashing on F12")?;
     // The dead instance left one transfer at the mouse and none at the
     // keyboard: the first move completes it, and a controller that still
-    // runs writes the report. The move comes well inside init's watch.
-    std::thread::sleep(Duration::from_millis(500));
-    let end = Instant::now() + Duration::from_millis(200);
-    while Instant::now() < end {
-        rig.tap("b")?;
+    // runs writes the report. The moves go in after init read the object the
+    // first time, and the end of the watch must not have come when they are in.
+    // Init watches only a device its stop held.
+    rig.until("init: input watches its DMA memory")?;
+    for _ in 0..3 {
         rig.input(r#"{"type":"rel","data":{"axis":"x","value":1}}"#)?;
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(20));
     }
-    rig.all(&[
-        "init: input device stopped and confirmed",
+    let seen = rig.listen(Duration::from_millis(100))?;
+    if seen.iter().any(|l| l.contains("DMA memory")) {
+        return Err("the watch of init ended before the input was in".into());
+    }
+    let left: Vec<&str> = [
         "init: input DMA memory unchanged",
         "usb-input-probe: the service went",
-    ])?;
+    ]
+    .into_iter()
+    .filter(|w| !seen.iter().any(|l| l.contains(w)))
+    .collect();
+    rig.all(&left)?;
     rig.key("a", false)?;
     rig.all(&["usb-input-probe: focus", " i0 keyboard", " i0 mouse"])?;
     // The keys the dead instance's devices queued are gone with the reset.
@@ -555,6 +569,8 @@ const NO_TIMER: [ImageProgram; 3] = image!(
     &["table-usb-input", "dma-watch-long"],
     &["crash", "break-usb-no-timer"]
 );
+/// The image of the row of a controller the table does not fit.
+const MISFIT: [ImageProgram; 3] = image!(&["table-usb-input", "usb-wrong-caplength"], &[]);
 /// The image of the compositor's row.
 const COMPOSITOR_PROGRAMS: [ImageProgram; 5] = [
     ("init", "init", INIT_STACK_SIZE, &["table-usb-compositor"]),
@@ -640,6 +656,10 @@ fn short_run(kernel: &Path, broken: Broken) -> Result<(), String> {
 
 /// A machine with no controller: the service is broken for good, the system
 /// goes on.
+/// Init's line when no load of the service succeeds: without the controllers
+/// the BARs it places do not settle.
+const NO_INPUT: &str = "init: input did not load: BadState; broken";
+
 fn absent(kernel: &Path) -> Result<(), String> {
     let image = image("boot-usb-input-absent.img", Broken::Nothing, false)?;
     let scratch = Scratch::new()?;
@@ -648,22 +668,51 @@ fn absent(kernel: &Path) -> Result<(), String> {
         &scratch,
     )?;
     let result = (|| {
-        rig.until("input is broken")?;
+        rig.until(NO_INPUT)?;
         rig.until("usb-input-probe: failed: no service gave the focus")
             .map(drop)
     })();
     // The probe's line is the proof that the system runs: it is no failure here.
-    let outcome = rig.run.stop();
-    match result {
-        Err(e)
-            if !outcome
-                .lines
-                .iter()
-                .any(|l| l.contains("no service gave the focus")) =>
-        {
-            Err(e)
+    ends_with_lines(rig, result, &[NO_INPUT, "no service gave the focus"])
+}
+
+/// Controllers whose `CAPLENGTH` is not the table's: the service ends with
+/// code 8 before it writes to one, twice, and the system goes on without input.
+fn misfit(kernel: &Path) -> Result<(), String> {
+    let image = build_boot_image("boot-usb-input-caplength.img", &MISFIT, BOOT_PROFILE)?;
+    let scratch = Scratch::new()?;
+    let mut rig = Rig::start(
+        command(&image, kernel, &scratch, Devices::Usual, false),
+        &scratch,
+    )?;
+    let wanted = [
+        "no controller this image stops: CAPLENGTH 0x40, 0x20 expected",
+        "init: input ended: exit code 8",
+        "exit code 8 2 times in a row, marked broken",
+        "no service gave the focus",
+    ];
+    let result = (|| {
+        for line in wanted {
+            rig.until(line)?;
         }
-        _ => Ok(()),
+        Ok(())
+    })();
+    ends_with_lines(rig, result, &wanted)
+}
+
+/// A run in which the probe of the focus fails as it must: what counts is
+/// that every line of `wanted` came.
+fn ends_with_lines(rig: Rig, result: Result<(), String>, wanted: &[&str]) -> Result<(), String> {
+    let outcome = rig.run.stop();
+    match wanted
+        .iter()
+        .find(|w| !outcome.lines.iter().any(|l| l.contains(*w)))
+    {
+        Some(missing) => Err(match result {
+            Err(e) => e,
+            Ok(()) => format!("no line {missing:?}"),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -743,6 +792,7 @@ pub fn probe() -> Result<(), String> {
     let kernel = build(Variant::KeepPieces)?;
     let first = main_run(&kernel.image)?;
     absent(&kernel.image).map_err(|e| format!("usb-input-probe without controllers: {e}"))?;
+    misfit(&kernel.image).map_err(|e| format!("usb-input-probe with another CAPLENGTH: {e}"))?;
     compositor(&kernel.image).map_err(|e| format!("usb-input-probe with the compositor: {e}"))?;
     let rows = steps(&kernel.image).map_err(|e| format!("usb-input-probe under -icount: {e}"))?;
     println!(
@@ -778,7 +828,9 @@ pub fn breaks() -> Result<(), String> {
         };
         match short_run(&kernel.image, broken) {
             Ok(()) => return Err(format!("usb-input-breaks: {name}: the probe passed")),
-            Err(e) if e.contains(words) => println!("usb-input-breaks: {name}: caught: {words}"),
+            Err(e) if e.lines().next().is_some_and(|l| l.contains(words)) => {
+                println!("usb-input-breaks: {name}: caught: {words}")
+            }
             Err(e) => return Err(format!("usb-input-breaks: {name}: {words:?} expected: {e}")),
         }
     }

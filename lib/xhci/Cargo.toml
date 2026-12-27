@@ -39,6 +39,8 @@ break-wait-forever = []
 break-slot-reused-early = []
 break-tt-missing = []
 break-ehb-kept = []
+break-dead-left-running = []
+break-start-interrupt-kept = []
 break-lost-edge = []
 break-neighbour-waits = []
 

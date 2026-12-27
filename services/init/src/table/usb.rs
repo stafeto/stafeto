@@ -13,6 +13,11 @@
 //! `USBCMD` of each controller and waits for `HCHalted`, then clears each
 //! command word; every step is in `release`, so that a controller that does
 //! not answer leaves the other stopped, and its memory stays with init.
+//!
+//! The service writes nothing to a controller whose `CAPLENGTH` differs from
+//! the table's. Init's stop does not compare it: it writes `USBCMD` at the
+//! table's offset, and a controller that does not confirm there keeps the
+//! memory with init after the first end.
 
 use super::{
     At, Binding, Budget, Confirm, Dma, Gate, Kind, Record, Restart, Window, Write, comp, ramfs,
@@ -118,7 +123,14 @@ pub const DMA: &[Dma] = &[Dma {
 /// The count of controllers, `CAPLENGTH` and the offset of each one's
 /// registers, as `usb_input::Plan` reads them.
 const ARGS: &[u8] = &{
-    let words = [2u32, CAPLENGTH as u32, 0, PART as u32];
+    // `usb-wrong-caplength`: the probe's row of a controller the table does
+    // not fit; the service ends on it and init's stop still holds.
+    let expected = if cfg!(feature = "usb-wrong-caplength") {
+        0x20
+    } else {
+        CAPLENGTH as u32
+    };
+    let words = [2u32, expected, 0, PART as u32];
     let mut bytes = [0; 16];
     let mut i = 0;
     while i < 16 {

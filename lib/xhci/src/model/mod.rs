@@ -59,6 +59,8 @@ pub struct Faults {
     pub no_abort: bool,
     /// Run/Stop does not halt.
     pub no_halt: bool,
+    /// Run/Stop does not start.
+    pub no_start: bool,
     /// The reset never ends.
     pub no_reset: bool,
     /// Disable Slot fails, this many times.
@@ -252,6 +254,16 @@ impl Model {
 
     pub fn running(&self) -> bool {
         self.command & CMD_RUN != 0
+    }
+
+    /// The interrupter has an event pending, as after one came.
+    pub fn raise(&mut self) {
+        self.pending = true;
+    }
+
+    /// Whether the pending bit of the interrupter is set.
+    pub fn raised(&self) -> bool {
+        self.pending
     }
 
     /// The interrupt line pulsed since the last call.
@@ -576,7 +588,7 @@ impl Hw for Model {
                 }
                 let ran = self.running();
                 self.command = value;
-                if value & CMD_RUN != 0 && !ran {
+                if value & CMD_RUN != 0 && !ran && !self.faults.no_start {
                     self.run_done = Some(self.now + 1);
                 } else if value & CMD_RUN == 0 && !self.faults.no_halt {
                     self.status |= STS_HALTED;
