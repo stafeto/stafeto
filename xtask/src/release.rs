@@ -886,6 +886,56 @@ mod tests {
         out
     }
 
+    /// The commands that `run.sh` and the README of an archive tell their
+    /// reader to type are commands of the base image. A command is a word
+    /// in backticks; `exit` is built into the shell, and `doom` comes with
+    /// the package the README says to install.
+    #[test]
+    fn the_commands_the_texts_of_an_archive_name_are_in_the_image() {
+        let mut commands: Vec<String> = vec!["exit".into(), "doom".into()];
+        for package in crate::packages::of_image(BASE_IMAGE).unwrap() {
+            commands.extend(
+                package
+                    .files
+                    .iter()
+                    .filter_map(|(path, _)| path.strip_prefix("/bin/"))
+                    .map(str::to_string),
+            );
+        }
+        // A program of the image with no stack size of its own is started
+        // from its file in /bin (`pkg`).
+        commands.extend(
+            crate::base_image::programs(BASE_IMAGE)
+                .iter()
+                .filter(|program| program.2 == 0)
+                .map(|program| program.0.to_string()),
+        );
+        let read = |path: &str| std::fs::read_to_string(crate::root().join(path)).unwrap();
+        let script = read("tools/dist/run.sh");
+        let header: String = script
+            .lines()
+            .take_while(|line| line.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let readme = read("tools/dist/README.md");
+        let from = readme.find("The console is this terminal").unwrap();
+        let to = readme.find("## The disk").unwrap();
+        let mut named = Vec::new();
+        for text in [header.as_str(), &readme[from..to]] {
+            for span in text.split('`').skip(1).step_by(2) {
+                let word = span.split_whitespace().next().unwrap_or("");
+                named.push(word.to_string());
+            }
+        }
+        assert!(named.iter().any(|w| w == "exit"), "{named:?}");
+        for word in named {
+            assert!(
+                commands.contains(&word),
+                "`{word}` is named to the reader and the image has no such command"
+            );
+        }
+    }
+
     /// `run.sh` of each archive (filled by `tools/dist.py` from its table of
     /// the images) prints the command that xtask builds for the same image
     /// and machine, with the devices of `base_image::machine_args`.

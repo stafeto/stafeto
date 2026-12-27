@@ -16,7 +16,7 @@
 #   --fresh-store  a new empty disk store.img
 #   --print        print the QEMU command, one argument per line, and stop
 #
-# Ctrl-A X ends QEMU; `poweroff` at the shell prompt ends it too.
+# Ctrl-A X ends QEMU; the image has no command that powers the machine off.
 
 set -eu
 
