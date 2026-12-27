@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <stdint.h>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2186,6 +2187,32 @@ static void a_held_caller_reads_at_most_an_interval(void) {
     printf("relibc-threads: a held caller reads at most one interval ok\n");
 }
 
+/* A setitimer of zero and a later one of another caller, made between the
+ * disarming and the end of the first: the later setting keeps its interval. */
+void stafeto_probe_itimer_hold(void (*run)(void));
+/* POSIX marks setitimer and getitimer obsolescent; relibc declares it so. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+static const struct itimerval every_second = {{1, 0}, {1, 0}};
+static void sets_every_second(void) { CHECK(setitimer(ITIMER_VIRTUAL, &every_second, NULL) == 0); }
+static void a_zero_setitimer_leaves_a_later_one(void) {
+    struct itimerval off, at;
+    memset(&off, 0, sizeof off);
+    sets_every_second();
+    stafeto_probe_itimer_hold(sets_every_second);
+    CHECK(setitimer(ITIMER_VIRTUAL, &off, NULL) == 0);
+    CHECK(getitimer(ITIMER_VIRTUAL, &at) == 0);
+    if (at.it_interval.tv_sec != 1)
+        FAIL("a setitimer of zero cleared the interval of a later one");
+    CHECK(setitimer(ITIMER_VIRTUAL, &off, NULL) == 0);
+    CHECK(getitimer(ITIMER_VIRTUAL, &at) == 0);
+    CHECK(at.it_interval.tv_sec == 0 && at.it_interval.tv_usec == 0);
+    CHECK(at.it_value.tv_sec == 0 && at.it_value.tv_usec == 0);
+    printf("relibc-threads: a setitimer of zero leaves a later setting whole ok\n");
+}
+
+#pragma GCC diagnostic pop
+
 static sem_t timer_inside, timer_go;
 static timer_t held_timer;
 static volatile int held_result, held_errno;
@@ -3116,6 +3143,9 @@ int main(void) {
     timed_waits_across_a_second();
     stage = 15;
     lazy_accounting();
+    /* Last: the thread of the interval timer stays for good, a waiter the rows
+     * that count waiters must not see. */
+    a_zero_setitimer_leaves_a_later_one();
     printf("relibc-threads: ok\n");
     return 0;
 }

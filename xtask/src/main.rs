@@ -14113,6 +14113,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         &output,
+        "relibc-threads: a setitimer of zero leaves a later setting whole ok",
+    )?;
+    qemu::expect_marker(
+        &output,
         "relibc-threads: a call on a timer deleted under it is refused ok",
     )?;
     qemu::expect_marker(
