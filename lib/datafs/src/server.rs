@@ -2539,10 +2539,15 @@ impl Server {
                 match fs.walk_file(File(n.slot), &mut at, reads) {
                     Ok(more) if !skipped => {
                         self.nodes[ni].count = more.then_some(at);
-                        if more {
-                            return crate::fs::WalkStep::More;
+                        if !more {
+                            self.prep_mask &= !(1 << ni);
+                            if self.prep_mask == 0 {
+                                fs.walk_release();
+                            }
                         }
-                        self.prep_mask &= !(1 << ni);
+                        // The reads of the lists are those of this step: the next file has the
+                        // budget of a step of its own.
+                        return crate::fs::WalkStep::More;
                     }
                     _ => {
                         fs.walk_cancel();

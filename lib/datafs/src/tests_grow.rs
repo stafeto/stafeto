@@ -485,3 +485,31 @@ fn a_growth_that_cannot_be_cut_back_gives_its_file_back() {
         assert_eq!(size, 0, "round {i}");
     }
 }
+
+/// Four files that grow at once are counted one in a step each: their lists together pass the
+/// ceiling of a step.
+#[test]
+fn a_walk_counts_one_growing_file_in_a_step() {
+    let mut rig = Rig::on(MemDevice::new(65_536));
+    rig.mkdir(crate::tests_perm::ROOT, b"/d", 0o777).unwrap();
+    let mut q = Queue::new();
+    let names: [&[u8]; 4] = [b"/d/a", b"/d/b", b"/d/c", b"/d/e"];
+    for (job, name) in names.into_iter().enumerate() {
+        let f = open(&mut rig, OWNER, name);
+        q.add(job + 1, OWNER, |w| p::truncate(f, 2 * MIB, w));
+    }
+    for _ in 0..4 * 7 * MIB / 4 / u64::from(GROW_SLICE) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let ceiling = u64::from(crate::reads::VOLUME_WALK_STEP_READS);
+    while rig.fs.walk_is_live() {
+        let before = rig.fs.device().reads;
+        let step = rig
+            .server
+            .live_step(&mut rig.fs, crate::reads::VOLUME_WALK_STEP_READS);
+        assert!(!matches!(step, crate::fs::WalkStep::Failed(_)));
+        let read = rig.fs.device().reads - before;
+        assert!(read <= ceiling + 16, "a step of the walk read {read}");
+    }
+}
