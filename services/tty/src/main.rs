@@ -1930,6 +1930,11 @@ impl Tty {
             return status(proto_tty::IO_ERROR);
         }
         let part = &write.bytes[..write.bytes.len().min(WRITE_STEP)];
+        // A planted end for the probe of the screen's shell: Ctrl-] typed on the screen.
+        #[cfg(feature = "probe-crash")]
+        if s.label() & proto_tty::SCREEN != 0 && part.contains(&0x1d) {
+            panic!("tty: the probe's Ctrl-]");
+        }
         let n = self.devices[self.active].console.input_some(part, now());
         if n == 0 {
             if endpoint.flags & tty::endpoints::NONBLOCK != 0 {

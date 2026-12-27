@@ -398,6 +398,11 @@ pub const SHELL_IMAGE: &str = "boot-screen-shell.img";
 /// The programs of that image: the shell image's, the service and the input service's.
 fn shell_screen_programs(screen: &'static [&'static str]) -> &'static [ImageProgram] {
     let mut list = shell_programs().to_vec();
+    for program in &mut list {
+        if program.0 == "tty" {
+            program.3 = &["probe-crash"];
+        }
+    }
     list[0] = (
         "init",
         "init",
@@ -434,6 +439,7 @@ fn key_of(c: char) -> Result<String, String> {
         ';' => "semicolon".into(),
         '\'' => "apostrophe".into(),
         '>' => shifted("dot"),
+        '<' => shifted("comma"),
         '+' => shifted("equal"),
         '%' => shifted("5"),
         '$' => shifted("4"),
@@ -448,6 +454,14 @@ impl Boot {
     fn press(&mut self, key: &str) -> Result<(), String> {
         self.monitor.sendkey(key, Some(20))?;
         std::thread::sleep(Duration::from_millis(50));
+        Ok(())
+    }
+
+    /// Keeps the picture of this moment under `name` in target/screen-probe, to be looked at.
+    fn keep(&mut self, name: &str) -> Result<(), String> {
+        self.monitor.screendump(&self.scratch.picture())?;
+        let path = target_dir().join("screen-probe").join(name);
+        std::fs::copy(self.scratch.picture(), path).map_err(|e| format!("{name}: {e}"))?;
         Ok(())
     }
 
@@ -496,6 +510,32 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         // The image has no `clear`: RIS does its work.
         boot.types("printf '\\033c';echo marker\n")?;
         boot.shows("marker\n> ", step)?;
+        // `vi`: the second screen, the cursor keys, and the screen of before after it.
+        boot.types("vi /tmp/v\n")?;
+        boot.listen(Duration::from_secs(5));
+        boot.types("iabc\ndef")?;
+        for key in ["esc", "up", "x", "down", "left", "x"] {
+            boot.press(key)?;
+        }
+        boot.listen(Duration::from_secs(2));
+        boot.keep("vi.ppm")?;
+        boot.types(":wq\n")?;
+        boot.listen(Duration::from_secs(3));
+        boot.keep("after-vi.ppm")?;
+        boot.types("echo vi-$(cat /tmp/v) >/dev/console\n")?;
+        boot.run.expect("vi-ab ef", step)?;
+        // A file longer than the screen: `G` scrolls to its end, `1G` back.
+        boot.types(
+            "i=0;while [ $i -lt 100 ];do echo line-$i;i=$((i+1));done >/tmp/long;vi /tmp/long\n",
+        )?;
+        boot.listen(Duration::from_secs(5));
+        boot.types("Gkkdd")?;
+        boot.listen(Duration::from_secs(2));
+        boot.keep("vi-long.ppm")?;
+        boot.types(":wq\n")?;
+        boot.listen(Duration::from_secs(3));
+        boot.types("n=0;while read l;do n=$((n+1));done </tmp/long;echo long-$n >/dev/console\n")?;
+        boot.run.expect("long-99", step)?;
         // The shell of the screen comes back after it ends.
         boot.types("exit\n")?;
         boot.listen(Duration::from_secs(8));
@@ -521,12 +561,22 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
             boot.run.expect("yes-starts", step)?;
             boot.listen(Duration::from_secs(20));
             // The picture in the middle of the flood, to be looked at.
-            boot.monitor.screendump(&boot.scratch.picture())?;
-            let flood = target_dir().join("screen-probe").join("yes.ppm");
-            std::fs::copy(boot.scratch.picture(), flood).map_err(|e| e.to_string())?;
+            boot.keep("yes.ppm")?;
             boot.press("ctrl-c")?;
             boot.types("echo yes-ends >/dev/console\n")?;
             boot.run.expect("yes-ends", step)?;
+        }
+        // Last, since the terminal service is not started again: the screen's service drops
+        // its terminal and goes on.
+        boot.press("ctrl-bracket_right")?;
+        boot.run.expect("screen: the terminal is gone", step)?;
+        boot.listen(Duration::from_secs(12));
+        boot.run.expect("screen: cpu ", step)?;
+        boot.keep("no-tty.ppm")?;
+        if let Some(line) = boot.run.text().iter().find(|line| {
+            line.starts_with("init: screen ended") || line.contains("init: screen is silent")
+        }) {
+            return Err(format!("screen-probe shell: {line}"));
         }
         Ok::<(), String>(())
     })();
@@ -561,8 +611,8 @@ fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), Stri
     }
 }
 
-/// `cargo xtask screen-probe [break | pi5 | shell [break]]`; `pi5` and `shell` are not part of
-/// the full run.
+/// `cargo xtask screen-probe [break | pi5 | shell [break | costs]]`; `pi5` and `shell costs`
+/// are not part of the full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     const DIFFERS: &str = "the screen differs from the log";
     const ABSENT: &str = "no node /chosen/framebuffer";
@@ -570,11 +620,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [] => {}
         [mode] if mode == "pi5" => return board_shell(),
         [mode] if mode == "shell" => {
-            shell_on_screen(&["probe-cpu"], true)?;
+            shell_on_screen(&["probe-cpu"], false)?;
             println!(
                 "screen-probe shell: the keyboard drives a shell on the screen, sized 45x160, and the serial shell lives beside it"
             );
             return Ok(());
+        }
+        [mode, costs] if mode == "shell" && costs == "costs" => {
+            return shell_on_screen(&["probe-cpu"], true);
         }
         [mode, fault] if mode == "shell" && fault == "break" => {
             return caught(
@@ -607,7 +660,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(
-                "screen-probe: usage: cargo xtask screen-probe [break | pi5 | shell [break]]"
+                "screen-probe: usage: cargo xtask screen-probe [break | pi5 | shell [break | costs]]"
                     .into(),
             );
         }

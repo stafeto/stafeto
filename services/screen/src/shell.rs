@@ -57,6 +57,7 @@ pub struct Shell {
     keys: Keymap,
     typed: [u8; TYPED],
     held: usize,
+    answered: bool,
     /// The earliest time of the next request for a missing service.
     next: u64,
     /// The terminal has said something: the log stays off the screen from here on.
@@ -109,6 +110,7 @@ impl Shell {
             keys: Keymap::new(),
             typed: [0; TYPED],
             held: 0,
+            answered: false,
             next: 0,
             spoke: false,
         }
@@ -229,6 +231,20 @@ impl Shell {
         }
     }
 
+    /// An answer of the terminal to a question the program on it asked: it goes to the
+    /// program as typed bytes. A question in the log has nobody to answer.
+    pub fn answer(&mut self, bytes: &[u8]) {
+        if self.spoke {
+            push(&mut self.typed, &mut self.held, bytes);
+            self.answered = true;
+        }
+    }
+
+    /// Whether an answer waits to be written, which the next step does at once.
+    pub fn answering(&self) -> bool {
+        self.answered
+    }
+
     /// The time of the next repeat of a held key.
     pub fn next_repeat(&self) -> Option<u64> {
         self.keys.next_repeat()
@@ -236,6 +252,7 @@ impl Shell {
 
     /// Gives the terminal what was typed, as far as it has room.
     pub fn write_typed(&mut self) {
+        self.answered = false;
         let Some(master) = &self.master else {
             return;
         };
@@ -285,8 +302,11 @@ impl Shell {
     /// The master is gone with its service or its description: `start` opens a new one, and
     /// what was typed for the old one is dropped.
     fn drop_master(&mut self) {
+        rt::println!("screen: the terminal is gone");
         self.master = None;
         self.held = 0;
+        // With no terminal the log comes back to the screen.
+        self.spoke = false;
     }
 
     /// Takes what the terminal has to say into `pending`, while there is room.

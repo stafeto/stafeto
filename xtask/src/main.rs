@@ -21115,6 +21115,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "screen/probe-cpu",
     "screen/probe-crash",
     "virtio-input/probe-crash",
+    "tty/probe-crash",
     "screen/break-screen-log-seen",
     "screen/break-screen-needs-fb",
     "screen/break-screen-no-redraw",

@@ -179,7 +179,12 @@ impl Picture {
         if self.pending.is_empty() && !self.shell.as_ref().is_some_and(|s| s.spoke) {
             self.reader.read(&self.log, self.pending);
         }
-        self.pace.stale |= self.pending.feed(&mut self.screen);
+        let shell = &mut self.shell;
+        self.pace.stale |= self.pending.feed(&mut self.screen, &mut |answer| {
+            if let Some(shell) = shell {
+                shell.answer(answer);
+            }
+        });
         if self.pace.draws(began) {
             let layout = self.layout;
             // SAFETY: the window is mapped read and write at AT to the end of the process,
@@ -192,7 +197,9 @@ impl Picture {
             }
         }
         let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
-        let waiting = !self.pending.is_empty() || (!spoke && self.reader.left > 0);
+        let waiting = !self.pending.is_empty()
+            || (!spoke && self.reader.left > 0)
+            || self.shell.as_ref().is_some_and(Shell::answering);
         let mut next = self.pace.next(began, now(), waiting);
         if let Some(at) = self.shell.as_ref().and_then(Shell::next_repeat) {
             next = next.min(at);

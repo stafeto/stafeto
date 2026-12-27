@@ -16,7 +16,7 @@ fn a_line_feed_brings_the_cursor_to_the_start_of_the_line() {
     let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
     let mut pending = Pending::new();
     pending.push(b"one\ntwo\n");
-    assert!(pending.feed(&mut screen) && pending.is_empty());
+    assert!(pending.feed(&mut screen, &mut |_| {}) && pending.is_empty());
     assert_eq!(screen.cursor(), (2, 0));
     assert_eq!(screen.cell(1, 0).unwrap().ch, 't');
 }
@@ -29,7 +29,7 @@ fn a_step_of_the_feed_is_bounded_and_loses_nothing() {
     let mut pending = Pending::new();
     pending.push(&[b'x'; 5000]);
     let mut steps = 0;
-    while pending.feed(&mut screen) {
+    while pending.feed(&mut screen, &mut |_| {}) {
         steps += 1;
     }
     assert!(pending.is_empty() && steps > 1, "{steps}");
@@ -71,7 +71,7 @@ fn an_open_control_string_ends_at_its_line() {
     for text in [&b"bad \x1b]0;\n"[..], b"next \x1bP\n", b"last\n"] {
         let mut pending = Pending::new();
         pending.push(text);
-        while pending.feed(&mut screen) {}
+        while pending.feed(&mut screen, &mut |_| {}) {}
     }
     assert_eq!(screen.cell(1, 0).unwrap().ch, 'n');
     assert_eq!(screen.cell(2, 0).unwrap().ch, 'l');
@@ -94,7 +94,19 @@ fn the_output_of_a_terminal_goes_as_it_is() {
     let mut cells = vec![Cell::BLANK; CELLS];
     let (cols, rows) = grid(&layout());
     let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
-    while pending.feed(&mut screen) {}
+    while pending.feed(&mut screen, &mut |_| {}) {}
     // A line feed alone goes down one row and keeps the column.
     assert_eq!(screen.cell(1, 1).unwrap().ch, 'b');
+}
+
+#[test]
+fn a_question_of_the_program_on_the_terminal_is_answered() {
+    let mut cells = vec![Cell::BLANK; CELLS];
+    let (cols, rows) = grid(&layout());
+    let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
+    let mut pending = Pending::new();
+    pending.push_terminal(b"ab\x1b[6n");
+    let mut answer = Vec::new();
+    while pending.feed(&mut screen, &mut |bytes| answer.extend_from_slice(bytes)) {}
+    assert_eq!(answer, b"\x1b[1;3R");
 }

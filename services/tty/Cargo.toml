@@ -27,6 +27,8 @@ steps = ["rt/step-stats"]
 quiet-steps = ["steps"]
 # Trusted terminal and newborn probes, in the posix-tty image alone.
 trust-probe = []
+# Ctrl-] written by the screen's session ends the service (`cargo xtask screen-probe shell`).
+probe-crash = []
 # A planted fault: a master opens with no identity for any session (the host tests).
 break-tty-master-any = []
 

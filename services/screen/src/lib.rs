@@ -121,13 +121,14 @@ impl Pending {
         self.len += n;
     }
 
-    /// Gives `screen` what waits, up to about FEED_CELLS cells rewritten. Returns whether it
+    /// Gives `screen` what waits, up to about FEED_CELLS cells rewritten. What the terminal
+    /// answers to a question in those bytes (`ESC [6n`) goes to `reply`. Returns whether it
     /// took anything.
-    pub fn feed(&mut self, screen: &mut Screen) -> bool {
+    pub fn feed(&mut self, screen: &mut Screen, reply: &mut dyn FnMut(&[u8])) -> bool {
         if self.is_empty() {
             return false;
         }
-        let taken = screen.feed(&self.bytes[self.at..self.len], FEED_CELLS, &mut |_| {});
+        let taken = screen.feed(&self.bytes[self.at..self.len], FEED_CELLS, reply);
         self.at += taken;
         taken > 0
     }
@@ -193,7 +194,7 @@ pub fn render(layout: &Layout, text: &[u8], buf: &mut [u8], cells: &mut [Cell]) 
     for line in text.split_inclusive(|&b| b == b'\n') {
         pending.push(line);
         while !pending.is_empty() {
-            pending.feed(&mut screen);
+            pending.feed(&mut screen, &mut |_| {});
         }
     }
     while screen.draw(layout, buf, usize::MAX) {}
