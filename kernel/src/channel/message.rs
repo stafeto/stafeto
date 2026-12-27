@@ -148,15 +148,16 @@ pub fn receive(t: NonNull<Thread>, c: NonNull<Channel>, wait: bool) -> Result<()
         unsafe {
             settle_loan(k, t);
             k.s.unboost(t);
+            crate::cmd::forget_boost(t);
             // The break: a thread that takes a notification and then receives
             // goes on holding it for the lift of the queue.
             #[cfg(not(feature = "break-notice-holder-keeps"))]
             {
-                thread::set_boost_token(t, 0);
+                (*t.as_ptr()).boost_token = 0;
             }
             #[cfg(feature = "break-notice-holder-keeps")]
             if !is_notice((*t.as_ptr()).boost_token) {
-                thread::set_boost_token(t, 0);
+                (*t.as_ptr()).boost_token = 0;
             }
             let q = queue(c, k.s);
             if !q.has_receivers()
@@ -664,7 +665,7 @@ unsafe fn accept(
         to[10] = via.label();
         to[11] = token;
         sched::boost_in_place(k, r, level, ceiling, true);
-        thread::set_boost_token(r, token);
+        (*r.as_ptr()).boost_token = token;
         thread::set_server(client, r);
         let ch = via.channel().as_ptr();
         (*ch).server = u32::from(thread::index(r));
@@ -779,6 +780,9 @@ pub unsafe fn review_level(k: &mut Locked<'_>, t: NonNull<Thread>, now: u64) {
                 thread::set_payer(t, head);
             }
         }
+        // What the review takes from the level is asked again.
+        #[cfg(not(feature = "break-boost-keep-review"))]
+        crate::cmd::forget_boost(t);
         k.s.review(t, level, ceiling(t), now);
     }
 }
@@ -975,7 +979,7 @@ pub unsafe fn hold_notice(t: NonNull<Thread>, c: NonNull<Channel>) {
     // SAFETY: the caller's promise.
     unsafe {
         let token = notice_token(c);
-        thread::set_boost_token(t, token);
+        (*t.as_ptr()).boost_token = token;
         thread::clear_payer(t);
         (*c.as_ptr()).server = u32::from(thread::index(t));
         (*c.as_ptr()).token = token;
@@ -990,7 +994,7 @@ unsafe fn end_notice(t: NonNull<Thread>) {
     // SAFETY: the caller's promise.
     unsafe {
         if is_notice((*t.as_ptr()).boost_token) {
-            thread::set_boost_token(t, 0);
+            (*t.as_ptr()).boost_token = 0;
         }
     }
 }
@@ -1034,7 +1038,8 @@ pub fn reply_on(
             if ended {
                 settle_loan(k, t);
                 k.s.unboost(t);
-                thread::set_boost_token(t, 0);
+                crate::cmd::forget_boost(t);
+                (*t.as_ptr()).boost_token = 0;
             }
             let checked = match k.tokens.check(token) {
                 Ok(client)

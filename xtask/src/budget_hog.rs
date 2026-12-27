@@ -732,8 +732,13 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
         ),
         (
             Variant::BoostRepeatTest,
-            "a_boost_is_asked_once_for_each_rise",
+            "a_boost_of_another_cpu_is_asked_once_for_each_rise",
             "a boost posted again for a level already asked",
+        ),
+        (
+            Variant::BoostKeepReviewTest,
+            "a_boost_of_another_cpu_is_asked_once_for_each_rise",
+            "a level a replenishment took and no boost asked again",
         ),
         (
             Variant::BudgetOverrunSilentTest,

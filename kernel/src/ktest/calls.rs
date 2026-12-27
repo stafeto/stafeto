@@ -5297,57 +5297,127 @@ pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> 
     result
 }
 
-/// A boost of a thread of another CPU is asked once for a request and once
-/// more for each higher level (cmd::BOOST): a new token, and a CPU that
-/// dropped the ask, let the same level be asked again.
-pub fn a_boost_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
-    let c = Caller::new()?;
-    let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo);
-    let result = t.map_err(|_| "no thread").and_then(|t| {
-        sched::start(t).map_err(|_| "a thread did not start")?;
-        let asked = {
-            let _section = obj::lock();
-            // SAFETY: the test holds the thread; under OBJ.
-            unsafe { thread::set_boost_token(t, 1) };
-            let first = cmd::raises_asked(t, 30);
-            let same = cmd::raises_asked(t, 30);
-            let lower = cmd::raises_asked(t, 20);
-            let higher = cmd::raises_asked(t, 31);
-            // SAFETY: as above.
-            unsafe { thread::set_boost_token(t, 2) };
-            let next = cmd::raises_asked(t, 31);
-            // SAFETY: as above.
-            unsafe { thread::set_boost_token(t, 0) };
-            [first, same, lower, higher, next]
-        };
-        // An ask that arrives for no request is dropped, and asked again.
-        cmd::ask_boost(t, 40, 63);
-        post_commands(&[(t, cmd::BOOST)]);
-        let recorded = {
-            let _section = obj::lock();
-            cmd::raises_asked(t, 40)
-        };
-        cmd::drain();
-        let dropped = {
-            let _section = obj::lock();
-            cmd::raises_asked(t, 40)
-        };
-        ask_end(t);
-        post_commands(&[(t, cmd::EXIT)]);
-        cmd::drain();
-        check(
-            asked == [true, false, false, true, true],
-            "a boost was not asked once for each rise of a request",
-        )?;
-        check(recorded && dropped, "a dropped boost was not asked again")
-    });
-    if let Ok(t) = t {
+/// Queues `t2` behind the server, which answers as a thread of another CPU:
+/// whether a command went out, and the level the server comes to.
+fn queue_from_another_cpu(
+    h: &Holder,
+    t2: NonNull<Thread>,
+    want: u8,
+) -> Result<(bool, u8), &'static str> {
+    thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
+    let queued = h.queue(t2);
+    let posted = cmd::pending(h.r);
+    cmd::flush_posted();
+    let until = timer::now() + 2 * timer::frequency();
+    while posted && (cmd::pending(h.r) || level_of(h.r) != want) && timer::now() < until {
+        core::hint::spin_loop();
+    }
+    thread::pretend_cpu(h.r, 0);
+    queued.map(|()| (posted, level_of(h.r)))
+}
+
+/// The test's reference to a thread it ended goes, and with it the harness's
+/// end of the thread.
+fn release_ended(slot: &mut Option<NonNull<Thread>>) {
+    if let Some(t) = slot.take() {
         // SAFETY: the test's reference goes; the kernel's went with the end.
         unsafe { thread::release(t, CAUSE) };
     }
-    c.release();
-    take_command_sgi()?;
-    result
+}
+
+/// The server, which waits, runs, spends its budget and waits again.
+fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
+    // SAFETY: the scheduler's threads are alive.
+    sched::locked(|k| unsafe {
+        if h.r.as_ref().sched.state() == State::Waiting {
+            k.s.wake(h.r, timer::now());
+        }
+    });
+    pick(h.r)?;
+    h.run_out()?;
+    // SAFETY: the scheduler's threads are alive; `r` runs.
+    sched::locked(|k| unsafe { k.s.block(timer::now()) });
+    Ok(())
+}
+
+/// A boost of a thread of another CPU is asked once for each rise: a second
+/// request at the level already asked posts no command, a higher one does,
+/// and once a replenishment or a reply takes the level away, the same level
+/// is asked again (cmd::BOOST).
+pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder(true, |h, others| {
+        run_out_and_wait(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t2, 40)? == (true, 40),
+            "a request at 40 did not ask the other CPU for a boost",
+        )?;
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t3, 40)? == (false, 40),
+            "a boost was asked again for a level already asked",
+        )?;
+        let t4 = *others[2].insert(running_at(h.client, 41)?);
+        check(
+            queue_from_another_cpu(h, t4, 41)? == (true, 41),
+            "a higher request asked for no boost",
+        )?;
+        // Every client goes, and a replenishment takes the level.
+        for t in [t2, t3, t4, h.t] {
+            // SAFETY: the test holds the thread.
+            unsafe { sched::exit(t, CAUSE) };
+        }
+        let budget = h.server_budget.ok_or("no budget")?;
+        fire_replenishment(budget)?;
+        check(
+            level_of(h.r) < 40,
+            "a replenishment left the level of clients that are gone",
+        )?;
+        for slot in others.iter_mut() {
+            release_ended(slot);
+        }
+        run_out_and_wait(h)?;
+        let t5 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t5, 40)? == (true, 40),
+            "a boost was not asked again after a replenishment took it",
+        )
+    })?;
+    with_holder(true, |h, others| {
+        run_out_and_wait(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t2, 40)? == (true, 40),
+            "a request at 40 did not ask the other CPU for a boost",
+        )?;
+        // SAFETY: the test holds the thread.
+        unsafe { sched::exit(t2, CAUSE) };
+        release_ended(&mut others[0]);
+        // SAFETY: the scheduler's threads are alive; `r` waits.
+        sched::locked(|k| unsafe { k.s.wake(h.r, timer::now()) });
+        pick(h.r)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
+        pick(h.t)?;
+        let sent = channel::send(
+            h.t,
+            Via::Channel(h.channel),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent == Ok(Some(h.r)), "the server did not take the request")?;
+        run_out_and_wait(h)?;
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t3, 40)? == (true, 40),
+            "a boost was not asked again after a reply took it",
+        )
+    })?;
+    // The rings of the commands stay at the other CPU.
+    take_command_sgi()
 }
 
 /// Pages of the objects of the tests of long changes of a mapping: four

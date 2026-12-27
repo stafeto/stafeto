@@ -2883,6 +2883,9 @@ enum Variant {
     /// A command BOOST posted again for a level already asked (`break-boost-repeat`): the test
     /// of the record must catch it.
     BoostRepeatTest,
+    /// A review of the level keeps the record of the boost asked
+    /// (`break-boost-keep-review`): the test of the record must catch it.
+    BoostKeepReviewTest,
     /// Every request for an entry interrupts the CPU of its target
     /// (`break-ring-every-request`).
     RingEveryRequestTest,
@@ -2901,7 +2904,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 243] = [
+    const ALL: [Variant; 244] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3139,6 +3142,7 @@ impl Variant {
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
         Variant::BoostRepeatTest,
+        Variant::BoostKeepReviewTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
         Variant::RaiseBaresLevelTest,
@@ -3364,6 +3368,7 @@ impl Variant {
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
             Variant::BoostRepeatTest => Some("ktest,break-boost-repeat"),
+            Variant::BoostKeepReviewTest => Some("ktest,break-boost-keep-review"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
             Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
@@ -3602,6 +3607,7 @@ impl Variant {
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
             Variant::BoostRepeatTest => "stafeto-ktest-boost-repeat",
+            Variant::BoostKeepReviewTest => "stafeto-ktest-boost-keep-review",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
             Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",

@@ -280,6 +280,7 @@ break-level-ask-stands = []
 # A boost of a thread of another CPU is posted even when one as high was posted for the same
 # request: the kernel test of the record must count the second ask (`cargo xtask budget-breaks`).
 break-boost-repeat = []
+break-boost-keep-review = []
 # Every request for the entry of a thread of another CPU interrupts it, and a
 # raise of a queued object to its own level interrupts the CPU of its queue
 # (spec 8.1, 7.7).

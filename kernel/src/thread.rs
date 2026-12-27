@@ -1651,14 +1651,3 @@ pub fn run(next: NonNull<Thread>) -> ! {
 pub fn in_use() -> usize {
     LIVE.count()
 }
-
-/// Sets the token of the request whose client boosts `t`: what was asked of
-/// its CPU for the request before goes with it.
-///
-/// # Safety
-/// `t` is alive; under OBJ.
-pub unsafe fn set_boost_token(t: NonNull<Thread>, token: u64) {
-    // SAFETY: the caller's promise.
-    unsafe { (*t.as_ptr()).boost_token = token };
-    crate::cmd::forget_boost(t);
-}
