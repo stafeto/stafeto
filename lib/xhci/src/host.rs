@@ -38,6 +38,11 @@ const FLAPS: u8 = 5;
 const MUTE_MS: u64 = 30_000;
 /// The failed attempts after which a port waits for a disconnect.
 pub(crate) const ATTEMPTS: u8 = 3;
+/// A device that stayed this long has its earlier failures forgiven.
+const FORGIVE_MS: u64 = 60_000;
+/// After a reset of the controller, what a closed port says for this long is
+/// the reset's doing.
+const REOPEN_HOLD_MS: u64 = 5_000;
 const RESETS_A_MINUTE: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -48,6 +53,7 @@ pub(crate) struct Caps {
     pub(crate) context: u32,
     power_control: bool,
     scratchpads: u32,
+    slots: u32,
 }
 
 /// Where a port is.
@@ -72,11 +78,23 @@ pub(crate) struct Port {
     pub(crate) state: PortState,
     /// The end of the quiet or of the mute.
     until: u64,
-    /// The start of the quiet: its limit.
-    since: u64,
+    /// The start of the quiet, its limit; of an attached device, the time it
+    /// was attached.
+    pub(crate) since: u64,
     pub(crate) failures: u8,
     flaps: u8,
     flaps_since: u64,
+}
+
+impl Port {
+    fn forgive(&mut self, now: u64) {
+        if matches!(self.state, PortState::Attached(_))
+            && now.saturating_sub(self.since) >= FORGIVE_MS
+            && !cfg!(feature = "break-failures-for-ever")
+        {
+            self.failures = 0;
+        }
+    }
 }
 
 /// A port: of the root (`hub` = [`ROOT`]) or of the hub in place `hub`.
@@ -137,10 +155,11 @@ impl Endpoint {
 pub(crate) struct HubInfo {
     pub(crate) ports: u8,
     pub(crate) think_time: u8,
-    pub(crate) port_power: bool,
     pub(crate) power_good_ms: u16,
     /// Ports to look at; bit 0 the hub itself.
     pub(crate) changed: u16,
+    /// The bit the search goes on from.
+    pub(crate) next: u8,
     /// Requests for the state of its ports that failed, one after another.
     pub(crate) failures: u8,
 }
@@ -298,12 +317,21 @@ impl Host {
         let scratchpads = ((hcs2 >> 16) & 0x3e0) | ((hcs2 >> 27) & 0x1f);
         let ports = (hcs1 >> 24) as u8;
         // 64-bit addresses, slots, ports, offsets within the window.
+        let slots = hcs1 & 0xff;
+        // The furthest registers used beyond each offset: the doorbell of the
+        // last slot and the event ring dequeue pointer of the first
+        // interrupter.
+        let fits = if cfg!(feature = "break-window-unbounded") {
+            doorbells < WINDOW && runtime < WINDOW
+        } else {
+            doorbells <= WINDOW - 4 * (DEVICES as u32 + 1) && runtime <= WINDOW - 0x40
+        };
         let sound = op >= 0x20
+            && op & 3 == 0
             && hcc & 1 != 0
-            && hcs1 & 0xff != 0
+            && slots != 0
             && ports != 0
-            && doorbells < WINDOW
-            && runtime < WINDOW
+            && fits
             && scratchpads <= SCRATCHPADS
             && hw.read(op + PAGESIZE) & 1 != 0;
         self.caps = Caps {
@@ -313,8 +341,11 @@ impl Host {
             context: if hcc & 4 != 0 { 64 } else { 32 },
             power_control: hcc & 8 != 0,
             scratchpads,
+            slots,
         };
-        self.served = self.usb2_ports(hw, hcc >> 16, ports);
+        if sound {
+            self.served = self.usb2_ports(hw, hcc >> 16, ports);
+        }
         sound
     }
 
@@ -324,7 +355,8 @@ impl Host {
         let mut at = first * 4;
         // A list of the hardware's: it goes forward and is short.
         for _ in 0..32 {
-            if at == 0 || at >= 1 << 20 {
+            // The range is in the third word of the capability.
+            if at == 0 || at > (1 << 20) - 12 {
                 break;
             }
             let head = hw.read(at);
@@ -424,7 +456,7 @@ impl Host {
         write64(hw, SEGMENTS, segment);
         hw.mem_write(SEGMENTS + 8, EVENT_TRBS);
         hw.barrier(Barrier::Doorbell);
-        hw.write(op + CONFIG, DEVICES as u32);
+        hw.write(op + CONFIG, self.caps.slots.min(DEVICES as u32));
         hw.write(op + DNCTRL, 0);
         let contexts = hw.address(DCBAA);
         register64(hw, op + DCBAAP, contexts);
@@ -473,13 +505,19 @@ impl Host {
     /// Stage 3 of the recovery: every device goes, the controller is reset.
     pub(crate) fn reset_controller<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
         sink.note(Note::Reset);
+        // A reset while a device is made out counts against its root port.
+        let culprit = self
+            .job
+            .as_ref()
+            .and_then(Job::enumerating)
+            .map(|at| self.root_of(at));
         for place in 0..DEVICES {
             if self.slots[place].told {
                 sink.detached(place as u8);
             }
         }
         self.slots = [Slot::default(); DEVICES];
-        self.root = [Port::default(); ROOT_PORTS];
+        self.keep_root_ports(now, sink, culprit);
         self.hubs = [[Port::default(); HUB_PORTS]; DEVICES];
         self.job = None;
         let minute_ago = now.saturating_sub(60_000);
@@ -501,10 +539,39 @@ impl Host {
         self.halt(hw, now);
     }
 
+    /// What a root port has done outlasts a reset of the controller: its
+    /// failures, its changes and its mute.
+    fn keep_root_ports(&mut self, now: u64, sink: &mut impl Sink, culprit: Option<u8>) {
+        for (number, port) in (1..).zip(self.root.iter_mut()) {
+            let mut kept = *port;
+            kept.forgive(now);
+            if culprit == Some(number) {
+                kept.failures = kept.failures.saturating_add(1);
+            }
+            kept.state = if kept.state == PortState::Muted {
+                PortState::Muted
+            } else if kept.failures >= ATTEMPTS {
+                if culprit == Some(number) {
+                    sink.note(Note::Closed { port: number });
+                }
+                kept.until = now + REOPEN_HOLD_MS;
+                PortState::Closed
+            } else {
+                PortState::Empty
+            };
+            *port = if cfg!(feature = "break-reset-forgets-ports") {
+                Port::default()
+            } else {
+                kept
+            };
+        }
+    }
+
     // ------------------------------------------------------------- the calls
 
-    /// An interrupt: at most sixteen events, no register is read. True: more
-    /// events wait; the caller acknowledges the interrupt and calls again.
+    /// An interrupt: at most sixteen events. A register is read for a port
+    /// event, its status, and for what the worker begins. True: more events
+    /// wait; the caller acknowledges the interrupt and calls again.
     pub fn interrupt<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) -> bool {
         if self.phase != Phase::Running {
             return false;
@@ -568,6 +635,7 @@ impl Host {
                     Some(Wait::Abort { trb, done, .. })
                         if *trb == pointer
                             && code != CODE_ABORTED
+                            && code != CODE_RING_STOPPED
                             && !cfg!(feature = "break-abort-answer-dropped") =>
                     {
                         *done = Some(outcome);
@@ -743,8 +811,22 @@ impl Host {
         self.beat = now + BEAT_MS;
         // assume::ERRORS_WAIT_FOR_THE_HEARTBEAT
         let status = hw.read(self.caps.op + USBSTS);
-        if status & (STS_SYSTEM_ERROR | STS_CONTROLLER_ERROR) != 0 {
+        let mut broken = STS_SYSTEM_ERROR | STS_CONTROLLER_ERROR;
+        if !cfg!(feature = "break-halt-unnoticed") {
+            broken |= STS_HALTED;
+        }
+        if status & broken != 0 {
             return self.reset_controller(hw, now, sink);
+        }
+        // A change bit that stays set may keep a port from making another
+        // event: the ports are looked over.
+        if !cfg!(feature = "break-reset-change-kept") {
+            let (first, count) = self.served;
+            for n in first..first.saturating_add(count) {
+                if self.served_root(n) && self.read_portsc(hw, n) & PORT_CHANGES != 0 {
+                    self.root_port(hw, now, sink, n);
+                }
+            }
         }
         if cfg!(feature = "break-lost-edge") {
             return;
@@ -803,15 +885,21 @@ impl Host {
         let value = self.read_portsc(hw, port);
         let at = PortRef { hub: ROOT, port };
         let mut changes = value & PORT_CHANGES;
-        // The worker reads the end of its own reset.
-        if self.port(at).state == PortState::Busy {
+        // The worker reads the end of its own reset, while its device is there.
+        let same = value & PORT_CONNECTED != 0 && value & PORT_CONNECT_CHANGE == 0;
+        if self.port(at).state == PortState::Busy
+            && (same || cfg!(feature = "break-reset-change-kept"))
+        {
             changes &= !PORT_RESET_CHANGE;
         }
         self.write_portsc(hw, port, changes);
         if value & PORT_OVER_CURRENT != 0 {
             sink.note(Note::OverCurrent { port });
             self.gone(sink, at);
-            self.port(at).state = PortState::Closed;
+            let port = self.port(at);
+            if port.state != PortState::Muted {
+                port.state = PortState::Closed;
+            }
             return;
         }
         let connected = value & PORT_CONNECTED != 0;
@@ -827,7 +915,12 @@ impl Host {
         connected: bool,
         changed: bool,
     ) {
-        let state = self.port(at).state;
+        let port = *self.port(at);
+        let state = port.state;
+        // Closed for its failures, and the controller just reset.
+        if state == PortState::Closed && port.failures >= ATTEMPTS && now < port.until {
+            return;
+        }
         if !connected {
             if state != PortState::Empty {
                 self.gone(sink, at);
@@ -953,9 +1046,11 @@ impl Host {
         let number = at.port;
         sink.note(Note::Failed { port: number, code });
         let port = self.port(at);
+        port.forgive(now);
         port.failures = port.failures.saturating_add(1);
         if port.failures >= ATTEMPTS {
             port.state = PortState::Closed;
+            port.until = now;
             sink.note(Note::Closed { port: number });
         } else {
             port.state = PortState::Settling;

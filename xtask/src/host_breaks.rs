@@ -606,7 +606,7 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
 
 /// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
 /// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
-pub(crate) const XHCI_BREAKS: [HostBreak; 15] = [
+pub(crate) const XHCI_BREAKS: [HostBreak; 24] = [
     (
         "break-cycle-first",
         "tests::every_trb_is_written_before_it_is_handed_over",
@@ -681,6 +681,51 @@ pub(crate) const XHCI_BREAKS: [HostBreak; 15] = [
         "break-hubs-first",
         "tests::a_hub_that_reports_without_end_takes_turns_with_the_ports",
         "the keyboard waits for the hub",
+    ),
+    (
+        "break-ganged-unpowered",
+        "tests::a_ganged_hub_powers_its_ports",
+        "a gang of ports got no power",
+    ),
+    (
+        "break-doomed-hub-fails",
+        "tests::a_repair_that_fails_on_a_hub_that_is_going_starts_nothing",
+        "subtract with overflow",
+    ),
+    (
+        "break-failures-for-ever",
+        "tests::failures_far_apart_do_not_close_a_port",
+        "closed at episode",
+    ),
+    (
+        "break-reset-forgets-ports",
+        "tests::a_device_that_hangs_its_address_does_not_end_the_controller",
+        "one device ended the controller",
+    ),
+    (
+        "break-reset-change-kept",
+        "tests::a_port_that_loses_its_device_in_a_reset_sees_the_next_one",
+        "the port does not see the next keyboard",
+    ),
+    (
+        "break-window-unbounded",
+        "tests::registers_that_do_not_fit_the_window_are_refused",
+        "a register window that does not fit was taken",
+    ),
+    (
+        "break-residual-zero",
+        "tests::a_transfer_without_its_data_event_is_not_taken_as_whole",
+        "a transfer without its data event was taken as whole",
+    ),
+    (
+        "break-halt-unnoticed",
+        "tests::a_controller_that_halts_without_an_error_is_reset",
+        "a halted controller is left alone",
+    ),
+    (
+        "break-lowest-port-first",
+        "tests::the_ports_of_a_hub_are_looked_at_in_turn",
+        "the last port waits for the first",
     ),
 ];
 

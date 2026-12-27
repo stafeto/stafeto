@@ -79,6 +79,7 @@ pub(crate) enum Wait {
         done: Option<Outcome>,
     },
     Control {
+        setup: u64,
         data: u64,
         status: u64,
         asked: u32,
@@ -205,6 +206,11 @@ impl Job {
         self.place.filter(|&p| p as u8 != self.at.hub)
     }
 
+    /// The port of the device this job makes out.
+    pub(crate) fn enumerating(&self) -> Option<PortRef> {
+        (self.kind == Kind::Enumerate).then_some(self.at)
+    }
+
     pub(crate) fn probe(now: u64) -> Job {
         Job::new(Kind::Probe, Step::Probe, now)
     }
@@ -320,8 +326,14 @@ impl Host {
                 if let Some(hub) = slot.hub.as_mut()
                     && hub.changed != 0
                 {
-                    let port = hub.changed.trailing_zeros() as u8;
-                    hub.changed &= hub.changed - 1;
+                    let changed = u32::from(hub.changed);
+                    let mut after = changed & (u32::MAX << hub.next);
+                    if after == 0 || cfg!(feature = "break-lowest-port-first") {
+                        after = changed;
+                    }
+                    let port = after.trailing_zeros() as u8;
+                    hub.changed &= !(1 << port);
+                    hub.next = (port + 1) % 16;
                     self.hub_turn = (place + 1) % DEVICES;
                     self.hub_served = true;
                     let mut job = Job::new(Kind::HubPort, Step::AskStatus, now);
@@ -359,7 +371,11 @@ impl Host {
                     port: (rest % HUB_PORTS) as u8 + 1,
                 }
             };
-            if self.port(at).state == PortState::Waiting {
+            let parent = &self.slots[usize::from(at.hub) % DEVICES];
+            let there = at.hub == ROOT
+                || (parent.state == SlotState::Used && !parent.doomed)
+                || cfg!(feature = "break-doomed-hub-fails");
+            if there && self.port(at).state == PortState::Waiting {
                 return Some((index, at));
             }
         }
@@ -467,6 +483,7 @@ impl Host {
             return;
         }
         let Wait::Control {
+            setup,
             data,
             status,
             asked,
@@ -486,7 +503,7 @@ impl Host {
                 length: asked - *residual,
             };
             self.resume(hw, now, sink, outcome);
-        } else if !good && code != CODE_STOPPED {
+        } else if !good && code != CODE_STOPPED && [setup, data, status].contains(&pointer) {
             let outcome = Outcome {
                 code,
                 slot: 0,
@@ -623,8 +640,13 @@ impl Host {
     /// A device that can no longer be asked anything goes, and its port
     /// tries again.
     fn drop_device(&mut self, now: u64, sink: &mut impl Sink, place: usize, code: u8) {
-        let at = self.slots[place].port;
-        self.failed(now, sink, at, code);
+        let slot = &self.slots[place];
+        let (at, doomed) = (slot.port, slot.doomed);
+        // A device that is going already has no port left to try again: its
+        // parent may be gone.
+        if !doomed || cfg!(feature = "break-doomed-hub-fails") {
+            self.failed(now, sink, at, code);
+        }
         self.doom(sink, place);
     }
 
@@ -715,7 +737,7 @@ impl Host {
         } else {
             TRB_TRANSFER_OUT
         };
-        slot.control.push(
+        let setup = slot.control.push(
             hw,
             [
                 u32::from(request_type) | u32::from(request) << 8 | u32::from(value) << 16,
@@ -754,10 +776,16 @@ impl Host {
             ],
         );
         job.wait = Wait::Control {
+            setup: hw.address(setup),
             data,
             status: hw.address(status),
             asked: u32::from(length),
-            residual: 0,
+            // Nothing arrived until the data event says so.
+            residual: if cfg!(feature = "break-residual-zero") {
+                0
+            } else {
+                u32::from(length)
+            },
             until: now + if length == 0 { REQUEST_MS } else { DATA_MS },
         };
         let id = slot.id;
@@ -1109,9 +1137,9 @@ impl Host {
                 slot.hub = Some(HubInfo {
                     ports: hub.ports,
                     think_time: hub.think_time,
-                    port_power: hub.port_power,
                     power_good_ms: hub.power_good_ms,
                     changed: 0,
+                    next: 0,
                     failures: 0,
                 });
                 job.step = Step::HubConfigured;
@@ -1134,6 +1162,7 @@ impl Host {
                 }
                 let port = self.port(job.at);
                 port.state = PortState::Attached(place as u8);
+                port.since = now;
                 self.arm(hw, place, 0);
                 return false;
             }
@@ -1295,7 +1324,10 @@ impl Host {
         if status.over_current() {
             sink.note(Note::OverCurrent { port: job.at.port });
             self.gone(sink, job.at);
-            self.port(job.at).state = PortState::Closed;
+            let closed = self.port(job.at);
+            if closed.state != PortState::Muted {
+                closed.state = PortState::Closed;
+            }
             job.step = Step::ChangeCleared;
             job.status.status = 0;
             job.at.port = 0;
@@ -1322,7 +1354,10 @@ impl Host {
         let Some(hub) = self.slots[place].hub else {
             return false;
         };
-        if job.n < hub.ports && (hub.port_power || self.powered_by_controller()) {
+        // Every port of a hub, whatever its switches: a gang gets its power
+        // when one of its ports is asked for it (USB 2.0, 11.11).
+        let switched = !cfg!(feature = "break-ganged-unpowered") || self.powered_by_controller();
+        if job.n < hub.ports && switched {
             job.n += 1;
             job.step = Step::PortPowered;
             let port = u16::from(job.n);
@@ -1365,7 +1400,9 @@ impl Host {
             self.doom(sink, place);
             return false;
         }
-        self.port(job.at).state = PortState::Attached(place as u8);
+        let port = self.port(job.at);
+        port.state = PortState::Attached(place as u8);
+        port.since = now;
         self.slots[place].told = true;
         for n in 0..2 {
             if let Some(e) = self.slots[place].endpoints[n]
@@ -1390,7 +1427,7 @@ impl Host {
         free && taken < SHARE
     }
 
-    fn root_of(&self, at: PortRef) -> u8 {
+    pub(crate) fn root_of(&self, at: PortRef) -> u8 {
         if at.hub == ROOT {
             at.port
         } else {

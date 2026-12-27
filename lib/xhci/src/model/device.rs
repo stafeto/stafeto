@@ -38,6 +38,8 @@ pub struct Behaviour {
     /// Its control transfers are done this many milliseconds after their
     /// doorbell.
     pub answer_ms: u64,
+    /// A hub switches the power of all its ports together.
+    pub ganged: bool,
     /// A hub reports changes at its first four ports without end.
     pub chatter: bool,
 }
@@ -63,6 +65,20 @@ struct Port {
     status: u16,
     change: u16,
     reset_done: Option<u64>,
+}
+
+impl Port {
+    fn power(&mut self) {
+        if self.powered {
+            return;
+        }
+        self.powered = true;
+        self.status |= 0x100;
+        if let Some(speed) = self.device.as_ref().map(|d| d.speed) {
+            self.status |= connected(Some(speed));
+            self.change |= 1;
+        }
+    }
 }
 
 enum Kind {
@@ -295,9 +311,11 @@ impl Device {
             }
             (0xa0, 6) => match &self.kind {
                 Kind::Hub(ports) => {
-                    // Power port by port, 100 ms until it is good.
+                    // Power port by port or all together, 100 ms until it is
+                    // good.
                     let n = ports.len() as u8;
-                    Answer::Data(std::vec![9, 0x29, n, 0x01, 0x00, 50, 0, 0, 0xff])
+                    let switching = u8::from(!self.behaviour.ganged);
+                    Answer::Data(std::vec![9, 0x29, n, switching, 0x00, 50, 0, 0, 0xff])
                 }
                 Kind::Hid(_) => Answer::Error(CODE_STALL),
             },
@@ -309,9 +327,16 @@ impl Device {
     }
 
     fn port_request(&mut self, s: &Setup, now: u64) -> Answer {
+        let ganged = self.behaviour.ganged;
         let Kind::Hub(ports) = &mut self.kind else {
             return Answer::Error(CODE_STALL);
         };
+        if ganged && (s.request, s.value) == (3, 8) {
+            for p in ports.iter_mut() {
+                p.power();
+            }
+            return Answer::Data(Vec::new());
+        }
         let Some(p) = usize::from(s.index)
             .checked_sub(1)
             .and_then(|n| ports.get_mut(n))
@@ -324,14 +349,7 @@ impl Device {
                 bytes.extend_from_slice(&p.change.to_le_bytes());
                 return Answer::Data(bytes);
             }
-            (3, 8) => {
-                p.powered = true;
-                p.status |= 0x100;
-                if let Some(speed) = p.device.as_ref().map(|d| d.speed) {
-                    p.status |= connected(Some(speed));
-                    p.change |= 1;
-                }
-            }
+            (3, 8) => p.power(),
             (3, 4) => {
                 if let Some(d) = p.device.as_mut() {
                     d.reset();

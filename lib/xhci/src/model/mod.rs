@@ -81,6 +81,15 @@ pub struct Faults {
     pub halt_before_stop: u32,
     /// Set TR Dequeue Pointer fails, this many times.
     pub fail_dequeue: u32,
+    /// Address Device never ends for a device behind this root port.
+    pub address_hangs_at: Option<u8>,
+    /// A port makes an event only when none of its change bits was set.
+    pub event_on_first_change: bool,
+    /// A port reset takes this many milliseconds; 0: ten.
+    pub port_reset_ms: u64,
+    /// The data event of a control transfer is lost: that of the transfer
+    /// after this many with data.
+    pub lose_data_event: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -250,6 +259,28 @@ impl Model {
         core::mem::take(&mut self.pulse)
     }
 
+    /// The controller halts and sets no error bit.
+    pub fn halt(&mut self) {
+        self.status |= STS_HALTED;
+        self.command &= !CMD_RUN;
+    }
+
+    /// A controller whose ports are always powered.
+    pub fn without_port_power(&mut self) {
+        let value = self.register(HCCPARAMS1) & !8;
+        self.registers.insert(HCCPARAMS1, value);
+    }
+
+    /// Replaces a capability register.
+    pub fn set_register(&mut self, offset: u32, value: u32) {
+        self.registers.insert(offset, value);
+    }
+
+    /// What the driver wrote to CONFIG.
+    pub fn config(&self) -> u32 {
+        self.config
+    }
+
     /// Sets the host system error bit: the controller stops working.
     pub fn system_error(&mut self) {
         self.status |= STS_SYSTEM_ERROR | STS_HALTED;
@@ -365,7 +396,11 @@ impl Model {
     }
 
     fn port_changed(&mut self, n: usize, change: u32) {
+        let had = self.ports[n].value & PORT_CHANGES;
         self.ports[n].value |= change;
+        if self.faults.event_on_first_change && had != 0 {
+            return;
+        }
         self.status |= STS_PORT;
         if self.running() {
             self.event([((n + 1) as u32) << 24, 0, 1 << 24, TYPE_PORT_EVENT << 10]);

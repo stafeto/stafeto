@@ -21,7 +21,11 @@ impl Model {
         if value & PORT_RESET != 0 && old & PORT_CONNECTED != 0 {
             new |= PORT_RESET;
             new &= !PORT_ENABLED;
-            self.ports[n].reset_done = Some(self.now + 10);
+            let ms = match self.faults.port_reset_ms {
+                0 => 10,
+                ms => ms,
+            };
+            self.ports[n].reset_done = Some(self.now + ms);
             if let Some(d) = self.roots[n].as_mut() {
                 d.reset();
             }
@@ -42,6 +46,11 @@ impl Model {
             ring.dequeue += 16;
             let kind = trb_type(words[3]);
             self.commands.push(kind);
+            if kind == TYPE_ADDRESS && self.addresses_root(words) == self.faults.address_hangs_at {
+                self.hung = Some(at);
+                self.hung_words = words;
+                break;
+            }
             if let Some((ignored, times)) = self.faults.ignore_command
                 && ignored == kind
                 && times > 0
@@ -66,6 +75,13 @@ impl Model {
         }
         self.command_ring = ring;
         self.command_running = self.hung.is_some();
+    }
+
+    /// The root port the input context of an Address Device names.
+    fn addresses_root(&mut self, words: [u32; 4]) -> Option<u8> {
+        let input = self.offset(u64::from(words[0]) | u64::from(words[1]) << 32);
+        let second = self.word(input + self.context_size() + 4);
+        Some((second >> 16) as u8)
     }
 
     fn wait_for(&mut self, ms: u64, trb: u32, words: [u32; 4], done: Option<(u8, u8)>) {
@@ -388,7 +404,13 @@ impl Model {
                     } else {
                         CODE_SUCCESS
                     };
-                    self.transfer_event(at, code, asked - given, slot, 1);
+                    match self.faults.lose_data_event {
+                        Some(0) => self.faults.lose_data_event = None,
+                        left => {
+                            self.faults.lose_data_event = left.map(|n| n - 1);
+                            self.transfer_event(at, code, asked - given, slot, 1);
+                        }
+                    }
                 }
                 self.transfer_event(status_at, CODE_SUCCESS, 0, slot, 1);
             }

@@ -45,6 +45,15 @@ struct Rig {
 }
 
 impl Rig {
+    fn unstarted() -> Rig {
+        Rig {
+            model: Model::new(false),
+            host: Host::new(),
+            log: Log::default(),
+            now: 1,
+        }
+    }
+
     fn new(wide: bool) -> Rig {
         let mut rig = Rig {
             model: Model::new(wide),
@@ -751,5 +760,167 @@ fn a_hub_that_reports_without_end_takes_turns_with_the_ports() {
     rig.run(2000);
     assert_eq!(rig.keyboards(), 1, "the keyboard waits for the hub");
     assert!(rig.hears(&[2], 6, 50));
+    rig.sound();
+}
+
+#[test]
+fn a_ganged_hub_powers_its_ports() {
+    // The driver reads the capabilities as it starts.
+    let mut rig = Rig::unstarted();
+    rig.model.without_port_power();
+    rig.host.start(&mut rig.model, rig.now, &mut rig.log);
+    let mut hub = Device::hub(Speed::High, 4);
+    hub.behaviour.ganged = true;
+    rig.model.plug(&[1], hub);
+    rig.model.plug(&[1, 3], Device::keyboard(Speed::Full));
+    rig.run(3000);
+    assert_eq!(rig.keyboards(), 1, "a gang of ports got no power");
+    rig.sound();
+}
+
+#[test]
+fn a_repair_that_fails_on_a_hub_that_is_going_starts_nothing() {
+    let mut rig = with_hub();
+    rig.model.plug(&[1, 1], Device::hub(Speed::High, 4));
+    rig.run(2000);
+    rig.model
+        .at(&[1, 1])
+        .expect("the hub")
+        .behaviour
+        .lost_statuses = 1;
+    rig.model.faults.fail_dequeue = 1;
+    rig.model.plug(&[1, 1, 2], Device::keyboard(Speed::Full));
+    rig.run(100);
+    rig.model.unplug(&[1]);
+    rig.run(10_000);
+    assert_eq!(rig.model.slots_enabled(), 0);
+    rig.model.plug(&[2], Device::keyboard(Speed::Full));
+    rig.run(1000);
+    assert_eq!(rig.keyboards(), 1);
+    rig.sound();
+}
+
+#[test]
+fn failures_far_apart_do_not_close_a_port() {
+    let mut rig = with_keyboard();
+    for episode in 0..4 {
+        let d = rig.model.at(&[1]).expect("the keyboard");
+        for _ in 0..3 {
+            d.fail(0, CODE_TRANSACTION);
+        }
+        rig.run(90_000);
+        assert_eq!(rig.keyboards(), 1, "closed at episode {episode}");
+    }
+    assert!(rig.hears(&[1], 8, 50));
+    rig.sound();
+}
+
+#[test]
+fn a_device_that_hangs_its_address_does_not_end_the_controller() {
+    let mut rig = with_keyboard();
+    rig.model.faults.address_hangs_at = Some(2);
+    rig.model.plug(&[2], Device::keyboard(Speed::Full));
+    rig.run(60_000);
+    assert!(!rig.host.dead(), "one device ended the controller");
+    assert!(rig.log.notes.contains(&Note::Closed { port: 2 }));
+    assert_eq!(rig.keyboards(), 1, "{:?}", rig.log.notes);
+    assert!(rig.hears(&[1], 8, 50));
+    rig.sound();
+}
+
+#[test]
+fn a_port_that_loses_its_device_in_a_reset_sees_the_next_one() {
+    // Every moment around the reset of the port.
+    for moment in 95..135 {
+        let mut rig = Rig::new(false);
+        rig.model.faults.event_on_first_change = true;
+        rig.model.faults.port_reset_ms = 13;
+        rig.run(50);
+        rig.model.plug(&[1], Device::keyboard(Speed::Full));
+        rig.run(moment);
+        rig.model.unplug(&[1]);
+        rig.run(500);
+        rig.model.plug(&[1], Device::keyboard(Speed::Full));
+        rig.run(2000);
+        assert_eq!(
+            rig.keyboards(),
+            1,
+            "the port does not see the next keyboard, unplugged at {moment}"
+        );
+        rig.sound();
+    }
+}
+
+#[test]
+fn registers_that_do_not_fit_the_window_are_refused() {
+    const WINDOW: u32 = 1 << 20;
+    for (offset, value) in [
+        (DBOFF, WINDOW - 4),
+        (RTSOFF, WINDOW - 32),
+        (CAPLENGTH, 0x0110_0021),
+        (HCSPARAMS1, 4 << 24),
+    ] {
+        let mut rig = Rig::unstarted();
+        rig.model.set_register(offset, value);
+        rig.host.start(&mut rig.model, rig.now, &mut rig.log);
+        assert_eq!(
+            rig.log.notes,
+            [Note::Dead(Fatal::Capability)],
+            "a register window that does not fit was taken: {offset:#x}"
+        );
+    }
+}
+
+#[test]
+fn no_more_slots_are_enabled_than_the_controller_has() {
+    let mut rig = Rig::unstarted();
+    rig.model.set_register(HCSPARAMS1, 4 << 24 | 1 << 8 | 2);
+    rig.host.start(&mut rig.model, rig.now, &mut rig.log);
+    rig.model.plug(&[1], Device::keyboard(Speed::Full));
+    rig.run(1000);
+    assert_eq!(rig.model.config(), 2);
+    assert_eq!(rig.keyboards(), 1);
+    rig.sound();
+}
+
+#[test]
+fn a_transfer_without_its_data_event_is_not_taken_as_whole() {
+    let mut rig = Rig::new(false);
+    rig.run(100);
+    rig.model.faults.lose_data_event = Some(1);
+    rig.model.plug(&[1], Device::keyboard(Speed::Full));
+    rig.run(2000);
+    assert!(
+        any_failed(&rig),
+        "a transfer without its data event was taken as whole"
+    );
+    assert_eq!(rig.keyboards(), 1);
+    rig.sound();
+}
+
+#[test]
+fn a_controller_that_halts_without_an_error_is_reset() {
+    let mut rig = with_keyboard();
+    rig.model.halt();
+    rig.run(2000);
+    assert!(
+        rig.log.notes.contains(&Note::Reset),
+        "a halted controller is left alone"
+    );
+    assert_eq!(rig.keyboards(), 1);
+    assert!(rig.hears(&[1], 8, 50));
+    rig.sound();
+}
+
+#[test]
+fn the_ports_of_a_hub_are_looked_at_in_turn() {
+    let mut rig = with_hub();
+    let hub = rig.model.at(&[1]).expect("the hub");
+    hub.behaviour.chatter = true;
+    hub.behaviour.answer_ms = 5;
+    rig.run(100);
+    rig.model.plug(&[1, 4], Device::keyboard(Speed::Full));
+    rig.run(4000);
+    assert_eq!(rig.keyboards(), 1, "the last port waits for the first");
     rig.sound();
 }
