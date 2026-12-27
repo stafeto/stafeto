@@ -534,6 +534,7 @@ levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 console-line = { path = "../../lib/console-line" }
 bootimg = { path = "../../lib/bootimg" }
+boot-ladder = { path = "../../lib/boot-ladder" }
 kboot = { path = "../../kboot" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }

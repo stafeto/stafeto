@@ -182,16 +182,18 @@ pub const MODE_MAGIC: [u8; 8] = *b"STAFMODE";
 pub const MODE_SIZE: usize = 16;
 
 /// The file `boot-mode` with `start` in it.
-pub fn mode_file(start: Start) -> [u8; MODE_SIZE] {
+pub const fn mode_file(start: Start) -> [u8; MODE_SIZE] {
     let mode: u32 = match start.mode {
         Mode::Normal => 0,
         Mode::Safe => 1,
         Mode::Console => 2,
     };
     let mut file = [0; MODE_SIZE];
-    file[..8].copy_from_slice(&MODE_MAGIC);
-    file[8..12].copy_from_slice(&mode.to_le_bytes());
-    file[12..].copy_from_slice(&start.count.to_le_bytes());
+    let (magic, rest) = file.split_at_mut(8);
+    magic.copy_from_slice(&MODE_MAGIC);
+    let (mode_word, count_word) = rest.split_at_mut(4);
+    mode_word.copy_from_slice(&mode.to_le_bytes());
+    count_word.copy_from_slice(&start.count.to_le_bytes());
     file
 }
 

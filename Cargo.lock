@@ -833,6 +833,7 @@ name = "init"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "boot-ladder",
  "bootimg",
  "console-line",
  "kboot",

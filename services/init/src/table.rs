@@ -712,6 +712,17 @@ pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// they may use).
 pub const ALL_CPUS: u64 = u64::MAX;
 
+/// The least mode of the system a record starts in (`safe.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Safety {
+    /// The normal mode alone.
+    No,
+    /// The safe mode as well.
+    Network,
+    /// Every mode, the console alone among them.
+    Console,
+}
+
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -818,6 +829,8 @@ pub struct Record {
     /// formed one (`ssh_key`): init appends `ssh-ed25519 AAAA...` and a zero byte to the
     /// arguments of each instance, one more argument of a POSIX program.
     pub ssh_key: bool,
+    /// The modes of the system the record starts in (`safe.rs`).
+    pub safe: Safety,
 }
 
 impl Record {
@@ -918,6 +931,7 @@ impl Record {
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
@@ -3105,6 +3119,7 @@ mod tests {
             budgets: &[],
             free: 0,
             broken_after: None,
+            safe: crate::table::Safety::No,
             follows_exit: None,
             calls_at: 0,
             mac_alias: None,

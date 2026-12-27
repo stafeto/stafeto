@@ -129,6 +129,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,

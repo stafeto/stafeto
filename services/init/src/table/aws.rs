@@ -306,6 +306,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -736,27 +737,44 @@ const fn with_traced<const N: usize>(table: &[Record]) -> [Record; N] {
     test
 ))]
 const TABLE_PLAIN: &[Record] = &[
-    CONSOLE,
-    named(DIALOG, "ramfs"),
+    every_mode(CONSOLE),
+    every_mode(named(DIALOG, "ramfs")),
     // The process service with the pool of the shell's image and the quotas of a command of
     // the try-out (nginx, nginx-fast, the SSH server and its sessions).
-    PROCESS_SERVICE,
+    every_mode(PROCESS_SERVICE),
     // No PL031 on EC2: the clock starts at the time of the firmware, which the EFI loader writes
     // into the file `boot-time` of the image (UEFI GetTime); without it, at 2026-01-01.
-    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
-    named(DIALOG, "pipe"),
-    ENTROPY,
-    LAUNCHER,
-    named(DIALOG, "tty"),
-    NET,
+    every_mode(named(super::ramfs::POSIX_ABI_TABLE, "clock")),
+    every_mode(named(DIALOG, "pipe")),
+    every_mode(ENTROPY),
+    every_mode(LAUNCHER),
+    every_mode(named(DIALOG, "tty")),
+    safe_mode(NET),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     DATADISK,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
-    POWER,
+    every_mode(POWER),
     super::net::CWRELAY_DATA,
 ];
+
+/// `r` as a record that starts in every mode of the system, the console alone among them
+/// (`crate::safe`).
+const fn every_mode(r: Record) -> Record {
+    Record {
+        safe: super::Safety::Console,
+        ..r
+    }
+}
+
+/// `r` as a record that starts in the safe mode as well: the network.
+const fn safe_mode(r: Record) -> Record {
+    Record {
+        safe: super::Safety::Network,
+        ..r
+    }
+}
 
 const DATAKEY_LAYERED: Record = Record {
     args: b"layered-root",
@@ -765,26 +783,26 @@ const DATAKEY_LAYERED: Record = Record {
 
 /// The table of the shell on EC2 with the layer service after the data file service.
 pub const TABLE_LAYERED: &[Record] = &[
-    CONSOLE,
-    named(DIALOG, "ramfs"),
+    every_mode(CONSOLE),
+    every_mode(named(DIALOG, "ramfs")),
     // The process service with the pool of the shell's image and the quotas of a command of
     // the try-out (nginx, nginx-fast, the SSH server and its sessions).
-    PROCESS_SERVICE_LAYERED,
+    every_mode(PROCESS_SERVICE_LAYERED),
     // No PL031 on EC2: the clock starts at the time of the firmware, which the EFI loader writes
     // into the file `boot-time` of the image (UEFI GetTime); without it, at 2026-01-01.
-    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
-    named(DIALOG, "pipe"),
-    ENTROPY,
-    LAUNCHER_LAYERED,
-    named(DIALOG, "tty"),
-    NET,
+    every_mode(named(super::ramfs::POSIX_ABI_TABLE, "clock")),
+    every_mode(named(DIALOG, "pipe")),
+    every_mode(ENTROPY),
+    every_mode(LAUNCHER_LAYERED),
+    every_mode(named(DIALOG, "tty")),
+    safe_mode(NET),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     DATADISK,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
-    POWER,
+    every_mode(POWER),
     super::net::CWRELAY_DATA,
 ];
 
@@ -817,16 +835,16 @@ pub const QEMU_TABLE: &[Record] = if cfg!(feature = "layered-root") {
 };
 
 const QEMU_TABLE_PLAIN: &[Record] = &[
-    super::net::NET_TABLE[0],
-    super::net::NET_TABLE[1],
-    PROCESS_SERVICE,
-    super::net::NET_TABLE[3],
-    super::net::NET_TABLE[4],
-    LAUNCHER,
-    super::net::NET_TABLE[6],
-    super::net::NET_TABLE[7],
-    super::net::NET_TABLE[8],
-    super::net::NETD_SWITCH,
+    every_mode(super::net::NET_TABLE[0]),
+    every_mode(super::net::NET_TABLE[1]),
+    every_mode(PROCESS_SERVICE),
+    every_mode(super::net::NET_TABLE[3]),
+    every_mode(super::net::NET_TABLE[4]),
+    every_mode(LAUNCHER),
+    every_mode(super::net::NET_TABLE[6]),
+    every_mode(super::net::NET_TABLE[7]),
+    every_mode(super::net::NET_TABLE[8]),
+    safe_mode(super::net::NETD_SWITCH),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     super::pkg::NVME_QEMU_DATA,
@@ -837,16 +855,16 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
 
 /// The table above with the layer service after the data file service.
 pub const QEMU_TABLE_LAYERED: &[Record] = &[
-    super::net::NET_TABLE[0],
-    super::net::NET_TABLE[1],
-    PROCESS_SERVICE_LAYERED,
-    super::net::NET_TABLE[3],
-    super::net::NET_TABLE[4],
-    LAUNCHER_LAYERED,
-    super::net::NET_TABLE[6],
-    super::net::NET_TABLE[7],
-    super::net::NET_TABLE[8],
-    super::net::NETD_SWITCH,
+    every_mode(super::net::NET_TABLE[0]),
+    every_mode(super::net::NET_TABLE[1]),
+    every_mode(PROCESS_SERVICE_LAYERED),
+    every_mode(super::net::NET_TABLE[3]),
+    every_mode(super::net::NET_TABLE[4]),
+    every_mode(LAUNCHER_LAYERED),
+    every_mode(super::net::NET_TABLE[6]),
+    every_mode(super::net::NET_TABLE[7]),
+    every_mode(super::net::NET_TABLE[8]),
+    safe_mode(super::net::NETD_SWITCH),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     super::pkg::NVME_QEMU_DATA,

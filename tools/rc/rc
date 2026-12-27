@@ -37,9 +37,42 @@ stamp begin
 )
 stamp accounts
 
+# The start as the boot loader counted it (stafeto#1536): /etc/boot-mode holds the mode (0 the
+# normal one, 1 safe, 2 the console alone) and the number of the start in a row, after eight
+# bytes of signature. From the fourth start in a row on, and in a mode below the normal one, the
+# console says so, and SSH shows it before a login.
+mode=0
+count=0
+if [ -r /etc/boot-mode ]; then
+    read -r mode count <<EOF
+$(od -An -tu4 -j8 -N8 /etc/boot-mode)
+EOF
+fi
+case $mode in
+    1)
+        why="Safe mode: no data volume and no packages."
+        ;;
+    2)
+        why="The console alone: no network, no data volume and no packages."
+        ;;
+    *)
+        why=""
+        ;;
+esac
+if [ "$mode" != 0 ] || [ "$count" -ge 4 ]; then
+    text="Start $count in a row: the starts before it were less than 10 minutes apart. $why A restart after more than 10 minutes of running gives a normal start."
+    echo "$text" >/run/boot-banner
+    echo "rc: $text"
+fi
+
 # The arguments of this file (the public key of the command line, where init took one) go
 # to each of them.
 for name in ec2-key boot-key ntpd dropbear landing web fast layer-time layer-cli; do
+    # The safe mode runs the scripts of SSH alone, and the console alone runs none.
+    case $mode:$name in
+        1:ec2-key | 1:boot-key | 1:dropbear) ;;
+        1:* | 2:*) continue ;;
+    esac
     if [ -f "/etc/rc.d/$name" ]; then
         ash "/etc/rc.d/$name" "$@"
         stamp "$name"

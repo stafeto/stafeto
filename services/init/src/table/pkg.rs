@@ -162,6 +162,7 @@ pub const BLK: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -434,6 +435,7 @@ pub const BLK_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -521,6 +523,7 @@ pub const DATAFS: Record = Record {
     // within ten minutes on a slow volume walk of EC2, and a storage service marked broken comes back
     // only with a reboot, so it is no more eager than the general window.
     broken_after: Some((6, 2, crate::restart::WINDOW_NS)),
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -646,6 +649,7 @@ pub const LAYERD: Record = Record {
     // before the build, so init's watch does not see a stalled build, and each instance lives more
     // than the 60 s of the general rule, so a persistent cause would restart it for ever.
     broken_after: Some((8, 3, 2 * crate::restart::WINDOW_NS)),
+    safe: crate::table::Safety::No,
     // The exit with the code 6 (`layerd::DATA_GONE`): the data file service ended and the layer service
     // follows it. The end of the data file service is counted for that service, so it is not counted
     // again for this one (the rule of five failures in a minute would mark both broken at the first
@@ -703,6 +707,7 @@ pub const DATA_PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -757,6 +762,7 @@ pub const DATAKEY: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -837,6 +843,7 @@ pub const PKGD: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,

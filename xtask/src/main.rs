@@ -7504,21 +7504,12 @@ fn write_elf_image(
     // EFI loader boots (EC2 and the probe of the loader's time) get the time
     // of the firmware there (boot/efi-loader).
     let seed = rtc::seed_file(0);
-    let loader_image = ["vz", "aws", "efi"].iter().any(|part| name.contains(part));
-    if loader_image
+    if ["vz", "aws", "efi"].iter().any(|part| name.contains(part))
         && sources
             .iter()
             .any(|(file, _, _)| *file == "posix-clock-service")
     {
         list.push((rtc::SEED_FILE, seed.as_slice()));
-    }
-    // The EFI loader writes the mode of the start into this file (lib/boot-ladder).
-    let mode = boot_ladder::mode_file(boot_ladder::Start {
-        count: 0,
-        mode: boot_ladder::Mode::Normal,
-    });
-    if loader_image {
-        list.push((boot_ladder::MODE_FILE, mode.as_slice()));
     }
     let vpn_fixture = net_probe::vpn_fixture();
     if name == "boot-wgd-probe.img" {

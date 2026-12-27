@@ -1815,7 +1815,19 @@ const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 /// the files of `/etc/rc.d` it runs: `ec2-key` writes the key of the instance's key pair
 /// (with `ssh-key-lib`, shared with `boot-key` of the Raspberry Pi 5) and `dropbear` starts the SSH server that reads it (tools/rc).
 pub fn rc_files() -> Vec<RootFile> {
+    /// What the EFI loader overwrites with the mode and the number of the start: the file of
+    /// the boot image has the name it looks for, and `/etc/boot-mode` shows it to `/etc/rc`.
+    const NO_MODE: [u8; boot_ladder::MODE_SIZE] = boot_ladder::mode_file(boot_ladder::Start {
+        count: 0,
+        mode: boot_ladder::Mode::Normal,
+    });
     vec![
+        of(
+            "/etc/boot-mode",
+            0o444,
+            ROOT,
+            Source::Bytes(boot_ladder::MODE_FILE, &NO_MODE),
+        ),
         of(
             "/etc/rc",
             0o755,
