@@ -16615,6 +16615,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix boot breaks", || {
             layer_posix::boot_breaks(&qemu::VIRT)
         }),
+        job("layer-posix growth", || layer_posix::growth(&qemu::VIRT)),
+        job("layer-posix growth breaks", || {
+            layer_posix::growth_breaks(&qemu::VIRT)
+        }),
         // No layer service in the image: the process service says ABSENT, and the program does not
         // wait for a root that never comes.
         job("data-posix absent-break", || {
@@ -21278,6 +21282,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
+    "datafsd/break-grow-whole",
+    "datafsd/break-grow-unheld",
     "datafsd/break-datafs-files-24",
     "layer/break-layer-check-exit",
     "layerd/break-layerd-data-in-loop",

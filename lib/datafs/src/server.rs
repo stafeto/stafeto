@@ -35,6 +35,7 @@ use proto_data::Method;
 use proto_wire::{HEADER_LEN, Header, Reader, Status, Writer};
 
 mod deep;
+mod grow;
 mod lease;
 mod mount;
 mod names;
@@ -42,6 +43,7 @@ mod owed;
 mod tail;
 
 pub use deep::Prewalk;
+pub use grow::{GROW_SLICE, Growth};
 pub use lease::{
     CANDIDATES_MAX, Call, Candidate, LEASE_CLIENT_BASE_NS, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS,
     LEASE_PART_BYTES, LEASE_PART_NS, LEASE_SHORT_PARTS, Lapse, Pick, gaps_allowed,
@@ -208,6 +210,8 @@ struct Node {
     /// close of the last description gives it too, though littlefs closes a file that failed with
     /// no sync.
     tail_err: Option<Error>,
+    /// The growth by a gap that is under way (`grow.rs`).
+    grow: Option<grow::Grow>,
     path: PathBuf,
 }
 
@@ -223,6 +227,7 @@ impl Node {
         wrote_at: 0,
         tail: tail::Tail::None,
         tail_err: None,
+        grow: None,
         path: PathBuf::EMPTY,
     };
 }
@@ -953,6 +958,8 @@ impl Server {
             let _ = self.deref(fs, usize::from(self.passes[i].description));
             return;
         }
+        // What the session was growing gets its old size before anything closes it.
+        self.grow_end_of(fs, label);
         // The leases of the session end first: each gives back its reference of a description.
         self.leases_end_of(fs, label);
         if let Some(si) = self
@@ -972,6 +979,7 @@ impl Server {
     /// Closes every file and directory still open, for the stop of the service: a file's data
     /// reaches the volume when it is closed. The number of the descriptions that did not close.
     pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> usize {
+        self.grows_abort(fs);
         self.leases_end_all(fs);
         let mut failed = 0;
         for i in 0..DESCRIPTIONS {
@@ -2019,6 +2027,10 @@ impl Server {
         let n = &self.nodes[ni];
         if n.broken {
             return Err(p::code(p::IO));
+        }
+        // A file that grows has its old size until the growth ends.
+        if let Some(grow) = n.grow {
+            return Ok(u64::from(grow.from));
         }
         volume(fs.size(File(n.slot)))
     }

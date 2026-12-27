@@ -272,6 +272,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("copyfull") if args.len() == 1 => copy_place(machine),
         Some("copyfull") if args.len() == 2 && args[1] == "breaks" => copy_place_breaks(machine),
         Some("building") if args.len() == 1 => building(machine),
+        Some("growth") if args.len() == 1 => growth(machine),
+        Some("growth") if args.len() == 2 && args[1] == "breaks" => growth_breaks(machine),
         Some("walking") if args.len() == 1 => walking(machine),
         Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine, None),
         Some("walking") if args.len() == 3 && args[1] == "break" => {
@@ -302,7 +304,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -722,6 +724,87 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
         }
         println!("layer-posix breaks: {feature} is caught by {check:?} (in {seconds} s)");
     }
+    Ok(())
+}
+
+const GROWTH_CHECK: &str = "another program's calls run while a file grows";
+/// The check of the growth probe (`cargo xtask layer-posix growth`).
+pub const GROWTH_CHECKS: [&str; 1] = [GROWTH_CHECK];
+const PASSED_GROWTH: &str = "layer-posix: growth checks passed";
+/// The disk of the growth probe: the data partition holds the file of 1 GiB. The file is sparse on
+/// the host until the guest writes it.
+const GROWTH_DISK_BYTES: u64 = 2560 << 20;
+/// The longest a boot of the growth probe may take: 1 GiB of zeros goes onto the volume.
+const GROWTH_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+/// One boot of the growth probe: its lines, after the check of the probe's verdict.
+fn growth_boot(
+    machine: &qemu::Machine,
+    probe: &'static [&'static str],
+    datafs: &'static [&'static str],
+) -> Result<(qemu::Outcome, u64), String> {
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-layer-posix-growth-{}.img",
+        crate::unique_id()
+    )));
+    crate::data_image::make_layer_posix_volume(&disk.0, GROWTH_DISK_BYTES)?;
+    boot_with(
+        machine,
+        Build {
+            probe,
+            datafs,
+            ..Build::default()
+        },
+        &disk,
+        Vec::new(),
+        GROWTH_LIMIT,
+    )
+}
+
+/// `layer-posix growth`: a user grows a file of /data to 1 GiB with `ftruncate` while another
+/// program makes files on /data and on the layered root, and none of those calls waits for the
+/// growth (each takes under an eighth of the time of the growth, whatever the speed of the host).
+pub fn growth(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = growth_boot(machine, &["phase-growth"], &[])?;
+    for line in mine(&output.lines) {
+        if line.starts_with("growth: ") {
+            println!("layer-posix growth: {line}");
+        }
+    }
+    read_checks(&output.lines, &GROWTH_CHECKS, PASSED_GROWTH)?;
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!("layer-posix growth on {}: in {seconds} s: ok", machine.name);
+    Ok(())
+}
+
+/// The break of `layer-posix growth`: the data file service fills the gap in one job, and the calls
+/// of the other program wait for it.
+pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    let (output, seconds) = growth_boot(
+        machine,
+        &["phase-growth", "growth-small"],
+        &["break-grow-whole"],
+    )?;
+    let failed = format!("{GROWTH_CHECK} FAILED");
+    let lines = mine(&output.lines);
+    if !lines.iter().any(|l| l.starts_with(&failed)) {
+        return Err(format!(
+            "layer-posix growth breaks: break-grow-whole did not fail {GROWTH_CHECK:?}: {lines:?}"
+        ));
+    }
+    println!(
+        "layer-posix growth breaks: break-grow-whole is caught by {GROWTH_CHECK:?} (in {seconds} s)"
+    );
+    // The jobs of a file that grows wait for it.
+    crate::caught::host_break(
+        &["-p", "datafs", "--features", "break-grow-unheld", "--lib"],
+        "tests_grow::a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between",
+        "a stat of the file saw it while it grew",
+    )?;
+    println!("layer-posix growth breaks: break-grow-unheld fails the host tests of datafs");
     Ok(())
 }
 
@@ -4150,6 +4233,7 @@ mod tests {
             .chain(&ROLLBACK_REREAD_CHECKS)
             .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
+            .chain(&GROWTH_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -4160,6 +4244,7 @@ mod tests {
                 + RESTART_CHECKS.len()
                 + BUILDING_CHECKS.len()
                 + WALKING_CHECKS.len()
+                + GROWTH_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()

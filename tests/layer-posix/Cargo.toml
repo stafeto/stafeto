@@ -52,6 +52,10 @@ restartloop-trace = ["posix-crt/trace"]
 break-posix-build-window = ["posix-crt/break-posix-build-window"]
 break-posix-walking-no-retry = ["posix-crt/break-posix-walking-no-retry"]
 break-posix-walking-no-wait = ["posix-crt/break-posix-walking-no-wait"]
+# Another program's calls while a file grows by 1 GiB (`cargo xtask layer-posix growth`); the small
+# growth is for its break, which fills the gap a byte at a time in one job.
+phase-growth = []
+growth-small = []
 # The probe of the walk of the data file service (`cargo xtask layer-posix walking`).
 phase-walking = []
 break-stat-limit-retry = ["posix-crt/break-stat-limit-retry"]

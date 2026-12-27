@@ -407,6 +407,8 @@ lane 0: layer-posix script
 lane 0: layer-posix script breaks
 lane 0: layer-posix boot
 lane 0: layer-posix boot breaks
+lane 0: layer-posix growth
+lane 0: layer-posix growth breaks
 lane 0: data-posix absent-break
 lane 2: vi-dialog
 lane 0: posix-window
