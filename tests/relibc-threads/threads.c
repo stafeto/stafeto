@@ -2062,6 +2062,66 @@ static void a_disarmed_timer_gives_no_waiting_notice(void) {
     printf("relibc-threads: a disarmed timer gives no waiting notice ok\n");
 }
 
+/* relibc's variant for the probes: the next timer_settime on a thread timer
+ * runs `run` after it has found the timer and before it locks it. */
+void stafeto_probe_timer_hold(void (*run)(void));
+static sem_t timer_inside, timer_go;
+static timer_t held_timer;
+static volatile int held_result, held_errno;
+static void hold_timer_call(void) {
+    CHECK(sem_post(&timer_inside) == 0);
+    while (sem_wait(&timer_go) != 0) CHECK(errno == EINTR);
+}
+static void *calls_settime(void *arg) {
+    struct itimerspec off;
+    memset(&off, 0, sizeof off);
+    held_result = timer_settime(held_timer, 0, &off, NULL);
+    held_errno = errno;
+    return arg;
+}
+
+/* A timer deleted while another thread is in a call on it stays until the call
+ * is over, and the call answers as for no timer. */
+static void a_timer_deleted_under_a_call_stays(void) {
+    struct sigevent event;
+    pthread_t caller;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = single_notice;
+    CHECK(sem_init(&timer_inside, 0, 0) == 0);
+    CHECK(sem_init(&timer_go, 0, 0) == 0);
+    /* The threads of the earlier rows have ended: the count holds for 100 ms. */
+    int base;
+    do {
+        base = settled_places();
+        sleep_ms(100);
+        stage_round++;
+    } while (settled_places() != base);
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &held_timer) == 0);
+    stafeto_probe_timer_hold(hold_timer_call);
+    CHECK(pthread_create(&caller, &small, calls_settime, NULL) == 0);
+    while (sem_wait(&timer_inside) != 0) CHECK(errno == EINTR);
+    CHECK(timer_delete(held_timer) == 0);
+    sleep_ms(50);
+    relibc_threads_collect();
+    /* The caller and the timer's own thread. */
+    if (relibc_threads_places() != base + 2) FAIL("a deleted timer's thread ended while a call was on the timer: %d places, %d before the timer", relibc_threads_places(), base);
+    CHECK(sem_post(&timer_go) == 0);
+    CHECK(pthread_join(caller, NULL) == 0);
+    if (held_result != -1 || held_errno != EINVAL)
+        FAIL("a call on a timer deleted under it returned %d (error %d)", held_result, held_errno);
+    int places = 0;
+    for (int i = 0; i < 6000; i++) {
+        stage_round++;
+        places = settled_places();
+        if (places == base) break;
+    }
+    CHECK(places == base);
+    CHECK(sem_destroy(&timer_inside) == 0);
+    CHECK(sem_destroy(&timer_go) == 0);
+    printf("relibc-threads: a timer deleted under a call stays until the call is over ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -2162,6 +2222,7 @@ static void creation_has_no_inversion(void) {
     a_one_shot_armed_from_its_notice_fires();
     a_refused_one_shot_notice_is_given_later();
     a_disarmed_timer_gives_no_waiting_notice();
+    a_timer_deleted_under_a_call_stays();
 }
 
 

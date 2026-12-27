@@ -284,7 +284,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-a779fdc7.
 # The helper of such a timer gives a waiting notice when the running one ends and asks again for a
 # refused one of a timer that fires once (#1623); tagged pin-fd3de07b.
-COMMIT = "fd3de07b41729227fa8358ee63e397d65a7fe976"
+# A call on a SIGEV_THREAD or CPU-time timer keeps it while another thread deletes it (#1650);
+# tagged pin-0e425acc.
+COMMIT = "0e425acc55a60bbec79b99654ad30a0b7eb930bf"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
@@ -533,7 +535,7 @@ def headers(env: dict, generator: Path) -> None:
 
 # The features of the variant of libc.a that the probes link (WORK/probe): the
 # hooks of the probes, which no shipped library exports.
-PROBE_FEATURES = "probe-sem-locked"
+PROBE_FEATURES = "probe-sem-locked,probe-timer-hold"
 
 
 def probe_library() -> None:
