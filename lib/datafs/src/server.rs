@@ -1078,7 +1078,16 @@ impl Server {
         let closed = if n.broken {
             Ok(())
         } else {
-            fs.close(File(n.slot))
+            // littlefs closes a file whose last sync or write failed with no sync and answers
+            // success: a sync that the service made by itself (the walk, a rename) told nobody.
+            // It is tried once more here, and the close answers its failure.
+            let retry = n.unsynced && !n.orphan && n.tail_err.is_none();
+            let synced = if retry && !cfg!(feature = "break-datafs-close-unsynced") {
+                fs.sync(File(n.slot))
+            } else {
+                Ok(())
+            };
+            synced.and(fs.close(File(n.slot)))
         };
         // A step of the copy of the tail failed and the rewrite is lost: the close says so.
         let closed = match n.tail_err {
