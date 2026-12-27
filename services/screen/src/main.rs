@@ -158,22 +158,6 @@ struct Picture {
     /// log that never runs out.
     steps: u32,
     channel: core::mem::ManuallyDrop<Handle<Channel>>,
-    #[cfg(feature = "probe-split")]
-    split: Split,
-}
-
-/// Where the time of the steps goes, said every second (`screen-probe shell slow`): the calls
-/// to the terminal and the keys, the parser with the cells, and the drawing.
-#[cfg(feature = "probe-split")]
-#[derive(Default)]
-struct Split {
-    since: u64,
-    steps: u64,
-    calls: u64,
-    feed: u64,
-    draw: u64,
-    bytes: u64,
-    frames: u64,
 }
 
 impl Picture {
@@ -181,8 +165,6 @@ impl Picture {
     fn step(&mut self) {
         let began = now();
         self.steps = self.steps.saturating_add(1);
-        #[cfg(feature = "probe-split")]
-        let before_calls = now();
         let caught_up = self.reader.boot.done() && self.reader.left == 0 && self.pending.is_empty();
         if let Some(shell) = &mut self.shell
             && (caught_up || self.steps > CATCH_UP)
@@ -192,31 +174,18 @@ impl Picture {
             shell.write_typed();
             shell.read_terminal(&self.channel, self.pending);
         }
-        #[cfg(feature = "probe-split")]
-        {
-            self.split.calls += now() - before_calls;
-        }
         // Once the terminal has spoken the log stays off the screen: its lines would break
         // what a program drew there.
         if self.pending.is_empty() && !self.shell.as_ref().is_some_and(|s| s.spoke) {
             self.reader.read(&self.log, self.pending);
         }
-        #[cfg(feature = "probe-split")]
-        let (before_feed, waited) = (now(), self.pending.waiting());
         let shell = &mut self.shell;
         self.pace.stale |= self.pending.feed(&mut self.screen, &mut |answer| {
             if let Some(shell) = shell {
                 shell.answer(answer);
             }
         });
-        #[cfg(feature = "probe-split")]
-        let before_draw = now();
-        #[cfg(feature = "probe-split")]
-        {
-            self.split.feed += before_draw - before_feed;
-            self.split.bytes += (waited - self.pending.waiting()) as u64;
-        }
-        if !cfg!(feature = "probe-no-draw") && self.pace.draws(began) {
+        if self.pace.draws(began) {
             let layout = self.layout;
             // SAFETY: the window is mapped read and write at AT to the end of the process,
             // whole pages that hold `layout.size()` bytes, and the program has one thread.
@@ -225,29 +194,6 @@ impl Picture {
             if !self.pace.drawing {
                 // SAFETY: a barrier; the writes leave the write buffer before the frame ends.
                 unsafe { core::arch::asm!("dsb st", options(nostack, preserves_flags)) };
-            }
-        }
-        #[cfg(feature = "probe-split")]
-        {
-            let end = now();
-            let s = &mut self.split;
-            s.steps += 1;
-            s.draw += end - before_draw;
-            s.frames += u64::from(!self.pace.drawing && end - before_draw > 1_000);
-            if end >= s.since + 1_000_000_000 {
-                rt::println!(
-                    "screen: split steps {} calls {} us feed {} us draw {} us bytes {} frames {}",
-                    s.steps,
-                    s.calls / 1000,
-                    s.feed / 1000,
-                    s.draw / 1000,
-                    s.bytes,
-                    s.frames
-                );
-                *s = Split {
-                    since: end,
-                    ..Split::default()
-                };
             }
         }
         let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
@@ -417,8 +363,6 @@ fn picture(
             .then(|| Shell::new(Handle::borrowed(s.parent.raw()), level, cols, rows)),
         channel: Handle::borrowed(channel.raw()),
         steps: 0,
-        #[cfg(feature = "probe-split")]
-        split: Split::default(),
     })
 }
 

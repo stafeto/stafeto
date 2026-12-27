@@ -661,19 +661,38 @@ fn shell_times(screen: &'static [&'static str]) -> Result<(f64, f64), String> {
 
 /// The picture against a reader with no screen, three runs each way in turn.
 fn slowdown() -> Result<(), String> {
-    const WAYS: [(&str, &[&str]); 3] = [
-        ("picture", &["probe-split"]),
-        ("cells, no drawing", &["probe-split", "probe-no-draw"]),
-        ("no screen", &["probe-discard"]),
-    ];
-    for round in 0..3 {
+    const WAYS: [(&str, &[&str]); 2] = [("picture", &[]), ("no screen", &["probe-discard"])];
+    const ROUNDS: usize = 5;
+    let load = || {
+        std::process::Command::new("uptime")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut times = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    println!("screen-probe slow: {}", load());
+    for round in 0..ROUNDS {
         for turn in 0..WAYS.len() {
-            let (name, features) = WAYS[(round + turn) % WAYS.len()];
+            let way = (round + turn) % WAYS.len();
+            let (name, features) = WAYS[way];
             let (screen, serial) = shell_times(features)?;
+            times[way][0].push(screen);
+            times[way][1].push(serial);
             println!(
                 "screen-probe slow: round {round}, {name}: 10000 lines on the screen's shell {screen:.2} s, 5000 lines on the serial shell under the flood {serial:.2} s"
             );
         }
+    }
+    println!("screen-probe slow: {}", load());
+    for (way, (name, _)) in WAYS.iter().enumerate() {
+        let [screen, serial] = &mut times[way];
+        screen.sort_by(f64::total_cmp);
+        serial.sort_by(f64::total_cmp);
+        println!(
+            "screen-probe slow: medians, {name}: screen's shell {:.2} s, serial shell {:.2} s",
+            screen[ROUNDS / 2],
+            serial[ROUNDS / 2]
+        );
     }
     Ok(())
 }

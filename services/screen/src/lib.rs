@@ -105,11 +105,6 @@ impl Pending {
         }
     }
 
-    /// The bytes that wait for the screen.
-    pub fn waiting(&self) -> usize {
-        self.len.saturating_sub(self.at)
-    }
-
     /// The bytes that still fit.
     pub fn room(&self) -> usize {
         PENDING - if self.is_empty() { 0 } else { self.len }
