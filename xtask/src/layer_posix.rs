@@ -836,6 +836,11 @@ pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
             "walks_in_a_growth_keep_its_blocks",
         ),
         (
+            "break-datafs-walk-file-whole",
+            "a_walk_in_a_long_growth_counts_the_file_in_steps",
+            "a step of the walk read",
+        ),
+        (
             "break-grow-walk-syncs",
             "a_cut_of_the_power_after_a_walk_in_a_growth_leaves_the_old_size",
             "the walk committed the growth",

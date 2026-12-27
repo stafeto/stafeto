@@ -413,3 +413,75 @@ fn a_write_past_the_end_that_has_no_room_for_itself_leaves_the_old_size() {
         );
     }
 }
+
+/// A walk in the middle of a long growth counts the growing file in steps: no step reads more than
+/// the ceiling, and the file keeps its blocks.
+#[test]
+fn a_walk_in_a_long_growth_counts_the_file_in_steps() {
+    let mut rig = Rig::on(MemDevice::new(65_536));
+    rig.mkdir(crate::tests_perm::ROOT, b"/d", 0o777).unwrap();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let g = open(&mut rig, OTHER, b"/d/g");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 13 * MIB, w));
+    for _ in 0..12 * MIB / u64::from(GROW_SLICE) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let ceiling = u64::from(crate::reads::VOLUME_WALK_STEP_READS);
+    let mut steps = 0;
+    while rig.fs.walk_is_live() {
+        let before = rig.fs.device().reads;
+        let step = rig
+            .server
+            .live_step(&mut rig.fs, crate::reads::VOLUME_WALK_STEP_READS);
+        assert!(!matches!(step, crate::fs::WalkStep::Failed(_)));
+        let read = rig.fs.device().reads - before;
+        assert!(read <= ceiling + 16, "a step of the walk read {read}");
+        steps += 1;
+        // The growth goes on between the steps of the walk.
+        if !q.jobs.is_empty() {
+            q.run(&mut rig, false);
+        }
+    }
+    assert!(steps > 4, "{steps} steps");
+    let chunk = [7u8; 900];
+    let mut at = 0u64;
+    while at < 16 * MIB {
+        if rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_err() {
+            break;
+        }
+        at += 900;
+    }
+    q.drain(&mut rig);
+    let mut o = 0;
+    while o < 13 * MIB {
+        let got = rig.ok(OWNER, |w| p::pread(f, 512, o, w));
+        assert!(
+            got[4..].iter().all(|&x| x == 0),
+            "bytes of another file at {o}"
+        );
+        o += 4096;
+    }
+}
+
+/// A growth that cannot be cut back is closed with no commit, and littlefs's file goes back: more
+/// of them than there are files at once.
+#[test]
+fn a_growth_that_cannot_be_cut_back_gives_its_file_back() {
+    let mut rig = rig();
+    for i in 0..100u32 {
+        let f = open(&mut rig, OWNER, b"/d/f");
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+        for _ in 0..3 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        rig.fs.device().fail_writes(true);
+        rig.server.grows_abort(&mut rig.fs);
+        rig.fs.device().fail_writes(false);
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+        let size = rig.stat(OTHER, b"/d/f").unwrap().size;
+        assert_eq!(size, 0, "round {i}");
+    }
+}

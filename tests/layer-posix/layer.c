@@ -1777,15 +1777,17 @@ static int growth_beside_other_programs(void) {
     pid_t pid = fork();
     LP_CHECK(pid >= 0);
     if (pid == 0) _exit(grower());
-    long data = 0, root = 0, rounds = 0;
+    long data = 0, root = 0, stats = 0, rounds = 0;
     long began = now_ms();
     int status = 0;
     for (;;) {
         struct stat st;
+        long asked = now_ms();
         if (stat("/grow/big", &st) == 0) {
             LP_CHECK(st.st_size == 0 || st.st_size == (off_t)GROWTH_BYTES);
         }
         long at = now_ms();
+        if (at - asked > stats) stats = at - asked;
         LP_CHECK(small_call("/data/grow/beside") == 0);
         long between = now_ms();
         LP_CHECK(small_call("/etc/growth-beside") == 0);
@@ -1804,7 +1806,9 @@ static int growth_beside_other_programs(void) {
            rounds, took, data, root);
     LP_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     LP_CHECK(rounds > 1);
-    LP_CHECK(data * GROWTH_WAIT_PART < took && root * GROWTH_WAIT_PART < took);
+    printf("layer-posix: growth: longest stat of the growing file %ld ms\n", stats);
+    LP_CHECK(data * GROWTH_WAIT_PART < took && root * GROWTH_WAIT_PART < took &&
+             stats * GROWTH_WAIT_PART < took);
     return 0;
 }
 

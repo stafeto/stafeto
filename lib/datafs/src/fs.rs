@@ -475,6 +475,17 @@ impl fmt::Debug for Entry {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct File(pub u8);
 
+/// The place of a step in the lists of an open file that the walk counts (`Fs::walk_file`), laid
+/// out as `struct lfs_walk_cursor`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalkCursor {
+    started: u32,
+    lists: u32,
+    head: [u32; 2],
+    index: [u32; 2],
+}
+
 /// An open directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Dir(pub u8);
@@ -1127,12 +1138,21 @@ impl<'a, D: Device> Fs<'a, D> {
         unsafe { datafs_walk_begin_live(self.state.0.as_mut_ptr().cast()) };
     }
 
-    /// Counts in the walk that is under way the blocks `file` holds that no entry of the tree
-    /// names, with no commit.
-    pub fn walk_file(&mut self, file: File) -> Res<()> {
-        // SAFETY: the state is the one `Fs::new` set up; the walk has begun.
-        check(self.call(|d, ctx| unsafe { datafs_walk_file(d, ctx, c_int::from(file.0)) }))
-            .map(drop)
+    /// Counts the blocks of an open file that no entry names in the walk under way, with no
+    /// commit, at most `reads` reads: whether more is left. `at` keeps the place between the calls.
+    pub fn walk_file(&mut self, file: File, at: &mut WalkCursor, reads: u32) -> Res<bool> {
+        // SAFETY: the state is the one `Fs::new` set up; the walk has begun; `at` is the layout of
+        // `struct lfs_walk_cursor`.
+        check(self.call(|d, ctx| unsafe {
+            datafs_walk_file(d, ctx, c_int::from(file.0), core::ptr::from_mut(at), reads)
+        }))
+        .map(|more| more > 0)
+    }
+
+    /// Closes a file with nothing committed of what was written since its last sync.
+    pub fn discard(&mut self, file: File) -> Res<()> {
+        // SAFETY: the state is the one `Fs::new` set up.
+        check(self.call(|d, ctx| unsafe { datafs_discard(d, ctx, c_int::from(file.0)) })).map(drop)
     }
 
     /// Ends a walk that is under way with no window made.
@@ -1824,7 +1844,14 @@ unsafe extern "C" {
         truncated: *mut u32,
     ) -> c_int;
     fn datafs_window_import(d: *mut c_void, runs: *const u32, count: u32) -> c_int;
-    fn datafs_walk_file(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> c_int;
+    fn datafs_walk_file(
+        d: *mut c_void,
+        ctx: *mut c_void,
+        slot: c_int,
+        cursor: *mut WalkCursor,
+        reads: u32,
+    ) -> c_int;
+    fn datafs_discard(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> c_int;
     fn datafs_walk_begin(d: *mut c_void);
     fn datafs_walk_begin_live(d: *mut c_void);
     fn datafs_walk_cancel(d: *mut c_void);

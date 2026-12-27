@@ -10,9 +10,10 @@
 //! `GROW_SLICE` bytes of zeros and puts it at the end of the queue, and the jobs that came meanwhile
 //! run between. When the gap is left to at most nothing, the job runs as any other.
 //!
-//! While a file grows, every other job on it waits (a read, a write, a stat, a sync, the last
-//! close, an unlink, a rename), so no program sees a size in between, and nothing commits one: after
-//! a kill of the service or a cut of the power the file has its old size. A growth that cannot go
+//! While a file grows, every other job on it waits (a read, a write, a sync, the last close, an
+//! unlink, a rename), and a STAT or FSTAT answers the old size, so no program sees a size in
+//! between, and nothing commits one: after a kill of the service or a cut of the power the file has
+//! its old size. A growth that cannot go
 //! on (no room left, the device failed, the session went, the service stops) cuts the file back to
 //! its old size.
 
@@ -173,7 +174,9 @@ impl Server {
         self.nodes[ni].at = None;
         self.nodes[ni].unsynced = true;
         if fs.truncate(File(self.nodes[ni].slot), grow.from).is_err() {
-            // The old size cannot be had back: the node answers IO, and nothing commits it.
+            // The old size cannot be had back: the file is closed with no commit, and the node
+            // answers IO.
+            let _ = fs.discard(File(self.nodes[ni].slot));
             self.nodes[ni].broken = true;
         }
     }

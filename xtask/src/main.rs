@@ -21293,6 +21293,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-grow-stat-held",
     "datafsd/break-grow-walk-blind",
     "datafsd/break-grow-walk-syncs",
+    "datafsd/break-datafs-walk-file-whole",
     "datafsd/break-datafs-files-24",
     "layer/break-layer-check-exit",
     "layerd/break-layerd-data-in-loop",

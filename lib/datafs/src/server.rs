@@ -204,6 +204,8 @@ struct Node {
     /// truncation, so that a call that fails half way counts, and cleared by a sync that succeeded.
     /// A walk beside the changes syncs these files first; without that their blocks look free.
     unsynced: bool,
+    /// The place of the walk that counts the file's blocks in steps.
+    count: Option<crate::fs::WalkCursor>,
     /// Written since the attribute was last written: the time of the last write (`mtime` and
     /// `ctime`) and the clearing of the set-ID bits wait for the sync or the last close.
     wrote: bool,
@@ -237,6 +239,7 @@ impl Node {
         broken: false,
         at: None,
         unsynced: false,
+        count: None,
         wrote: false,
         wrote_at: 0,
         tail: tail::Tail::None,
@@ -2426,6 +2429,9 @@ impl Server {
         // (`live_step`), before its traversal starts. The marks of the allocator are on from now, so
         // what a file takes meanwhile is counted.
         self.prep_mask = 0;
+        for n in &mut self.nodes {
+            n.count = None;
+        }
         for (ni, n) in self.nodes.iter().enumerate() {
             if n.used && n.holds_blocks_of_no_entry() && !n.broken {
                 self.prep_mask |= 1 << ni;
@@ -2500,28 +2506,47 @@ impl Server {
                 if done == PREP_FILES_PER_STEP {
                     break;
                 }
-                self.prep_mask &= !(1 << ni);
-                let n = &self.nodes[ni];
-                if n.used && n.holds_blocks_of_no_entry() && !n.broken {
-                    done += 1;
-                    // A file that cannot be synced (its copy of a tail failed, or the sync fails
-                    // now: no room, a device error) still holds its blocks, and the next call on
-                    // it goes on with them: the walk counts them with no commit.
-                    let slot = n.slot;
-                    let skipped = cfg!(feature = "break-datafs-walk-unsynced");
+                let n = self.nodes[ni];
+                if !(n.used && n.holds_blocks_of_no_entry() && !n.broken) {
+                    // Synced or closed since the walk began: the tree names its blocks.
+                    self.prep_mask &= !(1 << ni);
+                    continue;
+                }
+                done += 1;
+                // A file that cannot be synced (its copy of a tail failed, or the sync fails
+                // now: no room, a device error) still holds its blocks, and the next call on it
+                // goes on with them: the walk counts them with no commit. A file that grows is
+                // counted the same way: nothing of a growth reaches the volume before its end.
+                let skipped = cfg!(feature = "break-datafs-walk-unsynced");
+                if n.count.is_none() {
                     let failed_copy = n.tail_err.is_some();
-                    // A file that grows is counted with no commit too: nothing of a growth
-                    // reaches the volume before its end.
                     let growing = n.grow.is_some() && !cfg!(feature = "break-grow-walk-syncs");
-                    if failed_copy && skipped {
+                    if (failed_copy && skipped)
+                        || (!failed_copy && !growing && self.sync_node(fs, ni).is_ok())
+                    {
+                        self.prep_mask &= !(1 << ni);
                         continue;
                     }
-                    if failed_copy || growing || self.sync_node(fs, ni).is_err() {
-                        self.nodes[ni].at = None;
-                        if skipped || fs.walk_file(File(slot)).is_err() {
-                            fs.walk_cancel();
-                            return crate::fs::WalkStep::Failed(Error::Io);
+                }
+                self.nodes[ni].at = None;
+                // The count takes a step of its own for each `budget` reads of the lists.
+                let mut at = n.count.unwrap_or_default();
+                let reads = if cfg!(feature = "break-datafs-walk-file-whole") {
+                    u32::MAX
+                } else {
+                    budget
+                };
+                match fs.walk_file(File(n.slot), &mut at, reads) {
+                    Ok(more) if !skipped => {
+                        self.nodes[ni].count = more.then_some(at);
+                        if more {
+                            return crate::fs::WalkStep::More;
                         }
+                        self.prep_mask &= !(1 << ni);
+                    }
+                    _ => {
+                        fs.walk_cancel();
+                        return crate::fs::WalkStep::Failed(Error::Io);
                     }
                 }
             }

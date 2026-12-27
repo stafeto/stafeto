@@ -73,6 +73,8 @@ break-grow-unheld = []
 break-grow-stat-held = []
 break-grow-walk-blind = []
 break-grow-walk-syncs = []
+# `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
+break-datafs-walk-file-whole = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
 # `break-datafs-work-skip`: the worker finds nothing to do after a job (the steps of a tail copy and of the walk

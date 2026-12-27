@@ -73,6 +73,7 @@ break-grow-unheld = ["datafs/break-grow-unheld"]
 break-grow-stat-held = ["datafs/break-grow-stat-held"]
 break-grow-walk-blind = ["datafs/break-grow-walk-blind"]
 break-grow-walk-syncs = ["datafs/break-grow-walk-syncs"]
+break-datafs-walk-file-whole = ["datafs/break-datafs-walk-file-whole"]
 break-datafs-files-24 = ["datafs/break-datafs-files-24"]
 break-datafs-cell-kept = []
 # A flush of the disk after every 16th write (`cargo xtask data-posix fast-break`: the count of flushes catches it).
