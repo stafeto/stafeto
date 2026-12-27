@@ -376,6 +376,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::two_partitions_of_the_type_are_refused",
         "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
     ),
+    // xtask
+    (
+        "xtask/break-wake-counts-connects",
+        "qemu::wake_tests::a_guest_that_stays_silent_fails",
+        "a silent guest was counted",
+    ),
     // sdhci
     (
         "sdhci/break-read-only-open",
