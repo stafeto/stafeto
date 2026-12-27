@@ -702,6 +702,11 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    (within 2 s; the try-out group lets only HTTPS and DNS out, so NTP is not tried) and `doas pkg update`.
    It prints a table of PASS and FAIL lines (addresses and ids redacted), writes it to `target/aws/<S>/outbound-summary.txt`,
    cleans the session with the image kept and exits with an error on any FAIL. A public image needs a clean table.
+   Read the console once after a reboot and once after a stop and a start of one instance of the image
+   (`aws ec2 get-console-output --latest`): the loader's line `efi-loader: start N in a row` must show a
+   number above 1 when the start before it was less than 10 minutes earlier, which says that the
+   firmware of EC2 keeps the count (docs/debugging.md, "Starts in a row"). No command of the tool
+   does this yet.
 6. **Remove the test machines.** `cargo xtask aws clean --session <S> --keep-image` terminates the
    instances and deletes the volumes, the key pair and the group, and keeps the image and its
    snapshots. Versioned resources stay protected during ordinary cleanup.

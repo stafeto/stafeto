@@ -137,13 +137,29 @@ Out of its reach: a hang before the first call; every CPU stuck with interrupts 
 
 Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. Init's worker thread, which loads, kills and tears down the services, is not covered: with a worker that hangs the main loop goes on feeding, and the machine stays up with no service started or ended (stafeto#1537). The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
 
-An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
+An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing (stafeto#998); the loader counts such starts and slows the loop down (Starts in a row, below). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
 
 `stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing. The commands that build or stage an image others may run (`release-build`, `dist`, `pi5 --release-image`, the staging of the EC2 disks and `aws image --kind vpn`) refuse it. `aws image` of the other kinds takes it: init of such an image carries the mark `stafeto-debug-no-watchdog`, the AMI is named `stafeto-no-watchdog-S`, and `aws release` refuses a disk with the mark (docs/release.md, step 10, for the disk attached by hand).
 
 A debugger that stops init stops the feed, and the machine starts again. The same holds on a Raspberry Pi 5 for the service `power` (program `wdog`), whose feed is the hardware watchdog's. A debug service has to refuse a session of either.
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
+
+### Starts in a row
+
+The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system.
+
+| Start in a row | What happens |
+|---|---|
+| 1 to 3 | a normal start |
+| 4 | a normal start after 30 s |
+| 5 | a normal start after 60 s |
+| 6 to 8 | the loader asks for the safe mode |
+| 9 and on | the loader asks for the console alone, each start after 120 s |
+
+The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. init does not read that file yet: every mode starts the whole system (stafeto#1536). The VPN image gets the count and the pauses alone, with 120 s from the sixth start on; the count is the one thing its loader writes, and it lies in the store of the firmware.
+
+A failure that comes less often than once in 10 minutes is never counted, and six quick restarts by hand count like six failures. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
 
 ## A service is reported silent
 

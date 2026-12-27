@@ -104,6 +104,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_ladder;
 mod efi_tpm;
 mod efi_vpn;
 mod entropy;
@@ -4200,6 +4201,8 @@ commands:
   efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
+  efi-ladder [break]  a system that resets at once climbs the ladder of the starts under edk2: the pauses, the modes,
+             the count from one after a long enough break; break: the loader that writes no count is caught
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
   posix-random run the C probe of getentropy, getrandom, fork and the set-ID sessions in QEMU
   posix-random-steps the same probe under -icount with the pipe service's steps counted: VerifySession against term B
@@ -4387,6 +4390,7 @@ fn main() {
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
+        Some("efi-ladder") => efi_ladder::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
@@ -7500,12 +7504,21 @@ fn write_elf_image(
     // EFI loader boots (EC2 and the probe of the loader's time) get the time
     // of the firmware there (boot/efi-loader).
     let seed = rtc::seed_file(0);
-    if ["vz", "aws", "efi"].iter().any(|part| name.contains(part))
+    let loader_image = ["vz", "aws", "efi"].iter().any(|part| name.contains(part));
+    if loader_image
         && sources
             .iter()
             .any(|(file, _, _)| *file == "posix-clock-service")
     {
         list.push((rtc::SEED_FILE, seed.as_slice()));
+    }
+    // The EFI loader writes the mode of the start into this file (lib/boot-ladder).
+    let mode = boot_ladder::mode_file(boot_ladder::Start {
+        count: 0,
+        mode: boot_ladder::Mode::Normal,
+    });
+    if loader_image {
+        list.push((boot_ladder::MODE_FILE, mode.as_slice()));
     }
     let vpn_fixture = net_probe::vpn_fixture();
     if name == "boot-wgd-probe.img" {
@@ -16078,6 +16091,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi EFI_EL2", || efi::run(&["EFI_EL2".to_string()])),
         job("efi breaks", efi::breaks),
         job("efi time", efi::time),
+        job("efi ladder", || efi_ladder::run(&[])),
+        job("efi ladder break", || {
+            efi_ladder::run(&["break".to_string()])
+        }),
         // The server key of the VPN image from the TPM to a completed handshake: the loader of
         // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
         // VPN image on the same route with the fake of the metadata service and the user-space
@@ -17170,6 +17187,8 @@ fn host_tests() -> Result<(), String> {
         "console-line",
         "--package",
         "rtc",
+        "--package",
+        "boot-ladder",
         "--package",
         "levels",
         "--package",
@@ -21020,6 +21039,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "posix-signal-queue",
     "entries",
     "rtc",
+    "boot-ladder",
     "levels",
     "posix-abi",
     "posix-crt",
@@ -21384,6 +21404,8 @@ fn ci_lints() -> Result<(), String> {
         "console-line",
         "--package",
         "rtc",
+        "--package",
+        "boot-ladder",
         "--package",
         "levels",
         "--package",

@@ -1,0 +1,26 @@
+[package]
+name = "boot-ladder"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "MIT"
+description = "The ladder of the starts in a row: how the EFI loader counts starts that did not last, pauses before them, and names the mode of the system"
+
+[lib]
+bench = false
+
+[dependencies]
+bootimg = { path = "../bootimg" }
+
+[dev-dependencies]
+bootimg = { path = "../bootimg", features = ["write"] }
+
+[features]
+# A window and pauses short enough for the probe under QEMU (cargo xtask efi-ladder).
+short = []
+# Deliberate breaks: the count is not written; the time is written as it was before the pause; a
+# clock that went back counts as a short gap.
+break-not-written = []
+break-time-first = []
+break-backwards = []

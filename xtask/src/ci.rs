@@ -904,6 +904,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("frame-probe 1024x768", 73),
     ("efi EFI", 17),
     ("efi time", 50),
+    // The ladder sleeps out its window of 45 s; measured on the shared Mac.
+    ("efi ladder", 140),
+    ("efi ladder break", 95),
     ("fast-nginx-crash", 26),
     ("fast-probe-crash", 8),
     ("fast-switch-idle", 15),

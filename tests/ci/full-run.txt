@@ -200,6 +200,8 @@ lane 0: efi EFI
 lane 0: efi EFI_EL2
 lane 1: efi breaks
 lane 0: efi time
+lane 0: efi ladder
+lane 0: efi ladder break
 lane 0: efi identity
 lane 0: efi identity break-key
 lane 0: vpn writes

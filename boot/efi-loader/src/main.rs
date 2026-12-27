@@ -20,6 +20,7 @@ mod arena;
 mod cpu;
 #[cfg(feature = "vpn-identity")]
 mod identity;
+mod ladder;
 mod port;
 mod rng;
 #[cfg(any(feature = "tpm-probe", feature = "vpn-identity"))]
@@ -702,6 +703,8 @@ fn main() -> Status {
     let image_buf =
         unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
     read_all(&mut image_file, image_buf, BOOT_IMAGE_PATH);
+    // The ladder first: it may pause, and the time of the start is read after it.
+    ladder::start(image_buf);
     stamp_time(image_buf);
     if !cfg!(feature = "break-no-stamp") {
         stamp("files");
@@ -871,22 +874,11 @@ fn main() -> Status {
     }
 }
 
-/// Writes the firmware's time (UEFI GetTime, read while the boot services
-/// run) into the file `boot-time` of the boot image in memory, where the
-/// clock service starts CLOCK_REALTIME on machines without a PL031 (EC2).
-/// Any failure leaves the image as it was and the boot goes on.
-fn stamp_time(image: &mut [u8]) {
-    let time = match uefi::runtime::get_time() {
-        Ok(time) => time,
-        Err(e) => {
-            say(&format!(
-                "efi-loader: no time from GetTime ({:?})\n",
-                e.status()
-            ));
-            return;
-        }
-    };
-    let seconds = rtc::from_efi(
+/// The seconds since the epoch of the firmware's time (UEFI GetTime, read while the boot
+/// services run), or why there are none.
+fn firmware_time() -> Result<u64, String> {
+    let time = uefi::runtime::get_time().map_err(|e| format!("{:?}", e.status()))?;
+    rtc::from_efi(
         time.year(),
         time.month(),
         time.day(),
@@ -894,18 +886,30 @@ fn stamp_time(image: &mut [u8]) {
         time.minute(),
         time.second(),
         time.time_zone().unwrap_or(0x7FF),
-    );
-    let Some(seconds) = seconds else {
-        say(&format!(
-            "efi-loader: no time from GetTime (the firmware says {}-{:02}-{:02} {:02}:{:02}:{:02}, before 2026 or out of range)\n",
+    )
+    .ok_or_else(|| {
+        format!(
+            "the firmware says {}-{:02}-{:02} {:02}:{:02}:{:02}, before 2026 or out of range",
             time.year(),
             time.month(),
             time.day(),
             time.hour(),
             time.minute(),
             time.second()
-        ));
-        return;
+        )
+    })
+}
+
+/// Writes the firmware's time into the file `boot-time` of the boot image in memory, where the
+/// clock service starts CLOCK_REALTIME on machines without a PL031 (EC2). Any failure leaves
+/// the image as it was and the boot goes on.
+fn stamp_time(image: &mut [u8]) {
+    let seconds = match firmware_time() {
+        Ok(seconds) => seconds,
+        Err(why) => {
+            say(&format!("efi-loader: no time from GetTime ({why})\n"));
+            return;
+        }
     };
     if rtc::stamp(image, seconds) {
         say(&format!("efi-loader: time {seconds} from GetTime\n"));
