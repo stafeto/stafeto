@@ -256,7 +256,7 @@ fn run_command(
     let (code, lines) = coded(run, &format!("{command} 2>&1"), marker, within)?;
     Ok((
         code,
-        lines
+        crate::init_lines::without(&lines)
             .into_iter()
             .map(|l| l.trim().to_owned())
             // The service writes lines of its own to the console at any time (`pkgd: memory ...`).
@@ -521,36 +521,13 @@ fn store_of(run: &mut qemu::Run, marker: &str) -> Result<(Vec<String>, Vec<Strin
     Ok((check, list))
 }
 
-/// `lines` without the notices of init. A notice that comes while the console writes a line makes
-/// that line appear again after the notice (`busybox ...`, notice, `busybox ...`); the second
-/// copy is dropped with the notice, and only there: a line that stands twice with no notice
-/// between the two stays, since it may be a real duplicate in the store.
+/// `lines` without the lines of init (crate::init_lines) and without the
+/// counters of the network service (`net: queues ...`, about 30 s after the
+/// first request and then when one changes). Every reading of `pkg list` drops
+/// these lines before it counts the packages; no line of `pkg list` starts
+/// with `net: `.
 fn without_notices(lines: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut split = false;
-    for line in lines {
-        if is_notice(line) {
-            split = true;
-            continue;
-        }
-        if !(split && out.last() == Some(line)) {
-            out.push(line.clone());
-        }
-        split = false;
-    }
-    out
-}
-
-/// A line init writes to the console on its own account: the notice of the overruns of a time
-/// budget (`init: ramfs budget serve: at least 1 overruns, ...`). It comes when a budget runs
-/// out, whatever command is on the console then, so it can fall between the begin and end marks
-/// of `pkg check` or `pkg list` without being part of their output. Every reading of `pkg list`
-/// drops these lines before it counts the packages. The network service writes its counters
-/// the same way (`net: queues ...`, about 30 s after the first request and then when one
-/// changes), and no line of `pkg list` starts with `net: `.
-fn is_notice(line: &str) -> bool {
-    (line.starts_with("init: ") && line.contains(" budget ") && line.contains(" overruns"))
-        || line.starts_with("net: ")
+    crate::init_lines::without_also(lines, |l| l.starts_with("net: "))
 }
 
 /// Fails with `what` and the lines that differ when the two readings of the store are not the
@@ -1561,24 +1538,21 @@ mod tests {
 
     #[test]
     fn a_notice_of_init_is_no_part_of_the_store_and_a_real_change_is_told() {
-        use super::{is_notice, same_store};
+        use super::same_store;
         let notice = "init: pipe budget serve: at least 187 overruns, at least 5159 in all, kernel counts 5159";
-        assert!(is_notice(notice));
-        assert!(is_notice(
+        let lines = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        let gone = |l: &str| super::without_notices(&lines(&[l])).is_empty();
+        assert!(gone(notice));
+        assert!(gone(
             "net: queues syn_dropped 0 queue_reaped 0 embryo_recycled 0"
         ));
-        assert!(is_notice(
+        assert!(gone(
             "net: queues sockets 1 of 1280 demux 1 listen_short 0 key_stale 0"
         ));
-        assert!(!is_notice("nbase 10.1.0-1 stafeto"));
-        assert!(!is_notice(
-            "packages 2 on the disk, 10 in the image, 0 revoked"
-        ));
-        assert!(!is_notice(
-            "init: posix-procs ended: exit code 0, not restarted"
-        ));
+        assert!(!gone("nbase 10.1.0-1 stafeto"));
+        assert!(!gone("packages 2 on the disk, 10 in the image, 0 revoked"));
+        assert!(!gone("init: posix-procs ended: exit code 0, not restarted"));
         // The line the console wrote again after a notice is one line; a genuine duplicate stays.
-        let lines = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
         assert_eq!(
             super::without_notices(&lines(&["busybox 1", notice, "busybox 1", "ca-bundle 2"])),
             lines(&["busybox 1", "ca-bundle 2"])

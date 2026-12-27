@@ -129,6 +129,7 @@ mod htop_dialog;
 mod image;
 mod image_listing;
 mod image_variants;
+mod init_lines;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -14238,7 +14239,7 @@ fn expect_ash_names(lines: &[String]) -> Result<(), String> {
                 &lines[lines.len().saturating_sub(8)..]
             )
         })?;
-    let got = &lines[at + 1..];
+    let got = init_lines::without(&lines[at + 1..]);
     if got.len() >= ASH_NAMES_OUTPUT.len()
         && got
             .iter()
@@ -16442,6 +16443,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix atomic-break", || {
             let all = data_posix::BREAKS.map(|b| b.0).join(",");
             data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
+        job("data-posix walk breaks", || {
+            data_posix::walk(true, &qemu::VIRT)
         }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
@@ -21267,6 +21272,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",
     "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-walk-unsynced",
+    "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",

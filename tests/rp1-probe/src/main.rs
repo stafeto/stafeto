@@ -20,8 +20,7 @@
 #![no_main]
 
 use abi::Access;
-use core::fmt::Write;
-use rp1_probe::{BRIDGE_LEN, Hw, Outcome};
+use rp1_probe::{BRIDGE_LEN, Hw, Outcome, WholeLines};
 use rt::handle::{Memory, Resource};
 use rt::{Handle, mmio, sys, time};
 
@@ -47,19 +46,6 @@ const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
 const NO_BRIDGE: u64 = 3;
 const NOT_MAPPED: u64 = 4;
-
-/// The console as `Write`.
-struct Console;
-
-impl Write for Console {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        for line in text.split_inclusive('\n') {
-            rt::print!("{line}");
-            pause(LINE_MS);
-        }
-        Ok(())
-    }
-}
 
 struct Board {
     cpu_1c: bool,
@@ -151,7 +137,11 @@ fn main(_: u64) -> u64 {
         board.cpu_1c,
         board.cpu_1f
     );
-    let outcome = rp1_probe::run(&board, &mut Console);
+    let mut console = WholeLines::new(|line| {
+        rt::print!("{line}");
+        pause(LINE_MS);
+    });
+    let outcome = rp1_probe::run(&board, &mut console);
     match outcome {
         Outcome::Read { .. } if outcome.is_match() => rt::println!("rp1: done, match"),
         _ => rt::println!("rp1: done, {outcome:?}"),

@@ -379,11 +379,8 @@ fn last_word(line: &str) -> &str {
 /// lines of the rest of the script, in order (`ls -1` of `/many` is in the same reverse order).
 pub fn read_ash(lines: &[String]) -> Result<(), String> {
     // The line of the data file service at a new peak of its tables comes at any time.
-    let kept: Vec<String> = lines
-        .iter()
-        .filter(|l| !l.contains("datafs: peak "))
-        .cloned()
-        .collect();
+    // Init's lines about budgets come at any time too.
+    let kept = crate::init_lines::without_also(lines, |l| l.contains("datafs: peak "));
     let lines = &kept[..];
     let at = lines
         .iter()
