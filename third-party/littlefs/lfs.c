@@ -5648,6 +5648,41 @@ void lfs_walk_rewind(struct lfs_walk *walk) {
     walk->done = 0;
 }
 
+// stafeto: the blocks an open file holds that no entry of the tree names,
+// marked in the bits of the walk with no commit: for a file whose sync fails
+struct lfs_walk_file_ {
+    lfs_t *lfs;
+    struct lfs_walk *walk;
+};
+
+static int lfs_walk_file_block_(void *p, lfs_block_t block) {
+    struct lfs_walk_file_ *d = p;
+    lfs_walk_mark(d->lfs, d->walk, block);
+    return 0;
+}
+
+int lfs_walk_file(lfs_t *lfs, struct lfs_walk *walk, lfs_file_t *file) {
+    struct lfs_walk_file_ d = {lfs, walk};
+    if (file->flags & LFS_F_INLINE) {
+        return 0;
+    }
+
+    if ((file->flags & LFS_F_DIRTY) || (file->flags & LFS_F_DUSTY)) {
+        int err = lfs_ctz_traverse(lfs, &file->cache, &lfs->rcache,
+                file->ctz.head, file->ctz.size, lfs_walk_file_block_, &d);
+        if (err) {
+            return err;
+        }
+    }
+
+    if (file->flags & LFS_F_WRITING) {
+        return lfs_ctz_traverse(lfs, &file->cache, &lfs->rcache,
+                file->block, file->pos, lfs_walk_file_block_, &d);
+    }
+
+    return 0;
+}
+
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
     // The walk runs beside the changes: the directory it stands in is read again (its entries
     // may have been written since the last step, the pair itself stays where it is).
