@@ -164,9 +164,15 @@ const QEMU_BUFFER: u64 = 0x1000_0000;
 
 /// `blob` with `/chosen/framebuffer@10000000` of the picture `layout`, as the firmware of the
 /// board describes its buffer.
-pub(crate) fn with_framebuffer(blob: &[u8], layout: &Layout) -> Result<Vec<u8>, String> {
+pub(crate) fn with_framebuffer(
+    blob: &[u8],
+    layout: &Layout,
+    short: bool,
+) -> Result<Vec<u8>, String> {
     let fdt = Fdt::new(blob).map_err(|e| format!("pi5-fb: QEMU's tree: {e:?}"))?;
-    let size = u64::from(layout.stride()) * u64::from(layout.height());
+    // A `short` node names a `reg` one page shorter than the picture.
+    let size =
+        u64::from(layout.stride()) * u64::from(layout.height()) - if short { 0x1000 } else { 0 };
     let node = |b: Builder| {
         let [hi, lo] = [(QEMU_BUFFER >> 32) as u32, QEMU_BUFFER as u32];
         let format = format!("{}\0", layout.format().name());
@@ -286,7 +292,11 @@ fn boot(
     )?;
     let dir = target_dir().join("pi5-fb");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let tree = with_framebuffer(&crate::device_tree::dump(&dir.join("virt.dtb"))?, layout)?;
+    let tree = with_framebuffer(
+        &crate::device_tree::dump(&dir.join("virt.dtb"))?,
+        layout,
+        false,
+    )?;
     let dtb = dir.join("framebuffer.dtb");
     std::fs::write(&dtb, tree).map_err(|e| format!("{}: {e}", dtb.display()))?;
     let scratch = Scratch::new()?;

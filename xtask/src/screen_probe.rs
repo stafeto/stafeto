@@ -37,6 +37,18 @@ fn with(
 
 const INIT: &[&str] = &["table-screen"];
 const INIT_FLOOD: &[&str] = &["table-screen", "screen-flood"];
+const INIT_COUNT: &[&str] = &["table-screen", "screen-count"];
+/// The numbered lines of the role `n` of tests/console-flood.
+const COUNTED: u32 = 400;
+
+/// The node of the buffer in the tree of a boot.
+#[derive(Clone, Copy, PartialEq)]
+enum Node {
+    Whole,
+    /// Its `reg` is shorter than the picture.
+    Short,
+    None,
+}
 
 /// The picture of the double: 1920x1080 in 16 bits with lines of 1984 pixels (the start writes
 /// of init's table).
@@ -52,7 +64,12 @@ struct Boot {
 }
 
 impl Boot {
-    fn start(name: &str, programs: &'static [ImageProgram], node: bool) -> Result<Boot, String> {
+    fn start(
+        name: &str,
+        programs: &'static [ImageProgram],
+        node: Node,
+        cpus: usize,
+    ) -> Result<Boot, String> {
         let kernel = probe_kernel(programs)?;
         let image = build_boot_image(
             Box::leak(format!("boot-screen-{name}.img").into_boxed_str()),
@@ -62,7 +79,7 @@ impl Boot {
         let scratch = Scratch::new()?;
         let dir = target_dir().join("screen-probe");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut cmd = qemu::on_cpus(2, || {
+        let mut cmd = qemu::on_cpus(cpus, || {
             qemu::command(&qemu::VIRT, &kernel.image, Some(&image))
         });
         cmd.args(["-display", "none", "-serial", "stdio", "-monitor"]);
@@ -71,13 +88,14 @@ impl Boot {
             scratch.socket().display()
         ));
         cmd.args(["-device", "bochs-display,addr=05.0"]);
-        if node {
+        if node != Node::None {
             let tree = crate::pi5::with_framebuffer(
                 // QEMU writes the CPUs of the machine into its tree.
-                &qemu::on_cpus(2, || {
+                &qemu::on_cpus(cpus, || {
                     crate::device_tree::dump(&dir.join(format!("{name}-virt.dtb")))
                 })?,
                 &layout()?,
+                node == Node::Short,
             )?;
             let dtb = dir.join(format!("{name}.dtb"));
             std::fs::write(&dtb, tree).map_err(|e| format!("{}: {e}", dtb.display()))?;
@@ -113,7 +131,9 @@ impl Boot {
             self.listen(Duration::from_millis(500));
             match self.differs()? {
                 None => return Ok(()),
-                Some(how) if Instant::now() > until => return Err(how),
+                Some(how) if Instant::now() > until => {
+                    return Err(format!("the screen differs from the log: {how}"));
+                }
                 Some(_) => {}
             }
         }
@@ -175,22 +195,46 @@ fn keep(width: usize, height: usize, shot: &[u8], want: &[u8], text: &str) {
     }
 }
 
-/// The boot with the buffer: the screen shows the log.
-fn shows(name: &str, screen: &'static [&'static str]) -> Result<Vec<String>, String> {
-    let mut boot = Boot::start(name, with(INIT, screen, false), true)?;
+/// The boot with the buffer on `cpus` CPUs: the screen shows the log.
+fn shows(name: &str, screen: &'static [&'static str], cpus: usize) -> Result<(), String> {
+    let mut boot = Boot::start(name, with(INIT, screen, false), Node::Whole, cpus)?;
     let driven = (|| {
         boot.run
             .expect("screen: 1920x1080 r5g6b5, 160x45 characters", BOOT_TIMEOUT)?;
         boot.shows_the_log(Duration::from_secs(20))
     })();
-    let lines = boot.run.text();
     boot.run.stop();
-    driven.map(|()| lines)
+    driven
+}
+
+/// The serial port carries every numbered line while the service reads the log, and the screen
+/// shows the log at their end.
+fn counts(name: &str, screen: &'static [&'static str]) -> Result<(), String> {
+    let mut boot = Boot::start(name, with(INIT_COUNT, screen, true), Node::Whole, 2)?;
+    let driven = boot.run.expect("screen-count done", BOOT_TIMEOUT);
+    boot.listen(Duration::from_secs(2));
+    let lines = boot.run.text();
+    let lost = (0..COUNTED)
+        .filter(|n| {
+            let line = format!("screen-count n{n:04}");
+            !lines.iter().any(|l| l == &line)
+        })
+        .count();
+    let shown = driven.and_then(|()| {
+        if lost > 0 {
+            return Err(format!(
+                "the serial port lost {lost} of {COUNTED} numbered lines"
+            ));
+        }
+        boot.shows_the_log(Duration::from_secs(20))
+    });
+    boot.run.stop();
+    shown
 }
 
 /// The first instance ends at 8 s; the second shows the log again.
 fn restarts(name: &str, screen: &'static [&'static str]) -> Result<(), String> {
-    let mut boot = Boot::start(name, with(INIT, screen, false), true)?;
+    let mut boot = Boot::start(name, with(INIT, screen, false), Node::Whole, 2)?;
     let driven = (|| {
         boot.run
             .expect("screen: probe, the first instance ends", BOOT_TIMEOUT)?;
@@ -202,10 +246,12 @@ fn restarts(name: &str, screen: &'static [&'static str]) -> Result<(), String> {
     driven
 }
 
-/// Without the node the service says so and stays.
-fn stays(name: &str, screen: &'static [&'static str]) -> Result<(), String> {
-    let mut boot = Boot::start(name, with(INIT, screen, false), false)?;
-    let driven = boot.run.expect("screen: no framebuffer", BOOT_TIMEOUT);
+/// Without a buffer the service says why and stays.
+fn stays(name: &str, screen: &'static [&'static str], node: Node, why: &str) -> Result<(), String> {
+    let mut boot = Boot::start(name, with(INIT, screen, false), node, 2)?;
+    let driven = boot
+        .run
+        .expect(&format!("screen: no framebuffer ({why})"), BOOT_TIMEOUT);
     boot.listen(Duration::from_secs(5));
     let lines = boot.run.text();
     boot.run.stop();
@@ -227,11 +273,22 @@ fn report(line: &str) -> Option<(u64, u64)> {
     Some((ran, span))
 }
 
-/// Under the flood: the share of its CPU the service takes, per mille, the highest of the
-/// reports.
-fn flooded() -> Result<u64, String> {
-    let mut boot = Boot::start("flood", with(INIT_FLOOD, &["probe-cpu"], true), true)?;
-    let driven = boot.run.expect("screen: 1920x1080", BOOT_TIMEOUT);
+/// The records a line of the serial driver says were lost.
+fn lost(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("[kernel log: ")?;
+    rest.split(' ').next()?.parse().ok()
+}
+
+/// The flood with the picture or without it (the service of a boot with no node stays and reads
+/// nothing): how many lines the serial port carried and how many records it was told were
+/// lost. Gives the lines of the run.
+fn flood(node: Node) -> Result<Vec<String>, String> {
+    let (name, how, ready) = match node {
+        Node::None => ("quiet", "without", "screen: no framebuffer"),
+        _ => ("flood", "with", "screen: 1920x1080"),
+    };
+    let mut boot = Boot::start(name, with(INIT_FLOOD, &["probe-cpu"], true), node, 2)?;
+    let driven = boot.run.expect(ready, BOOT_TIMEOUT);
     // The flood lasts 60 s; its reports may be lost with the rest of the ring, so the probe
     // listens past its end.
     boot.listen(Duration::from_secs(75));
@@ -246,6 +303,19 @@ fn flooded() -> Result<u64, String> {
     }) {
         return Err(format!("screen-probe: under the flood: {line}"));
     }
+    let written = lines.iter().filter(|line| *line == "y").count();
+    let lost_records: u64 = lines.iter().filter_map(|line| lost(line)).sum();
+    println!(
+        "screen-probe: under the flood {how} the picture: {written} lines on the serial port, {lost_records} records lost"
+    );
+    Ok(lines)
+}
+
+/// Under the flood: the share of its CPU the service takes, per mille, the highest of the
+/// reports.
+fn flooded() -> Result<u64, String> {
+    flood(Node::None)?;
+    let lines = flood(Node::Whole)?;
     let reports: Vec<(u64, u64)> = lines.iter().filter_map(|line| report(line)).collect();
     for (ran, span) in &reports {
         println!("screen-probe: under the flood: {ran} us of CPU in {span} us");
@@ -260,57 +330,57 @@ fn flooded() -> Result<u64, String> {
 /// The share the flood may reach, per mille: a tenth and what the last step of a span adds.
 const SHARE_MAX: u64 = 120;
 
-/// The boot of a planted fault that the probe must see.
-fn caught(name: &str, result: Result<(), String>) -> Result<(), String> {
+/// The boot of a planted fault that the probe must see, by the error `want` names: a machine
+/// that does not start or a wait that ends with no line is no proof.
+fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), String> {
     match result {
-        Err(how) => {
+        Err(how) if how.contains(want) => {
             println!("screen-probe break: {name} is seen: {how}");
             Ok(())
         }
+        Err(how) => Err(format!(
+            "screen-probe break: {name}: an error that is not the fault's: {how}"
+        )),
         Ok(()) => Err(format!("screen-probe break: {name} is not seen")),
-    }
-}
-
-/// The lines the console's driver owes the serial port, whatever else reads the log.
-fn whole(lines: &[String]) -> Result<(), String> {
-    const OWED: [&str; 4] = [
-        "init: services started",
-        "screen: 1920x1080",
-        "screen: serve runs under its budget",
-        "cpu 0      MPIDR",
-    ];
-    match OWED
-        .iter()
-        .find(|want| !lines.iter().any(|line| line.contains(*want)))
-    {
-        Some(lost) => Err(format!("the serial port lost `{lost}`")),
-        None => Ok(()),
     }
 }
 
 /// `cargo xtask screen-probe [break]`.
 pub fn run(args: &[String]) -> Result<(), String> {
+    const DIFFERS: &str = "the screen differs from the log";
+    const ABSENT: &str = "no node /chosen/framebuffer";
     match args {
         [] => {}
         [mode] if mode == "break" => {
             caught(
                 "break-screen-log-seen",
-                shows("seen", &["break-screen-log-seen"]).and_then(|lines| whole(&lines)),
+                "the serial port lost",
+                counts("seen", &["break-screen-log-seen"]),
+            )?;
+            caught(
+                "break-screen-boot-twice",
+                DIFFERS,
+                shows("twice", &["break-screen-boot-twice"], 1),
             )?;
             caught(
                 "break-screen-needs-fb",
-                stays("needs", &["break-screen-needs-fb"]),
+                "did not stay: init: screen ended: exit code 3",
+                stays("needs", &["break-screen-needs-fb"], Node::None, ABSENT),
             )?;
             return caught(
                 "break-screen-no-redraw",
+                DIFFERS,
                 restarts("redraw", &["probe-crash", "break-screen-no-redraw"]),
             );
         }
         _ => return Err("screen-probe: usage: cargo xtask screen-probe [break]".into()),
     }
-    whole(&shows("boot", &[])?)?;
+    shows("boot", &[], 2)?;
+    shows("one", &[], 1)?;
+    counts("count", &[])?;
     restarts("restart", &["probe-crash"])?;
-    stays("none", &[])?;
+    stays("none", &[], Node::None, ABSENT)?;
+    stays("short", &[], Node::Short, "reg does not hold the picture")?;
     let share = flooded()?;
     if share > SHARE_MAX {
         return Err(format!(
@@ -318,7 +388,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     println!(
-        "screen-probe: the screen shows the log, again after a restart; without a buffer the service stays; under the flood it takes {share} per mille of its CPU"
+        "screen-probe: the screen shows the log on one CPU and two and again after a restart; the serial port keeps every line; without a buffer the service stays; under the flood it takes {share} per mille of its CPU"
     );
     Ok(())
 }

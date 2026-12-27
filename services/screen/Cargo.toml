@@ -24,6 +24,8 @@ probe-crash = []
 break-screen-log-seen = []
 break-screen-needs-fb = []
 break-screen-no-redraw = []
+# The own ring gives the lines of the boot log again (a machine of one CPU).
+break-screen-boot-twice = []
 
 [dependencies]
 textscreen = { path = "../../lib/textscreen" }

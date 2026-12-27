@@ -17,6 +17,11 @@ const MS: u64 = 1_000_000;
 /// The service. It works on CPU 1, where the console's driver does, so the rings it names as
 /// those of the other CPUs stay the same ones; its budget is the bound behind the rest it
 /// takes after each step (`screen::PAUSE`).
+///
+/// `log` gives it the resource that reads the log, and to init it also means a driver of the
+/// console: the record stops in the last wave with `uart` and has its time to stop, and init
+/// takes the first record with `log` for the console's driver, so `uart` stands ahead of it in
+/// every table.
 pub const SCREEN: Record = Record {
     name: "screen",
     program: "screen",
@@ -56,7 +61,11 @@ pub const SCREEN: Record = Record {
 const FLOOD: Record = Record {
     name: "console-flood",
     program: "console-flood",
-    args: b"y",
+    args: if cfg!(feature = "screen-count") {
+        b"n"
+    } else {
+        b"y"
+    },
     priority: 20,
     ceiling: 20,
     cpus: 1,

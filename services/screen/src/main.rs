@@ -24,8 +24,8 @@ use proto_wire::Status;
 use rt::handle::{Channel, Memory, Resource, Timer};
 use rt::service::{Answer, Config, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, sys, time};
-use screen::{CELLS, DRAW_BYTES, Pace, Pending, grid};
-use textscreen::handoff::{HANDOFF_LEN, Handoff};
+use screen::{CELLS, DRAW_BYTES, Pace, Pending, Shown, grid};
+use textscreen::handoff::{HANDOFF_LEN, Handoff, Refusal};
 use textscreen::{Cell, Layout, Screen};
 use uart::boot::Boot;
 use uart::log::{Records, Sources};
@@ -45,6 +45,7 @@ const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
 const NO_BUFFER: u64 = 3;
 const STOPPED: u64 = 4;
+const NO_TIMER: u64 = 5;
 
 struct Room<T>(UnsafeCell<T>);
 // SAFETY: the program has one thread, and `main` takes each room once.
@@ -57,6 +58,8 @@ struct Reader {
     sources: Sources,
     records: Records,
     lines: console_line::Lines,
+    /// What the boot log held, so that no ring gives it again.
+    shown: Shown,
     /// Records said to be left in the rings.
     left: u64,
     /// A restarted service of the planted fault `break-screen-no-redraw` shows nothing that
@@ -69,6 +72,7 @@ static READER: Room<Reader> = Room(UnsafeCell::new(Reader {
     sources: Sources::new(),
     records: [[0; abi::LOG_RECORD]; LOG_BATCH],
     lines: console_line::Lines::new(),
+    shown: Shown::new(),
     left: 0,
     skip: false,
 }));
@@ -82,13 +86,15 @@ impl Reader {
             sources,
             records,
             lines,
+            shown,
             left,
             skip,
         } = self;
         if !boot.done() {
             let mut peek = |next, into: &mut Records| sys::log_peek_boot(log, next, into).ok();
             let show = !*skip;
-            boot.step(&mut peek, records, |text, _| {
+            boot.step(&mut peek, records, |text, time| {
+                shown.boot(time);
                 if show {
                     pending.push(text);
                 }
@@ -110,7 +116,8 @@ impl Reader {
             // What the kernel showed on its port is in the boot log, or was for its panic.
             let mut kept = 0;
             for i in 0..(batch.count as usize).min(LOG_BATCH) {
-                if into[i][LOG_SHOWN_AT] == 0 {
+                let time = u64::from_le_bytes(into[i][..8].try_into().expect("8 bytes"));
+                if into[i][LOG_SHOWN_AT] == 0 && !shown.holds(time) {
                     into[kept] = into[i];
                     kept += 1;
                 }
@@ -160,7 +167,11 @@ impl Picture {
             }
         }
         let waiting = !self.pending.is_empty() || self.reader.left > 0;
-        let _ = sys::timer_set(&self.timer, self.pace.next(began, now(), waiting));
+        // With no timer the picture stands for good while the heartbeats go on: the service
+        // ends and init starts it again.
+        if sys::timer_set(&self.timer, self.pace.next(began, now(), waiting)).is_err() {
+            sys::process_exit(NO_TIMER);
+        }
     }
 }
 
@@ -228,13 +239,29 @@ impl Report {
     }
 }
 
+/// Why there is no picture.
+enum Why {
+    /// What init made of the device tree.
+    Buffer(Refusal),
+    Other(&'static str),
+}
+
+impl core::fmt::Display for Why {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Why::Buffer(refusal) => refusal.fmt(f),
+            Why::Other(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The picture over the buffer init told of, or why there is none.
 fn picture(
     s: &mut rt::startup::Startup,
     channel: &Handle<Channel>,
     level: u8,
     instance: u32,
-) -> Result<Picture, &'static str> {
+) -> Result<Picture, Why> {
     let handoff = ServiceArgs::read(s.args())
         .ok()
         .and_then(|args| {
@@ -246,13 +273,18 @@ fn picture(
         .and_then(Handoff::from_bytes);
     let layout = match handoff {
         Some(Handoff::Buffer { layout, .. }) => layout,
-        Some(Handoff::None(_)) | None => return Err("no frame buffer of the firmware"),
+        Some(Handoff::None(why)) => return Err(Why::Buffer(why)),
+        None => return Err(Why::Other("init told of no buffer")),
     };
-    let window = s.take::<Memory>("fb").map_err(|_| "no window")?;
-    let log = s.take::<Resource>("log").map_err(|_| "no log")?;
+    let window = s
+        .take::<Memory>("fb")
+        .map_err(|_| Why::Other("no window"))?;
+    let log = s
+        .take::<Resource>("log")
+        .map_err(|_| Why::Other("no log"))?;
     let size = (layout.size() as u64).next_multiple_of(PAGE);
     sys::mem_map(&s.process, &window, 0, size, AT, Access::ReadWrite)
-        .map_err(|_| "the window does not map")?;
+        .map_err(|_| Why::Other("the window does not map"))?;
     let (cols, rows) = grid(&layout);
     // SAFETY: `main` calls this once, and the program has one thread.
     let (cells, reader, pending) = unsafe {
@@ -265,11 +297,11 @@ fn picture(
     if cfg!(feature = "break-screen-no-redraw") && instance > 0 {
         reader.skip = true;
     }
-    let view =
-        sys::handle_label(channel, Rights::RECEIVE, TIMER_LABEL, level).map_err(|_| "no label")?;
-    let timer = sys::timer_create(&view, level).map_err(|_| "no timer")?;
+    let view = sys::handle_label(channel, Rights::RECEIVE, TIMER_LABEL, level)
+        .map_err(|_| Why::Other("no label"))?;
+    let timer = sys::timer_create(&view, level).map_err(|_| Why::Other("no timer"))?;
     Ok(Picture {
-        screen: Screen::new(cols, rows, cells).ok_or("no grid")?,
+        screen: Screen::new(cols, rows, cells).ok_or(Why::Other("no grid"))?,
         layout,
         pace: Pace::new(),
         log,

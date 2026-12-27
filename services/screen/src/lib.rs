@@ -38,7 +38,35 @@ pub fn grid(layout: &Layout) -> (usize, usize) {
 /// The bytes of text the service holds between steps: the worst of one batch of the log.
 pub const PENDING: usize = 8 * 1024;
 
-/// Text of the log that waits for the screen, with a carriage return before each line feed.
+/// CAN: it ends a sequence or a string of the parser and writes nothing.
+const CANCEL: u8 = 0x18;
+
+/// The counter at which the newest record of the boot log was written. The kernel showed every
+/// record written up to it, and the boot log holds it: a ring's copy of such a record is a
+/// line the screen has already. The ring of the caller's own CPU says so in no other way
+/// (abi::LOG_SHOWN_AT).
+#[derive(Default)]
+pub struct Shown(u64);
+
+impl Shown {
+    pub const fn new() -> Shown {
+        Shown(0)
+    }
+
+    /// A record of the boot log, written at `time`.
+    pub fn boot(&mut self, time: u64) {
+        self.0 = self.0.max(time);
+    }
+
+    /// Whether a record of a ring, written at `time`, is one of the boot log's.
+    pub fn holds(&self, time: u64) -> bool {
+        time <= self.0 && !cfg!(feature = "break-screen-boot-twice")
+    }
+}
+
+/// Text of the log that waits for the screen. Each line feed gets a cancel and a carriage return
+/// before it: the cancel ends a control string a program left open (`ESC ]` with no end), which
+/// would hide every line after it.
 pub struct Pending {
     bytes: [u8; PENDING],
     len: usize,
@@ -64,13 +92,13 @@ impl Pending {
             (self.len, self.at) = (0, 0);
         }
         for &b in text {
-            let need = 1 + usize::from(b == b'\n');
+            let need = if b == b'\n' { 3 } else { 1 };
             if self.len + need > PENDING {
                 return;
             }
             if b == b'\n' {
-                self.bytes[self.len] = b'\r';
-                self.len += 1;
+                self.bytes[self.len..self.len + 2].copy_from_slice(&[CANCEL, b'\r']);
+                self.len += 2;
             }
             self.bytes[self.len] = b;
             self.len += 1;

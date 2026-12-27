@@ -7,7 +7,7 @@
 //! `console-flood n<NNNNNN> <filler> end` and then says `console-flood: done <N>`. xtask checks
 //! that init never marks the driver suspect or silent and that every line that came is whole and
 //! in order. The role `y` writes "y" without a pause for the probe of the console on the
-//! screen.
+//! screen, and the role `n` writes numbered lines for it.
 
 #![no_std]
 #![no_main]
@@ -24,6 +24,10 @@ const FLOOD_NS: u64 = 60_000_000_000;
 /// with its budget alone (150 us of each 10 ms) on QEMU, so that no record is thrown away at the
 /// ring of the log and a line cut would mean a fault of the driver.
 const PACE_NS: u64 = 100_000_000;
+
+/// The lines of the role `n`, and the pause after each.
+const COUNTED: u32 = 400;
+const COUNT_PACE_NS: u64 = 5_000_000;
 
 fn spin(ns: u64) {
     let end = time::now() + time::ns_to_ticks(ns);
@@ -52,6 +56,15 @@ fn main(_: u64) -> u64 {
         while time::now() < end {
             rt::println!("y");
         }
+        return 0;
+    }
+    // The role `n` writes COUNTED numbered lines at a pace the serial port carries.
+    if role == b'n' {
+        for n in 0..COUNTED {
+            rt::println!("screen-count n{n:04}");
+            spin(COUNT_PACE_NS);
+        }
+        rt::println!("screen-count done");
         return 0;
     }
     let mut n = 0u32;

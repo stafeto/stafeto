@@ -39,7 +39,7 @@ fn a_step_of_the_feed_is_bounded_and_loses_nothing() {
 fn text_beyond_the_room_is_left_out() {
     let mut pending = Pending::new();
     pending.push(&[b'\n'; PENDING]);
-    assert_eq!(pending.len, PENDING);
+    assert!(pending.len <= PENDING && pending.len > PENDING - 3);
 }
 
 #[test]
@@ -61,4 +61,26 @@ fn the_service_rests_nine_times_what_it_worked() {
     assert_eq!(pace.next(began, began + 1000, false), began + FRAME_NS);
     assert!(!pace.draws(began + FRAME_NS - 1));
     assert!(pace.draws(began + FRAME_NS));
+}
+
+#[test]
+fn an_open_control_string_ends_at_its_line() {
+    let mut cells = vec![Cell::BLANK; CELLS];
+    let (cols, rows) = grid(&layout());
+    let mut screen = Screen::new(cols, rows, &mut cells).unwrap();
+    for text in [&b"bad \x1b]0;\n"[..], b"next \x1bP\n", b"last\n"] {
+        let mut pending = Pending::new();
+        pending.push(text);
+        while pending.feed(&mut screen) {}
+    }
+    assert_eq!(screen.cell(1, 0).unwrap().ch, 'n');
+    assert_eq!(screen.cell(2, 0).unwrap().ch, 'l');
+}
+
+#[test]
+fn a_record_of_the_boot_log_is_known_in_a_ring() {
+    let mut shown = Shown::new();
+    shown.boot(7);
+    shown.boot(5);
+    assert!(shown.holds(7) && shown.holds(3) && !shown.holds(8));
 }

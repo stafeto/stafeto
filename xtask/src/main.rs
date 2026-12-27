@@ -21117,6 +21117,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "screen/break-screen-log-seen",
     "screen/break-screen-needs-fb",
     "screen/break-screen-no-redraw",
+    "screen/break-screen-boot-twice",
     "rp1/break-ungated",
     "rp1/no-cycle",
     "rp1/break-ready-always",
