@@ -20920,6 +20920,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "obj-watch",
     "wake-latency",
     "rp1-probe",
+    "sd-probe",
     "rp1",
     "gem",
     "gem-hw",

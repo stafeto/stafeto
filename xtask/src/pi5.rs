@@ -92,6 +92,21 @@ pub const RP1_IMAGE: &str = "boot-pi5-rp1.img";
 /// second flash bank, backed by a file of zeros, and there is no CPU window.
 pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
 
+/// The image of the probe of the SD card's controller (`cargo xtask pi5 --sd-probe`,
+/// stafeto#1616 step 1): the board's with the program of tests/sd-probe and its record.
+pub const SD_IMAGE: &str = "boot-pi5-sd-probe.img";
+
+/// The programs of the probe's image.
+pub fn sd_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-sd"]);
+        programs.push(("sd-probe", "sd-probe", SVC_STACK_SIZE, &[]));
+        programs
+    })
+}
+
 /// The RP1 service of step 2 (`cargo xtask pi5 --rp1-phy [--read-only]`): the board's image with
 /// the program of services/rp1; `read-only` builds it to print the state and write nothing.
 pub const RP1_PHY_IMAGE: &str = "boot-pi5-rp1-phy.img";
@@ -527,7 +542,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--sd-probe | --rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -535,6 +550,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut rp1 = false;
+    let mut sd = false;
     let mut rp1_phy = false;
     let mut gem_probe = false;
     let mut gem_net = false;
@@ -579,6 +595,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--wake" => wake = true,
             "--rp1" => rp1 = true,
+            "--sd-probe" => sd = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
             "--gem-net" => gem_net = true,
@@ -606,7 +623,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--sd-probe | --rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -624,6 +641,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
+    }
+    if sd && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net) {
+        return Err("pi5: --sd-probe stands alone: it is an image of its own kind".into());
     }
     if gem_variant.is_some() && !gem_net {
         return Err("pi5: the probes of the driver go with --gem-net".into());
@@ -651,6 +671,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         target_dir().join(match (break_init, break_power) {
             (true, _) => "pi5-break-init",
             (_, true) => "pi5-break-power",
+            _ if sd => "pi5-sd-probe",
             _ if rp1 => "pi5-rp1",
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
@@ -661,7 +682,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake {
         WAKE_LIMIT
-    } else if rp1_any {
+    } else if rp1_any || sd {
         RP1_LIMIT
     } else {
         DEFAULT_LIMIT
@@ -682,6 +703,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(BREAK_INIT_IMAGE, break_init_programs(), BOOT_PROFILE)?
     } else if break_power {
         build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
+    } else if sd {
+        build_boot_image(SD_IMAGE, sd_programs(), BOOT_PROFILE)?
     } else if rp1 {
         build_boot_image(RP1_IMAGE, rp1_programs(), BOOT_PROFILE)?
     } else if rp1_phy {

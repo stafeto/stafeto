@@ -125,7 +125,12 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-sd"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -246,6 +251,74 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = RP1_PROBE;
+    out
+};
+
+/// The page of the SD card's controller (`mmc@fff000`): its standard registers and, at 0x400,
+/// the vendor's block `cfg`.
+#[cfg(feature = "pi5-sd")]
+pub const SD_HOST_PA: u64 = 0x10_00ff_f000;
+/// The page of the always-on GPIO bank `gio_aon`, whose registers start at 0xc00 of it.
+#[cfg(feature = "pi5-sd")]
+pub const GIO_AON_PA: u64 = 0x10_7d51_7000;
+
+/// The probe of the SD card's controller (tests/sd-probe, `cargo xtask pi5 --sd-probe`,
+/// stafeto#1616 step 1): a client of init with the console and two pages, which it maps for
+/// reading only. It ends by itself; its table never restarts it. On QEMU it has no window.
+#[cfg(feature = "pi5-sd")]
+pub const SD_PROBE: Record = Record {
+    name: "sd-probe",
+    program: "sd-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "host",
+            base: SD_HOST_PA,
+            len: PAGE_BYTES,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "gio",
+            base: GIO_AON_PA,
+            len: PAGE_BYTES,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-sd")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = SD_PROBE;
     out
 };
 
@@ -965,7 +1038,7 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1", feature = "pi5-sd"))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();

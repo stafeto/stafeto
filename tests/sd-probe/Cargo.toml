@@ -1,0 +1,20 @@
+[package]
+name = "sd-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads the registers of the SD card's controller on the Raspberry Pi 5 and writes none (stafeto#1616, step 1)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "sd-probe"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }
