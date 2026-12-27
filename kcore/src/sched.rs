@@ -735,6 +735,28 @@ impl<T: Linked> ReadyQueue<T> {
         }
     }
 
+    /// Puts `t`, which stands in this queue, at the head of its level. The
+    /// head stays where it is, so the bit of the level stays set all the
+    /// way. True when the level stood empty on the way, which a reader with
+    /// no lock of this queue may have seen (`top_unlocked`).
+    ///
+    /// # Safety
+    /// `t` is alive and in this queue.
+    pub unsafe fn to_head(&mut self, t: NonNull<T>) -> bool {
+        // SAFETY: the caller's promise; `t` leaves the ring and goes back
+        // into it, and the borrow of the link ends before each step.
+        unsafe {
+            let level = Self::level(t);
+            if self.heads[level] == Some(t) && !cfg!(feature = "break-to-head-alone") {
+                return false;
+            }
+            self.remove(t);
+            let bare = self.heads[level].is_none();
+            self.push_head(t);
+            bare
+        }
+    }
+
     /// Moves `t`, which stands in this queue, to `level` by the rules of
     /// the ready queue (spec 6.3, 8): raised, to the tail of its new level;
     /// lowered, to the head; at its own level it stays where it is.
@@ -2822,6 +2844,28 @@ mod tests {
         assert_eq!((w.level(10), w.s.running()), ("c".into(), Some(b)));
         // SAFETY: the world keeps its threads alive.
         assert_eq!(unsafe { w.s.start(a, 0) }, Err(Error::BadState));
+    }
+
+    #[test]
+    fn an_item_moves_to_the_head_of_its_level_with_the_bit_set() {
+        let mut items = ['a', 'b'].map(|name| Item {
+            link: Link::new(5),
+            name,
+        });
+        let [a, b] = items.each_mut().map(NonNull::from);
+        let mut q = ReadyQueue::new();
+        // SAFETY: the items stay in place while they are queued.
+        unsafe {
+            q.push_tail(a);
+            q.push_tail(b);
+            assert!(!q.to_head(b), "the level stood empty on the way");
+            assert_eq!((q.first(5), q.top()), (Some(b), Some(5)));
+            q.remove(b);
+            assert!(!q.to_head(a), "the level of a lone item stood empty");
+            assert_eq!((q.first(5), q.top()), (Some(a), Some(5)));
+            q.remove(a);
+        }
+        assert_eq!(q.top(), None);
     }
 
     #[test]

@@ -93,6 +93,13 @@ pub fn run() -> bool {
         } else {
             ok &= api::raise(SIGUSR1) == 0;
         }
+        // An entry takes a bounded number of signals: the rest come with the next
+        // entries, while the hook still stands.
+        let mut spins = 0u32;
+        while ok && HANDLED.load(Ordering::SeqCst) <= POSTS && spins < 1 << 26 {
+            core::hint::spin_loop();
+            spins += 1;
+        }
         abi::signals::probe_settled_claim_window(None);
         ok &= CLAIMS.load(Ordering::SeqCst) == POSTS + 1
             && HANDLED.load(Ordering::SeqCst) == POSTS + 1

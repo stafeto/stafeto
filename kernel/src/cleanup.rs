@@ -114,6 +114,32 @@ fn spin_lock_queue(block: &'static CpuBlock, spinning: bool) -> QueueGuard {
     }
 }
 
+/// Moves a queued item to the head of the queue of CPU `to`, at its level,
+/// for the test of the interrupts a raise sends.
+///
+/// # Safety
+/// `item` is alive and queued, and no other CPU runs its portion.
+#[cfg(feature = "ktest")]
+pub unsafe fn displace(item: NonNull<Item>, to: usize) {
+    let mut q = lock_queue(cpu::block(Item::cpu(item)));
+    // SAFETY: the caller's promise; the link is touched under its queue's
+    // lock.
+    let level = unsafe { (*item.as_ptr()).link.level() };
+    // SAFETY: as above.
+    unsafe { q.items.remove(item) };
+    q.len -= 1;
+    drop(q);
+    let mut q = lock_queue(cpu::block(to));
+    // SAFETY: as above; the item is in no queue.
+    unsafe {
+        let i = &mut *item.as_ptr();
+        i.link.set_owner(to as u8);
+        i.link.set_level(level);
+        q.items.push_head(item);
+    }
+    q.len += 1;
+}
+
 /// The queue of the CPU that runs this.
 fn lock_own_queue() -> QueueGuard {
     lock_queue(cpu::this())
@@ -274,13 +300,22 @@ unsafe fn lift(item: NonNull<Item>, level: u8, level_too: bool) {
             return;
         }
         let own = (*link).level();
-        let raised = own < level || level_too && own == level;
-        if raised {
+        let rose = own < level;
+        // At its own level the object goes to the head with the bit of the
+        // level set all the way (`top_for_decide`).
+        let level_kept = level_too && own == level;
+        if rose {
             q.items.remove(item);
             (*link).set_level(level);
             q.items.push_head(item);
+        } else if level_kept {
+            let _bare = q.items.to_head(item);
+            #[cfg(feature = "ktest")]
+            BARED.fetch_add(u32::from(_bare), core::sync::atomic::Ordering::Relaxed);
         }
-        raised
+        // The owner decides by the levels: it looks again for a level that
+        // rose.
+        rose || level_kept && cfg!(feature = "break-ring-equal-level")
     };
     drop(q);
     if raised && at != cpu::this().index() {
@@ -324,10 +359,24 @@ pub fn top() -> Option<u8> {
     lock_own_queue().items.top()
 }
 
+/// The raises to the level of an object that left that level empty on the
+/// way (ktest).
+#[cfg(feature = "ktest")]
+pub static BARED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The top level during the scheduler's decision, without the lock: one
 /// relaxed load of the queue's mask (`ReadyQueue::top_unlocked`), which a
 /// holder of the lock on another core may change meanwhile. The decision
 /// treats the answer as a hint and takes OBJ before it acts.
+///
+/// A CPU that reads None sleeps, so a change to another CPU's queue either
+/// never clears the bit of an item that stays (`ReadyQueue::to_head`), or
+/// rings that CPU afterwards (`lift`). The other lists that CPUs write for
+/// an owner keep the same rule. The chain of dying timers (timer::REAPED)
+/// changes its head with one store and reads empty only when it is empty,
+/// and its owner is kicked when it stops being empty. A queue of commands
+/// (cmd::QUEUES) reads empty while a place is claimed and unfilled, and its
+/// writer rings after the fill.
 #[cfg(not(feature = "locked-decide"))]
 pub fn top_for_decide() -> Option<u8> {
     // SAFETY: the queue is a static; only its atomic mask is read.

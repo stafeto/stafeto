@@ -43,8 +43,16 @@ break-model-skip = []
 break-model-early-ring = []
 break-model-full = []
 break-model-repost = []
+break-model-ask = []
+break-model-settle = []
 # A walk over a set of CPUs drops the highest one.
 break-cpu-top-bit = []
+# `ReadyQueue::to_head` takes the head out of its level and puts it back.
+break-to-head-alone = []
+# The return of an entry with a request pending lets no code run before the next entry.
+break-entry-no-skip = []
+# The first way to EL0 after the return of an entry uses up the time of the interrupted code.
+break-entry-skip-once = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []

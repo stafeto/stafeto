@@ -16,13 +16,15 @@ use crate::timers::timer_at;
 use crate::transfers::{close_raw, copy_raw, give, handle_client};
 use abi::time::next_release;
 use child::server;
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering::SeqCst;
 use proto_init::{Method, StartReply, VERSION};
 use proto_wire::{Header, Name, Status, Writer};
 use rt::startup::{Answered, Giver, StartError};
 use rt::wait::{Waited, Waiter};
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 37] = [
+pub(crate) const TESTS: [Test; 38] = [
     ("dropped_handle_closes", dropped_handle_closes),
     ("into_raw_keeps_the_handle", into_raw_keeps_the_handle),
     ("borrowed_handle_stays_open", borrowed_handle_stays_open),
@@ -143,6 +145,10 @@ pub(crate) const TESTS: [Test; 37] = [
     (
         "busy_handler_stops_the_heartbeat",
         busy_handler_stops_the_heartbeat,
+    ),
+    (
+        "code_an_entry_interrupted_has_its_time_before_the_next",
+        code_an_entry_interrupted_has_its_time_before_the_next,
     ),
 ];
 
@@ -1698,5 +1704,99 @@ fn busy_handler_stops_the_heartbeat() -> Outcome {
     check(
         ended(0) && result(0)[..2] == [0, 0],
         "the busy handler did not answer",
+    )
+}
+
+/// The thread of the window test, for its own requests.
+static WINDOW_THREAD: AtomicU64 = AtomicU64::new(0);
+/// What the handler saw: the entries, the turns left at the last one inside
+/// the loop, and the least, greatest and sum of the turns between two such.
+static WINDOW_ENTRIES: AtomicU64 = AtomicU64::new(0);
+static WINDOW_ALL: AtomicU64 = AtomicU64::new(0);
+static WINDOW_LAST: AtomicU64 = AtomicU64::new(0);
+static WINDOW_LEAST: AtomicU64 = AtomicU64::new(u64::MAX);
+static WINDOW_MOST: AtomicU64 = AtomicU64::new(0);
+static WINDOW_TURNS: AtomicU64 = AtomicU64::new(0);
+/// x1 of the loop, which says an entry found the thread inside it.
+const IN_WINDOW_LOOP: u64 = 0x5749_4e44_4f57;
+/// The gaps the handler measures, and the turns the loop makes at the most:
+/// it ends by itself where no entry comes back.
+const WINDOW_GAPS: u64 = 21;
+const WINDOW_LOOP_TURNS: u64 = 1 << 22;
+
+fn ask_own_entry() {
+    let t = Handle::<Thread>::borrowed(abi::Handle(WINDOW_THREAD.load(SeqCst)));
+    let _ = sys::thread_upcall_request(&t);
+}
+
+/// Measures the turns of the loop since the last entry and asks for the next
+/// one before it returns, so that a request waits at every return.
+unsafe fn window_entry(context: *mut rt::upcall::Context) {
+    // SAFETY: the live frame of this entry.
+    let context = unsafe { &mut *context };
+    let entries = WINDOW_ENTRIES.load(SeqCst);
+    if context.registers[1] == IN_WINDOW_LOOP {
+        let left = context.registers[0];
+        let last = WINDOW_LAST.swap(left, SeqCst);
+        if last != 0 {
+            let turns = last - left;
+            WINDOW_LEAST.fetch_min(turns, SeqCst);
+            WINDOW_MOST.fetch_max(turns, SeqCst);
+            WINDOW_TURNS.fetch_add(turns, SeqCst);
+        }
+        WINDOW_ENTRIES.store(entries + 1, SeqCst);
+    }
+    // A slow machine may run nothing between two entries: go on until some
+    // turns were seen.
+    let seen = WINDOW_TURNS.load(SeqCst) != 0;
+    let wanted = WINDOW_ENTRIES.load(SeqCst) < WINDOW_GAPS || !seen;
+    if wanted && WINDOW_ALL.fetch_add(1, SeqCst) < 1000 {
+        ask_own_entry();
+    } else if context.registers[1] == IN_WINDOW_LOOP {
+        context.registers[0] = 1;
+    }
+}
+
+rt::upcall_entry!(window_adapter, window_entry, context);
+
+extern "C" fn window_thread(_: u64) -> ! {
+    // SAFETY: the handler touches its statics and its frame alone.
+    unsafe {
+        let _ = rt::upcall::bind(window_adapter);
+        let _ = rt::upcall::enable();
+    }
+    ask_own_entry();
+    // SAFETY: a loop on two registers.
+    unsafe {
+        core::arch::asm!(
+            "1: subs x0, x0, #1",
+            "b.ne 1b",
+            inout("x0") WINDOW_LOOP_TURNS => _,
+            in("x1") IN_WINDOW_LOOP,
+            options(nomem, nostack),
+        );
+    }
+    sys::thread_exit()
+}
+
+/// An entry that returns with a request pending lets the code it
+/// interrupted run for its time before the next entry (spec 8.1). The line
+/// gives the turns of the two-instruction loop between two entries, which
+/// the run under -icount bounds; on any machine the code goes on.
+fn code_an_entry_interrupted_has_its_time_before_the_next() -> Outcome {
+    let t = spawn(0, window_thread, 0, LOW, Policy::Fifo)?;
+    WINDOW_THREAD.store(t.raw().0, SeqCst);
+    let_run()?;
+    close(t)?;
+    let turns = WINDOW_TURNS.load(SeqCst);
+    println!(
+        "upcall window: gaps={} least={} greatest={}",
+        WINDOW_ENTRIES.load(SeqCst).saturating_sub(1),
+        WINDOW_LEAST.load(SeqCst),
+        WINDOW_MOST.load(SeqCst)
+    );
+    check(
+        turns != 0,
+        "the interrupted code did not run between two entries",
     )
 }
