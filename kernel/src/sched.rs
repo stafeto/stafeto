@@ -216,6 +216,14 @@ pub fn stats() -> Stats {
     }
 }
 
+/// One decision of the way out of the kernel, for the kernel tests: the
+/// thread it chose runs as far as the scheduler knows (`view`), and the
+/// timer is armed for it.
+#[cfg(feature = "ktest")]
+pub fn decide_now() {
+    let _ = decide(timer::now());
+}
+
 /// Turns the timer of this CPU off and makes the scheduler forget what it
 /// armed, so that a deadline a test left does not come meanwhile: the next
 /// decision arms the timer anew (kernel tests, between tests).
@@ -1106,9 +1114,9 @@ pub fn locked<R>(f: impl FnOnce(&mut Locked<'_>) -> R) -> R {
 /// changes nothing. The receiver then runs at once in place of the caller,
 /// which waits (Scheduler::hand_off), with a new quantum from now, and the
 /// timer is armed for the deadline it needs: the nearer of the end of that
-/// quantum when the receiver is round robin and `next_timer`, the nearest
-/// timer of a program (timer::first), which the caller read before the lock
-/// (spec 8, 10). The state is the one `wake` and the next decision would
+/// quantum when the receiver is round robin and the nearest timer of a
+/// program (timer::first_for_hand_off), read after the meeting, which may
+/// put the event of the sender's budget in its heap (spec 8, 10). The state is the one `wake` and the next decision would
 /// leave; the caller runs the receiver (thread::run). The check of the
 /// receiver's level is made once more after the budgets' operations of the
 /// meeting (Scheduler::hand_off): a receiver that no longer stands above
@@ -1116,7 +1124,6 @@ pub fn locked<R>(f: impl FnOnce(&mut Locked<'_>) -> R) -> R {
 /// wakes it, and the result is Some(None): the meeting is made, nothing
 /// runs at once. O(1).
 pub fn hand_off(
-    next_timer: Option<u64>,
     cleanup: Option<u8>,
     meet: impl FnOnce(&mut Locked<'_>, u64) -> Option<NonNull<Thread>>,
 ) -> Option<Option<NonNull<Thread>>> {
@@ -1142,7 +1149,8 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
-    // The break: the fast path forgets the deadlines it was given, the end
+    let next_timer = crate::timer::first_for_hand_off();
+    // The break: the fast path forgets the deadlines of the heaps, the end
     // of a closed gate among them.
     #[cfg(feature = "break-lpi-gate-hand-off")]
     let next_timer = next_timer.filter(|_| false);
@@ -1340,7 +1348,10 @@ extern "C" fn exit_loop() -> ! {
 /// deadline that needs: the nearer of the end of a round-robin thread's
 /// quantum and the nearest timer of a program (timer::first); only the
 /// timer for a FIFO thread, for cleanup or while idle (spec 8, 10). The
-/// lock of the timers goes before the scheduler's is taken. A thread chosen
+/// nearest timer is read after the choice, which puts events of budgets in
+/// the heaps (a preempted thread whose budget is gone has its replenishment
+/// armed): under `locked-decide` the lock of the timers is taken under the
+/// scheduler's there, as `budget::arm` takes it. A thread chosen
 /// after a timer's interrupt ends that interrupt's latency. `now` is the
 /// counter as `exit_loop` read it before the poll for an interrupt, or after
 /// the one it handled.
@@ -1349,10 +1360,6 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
     let cleanup = cleanup::top();
     #[cfg(not(feature = "locked-decide"))]
     let cleanup = cleanup::top_for_decide();
-    #[cfg(feature = "locked-decide")]
-    let next_timer = crate::timer::first();
-    #[cfg(not(feature = "locked-decide"))]
-    let next_timer = crate::timer::first_for_decide();
     let mut g = local().sched.lock();
     let g = &mut *g;
     // SAFETY: the scheduler's threads are alive.
@@ -1392,6 +1399,10 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
         // part of its latency.
         g.fired = (0, false);
     }
+    #[cfg(feature = "locked-decide")]
+    let next_timer = crate::timer::first();
+    #[cfg(not(feature = "locked-decide"))]
+    let next_timer = crate::timer::first_for_decide();
     let deadline =
         crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);
