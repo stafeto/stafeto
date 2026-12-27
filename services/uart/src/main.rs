@@ -11,9 +11,9 @@
 //! the log's line, abi::LOG_LINE, at most once in uart::log::DRAIN_NS) and on a
 //! timer of its own (every DRAIN_NS while it holds text or the kernel says
 //! records are left, every SAFETY_NS otherwise, which also finds a record the
-//! notification missed and says so). A kernel that refuses the binding, and
-//! a 16550 that polls, leave the timer alone: every uart::log::IDLE_NS. What it decides
-//! comes from the library (uart::irq, output, writes, input, log); here are the calls and
+//! notification missed and says so after GRACE_NS). A kernel that refuses the
+//! binding, and a 16550 that polls, leave the timer alone: every
+//! uart::log::IDLE_NS. What it decides comes from the library (uart::irq, output, writes, input, log); here are the calls and
 //! the registers, which it reaches through rt::mmio alone [G34]. The
 //! program ends with a code of its own when its start fails; init
 //! restarts it. The loop runs under the budget init gives (150 us of each
@@ -496,7 +496,7 @@ struct Uart {
     _log_view: Option<Handle<Channel>>,
     /// When the log was taken last, which spaces the takes (uart::log::Pace).
     pace: uart::log::Pace,
-    /// The ticks of the safety timer that found records (uart::log::Missed).
+    /// The check of the kernel's notification (uart::log::Missed).
     missed: uart::log::Missed,
     /// The timer's deadline is a safety tick: the driver acknowledged the
     /// binding and waits for the kernel.
@@ -1414,6 +1414,7 @@ impl Uart {
     /// the work of the driver in a period stays STEP_BATCHES whatever the
     /// rate of the records (uart::log::Pace).
     fn log_notified(&mut self) {
+        self.missed.notified();
         let now = time::ticks_to_ns(time::now());
         match self.pace.notified(now) {
             uart::log::Due::Now => self.log_step(false),
@@ -1428,11 +1429,35 @@ impl Uart {
         }
     }
 
+    /// Whether the binding of the log's line is masked; None without the
+    /// binding or when it cannot be read.
+    fn log_masked(&self) -> Option<bool> {
+        let irq = self.log_irq.as_ref()?;
+        sys::irq_info(irq).ok().map(|info| info.masked)
+    }
+
+    /// The check of the kernel's notification at a step that took `records`
+    /// records (uart::log::Missed): the suspicion that is due is judged, and
+    /// a safety tick that found records raises one.
+    fn check_wake(&mut self, safety: bool, records: usize) {
+        let now = time::ticks_to_ns(time::now());
+        if self.missed.due(now)
+            && let Some(n) = self.missed.judge(self.log_masked(), now)
+        {
+            self.say_log(format_args!("uart: log wake missed {n} records\n"));
+        }
+        if safety && records > 0 {
+            let masked = self.log_masked();
+            self.missed.found(records, masked, now);
+        }
+    }
+
     /// A step of the log: the batches the period allows, then the rule for
     /// what follows. `safety` says the tick was the safety timer's: records
-    /// it finds are a notification the kernel did not post, unless the
-    /// binding is masked (the post is on its way): the driver says so once
-    /// (uart::log::Missed), and xtask fails the run for the line.
+    /// it finds while the binding is open may have had no post. A step
+    /// uart::log::GRACE_NS later judges that (uart::log::Missed): without
+    /// a notification the driver says so once, and xtask fails the run for
+    /// the line.
     fn log_step(&mut self, safety: bool) {
         let (batches, records) = self.take_log();
         self.pace_took();
@@ -1486,16 +1511,7 @@ impl Uart {
                 ));
             }
         }
-        if safety && records > 0 {
-            let masked = self
-                .log_irq
-                .as_ref()
-                .and_then(|irq| sys::irq_info(irq).ok())
-                .map(|info| info.masked);
-            if let Some(n) = self.missed.tick(records, masked) {
-                self.say_log(format_args!("uart: log wake missed {n} records\n"));
-            }
-        }
+        self.check_wake(safety, records);
         self.say_peak(false);
         self.settle();
         self.exit_if_drained();
