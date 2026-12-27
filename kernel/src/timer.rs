@@ -529,7 +529,7 @@ pub fn first_for_decide() -> Option<u64> {
     with_watchdog(word)
 }
 
-/// Holds `deadline` among the nearest deadlines of this CPU (`first`) until
+/// Holds `deadline` among the nearest deadlines of this CPU (`first_for_decide`) until
 /// `expire` finds that it came: the end of a closed gate of LPIs
 /// (sched::lpi_arrived).
 pub fn hold(deadline: u64) {

@@ -1346,7 +1346,7 @@ extern "C" fn exit_loop() -> ! {
 
 /// Decides what the kernel does from now on and arms the timer for the
 /// deadline that needs: the nearer of the end of a round-robin thread's
-/// quantum and the nearest timer of a program (timer::first); only the
+/// quantum and the nearest timer of a program (timer::first_for_decide); only the
 /// timer for a FIFO thread, for cleanup or while idle (spec 8, 10). The
 /// nearest timer is read after the choice, which puts events of budgets in
 /// the heaps (a preempted thread whose budget is gone has its replenishment
