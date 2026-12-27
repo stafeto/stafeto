@@ -139,7 +139,7 @@ series left out. A refused series
 writes `resign <series> refused: <reason>` and the job exits with 1. Read the log once a week and
 check the date of `expires`.
 
-A series with no anchor (0.7 on the GitHub pages, or a fresh Mac) is seeded from the host:
+A series with no anchor (on a fresh Mac, for one) is seeded from the host; this works for the series 0.8 and later:
 
     tools/sign/stafeto-sign seed 0.9
 

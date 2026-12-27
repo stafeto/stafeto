@@ -21,7 +21,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export PATH="$PWD/kit/bin:$PATH"
 export CC_aarch64_unknown_linux_musl=stafeto-cc
 export AR_aarch64_unknown_linux_musl=llvm-ar
-export STAFETO_SERIES=0.10
+export STAFETO_SERIES=0.11
 printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("hello C"); return 0; }' > hello.c
 stafeto-cc hello.c -o hello-c
 stafeto-cc -static hello.c -o hello-static
@@ -34,7 +34,7 @@ cp hello-rust/target/aarch64-unknown-linux-musl/release/hello-rust hello-std
 
 Set `STAFETO_SERIES` to the major.minor of the destination system. The driver
 checks it against `kit/series` and the series in the Cargo config. The ABI of
-series 0.10 is frozen; for a kit made from a checkout, match the `commit` and
+series 0.11 is frozen; for a kit made from a checkout, match the `commit` and
 `relibc` files with the guest build before using it. The first records the stafeto revision and the second the libc
 pin. The kit links Rust programs statically. Dynamic C needs the guest's `/lib/ld.so` and
 `/lib/libc.so`. Keep the kit on PATH when moving a project.
