@@ -493,10 +493,12 @@ fn render(text: &mut Text, l: &Listing, kind: File, tid: u32) {
 }
 
 /// The pages the text of `node` may take: the files with a part for each CPU
-/// pass one page from about 16 CPUs on.
+/// pass one page from about 16 CPUs on, and `/proc/budgets` with a full table of
+/// budgets passes one.
 fn pages_of(node: &Node) -> usize {
     match node {
         Node::SystemStat | Node::Cpuinfo => 4,
+        Node::Budgets => posix_fs::budgets::PAGES,
         _ => 1,
     }
 }
@@ -525,35 +527,15 @@ fn cpu_rows(
     &rows[..1]
 }
 
-/// The name in `bytes`, which has zeros after it.
-fn padded(bytes: &[u8]) -> Result<&str, i32> {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    core::str::from_utf8(&bytes[..end]).map_err(|_| EIO)
-}
-
-/// The text of `/proc/budgets`: a header line and a row for each budget of the services, in the
-/// order of the system's table. The service and the budget go by their names; `overruns` and
-/// `spell` are `-` for a budget whose overruns are not counted.
+/// The text of `/proc/budgets` (`posix_fs::budgets`), the rows in the order of the system's
+/// table.
 fn budgets_text(text: &mut Text<'_>) -> Result<(), i32> {
-    let _ = writeln!(text, "service budget cpu c_us t_us low overruns spell");
+    let _ = text.write_str(posix_fs::budgets::HEADER);
     let mut cursor = Some(0);
     while let Some(at) = cursor {
         let (next, row) = crate::process::system_budget(at)?;
         if let Some(b) = row {
-            let _ = write!(
-                text,
-                "{} {} {} {} {} {} ",
-                padded(&b.service)?,
-                padded(&b.budget)?,
-                b.cpu,
-                b.c_us,
-                b.t_us,
-                b.low
-            );
-            let _ = match b.counted {
-                Some((total, spell)) => writeln!(text, "{total} {}", u32::from(spell)),
-                None => writeln!(text, "- -"),
-            };
+            let _ = posix_fs::budgets::line(text, &b);
         }
         cursor = next;
     }
