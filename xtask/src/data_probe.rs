@@ -588,6 +588,20 @@ fn owed_flush_boot(features: &'static [&'static str]) -> Result<(), String> {
     Ok(())
 }
 
+/// `break-datafs-open-flush` must cost the volume (`data-posix walk breaks`).
+pub fn owed_flush_break() -> Result<(), String> {
+    match owed_flush_boot(&["steps", "probe-restart", "break-datafs-open-flush"]) {
+        Err(said) if said.contains("meets the owed FLUSH") => {
+            println!("data-posix walk breaks: break-datafs-open-flush is caught: no volume");
+            Ok(())
+        }
+        Err(said) => Err(format!(
+            "data-posix walk breaks: break-datafs-open-flush: {said}"
+        )),
+        Ok(()) => Err("data-posix walk breaks: break-datafs-open-flush passed".into()),
+    }
+}
+
 /// The run on a disk of zeros and the run on the same file after the machine ended.
 pub fn probe() -> Result<(), String> {
     let built = Built {
@@ -834,17 +848,6 @@ pub fn fill() -> Result<(), String> {
 /// the waiters when the walk ends, and with `break-datafs-walk-wait-never-holds` it answers WAIT 0 at
 /// once: the row of the wait for the walk must fail on both.
 pub fn fill_breaks() -> Result<(), String> {
-    match owed_flush_boot(&["steps", "probe-restart", "break-datafs-open-flush"]) {
-        Err(said) if said.contains("meets the owed FLUSH") => {
-            println!("data-probe fill breaks: break-datafs-open-flush is caught: no volume");
-        }
-        Err(said) => {
-            return Err(format!(
-                "data-probe fill breaks: break-datafs-open-flush: {said}"
-            ));
-        }
-        Ok(()) => return Err("data-probe fill breaks: break-datafs-open-flush passed".into()),
-    }
     for (k, feature) in FILL_BREAKS.iter().enumerate() {
         FILL_BREAK.store(k + 1, std::sync::atomic::Ordering::Relaxed);
         let built = Built {

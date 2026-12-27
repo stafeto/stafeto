@@ -1717,6 +1717,7 @@ pub fn walk(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
             "the loss is not told",
         )?;
         println!("data-posix walk breaks: break-datafs-flush-mark fails the host tests");
+        crate::data_probe::owed_flush_break()?;
         println!("data-posix walk breaks: break-datafs-close-unsynced fails the host tests");
     }
     Ok(())
