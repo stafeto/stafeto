@@ -68,6 +68,15 @@ random frame rarely gets right (EtherType, version and length of IPv4, the servi
 ports of the groups) when bits of the input say so, so that the mutator still reaches every
 refusal and every branch that follows them.
 
+## The screen console (#1620)
+
+`cargo xtask fuzz screen [--seconds N]` runs `textscreen` over `lib/textscreen`: the first eight
+bytes of the input pick the shape of the buffer, a place to cut the stream and the bound of a drawing
+step, the rest is the stream. Beyond "no panic": the cut stream gives the cells, the cursor and the
+answers of the whole one, the drawing in steps gives the picture of one full drawing, and nothing is
+written past a row or the buffer. The seeds are the recordings of the host tests of the crate. The
+break `break-text-split` is one of those of `cargo xtask fuzz breaks`.
+
 ## Seed corpus
 
 `fuzz/seeds/<target>/` (167 files, 0.7 MiB) comes from `fuzz/seeds.rs`: the frames of the probes of the

@@ -345,6 +345,52 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
+    // textscreen
+    (
+        "textscreen/break-text-alpha",
+        "tests::the_pixels_of_each_format_have_their_order_and_an_opaque_top_byte",
+        "assertion `left == right` failed\n  left: 16744456",
+    ),
+    (
+        "textscreen/break-text-alt",
+        "tests::the_second_screen_leaves_the_first_one_and_its_cursor",
+        "assertion `left == right` failed\n  left: (\"shell$\", (2, 6))",
+    ),
+    (
+        "textscreen/break-text-budget",
+        "tests::a_step_writes_about_its_budget_and_the_steps_finish",
+        "step 0 wrote 81920 bytes",
+    ),
+    (
+        "textscreen/break-text-cursor-clamp",
+        "tests::a_parameter_past_the_screen_stops_at_its_edge",
+        "assertion `left == right` failed\n  left: (998, 998)",
+    ),
+    (
+        "textscreen/break-text-scroll-region",
+        "tests::a_scroll_region_keeps_the_rows_outside_it",
+        "assertion `left == right` failed\n  left: [\"b2\", \"c3\", \"d4\", \"e5\", \"\"]",
+    ),
+    (
+        "textscreen/break-text-shown",
+        "tests::only_cells_that_differ_from_the_pixels_are_written",
+        "assertion `left == right` failed: 0 0",
+    ),
+    (
+        "textscreen/break-text-split",
+        "tests::a_stream_cut_anywhere_gives_the_same_cells",
+        "assertion `left == right` failed: cut at",
+    ),
+    (
+        "textscreen/break-text-stride",
+        "tests::a_stride_shorter_than_a_row_is_refused",
+        "assertion `left == right` failed\n  left: Some(Layout { width: 64, height: 64, stride: 252",
+    ),
+    (
+        "textscreen/break-text-utf8",
+        "tests::an_overlong_form_is_refused",
+        "assertion `left == right` failed\n  left: \"/x\"",
+    ),
     // tpm-wire
     (
         "tpm-wire/break-identity-label",

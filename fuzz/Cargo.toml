@@ -24,11 +24,13 @@ break-relocate-readonly = ["dynlink/break-relocate-readonly"]
 break-fdt-value-bounds = ["kboot/break-fdt-value-bounds"]
 break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
 break-gdb-page = ["gdbproto/break-gdb-page"]
+break-text-split = ["textscreen/break-text-split"]
 
 [dependencies]
 vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 gdbproto = { path = "../lib/gdbproto" }
+textscreen = { path = "../lib/textscreen" }
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
 tpm-wire = { path = "../boot/tpm-wire" }
@@ -214,6 +216,13 @@ bench = false
 [[bin]]
 name = "gdb_session"
 path = "fuzz_targets/gdb_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "textscreen"
+path = "fuzz_targets/textscreen.rs"
 test = false
 doc = false
 bench = false

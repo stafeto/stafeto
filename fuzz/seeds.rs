@@ -92,8 +92,26 @@ fn entry(op: u8, f: &[u8]) -> Vec<u8> {
     [&[op][..], &(f.len() as u16).to_le_bytes(), f].concat()
 }
 
+/// The streams of the screen console: the recordings of the host tests of textscreen, each
+/// after a header that picks a shape, a cut and a bound.
+fn textscreen(root: &Path) {
+    let dir = root.join("textscreen");
+    fs::create_dir_all(&dir).unwrap();
+    let recordings: [(&str, &[u8]); 3] = [
+        ("vi", include_bytes!("../lib/textscreen/recordings/vi.bin")),
+        ("less", include_bytes!("../lib/textscreen/recordings/less.bin")),
+        ("top", include_bytes!("../lib/textscreen/recordings/top.bin")),
+    ];
+    for (n, (name, bytes)) in recordings.into_iter().enumerate() {
+        let n = n as u8;
+        let head = [n, 180, 40, n, 100, 1, 0, 8];
+        fs::write(dir.join(name), [&head[..], bytes].concat()).unwrap();
+    }
+}
+
 fn main() {
     let root = Path::new("seeds");
+    textscreen(root);
     let seg = |s, d, sp, dp, flags| {
         Segment {
             src_mac: s,

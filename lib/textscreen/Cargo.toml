@@ -1,0 +1,34 @@
+[package]
+name = "textscreen"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The text console of a frame buffer: a grid of cells, a subset of the xterm sequences and the drawing of glyphs"
+
+[lib]
+bench = false
+
+# Deliberate breaks, each caught by one host test (xtask/src/crate_breaks.rs).
+[features]
+# The state of the parser is lost at the end of each piece of the stream.
+break-text-split = []
+# A line feed at the bottom of the scroll region scrolls the whole screen.
+break-text-scroll-region = []
+# The top byte of a 32-bit pixel is 0.
+break-text-alpha = []
+# A stride shorter than a row of pixels is taken.
+break-text-stride = []
+# A cursor move by a parameter leaves the screen unclamped.
+break-text-cursor-clamp = []
+# Every cell of a dirty row is drawn again, changed or not.
+break-text-shown = []
+# A drawing step ignores its bound of bytes.
+break-text-budget = []
+# Leaving the second screen keeps the cursor it had there.
+break-text-alt = []
+# An overlong UTF-8 form is taken as its character.
+break-text-utf8 = []
+
+[dependencies]
