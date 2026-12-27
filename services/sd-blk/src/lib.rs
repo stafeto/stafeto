@@ -18,6 +18,13 @@ pub fn wanted(own: &[u8]) -> gpt::Guid {
         .unwrap_or(sd_window::TYPE_STAFETO)
 }
 
+/// Whether the service turns the slot's bus power on when it finds it off: the byte of the
+/// record's own bytes after the type of the partition. A machine whose firmware powers the slot
+/// says no, and so does a record that says nothing.
+pub fn power_when_off(own: &[u8]) -> bool {
+    own.get(ADDRESS_BYTES + 16) == Some(&1)
+}
+
 /// The requests of the protocol that wait for the driver: at most one in each cell and a flush.
 pub const PLACES: usize = 5;
 
@@ -109,5 +116,10 @@ mod tests {
         own[16..].fill(7);
         assert_eq!(wanted(&own), [7; 16]);
         assert_eq!(wanted(&own[..16]), sd_window::TYPE_STAFETO);
+        assert!(!power_when_off(&own));
+        let mut own = [0u8; 33];
+        assert!(!power_when_off(&own));
+        own[32] = 1;
+        assert!(power_when_off(&own));
     }
 }

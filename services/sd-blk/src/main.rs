@@ -23,6 +23,11 @@
 //! A request ends, well or with IO, within the 10 s a client waits for it; with several
 //! requests in the queue the bound holds for one at a time.
 //!
+//! The feature `read-only` builds a service that cannot write the card (`lib/sdhci` has no call
+//! and no command for it): it says what partition it finds, serves the whole card for reading
+//! so that its client can compare it with what another system reads there, prints the word the
+//! controller kept after the first read of several blocks, and counts the interrupts.
+//!
 //! A card that is missing or unusable, a disk without the partition, and a driver that goes
 //! down leave the service registered and refusing every operation with IO, so no client reads
 //! or formats what is not there. A controller that cannot reset, or that asks for a third start
@@ -304,8 +309,7 @@ fn main(_: u64) -> u64 {
     };
     let config = sdhci::Config {
         irq: true,
-        // QEMU's firmware powers no slot.
-        power_when_off: true,
+        power_when_off: sd_blk::power_when_off(own),
     };
     let region = |va: usize, pa: u64, len: u64| Region {
         va,
@@ -331,6 +335,11 @@ fn main(_: u64) -> u64 {
         );
         window = find_window(&mut sd, &sd_blk::wanted(own));
         exit_if_stuck(&sd);
+        #[cfg(feature = "read-only")]
+        {
+            window = Some(Extent::whole_for_reading(info.sectors));
+            rt::println!("sd-blk: this build only reads: it serves the whole card for reading");
+        }
     }
     let mut sectors = window.as_ref().map_or(0, Extent::sectors);
     if cfg!(feature = "break-sd-blk-range") {
@@ -363,6 +372,12 @@ fn main(_: u64) -> u64 {
         armed: false,
         irq,
         interrupted: false,
+        #[cfg(feature = "read-only")]
+        stop_told: false,
+        #[cfg(feature = "read-only")]
+        requests: 0,
+        #[cfg(feature = "read-only")]
+        interrupts: 0,
         polling: false,
         buffer: None,
         process: Handle::borrowed(s.process.raw()),
@@ -405,6 +420,12 @@ struct Disk<'a> {
     irq: Handle<Interrupt>,
     /// An interrupt has come at least once; without one a driver that waits for it is polled.
     interrupted: bool,
+    #[cfg(feature = "read-only")]
+    stop_told: bool,
+    #[cfg(feature = "read-only")]
+    requests: u64,
+    #[cfg(feature = "read-only")]
+    interrupts: u64,
     polling: bool,
     /// The label of the session whose buffer is mapped at BUFFER_AT.
     buffer: Option<u64>,
@@ -461,8 +482,14 @@ impl Disk<'_> {
         let sector = request.sector;
         match request.kind {
             Ask::Read => window
-                .place_read(sector, request.count)
+                .place_read(
+                    sector + u64::from(cfg!(feature = "break-sd-blk-read-shift")),
+                    request.count,
+                )
                 .is_some_and(|b| self.sd.read(cell, b).is_ok()),
+            #[cfg(feature = "read-only")]
+            Ask::Write => false,
+            #[cfg(not(feature = "read-only"))]
             Ask::Write => {
                 let shift = u64::from(cfg!(feature = "break-sd-blk-write-offset"));
                 let sector = sector.saturating_sub(shift);
@@ -495,6 +522,28 @@ impl Disk<'_> {
             sdhci::Outcome::Io => Outcome::Io,
         };
         self.complete(place, outcome);
+        #[cfg(feature = "read-only")]
+        self.report();
+    }
+
+    /// What the run on the board is read by: the word the controller kept after the first read
+    /// of several blocks, and the interrupts beside the requests at every 1024th request.
+    #[cfg(feature = "read-only")]
+    fn report(&mut self) {
+        if !self.stop_told
+            && let Some(word) = self.sd.stop_response()
+        {
+            self.stop_told = true;
+            rt::println!("sd-blk: the last response word after several blocks: {word:#010x}");
+        }
+        self.requests += 1;
+        if self.requests.is_multiple_of(1024) {
+            rt::println!(
+                "sd-blk: {} requests, {} interrupts",
+                self.requests,
+                self.interrupts
+            );
+        }
     }
 
     /// The steps the driver has for now, up to `STEPS`, and the timer for the next one.
@@ -806,6 +855,10 @@ impl Service<0> for Disk<'_> {
             Source::Interrupt => {
                 // The status is cleared by the steps, then the line opens again.
                 self.interrupted = true;
+                #[cfg(feature = "read-only")]
+                {
+                    self.interrupts += 1;
+                }
                 self.pump();
                 let _ = sys::irq_ack(&self.irq);
             }

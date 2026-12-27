@@ -455,10 +455,23 @@ const SD_DMA: &[Dma] = &[
     },
 ];
 
+/// The record's own bytes of a driver of the card: the type of the partition of this system,
+/// then 1 where the service turns the slot's power on (QEMU's firmware powers none).
+pub const fn sd_args(power_when_off: bool) -> [u8; 17] {
+    let mut args = [0; 17];
+    let mut at = 0;
+    while at < 16 {
+        args[at] = sd_window::TYPE_STAFETO[at];
+        at += 1;
+    }
+    args[16] = power_when_off as u8;
+    args
+}
+const QEMU_SD_ARGS: &[u8] = &sd_args(true);
+
 /// The disk service over one partition of the SD card of QEMU's `virt` (`-device sdhci-pci`
 /// and `sd-card`), under the name and at the level of the Virtio driver. The controller masters
-/// the bus with no SMMU, so it is trusted. The own arguments past the addresses name no type of
-/// partition: the service takes the one of this system.
+/// the bus with no SMMU, so it is trusted.
 pub const SD_BLK: Record = Record {
     program: "sd-blk",
     quota: 96 * PAGE,
@@ -486,7 +499,7 @@ pub const SD_BLK: Record = Record {
         edge: false,
         of: None,
     }],
-    args: &[],
+    args: QEMU_SD_ARGS,
     dma: SD_DMA,
     quiesce: &SD_STOP,
     start: &SD_START,

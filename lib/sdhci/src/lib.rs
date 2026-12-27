@@ -30,7 +30,8 @@ pub mod regs;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 
-#[cfg(test)]
+// The tests of the writes; a build that only reads has tests of its own (`device.rs`).
+#[cfg(all(test, not(feature = "read-only")))]
 mod tests;
 
 pub use device::{

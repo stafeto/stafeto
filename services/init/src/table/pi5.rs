@@ -125,7 +125,12 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-sd-read"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -159,6 +164,87 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = WAKE;
+    out
+};
+
+/// The registers of the SD card slot's host controller (`mmc@fff000` under `soc@107c000000`,
+/// the standard registers of SDHCI in the first 0x260 bytes of the page) and its line: SPI 273
+/// of the tree, level high.
+pub const SD_PA: u64 = 0x10_00ff_f000;
+pub const SD_LINE: u32 = 32 + 273;
+/// The writes that stop the controller of the slot before its memory goes: the reset of the
+/// command line, then of the data lines with the DMA, each confirmed (SD Host Controller 4.20,
+/// 3.10.1). The controller is no PCI function, so nothing gates them.
+const fn sd_reset(bit: u32) -> super::Write {
+    super::Write {
+        window: "bar",
+        offset: 0x2c,
+        bits: 32,
+        value: bit,
+        settled: 0,
+        only_if: None,
+        confirm: Some(super::Confirm {
+            window: "bar",
+            offset: 0x2c,
+            mask: bit,
+            value: 0,
+        }),
+    }
+}
+static SD_STOP: [super::Write; 2] = [sd_reset(1 << 25), sd_reset(1 << 26)];
+const SD_ARGS: &[u8] = &super::pkg::sd_args(false);
+
+/// The driver of the SD card (services/sd-blk) on the board, under the name `datadisk`. The
+/// firmware leaves the slot powered and its clock source running, so no write of init prepares
+/// it and the service never turns the power on. The controller masters the bus with no SMMU.
+pub const SD_SLOT: Record = Record {
+    windows: &[super::Window {
+        name: "bar",
+        base: SD_PA,
+        len: crate::PAGE,
+        duplicate: false,
+        write_combine: false,
+        at: super::At::Fixed,
+    }],
+    bindings: &[super::Binding {
+        name: "irq",
+        line: SD_LINE,
+        edge: false,
+        of: None,
+    }],
+    args: SD_ARGS,
+    quiesce: &SD_STOP,
+    start: &[],
+    release: &[],
+    ..super::pkg::SD_DATADISK
+};
+
+/// The reader of the card (tests/sd-read): it prints checksums of ranges of the card and ends
+/// the driver twice under its reads.
+pub const SD_READ: Record = Record {
+    name: "sd-read",
+    program: "sd-read",
+    connects: &["datadisk"],
+    ..super::pkg::BLK_PROBE
+};
+
+/// The shell with the reading build of the SD card driver and its reader. On QEMU the driver
+/// drives the SD host controller of the virt machine.
+#[cfg(feature = "pi5-sd-read")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = if cfg!(feature = "pi5-qemu") {
+        super::pkg::SD_DATADISK
+    } else {
+        SD_SLOT
+    };
+    out[N + 1] = SD_READ;
     out
 };
 
@@ -891,6 +977,44 @@ mod tests {
         assert!(sum + PROGRAMS_ROOM <= BOARD_FRAMES, "{sum} bytes of quotas");
         let ec2 = sum - SHELL_NET_PROCESS_SERVICE.quota + super::super::aws::PROCESS_SERVICE.quota;
         assert!(ec2 + PROGRAMS_ROOM > BOARD_FRAMES);
+    }
+
+    /// The controller of the board's slot: the registers, a line that is level high, no write
+    /// before the start, the two resets of the stop, and a driver that never powers the slot.
+    #[test]
+    fn the_record_of_the_boards_slot_powers_nothing_and_stops_the_controller() {
+        struct Regs(Vec<(u64, u32)>, u32);
+        impl crate::device::Regs for Regs {
+            fn write(&mut self, _: &Record, q: &Write) -> bool {
+                self.0.push((q.offset, q.value));
+                true
+            }
+            fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+                c.mask != self.1
+            }
+            fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+                false
+            }
+        }
+        let [window] = SD_SLOT.windows else {
+            panic!("one window");
+        };
+        assert_eq!((window.name, window.base), ("bar", 0x10_00ff_f000));
+        let [line] = SD_SLOT.bindings else {
+            panic!("one line");
+        };
+        assert_eq!((line.line, line.edge), (305, false));
+        assert!(SD_SLOT.trusted && SD_SLOT.start.is_empty() && SD_SLOT.release.is_empty());
+        assert_eq!(SD_SLOT.args[..16], sd_window::TYPE_STAFETO);
+        assert_eq!(SD_SLOT.args[16..], [0]);
+        assert_eq!(super::super::pkg::SD_BLK.args[16..], [1]);
+        let mut good = Regs(Vec::new(), 0);
+        assert!(crate::device::stop(&SD_SLOT, &mut good));
+        assert_eq!(good.0, [(0x2c, 1 << 25), (0x2c, 1 << 26)]);
+        let mut stuck = Regs(Vec::new(), 1 << 26);
+        assert!(!crate::device::stop(&SD_SLOT, &mut stuck));
+        let table = [BASE_TABLE, &[SD_SLOT, SD_READ]].concat();
+        assert!(crate::table::check(&table).is_ok());
     }
 
     /// `rp1` takes these four from the reply to REGISTER and ends with no window when one is
