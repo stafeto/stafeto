@@ -606,7 +606,7 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
 
 /// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
 /// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
-pub(crate) const XHCI_BREAKS: [HostBreak; 8] = [
+pub(crate) const XHCI_BREAKS: [HostBreak; 15] = [
     (
         "break-cycle-first",
         "tests::every_trb_is_written_before_it_is_handed_over",
@@ -646,6 +646,41 @@ pub(crate) const XHCI_BREAKS: [HostBreak; 8] = [
         "break-neighbour-waits",
         "tests::a_silent_device_costs_its_neighbour_nothing",
         "the neighbour waits for the silent device",
+    ),
+    (
+        "break-abort-same-ring",
+        "tests::a_late_answer_is_not_taken_for_the_next_command",
+        "a late answer was taken for the next command",
+    ),
+    (
+        "break-abort-answer-dropped",
+        "tests::an_answer_that_comes_during_the_abort_is_used",
+        "the answer of the command was dropped",
+    ),
+    (
+        "break-aborted-slot-kept",
+        "tests::an_aborted_enable_slot_resets_the_controller",
+        "a slot of unknown number is left enabled",
+    ),
+    (
+        "break-halt-ignored",
+        "tests::an_endpoint_that_halts_before_the_stop_is_reset",
+        "the endpoint stayed halted",
+    ),
+    (
+        "break-dead-endpoint-kept",
+        "tests::a_control_endpoint_that_cannot_be_repaired_takes_its_device",
+        "a control endpoint that cannot be repaired is kept",
+    ),
+    (
+        "break-silent-hub-kept",
+        "tests::a_hub_that_answers_nothing_about_its_ports_is_taken_away",
+        "the silent hub is kept",
+    ),
+    (
+        "break-hubs-first",
+        "tests::a_hub_that_reports_without_end_takes_turns_with_the_ports",
+        "the keyboard waits for the hub",
     ),
 ];
 

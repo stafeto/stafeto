@@ -283,7 +283,7 @@ fn a_silent_device_costs_its_neighbour_nothing() {
 
 #[test]
 fn a_command_that_never_ends_is_aborted() {
-    for kind in [TYPE_ENABLE_SLOT, TYPE_ADDRESS, TYPE_CONFIGURE] {
+    for kind in [TYPE_ADDRESS, TYPE_CONFIGURE] {
         let mut rig = Rig::new(false);
         rig.run(100);
         rig.model.faults.ignore_command = Some((kind, 1));
@@ -612,4 +612,144 @@ fn each_named_assumption_is_used() {
             "{name} is not used"
         );
     }
+}
+
+/// A keyboard on root port 1 that is made out.
+fn with_keyboard() -> Rig {
+    let mut rig = Rig::new(false);
+    rig.model.plug(&[1], Device::keyboard(Speed::Full));
+    rig.run(1000);
+    assert_eq!(rig.keyboards(), 1);
+    rig
+}
+
+#[test]
+fn a_late_answer_is_not_taken_for_the_next_command() {
+    let mut rig = with_keyboard();
+    // Both Stop Endpoint commands of the removal hang, each answers after
+    // its abort, and Disable Slot is slower than that answer.
+    rig.model.faults.ignore_command = Some((TYPE_STOP_ENDPOINT, 2));
+    rig.model.faults.late_after_abort = Some(100);
+    rig.model.faults.delay_command = Some((TYPE_DISABLE_SLOT, 200));
+    rig.model.unplug(&[1]);
+    rig.run(5000);
+    assert_eq!(
+        rig.model.violations,
+        [] as [&str; 0],
+        "a late answer was taken for the next command"
+    );
+    assert!(rig.log.notes.contains(&Note::Reset));
+    assert_eq!(rig.model.slots_enabled(), 0);
+}
+
+#[test]
+fn an_answer_that_comes_during_the_abort_is_used() {
+    let mut rig = with_keyboard();
+    rig.model.faults.delay_command = Some((TYPE_DISABLE_SLOT, 501));
+    rig.model.unplug(&[1]);
+    rig.run(3000);
+    assert_eq!(rig.model.commands.last(), Some(&TYPE_DISABLE_SLOT));
+    assert!(
+        !rig.log.notes.contains(&Note::SlotKept),
+        "the answer of the command was dropped"
+    );
+    assert!(!rig.log.notes.contains(&Note::Reset));
+    assert_eq!(rig.model.slots_enabled(), 0);
+    rig.sound();
+}
+
+#[test]
+fn an_aborted_enable_slot_resets_the_controller() {
+    let mut rig = Rig::new(false);
+    rig.run(100);
+    rig.model.faults.ignore_command = Some((TYPE_ENABLE_SLOT, 1));
+    rig.model.faults.enables_when_hung = true;
+    rig.model.plug(&[1], Device::keyboard(Speed::Full));
+    rig.run(4000);
+    assert_eq!(rig.keyboards(), 1, "{:?}", rig.log.notes);
+    assert_eq!(
+        rig.model.slots_enabled(),
+        1,
+        "a slot of unknown number is left enabled"
+    );
+    assert!(rig.log.notes.contains(&Note::Reset));
+    rig.sound();
+}
+
+/// A hub on root port 1 that is made out.
+fn with_hub() -> Rig {
+    let mut rig = Rig::new(false);
+    rig.model.plug(&[1], Device::hub(Speed::High, 4));
+    rig.run(1500);
+    assert!(rig.host.idle());
+    assert_eq!(rig.model.slots_enabled(), 1);
+    rig
+}
+
+fn any_failed(rig: &Rig) -> bool {
+    rig.log
+        .notes
+        .iter()
+        .any(|n| matches!(n, Note::Failed { .. }))
+}
+
+#[test]
+fn an_endpoint_that_halts_before_the_stop_is_reset() {
+    let mut rig = with_hub();
+    rig.model.faults.halt_before_stop = 1;
+    rig.model.at(&[1]).expect("the hub").behaviour.lost_statuses = 1;
+    rig.model.plug(&[1, 2], Device::keyboard(Speed::Full));
+    rig.run(8000);
+    assert!(!any_failed(&rig), "the endpoint stayed halted");
+    assert_eq!(rig.keyboards(), 1, "{:?}", rig.log.notes);
+    assert!(rig.hears(&[1, 2], 5, 50));
+    rig.sound();
+}
+
+#[test]
+fn a_control_endpoint_that_cannot_be_repaired_takes_its_device() {
+    let mut rig = with_hub();
+    rig.model.faults.fail_dequeue = 1;
+    rig.model.at(&[1]).expect("the hub").behaviour.lost_statuses = 1;
+    rig.model.plug(&[1, 2], Device::keyboard(Speed::Full));
+    rig.run(8000);
+    assert!(
+        any_failed(&rig),
+        "a control endpoint that cannot be repaired is kept"
+    );
+    assert_eq!(rig.keyboards(), 1, "{:?}", rig.log.notes);
+    rig.sound();
+}
+
+#[test]
+fn a_hub_that_answers_nothing_about_its_ports_is_taken_away() {
+    let mut rig = with_hub();
+    let hub = rig.model.at(&[1]).expect("the hub");
+    hub.behaviour.mute_ports = true;
+    hub.behaviour.chatter = true;
+    rig.model.plug(&[2], Device::keyboard(Speed::Full));
+    rig.run(10_000);
+    assert_eq!(rig.keyboards(), 1, "{:?}", rig.log.notes);
+    rig.run(60_000);
+    assert!(
+        rig.log.notes.contains(&Note::Closed { port: 1 }),
+        "the silent hub is kept"
+    );
+    assert_eq!(rig.model.slots_enabled(), 1);
+    assert!(rig.hears(&[2], 6, 50));
+    rig.sound();
+}
+
+#[test]
+fn a_hub_that_reports_without_end_takes_turns_with_the_ports() {
+    let mut rig = with_hub();
+    let hub = rig.model.at(&[1]).expect("the hub");
+    hub.behaviour.chatter = true;
+    hub.behaviour.answer_ms = 5;
+    rig.run(100);
+    rig.model.plug(&[2], Device::keyboard(Speed::Full));
+    rig.run(2000);
+    assert_eq!(rig.keyboards(), 1, "the keyboard waits for the hub");
+    assert!(rig.hears(&[2], 6, 50));
+    rig.sound();
 }

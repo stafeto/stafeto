@@ -5,7 +5,7 @@
 
 use std::vec::Vec;
 
-use super::{Endpoint, Model, PortRegister, State};
+use super::{Endpoint, Late, Model, PortRegister, State};
 use crate::layout::{DCBAA, PAGE};
 use crate::model::device::{Answer, Setup, speed_id};
 use crate::regs::*;
@@ -48,21 +48,54 @@ impl Model {
             {
                 self.faults.ignore_command = Some((ignored, times - 1));
                 self.hung = Some(at);
+                self.hung_words = words;
                 break;
             }
-            let (code, slot) = self.command(kind, words);
+            if let Some((late, ms)) = self.faults.delay_command
+                && late == kind
+            {
+                self.wait_for(ms, at, words, None);
+                continue;
+            }
+            let done = self.command(kind, words);
             if self.faults.command_delay > 0 {
-                let due = self.now + self.faults.command_delay;
-                self.late.push((due, at, code, slot));
+                self.wait_for(self.faults.command_delay, at, words, Some(done));
             } else {
-                self.command_event(at, code, slot);
+                self.command_event(at, done.0, done.1);
             }
         }
         self.command_ring = ring;
         self.command_running = self.hung.is_some();
     }
 
-    fn command(&mut self, kind: u32, words: [u32; 4]) -> (u8, u8) {
+    fn wait_for(&mut self, ms: u64, trb: u32, words: [u32; 4], done: Option<(u8, u8)>) {
+        let due = self.now + ms;
+        self.late.push(Late {
+            due,
+            trb,
+            words,
+            done,
+        });
+        self.late.sort_by_key(|c| c.due);
+    }
+
+    /// The abort reached the command the controller hung on.
+    pub(super) fn abort_hung(&mut self, at: u32) {
+        let words = self.hung_words;
+        let kind = trb_type(words[3]);
+        if kind == TYPE_ENABLE_SLOT && self.faults.enables_when_hung {
+            self.command(kind, words);
+        }
+        match self.faults.late_after_abort {
+            Some(ms) => {
+                let done = self.command(kind, words);
+                self.wait_for(ms, at, words, Some(done));
+            }
+            None => self.command_event(at, CODE_ABORTED, 0),
+        }
+    }
+
+    pub(super) fn command(&mut self, kind: u32, words: [u32; 4]) -> (u8, u8) {
         let slot = (words[3] >> 24) as u8;
         let dci = ((words[3] >> 16) & 0x1f) as usize;
         let pointer = u64::from(words[0]) | u64::from(words[1]) << 32;
@@ -97,6 +130,10 @@ impl Model {
             TYPE_ADDRESS => self.address_device(s, pointer),
             TYPE_CONFIGURE | TYPE_EVALUATE => self.configure(s, pointer),
             TYPE_STOP_ENDPOINT => {
+                if self.faults.halt_before_stop > 0 {
+                    self.faults.halt_before_stop -= 1;
+                    self.slots[s].endpoints[dci].state = State::Halted;
+                }
                 if self.slots[s].endpoints[dci].state == State::Running {
                     self.slots[s].endpoints[dci].state = State::Stopped;
                     CODE_SUCCESS
@@ -113,7 +150,10 @@ impl Model {
                 }
             }
             TYPE_SET_DEQUEUE => {
-                if self.slots[s].endpoints[dci].state == State::Stopped {
+                if self.faults.fail_dequeue > 0 {
+                    self.faults.fail_dequeue -= 1;
+                    CODE_TRANSACTION
+                } else if self.slots[s].endpoints[dci].state == State::Stopped {
                     let at = self.offset(pointer & !0xf);
                     self.slots[s].endpoints[dci].dequeue = at;
                     self.slots[s].endpoints[dci].cycle = pointer & 1 != 0;
@@ -277,11 +317,15 @@ impl Model {
             State::Running => {}
         }
         if dci == 1 {
-            self.control_transfer(slot);
+            let path = self.slots[s].path.clone();
+            match self.device(&path).map(|d| d.behaviour.answer_ms) {
+                Some(ms) if ms > 0 => self.slow.push((self.now + ms, slot)),
+                _ => self.control_transfer(slot),
+            }
         }
     }
 
-    fn control_transfer(&mut self, slot: u8) {
+    pub(super) fn control_transfer(&mut self, slot: u8) {
         let s = usize::from(slot);
         let path: Vec<u8> = self.slots[s].path.clone();
         let mut ring = self.slots[s].endpoints[1];

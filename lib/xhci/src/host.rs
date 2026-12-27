@@ -141,6 +141,8 @@ pub(crate) struct HubInfo {
     pub(crate) power_good_ms: u16,
     /// Ports to look at; bit 0 the hub itself.
     pub(crate) changed: u16,
+    /// Requests for the state of its ports that failed, one after another.
+    pub(crate) failures: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,6 +200,12 @@ pub struct Host {
     pub(crate) job: Option<Job>,
     /// The port the search for work goes on from.
     pub(crate) turn: usize,
+    /// The hub the search for work goes on from, and whether the last job
+    /// was at a hub: a port that waits goes next.
+    pub(crate) hub_turn: usize,
+    pub(crate) hub_served: bool,
+    /// A command was aborted since the last reset of the controller.
+    pub(crate) aborted: bool,
     beat: u64,
     poll: u64,
     interrupted: bool,
@@ -227,6 +235,9 @@ impl Host {
             served: (1, 0),
             job: None,
             turn: 0,
+            hub_turn: 0,
+            hub_served: false,
+            aborted: false,
             beat: 0,
             poll: 0,
             interrupted: false,
@@ -396,6 +407,7 @@ impl Host {
             hw.mem_write(word * 4, 0);
         }
         self.commands = Ring::new(hw, COMMANDS, COMMAND_TRBS);
+        self.aborted = false;
         self.events = Events::new(hw, EVENTS, EVENT_TRBS);
         if scratchpads > 0 {
             for n in 0..scratchpads {
@@ -508,6 +520,17 @@ impl Host {
         self.phase == Phase::Running && self.events.waiting(hw)
     }
 
+    /// Takes every event that waits: a command may have finished without
+    /// its interrupt having been served.
+    pub(crate) fn drain<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
+        for _ in 0..=EVENT_TRBS / EVENTS_A_STEP as u32 {
+            if self.phase != Phase::Running || !self.events.waiting(hw) {
+                break;
+            }
+            self.take_events(hw, now, sink);
+        }
+    }
+
     fn take_events<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
         let mut taken = 0;
         while taken < EVENTS_A_STEP && self.phase == Phase::Running {
@@ -532,16 +555,24 @@ impl Host {
         let code = (e[2] >> 24) as u8;
         match trb_type(e[3]) {
             TYPE_COMMAND_EVENT => {
-                let waited = self.job.as_ref().is_some_and(
-                    |job| matches!(job.wait, Wait::Command { trb, .. } if trb == pointer),
-                );
-                if waited {
-                    let outcome = Outcome {
-                        code,
-                        slot: (e[3] >> 24) as u8,
-                        length: 0,
-                    };
-                    self.resume(hw, now, sink, outcome);
+                let outcome = Outcome {
+                    code,
+                    slot: (e[3] >> 24) as u8,
+                    length: 0,
+                };
+                match self.job.as_mut().map(|job| &mut job.wait) {
+                    Some(&mut Wait::Command { trb, .. }) if trb == pointer => {
+                        self.resume(hw, now, sink, outcome);
+                    }
+                    // The command finished while it was being aborted.
+                    Some(Wait::Abort { trb, done, .. })
+                        if *trb == pointer
+                            && code != CODE_ABORTED
+                            && !cfg!(feature = "break-abort-answer-dropped") =>
+                    {
+                        *done = Some(outcome);
+                    }
+                    _ => {}
                 }
             }
             TYPE_TRANSFER_EVENT => {

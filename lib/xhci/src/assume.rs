@@ -31,15 +31,13 @@ pub const HUB_FIELDS_BY_CONFIGURE: () = ();
 /// ring takes a new base address after that. FreeBSD waits 250 ms and then
 /// writes the base again.
 pub const ABORT_STOPS_THE_RING: () = ();
-/// A command that was aborted changed nothing: an aborted Enable Slot holds no
-/// slot.
-pub const AN_ABORTED_COMMAND_DOES_NOTHING: () = ();
-/// The longest wait for the running bit to fall.
+/// The longest wait for the running bit to fall: a choice of this driver, no
+/// rule of a controller.
 pub const ABORT_MS: u64 = 1000;
 
-/// A Stop Endpoint of an endpoint that is halted or stopped already completes
-/// with Context State Error and changes nothing.
-pub const STOP_OF_A_STOPPED_ENDPOINT_IS_HARMLESS: () = ();
+/// A Stop Endpoint of an endpoint that halted completes with an error and
+/// leaves it halted. The driver then resets it.
+pub const STOP_OF_A_HALTED_ENDPOINT_IS_REFUSED: () = ();
 
 /// Disable Slot ends every transfer of the slot: after its success the
 /// controller touches neither the device context nor the rings of the slot.
@@ -61,15 +59,14 @@ pub const ERRORS_WAIT_FOR_THE_HEARTBEAT: () = ();
 
 /// The names, for the test that each is used.
 #[cfg(test)]
-pub(crate) const NAMES: [&str; 12] = [
+pub(crate) const NAMES: [&str; 11] = [
     "PROTOCOL_PORT_RANGE",
     "ROUTE_LOWEST_NEAREST_ROOT",
     "INTERVAL_EXPONENT_OF_MICROFRAMES",
     "HUB_FIELDS_BY_CONFIGURE",
     "ABORT_STOPS_THE_RING",
     "ABORT_MS",
-    "AN_ABORTED_COMMAND_DOES_NOTHING",
-    "STOP_OF_A_STOPPED_ENDPOINT_IS_HARMLESS",
+    "STOP_OF_A_HALTED_ENDPOINT_IS_REFUSED",
     "DISABLE_SLOT_FREES_THE_MEMORY",
     "STATUS_FOLLOWS_A_SHORT_DATA_STAGE",
     "EVENT_BUSY_HOLDS_THE_INTERRUPT",

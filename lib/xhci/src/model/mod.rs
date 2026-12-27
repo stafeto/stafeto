@@ -7,7 +7,26 @@
 //! wrong route, speed or translator, a command in a wrong state. It notes in
 //! [`Model::violations`] what a real one would answer with silence: a TRB
 //! handed over before it was written or without the barrier, a context page
-//! given to two slots, an endpoint polled faster than 8 ms.
+//! given to two slots, an endpoint polled faster than 8 ms, the context of an
+//! enabled slot taken back.
+//!
+//! The model is written by the hand that wrote the driver, from the same
+//! sources, so it can share the driver's mistakes. Where each behaviour comes
+//! from:
+//!
+//! - OpenBSD's header (`xhcireg.h`): the places and bits of the registers,
+//!   the TRB types and the completion codes.
+//! - FreeBSD's driver (`xhci.c`): a command completion names its TRB by
+//!   address; Command Abort lets the running bit fall, after which the ring
+//!   takes a new base; an endpoint is reset when halted, stopped when running,
+//!   and then given a new dequeue pointer.
+//! - USB 2.0, chapters 9 and 11: what devices and hubs answer.
+//! - Seen on QEMU: nothing yet.
+//! - Assumptions, of the faults above all: a hung command ends with Command
+//!   Aborted and Command Ring Stopped events; its answer may come after the
+//!   ring restarted; an aborted Enable Slot may have enabled a slot; Stop,
+//!   Reset and Set Dequeue in the wrong state end with Context State Error;
+//!   an endpoint may halt between a timeout and the Stop Endpoint.
 
 mod controller;
 mod device;
@@ -17,7 +36,7 @@ pub use device::{Behaviour, Device};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
-use crate::layout::OBJECT;
+use crate::layout::{DCBAA, OBJECT};
 use crate::regs::*;
 use crate::ring::TRB;
 use crate::{Barrier, Hw};
@@ -50,6 +69,18 @@ pub struct Faults {
     pub no_interrupts: bool,
     /// A command completes this many milliseconds after its doorbell.
     pub command_delay: u64,
+    /// Commands of this TRB type are done, and complete, this many
+    /// milliseconds late.
+    pub delay_command: Option<(u32, u64)>,
+    /// An aborted command is done after all and says so this many
+    /// milliseconds later.
+    pub late_after_abort: Option<u64>,
+    /// An aborted Enable Slot has enabled a slot.
+    pub enables_when_hung: bool,
+    /// The endpoint halts just before a Stop Endpoint, this many times.
+    pub halt_before_stop: u32,
+    /// Set TR Dequeue Pointer fails, this many times.
+    pub fail_dequeue: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -84,6 +115,17 @@ struct Slot {
     endpoints: [Endpoint; 32],
 }
 
+/// A completion that waits.
+#[derive(Clone, Copy, Debug)]
+struct Late {
+    due: u64,
+    trb: u32,
+    words: [u32; 4],
+    /// The code and the slot of a command that is done already; `None`: it
+    /// is done when the time comes.
+    done: Option<(u8, u8)>,
+}
+
 /// The words of a TRB at the moment its cycle bit changed.
 #[derive(Clone, Copy)]
 struct Handover {
@@ -109,8 +151,11 @@ pub struct Model {
     command_ring: Endpoint,
     command_running: bool,
     hung: Option<u32>,
-    /// Completions that wait: the time, the TRB, the code and the slot.
-    late: Vec<(u64, u32, u8, u8)>,
+    hung_words: [u32; 4],
+    /// Control transfers of slow devices: the time and the slot.
+    slow: Vec<(u64, u8)>,
+    /// Completions that wait, by time.
+    late: Vec<Late>,
     abort_done: Option<u64>,
     reset_done: Option<u64>,
     run_done: Option<u64>,
@@ -171,6 +216,8 @@ impl Model {
             command_ring: Endpoint::default(),
             command_running: false,
             hung: None,
+            hung_words: [0; 4],
+            slow: Vec::new(),
             late: Vec::new(),
             abort_done: None,
             reset_done: None,
@@ -273,7 +320,7 @@ impl Model {
             self.abort_done = None;
             self.command_running = false;
             if let Some(at) = self.hung.take() {
-                self.command_event(at, CODE_ABORTED, 0);
+                self.abort_hung(at);
             }
             self.command_event(0, CODE_RING_STOPPED, 0);
         }
@@ -291,12 +338,28 @@ impl Model {
                 self.port_changed(n, PORT_RESET_CHANGE);
             }
         }
-        while self.late.first().is_some_and(|c| now >= c.0) {
-            let (_, at, code, slot) = self.late.remove(0);
-            self.command_event(at, code, slot);
+        while self.late.first().is_some_and(|c| now >= c.due) {
+            let c = self.late.remove(0);
+            let (code, slot) = match c.done {
+                Some(done) => done,
+                None => self.command(trb_type(c.words[3]), c.words),
+            };
+            self.command_event(c.trb, code, slot);
+        }
+        while let Some(n) = self.slow.iter().position(|s| now >= s.0) {
+            let (_, slot) = self.slow.remove(n);
+            self.control_transfer(slot);
         }
         for d in self.roots.iter_mut().flatten() {
             d.tick(now);
+        }
+        for s in 1..self.slots.len() {
+            let given_back = self.slots[s].enabled
+                && self.slots[s].context_page != 0
+                && self.word64(DCBAA + 8 * s as u32) == 0;
+            if given_back && self.running() {
+                self.violation("the context of an enabled slot was taken back");
+            }
         }
         self.serve_interrupt_endpoints();
     }
@@ -427,6 +490,7 @@ impl Model {
         self.abort_done = None;
         self.hung = None;
         self.late.clear();
+        self.slow.clear();
         self.command_running = false;
         self.command_ring = Endpoint::default();
         self.slots = std::vec![Slot::default(); SLOTS + 1];

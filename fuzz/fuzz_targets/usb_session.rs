@@ -136,14 +136,28 @@ fuzz_target!(|data: &[u8]| {
                     d.fail(take(&mut script) % 2, take(&mut script) % 8);
                 }
             }
-            5 => match take(&mut script) % 4 {
+            5 => match take(&mut script) % 7 {
+                // Each of the two may cost a reset of the controller, and the
+                // fourth in a minute ends it.
                 0 if errors < 2 => {
                     errors += 1;
                     s.model.system_error();
                 }
-                1 => {
+                1 if errors < 2 => {
+                    errors += 1;
                     let kind = u32::from(take(&mut script) % 24);
-                    s.model.faults.ignore_command = Some((kind, 1));
+                    s.model.faults.ignore_command = Some((kind, 1 + u32::from(kind % 2)));
+                    s.model.faults.late_after_abort =
+                        (kind % 3 == 0).then(|| u64::from(kind) * 10);
+                    s.model.faults.enables_when_hung = true;
+                }
+                3 => s.model.faults.halt_before_stop += 1,
+                4 => s.model.faults.fail_dequeue += 1,
+                5 => {
+                    if let Some(d) = s.model.at(path) {
+                        d.behaviour.lost_statuses += 1;
+                        d.behaviour.chatter = true;
+                    }
                 }
                 2 if disable_failures == 0 => {
                     disable_failures = 1;

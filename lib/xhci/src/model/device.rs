@@ -31,6 +31,15 @@ pub struct Behaviour {
     /// Bytes each answer is xored with, one after the other: a device that
     /// says anything.
     pub mask: VecDeque<u8>,
+    /// A hub leaves this many requests for a status unanswered.
+    pub lost_statuses: u32,
+    /// A hub answers nothing about its ports.
+    pub mute_ports: bool,
+    /// Its control transfers are done this many milliseconds after their
+    /// doorbell.
+    pub answer_ms: u64,
+    /// A hub reports changes at its first four ports without end.
+    pub chatter: bool,
 }
 
 pub(super) struct Setup {
@@ -135,7 +144,7 @@ impl Device {
             if !self.configured {
                 return None;
             }
-            let mut bits = 0u16;
+            let mut bits = u16::from(self.behaviour.chatter) * 0x1e;
             for (n, port) in ports.iter().enumerate() {
                 if port.change != 0 {
                     bits |= 2 << n;
@@ -239,6 +248,17 @@ impl Device {
             return Answer::Silent;
         }
         self.requests += 1;
+        let about_ports = matches!(s.request_type, 0x20 | 0x23 | 0xa0 | 0xa3)
+            && matches!(self.kind, Kind::Hub(_))
+            && self.configured
+            && s.request != 6;
+        if about_ports && self.behaviour.mute_ports {
+            return Answer::Silent;
+        }
+        if about_ports && s.request == 0 && self.behaviour.lost_statuses > 0 {
+            self.behaviour.lost_statuses -= 1;
+            return Answer::Silent;
+        }
         let mut answer = self.answer(s, now);
         if let Answer::Data(bytes) = &mut answer {
             for b in bytes.iter_mut() {

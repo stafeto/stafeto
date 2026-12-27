@@ -10,8 +10,11 @@ pub const OBJECT: u32 = 32 * PAGE;
 /// The input context, at most 33 contexts of 64 bytes.
 pub const INPUT: u32 = 0;
 pub const INPUT_LEN: u32 = 33 * 64;
+/// Two command rings used in turn: a command after an abort never has the
+/// address of the one that was aborted.
 pub const COMMANDS: u32 = 0x840;
-pub const COMMAND_TRBS: u32 = 64;
+pub const COMMAND_TRBS: u32 = 32;
+pub const COMMANDS_SPARE: u32 = COMMANDS + COMMAND_TRBS * 16;
 /// The device context base address array: entry 0 and one a slot.
 pub const DCBAA: u32 = 0xc40;
 pub const SCRATCH_ARRAY: u32 = 0xcc0;

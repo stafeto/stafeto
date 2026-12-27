@@ -26,6 +26,7 @@ const DATA_MS: u64 = 2000;
 const PORT_RESET_MS: u64 = 500;
 /// The most an attempt at one device takes.
 pub(crate) const ATTEMPT_MS: u64 = 10_000;
+const PORTS: usize = ROOT_PORTS + DEVICES * HUB_PORTS;
 /// The most device places under one root port.
 const SHARE: usize = 6;
 
@@ -71,8 +72,11 @@ pub(crate) enum Wait {
         until: u64,
     },
     Abort {
+        trb: u64,
         until: u64,
         look: u64,
+        /// What the command answered after all.
+        done: Option<Outcome>,
     },
     Control {
         data: u64,
@@ -140,9 +144,11 @@ enum Step {
 #[derive(Clone, Copy, Debug)]
 enum Repair {
     No,
-    /// The endpoint is halted or still runs: reset or stop it, then point it
-    /// past the transfer.
-    Endpoint(Outcome),
+    /// The endpoint still runs, as far as is known: it was asked to stop.
+    Stop(Outcome),
+    /// The endpoint is halted: it was asked to reset.
+    Reset(Outcome),
+    /// It was asked to read on past the transfer.
     Dequeue(Outcome),
 }
 
@@ -301,26 +307,44 @@ impl Host {
                 return Some(job);
             }
         }
-        for place in 0..DEVICES {
-            if self.slots[place].doomed {
-                continue;
-            }
-            if let Some(hub) = self.slots[place].hub.as_mut()
-                && self.slots[place].state == SlotState::Used
-                && hub.changed != 0
-            {
-                let port = hub.changed.trailing_zeros() as u8;
-                hub.changed &= hub.changed - 1;
-                let mut job = Job::new(Kind::HubPort, Step::AskStatus, now);
-                job.place = Some(place);
-                job.at = PortRef {
-                    hub: place as u8,
-                    port,
-                };
-                return Some(job);
+        // Hubs and ports that wait take turns: a hub that reports without
+        // end does not hold them.
+        let waiting = self.waiting_port();
+        if waiting.is_none() || !self.hub_served || cfg!(feature = "break-hubs-first") {
+            for k in 0..DEVICES {
+                let place = (self.hub_turn + k) % DEVICES;
+                let slot = &mut self.slots[place];
+                if slot.doomed || slot.state != SlotState::Used {
+                    continue;
+                }
+                if let Some(hub) = slot.hub.as_mut()
+                    && hub.changed != 0
+                {
+                    let port = hub.changed.trailing_zeros() as u8;
+                    hub.changed &= hub.changed - 1;
+                    self.hub_turn = (place + 1) % DEVICES;
+                    self.hub_served = true;
+                    let mut job = Job::new(Kind::HubPort, Step::AskStatus, now);
+                    job.place = Some(place);
+                    job.at = PortRef {
+                        hub: place as u8,
+                        port,
+                    };
+                    return Some(job);
+                }
             }
         }
-        const PORTS: usize = ROOT_PORTS + DEVICES * HUB_PORTS;
+        let (index, at) = waiting?;
+        self.turn = (index + 1) % PORTS;
+        self.hub_served = false;
+        self.port(at).state = PortState::Busy;
+        let mut job = Job::new(Kind::Enumerate, Step::Reset, now);
+        job.at = at;
+        Some(job)
+    }
+
+    /// The next port that waits for the worker.
+    fn waiting_port(&mut self) -> Option<(usize, PortRef)> {
         for k in 0..PORTS {
             let index = (self.turn + k) % PORTS;
             let at = if index < ROOT_PORTS {
@@ -336,11 +360,7 @@ impl Host {
                 }
             };
             if self.port(at).state == PortState::Waiting {
-                self.turn = (index + 1) % PORTS;
-                self.port(at).state = PortState::Busy;
-                let mut job = Job::new(Kind::Enumerate, Step::Reset, now);
-                job.at = at;
-                return Some(job);
+                return Some((index, at));
             }
         }
         None
@@ -356,12 +376,26 @@ impl Host {
         }
         match job.wait {
             Wait::Ready => {}
-            Wait::Command { .. } => {
-                // assume::ABORT_STOPS_THE_RING and
-                // assume::AN_ABORTED_COMMAND_DOES_NOTHING
+            Wait::Command { trb, .. } => {
+                self.drain(hw, now, sink);
+                let Some(job) = self.job.as_mut() else {
+                    return;
+                };
+                if !matches!(job.wait, Wait::Command { trb: t, .. } if t == trb) {
+                    return;
+                }
+                // One abort between two resets: a third ring would be needed
+                // for another.
+                if self.aborted && !cfg!(feature = "break-abort-same-ring") {
+                    return self.reset_controller(hw, now, sink);
+                }
+                self.aborted = true;
+                // assume::ABORT_STOPS_THE_RING
                 job.wait = Wait::Abort {
+                    trb,
                     until: now + assume::ABORT_MS,
                     look: now + 1,
+                    done: None,
                 };
                 let at = self.command_ring_control();
                 hw.write(at, CRCR_ABORT);
@@ -370,22 +404,48 @@ impl Host {
             Wait::Abort { until, .. } => {
                 let at = self.command_ring_control();
                 if hw.read(at) & CRCR_RUNNING == 0 {
-                    self.commands = Ring::new(hw, COMMANDS, COMMAND_TRBS);
-                    hw.barrier(Barrier::Doorbell);
-                    self.command_ring_base(hw);
-                    self.resume(hw, now, sink, Outcome::default());
+                    self.aborted_ring(hw, now, sink);
                 } else if now >= until {
                     self.reset_controller(hw, now, sink);
-                } else if let Some(job) = self.job.as_mut() {
-                    job.wait = Wait::Abort {
-                        until,
-                        look: now + 1,
-                    };
+                } else if let Some(job) = self.job.as_mut()
+                    && let Wait::Abort { ref mut look, .. } = job.wait
+                {
+                    *look = now + 1;
                 }
             }
             Wait::Control { .. } => self.control_failed(hw, now, sink, Outcome::default()),
             Wait::Delay { .. } => self.resume(hw, now, sink, Outcome::DONE),
         }
+    }
+
+    /// The command ring stopped after an abort: the other ring takes over
+    /// and the job hears what came of its command.
+    fn aborted_ring<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
+        self.drain(hw, now, sink);
+        let Some(job) = self.job else {
+            return;
+        };
+        let Wait::Abort { done, .. } = job.wait else {
+            return;
+        };
+        // The number of a slot that may have been enabled is not known.
+        let lost_slot = job.step == Step::SlotEnabled
+            && matches!(job.repair, Repair::No)
+            && done.is_none()
+            && !cfg!(feature = "break-aborted-slot-kept");
+        if lost_slot {
+            return self.reset_controller(hw, now, sink);
+        }
+        let other = self.commands.start().0 == COMMANDS;
+        let base = if other && !cfg!(feature = "break-abort-same-ring") {
+            COMMANDS_SPARE
+        } else {
+            COMMANDS
+        };
+        self.commands = Ring::new(hw, base, COMMAND_TRBS);
+        hw.barrier(Barrier::Doorbell);
+        self.command_ring_base(hw);
+        self.resume(hw, now, sink, done.unwrap_or_default());
     }
 
     /// A transfer event of a control endpoint.
@@ -451,11 +511,12 @@ impl Host {
             return;
         };
         let kind = if outcome.code == 0 {
+            job.repair = Repair::Stop(outcome);
             TYPE_STOP_ENDPOINT
         } else {
+            job.repair = Repair::Reset(outcome);
             TYPE_RESET_ENDPOINT
         };
-        job.repair = Repair::Endpoint(outcome);
         let id = self.slots[place].id;
         self.command(
             hw,
@@ -491,19 +552,34 @@ impl Host {
         if job.step == Step::SlotEnabled && matches!(job.repair, Repair::No) && outcome.ok() {
             job.place = self.take_place(hw, &job, outcome.slot);
         }
-        if job.cancelled {
-            if let Some(place) = job.made()
-                && job.kind == Kind::Enumerate
-            {
-                self.doom(sink, place);
-            }
-            return;
+        // A repair is finished even for a job that is cancelled: the endpoint
+        // may be that of a hub that stays.
+        if job.cancelled && matches!(job.repair, Repair::No) {
+            return self.drop_cancelled(sink, &job);
         }
         let mut outcome = outcome;
         match job.repair {
             Repair::No => {}
-            Repair::Endpoint(first) => {
-                // assume::STOP_OF_A_STOPPED_ENDPOINT_IS_HARMLESS
+            Repair::Stop(first) => {
+                let Some(place) = job.place else {
+                    return;
+                };
+                if outcome.ok() || cfg!(feature = "break-halt-ignored") {
+                    job.repair = Repair::Dequeue(first);
+                    self.set_dequeue(hw, &mut job, now, place, 1);
+                } else {
+                    // It halted before the stop: assume::STOP_OF_A_HALTED_ENDPOINT_IS_REFUSED
+                    job.repair = Repair::Reset(first);
+                    let id = self.slots[place].id;
+                    let words = [0, 0, 0, endpoint_command(TYPE_RESET_ENDPOINT, id, 1)];
+                    self.command(hw, &mut job, now, words, COMMAND_MS);
+                }
+                self.job = Some(job);
+                return;
+            }
+            // Whatever the reset said, the next command shows whether the
+            // endpoint is stopped.
+            Repair::Reset(first) => {
                 if let Some(place) = job.place {
                     job.repair = Repair::Dequeue(first);
                     self.set_dequeue(hw, &mut job, now, place, 1);
@@ -513,7 +589,16 @@ impl Host {
             }
             Repair::Dequeue(first) => {
                 job.repair = Repair::No;
+                let lost = !outcome.ok()
+                    && !cfg!(feature = "break-halt-ignored")
+                    && !cfg!(feature = "break-dead-endpoint-kept");
+                if lost && let Some(place) = job.place {
+                    return self.drop_device(now, sink, place, first.code);
+                }
                 outcome = first;
+                if job.cancelled {
+                    return self.drop_cancelled(sink, &job);
+                }
             }
         }
         if job.kind == Kind::Enumerate && now >= job.until {
@@ -524,6 +609,34 @@ impl Host {
             if self.idle() {
                 self.job = Some(job);
             }
+        }
+    }
+
+    fn drop_cancelled(&mut self, sink: &mut impl Sink, job: &Job) {
+        if let Some(place) = job.made()
+            && job.kind == Kind::Enumerate
+        {
+            self.doom(sink, place);
+        }
+    }
+
+    /// A device that can no longer be asked anything goes, and its port
+    /// tries again.
+    fn drop_device(&mut self, now: u64, sink: &mut impl Sink, place: usize, code: u8) {
+        let at = self.slots[place].port;
+        self.failed(now, sink, at, code);
+        self.doom(sink, place);
+    }
+
+    /// A request about the ports of a hub failed: the third one in a row
+    /// takes the hub away.
+    fn hub_failed(&mut self, now: u64, sink: &mut impl Sink, place: usize, code: u8) {
+        let Some(hub) = self.slots[place].hub.as_mut() else {
+            return;
+        };
+        hub.failures = hub.failures.saturating_add(1);
+        if hub.failures >= ATTEMPTS && !cfg!(feature = "break-silent-hub-kept") {
+            self.drop_device(now, sink, place, code);
         }
     }
 
@@ -999,6 +1112,7 @@ impl Host {
                     port_power: hub.port_power,
                     power_good_ms: hub.power_good_ms,
                     changed: 0,
+                    failures: 0,
                 });
                 job.step = Step::HubConfigured;
                 // assume::HUB_FIELDS_BY_CONFIGURE
@@ -1114,11 +1228,13 @@ impl Host {
             }
             Step::StatusRead => {
                 if !outcome.ok() {
+                    self.hub_failed(now, sink, place, outcome.code);
                     return false;
                 }
                 let bytes = self.bytes(hw, job, outcome, &mut room);
                 if job.at.port == 0 {
                     let Ok(status) = HubStatus::read(bytes) else {
+                        self.hub_failed(now, sink, place, outcome.code);
                         return false;
                     };
                     if status.over_current() {
@@ -1127,6 +1243,7 @@ impl Host {
                     job.hub_change = status.change;
                 } else {
                     let Ok(status) = PortStatus::read(bytes) else {
+                        self.hub_failed(now, sink, place, outcome.code);
                         return false;
                     };
                     job.status = status;
@@ -1136,6 +1253,7 @@ impl Host {
             }
             Step::ChangeCleared => {
                 if !outcome.ok() {
+                    self.hub_failed(now, sink, place, outcome.code);
                     return false;
                 }
                 return self.clear_changes(hw, now, sink, job);
@@ -1165,6 +1283,10 @@ impl Host {
             };
             self.control(hw, job, now, request_type, CLEAR_FEATURE, feature, port, 0);
             return true;
+        }
+        // The hub answered everything it was asked.
+        if let Some(hub) = job.place.and_then(|p| self.slots[p].hub.as_mut()) {
+            hub.failures = 0;
         }
         if job.at.port == 0 {
             return false;
