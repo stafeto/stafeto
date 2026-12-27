@@ -13,6 +13,10 @@ build = "build.rs"
 bench = false
 
 [features]
+# `break-datafs-walk-unsynced`: a walk beside the changes syncs the files by the mark of their
+# pending times and passes over one whose copy of a tail failed, so that it hands out blocks of an
+# open file; `tests_unsynced` catches it.
+break-datafs-walk-unsynced = []
 break-generation-write = []
 break-generation-truncate = []
 break-generation-open = []
