@@ -296,21 +296,28 @@ pub fn starts() -> Result<(), String> {
     let before = card.whole()?;
     let lines = guest.run_until_line(
         qemu::sd_card(&card.0),
-        "sd-diag: starts done: 0 reads",
+        "sd-diag: starts done: end",
         BOOT_TIMEOUT * 20,
     )?;
     if card.whole()? != before {
         return Err("the card changed".into());
     }
-    for variant in ["A", "A0", "B", "C", "D"] {
-        let wanted = format!("sd-diag: starts done: variant {variant}: 0 failed of 20");
-        if !lines.iter().any(|l| l == &wanted) {
-            return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
+    // The first start of all has no read abandoned before it.
+    for (variant, of, apart) in [
+        ("A", 19, 1),
+        ("A0", 20, 0),
+        ("B", 20, 0),
+        ("C", 20, 0),
+        ("D", 20, 0),
+    ] {
+        for wanted in [
+            format!("sd-diag: starts done: variant {variant}: 0 failed of {of}"),
+            format!("sd-diag: starts done: variant {variant}: apart 0 failed of {apart};"),
+        ] {
+            if !lines.iter().any(|l| l.starts_with(&wanted)) {
+                return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
+            }
         }
-    }
-    let wanted = "sd-diag: starts done: 0 reads not abandoned";
-    if !lines.iter().any(|l| l == wanted) {
-        return Err(format!("no line {wanted:?}: {:?}", said(&lines)));
     }
     println!("sd-starts-probe: 100 starts in five variants succeed, the card is as it was: ok");
     Ok(())

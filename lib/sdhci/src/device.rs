@@ -354,6 +354,8 @@ enum Step {
     #[cfg(feature = "diagnose")]
     DiagSlowClock,
     #[cfg(feature = "diagnose")]
+    DiagSlowPause,
+    #[cfg(feature = "diagnose")]
     DiagSlowStatus,
     General,
     Register,
@@ -854,11 +856,19 @@ impl<P: Platform> Sd<P> {
         self.diag.quiet = true;
     }
 
-    /// Leaves the card as a driver that is ended under a read leaves it: a CMD18 of several blocks is
-    /// sent, and the lines are reset as init's stop of the record does it, one bit at a time.
-    /// Nothing is waited for. The driver is to be dropped after this.
+    /// The time from CLK_SD to the CMD13 and the reads until CLK_STABLE of the last change of the
+    /// clock of this start.
     #[cfg(feature = "diagnose")]
-    pub fn abandon_read(&mut self, blocks: ReadBlocks) -> bool {
+    pub fn start_timing(&self) -> (u64, u32) {
+        (self.diag.gap_ns, self.diag.stable_reads)
+    }
+
+    /// Leaves the card as a driver that is ended under a read leaves it: a CMD18 of several blocks
+    /// is sent, and `delay_ns` after it the lines are reset as init's stop of the record does it,
+    /// one bit at a time. The card may still be looking for the data, be sending them or have sent
+    /// them all. Nothing is waited for. The driver is to be dropped after this.
+    #[cfg(feature = "diagnose")]
+    pub fn abandon_read(&mut self, blocks: ReadBlocks, delay_ns: u64) -> bool {
         if self.read(0, blocks).is_err() {
             return false;
         }
@@ -868,8 +878,7 @@ impl<P: Platform> Sd<P> {
                 break;
             }
         }
-        // A block of the transfer is on the lines by then.
-        let until = self.p.now_ns() + 20 * US;
+        let until = self.p.now_ns() + delay_ns;
         while self.p.now_ns() < until {}
         for bit in [RESET_CMD, RESET_DAT] {
             self.p.write32(CLOCK, bit);
@@ -976,7 +985,13 @@ impl<P: Platform> Sd<P> {
                 self.set_clock(SLOW_HZ);
                 true
             }
+            // The pause whose lack is what is looked for, so that a silence speaks of the card.
             (Step::DiagSlowClock, _) => {
+                self.step = Step::DiagSlowPause;
+                self.pause(1_000 * US);
+                true
+            }
+            (Step::DiagSlowPause, _) => {
                 self.step = Step::DiagSlowStatus;
                 self.send(status_cmd(arg));
                 true
@@ -1190,6 +1205,11 @@ impl<P: Platform> Sd<P> {
             Step::FastClock => self.card_status(Step::Status),
             Step::Status => {
                 if card::state(response[0]) != card::STATE_TRAN {
+                    #[cfg(feature = "diagnose")]
+                    self.p.log(format_args!(
+                        "sd-diag: CMD13 says another state: R1 {:#010x}",
+                        response[0]
+                    ));
                     return self.fail(Failure::Start);
                 }
                 if self.found.scr_extension && !cfg!(feature = "break-cache-on") {

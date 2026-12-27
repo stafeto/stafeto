@@ -993,10 +993,12 @@ fn long_answer(r: &mut Request<'_>, reply: long::Reply<'_>) -> Answer {
     }
 }
 
-/// The experiment on the restart failure (stafeto#1616): starts of the card in turns of five
+/// The experiment on the restart failure (stafeto#1616): starts of the card in cycles of five
 /// variants. `A0` starts from a card at rest; the others after a read abandoned as a stop of init
 /// leaves it (`A`), with a pause of 1 ms after the clock is set (`B`), with the clock stopped while
-/// the speed mode changes (`C`), or both (`D`).
+/// the speed mode changes (`C`), or both (`D`). Within one cycle the read is stopped after the same
+/// delay, and the same pause of 100 ms follows the stop or none; 16 cycles take each pair. A start
+/// with no read abandoned before it (the first, and the one after a failure) is counted apart.
 #[cfg(feature = "starts")]
 mod starts {
     use super::*;
@@ -1004,32 +1006,74 @@ mod starts {
     /// One cell of the driver, so that the abandoned read is a transfer of several blocks.
     const CELL_SECTORS: u32 = proto_blk::CELL_BYTES / SECTOR as u32;
     /// QEMU's card starts slowly: its probe runs a few of each.
-    const PER_VARIANT: u32 = if cfg!(feature = "starts-short") {
+    const CYCLES: u32 = if cfg!(feature = "starts-short") {
         20
     } else {
         300
     };
     const NAMES: [&str; 5] = ["A", "A0", "B", "C", "D"];
+    /// From the command of the abandoned read to the stop.
+    const DELAYS_US: [u64; 8] = [0, 20, 100, 200, 400, 700, 1000, 1500];
+    /// What init waits before it starts a driver again, with the card's clock off.
+    const RESTART_NS: u64 = 100_000_000;
     /// The starts end here at the latest, so that the last counts come before the limit of the
     /// board's image.
-    const BUDGET_NS: u64 = 420_000_000_000;
+    const BUDGET_NS: u64 = 900_000_000_000;
+
+    /// The starts of one variant.
+    #[derive(Clone, Copy)]
+    struct Counts {
+        done: u32,
+        failed: u32,
+        apart: u32,
+        apart_failed: u32,
+        /// The least and the most of the time from CLK_SD to CMD13 and of the reads until
+        /// CLK_STABLE, over the starts that succeeded.
+        gap_ns: (u64, u64),
+        stable: (u32, u32),
+    }
+
+    impl Counts {
+        const NONE: Counts = Counts {
+            done: 0,
+            failed: 0,
+            apart: 0,
+            apart_failed: 0,
+            gap_ns: (u64::MAX, 0),
+            stable: (u32::MAX, 0),
+        };
+    }
+
+    /// Sleeps `ns`, with the heartbeat that is due.
+    fn wait(parent: &Handle<Channel>, sleeper: &Sleeper, beat: &mut u64, ns: u64) {
+        let until = now_ns() + ns;
+        while now_ns() < until {
+            sleeper.sleep_until(until.min(now_ns() + START_TICK_NS));
+            beat_when_due(parent, beat);
+        }
+    }
+
+    fn beat_when_due(parent: &Handle<Channel>, beat: &mut u64) {
+        if now_ns() - *beat > BEAT_NS {
+            *beat = now_ns();
+            heartbeat(parent);
+        }
+    }
 
     pub fn run<'a>(parent: &Handle<Channel>, sleeper: &Sleeper, new: impl Fn() -> Sd<Hw<'a>>) {
         let began = now_ns();
-        let (mut done, mut failed) = ([0u32; 5], [0u32; 5]);
-        let mut unabandoned = 0u32;
-        let mut last = None;
+        let mut counts = [Counts::NONE; 5];
+        let mut last: Option<Sd<Hw<'a>>> = None;
         // `bring_up` beats only inside one long start: the loop beats between them.
         let mut beat = began;
-        'all: for _ in 0..PER_VARIANT {
+        'all: for cycle in 0..CYCLES {
+            let delay = DELAYS_US[cycle as usize % DELAYS_US.len()];
+            let paused = (cycle as usize / DELAYS_US.len()) % 2 == 1;
             for variant in 0..5 {
                 if now_ns() - began > BUDGET_NS {
                     break 'all;
                 }
-                if now_ns() - beat > BEAT_NS {
-                    beat = now_ns();
-                    heartbeat(parent);
-                }
+                beat_when_due(parent, &mut beat);
                 let mut sd = new();
                 let (pause, clock_off) = [
                     (false, false),
@@ -1039,45 +1083,64 @@ mod starts {
                     (true, true),
                 ][variant];
                 sd.set_experiment(pause, clock_off);
-                if variant != 1
-                    && let Some(mut before) = last.take()
-                {
-                    let before: &mut Sd<Hw<'_>> = &mut before;
+                let at_rest = variant == 1;
+                let mut abandoned = false;
+                if !at_rest && let Some(mut before) = last.take() {
                     let sectors = before.info().map_or(0, |i| i.sectors);
-                    let abandoned = Extent::whole_for_reading(sectors)
+                    abandoned = Extent::whole_for_reading(sectors)
                         .place_read(0, CELL_SECTORS)
-                        .is_some_and(|b| before.abandon_read(b));
-                    unabandoned += u32::from(!abandoned);
+                        .is_some_and(|b| before.abandon_read(b, delay * 1_000));
+                    if abandoned && paused {
+                        wait(parent, sleeper, &mut beat, RESTART_NS);
+                    }
                 }
-                done[variant] += 1;
-                if bring_up(&mut sd, parent, sleeper) {
+                let up = bring_up(&mut sd, parent, sleeper);
+                let c = &mut counts[variant];
+                if at_rest || abandoned {
+                    c.done += 1;
+                    c.failed += u32::from(!up);
+                } else {
+                    c.apart += 1;
+                    c.apart_failed += u32::from(!up);
+                }
+                if up {
+                    let (gap, reads) = sd.start_timing();
+                    c.gap_ns = (c.gap_ns.0.min(gap), c.gap_ns.1.max(gap));
+                    c.stable = (c.stable.0.min(reads), c.stable.1.max(reads));
                     last = Some(sd);
                 } else {
-                    failed[variant] += 1;
                     rt::println!(
-                        "sd-diag: start {} of variant {} failed",
-                        done[variant],
-                        NAMES[variant]
+                        "sd-diag: a start failed: variant {}, cycle {cycle}, read abandoned {abandoned} after {delay} us, paused {}",
+                        NAMES[variant],
+                        abandoned && paused
                     );
                     last = None;
                 }
-                if done.iter().sum::<u32>().is_multiple_of(PER_VARIANT / 2) {
-                    tell(&done, &failed, unabandoned, "so far");
-                }
+            }
+            if (cycle + 1).is_multiple_of(CYCLES / 4) {
+                tell(&counts, "so far");
             }
         }
-        tell(&done, &failed, unabandoned, "done");
+        tell(&counts, "done");
     }
 
-    fn tell(done: &[u32; 5], failed: &[u32; 5], unabandoned: u32, what: &str) {
-        for i in 0..5 {
+    fn tell(counts: &[Counts; 5], what: &str) {
+        for (name, c) in NAMES.iter().zip(counts) {
             rt::println!(
-                "sd-diag: starts {what}: variant {}: {} failed of {}",
-                NAMES[i],
-                failed[i],
-                done[i]
+                "sd-diag: starts {what}: variant {name}: {} failed of {}",
+                c.failed,
+                c.done
+            );
+            rt::println!(
+                "sd-diag: starts {what}: variant {name}: apart {} failed of {}; CLK_SD to CMD13 {} to {} ns, CLK_STABLE reads {} to {}",
+                c.apart_failed,
+                c.apart,
+                c.gap_ns.0,
+                c.gap_ns.1,
+                c.stable.0,
+                c.stable.1
             );
         }
-        rt::println!("sd-diag: starts {what}: {unabandoned} reads not abandoned");
+        rt::println!("sd-diag: starts {what}: end");
     }
 }
