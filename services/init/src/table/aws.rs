@@ -504,8 +504,10 @@ const GPIO_IE: u64 = 0x410;
 
 /// The service of the power button (services/power): the window over the GPIO page and the
 /// binding of its line. A press before the service has set the pin up is lost (on EC2 a stop
-/// request that came during the boot ends in EC2's forced stop). It is the one record init answers SHUTDOWN for (`POWER_SERVICE`), so
-/// it is a native service that connects to nothing. A stop of its instance masks the block's
+/// request that came during the boot ends in EC2's forced stop). It is the one record init
+/// answers SHUTDOWN for (`POWER_SERVICE`). It is a native service that connects to nothing in the
+/// normal mode; in the modes below it init gives it a session with the file service and the time
+/// after which it restarts the machine (`crate::safe`). A stop of its instance masks the block's
 /// interrupts.
 pub const POWER: Record = Record {
     name: super::POWER_SERVICE,
@@ -549,6 +551,15 @@ pub const POWER: Record = Record {
     budgets: &[],
     free: 0,
     ..CONSOLE
+};
+
+/// The power service on QEMU: the exit from the safe mode (`crate::safe`) without the button.
+/// The image boots under edk2 with ACPI too, where the address of the PL061 holds nothing.
+const POWER_QEMU: Record = Record {
+    windows: &[],
+    bindings: &[],
+    quiesce: &[],
+    ..POWER
 };
 
 /// The launcher of the table with the layer service: the shell's programs reach every path of the
@@ -850,6 +861,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
+    every_mode(POWER_QEMU),
     super::net::CWRELAY_DATA,
 ];
 
@@ -871,6 +883,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
+    every_mode(POWER_QEMU),
     super::net::CWRELAY_DATA,
 ];
 
@@ -1221,9 +1234,12 @@ mod tests {
         let e03 = find(b"_E03", aei);
         assert!(dsdt[e03..e03 + 16].windows(4).any(|w| w == b"PWRB"));
         // The record has that window and that line, level, as a native service.
-        // Only the table of EC2 has it: QEMU_TABLE boots under edk2 with ACPI too, where the
-        // address holds no PL061.
-        assert!(QEMU_TABLE_PLAIN.iter().all(|r| r.name != "power"));
+        // Only the table of EC2 has the button: QEMU_TABLE boots under edk2 with ACPI too, where
+        // the address holds no PL061.
+        for table in [QEMU_TABLE_PLAIN, QEMU_TABLE_LAYERED] {
+            let record = table.iter().find(|r| r.name == "power").unwrap();
+            assert!(record.windows.is_empty() && record.bindings.is_empty());
+        }
         {
             let table = TABLE;
             let record = table.iter().find(|r| r.name == "power").unwrap();
@@ -1529,6 +1545,7 @@ mod tests {
                 "datadisk",
                 "datafs",
                 "datakey",
+                "power",
                 "cwrelay"
             ]
         );

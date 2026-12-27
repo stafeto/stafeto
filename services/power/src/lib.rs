@@ -15,6 +15,38 @@
 
 #![cfg_attr(not(test), no_std)]
 
+/// The file that cancels the restart that ends the safe mode (`touch /run/stay-safe`).
+pub const STAY_FILE: &str = "/run/stay-safe";
+/// How long before the restart the console says that it comes.
+pub const WARN_S: u64 = 60;
+
+/// What a look at `STAY_FILE` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Found,
+    /// No file, or the file service did not answer: the service cannot tell the two apart and
+    /// does not need to.
+    NotFound,
+}
+
+/// The restart is cancelled by a file that was found and by nothing else: a machine whose file
+/// service fails restarts.
+pub fn cancels(look: Look) -> bool {
+    look == Look::Found || cfg!(feature = "break-stay-error-cancels")
+}
+
+/// The arguments of the record: the seconds after which the machine restarts, eight bytes, and
+/// nothing in the normal mode.
+pub fn exit_after_s(own: &[u8]) -> Option<u64> {
+    let after = u64::from_le_bytes(own.try_into().ok()?);
+    (after > 0).then_some(after)
+}
+
+/// The seconds from the start of the service to the line and to the restart.
+pub fn exit_times(after_s: u64) -> (u64, u64) {
+    (after_s.saturating_sub(WARN_S), after_s)
+}
+
 /// The bytes of the register window: one page.
 pub const PAGE: usize = 4096;
 /// The base of the block on EC2 and on QEMU `virt`.
@@ -247,5 +279,21 @@ mod tests {
         device.drive(4, true);
         assert_eq!(device.read(GPIOMIS), 0);
         assert_eq!(device.read(GPIOIE), MASK);
+    }
+
+    #[test]
+    fn a_file_that_was_found_cancels_the_restart_and_nothing_else_does() {
+        assert!(cancels(Look::Found));
+        assert!(!cancels(Look::NotFound));
+    }
+
+    #[test]
+    fn the_arguments_name_the_seconds_and_nothing_in_the_normal_mode() {
+        assert_eq!(exit_after_s(&[]), None);
+        assert_eq!(exit_after_s(&3600u64.to_le_bytes()), Some(3600));
+        assert_eq!(exit_after_s(&0u64.to_le_bytes()), None);
+        assert_eq!(exit_after_s(&[1; 4]), None);
+        assert_eq!(exit_times(3600), (3540, 3600));
+        assert_eq!(exit_times(30), (0, 30));
     }
 }

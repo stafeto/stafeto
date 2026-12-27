@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask safe-mode`: the safe mode of the system and the console alone (stafeto#1536) on
+//! the image of the try-out (table `table-aws-qemu`), built with the short times of the ladder.
+//!
+//! Under edk2 the ladder is climbed through the EFI loader, one QEMU process a start, with the
+//! variables of the firmware kept: the safe mode answers SSH and is kept by `/run/stay-safe`, the
+//! console alone restarts by itself and the next start is a normal one. `cargo xtask safe-mode
+//! console` boots the kernel by QEMU with the mode written into the boot image, the console alone is cancelled from its shell,
+//! and a look at the file that fails does not cancel the restart.
+
+use crate::net_ssh::{Client, run_for};
+use crate::{Artifacts, ImageProgram, efi, net_try, qemu};
+use boot_ladder::{Mode, Start};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const BOOT_WITHIN: Duration = Duration::from_secs(300);
+/// The longest wait for the restart that ends a mode, from the start of the system: the exit of
+/// the console alone with the short times is 105 s.
+const EXIT_WITHIN: Duration = Duration::from_secs(300);
+const SSH_WITHIN: Duration = Duration::from_secs(120);
+
+/// What the probes add to the features of init and of the power service in the lists of the
+/// try-out (`aws_qemu_program_list`), which hold the features of their images already.
+const SHORT: &[&str] = &["short-ladder"];
+const NO_TIMER: &[&str] = &["short-ladder", "break-no-exit-timer"];
+const LOST: &[&str] = &["probe-lost-files"];
+const CANCELS: &[&str] = &["probe-lost-files", "break-stay-error-cancels"];
+
+const CANCELLED: &str = "power: /run/stay-safe is there, no restart";
+const ENDS: &str = "power: the mode ends, the system restarts";
+
+/// The programs of the image, with `init` and `power` added to the features of those two.
+fn programs(init: &[&'static str], power: &[&'static str]) -> Vec<ImageProgram> {
+    let mut programs = crate::aws_qemu_program_list(true, false);
+    for p in &mut programs {
+        let more = match p.0 {
+            "init" => init,
+            "power" => power,
+            _ => continue,
+        };
+        let features: Vec<&'static str> = p.3.iter().chain(more).copied().collect();
+        p.3 = features.leak();
+    }
+    programs
+}
+
+struct Rig {
+    dir: PathBuf,
+    key: PathBuf,
+}
+
+impl Rig {
+    /// `part` names the job: each empties a folder of its own.
+    fn new(part: &str) -> Result<Rig, String> {
+        let dir = crate::target_dir().join("safe-mode").join(part);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // The key of the run goes first: the script of the image that writes it is made once.
+        let key = crate::net_ssh::run_key()?;
+        crate::relibc()?;
+        crate::busybox_build()?;
+        crate::nano_build()?;
+        crate::net_build()?;
+        crate::keys::dev_keys(&crate::root())?;
+        Ok(Rig { dir, key })
+    }
+
+    /// The kernel and the boot image of `programs`, the image kept under `name`.
+    fn build(&self, programs: &[ImageProgram], name: &str) -> Result<Artifacts, String> {
+        let kernel = crate::probe_kernel(programs)?;
+        let image = net_try::image_with_programs(programs)?;
+        let kept = self.dir.join(name);
+        std::fs::copy(&image, &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+        Ok(Artifacts {
+            boot_image: kept,
+            ..kernel
+        })
+    }
+}
+
+/// Writes the start `count` in `mode` into the boot image, as the loader does.
+fn stamp(image: &Path, count: u32, mode: Mode) -> Result<(), String> {
+    let mut bytes = std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?;
+    if !boot_ladder::stamp(&mut bytes, Start { count, mode }) {
+        return Err(format!("{}: no file boot-mode", image.display()));
+    }
+    std::fs::write(image, bytes).map_err(|e| format!("{}: {e}", image.display()))
+}
+
+/// Waits until `count` lines of the console hold `text`.
+fn wait_for(run: &mut qemu::Run, text: &str, count: usize, within: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + within;
+    loop {
+        if said(run.lines(), text) >= count {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "the console did not show {text:?} {count} times within {} s; last lines: {:#?}",
+                within.as_secs(),
+                run.lines().iter().rev().take(30).collect::<Vec<_>>()
+            ));
+        }
+        let _ = run.expect_line("more output", |_| false, Duration::from_millis(500));
+    }
+}
+
+fn said(lines: &[String], text: &str) -> usize {
+    lines.iter().filter(|l| l.contains(text)).count()
+}
+
+/// One start of the machine under edk2, with the variables of the one before (`kept`), and its
+/// SSH port on the host.
+fn efi_start(disk: &Path, kept: &Path, fresh: bool) -> Result<(qemu::Run, u16), String> {
+    let fw = efi::firmware()?;
+    let cmd = efi::command(&efi::EFI_2G, &fw, disk, true, "safe-mode")?;
+    let vars = crate::target_dir().join("efi-vars-safe-mode.fd");
+    if !fresh {
+        std::fs::copy(kept, &vars).map_err(|e| format!("{}: {e}", kept.display()))?;
+    }
+    let port = net_try::free_ports(1)?[0];
+    let mut cmd = cmd;
+    cmd.args(qemu::net(&[qemu::Forward {
+        proto: qemu::Proto::Tcp,
+        host: port,
+        guest: 22,
+    }]));
+    let run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    Ok((run, port))
+}
+
+fn keep_vars(kept: &Path) -> Result<(), String> {
+    let vars = crate::target_dir().join("efi-vars-safe-mode.fd");
+    std::fs::copy(vars, kept)
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", kept.display()))
+}
+
+/// A login over SSH that runs `command` as root; the server may not listen yet. Returns what the
+/// server said before the login.
+fn login(rig: &Rig, port: u16, name: &str, command: &str) -> Result<String, String> {
+    let dir = rig.dir.join(format!("ssh-{name}"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let client = Client { port, dir };
+    let began = Instant::now();
+    loop {
+        let mut ssh = client.command("user", Some(&rig.key), true);
+        ssh.arg(format!("doas ash -c '{command} && echo ssh-ok-$((6*7))'"));
+        let answer = run_for(ssh, b"", SSH_WITHIN);
+        match answer {
+            Ok(end) if end.code == Some(0) && end.text().contains("ssh-ok-42") => {
+                return Ok(end.stderr);
+            }
+            other if began.elapsed() > SSH_WITHIN => {
+                return Err(format!(
+                    "no login ({name}): {:?}",
+                    other.map(|e| (e.code, e.text(), e.stderr))
+                ));
+            }
+            _ => std::thread::sleep(Duration::from_secs(3)),
+        }
+    }
+}
+
+/// The ladder under edk2 (see the module).
+fn chain(rig: &Rig) -> Result<(), String> {
+    let artifacts = rig.build(&programs(SHORT, &[]), "boot-safe-mode-efi.img")?;
+    let loader = efi::build_loader(&["short-ladder"])?;
+    let disk = crate::target_dir().join("efi-disk-safe-mode.raw");
+    efi::make_disk(&loader, &artifacts, &disk)?;
+    let kept = rig.dir.join("vars.fd");
+
+    // Eight starts that do not last, then the ninth: the console alone, which restarts by
+    // itself into a normal start.
+    climb(&disk, &kept, 1..=8)?;
+    let (mut run, port) = efi_start(&disk, &kept, false)?;
+    let checked = (|| {
+        wait_for(
+            &mut run,
+            "init: start 9 in a row: console mode",
+            1,
+            BOOT_WITHIN,
+        )?;
+        wait_for(&mut run, ENDS, 1, EXIT_WITHIN)?;
+        if said(run.lines(), "net: lease ") > 0 {
+            return Err("the console alone brought the network up".to_owned());
+        }
+        wait_for(
+            &mut run,
+            "efi-loader: start 1 in a row, mode normal",
+            1,
+            BOOT_WITHIN,
+        )?;
+        wait_for(&mut run, "net: lease ", 1, BOOT_WITHIN)?;
+        wait_for(&mut run, "dropbear: dropbear -F", 1, BOOT_WITHIN)?;
+        login(rig, port, "normal", "true")?;
+        Ok(())
+    })();
+    run.stop();
+    checked?;
+    println!("safe-mode: the console alone restarts by itself, the next start is normal");
+
+    // Again from new variables to the sixth: the safe mode.
+    climb(&disk, &kept, 1..=5)?;
+    let (mut run, port) = efi_start(&disk, &kept, false)?;
+    let checked = (|| {
+        wait_for(
+            &mut run,
+            "init: start 6 in a row: safe mode",
+            1,
+            BOOT_WITHIN,
+        )?;
+        wait_for(&mut run, "rc: Start 6 in a row", 1, BOOT_WITHIN)?;
+        wait_for(&mut run, "net: lease ", 1, BOOT_WITHIN)?;
+        wait_for(&mut run, "dropbear: dropbear -F", 1, BOOT_WITHIN)?;
+        let banner = login(rig, port, "safe", "touch /run/stay-safe")?;
+        if !banner.contains("Start 6 in a row") || !banner.contains("/run/stay-safe") {
+            return Err(format!(
+                "SSH did not say the mode before the login: {banner:?}"
+            ));
+        }
+        wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
+        Ok(())
+    })();
+    let output = run.stop();
+    checked?;
+    for line in ["process fault", "pkgd:", "datafs", "nginx", "landing:"] {
+        if said(&output.lines, line) > 0 {
+            return Err(format!("the safe mode shows {line:?}"));
+        }
+    }
+    println!("safe-mode: the sixth start is safe, SSH says so and answers, stay-safe keeps it");
+    Ok(())
+}
+
+/// The starts `counts` in a row, each stopped as soon as the loader has said its number; the
+/// first of the whole row (1) begins with the variables of a new machine.
+fn climb(disk: &Path, kept: &Path, counts: std::ops::RangeInclusive<u32>) -> Result<(), String> {
+    for count in counts {
+        let (mut run, _) = efi_start(disk, kept, count == 1)?;
+        let mode = match count {
+            ..=5 => "normal",
+            _ => "safe",
+        };
+        let line = format!("efi-loader: start {count} in a row, mode {mode}");
+        let checked = wait_for(&mut run, &line, 1, BOOT_WITHIN);
+        run.stop();
+        checked?;
+        keep_vars(kept)?;
+    }
+    Ok(())
+}
+
+/// A QEMU that boots the kernel over an image stamped as the console alone, with a pipe to its
+/// shell.
+fn console_alone(artifacts: &Artifacts) -> Result<qemu::Run, String> {
+    stamp(&artifacts.boot_image, 9, Mode::Console)?;
+    let machine = &qemu::VIRT_2G;
+    let mut cmd = qemu::on_cpus(2, || {
+        qemu::command(machine, &artifacts.image, Some(&artifacts.boot_image))
+    });
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::net_on(machine, &[]));
+    qemu::Run::start(cmd, qemu::Input::Pipe)
+}
+
+/// The console alone cancelled from its shell: no restart.
+fn cancelled_from_the_console(artifacts: &Artifacts) -> Result<(), String> {
+    let mut run = console_alone(artifacts)?;
+    let checked = (|| {
+        wait_for(&mut run, "rc: Start 9 in a row", 1, BOOT_WITHIN)?;
+        std::thread::sleep(Duration::from_secs(5));
+        run.send("touch /run/stay-safe")?;
+        wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
+        // Past the time of the restart.
+        std::thread::sleep(Duration::from_secs(75));
+        let _ = run.expect_line("more output", |_| false, Duration::from_millis(500));
+        if said(run.lines(), "init: start 9 in a row") != 1 {
+            return Err("the machine restarted with /run/stay-safe there".to_owned());
+        }
+        Ok(())
+    })();
+    run.stop();
+    checked
+}
+
+/// The console alone restarts although the file is there, when the look at it fails.
+fn restarts_when_the_look_fails(artifacts: &Artifacts) -> Result<(), String> {
+    let mut run = console_alone(artifacts)?;
+    let checked = (|| {
+        wait_for(&mut run, "rc: Start 9 in a row", 1, BOOT_WITHIN)?;
+        std::thread::sleep(Duration::from_secs(5));
+        run.send("touch /run/stay-safe")?;
+        wait_for(&mut run, ENDS, 1, EXIT_WITHIN)?;
+        // A real reset: init starts a second time.
+        wait_for(&mut run, "init: start 9 in a row", 2, BOOT_WITHIN)
+    })();
+    run.stop();
+    checked
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        None => chain(&Rig::new("ladder")?),
+        Some("console") => console(),
+        Some("break") => broken(),
+        Some(other) => Err(format!("safe-mode: no argument {other}")),
+    }
+}
+
+/// The console alone on the kernel booted by QEMU: cancelled, and not cancelled by a failure.
+fn console() -> Result<(), String> {
+    let rig = Rig::new("console")?;
+    let short = rig.build(&programs(SHORT, &[]), "boot-safe-mode.img")?;
+    cancelled_from_the_console(&short)?;
+    println!("safe-mode: touch /run/stay-safe at the console keeps the mode");
+    let lost = rig.build(&programs(SHORT, LOST), "boot-safe-lost.img")?;
+    restarts_when_the_look_fails(&lost)?;
+    println!("safe-mode: a look at the file that fails does not cancel the restart");
+    Ok(())
+}
+
+fn broken() -> Result<(), String> {
+    let rig = Rig::new("break")?;
+    let cancels = rig.build(&programs(SHORT, CANCELS), "boot-safe-cancels.img")?;
+    match restarts_when_the_look_fails(&cancels) {
+        Err(why) if why.contains(ENDS) => {
+            println!("safe-mode break: break-stay-error-cancels is caught");
+        }
+        other => return Err(format!("safe-mode break: not caught: {other:?}")),
+    }
+    let timeless = rig.build(&programs(NO_TIMER, &[]), "boot-safe-timeless.img")?;
+    match restarts_when_the_look_fails(&timeless) {
+        Err(why) if why.contains(ENDS) => {
+            println!("safe-mode break: break-no-exit-timer is caught");
+            Ok(())
+        }
+        other => Err(format!("safe-mode break: not caught: {other:?}")),
+    }
+}

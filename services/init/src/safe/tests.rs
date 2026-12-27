@@ -36,8 +36,8 @@ const CONSOLE: [&str; 8] = [
 ];
 /// The services of the network in the safe mode, on EC2 and on QEMU.
 const NETWORK: [&str; 2] = ["net", "netd"];
-/// EC2 has the service of the power button, and the stand on QEMU the driver of its source of
-/// random bytes.
+/// The service of the power button, and on the stand on QEMU the driver of its source of random
+/// bytes.
 const PLACE: [&str; 2] = ["power", "rng"];
 
 #[test]
@@ -122,4 +122,23 @@ fn the_start_is_read_from_the_boot_image() {
     assert_eq!(start_of(&image), Some(start));
     let without = bootimg::write::image(&[("init", b"init".as_slice())]).unwrap();
     assert_eq!(start_of(&without), None);
+}
+
+#[test]
+fn the_power_service_restarts_the_machine_out_of_a_mode() {
+    for (what, t) in ec2_tables() {
+        for (mode, after) in [
+            (Mode::Safe, boot_ladder::EXIT_SAFE_S),
+            (Mode::Console, boot_ladder::EXIT_CONSOLE_S),
+        ] {
+            let power = *filtered(t, mode)
+                .iter()
+                .find(|r| r.name == table::POWER_SERVICE)
+                .unwrap_or_else(|| panic!("{what} {mode:?}: no power service"));
+            assert_eq!(power.connects, ["ramfs"], "{what} {mode:?}");
+            assert_eq!(power.args, after.to_le_bytes(), "{what} {mode:?}");
+        }
+        let whole = t.iter().find(|r| r.name == table::POWER_SERVICE).unwrap();
+        assert!(whole.connects.is_empty() && whole.args.is_empty(), "{what}");
+    }
 }

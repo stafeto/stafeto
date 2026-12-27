@@ -202,6 +202,9 @@ lane 1: efi breaks
 lane 0: efi time
 lane 0: efi ladder
 lane 0: efi ladder break
+lane 0: safe mode
+lane 0: safe mode console
+lane 0: safe mode break
 lane 0: efi identity
 lane 0: efi identity break-key
 lane 0: vpn writes

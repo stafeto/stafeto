@@ -44,8 +44,10 @@ stamp accounts
 mode=0
 count=0
 if [ -r /etc/boot-mode ]; then
+    # The words are the bytes in hexadecimal after the offset (`od -An -j` prints nothing
+    # here). The subshell keeps the arguments of this file.
     read -r mode count <<EOF
-$(od -An -tu4 -j8 -N8 /etc/boot-mode)
+$(set -- $(od -tx1 /etc/boot-mode) && echo "$((0x${10})) $((0x${17}${16}${15}${14}))")
 EOF
 fi
 case $mode in
@@ -60,7 +62,12 @@ case $mode in
         ;;
 esac
 if [ "$mode" != 0 ] || [ "$count" -ge 4 ]; then
-    text="Start $count in a row: the starts before it were less than 10 minutes apart. $why A restart after more than 10 minutes of running gives a normal start."
+    text="Start $count in a row: the starts before it were less than 10 minutes apart. $why"
+    case $mode in
+        0) text="$text A restart after more than 10 minutes of running gives a normal start." ;;
+        1) text="$text The machine restarts by itself after an hour; touch /run/stay-safe to cancel, and restart it from outside later." ;;
+        *) text="$text The machine restarts by itself after 11 minutes; touch /run/stay-safe to cancel, and then there is no network until you restart it from outside." ;;
+    esac
     echo "$text" >/run/boot-banner
     echo "rc: $text"
 fi

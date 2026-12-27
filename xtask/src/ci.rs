@@ -907,6 +907,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The ladder sleeps out its window of 45 s; measured on the shared Mac.
     ("efi ladder", 140),
     ("efi ladder break", 95),
+    ("safe mode", 480),
+    ("safe mode console", 300),
+    ("safe mode break", 480),
     ("fast-nginx-crash", 26),
     ("fast-probe-crash", 8),
     ("fast-switch-idle", 15),

@@ -225,6 +225,7 @@ mod rta;
 mod rtbench;
 mod rtbench2;
 mod rtbench_check;
+mod safe_mode;
 mod scan_replay;
 mod script_exec;
 mod service_budget;
@@ -4201,6 +4202,8 @@ commands:
   efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
+  safe-mode [console|break]  the safe mode and the console alone on the try-out image: the ladder under edk2 and
+                        SSH; /run/stay-safe and the restart that ends the mode
   efi-ladder [break]  a system that resets at once climbs the ladder of the starts under edk2: the pauses, the modes,
              the count from one after a long enough break; break: the loader that writes no count is caught
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -4391,6 +4394,7 @@ fn main() {
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("efi-ladder") => efi_ladder::run(&args[1..]),
+        Some("safe-mode") => safe_mode::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
@@ -16086,6 +16090,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi ladder break", || {
             efi_ladder::run(&["break".to_string()])
         }),
+        job("safe mode", || safe_mode::run(&[])),
+        job("safe mode console", || {
+            safe_mode::run(&["console".to_string()])
+        }),
+        job("safe mode break", || safe_mode::run(&["break".to_string()])),
         // The server key of the VPN image from the TPM to a completed handshake: the loader of
         // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
         // VPN image on the same route with the fake of the metadata service and the user-space

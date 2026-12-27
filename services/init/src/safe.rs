@@ -8,12 +8,12 @@
 //! lead to a record that goes. The boot script reads the same file (`/etc/boot-mode`).
 //! A table with no marks has no safe mode and starts whole.
 
-use boot_ladder::{Start, from_mode_file};
+use boot_ladder::{EXIT_CONSOLE_S, EXIT_SAFE_S, Start, from_mode_file};
 
 pub use boot_ladder::Mode;
 
 use crate::resolve::MAX_NAMES;
-use crate::table::{MAX_RECORDS, Record, Safety, WAITS_MAX, Wait};
+use crate::table::{MAX_RECORDS, POWER_SERVICE, Record, Safety, WAITS_MAX, Wait};
 
 /// The start the boot image `image` names; a normal one for an image with no file `boot-mode`,
 /// or with one that says nothing.
@@ -55,6 +55,13 @@ impl Store {
     };
 }
 
+/// The arguments of the power service in a mode below the normal one: the seconds after which it
+/// restarts the machine (`services/power`).
+pub const SAFE_EXIT_ARGS: &[u8] = &EXIT_SAFE_S.to_le_bytes();
+pub const CONSOLE_EXIT_ARGS: &[u8] = &EXIT_CONSOLE_S.to_le_bytes();
+/// What the power service needs more of for its thread and its session with the file service.
+const EXIT_QUOTA: u64 = 16 * crate::PAGE;
+
 /// The table of `mode` out of `table`, built in `store`. The names fit: the connections of a
 /// resolved table are within `MAX_NAMES`, and this takes no more than those of `table`.
 pub fn filter(table: &[Record], mode: Mode, store: &'static mut Store) -> &'static [Record] {
@@ -77,6 +84,18 @@ pub fn filter(table: &[Record], mode: Mode, store: &'static mut Store) -> &'stat
             wait_at += 1;
         }
         records[len] = *r;
+        if r.name == POWER_SERVICE && mode != Mode::Normal {
+            // The restart that ends the mode: the power service looks for the file that cancels
+            // it, and so it has a session with the file service in these modes alone.
+            records[len].args = match mode {
+                _ if cfg!(feature = "break-no-exit-timer") => &[],
+                Mode::Safe => SAFE_EXIT_ARGS,
+                Mode::Normal | Mode::Console => CONSOLE_EXIT_ARGS,
+            };
+            records[len].quota += EXIT_QUOTA;
+            names[name_at] = "ramfs";
+            name_at += 1;
+        }
         ranges[len] = (name_from, name_at, wait_from, wait_at);
         len += 1;
     }

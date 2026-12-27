@@ -16,8 +16,16 @@ name = "power"
 test = false
 bench = false
 
+[features]
+# The planted breaks of the exit from the safe mode, for the probes.
+break-stay-error-cancels = []
+# The probe of a file service that does not answer: every look finds nothing.
+probe-lost-files = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
+proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init" }
 proto-wire = { path = "../../proto/wire" }
 

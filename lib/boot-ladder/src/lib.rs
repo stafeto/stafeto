@@ -181,6 +181,17 @@ pub const MODE_FILE: &str = "boot-mode";
 pub const MODE_MAGIC: [u8; 8] = *b"STAFMODE";
 pub const MODE_SIZE: usize = 16;
 
+/// How long a machine in the safe mode runs before the power service restarts it, in seconds:
+/// an hour, so that a person has time to look. The next start is a normal one.
+pub const EXIT_SAFE_S: u64 = if cfg!(feature = "short") {
+    // Long enough for a login over SSH on an emulator before the restart.
+    4 * WINDOW_S
+} else {
+    3600
+};
+/// The same with the console alone: just past the window that makes the next start a normal one.
+pub const EXIT_CONSOLE_S: u64 = WINDOW_S + 60;
+
 /// The file `boot-mode` with `start` in it.
 pub const fn mode_file(start: Start) -> [u8; MODE_SIZE] {
     let mode: u32 = match start.mode {
