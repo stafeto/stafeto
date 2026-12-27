@@ -3210,8 +3210,8 @@ impl Variant {
             Variant::IdleNoDrain => Some("break-idle-drain"),
             Variant::IdleNoIrq => Some("break-idle-irq"),
             Variant::EarlyMarks => Some("early-marks"),
-            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset"),
-            Variant::Pi5 => Some("stop-reset"),
+            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
+            Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -4287,6 +4287,7 @@ commands:
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
+  rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
   uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
@@ -4395,6 +4396,7 @@ fn main() {
         Some("data-image") => data_image::run(&args[1..]),
         Some("nvme-persist") => store_probe::nvme_persist(&args[1..]),
         Some("uart-breaks") => uart_breaks(),
+        Some("rp1-window-breaks") => rp1_window_breaks(),
         Some("its-int") => its_int(),
         Some("its-drop") => its_drop(),
         Some("its-lpis") => its_lpis(),
@@ -5577,6 +5579,67 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
+}
+
+/// `cargo xtask rp1-window-breaks`: the host tests of the RAM kept from the RP1's USB
+/// controllers and of the shutting of the firmware's window (stafeto#1731) pass, and each planted
+/// fault is caught by its test.
+fn rp1_window_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args([
+        "test",
+        "--package",
+        "kboot",
+        "--package",
+        "rp1",
+        "--package",
+        "gem",
+        "--features",
+        "gem/usb-window-check",
+        "--lib",
+    ]);
+    run_cmd(&mut ok)?;
+    let breaks = [
+        (
+            "kboot",
+            "break-board-range-handed-out",
+            "memmap::tests::the_range_of_the_usb_firmware_is_left_out_of_ram_around_it",
+            "the range was handed out",
+        ),
+        (
+            "rp1",
+            "break-usb-window-left-open",
+            "tests::the_firmwares_window_is_shut_before_anything_else_is_written",
+            "the firmware's window stayed open",
+        ),
+        (
+            "rp1",
+            "break-usb-window-unchecked",
+            "tests::a_window_outside_the_kept_range_is_shut_with_a_warning",
+            "memory in use was taken for kept",
+        ),
+        (
+            "rp1",
+            "break-usb-readback-unchecked",
+            "tests::a_window_that_still_reads_open_is_said",
+            "the read back was not looked at",
+        ),
+        (
+            "gem",
+            "break-usb-window-unseen",
+            "inbound::usb_window_tests::the_firmwares_window_is_seen_while_it_is_open",
+            "the open window was not seen",
+        ),
+    ];
+    for (package, feature, test, words) in breaks {
+        caught::host_break(
+            &["-p", package, "--lib", "--features", feature],
+            test,
+            words,
+        )?;
+        println!("rp1-window-breaks: {feature} is caught by {test}");
+    }
     Ok(())
 }
 
@@ -21109,6 +21172,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/no-cycle",
     "rp1/break-ready-always",
     "rp1/break-rp1-live",
+    "rp1/break-usb-window-left-open",
+    "rp1/break-usb-window-unchecked",
+    "rp1/break-usb-readback-unchecked",
     "rp1/probe-stay",
     "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
@@ -21122,6 +21188,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-early-enable",
     "gem/break-window-early",
     "gem/break-link-unchecked",
+    "gem/break-usb-window-unseen",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
     "netd/break-idle-no-fence",
