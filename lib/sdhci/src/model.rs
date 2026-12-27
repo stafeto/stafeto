@@ -742,7 +742,7 @@ impl State {
             return fail(self, ERR_CMD_TIMEOUT);
         }
         // A command in the first 100 clocks after the card's clock was enabled arrives garbled.
-        // The real limit is not known: a real card failed at 29 clocks and held at 50000.
+        // The real limit is not known: a real card failed at up to 19 clocks and held at 50000.
         if !self.faults.quick_clock
             && self.now < self.clock_on_at + 100 * 1_000_000_000 / self.frequency()
         {

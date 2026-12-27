@@ -105,8 +105,8 @@ const BUSY_PAUSE_NS: u64 = 100 * US;
 /// Supply ramp and the 74 clocks before CMD0.
 const POWER_NS: u64 = 2 * MS;
 /// From the enabling of the card's clock to the first command. A command sent right after it
-/// reaches the card garbled: measured on a Raspberry Pi 5 (stafeto#1616), 574 ns fail and 1 ms
-/// holds. CLK_STABLE says nothing about it.
+/// reaches the card garbled: measured on a Raspberry Pi 5 (stafeto#1616), starts failed with 240 to
+/// 389 ns, none with 1 ms. CLK_STABLE says nothing about it.
 const CARD_CLOCK_NS: u64 = MS;
 /// Two starts of the card inside this time, and no third.
 const WINDOW_NS: u64 = 60 * SEC;
