@@ -89,3 +89,48 @@ fn a_command_that_writes_does_not_reach_the_card() {
     d.issue(&Cmd::new(13, 0, Response::R1));
     assert_eq!(m.commands().len(), sent + 1);
 }
+
+/// The start with `silent` answers to CMD13 missing: it fails, and the lines it left.
+#[cfg(feature = "diagnose")]
+fn failed_start(silent: u32) -> Vec<String> {
+    let m = Model::new(Setup::default());
+    m.faults(|f| f.no_answer = vec![(13, silent)]);
+    let config = Config {
+        irq: true,
+        power_when_off: false,
+    };
+    let mut d = Sd::new(&m, config, m.table(), m.cells());
+    loop {
+        match d.poll() {
+            Event::Failed(failure) => {
+                assert_eq!(failure, Failure::Start);
+                return m.log_lines();
+            }
+            Event::Up => panic!("the start went on: {:?}", m.log_lines()),
+            Event::Idle => d.p.idle(d.wake()),
+            Event::Working | Event::Done(_) => {}
+        }
+    }
+}
+
+#[cfg(feature = "diagnose")]
+#[test]
+fn a_silent_status_after_the_fast_clock_is_asked_again_and_the_start_still_fails() {
+    for (silent, wanted) in [
+        (1, "sd-diag: CMD13 again at 50000000 Hz: R1 "),
+        (2, "sd-diag: CMD13 at 400000 Hz: R1 "),
+        (3, "sd-diag: CMD13 at 400000 Hz: Host(65536)"),
+    ] {
+        let lines = failed_start(silent);
+        for wanted in [
+            "sd-diag: Status CMD13 Host(65536) after ",
+            "sd-diag: start: ",
+            wanted,
+        ] {
+            assert!(
+                lines.iter().any(|l| l.starts_with(wanted)),
+                "{silent}: no line {wanted:?}: {lines:?}"
+            );
+        }
+    }
+}

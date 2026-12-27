@@ -24,6 +24,8 @@ crash = []
 # A service that cannot write the card and serves the whole of it for reading (the first run on
 # a board, `cargo xtask pi5 --sd-read`).
 read-only = ["sdhci/read-only", "sd-window/read-only"]
+# The driver prints what a start left (`sdhci/diagnose`).
+diagnose = ["sdhci/diagnose"]
 # A read is placed one sector past where it was asked.
 break-sd-blk-read-shift = []
 # A range past the partition is placed on the card (with the window's own check off).
