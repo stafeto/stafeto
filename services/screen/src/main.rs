@@ -50,6 +50,9 @@ const NO_BUFFER: u64 = 3;
 const STOPPED: u64 = 4;
 const NO_TIMER: u64 = 5;
 
+/// The most steps the shell waits for the log to run out.
+const CATCH_UP: u32 = 2000;
+
 struct Room<T>(UnsafeCell<T>);
 // SAFETY: the program has one thread, and `main` takes each room once.
 unsafe impl<T> Sync for Room<T> {}
@@ -150,6 +153,9 @@ struct Picture {
     _view: Handle<Channel>,
     /// The terminal and the keys, for a record that says `shell`.
     shell: Option<Shell>,
+    /// The shell's side starts once the log is on the screen, or after `CATCH_UP` steps under a
+    /// log that never runs out.
+    steps: u32,
     channel: core::mem::ManuallyDrop<Handle<Channel>>,
 }
 
@@ -157,7 +163,11 @@ impl Picture {
     /// One step, and the timer of the next one.
     fn step(&mut self) {
         let began = now();
-        if let Some(shell) = &mut self.shell {
+        self.steps = self.steps.saturating_add(1);
+        let caught_up = self.reader.boot.done() && self.reader.left == 0 && self.pending.is_empty();
+        if let Some(shell) = &mut self.shell
+            && (caught_up || self.steps > CATCH_UP)
+        {
             shell.start(&self.channel);
             shell.read_keys(began);
             shell.write_typed();
@@ -344,6 +354,7 @@ fn picture(
         shell: wants_shell(s.args())
             .then(|| Shell::new(Handle::borrowed(s.parent.raw()), level, cols, rows)),
         channel: Handle::borrowed(channel.raw()),
+        steps: 0,
     })
 }
 

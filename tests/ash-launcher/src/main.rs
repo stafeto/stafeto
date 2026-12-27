@@ -50,6 +50,7 @@ unsafe extern "C" {
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
     fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn sleep(seconds: u32) -> u32;
     static environ: *const *const c_char;
 }
 
@@ -123,7 +124,11 @@ fn launch_ash(
             break;
         }
         if on_screen == Some(ended) {
-            // The shell on the screen comes back on its own; the serial one goes on.
+            // The shell on the screen comes back on its own; the serial one goes on. The
+            // pause keeps a shell that ends at once from taking the processes and the time the
+            // serial one needs: one start a second at most.
+            // SAFETY: no argument but the count of seconds.
+            unsafe { sleep(1) };
             on_screen = screen_getty();
             continue;
         }

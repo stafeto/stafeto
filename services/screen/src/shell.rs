@@ -48,6 +48,8 @@ pub struct Shell {
     parent: ManuallyDrop<Handle<Channel>>,
     tty: Option<Handle<Channel>>,
     master: Option<Master>,
+    /// The session init gave with the input service: the focus ends with it.
+    input: Option<Handle<Channel>>,
     focus: Option<Handle<Channel>>,
     keys: Keymap,
     typed: [u8; TYPED],
@@ -97,6 +99,7 @@ impl Shell {
             parent,
             tty: None,
             master: None,
+            input: None,
             focus: None,
             keys: Keymap::new(),
             typed: [0; TYPED],
@@ -157,8 +160,11 @@ impl Shell {
     }
 
     /// GRANT of the focus, with a handle the input service tells of new events by.
-    fn grant(&self, channel: &Handle<Channel>) -> Option<Handle<Channel>> {
-        let input = rt::service::connect(&self.parent, "input").ok()?;
+    fn grant(&mut self, channel: &Handle<Channel>) -> Option<Handle<Channel>> {
+        if self.input.is_none() {
+            self.input = rt::service::connect(&self.parent, "input").ok();
+        }
+        let input = self.input.as_ref()?;
         let tell = sys::handle_label(
             channel,
             Rights::NOTIFY | Rights::TRANSFER,
@@ -167,7 +173,7 @@ impl Shell {
         )
         .ok()?;
         let mut reply =
-            sys::send_handles(&input, &Input::Grant.header().bytes(), [tell.erase()]).ok()?;
+            sys::send_handles(input, &Input::Grant.header().bytes(), [tell.erase()]).ok()?;
         let mut buffer = [0; MESSAGE_MAX];
         word(reply.bytes(&mut buffer)).ok()?;
         let focus = reply.handles.take::<Any>(0).ok()?;
@@ -176,6 +182,7 @@ impl Shell {
 
     /// The keys pressed since the last step, and the repeat of a held one.
     pub fn read_keys(&mut self, now: u64) {
+        let mut lost = false;
         if let Some(focus) = &self.focus {
             let mut w = Writer::new();
             let mut buffer = [0; MESSAGE_MAX];
@@ -193,7 +200,14 @@ impl Shell {
                 if flags.is_ok_and(|flags| flags & LOST != 0) {
                     keys.forget();
                 }
+                // A focus that ended (the input service started again) is asked for anew.
+                lost = flags.is_err();
             }
+        }
+        if lost {
+            self.focus = None;
+            self.input = None;
+            self.keys.forget();
         }
         if let Some(bytes) = self.keys.repeat(now) {
             push(&mut self.typed, &mut self.held, bytes.as_slice());

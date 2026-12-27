@@ -57,7 +57,6 @@ unsafe extern "C" {
         envp: *const *const c_char,
     ) -> c_int;
     fn setsid() -> c_int;
-    fn usleep(microseconds: u32) -> c_int;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn dup2(old: c_int, new: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
@@ -74,7 +73,7 @@ unsafe extern "C" {
 /// terminal on 0, 1 and 2, then `/bin/ash -i`; 126 when a step fails, 127
 /// when the exec does.
 #[cfg(feature = "ash-interactive")]
-fn getty(terminal: Option<&core::ffi::CStr>) -> ! {
+fn getty() -> ! {
     const O_RDWR: c_int = 2;
     let argv = [c"ash".as_ptr(), c"-i".as_ptr(), core::ptr::null()];
     // SAFETY: the child of fork, alone in its process; the strings are
@@ -83,16 +82,7 @@ fn getty(terminal: Option<&core::ffi::CStr>) -> ! {
         if setsid() < 0 {
             _exit(126);
         }
-        // The terminal of the screen is there once its service has opened and unlocked it:
-        // try for a minute.
-        let path = terminal.unwrap_or(c"/dev/console");
-        let mut console = open(path.as_ptr(), O_RDWR);
-        let mut tries = if terminal.is_some() { 600 } else { 0 };
-        while console < 0 && tries > 0 {
-            usleep(100_000);
-            console = open(path.as_ptr(), O_RDWR);
-            tries -= 1;
-        }
+        let console = open(c"/dev/console".as_ptr(), O_RDWR);
         if console < 0 {
             _exit(126);
         }
@@ -168,10 +158,7 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _: *mut *mut c_char) -> 
     #[cfg(feature = "ash-interactive")]
     // SAFETY: as above.
     if argc > 0 && unsafe { core::ffi::CStr::from_ptr(*argv) } == GETTY {
-        let terminal = (argc > 1)
-            // SAFETY: relibc gives `argc` NUL-terminated strings at `argv`.
-            .then(|| unsafe { core::ffi::CStr::from_ptr(*argv.add(1)) });
-        getty(terminal);
+        getty();
     }
     // The configuration has no applet named `sh` (the shell is `ash`), and
     // `system`, `popen` and `wordexp` start `/bin/sh` with the name `sh`, a

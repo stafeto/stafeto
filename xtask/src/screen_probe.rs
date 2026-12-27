@@ -113,7 +113,7 @@ impl Boot {
             std::fs::write(&dtb, tree).map_err(|e| format!("{}: {e}", dtb.display()))?;
             cmd.arg("-dtb").arg(&dtb);
         }
-        let run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
         let monitor = Monitor::connect(&scratch.socket(), Duration::from_secs(20))?;
         Ok(Boot {
             run,
@@ -423,6 +423,11 @@ fn key_of(c: char) -> Result<String, String> {
         ' ' => "spc".into(),
         '\n' => "ret".into(),
         '-' => "minus".into(),
+        ':' => "shift-semicolon".into(),
+        ']' => "bracket_right".into(),
+        '[' => "bracket_left".into(),
+        '&' => "shift-7".into(),
+        '\\' => "backslash".into(),
         '=' => "equal".into(),
         '/' => "slash".into(),
         '.' => "dot".into(),
@@ -488,30 +493,47 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.types("echo after-$((1+1)) >/dev/console\n")?;
         boot.run.expect("after-2", step)?;
         boot.types("PS1='> '\n")?;
-        boot.types("clear;echo marker\n")?;
+        // The image has no `clear`: RIS does its work.
+        boot.types("printf '\\033c';echo marker\n")?;
         boot.shows("marker\n> ", step)?;
+        // The shell of the screen comes back after it ends.
+        boot.types("exit\n")?;
+        boot.listen(Duration::from_secs(8));
+        boot.types("echo back-$((1+2)) >/dev/console\n")?;
+        boot.run.expect("back-3", step)?;
         // The serial shell still answers.
         boot.run.send("echo serial-$((2+3))")?;
         boot.run.expect("serial-5", step)?;
         if costs {
+            // The image's shell has no `seq` and no `yes`: loops of built-ins print the lines.
             boot.types(
-                "s=$(date +%s);seq 10000;e=$(date +%s);echo seq $((e-s)) s >/dev/console\n",
+                "s=$(date +%s);i=0;while [ $i -lt 10000 ];do echo $i;i=$((i+1));done;\
+                 echo lines-done $(($(date +%s)-s)) s >/dev/console\n",
             )?;
-            boot.run.expect(" s", Duration::from_secs(300))?;
-            boot.types("echo yes-starts >/dev/console;yes\n")?;
+            boot.run.expect("lines-done", Duration::from_secs(300))?;
+            boot.types("echo yes-starts >/dev/console;while :;do echo y;done\n")?;
             boot.run.expect("yes-starts", step)?;
             boot.listen(Duration::from_secs(20));
+            // The picture in the middle of the flood, to be looked at.
+            boot.monitor.screendump(&boot.scratch.picture())?;
+            let flood = target_dir().join("screen-probe").join("yes.ppm");
+            std::fs::copy(boot.scratch.picture(), flood).map_err(|e| e.to_string())?;
             boot.press("ctrl-c")?;
             boot.types("echo yes-ends >/dev/console\n")?;
             boot.run.expect("yes-ends", step)?;
         }
         Ok::<(), String>(())
     })();
+    if driven.is_err() && boot.monitor.screendump(&boot.scratch.picture()).is_ok() {
+        // The picture at the failure, to be looked at.
+        let path = target_dir().join("screen-probe").join("shell.ppm");
+        let _ = std::fs::copy(boot.scratch.picture(), path);
+    }
     let lines = boot.run.text();
     boot.run.stop();
     for line in lines
         .iter()
-        .filter(|l| l.starts_with("seq ") || l.starts_with("screen: cpu "))
+        .filter(|l| l.contains("lines-done") || l.starts_with("screen: cpu "))
     {
         println!("screen-probe shell: {line}");
     }
