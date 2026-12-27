@@ -142,11 +142,12 @@ pub fn run(_: &[String]) -> Result<(), String> {
 }
 
 pub fn breaks() -> Result<(), String> {
-    for (name, programs, feature, test, words) in [
+    for (name, programs, feature, verdict_words, test, words) in [
         (
             "watch-slow-old-arming.img",
             Some(&OLD_ARMING[..]),
             "break-watch-old-arming",
+            "a healthy service was found silent",
             "watch::tests::on_a_very_slow_machine_no_healthy_service_is_silent_and_init_leaves_the_cpu",
             "cost 80000000",
         ),
@@ -154,6 +155,7 @@ pub fn breaks() -> Result<(), String> {
             "watch-slow-never-silent.img",
             Some(&NEVER_SILENT[..]),
             "break-watch-never-silent",
+            "runaway, which spins, was not found silent",
             "watch::tests::silence_is_confirmed_one_period_later",
             "assertion `left == right` failed",
         ),
@@ -161,6 +163,7 @@ pub fn breaks() -> Result<(), String> {
             "",
             None,
             "break-watch-mask-spare",
+            "",
             "watch::tests::the_sleep_of_other_cpus_excuses_nothing_and_takes_nothing_away",
             "Silent",
         ),
@@ -172,7 +175,14 @@ pub fn breaks() -> Result<(), String> {
                 return Err(format!("{feature}: no line {STALL:?}"));
             }
             match verdict(&lines, 1) {
-                Err(e) => println!("watch-slow-breaks: {feature} is caught by the probe ({e})"),
+                Err(e) if e.contains(verdict_words) => {
+                    println!("watch-slow-breaks: {feature} is caught by the probe ({e})");
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "{feature} failed the probe for another reason than {verdict_words:?}: {e}"
+                    ));
+                }
                 Ok(()) => return Err(format!("the break {feature} passed the watch-slow probe")),
             }
         }

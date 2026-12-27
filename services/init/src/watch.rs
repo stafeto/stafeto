@@ -36,7 +36,9 @@
 //! for the windows init held. With every window at `WINDOW_MAX_NS` the record of 250 ms and
 //! 1000 ms takes 1 s and 8 windows, 81 s, besides the windows init held; a record of 1 s and
 //! 30 s has 30 busy windows. The silence before the reset of the AWS image is looked at once a
-//! window, so the reset can come up to a window later than its 30 s.
+//! window, so the reset can come up to a window later than its 30 s; for a service that went
+//! silent before the held windows added up to `HELD_MAX_NS`, up to the rest of that and one
+//! window later.
 //! Before its REGISTER an instance counts from its start.
 //!
 //! The timers belong to the CPU that armed them, so init's expiry can come on time on one CPU
