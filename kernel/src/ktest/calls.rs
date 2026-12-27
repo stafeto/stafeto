@@ -14315,7 +14315,10 @@ fn armed_for_the_event(
     let armed = view.armed;
     sched::forget_deadline();
     let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
-    check(view.running == Some(runs), "the thread that was to run did not")?;
+    check(
+        view.running == Some(runs),
+        "the thread that was to run did not",
+    )?;
     check(
         armed.is_some_and(|at| at <= due),
         "the timer was not armed for the replenishment",
@@ -14331,8 +14334,8 @@ pub fn a_replenishment_that_a_decision_arms_is_in_its_deadline(
     with_holder(false, |h, others| {
         server_waits(h)?;
         with_spent_client(h, 40, |_, b| {
-            let above =
-                thread::create(h.client, USER_VA, USER_VA, 0, 50, Policy::Fifo).map_err(|_| "no thread")?;
+            let above = thread::create(h.client, USER_VA, USER_VA, 0, 50, Policy::Fifo)
+                .map_err(|_| "no thread")?;
             others[0] = Some(above);
             thread::start(above).map_err(|_| "a thread did not start")?;
             sched::decide_now();
