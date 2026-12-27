@@ -917,7 +917,7 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 10] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 11] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -927,6 +927,11 @@ const SERIAL_BREAKS: [(&str, &str, &str); 10] = [
         "gdbproto",
         "break-serial-resend-at-once",
         "filter::tests::a_broken_answer_is_asked_for_once_after_a_second",
+    ),
+    (
+        "gdbproto",
+        "break-serial-fixed-resend",
+        "filter::tests::an_answer_among_a_line_each_second_arrives",
     ),
     (
         "gdbproto",
