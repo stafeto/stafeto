@@ -1022,6 +1022,18 @@ pub fn windows(process: NonNull<Process>) -> impl Iterator<Item = Window> {
         })
 }
 
+/// Whether `process`, which the caller holds, has a device window mapped:
+/// the question of a system call, which reads no frame of the windows. Up to
+/// abi::MAX_MAPPINGS entries, each O(1). Inline: the walk stays in the
+/// section of its caller, where `wcet bound` sees the lock it holds.
+#[inline(always)]
+pub fn has_device_window(process: NonNull<Process>) -> bool {
+    // SAFETY: the caller holds a reference to the process; only the table
+    // is read.
+    let table = unsafe { table(process) };
+    table.is_some_and(|t| t.iter().any(|m| memory::is_window(m.object)))
+}
+
 /// How many device windows `process`, which the caller holds, has mapped.
 pub fn device_windows(process: NonNull<Process>) -> usize {
     windows(process).count()
