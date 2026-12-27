@@ -116,6 +116,8 @@ pub trait Firmware {
     fn write(&mut self, record: &[u8; RECORD_SIZE]) -> bool;
     /// Waits `seconds` before start number `count`.
     fn pause(&mut self, count: u32, seconds: u64);
+    /// The clock gave less than half of a pause as the time the pause took.
+    fn clock_stands(&mut self);
 }
 
 /// The start as the ladder found it.
@@ -127,7 +129,9 @@ pub struct Start {
 
 /// Reads the variable, pauses as the step of this start says, and writes the variable once, with
 /// the time taken after the pause: the window then measures the time the system ran. Without a
-/// time nothing is written, and without a written record the start is a normal one.
+/// time nothing is written, and without a written record the start is a normal one. A clock that
+/// does not move would keep every start within the window for good, so a clock that shows less
+/// than half of the pause after it counts this start as number 1.
 pub fn run(firmware: &mut impl Firmware, vpn: bool) -> Start {
     let mut bytes = [0; RECORD_SIZE];
     let last = firmware
@@ -140,10 +144,20 @@ pub fn run(firmware: &mut impl Firmware, vpn: bool) -> Start {
     if pause > 0 {
         firmware.pause(count, pause);
     }
+    let after = firmware.now();
+    let stands = !cfg!(feature = "break-standing-clock")
+        && pause > 0
+        && matches!((before, after), (Some(b), Some(a)) if a.saturating_sub(b) < pause / 2);
+    let (count, mode) = if stands {
+        firmware.clock_stands();
+        (1, Mode::Normal)
+    } else {
+        (count, mode)
+    };
     let time = if cfg!(feature = "break-time-first") {
         before
     } else {
-        firmware.now()
+        after
     };
     let written = match time {
         _ if cfg!(feature = "break-not-written") => true,

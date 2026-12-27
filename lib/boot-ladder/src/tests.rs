@@ -9,6 +9,9 @@ struct Fake {
     stored: Vec<u8>,
     writes: u32,
     refuses: bool,
+    /// The clock does not move at all.
+    stands: bool,
+    stood: u32,
     paused: Vec<(u32, u64)>,
 }
 
@@ -19,6 +22,8 @@ impl Fake {
             stored: Vec::new(),
             writes: 0,
             refuses: false,
+            stands: false,
+            stood: 0,
             paused: Vec::new(),
         }
     }
@@ -31,7 +36,9 @@ impl Fake {
 
     /// The next start, `after` seconds after the last one was handed over.
     fn start(&mut self, after: u64) -> Start {
-        self.time = self.time.map(|t| t + after);
+        if !self.stands {
+            self.time = self.time.map(|t| t + after);
+        }
         run(self, false)
     }
 
@@ -62,7 +69,12 @@ impl Firmware for Fake {
     }
     fn pause(&mut self, count: u32, seconds: u64) {
         self.paused.push((count, seconds));
-        self.time = self.time.map(|t| t + seconds);
+        if !self.stands {
+            self.time = self.time.map(|t| t + seconds);
+        }
+    }
+    fn clock_stands(&mut self) {
+        self.stood += 1;
     }
 }
 
@@ -233,4 +245,30 @@ fn the_mode_is_written_into_the_boot_image() {
     assert!(!stamp(&mut without, start));
     let mut other = bootimg::write::image(&[(MODE_FILE, [0u8; 16].as_slice())]).unwrap();
     assert!(!stamp(&mut other, start));
+}
+
+#[test]
+fn a_clock_that_does_not_move_never_reaches_the_safe_mode() {
+    let mut fake = Fake::new();
+    fake.stands = true;
+    for _ in 0..20 {
+        let start = fake.start(3600);
+        assert!(start.count <= 3 && start.mode == Mode::Normal, "{start:?}");
+    }
+    assert_eq!(fake.stood, 6);
+}
+
+#[test]
+fn a_clock_that_starts_from_the_same_date_counts_from_one_after_its_first_pause() {
+    // Each power-on begins at the same date and runs a few seconds before the loader reads it.
+    let mut fake = Fake::new();
+    let date = fake.time.unwrap();
+    let starts: Vec<u32> = (0..10)
+        .map(|_| {
+            fake.time = Some(date + 5);
+            run(&mut fake, false).count
+        })
+        .collect();
+    assert_eq!(starts, [1, 2, 3, 4, 1, 2, 3, 4, 1, 2]);
+    assert_eq!(fake.stood, 0);
 }

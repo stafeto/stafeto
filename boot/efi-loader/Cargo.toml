@@ -65,4 +65,6 @@ break-writes-sector = []
 # efi-ladder`, and its deliberate break: the count is never written.
 short-ladder = ["boot-ladder/short"]
 break-count-not-written = ["boot-ladder/break-not-written"]
+# The probe of a full store of variables: the loader fills it before it counts.
+probe-fill-store = []
 break-seed-in-heap = ["firmware-tree/break-seed-in-heap"]

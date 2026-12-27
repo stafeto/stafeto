@@ -147,7 +147,7 @@ A debugger that stops init stops the feed, and the machine starts again. The sam
 
 ### Starts in a row
 
-The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system.
+The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.
 
 | Start in a row | What happens |
 |---|---|
@@ -155,11 +155,13 @@ The EFI loader (EC2 and every other machine it boots) counts the starts that did
 | 4 | a normal start after 30 s |
 | 5 | a normal start after 60 s |
 | 6 to 8 | the loader asks for the safe mode |
-| 9 and on | the loader asks for the console alone, each start after 120 s |
+| 9 and on | each start after 120 s: the console and the shell, and the network with SSH after 11 minutes (init does not do this yet) |
 
-The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. init does not read that file yet: every mode starts the whole system (stafeto#1536). The VPN image gets the count and the pauses alone, with 120 s from the sixth start on; the count is the one thing its loader writes, and it lies in the store of the firmware.
+The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. init does not read that file yet: every mode starts the whole system (stafeto#1536). The VPN image gets the count and the pauses alone: from the sixth start in a row on, its tunnel comes up 120 s later. It writes nothing to its disk; the count is the one thing its loader writes, and it lies in the store of the firmware.
 
-A failure that comes less often than once in 10 minutes is never counted, and six quick restarts by hand count like six failures. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
+To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: from the ninth start in a row on, each start waits 120 s, and the network with SSH comes 11 minutes after the start (init does not do this yet).
+
+A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
 
 ## A service is reported silent
 

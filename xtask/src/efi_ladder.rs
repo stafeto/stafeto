@@ -75,7 +75,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// What the ten first starts in a row say.
 fn expected() -> Vec<String> {
     let waits = |n: u32, s: u32| {
-        format!("start {n} in a row: waiting {s} s after starts that did not last")
+        format!(
+            "start {n} in a row, the starts before it less than 45 s apart: waiting {s} s; the \
+             count starts again after 45 s of running"
+        )
     };
     let mode = |n: u32, mode: &str| format!("start {n} in a row, mode {mode}");
     let mut lines = vec![mode(1, "normal"), mode(2, "normal"), mode(3, "normal")];
@@ -124,11 +127,39 @@ fn climb() -> Result<(), String> {
         ));
     }
     println!("efi-ladder: after a break longer than the window the count is 1");
+    full_store()
+}
+
+/// A store of variables that takes no more: the write of the count is refused, and the system
+/// starts all the same, twice over.
+fn full_store() -> Result<(), String> {
+    let disk = disk(&["short-ladder", "probe-fill-store"])?;
+    let fw = firmware()?;
+    let cmd = command(&EFI, &fw, &disk, true, "ladder")?;
+    let outcome = qemu::run_until(cmd, Duration::from_secs(120), Some("start 2 in a row"))?;
+    let said = |text: &str| outcome.lines.iter().filter(|l| l.contains(text)).count();
+    if said("the count of starts is not written") < 2
+        || said("start 1 in a row, mode normal") < 2
+        || said("start 2 ") > 0
+    {
+        return Err(format!(
+            "efi-ladder: with a full store: {:#?}",
+            outcome.lines.iter().rev().take(60).collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "efi-ladder: with a full store the write is refused and the system starts all the same"
+    );
     Ok(())
 }
 
 /// The breaks of the ladder's order and clock, each caught by a host test of `boot_ladder`.
-const HOST_BREAKS: [(&str, &str, &str); 2] = [
+const HOST_BREAKS: [(&str, &str, &str); 3] = [
+    (
+        "break-standing-clock",
+        "tests::a_clock_that_does_not_move_never_reaches_the_safe_mode",
+        "count: 4",
+    ),
     (
         "break-time-first",
         "tests::the_time_is_the_one_after_the_pause",

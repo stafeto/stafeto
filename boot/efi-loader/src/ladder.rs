@@ -8,7 +8,10 @@
 
 use crate::{firmware_time, say};
 use alloc::format;
+use alloc::string::String;
 use boot_ladder::{Firmware, RECORD_SIZE};
+#[cfg(feature = "probe-fill-store")]
+use uefi::CString16;
 use uefi::runtime::{VariableAttributes, VariableVendor, get_variable, set_variable};
 use uefi::{CStr16, Status, boot, cstr16, guid};
 
@@ -52,22 +55,68 @@ impl Firmware for Uefi {
     }
 
     fn pause(&mut self, count: u32, seconds: u64) {
+        let window = window();
         say(&format!(
-            "efi-loader: start {count} in a row: waiting {seconds} s after starts that did not last\n"
+            "efi-loader: start {count} in a row, the starts before it less than {window} apart: \
+             waiting {seconds} s; the count starts again after {window} of running\n"
         ));
         boot::stall(core::time::Duration::from_secs(seconds));
     }
+
+    fn clock_stands(&mut self) {
+        say(
+            "efi-loader: the clock did not move over the pause: this start counts as the first one\n",
+        );
+    }
+}
+
+/// The window, as the console says it.
+fn window() -> String {
+    let seconds = boot_ladder::WINDOW_S;
+    if seconds.is_multiple_of(60) {
+        format!("{} minutes", seconds / 60)
+    } else {
+        format!("{seconds} s")
+    }
+}
+
+/// Writes variables until the firmware takes no more (the probe of a full store).
+#[cfg(feature = "probe-fill-store")]
+fn fill_store() {
+    let attributes = VariableAttributes::NON_VOLATILE | VariableAttributes::BOOTSERVICE_ACCESS;
+    let data = [0x5a; 1024];
+    let (mut size, mut number) = (data.len(), 0u32);
+    while size > 0 {
+        let name = CString16::try_from(format!("StafetoFill{number:05}").as_str())
+            .expect("the name is in UCS-2");
+        if set_variable(&name, &VENDOR, attributes, &data[..size]).is_ok() {
+            number += 1;
+        } else {
+            size /= 2;
+        }
+    }
+    say(&format!(
+        "efi-loader: probe: the store is full after {number} variables\n"
+    ));
 }
 
 /// Counts this start, pauses as the ladder says, and writes the mode into the file `boot-mode`
 /// of the boot image in memory.
 pub fn start(image: &mut [u8]) {
+    #[cfg(feature = "probe-fill-store")]
+    fill_store();
     let start = boot_ladder::run(&mut Uefi, cfg!(feature = "vpn-identity"));
     say(&format!(
         "efi-loader: start {} in a row, mode {}\n",
         start.count,
         start.mode.name()
     ));
+    if start.mode != boot_ladder::Mode::Normal {
+        say(&format!(
+            "efi-loader: the count starts again after {} of running\n",
+            window()
+        ));
+    }
     if !boot_ladder::stamp(image, start) {
         say("efi-loader: boot.img has no boot-mode file\n");
     }

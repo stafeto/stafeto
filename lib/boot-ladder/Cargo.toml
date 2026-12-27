@@ -24,3 +24,5 @@ short = []
 break-not-written = []
 break-time-first = []
 break-backwards = []
+# A clock that stands still is believed.
+break-standing-clock = []
