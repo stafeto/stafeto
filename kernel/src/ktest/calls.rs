@@ -5376,8 +5376,10 @@ pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<()
             // SAFETY: the test holds the thread.
             unsafe { sched::exit(t, CAUSE) };
         }
-        let budget = h.server_budget.ok_or("no budget")?;
-        fire_replenishment(budget)?;
+        {
+            let _section = obj::lock();
+            sched::replenish(h.r);
+        }
         check(
             level_of(h.r) < 40,
             "a replenishment left the level of clients that are gone",
