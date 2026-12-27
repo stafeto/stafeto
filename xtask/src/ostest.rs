@@ -225,22 +225,9 @@ pub fn service_line(line: &str) -> bool {
     {
         return !name.is_empty() && !name.contains(' ') && !why.is_empty();
     }
-    // `init: NAME budget THREAD: at least N overruns, at least M in all, kernel counts K`: init's
-    // notice of the overruns of a time budget (spec 8), which it writes when a budget runs out,
-    // whatever test is on the console then.
-    if let Some(r) = line.strip_prefix("init: ")
-        && let Some((name, r)) = r.split_once(" budget ")
-        && let Some((thread, r)) = r.split_once(": at least ")
-        && let Some((overruns, r)) = r.split_once(" overruns, at least ")
-        && let Some((all, kernel)) = r.split_once(" in all, kernel counts ")
-    {
-        return !name.is_empty()
-            && !name.contains(' ')
-            && !thread.is_empty()
-            && !thread.contains(' ')
-            && number(overruns)
-            && number(all)
-            && number(kernel);
+    // The notice of the overruns of a time budget (spec 8).
+    if crate::init_lines::budget_line(line) {
+        return true;
     }
     // `ramfs: storage pages=N tables=N bytes`, `ramfs: layers bytes=N`
     if let Some(r) = line.strip_prefix("ramfs: storage pages=")

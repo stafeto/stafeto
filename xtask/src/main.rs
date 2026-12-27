@@ -129,6 +129,7 @@ mod htop_dialog;
 mod image;
 mod image_listing;
 mod image_variants;
+mod init_lines;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -14238,7 +14239,7 @@ fn expect_ash_names(lines: &[String]) -> Result<(), String> {
                 &lines[lines.len().saturating_sub(8)..]
             )
         })?;
-    let got = &lines[at + 1..];
+    let got = init_lines::without(&lines[at + 1..]);
     if got.len() >= ASH_NAMES_OUTPUT.len()
         && got
             .iter()

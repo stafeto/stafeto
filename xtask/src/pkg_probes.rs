@@ -819,7 +819,7 @@ fn shell(run: &mut crate::qemu::Run, command: &str) -> Result<Vec<String>, Strin
     run.send(command)?;
     run.expect(command, crate::DIALOG_STEP)?;
     run.expect("# ", crate::DIALOG_STEP)?;
-    Ok(run.lines()[from..]
+    Ok(crate::init_lines::without(&run.lines()[from..])
         .iter()
         .filter(|l| !l.contains(command))
         .cloned()

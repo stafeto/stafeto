@@ -385,7 +385,7 @@ pub(crate) fn capture(
         .ok_or_else(|| format!("no {end} line"))?;
     // The lines of the counted steps of the service (`service step: ...`, in
     // the runs under -icount) come to the console at any time.
-    Ok(text[first + 1..last]
+    Ok(crate::init_lines::without(&text[first + 1..last])
         .iter()
         .filter(|l| !l.starts_with("service "))
         .cloned()
