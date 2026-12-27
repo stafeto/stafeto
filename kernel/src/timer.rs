@@ -440,7 +440,8 @@ static REAPED: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPU
 
 /// Puts `t` in the chain of CPU `owner`, under OBJ, and asks that CPU in
 /// (cmd::kick_reap) when the chain was empty: a chain that was not has an SGI on
-/// its way, or its owner left timers and sent itself one (`reap`).
+/// its way, or its owner has seen it and looks again at a turn of its way out
+/// (cmd::ordinary_turn).
 ///
 /// # Safety
 /// `t` is dying, in no queue, and only its pool holds it.

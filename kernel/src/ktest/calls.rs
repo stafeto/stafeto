@@ -5212,6 +5212,7 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
         post.0 = t.expect("a thread");
     }
     let urgent = running_at(high, 40)?;
+    senders_heed_the_mark(posts[0].0, urgent)?;
     post_commands(&posts);
     let queued = || cmd::queued_to(me);
     let window = timer::clock().ns_to_ticks(kcore::cmdgate::WINDOW_NS);
@@ -5220,6 +5221,7 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
         queued() == N as u64,
         "the drain of the SGI served an ordinary command",
     )?;
+    check(cmd::is_parked(), "the drain did not mark the CPU")?;
     let began = timer::now();
     check(
         !cmd::ordinary_turn() && !cmd::ordinary_turn() && queued() == N as u64,
@@ -5236,8 +5238,10 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
     while timer::now() < began + window + window / 8 {
         core::hint::spin_loop();
     }
+    check(cmd::ordinary_turn(), "a window that passed took no section")?;
+    check(cmd::is_parked(), "a due section took the mark down")?;
     check(
-        cmd::ordinary_turn() && !cmd::ordinary_turn() && queued() == (N - cmd::DRAIN_BATCH) as u64,
+        !cmd::ordinary_turn() && queued() == (N - cmd::DRAIN_BATCH) as u64,
         "a window that passed did not take one section",
     )?;
     // SAFETY: the test holds the thread.
@@ -5274,6 +5278,42 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
     }
     cleanup::drain();
     take_command_sgi()
+}
+
+/// The sender's side of the mark, with the queues of a CPU the machine has
+/// not: an ordinary command rings no marked CPU, an urgent one rings it, and
+/// an ordinary one rings a CPU with no mark.
+fn senders_heed_the_mark(
+    low: NonNull<Thread>,
+    urgent: NonNull<Thread>,
+) -> Result<(), &'static str> {
+    const OTHER: usize = crate::arch::cpu::MAX_CPUS - 1;
+    if crate::smp::cpus() > OTHER {
+        return Ok(());
+    }
+    let me = crate::arch::cpu::this().index();
+    let rung = || crate::idle::RUNG[OTHER].load(core::sync::atomic::Ordering::Relaxed);
+    let rings = |t| {
+        let before = rung();
+        post_commands(&[(t, cmd::LEVEL)]);
+        cmd::take_queued(OTHER);
+        rung().wrapping_sub(before)
+    };
+    thread::pretend_cpu(low, OTHER);
+    thread::pretend_cpu(urgent, OTHER);
+    cmd::pretend_parked(OTHER, true);
+    let spared = rings(low);
+    let pressed = rings(urgent);
+    cmd::pretend_parked(OTHER, false);
+    let plain = rings(low);
+    thread::pretend_cpu(low, me);
+    thread::pretend_cpu(urgent, me);
+    check(spared == 0, "an ordinary command rang a marked CPU")?;
+    check(pressed == 1, "an urgent command did not ring a marked CPU")?;
+    check(
+        plain == 1,
+        "an ordinary command did not ring a CPU with no mark",
+    )
 }
 
 /// The service of the commands other CPUs posted, a full batch (spec 8.1,

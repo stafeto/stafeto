@@ -301,8 +301,10 @@ const ORDINARY: usize = 1;
 /// The queues of commands, by the CPU that reads them.
 static QUEUES: [[Queue; 2]; MAX_CPUS] = [const { [const { Queue::new() }; 2] }; MAX_CPUS];
 
-/// Set by a CPU while it defers its ordinary commands: a sender of such
-/// commands only sends no SGI then.
+/// Set by a CPU from the ring that brought ordinary work (`drain`) until a
+/// turn of its way out finds none left (`ordinary_turn`): a sender of such
+/// commands only sends no SGI meanwhile, so each CPU sends one at most for
+/// each time the mark comes down.
 static PARKED: [Line; MAX_CPUS] = [const { Line(AtomicU32::new(0)) }; MAX_CPUS];
 
 /// Commands a section posts, until `flush`: the most that one call, one
@@ -361,14 +363,14 @@ pub fn post(t: NonNull<Thread>, flag: u8) {
 }
 
 /// Asks CPU `to` to enter the kernel, with no command: a thread of it at
-/// EL0 is to see what changed in its state (`pending` of an upcall), or a
-/// dying timer waits for it (timer::reap).
+/// EL0 is to see what changed in its state (`pending` of an upcall).
 pub fn kick(to: usize) {
     debug_assert!(to != cpu::this().index());
     add(to, 0);
 }
 
-/// `kick` for a dying timer: no SGI while the CPU defers its ordinary work.
+/// `kick` for a dying timer (timer::reap): no SGI while the CPU is marked as
+/// deferring its ordinary work.
 pub fn kick_reap(to: usize) {
     debug_assert!(to != cpu::this().index());
     add(to, REAP);
@@ -455,6 +457,25 @@ pub fn flush() {
     }
     for to in kcore::cpus::bits(mask) {
         crate::idle::ring(to);
+    }
+}
+
+/// Sets or takes down the mark of CPU `to` (kernel tests of the senders).
+#[cfg(feature = "ktest")]
+pub fn pretend_parked(to: usize, parked: bool) {
+    PARKED[to].0.store(u32::from(parked), Ordering::Relaxed);
+}
+
+/// Takes the commands out of the queues to CPU `to`, serving none (kernel
+/// tests: a CPU the machine has not).
+#[cfg(feature = "ktest")]
+pub fn take_queued(to: usize) {
+    for queue in &QUEUES[to] {
+        while let Some(value) = queue.pop() {
+            // SAFETY: the test holds the threads it posted to.
+            let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+            thread_cmds(t).store(0, Ordering::Release);
+        }
     }
 }
 
@@ -612,7 +633,10 @@ pub fn drain() {
     local().place.drains(crate::arch::timer::now_unordered());
     let me = cpu::this().index();
     if !QUEUES[me][ORDINARY].is_empty() || crate::timer::reaps_waiting() {
+        // The turn of this way out looks at the work (`ordinary_turn`), so
+        // the senders need send nothing more until it is done.
         local().ordinary.store(true, Ordering::Relaxed);
+        PARKED[me].0.store(1, Ordering::Relaxed);
     }
     if QUEUES[me][URGENT].is_empty() {
         return;
@@ -626,8 +650,9 @@ pub fn drain() {
 /// The turn of the ordinary commands and the dying timers before the way out
 /// chooses a thread (sched::exit_loop): one section of them when
 /// sched::command_turn says so, true then. Otherwise they wait for the next
-/// turn, and the CPU is marked as deferring, so that their senders spare the
-/// SGI: the gate's deadline brings this CPU back.
+/// turn, and the CPU stays marked, so that their senders spare the SGI: the
+/// gate's deadline brings this CPU back. The mark comes down when a turn
+/// finds nothing left.
 #[inline(never)]
 pub fn ordinary_turn() -> bool {
     let me = cpu::this().index();
@@ -641,7 +666,6 @@ pub fn ordinary_turn() -> bool {
         return false;
     }
     if crate::sched::command_turn(waits, crate::cleanup::top_for_decide()) {
-        unpark(me);
         wait_copies(queue);
         serve_section(ORDINARY);
         return true;
