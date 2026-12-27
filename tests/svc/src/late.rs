@@ -32,6 +32,8 @@ const MS: u64 = 1_000_000;
 const LATE_NS: u64 = 1500 * MS;
 /// How long `early-work` works between its REGISTER and its loop.
 const WORK_NS: u64 = 1100 * MS;
+/// How long the client of `watch-slow` waits after `one` registered.
+const SLOW_WINDOW_NS: u64 = 15_000 * MS;
 /// How long `window` waits after `late` registered.
 const WINDOW_NS: u64 = 7000 * MS;
 
@@ -153,4 +155,43 @@ pub fn hold(mut s: Startup) -> u64 {
     rt::println!("hold: connecting to ghost");
     let _ = rt::service::connect(&s.parent, "ghost");
     FAILED
+}
+
+/// A service of the probe `watch-slow`: it registers and beats.
+pub fn idle(mut s: Startup) -> u64 {
+    console(&mut s);
+    let Ok(channel) = sys::channel_create(base(&s)) else {
+        return FAILED;
+    };
+    if rt::service::register(&s.parent, &channel).is_err() {
+        return FAILED;
+    }
+    serve(&s, &channel, &mut Idle)
+}
+
+/// The service of `watch-slow` that hangs for good: it registers and spins with no heartbeat.
+pub fn runaway(mut s: Startup) -> u64 {
+    console(&mut s);
+    let Ok(channel) = sys::channel_create(base(&s)) else {
+        return FAILED;
+    };
+    if rt::service::register(&s.parent, &channel).is_err() {
+        return FAILED;
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// The client of `watch-slow`: ends the probe.
+pub fn slow_window(mut s: Startup) -> u64 {
+    console(&mut s);
+    let Ok(_session) = rt::service::connect(&s.parent, "one") else {
+        return FAILED;
+    };
+    if !sleep(&s, SLOW_WINDOW_NS) {
+        return FAILED;
+    }
+    rt::println!("watch-slow: window over");
+    0
 }
