@@ -1035,6 +1035,8 @@ mod starts {
     /// The starts end here at the latest, so that the last counts come before the limit of the
     /// board's image of an hour.
     const BUDGET_NS: u64 = 3_300_000_000_000;
+    /// The pause between a stop and the next start in the cycles that have one.
+    const RESTART_NS: u64 = 100_000_000;
     /// The steps of `Sd::unstick`.
     const STEPS: u8 = 4;
 
@@ -1048,6 +1050,7 @@ mod starts {
         stop_unreset: u32,
         apart: u32,
         apart_failed: u32,
+        apart_stuck: u32,
     }
 
     impl Counts {
@@ -1058,7 +1061,17 @@ mod starts {
             stop_unreset: 0,
             apart: 0,
             apart_failed: 0,
+            apart_stuck: 0,
         };
+    }
+
+    /// Sleeps `ns`, with the heartbeat that is due.
+    fn wait(parent: &Handle<Channel>, sleeper: &Sleeper, beat: &mut u64, ns: u64) {
+        let until = now_ns() + ns;
+        while now_ns() < until {
+            sleeper.sleep_until(until.min(now_ns() + START_TICK_NS));
+            beat_when_due(parent, beat);
+        }
     }
 
     fn beat_when_due(parent: &Handle<Channel>, beat: &mut u64) {
@@ -1076,6 +1089,8 @@ mod starts {
         let mut beat = began;
         'all: for cycle in 0..CYCLES {
             let delay = DELAYS_US[cycle as usize % DELAYS_US.len()];
+            // A quarter of the cycles leaves the card without its clock for 100 ms.
+            let paused = (cycle as usize / DELAYS_US.len()) % 4 == 3;
             for kind in 0..NAMES.len() {
                 if now_ns() - began > BUDGET_NS {
                     break 'all;
@@ -1088,6 +1103,9 @@ mod starts {
                     stopped = Extent::whole_for_reading(sectors)
                         .place_read(0, CELL_SECTORS)
                         .and_then(|b| before.abandon_read(b, delay * 1_000, kind == 1));
+                }
+                if stopped.is_some() && paused {
+                    wait(parent, sleeper, &mut beat, RESTART_NS);
                 }
                 let mut sd = new();
                 sd.set_experiment(false);
@@ -1102,14 +1120,16 @@ mod starts {
                 } else {
                     c.apart += 1;
                     c.apart_failed += u32::from(!up);
+                    c.apart_stuck += u32::from(stuck);
                 }
                 if up {
                     last = Some(sd);
                     continue;
                 }
                 rt::println!(
-                    "sd-diag: a start failed: stop {}, cycle {cycle}, after {delay} us, reset after the stop {stopped:?}, stuck {stuck}",
-                    NAMES[kind]
+                    "sd-diag: a start failed: stop {}, cycle {cycle}, after {delay} us, paused {}, reset after the stop {stopped:?}, stuck {stuck}",
+                    NAMES[kind],
+                    stopped.is_some() && paused
                 );
                 if !stuck {
                     continue;
@@ -1153,9 +1173,10 @@ mod starts {
                 c.stop_unreset
             );
             rt::println!(
-                "sd-diag: starts {what}: stop {name}: apart {} failed of {}",
+                "sd-diag: starts {what}: stop {name}: apart {} failed of {}, {} stuck",
                 c.apart_failed,
-                c.apart
+                c.apart,
+                c.apart_stuck
             );
         }
         rt::println!("sd-diag: starts {what}: end");
