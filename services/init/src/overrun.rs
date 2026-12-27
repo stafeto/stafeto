@@ -13,19 +13,24 @@
 //! before the firing and overrun twice in the one post, so the sum of the
 //! counts is a lower bound of the kernel's own counter of overruns, and the
 //! journal says "at least". `Overruns` adds the counts up for each budget and
-//! says when a line is due: the first at once, then at most one line per
-//! budget in each `WINDOW_NS`, with the notifications since the last line and
-//! the total; `flush` gives the line of a budget that overran and then
-//! stopped, once its window has passed. The totals run across the instances
-//! of a record: a restart makes new budgets under the same labels.
+//! says when a line is due (`Rule::Decades`): at the first overrun, and then
+//! when the total of the budget passes 10, 100, 1000 and so on, which is a
+//! handful of lines for a budget however long it overruns. The totals run
+//! across the instances of a record: a restart makes new budgets under the
+//! same labels. Every count is on the status page as it grows.
 //!
-//! The lines of the journal go through the console driver, so each one costs
-//! the driver's own budget a few overruns, and a line about that budget would
-//! cause the next one, window after window, in an idle system. A window of the
-//! console record's budgets (`set_console`) is therefore written only when its
-//! overruns exceed `CONSOLE_SHARE_PERCENT` of the periods the window holds; a
-//! smaller window closes without a line, and its overruns stay in the sum the
-//! next written line tells (the totals count every overrun).
+//! The images of the probes that read the journal over time have the feature
+//! `probe-overrun-lines` (`Rule::Windows`): the first line at once, then at
+//! most one line per budget in each `WINDOW_NS`, with the notifications since
+//! the last line and the total; `flush` gives the line of a budget that
+//! overran and then stopped, once its window has passed. The lines go through
+//! the console driver, so each one costs the driver's own budget a few
+//! overruns, and a line about that budget would cause the next one, window
+//! after window, in an idle system. A window of the console record's budgets
+//! (`set_console`) is therefore written only when its overruns exceed
+//! `CONSOLE_SHARE_PERCENT` of the periods the window holds; a smaller window
+//! closes without a line, and its overruns stay in the sum the next written
+//! line tells (the totals count every overrun).
 //!
 //! The kernel counts an overrun for each exhausted piece of the budget. The
 //! queue of a budget holds up to `abi::SS_REPL_MAX` pieces, and each block of
@@ -38,7 +43,7 @@
 //! lookup in a table of `SLOTS` places and two additions, whatever its count
 //! is (init never loops over the overruns), the kernel posts at most
 //! `abi::SS_REPL_MAX` notifications for each budget in each of its periods,
-//! and a budget writes one line in `WINDOW_NS`. A heartbeat of a record looks
+//! and a budget writes one line in `WINDOW_NS` at most. A heartbeat of a record looks
 //! at its budgets (`START_DATA_MAX` at most) once.
 
 use crate::table::{MAX_RECORDS, START_DATA_MAX};
@@ -87,6 +92,22 @@ pub fn reports(name: &str) -> bool {
 /// hardware.
 pub const CONSOLE_SHARE_PERCENT: u64 = 5;
 
+/// When a line of the journal is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    /// The first overrun of a budget, then each power of ten its total passes.
+    Decades,
+    /// The first overrun, then one line in each window of `WINDOW_NS`.
+    Windows,
+}
+
+/// The rule of this build of init.
+pub const RULE: Rule = if cfg!(feature = "probe-overrun-lines") {
+    Rule::Windows
+} else {
+    Rule::Decades
+};
+
 /// A line of the journal that is due: the budget `index` of the record at
 /// `place`, the overruns since the last line and the total.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +116,8 @@ pub struct Line {
     pub index: usize,
     pub since: u64,
     pub total: u64,
+    /// The total that brings the next line under `Rule::Decades`.
+    pub next: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -106,10 +129,14 @@ struct Slot {
     window: u64,
     /// When the last line was due, in nanoseconds on init's clock.
     last: Option<u64>,
+    /// The total that brings the next line (`Rule::Decades`); 0 before the
+    /// first.
+    mark: u64,
 }
 
 /// The counts of the overruns of every budget of the table.
 pub struct Overruns {
+    rule: Rule,
     slots: [Slot; SLOTS],
     /// The place of the console record and the overruns a window of each of
     /// its budgets has to exceed to be written.
@@ -118,12 +145,18 @@ pub struct Overruns {
 
 impl Overruns {
     pub const fn new() -> Overruns {
+        Overruns::with(RULE)
+    }
+
+    pub const fn with(rule: Rule) -> Overruns {
         Overruns {
+            rule,
             slots: [Slot {
                 total: 0,
                 unwritten: 0,
                 window: 0,
                 last: None,
+                mark: 0,
             }; SLOTS],
             console: None,
         }
@@ -156,9 +189,12 @@ impl Overruns {
         slot.total = slot.total.saturating_add(count);
         slot.unwritten = slot.unwritten.saturating_add(count);
         slot.window = slot.window.saturating_add(count);
-        let due = slot
-            .last
-            .is_none_or(|last| now.saturating_sub(last) >= WINDOW_NS);
+        let due = match self.rule {
+            Rule::Decades => slot.total >= slot.mark,
+            Rule::Windows => slot
+                .last
+                .is_none_or(|last| now.saturating_sub(last) >= WINDOW_NS),
+        };
         // The break: a line for every notification.
         if !due && cfg!(not(feature = "break-overrun-log-each")) {
             return None;
@@ -170,7 +206,7 @@ impl Overruns {
     /// line, or None for a window of a console budget below the threshold.
     fn write(&mut self, place: usize, index: usize, now: u64) -> Option<Line> {
         let floor = match self.console {
-            Some((p, floor)) if p == place => floor[index],
+            Some((p, floor)) if p == place && self.rule == Rule::Windows => floor[index],
             _ => 0,
         };
         let slot = &mut self.slots[place * START_DATA_MAX + index];
@@ -181,11 +217,15 @@ impl Overruns {
             return None;
         }
         let since = core::mem::take(&mut slot.unwritten);
+        while slot.mark <= slot.total && slot.mark < u64::MAX {
+            slot.mark = slot.mark.max(1).saturating_mul(10);
+        }
         Some(Line {
             place,
             index,
             since,
             total: slot.total,
+            next: slot.mark,
         })
     }
 
@@ -198,7 +238,7 @@ impl Overruns {
         let open = slot
             .last
             .is_some_and(|last| now.saturating_sub(last) < WINDOW_NS);
-        if slot.window == 0 || open {
+        if self.rule == Rule::Decades || slot.window == 0 || open {
             return None;
         }
         self.write(place, index, now)
@@ -241,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_first_overrun_writes_a_line_at_once() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let line = o.note(label(1, 0), 1, 5 * S).unwrap();
         assert_eq!(
             line,
@@ -249,14 +289,15 @@ mod tests {
                 place: 1,
                 index: 0,
                 since: 1,
-                total: 1
+                total: 1,
+                next: 10
             }
         );
     }
 
     #[test]
     fn a_flood_writes_one_line_in_each_window_with_the_counts_that_came() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let id = label(0, 1);
         let mut lines = Vec::new();
         // 100 notifications a second of count 2 (merged) for 25 s.
@@ -276,7 +317,7 @@ mod tests {
 
     #[test]
     fn the_window_is_exact_and_each_budget_has_its_own() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let (a, b) = (label(0, 0), label(0, 1));
         assert!(o.note(a, 1, 0).is_some());
         assert!(
@@ -293,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_count_is_added_in_one_step_whatever_its_size() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let id = label(4, 3);
         o.note(id, 1, 0);
         assert!(o.note(id, u32::MAX, S).is_none());
@@ -308,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_tail_of_a_budget_that_stopped_is_flushed_once_its_window_has_passed() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let id = label(2, 0);
         assert!(o.note(id, 1, 0).is_some());
         assert!(o.note(id, 3, 4 * S).is_none());
@@ -323,7 +364,7 @@ mod tests {
     #[test]
     fn totals_run_across_the_instances_of_a_record() {
         // A restart makes new budgets under the same labels.
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         let id = label(1, 1);
         assert_eq!(o.note(id, 5, 0).unwrap().total, 5);
         let l = o.note(id, 2, 10 * S).unwrap();
@@ -339,8 +380,46 @@ mod tests {
     }
 
     #[test]
+    fn a_budget_that_goes_on_writes_at_the_first_and_at_each_power_of_ten() {
+        let mut o = Overruns::with(Rule::Decades);
+        o.set_console(1, &[T10MS]);
+        for place in [0, 1] {
+            let id = label(place, 0);
+            let mut lines = Vec::new();
+            // One overrun each 10 ms for 100 s.
+            for k in 1..=10_000u64 {
+                if let Some(l) = o.note(id, 1, k * S / 100) {
+                    lines.push((l.since, l.total, l.next));
+                }
+                assert_eq!(o.flush(place, 0, k * S / 100 + 60 * S), None);
+            }
+            assert_eq!(
+                lines,
+                [
+                    (1, 1, 10),
+                    (9, 10, 100),
+                    (90, 100, 1000),
+                    (900, 1000, 10_000),
+                    (9000, 10_000, 100_000)
+                ],
+                "the console record's budget as any other"
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_that_passes_several_powers_writes_one_line() {
+        let mut o = Overruns::with(Rule::Decades);
+        let id = label(0, 0);
+        assert_eq!(o.note(id, 25, 0).map(|l| l.next), Some(100));
+        assert_eq!(o.note(id, 74, S), None, "99 in all");
+        let l = o.note(id, 5000, 2 * S).unwrap();
+        assert_eq!((l.since, l.total, l.next), (5074, 5099, 10_000));
+    }
+
+    #[test]
     fn a_label_that_is_not_a_budgets_counts_nothing() {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         assert_eq!(o.note(7, 1, 0), None);
         assert_eq!(o.note(label(MAX_RECORDS, 0), 1, 0), None);
         assert_eq!(o.total(0, 0), 0);
@@ -360,7 +439,7 @@ mod tests {
     /// The console record at place 0 with one budget of period 10 ms: a window
     /// of 10 s holds 1000 periods, and 5 % of them are 50.
     fn console() -> (Overruns, u64) {
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         o.set_console(0, &[T10MS]);
         (o, label(0, 0))
     }
@@ -372,7 +451,7 @@ mod tests {
         let l = o.note(id, 51, 10 * S).expect("51 of 1000 periods");
         assert_eq!((l.since, l.total), (101, 101));
         // The threshold is the share of the budget's own period.
-        let mut o = Overruns::new();
+        let mut o = Overruns::with(Rule::Windows);
         o.set_console(0, &[T10MS * 5]);
         assert_eq!(o.note(id, 10, 0), None, "10 of 200 periods");
         assert!(o.note(id, 11, 10 * S).is_some());
