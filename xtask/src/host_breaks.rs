@@ -520,7 +520,12 @@ pub(crate) const NVME_BREAKS: [(&str, &str, &str); 10] = [
 /// The deliberate breaks of the keyboard layouts (`cargo xtask keymap-breaks`): each is a
 /// feature of `lib/keymap` that writes something wrong for a key, and its host tests pass
 /// without it and fail with it.
-pub(crate) const KEYMAP_BREAKS: [HostBreak; 4] = [
+pub(crate) const KEYMAP_BREAKS: [HostBreak; 5] = [
+    (
+        "break-cursor-mode",
+        "tests::the_cursor_keys_follow_the_mode_of_the_terminal",
+        "assertion `left == right` failed: application cursor keys",
+    ),
     (
         "break-ctrl-map",
         "tests::ctrl_gives_control_characters_in_either_layout",

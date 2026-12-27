@@ -139,6 +139,9 @@ fn ctrl_gives_control_characters_in_either_layout() {
         assert_eq!(typed(&mut map, &[LCTRL], 14), [8]);
         assert_eq!(typed(&mut map, &[LCTRL, LALT], 46), [0x1b, 3]);
     }
+    for (code, byte) in [(4, 0x1b), (5, 0x1c), (6, 0x1d), (8, 0x1f), (9, 0x7f)] {
+        assert_eq!(typed(&mut Keymap::default(), &[LCTRL], code), [byte]);
+    }
     // A key without a control character writes its own.
     assert_eq!(typed(&mut Keymap::default(), &[LCTRL], 2), b"1");
 }
@@ -148,7 +151,8 @@ fn alt_puts_an_escape_first() {
     let mut map = Keymap::default();
     assert_eq!(typed(&mut map, &[LALT], A), b"\x1ba");
     assert_eq!(typed(&mut map, &[RALT], 28), b"\x1b\r");
-    assert_eq!(typed(&mut russian(), &[LALT], A), "\x1b\u{444}".as_bytes());
+    assert_eq!(typed(&mut russian(), &[LALT], A), b"\x1ba");
+    assert_eq!(typed(&mut russian(), &[LALT, LSHIFT], 48), b"\x1bB");
 }
 
 #[test]
@@ -188,7 +192,45 @@ fn the_keypad_follows_num_lock() {
     down(&mut map, 69);
     up(&mut map, 69);
     assert_eq!(typed(&mut map, &[], 72), b"\x1b[A");
-    assert_eq!(typed(&mut map, &[], 76), b"5");
+    assert_eq!(typed(&mut map, &[], 76), b"\x1b[E");
+    assert_eq!(typed(&mut map, &[], 73), b"\x1b[5~");
+    assert_eq!(text(&mut map, &[], &[117, 121, 74]), "=,-");
+}
+
+#[test]
+fn the_cursor_keys_follow_the_mode_of_the_terminal() {
+    let mut map = Keymap::default();
+    map.set_application_cursor(true);
+    map.release_all();
+    for (code, letter) in [
+        (103, 'A'),
+        (108, 'B'),
+        (106, 'C'),
+        (105, 'D'),
+        (102, 'H'),
+        (107, 'F'),
+    ] {
+        assert_eq!(
+            typed(&mut map, &[], code),
+            format!("\x1bO{letter}").into_bytes(),
+            "application cursor keys"
+        );
+    }
+    assert_eq!(typed(&mut map, &[LCTRL], 103), b"\x1b[1;5A");
+    assert_eq!(typed(&mut map, &[], 111), b"\x1b[3~");
+    map.set_application_cursor(false);
+    assert_eq!(typed(&mut map, &[], 103), b"\x1b[A");
+}
+
+#[test]
+fn the_key_beside_the_left_shift_writes() {
+    let mut map = Keymap::default();
+    assert_eq!(text(&mut map, &[], &[86]), "<", "the ISO key");
+    assert_eq!(text(&mut map, &[LSHIFT], &[86]), ">");
+    map.set_layout(Layout::Ru);
+    assert_eq!(map.layout(), Layout::Ru);
+    assert_eq!(text(&mut map, &[], &[86]), "/");
+    assert_eq!(text(&mut map, &[LSHIFT], &[86]), "|");
 }
 
 #[test]

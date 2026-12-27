@@ -19,6 +19,7 @@ break-ctrl-map = []
 break-repeat-after-release = []
 break-toggle-after-key = []
 break-caps-on-digits = []
+break-cursor-mode = []
 
 [dependencies]
 proto-input = { path = "../../proto/input" }

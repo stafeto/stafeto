@@ -9,9 +9,10 @@
 pub type Pair = (char, char);
 
 /// The first key number of each run of [`US`] and [`RU`]: 1 to 0 with - and =,
-/// Q to ], A to ` , and \ to /.
-const RUNS: [(u16, usize); 4] = [(2, 12), (16, 12), (30, 12), (43, 11)];
-const KEYS: usize = 47;
+/// Q to ], A to ` , \ to /, and the key beside the left Shift of an ISO
+/// keyboard.
+const RUNS: [(u16, usize); 5] = [(2, 12), (16, 12), (30, 12), (43, 11), (86, 1)];
+const KEYS: usize = 48;
 
 const fn pairs<const N: usize>(plain: [u32; N], shifted: [u32; N]) -> [Pair; N] {
     let mut out = [('\0', '\0'); N];
@@ -38,8 +39,8 @@ const fn ascii<const N: usize>(text: &[u8; N]) -> [u32; N] {
 }
 
 pub static US: [Pair; KEYS] = pairs(
-    ascii(b"1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./"),
-    ascii(b"!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:\"~|ZXCVBNM<>?"),
+    ascii(b"1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./<"),
+    ascii(b"!@#$%^&*()_+QWERTYUIOP{}ASDFGHJKL:\"~|ZXCVBNM<>?>"),
 );
 
 /// The place of each key in the Russian arrangement, in the order of [`US`].
@@ -53,12 +54,14 @@ pub static RU: [Pair; KEYS] = pairs(
         0x444, 0x44b, 0x432, 0x430, 0x43f, 0x440, 0x43e, 0x43b, 0x434, 0x436, 0x44d, 0x451,
         // \ to /
         0x5c, 0x44f, 0x447, 0x441, 0x43c, 0x438, 0x442, 0x44c, 0x431, 0x44e, 0x2e,
+        // The ISO key
+        0x2f,
     ],
     [
         0x21, 0x22, 0x2116, 0x3b, 0x25, 0x3a, 0x3f, 0x2a, 0x28, 0x29, 0x5f, 0x2b, 0x419, 0x426,
         0x423, 0x41a, 0x415, 0x41d, 0x413, 0x428, 0x429, 0x417, 0x425, 0x42a, 0x424, 0x42b, 0x412,
         0x410, 0x41f, 0x420, 0x41e, 0x41b, 0x414, 0x416, 0x42d, 0x401, 0x2f, 0x42f, 0x427, 0x421,
-        0x41c, 0x418, 0x422, 0x42c, 0x411, 0x42e, 0x2c,
+        0x41c, 0x418, 0x422, 0x42c, 0x411, 0x42e, 0x2c, 0x7c,
     ],
 );
 

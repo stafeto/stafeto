@@ -11,7 +11,11 @@
 //! [`Keymap::repeat`] at the time [`Keymap::deadline`] names.
 //!
 //! Alt and Shift pressed together and let go with no other key between them
-//! change the layout.
+//! change the layout. Ctrl and Alt take a key by its `us` character in either
+//! layout, so the shortcuts of line editors work in both. Neither layout has
+//! dead keys or a third level, so the right Alt is a plain Alt; a layout with
+//! AltGr changes that. After events were lost (`LOST`) the reader calls
+//! [`Keymap::release_all`].
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -106,24 +110,27 @@ fn named(code: u16) -> Option<Named> {
     })
 }
 
-/// The keypad: the character with Num Lock and the key it stands for without.
-fn keypad(code: u16) -> Option<(u8, Option<u16>)> {
+/// The keypad: the character with Num Lock and what the key sends without.
+fn keypad(code: u16) -> Option<(u8, Option<Named>)> {
+    use Named::{Cursor, Tilde};
     Some(match code {
-        71 => (b'7', Some(102)),
-        72 => (b'8', Some(103)),
-        73 => (b'9', Some(104)),
-        75 => (b'4', Some(105)),
-        76 => (b'5', None),
-        77 => (b'6', Some(106)),
-        79 => (b'1', Some(107)),
-        80 => (b'2', Some(108)),
-        81 => (b'3', Some(109)),
-        82 => (b'0', Some(110)),
-        83 => (b'.', Some(111)),
+        71 => (b'7', Some(Cursor(b'H'))),
+        72 => (b'8', Some(Cursor(b'A'))),
+        73 => (b'9', Some(Tilde(5))),
+        75 => (b'4', Some(Cursor(b'D'))),
+        76 => (b'5', Some(Cursor(b'E'))),
+        77 => (b'6', Some(Cursor(b'C'))),
+        79 => (b'1', Some(Cursor(b'F'))),
+        80 => (b'2', Some(Cursor(b'B'))),
+        81 => (b'3', Some(Tilde(6))),
+        82 => (b'0', Some(Tilde(2))),
+        83 => (b'.', Some(Tilde(3))),
         55 => (b'*', None),
         74 => (b'-', None),
         78 => (b'+', None),
         98 => (b'/', None),
+        117 => (b'=', None),
+        121 => (b',', None),
         _ => return None,
     })
 }
@@ -138,9 +145,13 @@ fn control(c: char) -> Option<u8> {
         '[' => ESC,
         '\\' => 0x1c,
         ']' => 0x1d,
-        '6' => 0x1e,
-        '-' | '/' => 0x1f,
         '2' => 0,
+        '3' => ESC,
+        '4' => 0x1c,
+        '5' => 0x1d,
+        '6' => 0x1e,
+        '7' | '-' | '/' => 0x1f,
+        '8' => 0x7f,
         _ => return None,
     })
 }
@@ -152,6 +163,8 @@ pub struct Keymap {
     held: u8,
     caps: bool,
     num: bool,
+    /// The terminal asked for the application cursor keys (DECCKM).
+    application: bool,
     /// Alt and Shift are down and no other key has been.
     toggle: bool,
     /// The key that repeats and the time of its next repeat.
@@ -165,6 +178,7 @@ impl Default for Keymap {
             held: 0,
             caps: false,
             num: true,
+            application: false,
             toggle: false,
             repeat: None,
         }
@@ -176,8 +190,19 @@ impl Keymap {
         self.layout
     }
 
-    /// Forgets the keys held, after lost events or a new focus. The layout and
-    /// the locks stay.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+    }
+
+    /// The application cursor mode of the terminal, which it sets on
+    /// `ESC [ ? 1 h` and clears on `ESC [ ? 1 l`: the arrows, Home and End
+    /// without modifiers then send `ESC O letter`.
+    pub fn set_application_cursor(&mut self, on: bool) {
+        self.application = on;
+    }
+
+    /// Forgets the keys held, after lost events or a new focus. The layout,
+    /// the locks and the cursor mode stay.
     pub fn release_all(&mut self) {
         self.held = 0;
         self.toggle = false;
@@ -264,17 +289,20 @@ impl Keymap {
         let shift = self.held & SHIFT != 0;
         let ctrl = self.held & CTRL != 0;
         let alt = self.held & ALT != 0;
-        if let Some((character, other)) = keypad(code) {
-            if self.num || other.is_none() {
-                if alt {
-                    out.push(ESC);
+        let key = match keypad(code) {
+            Some((character, other)) => match other {
+                Some(other) if !self.num => Some(other),
+                _ => {
+                    if alt {
+                        out.push(ESC);
+                    }
+                    out.push(character);
+                    return out;
                 }
-                out.push(character);
-                return out;
-            }
-            return other.map_or(out, |key| self.bytes(key));
-        }
-        if let Some(named) = named(code) {
+            },
+            None => named(code),
+        };
+        if let Some(named) = key {
             let modifiers = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
             match named {
                 Named::Byte(byte) => {
@@ -295,8 +323,10 @@ impl Keymap {
                 Named::Cursor(letter) | Named::Function(letter) => {
                     out.push(ESC);
                     if modifiers == 1 {
+                        let application = self.application && !cfg!(feature = "break-cursor-mode");
                         out.push(match named {
                             Named::Function(_) => b'O',
+                            _ if application => b'O',
                             _ => b'[',
                         });
                     } else {
@@ -325,11 +355,11 @@ impl Keymap {
         let Some(place) = layout::place(code) else {
             return out;
         };
+        // Ctrl and Alt take the key by its `us` character, whatever the layout.
         let (plain, shifted) = match self.layout {
-            Layout::Us => layout::US[place],
-            Layout::Ru => layout::RU[place],
+            Layout::Ru if !alt && !ctrl => layout::RU[place],
+            _ => layout::US[place],
         };
-        // Ctrl takes the key by its `us` character, whatever the layout.
         let byte = if ctrl {
             control(layout::US[place].0)
         } else {
