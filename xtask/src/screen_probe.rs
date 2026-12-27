@@ -523,7 +523,11 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.types("vi /tmp/v\n")?;
         boot.listen(Duration::from_secs(5));
         boot.types("iabc\ndef")?;
-        for key in ["esc", "up", "x", "down", "left", "x"] {
+        // `vi` takes ESC alone only when nothing follows it for 50 ms: with `up` sooner it
+        // drops both as an unknown sequence and stays in insert mode.
+        boot.press("esc")?;
+        boot.listen(Duration::from_secs(1));
+        for key in ["up", "x", "down", "left", "x"] {
             boot.press(key)?;
         }
         boot.listen(Duration::from_secs(2));
@@ -618,6 +622,16 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
     }
     let lines = boot.run.text();
     boot.run.stop();
+    if driven.is_err() {
+        // What the serial port said, without the periodic reports.
+        let said: Vec<&String> = lines
+            .iter()
+            .filter(|l| !l.contains(" budget serve: ") && !l.starts_with("screen: cpu "))
+            .collect();
+        for line in &said[said.len().saturating_sub(40)..] {
+            println!("screen-probe shell: serial: {line}");
+        }
+    }
     for line in lines
         .iter()
         .filter(|l| l.contains("lines-done") || l.starts_with("screen: cpu "))
@@ -627,25 +641,44 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
     driven
 }
 
-/// One boot for the measure of the picture's cost: the seconds 10000 lines take on the
-/// screen's shell, and the seconds 5000 lines take on the serial shell while the screen's one
-/// writes without end.
-fn shell_times(screen: &'static [&'static str]) -> Result<(f64, f64), String> {
+/// The two sides of the measure of the picture's cost: the service as it is, and one that
+/// reads its shell's terminal and drops the bytes.
+const WAYS: [(&str, &[&str]); 2] = [("picture", &[]), ("no screen", &["probe-discard"])];
+
+/// The kernel and the boot image of side `way`, kept from `slow_build` to `slowdown`.
+fn slow_files(way: usize) -> (PathBuf, PathBuf) {
+    let dir = target_dir().join("screen-probe");
+    (
+        dir.join(format!("slow-{way}.kernel")),
+        dir.join(format!("slow-{way}.img")),
+    )
+}
+
+/// Builds both sides of the measure, so that `slowdown` compiles nothing.
+fn slow_build() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let programs = shell_screen_programs(screen);
-    let kernel = probe_kernel(programs)?;
-    let image = build_boot_image(SHELL_IMAGE, programs, BOOT_PROFILE)?;
-    let mut boot = Boot::launch(
-        "slow",
-        &kernel.image,
-        &image,
-        Node::Whole,
-        4,
-        qemu::KEYBOARD,
-    )?;
+    for (way, (_, features)) in WAYS.iter().enumerate() {
+        let programs = shell_screen_programs(features);
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(SHELL_IMAGE, programs, BOOT_PROFILE)?;
+        let (to_kernel, to_image) = slow_files(way);
+        std::fs::create_dir_all(target_dir().join("screen-probe")).map_err(|e| e.to_string())?;
+        for (from, to) in [(&kernel.image, to_kernel), (&image, to_image)] {
+            std::fs::copy(from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// One boot for the measure of the picture's cost: the seconds 10000 lines take on the
+/// screen's shell, and the seconds 5000 lines take on the serial shell while the screen's one
+/// writes without end.
+fn shell_times(way: usize) -> Result<(f64, f64), String> {
+    let (kernel, image) = slow_files(way);
+    let mut boot = Boot::launch("slow", &kernel, &image, Node::Whole, 4, qemu::KEYBOARD)?;
     let driven = (|| {
         let long = Duration::from_secs(600);
         boot.run.expect("# ", BOOT_TIMEOUT)?;
@@ -681,9 +714,9 @@ fn shell_times(screen: &'static [&'static str]) -> Result<(f64, f64), String> {
     driven
 }
 
-/// The picture against a reader with no screen, three runs each way in turn.
+/// The picture against a reader with no screen, five runs each way in turn, on the images of
+/// `slow_build`.
 fn slowdown() -> Result<(), String> {
-    const WAYS: [(&str, &[&str]); 2] = [("picture", &[]), ("no screen", &["probe-discard"])];
     const ROUNDS: usize = 5;
     let load = || {
         std::process::Command::new("uptime")
@@ -696,8 +729,8 @@ fn slowdown() -> Result<(), String> {
     for round in 0..ROUNDS {
         for turn in 0..WAYS.len() {
             let way = (round + turn) % WAYS.len();
-            let (name, features) = WAYS[way];
-            let (screen, serial) = shell_times(features)?;
+            let (name, _) = WAYS[way];
+            let (screen, serial) = shell_times(way)?;
             times[way][0].push(screen);
             times[way][1].push(serial);
             println!(
@@ -734,7 +767,7 @@ fn caught(name: &str, want: &str, result: Result<(), String>) -> Result<(), Stri
     }
 }
 
-/// `cargo xtask screen-probe [break | pi5 | shell [break | costs | slow]]`; `pi5`, `shell costs` and
+/// `cargo xtask screen-probe [break | pi5 | shell [break | costs | slow [build | run]]]`; `pi5`, `shell costs` and
 /// `shell slow` are not part of the full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     const DIFFERS: &str = "the screen differs from the log";
@@ -749,7 +782,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             );
             return Ok(());
         }
-        [mode, slow] if mode == "shell" && slow == "slow" => return slowdown(),
+        [mode, slow] if mode == "shell" && slow == "slow" => {
+            slow_build()?;
+            return slowdown();
+        }
+        [mode, slow, part] if mode == "shell" && slow == "slow" && part == "build" => {
+            return slow_build();
+        }
+        [mode, slow, part] if mode == "shell" && slow == "slow" && part == "run" => {
+            return slowdown();
+        }
         [mode, costs] if mode == "shell" && costs == "costs" => {
             return shell_on_screen(&["probe-cpu"], true);
         }

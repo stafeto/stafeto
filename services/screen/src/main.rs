@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The console on the screen (stafeto#1620, step 3): it draws the kernel log into the frame
-//! buffer the firmware left, and takes no input.
+//! The console on the screen (stafeto#1620): it draws the kernel log into the frame buffer the
+//! firmware left. With `shell` in its record (the table of `screen-probe shell` alone) it also
+//! writes the keys of the input service into a terminal of its own and draws what that
+//! terminal says.
 //!
 //! The log is read by looking: the boot log of the kernel, then the rings of the CPUs with a
 //! cursor of its own for each, so nothing is taken from the driver of the serial console.
@@ -156,9 +158,10 @@ struct Picture {
     _view: Handle<Channel>,
     /// The terminal and the keys, for a record that says `shell`.
     shell: Option<Shell>,
-    /// The shell's side starts once the log is on the screen, or after `CATCH_UP` steps under a
-    /// log that never runs out.
+    /// The shell's side starts once the log is on the screen, or after `CATCH_UP` intakes under
+    /// a log that never runs out, and goes on from then.
     steps: u32,
+    started: bool,
     channel: core::mem::ManuallyDrop<Handle<Channel>>,
 }
 
@@ -174,8 +177,9 @@ impl Picture {
         let takes = self.pace.takes(began);
         self.steps = self.steps.saturating_add(u32::from(takes));
         let mut more = false;
+        self.started |= caught_up || self.steps > CATCH_UP;
         if let Some(shell) = &mut self.shell
-            && (caught_up || self.steps > CATCH_UP)
+            && self.started
         {
             shell.start(&self.channel, now());
             if label != shell::TTY_LABEL {
@@ -397,6 +401,7 @@ fn picture(
             .then(|| Shell::new(Handle::borrowed(s.parent.raw()), level, cols, rows)),
         channel: Handle::borrowed(channel.raw()),
         steps: 0,
+        started: false,
     })
 }
 

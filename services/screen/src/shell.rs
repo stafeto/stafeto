@@ -273,7 +273,14 @@ impl Shell {
                     self.typed.copy_within(n.min(self.held)..self.held, 0);
                     self.held -= n.min(self.held);
                 }
-                Written::Full => self.held = 0,
+                Written::Full => {
+                    // The last key once more alone: a Ctrl-C behind keys the queue has no
+                    // room for still acts.
+                    if self.held > 1 {
+                        let _ = write(master, &self.typed[self.held - 1..self.held]);
+                    }
+                    self.held = 0;
+                }
                 Written::Gone => lost = true,
             }
         }
