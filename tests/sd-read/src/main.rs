@@ -120,8 +120,9 @@ impl Probe<'_> {
         }
     }
 
-    /// A session, INFO, and the shared buffer when there is a disk.
-    fn open(&mut self) -> Result<Info, Fail> {
+    /// A session, INFO, and the shared buffer when there is a disk. None when the driver has
+    /// no disk to give: INFO is refused, or counts no sector.
+    fn open(&mut self) -> Result<Option<Info>, Fail> {
         self.service = None;
         for _ in 0..TRIES {
             if let Ok(service) = rt::service::connect(self.parent, "datadisk") {
@@ -133,9 +134,14 @@ impl Probe<'_> {
         let mut buffer = [0; MESSAGE_MAX];
         let reply = sys::send(self.service()?, &Method::Info.header().bytes())
             .map_err(|_| "INFO was not answered")?;
-        let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
+        let bytes = reply.bytes(&mut buffer);
+        // A status other than 0: the driver refuses.
+        if bytes.get(..4) != Some(&[0; 4]) {
+            return Ok(None);
+        }
+        let info = Info::read(bytes).map_err(|_| "INFO reply")?;
         if info.sectors == 0 {
-            return Ok(info);
+            return Ok(None);
         }
         if self.object.is_none() {
             let object = sys::mem_create(u64::from(BUFFER_SIZE)).map_err(|_| "mem_create")?;
@@ -163,7 +169,7 @@ impl Probe<'_> {
         if reply.bytes(&mut buffer).get(..4) != Some(&[0; 4]) {
             return Err("BUFFER refused");
         }
-        Ok(info)
+        Ok(Some(info))
     }
 
     fn start(&self, method: Method, cell: u32, count: u32, sector: u64) -> Result<u64, Status> {
@@ -221,7 +227,7 @@ impl Probe<'_> {
         }
         rt::println!("sd-read: ended the driver with reads not yet taken");
         self.pause();
-        if self.open()?.sectors == 0 {
+        if self.open()?.is_none() {
             return Err("no disk after the restart");
         }
         Ok(())
@@ -258,11 +264,10 @@ impl Probe<'_> {
     }
 
     fn run(&mut self) -> Result<(), Fail> {
-        let info = self.open()?;
-        if info.sectors == 0 {
+        let Some(info) = self.open()? else {
             rt::println!("sd-read: no disk, nothing to read");
             return Ok(());
-        }
+        };
         if info.read_only() {
             let write = self.start(Method::Write, 0, 1, 0);
             if write != Err(code(proto_blk::READ_ONLY)) {

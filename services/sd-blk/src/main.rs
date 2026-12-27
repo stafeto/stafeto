@@ -333,10 +333,16 @@ fn main(_: u64) -> u64 {
             if info.signal_18 { "1.8 V" } else { "3.3 V" },
             if info.address_64 { "64-bit" } else { "32-bit" }
         );
-        window = find_window(&mut sd, &sd_blk::wanted(own));
+        // The reading build tells what the card holds too, and serves the whole of it.
+        let found = find_window(&mut sd, &sd_blk::wanted(own));
         exit_if_stuck(&sd);
+        #[cfg(not(feature = "read-only"))]
+        {
+            window = found;
+        }
         #[cfg(feature = "read-only")]
         {
+            let _ = found;
             window = Some(Extent::whole_for_reading(info.sectors));
             rt::println!("sd-blk: this build only reads: it serves the whole card for reading");
         }

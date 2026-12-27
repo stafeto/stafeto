@@ -79,6 +79,12 @@ The controller drives input 6 of the RP1. `rp1` sets the path up before its READ
 
 **Restarts.** init starts `netd` and `rp1` again when they end (`Restart::Always`). The new `netd` waits for the READY of `rp1` again and brings the controller up from reset. `rp1` stays alive after its run; a restart that finds the controller receiving or sending leaves the PHY and the management port alone and only looks at the interrupt's path. A run of `rp1` that stops early ends with a code the record takes as final. `--gem-cycle` ends `netd` 6 s after its start with frames arriving, `--gem-cycle-rp1` ends `rp1` every 7 s, `--gem-cycle-both` ends `netd` as the first and `rp1` when it sees the controller stop. These ends are not counted toward a broken record.
 
+## The reading build of the SD card driver
+
+`cargo xtask pi5 --sd-read` builds the board's shell with the SD card driver (`services/sd-blk`) built so that it cannot write the card (the feature `read-only`: the library has no write command and the driver answers a WRITE with READ_ONLY) and a reader (`tests/sd-read`). The driver serves the whole card for reading and leaves the card's power alone. The reader reads the first 64 MiB, ends the driver twice with reads in flight, and prints the SHA-256 of each 4 MiB; it prints no byte of a sector. `cargo xtask sd-read-probe` runs the same image on QEMU and compares the checksums with the card file, and `sd-read-breaks` shows that a read one sector off is caught.
+
+Each line `sd-read: 8192 sectors from S: sha256 HEX` is compared in the board's own system with `sudo dd if=/dev/mmcblk0 bs=512 skip=S count=8192 iflag=direct | sha256sum`. The first ranges hold the boot partition, which that system writes to (the files of the tryboot among them), so a range there may differ for that reason; take the sums with the card left as the board left it, and look at the ranges past the boot partition first.
+
 ## The image of the release
 
 The release holds `stafeto-VERSION-pi5.tar.xz` (docs/release.md): the kernel, the boot image with the package files signed by the release key, `stafeto-cmdline.txt`, `tryboot.txt`, the description (`tools/pi5/README.md`), the notices of the Ethernet driver and of the RP1 service and `LICENSES/`. `release-build` builds its files and `release-pack` packs them; `cargo xtask dist` makes it in `target/dist` with the development key. `cargo xtask pi5 --release-image [--out DIR]` writes the same files without `LICENSES/` as the directory `stafeto-VERSION-pi5` (default `target/pi5-release`), to try on a card.
