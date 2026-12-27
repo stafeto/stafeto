@@ -217,6 +217,9 @@ break-budget-forgive-loan = ["kcore/break-budget-forgive-loan"]
 break-budget-forgive-debt = ["kcore/break-budget-forgive-debt"]
 break-budget-no-queue-lift = []
 break-stint-visit = ["kcore/break-stint-visit"]
+# The time a yield spends in the kernel is counted as the program's own: the
+# test of the split of the CPU time must catch it (xtask stint-visit-break).
+break-yield-split = []
 break-budget-overrun-silent = ["kcore/break-budget-overrun-silent"]
 break-budget-blocked-no-event = ["kcore/break-budget-blocked-no-event"]
 break-requeue-no-holder-lift = []

@@ -2786,6 +2786,10 @@ enum Variant {
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
     StintVisitBreak,
+    /// A yield whose time in the kernel counts as the program's own
+    /// (`break-yield-split`): the test init's test of the split of the CPU
+    /// time must catch it (`budget-breaks`).
+    YieldSplitBreak,
     /// An unbind that leaves the thread at the level its budget gave it
     /// (`break-budget-unbind-keeps`): the kernel tests of the unbind must
     /// catch it.
@@ -2898,7 +2902,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 242] = [
+    const ALL: [Variant; 243] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3105,6 +3109,7 @@ impl Variant {
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
+        Variant::YieldSplitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
         Variant::ReplyReceiveCopyTest,
@@ -3327,6 +3332,7 @@ impl Variant {
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
+            Variant::YieldSplitBreak => Some("break-yield-split"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
             Variant::ReplyReceiveCopyTest => Some("ktest,break-reply-receive-copy"),
@@ -3567,6 +3573,7 @@ impl Variant {
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
+            Variant::YieldSplitBreak => "stafeto-yield-split-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",
             Variant::ReplyReceiveCopyTest => "stafeto-ktest-reply-receive-copy",
@@ -4509,9 +4516,9 @@ fn main() {
         Some("service-budget") => service_budget::run(&args[1..]),
         Some("budget-breaks") => budget_hog::breaks(),
         Some("lent-breaks") => budget_hog::lent_breaks(),
-        Some("stint-visit-break") => {
-            budget_hog::stint_visit_host_break().and_then(|()| budget_hog::stint_visit_break())
-        }
+        Some("stint-visit-break") => budget_hog::stint_visit_host_break()
+            .and_then(|()| budget_hog::stint_visit_break())
+            .and_then(|()| budget_hog::yield_split_break()),
         Some("budget-break-unbound") => budget_hog::unbound_break(),
         Some("budget-journal") => budget_journal::run(&args[1..]),
         Some("never-policy") => match args.get(1).map(String::as_str) {

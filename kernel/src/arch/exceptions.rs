@@ -121,6 +121,10 @@ extern "C" fn handle_user_exception(regs: *mut UserRegs, index: u64) -> ! {
                 #[cfg(feature = "break-detail-sys-out")]
                 let id = thread::index(thread);
                 crate::syscall::dispatch(thread, number);
+                #[cfg(feature = "break-yield-split")]
+                if u64::from(number) == abi::Call::Yield as u64 {
+                    thread::count_as_user(thread, crate::arch::timer::now() - now);
+                }
                 #[cfg(feature = "break-detail-sys-out")]
                 crate::stamps::detail(
                     crate::arch::timer::now_unordered(),
