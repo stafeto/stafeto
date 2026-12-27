@@ -457,6 +457,7 @@ fn main(_: u64) -> u64 {
     let mut disk = Disk {
         nvme: controller,
         refused,
+        id: found.serial,
         cells: Cells::new(sectors, FLAG_FLUSH),
         ops: LongOps::new(),
         info: Info {
@@ -514,6 +515,8 @@ struct Disk {
     nvme: Nvme<Hw>,
     /// The controller is not the volume the record names: every operation is refused.
     refused: bool,
+    /// The serial number of the controller, which ID answers.
+    id: [u8; proto_blk::ID_LEN],
     cells: Cells,
     ops: LongOps<OPERATIONS>,
     info: Info,
@@ -894,6 +897,20 @@ impl Disk {
         long_answer(r, long::Reply::Cancelled)
     }
 
+    fn id(&self, r: &mut Request<'_>) -> Answer {
+        if r.body().finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        let w = r.reply();
+        if w.u32(Status::Ok.code())
+            .and_then(|()| w.bytes(&self.id))
+            .is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
     fn info(&self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
@@ -933,6 +950,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
     Method::Crash.number(),
 ];
 #[cfg(not(feature = "crash"))]
@@ -944,6 +962,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
 ];
 
 /// CRASH: a load from page 0 ends the service with a fault while the controller still has its
@@ -977,6 +996,7 @@ impl Service<0> for Disk {
         }
         match Method::from_number(r.method()) {
             Some(Method::Info) => self.info(r),
+            Some(Method::Id) => self.id(r),
             Some(Method::Read) => self.io(s, r, Kind::Read),
             Some(Method::Write) => self.io(s, r, Kind::Write),
             Some(Method::Flush) => self.flush(s, r),

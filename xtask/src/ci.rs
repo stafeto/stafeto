@@ -663,6 +663,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("nvme-persist stop-handlers breaks", 54),
     ("store-crash", 358),
     ("data-probe", 38),
+    ("data-probe reconnect", 60),
+    ("data-probe reconnect breaks", 60),
     ("data-crash", 115),
     ("init-wait", 51),
     ("late-connect", 15),
