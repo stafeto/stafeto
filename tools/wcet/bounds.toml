@@ -377,11 +377,11 @@ why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (proc
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
-key = "2b104febe3f98eb3af76887bc634d6b9"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:815 core/src/option.rs:1228 kernel/src/process/maps.rs:814 kernel/src/syscall/info.rs:395 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0xa;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0x37;guard:tbnz:0xb"
+key = "538bd2a9329273e16d29a1ca849b11b5"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:819 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2897 kernel/src/process/maps.rs:1034 core/src/option.rs:662 kernel/src/process/maps.rs:1034 kernel/src/syscall/info.rs:395 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:cmn:0x1;guard:cmp:0x1a;guard:cmp:0xa;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0x37;guard:tbnz:0xb;init:add:5"
 basis = "MAX_MAPPINGS"
 bound = 128
-why = "INFO_LOG with LOG_PEEK_SEEN counts device windows across every mapping of the caller."
+why = "INFO_LOG with LOG_PEEK_SEEN looks for a device window among all the mappings of the caller."
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -721,8 +721,8 @@ why = "a wait, under OBJ, while another CPU ends a copy of at most 960 bytes of 
 
 [[loop]]
 function = "kernel::channel::message::lift_servers"
-key = "7965fd9612031a9c67a5b1246225e690"
-review = "kernel/src/channel/message.rs:1185 | add:0x1;add:0x1;add:0x318;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;sub:0x2;sub:0x2;tbnz:0x0;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
+key = "521c5f6c282fdc98abd9e400abaf32fa"
+review = "kernel/src/channel/message.rs:1273 | add:0x1;add:0x1;add:0x318;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;sub:0x2;sub:0x2;tbnz:0x0;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
 basis = "LIFT_DEPTH"
 bound = 8
 why = "one walk over at most LIFT_DEPTH = 8 threads of a chain (spec 6.6), each the server of a request or the holder of the channel a sender waits in: called from requeue, and from send when a request queues"
@@ -2055,8 +2055,8 @@ obj = "yes"
 
 [[open]]
 function = "kernel::syscall::devices::irq_bind"
-key = "91c8617473275d28ef11f72be6ee986f"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:1003 core/src/option.rs:1228 kernel/src/process/maps.rs:1002 kernel/src/syscall/devices.rs:164 kernel/src/syscall/devices.rs:96 kernel/src/syscall/mod.rs:339 kernel/src/syscall/devices.rs:92 | add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x3f;guard:cmp:0xa;guard:cmp:0xff;guard:cmp:16;guard:tbz:0xb"
+key = "9d24d6f058a51626f89cf7fffbf80ecb"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:819 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2897 kernel/src/process/maps.rs:1034 core/src/option.rs:662 kernel/src/process/maps.rs:1034 kernel/src/syscall/devices.rs:164 kernel/src/syscall/devices.rs:96 kernel/src/syscall/mod.rs:341 kernel/src/syscall/devices.rs:92 | add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1f;guard:cmp:0x3f;guard:cmp:0xa;guard:cmp:0xff;guard:cmp:16;guard:tbz:0xb;init:add:5"
 source = "kernel/src/syscall/devices.rs:92"
 path = "IrqBind (21)"
 obj = "yes"

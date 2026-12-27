@@ -161,7 +161,7 @@ fn irq_bind_log(thread: NonNull<Thread>, a: &Args, cpu: u32) -> Result<Values, E
     }
     check_cpu(cpu)?;
     lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
-    if process::device_windows(caller(thread)) == 0 {
+    if !process::has_device_window(caller(thread)) {
         return Err(Error::AccessDenied);
     }
     let (c, label) = notify_channel(thread, a[2])?;
