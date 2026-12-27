@@ -565,7 +565,7 @@ pub fn screen_programs() -> &'static [ImageProgram] {
             INIT_STACK_SIZE,
             &["table-pi5", "pi5-screen"],
         );
-        programs.push(("screen", "screen", SVC_STACK_SIZE, &[]));
+        programs.push(("screen", "screen", SCREEN_STACK_SIZE, &[]));
         programs
     })
 }

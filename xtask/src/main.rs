@@ -289,6 +289,10 @@ const RAMFS_PROBE_STACK_SIZE: u32 = 32 * 1024;
 const POSIX_STACK_SIZE: u32 = 64 * 1024;
 /// The stack of a test service (tests/svc), which init's loader maps.
 const SVC_STACK_SIZE: u32 = 16 * 1024;
+
+/// The stack of the screen service: its frames of start, step and write to the terminal take
+/// 16 KiB between them.
+const SCREEN_STACK_SIZE: u32 = 32 * 1024;
 /// The stack of the RAM file service: its start reads the table of the boot
 /// image (services/ramfs/src/tree.rs) on top of the start data, and its
 /// loop holds the table of its sessions.

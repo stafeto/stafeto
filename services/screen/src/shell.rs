@@ -9,7 +9,7 @@
 //! The master is read only when nothing waits for the picture, so a program that writes to the
 //! terminal goes at the pace of the screen. Every call here ends at once: a read with nothing to
 //! give is a long operation the terminal service tells of, and a write it has no room for is
-//! taken back and tried again at the next step.
+//! taken back and its bytes are dropped.
 
 use abi::{MESSAGE_MAX, Rights};
 use core::mem::ManuallyDrop;
@@ -34,6 +34,10 @@ const READS: usize = 16;
 /// The pause between two requests for a missing service.
 const RETRY_NS: u64 = 1_000_000_000;
 
+/// The bytes of answers to the program's questions that wait for the terminal: a room apart
+/// from the typed keys', so that questions never keep a key out.
+const ANSWERS: usize = 64;
+
 /// The events of one READ of the focus.
 const EVENTS: u32 = 64;
 
@@ -57,7 +61,8 @@ pub struct Shell {
     keys: Keymap,
     typed: [u8; TYPED],
     held: usize,
-    answered: bool,
+    answers: [u8; ANSWERS],
+    asked: usize,
     /// The earliest time of the next request for a missing service.
     next: u64,
     /// The terminal has said something: the log stays off the screen from here on.
@@ -110,7 +115,8 @@ impl Shell {
             keys: Keymap::new(),
             typed: [0; TYPED],
             held: 0,
-            answered: false,
+            answers: [0; ANSWERS],
+            asked: 0,
             next: 0,
             spoke: false,
         }
@@ -232,17 +238,17 @@ impl Shell {
     }
 
     /// An answer of the terminal to a question the program on it asked: it goes to the
-    /// program as typed bytes. A question in the log has nobody to answer.
+    /// program as typed bytes. One that does not fit is dropped, and so is an answer to a
+    /// question in the log, which has nobody to hear it.
     pub fn answer(&mut self, bytes: &[u8]) {
         if self.spoke {
-            push(&mut self.typed, &mut self.held, bytes);
-            self.answered = true;
+            push(&mut self.answers, &mut self.asked, bytes);
         }
     }
 
     /// Whether an answer waits to be written, which the next step does at once.
     pub fn answering(&self) -> bool {
-        self.answered
+        self.asked > 0
     }
 
     /// The time of the next repeat of a held key.
@@ -250,49 +256,33 @@ impl Shell {
         self.keys.next_repeat()
     }
 
-    /// Gives the terminal what was typed, as far as it has room.
+    /// Gives the terminal the keys typed, then the answers. What it takes none of is dropped:
+    /// its input queue is full of bytes nobody reads, and only the first byte offered to a
+    /// full queue may still act (Ctrl-C), so the next key has to be the first.
     pub fn write_typed(&mut self) {
-        self.answered = false;
         let Some(master) = &self.master else {
             return;
         };
         let mut lost = false;
-        if self.held == 0 {
-            return;
-        }
-        let mut w = Writer::new();
-        let request = Write {
-            key: None,
-            terminal: master.description,
-            blocked: 0,
-            bytes: &self.typed[..self.held],
-        };
-        let mut buffer = [0; MESSAGE_MAX];
-        if request.write_side(&mut w, true).is_err() {
-            return;
-        }
-        let Ok(reply) = call(&master.session, w.as_bytes(), None, &mut buffer) else {
-            self.drop_master();
-            return;
-        };
-        match long::Reply::read(reply) {
-            Ok(long::Reply::Ready(count)) => {
-                let n = count.try_into().map_or(0, u32::from_le_bytes) as usize;
-                self.typed.copy_within(n.min(self.held)..self.held, 0);
-                self.held -= n.min(self.held);
-            }
-            Ok(long::Reply::Wait(key)) => {
-                let mut w = Writer::new();
-                let cancel = Cancel {
-                    key,
-                    terminal: master.description,
-                };
-                if cancel.write(Method::MasterWriteCancel, &mut w).is_ok() {
-                    let _ = call(&master.session, w.as_bytes(), None, &mut buffer);
+        if self.held > 0 {
+            match write(master, &self.typed[..self.held]) {
+                Written::Some(n) => {
+                    self.typed.copy_within(n.min(self.held)..self.held, 0);
+                    self.held -= n.min(self.held);
                 }
+                Written::Full => self.held = 0,
+                Written::Gone => lost = true,
             }
-            Ok(_) => {}
-            Err(status) => lost = gone(status),
+        }
+        if !lost && self.held == 0 && self.asked > 0 {
+            match write(master, &self.answers[..self.asked]) {
+                Written::Some(n) => {
+                    self.answers.copy_within(n.min(self.asked)..self.asked, 0);
+                    self.asked -= n.min(self.asked);
+                }
+                Written::Full => self.asked = 0,
+                Written::Gone => lost = true,
+            }
         }
         if lost {
             self.drop_master();
@@ -305,6 +295,7 @@ impl Shell {
         rt::println!("screen: the terminal is gone");
         self.master = None;
         self.held = 0;
+        self.asked = 0;
         // With no terminal the log comes back to the screen.
         self.spoke = false;
     }
@@ -375,13 +366,59 @@ impl Shell {
     }
 }
 
+/// What the terminal did with bytes offered to it.
+enum Written {
+    Some(usize),
+    /// It took none.
+    Full,
+    /// The master is no more.
+    Gone,
+}
+
+fn write(master: &Master, bytes: &[u8]) -> Written {
+    let mut w = Writer::new();
+    let request = Write {
+        key: None,
+        terminal: master.description,
+        blocked: 0,
+        bytes,
+    };
+    let mut buffer = [0; MESSAGE_MAX];
+    if request.write_side(&mut w, true).is_err() {
+        return Written::Full;
+    }
+    let Ok(reply) = call(&master.session, w.as_bytes(), None, &mut buffer) else {
+        return Written::Gone;
+    };
+    match long::Reply::read(reply) {
+        Ok(long::Reply::Ready(count)) => {
+            Written::Some(count.try_into().map_or(0, u32::from_le_bytes) as usize)
+        }
+        // No room: the wait is taken back.
+        Ok(long::Reply::Wait(key)) => {
+            let mut w = Writer::new();
+            let cancel = Cancel {
+                key,
+                terminal: master.description,
+            };
+            if cancel.write(Method::MasterWriteCancel, &mut w).is_ok() {
+                let _ = call(&master.session, w.as_bytes(), None, &mut buffer);
+            }
+            Written::Full
+        }
+        Ok(_) => Written::Full,
+        Err(status) if gone(status) => Written::Gone,
+        Err(_) => Written::Full,
+    }
+}
+
 /// Whether a status says that the description is no more. IO_ERROR is the master whose other
 /// side no shell has open, which passes.
 fn gone(status: Status) -> bool {
     status.code() == proto_tty::BAD_DESCRIPTION
 }
 
-fn push(typed: &mut [u8; TYPED], held: &mut usize, bytes: &[u8]) {
+fn push(typed: &mut [u8], held: &mut usize, bytes: &[u8]) {
     // A key that does not fit whole is left out.
     if let Some(room) = typed.get_mut(*held..*held + bytes.len()) {
         room.copy_from_slice(bytes);

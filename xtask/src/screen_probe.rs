@@ -29,7 +29,7 @@ fn with(
         ("init", "init", INIT_STACK_SIZE, init),
         ("uart", "uart", UART_STACK_SIZE, &[]),
     ];
-    list.push(("screen", "screen", SVC_STACK_SIZE, screen));
+    list.push(("screen", "screen", SCREEN_STACK_SIZE, screen));
     if flood {
         list.push(("console-flood", "console-flood", SVC_STACK_SIZE, &[]));
     }
@@ -409,7 +409,7 @@ fn shell_screen_programs(screen: &'static [&'static str]) -> &'static [ImageProg
         INIT_STACK_SIZE,
         &["table-screen", "screen-shell"],
     );
-    list.push(("screen", "screen", SVC_STACK_SIZE, screen));
+    list.push(("screen", "screen", SCREEN_STACK_SIZE, screen));
     list.push((
         "virtio-input",
         "virtio-input",
@@ -545,6 +545,14 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.listen(Duration::from_secs(3));
         boot.types("n=0;while read l;do n=$((n+1));done </tmp/long;echo long-$n >/dev/console\n")?;
         boot.run.expect("long-99", step)?;
+        // A program that asks where the cursor is, over and over, and reads no answer leaves
+        // Ctrl-C its way to the terminal.
+        boot.types("i=0;while [ $i -lt 1000 ];do printf '\\033[6n';i=$((i+1));done;sleep 100\n")?;
+        boot.listen(Duration::from_secs(20));
+        boot.press("ctrl-c")?;
+        boot.listen(Duration::from_secs(2));
+        boot.types("echo free-$((1+1)) >/dev/console\n")?;
+        boot.run.expect("free-2", step)?;
         // The shell of the screen comes back after it ends.
         boot.types("exit\n")?;
         boot.listen(Duration::from_secs(8));
