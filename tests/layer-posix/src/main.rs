@@ -38,15 +38,21 @@ pub extern "C" fn lp_walk_wait_ends(how: i32) -> u32 {
 /// the timer of the recheck: 1 and the two values written, or 0 when there is none.
 ///
 /// # Safety
-/// `ticket` and `ms` point to a `u64` each.
+/// `ticket`, `armed` and `fired` point to a `u64` each.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_timer_end(index: u32, ticket: *mut u64, ms: *mut u64) -> i32 {
+pub unsafe extern "C" fn lp_timer_end(
+    index: u32,
+    ticket: *mut u64,
+    armed: *mut u64,
+    fired: *mut u64,
+) -> i32 {
     match posix_abi::layer::timer_end(index as usize) {
-        Some((t, m)) => {
+        Some((t, a, f)) => {
             // SAFETY: the caller's pointers.
             unsafe {
                 *ticket = t;
-                *ms = m;
+                *armed = a;
+                *fired = f;
             }
             1
         }

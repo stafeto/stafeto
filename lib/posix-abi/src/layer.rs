@@ -705,19 +705,22 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
 /// the probes read these counts: every wait that the service held ends by its notification.
 static WAIT_ENDS: [[AtomicU32; 2]; 4] = [const { [const { AtomicU32::new(0) }; 2] }; 4];
 
-/// The ticket and the time (ms of the clock of the system) of the first `TIMER_RING` copy waits that
-/// ended by the timer of the recheck, for the probe that judges them against the service's telling.
+/// The ticket, the deadline of the timer and the time the waiter took its expiry (ms of the clock of
+/// the system) of the first `TIMER_RING` copy waits that ended by the timer of the recheck, for the
+/// probe that judges them against the service's telling.
 const TIMER_RING: usize = 8;
-static TIMER_ENDS: [[AtomicU64; 2]; TIMER_RING] =
-    [const { [const { AtomicU64::new(0) }; 2] }; TIMER_RING];
+static TIMER_ENDS: [[AtomicU64; 3]; TIMER_RING] =
+    [const { [const { AtomicU64::new(0) }; 3] }; TIMER_RING];
 static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
 
-/// The ticket and the time in milliseconds of the `index`th copy wait that ended by the timer.
-pub fn timer_end(index: usize) -> Option<(u64, u64)> {
+/// The ticket, the deadline and the time of the expiry's receipt in milliseconds of the `index`th
+/// copy wait that ended by the timer.
+pub fn timer_end(index: usize) -> Option<(u64, u64, u64)> {
     (index < TIMER_RING && index < TIMER_COUNT.load(Ordering::Acquire) as usize).then(|| {
         (
             TIMER_ENDS[index][0].load(Ordering::Relaxed),
             TIMER_ENDS[index][1].load(Ordering::Relaxed),
+            TIMER_ENDS[index][2].load(Ordering::Relaxed),
         )
     })
 }
@@ -837,7 +840,8 @@ pub(crate) fn wait_on(
     let mut armed = false;
     // The last wake of a held wait: the notification (0) or the timer of the recheck (1).
     let mut last_wake: Option<usize> = None;
-    // The time the last timer wake came (`timer_end`).
+    // The deadline of the last timer wake and the time the waiter took it (`timer_end`).
+    let mut timer_armed_ms = 0u64;
     let mut timer_fired_ms = 0u64;
     let mut handled = block.handled.load(Ordering::SeqCst);
     loop {
@@ -899,7 +903,8 @@ pub(crate) fn wait_on(
                         let at = TIMER_COUNT.load(Ordering::Relaxed) as usize;
                         if at < TIMER_RING {
                             TIMER_ENDS[at][0].store(ticket, Ordering::Relaxed);
-                            TIMER_ENDS[at][1].store(timer_fired_ms, Ordering::Relaxed);
+                            TIMER_ENDS[at][1].store(timer_armed_ms, Ordering::Relaxed);
+                            TIMER_ENDS[at][2].store(timer_fired_ms, Ordering::Relaxed);
                             TIMER_COUNT.store(at as u32 + 1, Ordering::Release);
                         }
                     }
@@ -944,11 +949,9 @@ pub(crate) fn wait_on(
                 block.timer.load(Ordering::Relaxed),
             ));
             RECHECK_WAITS.fetch_add(1, Ordering::Relaxed);
+            let deadline = crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS);
             if !cfg!(feature = "break-posix-wait-no-recheck") {
-                let _ = rt::sys::timer_set(
-                    &timer,
-                    crate::threads::sleep::now_ns().saturating_add(WAIT_RECHECK_NS),
-                );
+                let _ = rt::sys::timer_set(&timer, deadline);
                 RECHECK_ARMED.fetch_add(1, Ordering::Relaxed);
             }
             let got = crate::fast::receive(&channel);
@@ -960,6 +963,7 @@ pub(crate) fn wait_on(
                     ..
                 }) => {
                     last_wake = Some(1);
+                    timer_armed_ms = deadline / 1_000_000;
                     timer_fired_ms = rt::time::ticks_to_ns(rt::time::now()) / 1_000_000;
                     break 'notified;
                 }
