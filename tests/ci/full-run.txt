@@ -74,6 +74,8 @@ tail step: pi5-dialog
 tail step: pi5-dialog-break
 tail step: pi5-fb
 tail step: pi5-fb break
+tail step: screen-probe
+tail step: screen-probe break
 tail step: posix-so tls-break
 tail step: posix-so tls-mark
 tail step: trace plugin

@@ -164,7 +164,7 @@ const QEMU_BUFFER: u64 = 0x1000_0000;
 
 /// `blob` with `/chosen/framebuffer@10000000` of the picture `layout`, as the firmware of the
 /// board describes its buffer.
-fn with_framebuffer(blob: &[u8], layout: &Layout) -> Result<Vec<u8>, String> {
+pub(crate) fn with_framebuffer(blob: &[u8], layout: &Layout) -> Result<Vec<u8>, String> {
     let fdt = Fdt::new(blob).map_err(|e| format!("pi5-fb: QEMU's tree: {e:?}"))?;
     let size = u64::from(layout.stride()) * u64::from(layout.height());
     let node = |b: Builder| {
@@ -216,6 +216,11 @@ fn expected(layout: &Layout) -> Result<Vec<u8>, String> {
     if !fb_probe::paint(layout, &mut buf, &mut cells) {
         return Err("pi5-fb: the picture was not drawn on the host".into());
     }
+    Ok(rgb_of(layout, &buf))
+}
+
+/// The colours a screenshot of the picture in `buf` shows.
+pub(crate) fn rgb_of(layout: &Layout, buf: &[u8]) -> Vec<u8> {
     let bytes = layout.format().bytes() as usize;
     let mut rgb = Vec::new();
     for y in 0..layout.height() as usize {
@@ -237,7 +242,7 @@ fn expected(layout: &Layout) -> Result<Vec<u8>, String> {
             }
         }
     }
-    Ok(rgb)
+    rgb
 }
 
 /// How far the screenshot is from the picture: nothing, or the first pixel that differs.

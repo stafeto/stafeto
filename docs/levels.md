@@ -63,6 +63,7 @@ The columns:
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
 | `display` | 33 | 33 | - | - | - | - | - | fixed | services/init/src/table/gpu.rs |
+| `screen` | 33 | 33 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/screen.rs |
 | `compositor` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/comp.rs |
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |
 | `desk` | 22 | 23 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
@@ -151,6 +152,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
 | `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - | 15211560 |
 | `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - | 11366560 |
+| `screen` | 1 | 1390560 | - | - | no deadline | 0 | - | - | 1654560 |
 | `traced` | 0 | 8065560 | - | - | no deadline | 0 | - | - | 23242560 |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |

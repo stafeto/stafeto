@@ -25,6 +25,7 @@ use super::*;
 
 mod fb;
 pub use fb::qemu_double as fb_qemu;
+pub(crate) use fb::{rgb_of, with_framebuffer};
 
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";

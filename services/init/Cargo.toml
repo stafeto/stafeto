@@ -306,6 +306,10 @@ table-tty-steps = []
 table-console-lines = []
 # The probe of the console driver's watchdog under a spinner and a flood (xtask console-flood).
 table-console-flood = []
+# The probe of the console on the screen (xtask screen-probe); with `screen-flood` a writer of
+# the log without end beside it.
+table-screen = []
+screen-flood = ["table-screen"]
 # The probe of the sampler of the program counter (xtask pc-profile).
 table-pc-probe = []
 # The probe of the time budgets of the RAM, pipe and terminal services (xtask service-budget).

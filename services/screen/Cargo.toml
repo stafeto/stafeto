@@ -1,0 +1,35 @@
+[package]
+name = "screen"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The console on the screen: the kernel log drawn into the frame buffer the firmware left (stafeto#1620, step 3)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "screen"
+test = false
+bench = false
+
+[features]
+# Every 5 s the service says the CPU time its thread took (`cargo xtask screen-probe`).
+probe-cpu = []
+# The first instance ends once it drew the log, for the probe of the restart.
+probe-crash = []
+# Planted faults, each caught by `cargo xtask screen-probe break`.
+break-screen-log-seen = []
+break-screen-needs-fb = []
+break-screen-no-redraw = []
+
+[dependencies]
+textscreen = { path = "../../lib/textscreen" }
+uart = { path = "../uart" }
+console-line = { path = "../../lib/console-line" }
+abi = { path = "../../lib/abi" }
+proto-wire = { path = "../../proto/wire" }
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }

@@ -631,6 +631,16 @@ pub const INPUT: Row = row(
     How::Fixed,
     "services/init/src/table/input.rs",
 );
+/// The console on the screen.
+pub const SCREEN: Row = row(
+    "screen",
+    33,
+    33,
+    0,
+    budget(1, 1_000, T10, 1),
+    How::Fixed,
+    "services/init/src/table/screen.rs",
+);
 /// The driver of the display.
 pub const DISPLAY: Row = row(
     "display",
@@ -730,6 +740,7 @@ pub const TABLE: &[Row] = &[
     PKGD_WORKER,
     INPUT,
     DISPLAY,
+    SCREEN,
     COMPOSITOR,
     COMPOSITOR_PREP,
     DESK,

@@ -6,7 +6,8 @@
 //! (argument 'f') for FLOOD_NS with numbered lines
 //! `console-flood n<NNNNNN> <filler> end` and then says `console-flood: done <N>`. xtask checks
 //! that init never marks the driver suspect or silent and that every line that came is whole and
-//! in order.
+//! in order. The role `y` writes "y" without a pause for the probe of the console on the
+//! screen.
 
 #![no_std]
 #![no_main]
@@ -46,6 +47,13 @@ fn main(_: u64) -> u64 {
         }
     }
     let end = time::now() + time::ns_to_ticks(FLOOD_NS);
+    // The role `y` writes as `yes` does, with no pause (`cargo xtask screen-probe`).
+    if role == b'y' {
+        while time::now() < end {
+            rt::println!("y");
+        }
+        return 0;
+    }
     let mut n = 0u32;
     while time::now() < end {
         rt::println!(

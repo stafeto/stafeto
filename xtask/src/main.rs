@@ -8,6 +8,7 @@ mod low_lpi;
 mod out;
 mod pi5;
 mod pi5_ssh;
+mod screen_probe;
 mod step_line;
 
 mod caught;
@@ -4383,6 +4384,7 @@ fn main() {
         Some("pi5-dialog") => pi5::dialog(),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
@@ -21069,6 +21071,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "wake-latency",
     "rp1-probe",
     "fb-probe",
+    "screen",
     "rp1",
     "gem",
     "gem-hw",
@@ -21109,6 +21112,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",
     "fb-probe/paint",
+    "screen/probe-cpu",
+    "screen/probe-crash",
+    "screen/break-screen-log-seen",
+    "screen/break-screen-needs-fb",
+    "screen/break-screen-no-redraw",
     "rp1/break-ungated",
     "rp1/no-cycle",
     "rp1/break-ready-always",
