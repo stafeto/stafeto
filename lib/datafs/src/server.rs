@@ -200,6 +200,10 @@ struct Node {
     /// Where the file of the volume is positioned now, so that the next operation at that place
     /// does not seek (a seek of a file that was written makes littlefs flush it).
     at: Option<u32>,
+    /// The open file may hold blocks that no entry of the tree names: set before every write and
+    /// truncation, so that a call that fails half way counts, and cleared by a sync that succeeded.
+    /// A walk beside the changes syncs these files first; without that their blocks look free.
+    unsynced: bool,
     /// Written since the attribute was last written: the time of the last write (`mtime` and
     /// `ctime`) and the clearing of the set-ID bits wait for the sync or the last close.
     wrote: bool,
@@ -216,6 +220,15 @@ struct Node {
 }
 
 impl Node {
+    /// Whether a walk beside the changes has to sync the file before it looks at the tree.
+    fn holds_blocks_of_no_entry(&self) -> bool {
+        // The break: the mark of the pending times, which a change of the attributes clears.
+        if cfg!(feature = "break-datafs-walk-unsynced") {
+            return self.wrote;
+        }
+        self.unsynced
+    }
+
     const EMPTY: Node = Node {
         used: false,
         slot: 0,
@@ -223,6 +236,7 @@ impl Node {
         orphan: false,
         broken: false,
         at: None,
+        unsynced: false,
         wrote: false,
         wrote_at: 0,
         tail: tail::Tail::None,
@@ -1116,6 +1130,7 @@ impl Server {
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
         volume(fs.sync(File(node.slot)))?;
+        self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
         let _ = self.write_times(fs, ni);
@@ -1551,6 +1566,7 @@ impl Server {
                 )) {
                     self.invalidate(ni);
                 }
+                self.nodes[ni].unsynced = true;
                 volume(fs.truncate(file, size as u32))?;
                 #[cfg(feature = "break-generation-truncate-error")]
                 self.invalidate(ni);
@@ -2402,7 +2418,7 @@ impl Server {
         // what a file takes meanwhile is counted.
         self.prep_mask = 0;
         for (ni, n) in self.nodes.iter().enumerate() {
-            if n.used && n.wrote && !n.broken {
+            if n.used && n.holds_blocks_of_no_entry() && !n.broken {
                 self.prep_mask |= 1 << ni;
             }
         }
@@ -2477,13 +2493,26 @@ impl Server {
                 }
                 self.prep_mask &= !(1 << ni);
                 let n = &self.nodes[ni];
-                // A node whose copy failed keeps its error for the next job that flushes it, and
-                // littlefs closes such a file with no sync: its blocks are no part of the tree.
-                if n.used && n.wrote && !n.broken && n.tail_err.is_none() {
+                if n.used && n.holds_blocks_of_no_entry() && !n.broken {
                     done += 1;
-                    if self.sync_node(fs, ni).is_err() {
-                        fs.walk_cancel();
-                        return crate::fs::WalkStep::Failed(Error::Io);
+                    // A file that cannot be synced (its copy of a tail failed, or the sync fails
+                    // now: no room, a device error) still holds its blocks, and the next call on
+                    // it goes on with them: the walk counts them with no commit.
+                    let slot = n.slot;
+                    let skipped = cfg!(feature = "break-datafs-walk-unsynced");
+                    let failed_copy = n.tail_err.is_some();
+                    // A file that grows is counted with no commit too: nothing of a growth
+                    // reaches the volume before its end.
+                    let growing = n.grow.is_some() && !cfg!(feature = "break-grow-walk-syncs");
+                    if failed_copy && skipped {
+                        continue;
+                    }
+                    if failed_copy || growing || self.sync_node(fs, ni).is_err() {
+                        self.nodes[ni].at = None;
+                        if skipped || fs.walk_file(File(slot)).is_err() {
+                            fs.walk_cancel();
+                            return crate::fs::WalkStep::Failed(Error::Io);
+                        }
                     }
                 }
             }
@@ -2599,6 +2628,7 @@ impl Server {
         )) {
             self.invalidate(ni);
         }
+        self.nodes[ni].unsynced = true;
         let n = volume(fs.write(file, &data[..allowed]))?;
         #[cfg(feature = "break-generation-write-error")]
         self.invalidate(ni);
@@ -2627,6 +2657,7 @@ impl Server {
             return Err(status_of(e));
         }
         volume(fs.sync(File(n.slot)))?;
+        self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         self.write_times(fs, ni)
     }
@@ -2871,6 +2902,7 @@ impl Server {
                     let file = File(self.nodes[ni].slot);
                     if volume(fs.file_inline(file))? {
                         volume(fs.seek(file, 0, Whence::End))?;
+                        self.nodes[ni].unsynced = true;
                         volume(fs.write(file, &[]))?;
                     }
                 }
@@ -2883,6 +2915,7 @@ impl Server {
                     )) {
                         self.invalidate(ni);
                     }
+                    self.nodes[ni].unsynced = true;
                     if let Err(e) = fs.truncate(file, 0) {
                         if fresh {
                             self.nodes[ni].refs = 1;

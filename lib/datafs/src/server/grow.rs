@@ -47,6 +47,8 @@ struct Target {
     ni: usize,
     caller: Caller,
     to: u64,
+    /// The bytes of the block the request writes there first, 0 for a truncation.
+    bytes: u64,
 }
 
 impl Server {
@@ -75,6 +77,9 @@ impl Server {
         };
         let file = File(self.nodes[t.ni].slot);
         let Ok(size) = fs.size(file) else {
+            if let Some(ni) = going {
+                self.grow_abort(fs, ni);
+            }
             return Growth::Run;
         };
         if going.is_none() {
@@ -105,13 +110,13 @@ impl Server {
             }
         };
         let blocked = self.window_blocked(fs, true);
-        if rest > room || blocked {
+        if rest.saturating_add(t.bytes) > room || blocked {
             if going.is_none() {
                 return Growth::Run;
             }
             let walks = blocked
                 || self
-                    .walk_for(fs, blocks_of(rest - room))
+                    .walk_for(fs, blocks_of((rest + t.bytes).saturating_sub(room)))
                     .unwrap_or_default();
             self.grow_abort(fs, t.ni);
             if walks {
@@ -145,6 +150,9 @@ impl Server {
         let mut left = (to - u64::from(at)).min(u64::from(GROW_SLICE)) as usize;
         let mut pos = at;
         self.nodes[ni].at = None;
+        if !cfg!(feature = "break-grow-walk-blind") {
+            self.nodes[ni].unsynced = true;
+        }
         while left > 0 {
             let n = volume(fs.write(file, &ZEROS[..left.min(ZEROS.len())]))?;
             if n == 0 {
@@ -163,6 +171,7 @@ impl Server {
             return;
         };
         self.nodes[ni].at = None;
+        self.nodes[ni].unsynced = true;
         if fs.truncate(File(self.nodes[ni].slot), grow.from).is_err() {
             // The old size cannot be had back: the node answers IO, and nothing commits it.
             self.nodes[ni].broken = true;
@@ -212,28 +221,33 @@ impl Server {
         let caller = self.sessions[si].binding.caller()?;
         // The description, the offset the request names (None: the position, or the end) and
         // whether it writes bytes there.
-        let (di, offset, lease) = match method {
+        let (di, offset, lease, bytes) = match method {
             Method::Truncate => {
                 let di = self.find(si, r.u32().ok()?).ok()?;
-                (di, Some(r.u64().ok()?), None)
+                (di, Some(r.u64().ok()?), None, 0)
             }
             Method::Write => {
                 let di = self.find(si, r.u32().ok()?).ok()?;
                 (r.left() > 0).then_some(())?;
-                (di, None, None)
+                (di, None, None, r.left())
             }
             Method::Pwrite => {
                 let di = self.find(si, r.u32().ok()?).ok()?;
                 let offset = r.u64().ok()?;
                 (r.left() > 0).then_some(())?;
-                (di, Some(offset), None)
+                (di, Some(offset), None, r.left())
             }
             Method::WriteFrom | Method::PwriteFrom => {
                 let part = p::read_part(method, r).ok()?.part;
                 (part.count > 0).then_some(())?;
                 let offset = (method == Method::PwriteFrom).then_some(part.offset);
                 if part.lease == 0 {
-                    (self.find(si, part.handle).ok()?, offset, None)
+                    (
+                        self.find(si, part.handle).ok()?,
+                        offset,
+                        None,
+                        part.count as usize,
+                    )
                 } else {
                     let lease::Number::Live(slot) = self.lease_lookup(part.lease) else {
                         return None;
@@ -242,7 +256,12 @@ impl Server {
                     if l.owner != owner || !l.write {
                         return None;
                     }
-                    (usize::from(l.description), offset, Some(slot))
+                    (
+                        usize::from(l.description),
+                        offset,
+                        Some(slot),
+                        part.count as usize,
+                    )
                 }
             }
             _ => return None,
@@ -271,6 +290,11 @@ impl Server {
         } else {
             to >= p::FILE_MAX.min(caller.fsize_limit)
         };
-        (!past).then_some(Target { ni, caller, to })
+        (!past).then_some(Target {
+            ni,
+            caller,
+            to,
+            bytes: bytes.min(BLOCK) as u64,
+        })
     }
 }

@@ -743,6 +743,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy race", 49),
     ("data-posix atomic-break", 80),
     ("data-posix crash", 300),
+    ("data-posix walk", 60),
+    ("data-posix walk breaks", 60),
     ("layer-posix copyfull", 60),
     ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),

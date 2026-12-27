@@ -145,10 +145,11 @@ fn a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between() {
     let mut rig = rig();
     let f = open(&mut rig, OWNER, b"/d/f");
     let other = open(&mut rig, OTHER, b"/d/g");
+    let second = open(&mut rig, OTHER, b"/d/f");
     let mut q = Queue::new();
     q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
     q.add(2, OTHER, |w| p::pwrite(other, 0, b"x", w));
-    q.add(3, OTHER, |w| p::path_call(p::Method::Stat, b"/d/f", w));
+    q.add(3, OTHER, |w| p::pwrite(second, 0, b"y", w));
     let log = q.drain(&mut rig);
     let at = |id: usize| {
         log.iter()
@@ -159,7 +160,10 @@ fn a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between() {
         at(2) < at(1),
         "the write of another file waited for the growth"
     );
-    assert!(at(1) < at(3), "a stat of the file saw it while it grew");
+    assert!(
+        at(1) < at(3),
+        "a second writer of the file wrote while it grew"
+    );
     let steps = log.iter().filter(|r| r.answer.is_none()).count() as u64;
     assert!(steps >= 4 * MIB / u64::from(GROW_SLICE), "{steps} steps");
     for r in log.iter().filter(|r| r.id == 1) {
@@ -169,8 +173,7 @@ fn a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between() {
             r.written
         );
     }
-    let stat = log[at(3)].answer.clone().unwrap().unwrap();
-    assert_eq!(p::Stat::from_bytes(&stat).unwrap().size, 4 * MIB);
+    assert_eq!(size(&mut rig, b"/d/f"), 4 * MIB);
     let tail = rig.ok(OWNER, |w| p::pread(f, 100, 4 * MIB - 100, w));
     assert_eq!(&tail[tail.len() - 100..], &[0u8; 100]);
 }
@@ -272,4 +275,141 @@ fn a_cut_of_the_power_in_a_growth_leaves_the_old_size() {
     let file = fs.open(b"/d/f", crate::fs::Open::READ).unwrap();
     assert_eq!(fs.size(file).unwrap(), 3);
     let _ = fs.device().flush();
+}
+
+#[test]
+fn a_stat_of_a_growing_file_answers_its_old_size_at_once() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let other = open(&mut rig, OTHER, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    assert!(q.run(&mut rig, false).answer.is_none());
+    q.add(2, OTHER, |w| p::path_call(p::Method::Stat, b"/d/f", w));
+    q.add(3, OTHER, |w| p::handle_call(p::Method::Fstat, other, w));
+    for _ in 0..4 {
+        q.run(&mut rig, false);
+    }
+    assert_eq!(q.jobs.len(), 1, "a STAT waited for the growth");
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// An unlink of the growing name and the last close of the file wait for the end of the growth.
+#[test]
+fn an_unlink_and_the_last_close_of_a_growing_file_wait() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    assert!(q.run(&mut rig, false).answer.is_none());
+    q.add(2, OTHER, |w| p::path_call(p::Method::Unlink, b"/d/f", w));
+    q.add(3, OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    let log = q.drain(&mut rig);
+    let at = |id: usize| {
+        log.iter()
+            .position(|r| r.id == id && r.answer.is_some())
+            .unwrap()
+    };
+    assert!(at(1) < at(2) && at(1) < at(3), "they ran while it grew");
+    assert!(log.iter().all(|r| !matches!(r.answer, Some(Err(_)))));
+}
+
+/// Walks beside the changes in the middle of a growth, one of them after a change of the mode: the
+/// growing file keeps its blocks, and nothing of the growth reaches the volume.
+#[test]
+fn walks_in_a_growth_keep_its_blocks() {
+    for dirty in [false, true] {
+        let mut rig = rig();
+        let f = open(&mut rig, OWNER, b"/d/f");
+        let g = open(&mut rig, OTHER, b"/d/g");
+        rig.write(OWNER, f, b"abc").unwrap();
+        if !dirty {
+            rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        }
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+        for _ in 0..80 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        assert!(rig.server.begin_live_walk(&mut rig.fs));
+        rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+        for _ in 0..80 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        rig.ok(OWNER, |w| p::fchmod(f, 0o600, w));
+        assert!(rig.server.begin_live_walk(&mut rig.fs));
+        rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+        let chunk = [7u8; 900];
+        let mut at = 0u64;
+        while at < 11 * MIB {
+            if rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_err() {
+                break;
+            }
+            at += 900;
+        }
+        rig.ok(OTHER, |w| p::handle_call(p::Method::Fsync, g, w));
+        let log = q.drain(&mut rig);
+        assert!(log.last().unwrap().answer.clone().unwrap().is_ok());
+        for (handle, who, len, byte) in [(f, OWNER, 4 * MIB, 0u8), (g, OTHER, at, 7)] {
+            let mut o = if byte == 0 { 3 } else { 0 };
+            while o < len {
+                let got = rig
+                    .call(who, |w| p::pread(handle, 512, o, w))
+                    .unwrap_or_else(|e| panic!("dirty {dirty}: the read at {o}: {e:?}"));
+                assert!(
+                    got[4..].iter().all(|&x| x == byte),
+                    "dirty {dirty}: bytes of another file at {o}"
+                );
+                o += 512;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_of_the_power_after_a_walk_in_a_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.write(OWNER, f, b"def").unwrap();
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    for _ in 0..20 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    let Rig { fs, .. } = rig;
+    let mut device = fs.into_device();
+    device.power_cycle(Survive::All);
+    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let mut fs = Fs::new(device, state).unwrap();
+    fs.mount().unwrap();
+    let file = fs.open(b"/d/f", crate::fs::Open::READ).unwrap();
+    assert_eq!(fs.size(file).unwrap(), 3, "the walk committed the growth");
+}
+
+/// A write past the end that does not find the room for its own first block leaves the file as it
+/// was, whatever the room left for the gap.
+#[test]
+fn a_write_past_the_end_that_has_no_room_for_itself_leaves_the_old_size() {
+    for back in [0u64, 1, 2, 4, 8, 16, 32] {
+        let mut rig = rig();
+        let f = open(&mut rig, OWNER, b"/d/f");
+        rig.write(OWNER, f, b"abc").unwrap();
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        let room = BLOCK as u64 * (rig.fs.free_blocks().unwrap() - crate::attr::RESERVE_BLOCKS);
+        let to = 3 + room - back * BLOCK as u64;
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::pwrite(f, to, b"Z", w));
+        let log = q.drain(&mut rig);
+        let answer = log.last().unwrap().answer.clone().unwrap();
+        let got = size(&mut rig, b"/d/f");
+        assert!(
+            (answer.is_ok() && got == to + 1) || (answer.is_err() && got == 3),
+            "back {back}: {answer:?}, size {got} of {to}"
+        );
+    }
 }

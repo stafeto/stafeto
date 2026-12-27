@@ -761,8 +761,8 @@ fn growth_boot(
     )
 }
 
-/// `layer-posix growth`: a user grows a file of /data to 1 GiB with `ftruncate` while another
-/// program makes files on /data and on the layered root, and none of those calls waits for the
+/// `layer-posix growth`: a user grows a file of the layered root to 1 GiB with `ftruncate` while another
+/// program stats it and makes files on /data and on the layered root, and none of those calls waits for the
 /// growth (each takes under an eighth of the time of the growth, whatever the speed of the host).
 pub fn growth(machine: &qemu::Machine) -> Result<(), String> {
     let (output, seconds) = growth_boot(machine, &["phase-growth"], &[])?;
@@ -798,13 +798,53 @@ pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
     println!(
         "layer-posix growth breaks: break-grow-whole is caught by {GROWTH_CHECK:?} (in {seconds} s)"
     );
-    // The jobs of a file that grows wait for it.
-    crate::caught::host_break(
-        &["-p", "datafs", "--features", "break-grow-unheld", "--lib"],
-        "tests_grow::a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between",
-        "a stat of the file saw it while it grew",
-    )?;
-    println!("layer-posix growth breaks: break-grow-unheld fails the host tests of datafs");
+    // The row has to fail for the reason it is there for: the call waited for the growth.
+    let waited = lines.iter().find_map(|l| {
+        let (took, data) = l
+            .strip_prefix("growth: ")?
+            .split_once(" rounds in ")?
+            .1
+            .split_once(" ms, longest call on /data ")?;
+        Some((
+            took.parse::<u64>().ok()?,
+            data.split_once(" ms")?.0.parse::<u64>().ok()?,
+        ))
+    });
+    if !waited.is_some_and(|(took, data)| 2 * data >= took) {
+        return Err(format!(
+            "layer-posix growth breaks: no call on /data waited for half of the growth: {lines:?}"
+        ));
+    }
+    // What a job of a growing file and a walk beside the changes do.
+    for (feature, test, words) in [
+        (
+            "break-grow-unheld",
+            "a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between",
+            "a second writer of the file wrote while it grew",
+        ),
+        (
+            "break-grow-stat-held",
+            "a_stat_of_a_growing_file_answers_its_old_size_at_once",
+            "a STAT waited for the growth",
+        ),
+        (
+            "break-grow-walk-blind",
+            "walks_in_a_growth_keep_its_blocks",
+            "walks_in_a_growth_keep_its_blocks",
+        ),
+        (
+            "break-grow-walk-syncs",
+            "a_cut_of_the_power_after_a_walk_in_a_growth_leaves_the_old_size",
+            "the walk committed the growth",
+        ),
+    ] {
+        crate::caught::host_break(
+            &["-p", "datafs", "--features", feature, "--lib"],
+            &format!("tests_grow::{test}"),
+            words,
+        )?;
+        println!("layer-posix growth breaks: {feature} fails the host tests of datafs");
+    }
     Ok(())
 }
 

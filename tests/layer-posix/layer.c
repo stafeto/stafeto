@@ -1729,7 +1729,7 @@ static long now_ms(void) {
 /* The user that grows the file: it ends 0 when the file has the size and zeros at its end. */
 static int grower(void) {
     if (setgid(1000) != 0 || setuid(1000) != 0) return 2;
-    int fd = open("/data/grow/big", O_RDWR | O_CREAT | O_EXCL, 0644);
+    int fd = open("/grow/big", O_RDWR | O_CREAT | O_EXCL, 0644);
     if (fd < 0) return 3;
     long began = now_ms();
     if (ftruncate(fd, (off_t)GROWTH_BYTES) != 0) {
@@ -1759,6 +1759,9 @@ static int growth_beside_other_programs(void) {
     struct rlimit unlimited = {RLIM_INFINITY, RLIM_INFINITY};
     LP_CHECK(setrlimit(RLIMIT_FSIZE, &unlimited) == 0);
     LP_CHECK(mkdir("/data/grow", 0777) == 0 && chmod("/data/grow", 0777) == 0);
+    /* The file that grows is one of the layered root: a STAT of it, which the layer service sends
+     * from the one thread that serves every program's, has to answer while it grows. */
+    LP_CHECK(mkdir("/grow", 0777) == 0 && chmod("/grow", 0777) == 0);
     /* The same calls with nothing growing: the first of them also makes what a first call makes. */
     long quiet_data = 0, quiet_root = 0;
     for (int i = 0; i < 20; i++) {
@@ -1778,6 +1781,10 @@ static int growth_beside_other_programs(void) {
     long began = now_ms();
     int status = 0;
     for (;;) {
+        struct stat st;
+        if (stat("/grow/big", &st) == 0) {
+            LP_CHECK(st.st_size == 0 || st.st_size == (off_t)GROWTH_BYTES);
+        }
         long at = now_ms();
         LP_CHECK(small_call("/data/grow/beside") == 0);
         long between = now_ms();
