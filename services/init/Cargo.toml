@@ -61,6 +61,9 @@ break-record-free = []
 # writes a line for each notification.
 break-overrun-ignore = []
 break-overrun-log-each = []
+# A line of the journal in each window of 10 s for a budget that goes on overrunning, for the
+# probes that read the counts over time. No image that ships has it.
+probe-overrun-lines = []
 break-bar-offset = []
 # A write-combined window is made over any BAR, prefetchable or not (`cargo xtask ena-breaks`).
 break-table-wc-any-bar = []

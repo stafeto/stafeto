@@ -40,7 +40,12 @@ const SECONDS: usize = 30;
 const SLACK: u64 = 2;
 
 const NORMAL: [ImageProgram; 2] = [
-    ("init", "init", INIT_STACK_SIZE, &["table-budget-journal"]),
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-budget-journal", "probe-overrun-lines"],
+    ),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
 ];
 const IGNORE: [ImageProgram; 2] = [
@@ -48,7 +53,11 @@ const IGNORE: [ImageProgram; 2] = [
         "init",
         "init",
         INIT_STACK_SIZE,
-        &["table-budget-journal", "break-overrun-ignore"],
+        &[
+            "table-budget-journal",
+            "probe-overrun-lines",
+            "break-overrun-ignore",
+        ],
     ),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
 ];
@@ -57,7 +66,11 @@ const EACH: [ImageProgram; 2] = [
         "init",
         "init",
         INIT_STACK_SIZE,
-        &["table-budget-journal", "break-overrun-log-each"],
+        &[
+            "table-budget-journal",
+            "probe-overrun-lines",
+            "break-overrun-log-each",
+        ],
     ),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
 ];

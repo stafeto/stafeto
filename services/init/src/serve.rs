@@ -49,7 +49,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use init::PAGE;
 use init::feed;
 use init::labels::Labels;
-use init::overrun::Overruns;
+use init::overrun::{Overruns, Rule};
 use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
@@ -373,6 +373,18 @@ impl fmt::Display for End {
             Ok(other) => write!(f, "{other:?}"),
             Err(e) => write!(f, "no state ({e:?})"),
         }
+    }
+}
+
+/// A part of a line that stands only when there is a value for it.
+struct Part(
+    Option<u64>,
+    fn(&mut core::fmt::Formatter<'_>, u64) -> core::fmt::Result,
+);
+
+impl core::fmt::Display for Part {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.map_or(Ok(()), |value| (self.1)(f, value))
     }
 }
 
@@ -2674,16 +2686,23 @@ impl Init {
         let (Some(record), Some(budget)) = (record, budget) else {
             return;
         };
-        match crate::worker::kernel_overruns(line.place, line.index) {
-            Some(kernel) => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all, kernel counts {}",
-                record.name, budget.name, line.since, line.total, kernel
+        // The kernel's own count, when init can read it.
+        let kernel = crate::worker::kernel_overruns(line.place, line.index);
+        println!(
+            "init: {} budget {}: at least {} overruns, at least {} in all{}{}",
+            record.name,
+            budget.name,
+            line.since,
+            line.total,
+            Part(kernel, |f, k| write!(f, ", kernel counts {k}")),
+            Part(
+                (init::overrun::RULE == Rule::Decades).then_some(line.next),
+                |f, next| write!(
+                    f,
+                    "; next line at {next} in all, the count is on the status page"
+                )
             ),
-            None => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all",
-                record.name, budget.name, line.since, line.total
-            ),
-        }
+        );
     }
 
     /// The place of the record whose timer carries `label` (spec 13.4).

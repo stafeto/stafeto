@@ -322,6 +322,10 @@ For a window of l ticks the conditional analysis charges each interfering server
 
 A client with no budget pays for nothing: a service works for it at its level for as long as it waits, and the levels below it have no promise while it asks. Since #1440 this holds too for a service whose budget runs out after the client queued.
 
+## The lines about overrun budgets
+
+`init` counts the overruns of every budget of its table but the network service's and says so on the console: `init: NAME budget THREAD: at least N overruns, at least M in all, kernel counts K; next line at L in all, the count is on the status page`. A line comes at the first overrun of a budget, and then when its total passes 10, 100, 1000 and so on: a budget that overruns in every period writes a handful of lines, and one that goes wrong hours after the start still shows its growth. The count of every service is on the status page, which `cwrelay` exports as `stafeto.service.budget.overruns` ([aws-monitoring.md](aws-monitoring.md)). The images of the probes that read the counts over time (`budget-journal`, the frame probe, `switch-response`) build `init` with `probe-overrun-lines`, which writes a line in each window of 10 s for a budget that goes on overrunning; no image that ships has it, and a host test of xtask holds that.
+
 ## What is wrong with today's map
 
 The decision for the new map is written in the design (the note of 4 December 2026, kept with the design documents of the project). The defects it starts from are these, each with the issue that carries it:

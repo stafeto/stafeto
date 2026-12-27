@@ -225,14 +225,16 @@ pub fn service_line(line: &str) -> bool {
     {
         return !name.is_empty() && !name.contains(' ') && !why.is_empty();
     }
-    // `init: NAME budget THREAD: at least N overruns, at least M in all, kernel counts K`: init's
-    // notice of the overruns of a time budget (spec 8), which it writes when a budget runs out,
-    // whatever test is on the console then.
+    // `init: NAME budget THREAD: at least N overruns, at least M in all, kernel counts K; next
+    // line at L in all, ...`: init's notice of the overruns of a time budget (spec 8), which it
+    // writes at the first and at each power of ten, whatever test is on the console then.
     if let Some(r) = line.strip_prefix("init: ")
         && let Some((name, r)) = r.split_once(" budget ")
         && let Some((thread, r)) = r.split_once(": at least ")
         && let Some((overruns, r)) = r.split_once(" overruns, at least ")
         && let Some((all, kernel)) = r.split_once(" in all, kernel counts ")
+        && let Some((kernel, next)) = kernel.split_once("; next line at ")
+        && let Some(next) = next.strip_suffix(" in all, the count is on the status page")
     {
         return !name.is_empty()
             && !name.contains(' ')
@@ -240,7 +242,8 @@ pub fn service_line(line: &str) -> bool {
             && !thread.contains(' ')
             && number(overruns)
             && number(all)
-            && number(kernel);
+            && number(kernel)
+            && number(next);
     }
     // `ramfs: storage pages=N tables=N bytes`, `ramfs: layers bytes=N`
     if let Some(r) = line.strip_prefix("ramfs: storage pages=")
@@ -1956,7 +1959,7 @@ mod tests {
             "service step: 12 kind 64 3480 ticks detail 3",
             "service wait: 15 kind 64 3480 ticks of 23806",
             "service gap: 9 kind 1 120 ticks of 900",
-            "init: tty budget serve: at least 1 overruns, at least 1 in all, kernel counts 1",
+            "init: tty budget serve: at least 1 overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page",
             "tty: serve runs under its budget",
             "uart: serve runs under its budget",
             "@@os-test end basic/service-lines exit 0",
@@ -1974,7 +1977,7 @@ mod tests {
             "clock: ready twice",
             "init: oops",
             "service step: x kind 1 2 ticks",
-            "init: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1",
+            "init: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page",
             "@@os-test end basic/own-lines exit 1",
         ]);
         assert_eq!(
@@ -1984,7 +1987,7 @@ mod tests {
         assert_eq!(
             outcome(&log, "basic/own-lines"),
             Ended::Exited(
-                "net: something failed\nclock: ready twice\ninit: oops\nservice step: x kind 1 2 ticks\ninit: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1\n"
+                "net: something failed\nclock: ready twice\ninit: oops\nservice step: x kind 1 2 ticks\ninit: tty budget serve: at least x overruns, at least 1 in all, kernel counts 1; next line at 10 in all, the count is on the status page\n"
                     .to_owned(),
                 1
             )
