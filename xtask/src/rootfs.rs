@@ -4648,10 +4648,6 @@ mod tests {
         );
     }
 
-    /// The package tool and what it trusts are paths of the system in the base and the full
-    /// image: the tool, `/etc/pkg` and its two files, which a package cannot hold. The images
-    /// that ship name the official address of the series and the official roots; the probe's
-    /// image names its mirror and the development root.
     /// `/etc/boot-mode` and `/etc/profile` are in the images whose init table has a safe mode
     /// (`init::safe::has_modes`: the tables of the try-out) and in no other: the boot script of an
     /// image without the file starts as ever, and the loader says the image has no safe mode.
@@ -4677,6 +4673,10 @@ mod tests {
         }
     }
 
+    /// The package tool and what it trusts are paths of the system in the base and the full
+    /// image: the tool, `/etc/pkg` and its two files, which a package cannot hold. The images
+    /// that ship name the official address of the series and the official roots; the probe's
+    /// image names its mirror and the development root.
     #[test]
     fn the_images_hold_the_package_tool_and_what_it_trusts() {
         let bytes = |image: &str, path: &str| -> Option<Vec<u8>> {

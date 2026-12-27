@@ -253,6 +253,12 @@ impl Exit {
         })
     }
 
+    fn arm(&self, due: u64) {
+        if let Err(error) = sys::timer_set(&self.timer, due) {
+            rt::println!("power: the timer of the restart is not set: {error:?}");
+        }
+    }
+
     /// The timer of the exit expired.
     fn expired(&mut self, parent: &Handle<Channel>) {
         let look = |i: usize| {
@@ -274,12 +280,13 @@ impl Exit {
             return;
         }
         if let Step::Warn = self.step {
+            let left = self.reset - self.warn;
             rt::println!(
-                "power: the system restarts in {} s; touch {STAY_FILE} to cancel",
-                self.reset - self.warn
+                "power: the system restarts in {left} s; touch {STAY_FILE} within {} s to cancel",
+                left.saturating_sub(LOOK_AHEAD_S)
             );
             self.step = Step::Reset;
-            let _ = sys::timer_set(&self.timer, at(self.start, self.reset));
+            self.arm(at(self.start, self.reset));
             return;
         }
         if let Step::Reset = self.step {
@@ -291,7 +298,7 @@ impl Exit {
             rt::println!("power: SHUTDOWN refused");
             self.step = Step::Retry;
             let next = sys::clock_now().unwrap_or(0).saturating_add(RETRY_NS);
-            let _ = sys::timer_set(&self.timer, next);
+            self.arm(next);
         }
     }
 }
@@ -333,7 +340,7 @@ fn wait_until(channel: &Handle<Channel>, timer: &Handle<Timer>, due: u64) {
     }
 }
 
-/// Whether `STAY_FILE` is there, through a session made at the first look.
+/// Whether `STAY_FILE` is there, through the session of the looks, made at the first one.
 fn look(parent: &Handle<Channel>, files: &mut Option<Files>) -> Look {
     if cfg!(feature = "probe-hung-files") {
         // A file service that never answers: a wait on a channel that nothing reaches.
@@ -342,19 +349,25 @@ fn look(parent: &Handle<Channel>, files: &mut Option<Files>) -> Look {
             let _ = sys::receive(&silent);
         }
     }
-    if files.is_none() {
-        *files = Files::connect(parent).ok();
-    }
-    let Some(files) = files else {
-        return Look::NotFound;
-    };
-    match files.open(STAY_FILE, proto_fs::READ_ONLY) {
-        Ok(fd) => {
-            let _ = files.close(fd);
-            Look::Found
+    // A session that failed is made again, once: the file service may have been restarted
+    // since the session was made.
+    for _ in 0..2 {
+        if files.is_none() {
+            *files = Files::connect(parent).ok();
         }
-        Err(_) => Look::NotFound,
+        let Some(session) = files else {
+            continue;
+        };
+        match session.open(STAY_FILE, proto_fs::READ_ONLY) {
+            Ok(fd) => {
+                let _ = session.close(fd);
+                return Look::Found;
+            }
+            Err(Status::Unknown(proto_fs::NO_ENTRY)) => return Look::NotFound,
+            Err(_) => *files = None,
+        }
     }
+    Look::NotFound
 }
 
 extern "C" fn look_thread(parent: u64) -> ! {
