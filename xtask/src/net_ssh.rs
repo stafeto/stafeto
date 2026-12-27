@@ -157,9 +157,15 @@ impl Ended {
 
 /// Runs `command` with `stdin` written to it, waiting up to `within`; the
 /// process is killed when the time is up.
-pub(crate) fn run_for(
+pub(crate) fn run_for(command: Command, stdin: &[u8], within: Duration) -> Result<Ended, String> {
+    run_in_steps(command, stdin, &[], within)
+}
+
+/// `run_for` with more input: each of `then` is written its pause after the input before it.
+fn run_in_steps(
     mut command: Command,
     stdin: &[u8],
+    then: &[(Duration, &[u8])],
     within: Duration,
 ) -> Result<Ended, String> {
     let mut child = command
@@ -175,6 +181,13 @@ pub(crate) fn run_for(
         .write_all(stdin)
         .and_then(|()| input.flush())
         .map_err(|e| format!("ssh: {e}"))?;
+    for (pause, more) in then {
+        std::thread::sleep(*pause);
+        input
+            .write_all(more)
+            .and_then(|()| input.flush())
+            .map_err(|e| format!("ssh: {e}"))?;
+    }
     let mut out = child.stdout.take().ok_or("ssh: no stdout")?;
     let mut err = child.stderr.take().ok_or("ssh: no stderr")?;
     let reader = std::thread::spawn(move || {
@@ -820,6 +833,30 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         println!(
             "net-ssh: a session with a terminal runs a shell, {LINES} lines come back in order and its exit status is 3"
         );
+        // `vi` takes the size of the session's terminal and follows a change of it
+        // (stafeto#1707): 30 rows, then 40 while it runs.
+        let mut ssh = client.command("user", Some(&good), true);
+        ssh.arg("-tt");
+        let said = run_in_steps(
+            ssh,
+            b"stty rows 30 cols 100\n(trap '' TTOU; sleep 5; stty rows 40 cols 120 </dev/tty) &\nvi /tmp/vi-size\n",
+            &[
+                (Duration::from_secs(15), b":q\r"),
+                (Duration::from_secs(3), b"exit 0\n"),
+            ],
+            LOGIN_WITHIN,
+        )?;
+        let text = said.text();
+        if said.code != Some(0) || !text.contains("\x1b[30;1H") || !text.contains("\x1b[40;1H") {
+            return Err(format!(
+                "vi over ssh: code {:?}, rows 30 {}, rows 40 {}, stderr {:?}",
+                said.code,
+                text.contains("\x1b[30;1H"),
+                text.contains("\x1b[40;1H"),
+                said.stderr
+            ));
+        }
+        println!("net-ssh: vi follows the size of the session's terminal, 30 rows and then 40");
         methods(&client)?;
         forwarding(&client, &good)?;
         // 4.
