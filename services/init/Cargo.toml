@@ -385,6 +385,14 @@ break-relay-write = []
 # counts no restart on the page (`cargo xtask net-cwrelay`, the run of the driver's restart).
 break-status-write = []
 break-restart-silent = []
+# Deliberate breaks of the page of the time budgets (#1723): `break-budgets-write` gives the
+# process service the right to write it (`cargo test -p init --lib --features break-budgets-write`
+# fails); `break-budgets-silent` never writes a total (`xtask proc-budgets breaks`).
+break-budgets-write = []
+break-budgets-silent = []
+# The client of the overrun probe in the shell's dialog image (`xtask proc-budgets`), for the
+# feature `table-busybox-dialog` alone.
+budgets-burner = []
 # Deliberate breaks of the share of `cwrelay` (#1301): back at level 1 with no share of a busy CPU,
 # and at level 32 with no budget.
 break-cwrelay-floor = []

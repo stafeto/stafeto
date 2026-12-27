@@ -1907,7 +1907,7 @@ pub mod fstack;
 pub mod gles;
 pub mod gpu;
 pub mod input;
-#[cfg(any(feature = "table-budget-journal", test))]
+#[cfg(any(feature = "table-budget-journal", feature = "budgets-burner", test))]
 pub mod journal;
 pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
@@ -2331,8 +2331,14 @@ pub const TABLE: &[Record] = &{
     }
     table
 };
-#[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]
+#[cfg(all(
+    feature = "table-busybox-dialog",
+    not(feature = "busybox-tests"),
+    not(feature = "budgets-burner")
+))]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_TABLE;
+#[cfg(all(feature = "table-busybox-dialog", feature = "budgets-burner"))]
+pub const TABLE: &[Record] = ramfs::BUDGETS_PROC_TABLE;
 #[cfg(feature = "table-busybox-dialog-data")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_DATA_TABLE;
 #[cfg(feature = "table-doom")]
@@ -2657,6 +2663,8 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::TABLE,
     ramfs::BUSYBOX_TABLE,
     ramfs::BUSYBOX_DIALOG_TABLE,
+    #[cfg(any(feature = "budgets-burner", test))]
+    ramfs::BUDGETS_PROC_TABLE,
     ramfs::POSIX_TTY_TABLE,
     ramfs::POSIX_DIALOG_TABLE,
     ramfs::POSIX_FILES_TABLE,

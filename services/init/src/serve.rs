@@ -47,6 +47,7 @@ use core::mem;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
 use init::PAGE;
+use init::budgets::Cells;
 use init::feed;
 use init::labels::Labels;
 use init::overrun::{Overruns, Rule, SPELL_WINDOWS, What};
@@ -499,6 +500,9 @@ pub struct Init {
     overruns: &'static mut Overruns,
     /// The status page init writes for `cwrelay`; None if init could not make it.
     status: Option<&'static proto_init::status::Page>,
+    /// The page of the time budgets (`init::budgets`) and its cells.
+    shown: Option<&'static proto_init::status::budgets::Page>,
+    cells: Cells,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
@@ -576,6 +580,22 @@ fn status_page(own: &Handle<Process>) -> Option<&'static proto_init::status::Pag
     Some(page)
 }
 
+/// The page of the time budgets with the cells of the budgets init will make, or none with a line
+/// on the console.
+fn budgets_page(
+    own: &Handle<Process>,
+) -> (Option<&'static proto_init::status::budgets::Page>, Cells) {
+    let page = match crate::worker::budgets_page(own) {
+        Ok(page) => page,
+        Err(e) => {
+            println!("init: no page of the budgets: {e:?}");
+            return (None, Cells::NONE);
+        }
+    };
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    (Some(page), Cells::describe(page, table::table(), up))
+}
+
 impl Init {
     /// Init with its own process, its channel, the system resource, its
     /// worker, the count of labels the worker's own came from, and the
@@ -589,8 +609,11 @@ impl Init {
         programs: [Option<Program<'static>>; MAX_RECORDS],
     ) -> Init {
         let status = status_page(&own);
+        let (shown, cells) = budgets_page(&own);
         Init {
             status,
+            shown,
+            cells,
             own,
             channel: Handle::borrowed(channel.raw()),
             resource,
@@ -2663,6 +2686,9 @@ impl Init {
         {
             Self::write_line(line);
         }
+        if let Some((place, index)) = init::overrun::decode(n.label) {
+            self.show(place, index);
+        }
         if let (Some(page), Some((place, _))) = (self.status, init::overrun::decode(n.label))
             && let Some(record) = table::table().get(place)
         {
@@ -2693,6 +2719,18 @@ impl Init {
             for line in self.overruns.flush(place, index, now).into_iter().flatten() {
                 Self::write_line(line);
             }
+            self.show(place, index);
+        }
+    }
+
+    /// The figures of budget `index` of the record at `place` on the page of the time budgets.
+    fn show(&self, place: usize, index: usize) {
+        let (Some(page), Some(cell)) = (self.shown, self.cells.of(place, index)) else {
+            return;
+        };
+        if !cfg!(feature = "break-budgets-silent") {
+            let total = self.overruns.total(place, index);
+            page.set(cell, total, self.overruns.spell_on(place, index));
         }
     }
 

@@ -12,7 +12,7 @@ use rt::abi::Access;
 use rt::handle::{Channel, Handle, Process};
 use rt::sys;
 
-const BASE: usize = 0x44_0000_0000;
+pub(crate) const BASE: usize = 0x44_0000_0000;
 
 #[derive(Default)]
 pub struct Calendar {

@@ -337,6 +337,14 @@ A line about a spell says that a service has been using up its budget for a minu
 
 The count of every service is on the status page, which `cwrelay` exports as `stafeto.service.budget.overruns` ([aws-monitoring.md](aws-monitoring.md)). The images of the probes that read the counts over time (`budget-journal`, the frame probe, `switch-response`) build `init` with `probe-overrun-lines`, which writes a line at the first overrun and then one in each window of 10 s for a budget that goes on overrunning; no image that ships has it, and a host test of xtask holds that.
 
+A program reads the budgets in `/proc/budgets`, a file for every user. It has a header line and a line for each budget of the services, in the order of init's table:
+
+```
+service budget cpu c_us t_us low overruns spell
+```
+
+`c_us` of each `t_us` microseconds on CPU `cpu` run at the level of the thread, and `low` is the level once they are spent. `overruns` is the count since the start of the system. It is a lower bound of the kernel's count, since a notification may be on its way. `spell` is 1 while a long spell is going on: it follows the two lines above, so a spell shows after its first minute. Both columns are `-` for the network service, whose overruns init does not count. The process service reads the figures from a page that init writes and maps in it read-only (`cargo xtask proc-budgets`).
+
 ## What is wrong with today's map
 
 The decision for the new map is written in the design (the note of 4 December 2026, kept with the design documents of the project). The defects it starts from are these, each with the issue that carries it:

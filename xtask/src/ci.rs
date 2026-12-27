@@ -560,6 +560,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("script-exec", 42),
     ("script-exec breaks", 76),
     ("ncdu-dialog", 40),
+    ("proc-budgets", 110),
+    ("proc-budgets breaks", 130),
     ("doom-headless", 82),
     ("ash-shell-exit", 1),
     ("bash-shell-exit", 17),
@@ -1029,15 +1031,17 @@ const SOLO: [&str; 5] = [
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
 /// network service that binds no budget runs on four CPUs with no `-icount` and waits for a silence
 /// of 150 to 300 s, so it too judges the host's time. The interactive dialogs of the terminal
-/// (ash, nano, vi, htop, ncdu, bash and the two of the CPUs) wait for the guest's output under a
+/// (ash, nano, vi, htop, ncdu, bash, the two of the CPUs and the two of /proc/budgets) wait for the guest's output under a
 /// timeout of the host's clock, and a host loaded by the pool let `bash-dialog` miss its `^C`.
-const QUIET: [&str; 10] = [
+const QUIET: [&str; 12] = [
     budget_hog::UNBOUND_PART,
     "ash-dialog",
     "nano-dialog",
     "vi-dialog",
     "htop-dialog",
     "ncdu-dialog",
+    "proc-budgets",
+    "proc-budgets breaks",
     "bash-dialog",
     "cpus-dialog smp 1",
     "cpus-dialog smp 4",
