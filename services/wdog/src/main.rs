@@ -19,6 +19,10 @@
 //! a real-time thread on its CPU that keeps the CPU does, and the board then resets. It never
 //! stops the watchdog.
 //!
+//! The temperature: a record with a window `sensor` over the page of the SoC's sensor gives the
+//! service one register to read (`wdog::TSENS_STATUS`). The line comes at the start, and after
+//! that the thread of the looks reads once a second and writes a line for each step of 5 degrees.
+//!
 //! The step at each heartbeat is the clock (a read of the counter) and the store to the register,
 //! and nothing else: it calls no other service, so it holds its CPU for a
 //! short time only (issue #1152), and a thread below level 45 waits no longer for it.
@@ -47,7 +51,7 @@
 use abi::Access;
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use posix_fs::{FsError, PosixFs, StartupFiles};
 use proto_init::{Method, SHUTDOWN_RESET, ServiceArgs, ShutdownAsk};
 use proto_wire::{Header, Reader, Status, Writer};
@@ -62,6 +66,8 @@ rt::entry!(main);
 /// Where the service maps the block's page.
 const REGS_AT: usize = 0x10_0000_0000;
 const PAGE: u64 = 4096;
+/// Where the service maps the page of the temperature sensor, when its record has one.
+const SENSOR_AT: usize = REGS_AT + PAGE as usize;
 /// `PM_WDOG`, and the password a write to it needs in the top byte.
 const PM_WDOG: usize = 0x24;
 const PASSWORD: u32 = 0x5a00_0000;
@@ -100,6 +106,30 @@ fn feed() {
     // SAFETY: the window maps the page of the power manager at REGS_AT as device memory, read
     // and write; PM_WDOG is a 32-bit register within it.
     unsafe { mmio::write32(REGS_AT + PM_WDOG, FEED) }
+}
+
+/// Whether the page of the sensor is mapped, and the temperature the last line told
+/// (`NOT_TOLD` before the first).
+static SENSOR: AtomicBool = AtomicBool::new(false);
+static TOLD_TEMPERATURE: AtomicI32 = AtomicI32::new(NOT_TOLD);
+const NOT_TOLD: i32 = i32::MIN;
+
+/// Reads the temperature of the SoC and writes a line when it has moved (wdog::temperature_told).
+fn tell_temperature() {
+    if !SENSOR.load(Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: the window maps the page of the sensor at SENSOR_AT as device memory, read only;
+    // the status is a 32-bit register within it.
+    let status = unsafe { mmio::read32(SENSOR_AT + wdog::TSENS_STATUS) };
+    let Some(now) = wdog::soc_millicelsius(status) else {
+        return;
+    };
+    let last = TOLD_TEMPERATURE.load(Ordering::Relaxed);
+    if wdog::temperature_told((last != NOT_TOLD).then_some(last), now) {
+        TOLD_TEMPERATURE.store(now, Ordering::Relaxed);
+        rt::println!("power: the SoC is at {now} millidegrees C");
+    }
 }
 
 struct Cell(UnsafeCell<MaybeUninit<PosixFs>>);
@@ -189,6 +219,14 @@ fn main(_: u64) -> u64 {
             return NOT_MAPPED;
         }
         FED.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    if let Ok(sensor) = got.take::<Memory>("sensor") {
+        if sys::mem_map(&s.process, &sensor, 0, PAGE, SENSOR_AT, Access::Read).is_err() {
+            return NOT_MAPPED;
+        }
+        SENSOR.store(true, Ordering::Relaxed);
+        tell_temperature();
+        core::mem::forget(sensor);
     }
     // No feed here: a service that init started again after a hang feeds nothing until its step
     // has seen that the limit has not passed and that it does not hang again.
@@ -448,6 +486,7 @@ extern "C" fn poller(parent: u64) -> ! {
         if sys::timer_set(&timer, due).is_ok() {
             let _ = sys::receive(&channel);
         }
+        tell_temperature();
         let look = look(files);
         let now = since_boot();
         LAST_LOOK.store(now, Ordering::Relaxed);
