@@ -452,7 +452,11 @@ static pthread_t main_thread;
  * does not queue: one sent while another is pending is lost, which a main thread that a busy
  * host holds off the CPU for a few milliseconds makes happen. So when there are several, the
  * sender waits until the handler of the one before has run. */
+/* Set by the main thread once pthread_create has stored the identifier of the thread that
+ * sends: its signal makes the main thread jump, and the jump must not come before the store. */
+static volatile int sender_stored;
 static void *sends(void *arg) {
+    while (!sender_stored) sleep_ms(1);
     for (long i = 0; i < (long)arg; i++) {
         sleep_ms(2);
         int before = handled;
@@ -494,7 +498,9 @@ static void long_jump(void) {
     /* Static: an automatic variable changed after sigsetjmp is lost. */
     static pthread_t thread;
     if (sigsetjmp(back, 1) == 0) {
+        sender_stored = 0;
         CHECK(pthread_create(&thread, &small, sends, (void *)1L) == 0);
+        sender_stored = 1;
         for (;;) sleep_ms(1000);
     }
     CHECK(pthread_join(thread, NULL) == 0);
@@ -521,6 +527,7 @@ static void long_jump(void) {
 static volatile int usr1_seen;
 static void see_usr1(int signal) { (void)signal; usr1_seen++; }
 static void *kills(void *arg) {
+    while (!sender_stored) sleep_ms(1);
     sleep_ms(5);
     CHECK(pthread_kill(main_thread, (int)(long)arg) == 0);
     return NULL;
@@ -539,7 +546,9 @@ static void leave_sigwait(void) {
     static pthread_t thread;
     if (sigsetjmp(back, 1) == 0) {
         CHECK(pthread_sigmask(SIG_BLOCK, &set, NULL) == 0);
+        sender_stored = 0;
         CHECK(pthread_create(&thread, &small, kills, (void *)(long)SIGUSR2) == 0);
+        sender_stored = 1;
         int signal;
         sigwait(&set, &signal);
         FAIL("sigwait returned %d", signal);
@@ -2370,6 +2379,7 @@ static void raise_many(int signal) {
     for (int i = 0; i < MANY; i++) raise(many[i]);
 }
 static void *sends_usr1(void *arg) {
+    while (!sender_stored) sleep_ms(1);
     sleep_ms(2);
     CHECK(pthread_kill((pthread_t)arg, SIGUSR1) == 0);
     return NULL;
@@ -2387,9 +2397,11 @@ static void many_signals(int jump_at) {
         memset((void *)many_runs, 0, sizeof many_runs);
         many_count = many_wrong = many_last = 0;
         many_jump_at = jump_at;
-        pthread_t sender;
+        static pthread_t sender;
         if (sigsetjmp(many_back, 1) == 0) {
+            sender_stored = 0;
             CHECK(pthread_create(&sender, &small, sends_usr1, (void *)pthread_self()) == 0);
+            sender_stored = 1;
         }
         /* No call of the program: what the entry leaves comes by itself. */
         long long begin = monotonic_ms();

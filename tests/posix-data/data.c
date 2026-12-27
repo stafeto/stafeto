@@ -3178,8 +3178,11 @@ static void on_usr1(int sig) {
 }
 
 /* Sends the signal to `*arg` every 12 ms until the handler has acted. */
+/* Held while a creator that jumps out of its signal has not stored the identifier yet. */
+static volatile int kick_held;
 static void *kicker(void *arg) {
     pthread_t target = *(pthread_t *)arg;
+    while (kick_held) pause_ms(1);
     while (!h_fired && !h_stop) {
         pause_ms(12);
         if (!h_fired && !h_stop) pthread_kill(target, SIGUSR1);
@@ -3210,7 +3213,9 @@ static void *jump_thread(void *arg) {
     h_mode = 1;
     h_live = 0;
     if (sigsetjmp(h_jump, 1) == 0) {
+        kick_held = 1;
         if (pthread_create(&jump_kick, NULL, kicker, &me) != 0) return (void *)7;
+        kick_held = 0;
         for (int i = 0; i < 4000; i++)
             if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return (void *)2;
         return (void *)8; /* the signal never came */
