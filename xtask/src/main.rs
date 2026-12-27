@@ -180,6 +180,7 @@ mod net_ec2_key;
 mod net_ntp;
 mod net_probe;
 mod net_restart;
+mod net_sftp;
 mod net_ssh;
 mod net_tls;
 mod net_trace;
@@ -1396,7 +1397,7 @@ const SHELL_SERVICES_LAST: [ImageProgram; 4] = [
 /// programs of stack 0 go into the image as their ELF files alone, which the
 /// process service starts from the RAM files; init starts the launcher
 /// (`ash-launcher`), which spawns BusyBox from its file.
-const PACKAGE_PROGRAMS: [ImageProgram; 14] = [
+const PACKAGE_PROGRAMS: [ImageProgram; 15] = [
     (
         "busybox-probe",
         "busybox-probe",
@@ -1411,6 +1412,7 @@ const PACKAGE_PROGRAMS: [ImageProgram; 14] = [
     ("openssl", "openssl", 0, &["dynamic"]),
     ("curl", "curl", 0, &["dynamic"]),
     ("dropbear", "dropbear", 0, &["dynamic"]),
+    ("sftp-server", "sftp-server", 0, &["dynamic"]),
     // The set-user-ID programs: `su` and `passwd` (a BusyBox of its own) and OpenDoas.
     ("busybox-suid", "busybox-suid", 0, &["dynamic"]),
     ("doas", "doas", 0, &["dynamic"]),
@@ -8922,6 +8924,7 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("openssl", _) => "openssl",
         ("curl", _) => "curl",
         ("dropbear", _) => "dropbear",
+        ("sftp-server", _) => "sftp-server",
         ("busybox-suid", _) => "busybox-suid",
         ("doas", _) => "doas",
         ("nginx", _) => "nginx",
