@@ -541,6 +541,54 @@ fn synced(lines: &[String]) -> u32 {
 }
 
 /// The run on a disk of zeros and the run on the same file after the machine ended.
+/// The line of `datafs` when the FLUSH before the open failed.
+const FIRST_FLUSH_FAILED: &str = "datafs: the disk failed the FLUSH before the volume is opened";
+
+/// The writing boot on a new disk whose service answers its first FLUSH with IO, as one started
+/// again may (stafeto#1712): the volume is formatted all the same. `datafs` carries `features`.
+fn owed_flush_boot(features: &'static [&'static str]) -> Result<(), String> {
+    let mut programs = PROGRAMS;
+    programs[2].3 = &["probe-blk-owes-flush"];
+    programs[3].3 = features;
+    let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+    let built = Built {
+        kernel: probe_kernel(programs)?,
+    };
+    let disk = Disk::new("owed-flush");
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let env = [
+        ("STAFETO_DATA_PROBE_MODE", "write"),
+        ("STAFETO_DATA_PROBE_MIN", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_V3", "1"),
+    ];
+    let image = write_boot_image_files(
+        "boot-data-probe-owed.img",
+        programs,
+        BOOT_PROFILE,
+        &env,
+        Vec::new(),
+    )?;
+    let output = run_until(
+        machine(&built, &image, &disk.0, false),
+        BOOT_TIMEOUT * 6,
+        Some(ENDS),
+        &built.kernel.elf,
+    )?;
+    let has = |what: &str| output.lines.iter().any(|l| l.contains(what));
+    if !has(FIRST_FLUSH_FAILED) || !has(ENDED) || has("the epoch could not be kept") {
+        return Err(format!(
+            "a data service that meets the owed FLUSH at its open: {:?}",
+            output
+                .lines
+                .iter()
+                .filter(|l| l.starts_with("datafs") || l.starts_with("data-"))
+                .collect::<Vec<_>>()
+        ));
+    }
+    Ok(())
+}
+
 pub fn probe() -> Result<(), String> {
     let built = Built {
         kernel: probe_kernel(&PROGRAMS)?,
@@ -631,6 +679,8 @@ pub fn probe() -> Result<(), String> {
     println!(
         "data-probe: a table with store and data, littlefs formatted, 12 steps of files made, synced, renamed and removed, the same tree after a new start of QEMU: ok"
     );
+    owed_flush_boot(&["steps", "probe-restart"])?;
+    println!("data-probe: a disk service that fails its first FLUSH does not cost the volume: ok");
     Ok(())
 }
 
@@ -784,6 +834,17 @@ pub fn fill() -> Result<(), String> {
 /// the waiters when the walk ends, and with `break-datafs-walk-wait-never-holds` it answers WAIT 0 at
 /// once: the row of the wait for the walk must fail on both.
 pub fn fill_breaks() -> Result<(), String> {
+    match owed_flush_boot(&["steps", "probe-restart", "break-datafs-open-flush"]) {
+        Err(said) if said.contains("meets the owed FLUSH") => {
+            println!("data-probe fill breaks: break-datafs-open-flush is caught: no volume");
+        }
+        Err(said) => {
+            return Err(format!(
+                "data-probe fill breaks: break-datafs-open-flush: {said}"
+            ));
+        }
+        Ok(()) => return Err("data-probe fill breaks: break-datafs-open-flush passed".into()),
+    }
     for (k, feature) in FILL_BREAKS.iter().enumerate() {
         FILL_BREAK.store(k + 1, std::sync::atomic::Ordering::Relaxed);
         let built = Built {
