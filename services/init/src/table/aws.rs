@@ -1102,6 +1102,15 @@ mod tests {
         }
     }
 
+    /// The tables that ship leave the place that the QEMU stand adds to `MAX_RECORDS` in a test
+    /// build free: one record more in them would pass the checks here and fail at the start.
+    #[test]
+    fn the_shipped_tables_fit_without_the_place_of_the_stand() {
+        for table in [TABLE_PLAIN, TABLE_LAYERED, VPN_TABLE] {
+            assert!(table.len() <= 17, "{}", table.len());
+        }
+    }
+
     /// The image of the counters of `OBJ`: the table with the layer service holds the checks of a
     /// table with the program in the place of the power button's service, on CPU 0 above the
     /// network service.

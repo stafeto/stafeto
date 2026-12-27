@@ -118,6 +118,6 @@ pub fn start(image: &mut [u8]) {
         ));
     }
     if !boot_ladder::stamp(image, start) {
-        say("efi-loader: boot.img has no boot-mode file\n");
+        say("efi-loader: mode normal, this image has no safe mode\n");
     }
 }

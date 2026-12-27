@@ -10,20 +10,22 @@
 //! record named `power`.
 //!
 //! The end of the safe mode: in the modes below the normal one (`init::safe`) the arguments of the
-//! record name the seconds after which the machine restarts. A thread of its own waits them out,
-//! says so a minute before and asks init for SHUTDOWN reset, unless the file `/run/stay-safe` is
-//! there. The thread alone uses the file service: the button and the heartbeat never wait for it,
-//! and a file service that fails does not cancel the restart.
+//! record name the seconds after which the machine restarts. The loop of the service holds that
+//! time with a timer of its own, says so a minute before and asks init for SHUTDOWN reset, unless
+//! the file `/run/stay-safe` is there. A thread of its own looks for the file a little before each
+//! of the two times and leaves the answer in a word: the loop never waits for the file service,
+//! and a file service that fails or hangs does not cancel the restart.
 
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use abi::{Access, Source};
+use abi::{Access, Rights, Source};
 use power::{
-    CLEAR_ALL, Config, ENABLE, GPIODIR, GPIOIBE, GPIOIC, GPIOIE, GPIOIEV, GPIOIS, GPIOMIS, Look,
-    MASK, PAGE, STAY_FILE, cancels, exit_after_s, exit_times, input, pressed, rising_edge,
+    CLEAR_ALL, Config, ENABLE, GPIODIR, GPIOIBE, GPIOIC, GPIOIE, GPIOIEV, GPIOIS, GPIOMIS,
+    LOOK_AHEAD_S, Look, MASK, PAGE, STAY_FILE, cancels, exit_after_s, exit_times, input, pressed,
+    rising_edge,
 };
 use proto_init::{Method, SHUTDOWN_OFF, SHUTDOWN_RESET, ServiceArgs, ShutdownAsk};
 use proto_wire::{Header, Reader, Status, Writer};
@@ -43,14 +45,21 @@ const NOT_MAPPED: u64 = 4;
 const STOPPED: u64 = 5;
 const NO_EXIT_TIMER: u64 = 6;
 
-/// The level of the thread of the exit: that of the power service's other patient thread, below
-/// every program of the shell.
-const EXIT_LEVEL: u8 = levels::POWER_POLL.level;
+/// The level of the thread that looks for the file: the service's own, so that a busy program
+/// does not take away a cancel that a person has made.
+const EXIT_LEVEL: u8 = levels::POWER.level;
+/// The label of the timer of the exit on the service's channel.
+const EXIT_LABEL: u64 = 1;
 /// The time between two requests that init refused.
 const RETRY_NS: u64 = 10_000_000_000;
 const NS_PER_S: u64 = 1_000_000_000;
 static EXIT_STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+/// The start of the mode's time, ns of the monotonic clock, and the seconds it lasts: written
+/// before the thread starts.
+static EXIT_START: AtomicU64 = AtomicU64::new(0);
 static EXIT_AFTER_S: AtomicU64 = AtomicU64::new(0);
+/// Whether the last look before the line, and before the restart, found the file.
+static FOUND: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
 fn reg_read(offset: usize) -> u32 {
     // SAFETY: the window maps the block's page at REGS_AT as device memory, read and write;
@@ -117,12 +126,14 @@ fn main(_: u64) -> u64 {
         (Err(_), Err(_)) => None,
         _ => return NOT_REGISTERED,
     };
-    if let Some(after) = args.as_ref().and_then(|a| exit_after_s(a.own))
-        && !start_exit(&s, after)
-    {
-        // No way out of the mode: the service ends and init starts it again, or reports it.
-        return NO_EXIT_TIMER;
-    }
+    let exit = match args.as_ref().and_then(|a| exit_after_s(a.own)) {
+        Some(after) => match Exit::start(&s, &channel, level, after) {
+            Some(exit) => Some(exit),
+            // No way out of the mode: the service ends and init starts it again, or reports it.
+            None => return NO_EXIT_TIMER,
+        },
+        None => None,
+    };
     let irq = match device {
         Some((irq, regs)) => {
             if sys::mem_map(
@@ -159,6 +170,7 @@ fn main(_: u64) -> u64 {
         parent: &s.parent,
         device: irq,
         asked: false,
+        exit,
     };
     let config = ServiceConfig {
         issued: 0,
@@ -189,16 +201,109 @@ fn ask(parent: &Handle<Channel>, kind: u32) -> bool {
     reply == Ok(Ok(Status::Ok.code()))
 }
 
-/// Starts the thread that ends the mode after `after_s` seconds; false when it could not be made
-/// or started.
-fn start_exit(s: &rt::startup::Startup, after_s: u64) -> bool {
-    EXIT_AFTER_S.store(after_s, Ordering::Relaxed);
+/// `s` seconds after `start`, in ns of the monotonic clock.
+fn at(start: u64, s: u64) -> u64 {
+    start.saturating_add(s.saturating_mul(NS_PER_S))
+}
+
+/// What the loop of the service does next about the end of the mode.
+#[derive(Clone, Copy)]
+enum Step {
+    Warn,
+    Reset,
+    /// init refused: it is asked again.
+    Retry,
+    Done,
+}
+
+/// The end of the mode as the loop of the service holds it.
+struct Exit {
+    /// The handle with the label of the timer; it lives as long as the timer does.
+    _view: Handle<Channel>,
+    timer: Handle<Timer>,
+    start: u64,
+    warn: u64,
+    reset: u64,
+    step: Step,
+}
+
+impl Exit {
+    /// Arms the timer on the service's `channel` and starts the thread that looks for the file;
+    /// `None` when either could not be made.
+    fn start(
+        s: &rt::startup::Startup,
+        channel: &Handle<Channel>,
+        level: u8,
+        after_s: u64,
+    ) -> Option<Exit> {
+        let view = sys::handle_label(channel, Rights::RECEIVE, EXIT_LABEL, level).ok()?;
+        let timer = sys::timer_create(&view, level).ok()?;
+        let start = sys::clock_now().ok()?;
+        let (warn, reset) = exit_times(after_s);
+        sys::timer_set(&timer, at(start, warn)).ok()?;
+        EXIT_START.store(start, Ordering::Relaxed);
+        EXIT_AFTER_S.store(after_s, Ordering::Relaxed);
+        start_look(s).then_some(Exit {
+            _view: view,
+            timer,
+            start,
+            warn,
+            reset,
+            step: Step::Warn,
+        })
+    }
+
+    /// The timer of the exit expired.
+    fn expired(&mut self, parent: &Handle<Channel>) {
+        let look = |i: usize| {
+            if FOUND[i].load(Ordering::Acquire) {
+                Look::Found
+            } else {
+                Look::NotFound
+            }
+        };
+        let answer = match self.step {
+            Step::Warn => Some(look(0)),
+            Step::Reset => Some(look(1)),
+            Step::Retry => None,
+            Step::Done => return,
+        };
+        if answer.is_some_and(cancels) {
+            rt::println!("power: {STAY_FILE} is there, no restart");
+            self.step = Step::Done;
+            return;
+        }
+        if let Step::Warn = self.step {
+            rt::println!(
+                "power: the system restarts in {} s; touch {STAY_FILE} to cancel",
+                self.reset - self.warn
+            );
+            self.step = Step::Reset;
+            let _ = sys::timer_set(&self.timer, at(self.start, self.reset));
+            return;
+        }
+        if let Step::Reset = self.step {
+            rt::println!("power: the mode ends, the system restarts");
+        }
+        if ask(parent, SHUTDOWN_RESET) {
+            self.step = Step::Done;
+        } else {
+            rt::println!("power: SHUTDOWN refused");
+            self.step = Step::Retry;
+            let next = sys::clock_now().unwrap_or(0).saturating_add(RETRY_NS);
+            let _ = sys::timer_set(&self.timer, next);
+        }
+    }
+}
+
+/// Starts the thread that looks for the file; false when it could not be made or started.
+fn start_look(s: &rt::startup::Startup) -> bool {
     // SAFETY: the stack and the message buffer are the thread's own, and the thread never ends
     // but with the process.
     let made = unsafe {
         sys::thread_create(
             &s.process,
-            exit_thread,
+            look_thread,
             EXIT_STACK.top(),
             s.parent.raw().0,
             EXIT_LEVEL,
@@ -212,7 +317,7 @@ fn start_exit(s: &rt::startup::Startup, after_s: u64) -> bool {
         started
     });
     if let Err(error) = started {
-        rt::println!("power: no thread that ends the mode: {error:?}");
+        rt::println!("power: no thread that looks for {STAY_FILE}: {error:?}");
         return false;
     }
     true
@@ -230,8 +335,12 @@ fn wait_until(channel: &Handle<Channel>, timer: &Handle<Timer>, due: u64) {
 
 /// Whether `STAY_FILE` is there, through a session made at the first look.
 fn look(parent: &Handle<Channel>, files: &mut Option<Files>) -> Look {
-    if cfg!(feature = "probe-lost-files") {
-        return Look::NotFound;
+    if cfg!(feature = "probe-hung-files") {
+        // A file service that never answers: a wait on a channel that nothing reaches.
+        let silent = sys::channel_create_wait(EXIT_LEVEL).expect("the channel of the probe");
+        loop {
+            let _ = sys::receive(&silent);
+        }
     }
     if files.is_none() {
         *files = Files::connect(parent).ok();
@@ -248,36 +357,23 @@ fn look(parent: &Handle<Channel>, files: &mut Option<Files>) -> Look {
     }
 }
 
-extern "C" fn exit_thread(parent: u64) -> ! {
+extern "C" fn look_thread(parent: u64) -> ! {
     let parent = core::mem::ManuallyDrop::new(Handle::<Channel>::from_raw(abi::Handle(parent)));
-    let channel = sys::channel_create_wait(EXIT_LEVEL).expect("the channel of the exit");
-    let timer = sys::timer_create(&channel, EXIT_LEVEL).expect("the timer of the exit");
-    let after = EXIT_AFTER_S.load(Ordering::Relaxed);
-    let (warn, reset) = exit_times(after);
-    let start = sys::clock_now().unwrap_or(0);
-    let at = |s: u64| start.saturating_add(s.saturating_mul(NS_PER_S));
+    let channel = sys::channel_create_wait(EXIT_LEVEL).expect("the channel of the looks");
+    let timer = sys::timer_create(&channel, EXIT_LEVEL).expect("the timer of the looks");
+    let start = EXIT_START.load(Ordering::Relaxed);
+    let (warn, reset) = exit_times(EXIT_AFTER_S.load(Ordering::Relaxed));
     let mut files = None;
     // The session is made now, while the system is young.
     let _ = look(&parent, &mut files);
-    wait_until(&channel, &timer, at(warn));
-    let mut cancelled = cancels(look(&parent, &mut files));
-    if !cancelled {
-        rt::println!(
-            "power: the system restarts in {} s; touch {STAY_FILE} to cancel",
-            reset - warn
+    for (i, due) in [warn, reset].into_iter().enumerate() {
+        wait_until(
+            &channel,
+            &timer,
+            at(start, due.saturating_sub(LOOK_AHEAD_S)),
         );
-        wait_until(&channel, &timer, at(reset));
-        cancelled = cancels(look(&parent, &mut files));
-    }
-    if cancelled {
-        rt::println!("power: {STAY_FILE} is there, no restart");
-    } else {
-        rt::println!("power: the mode ends, the system restarts");
-        while !ask(&parent, SHUTDOWN_RESET) {
-            rt::println!("power: SHUTDOWN refused");
-            let next = sys::clock_now().unwrap_or(0).saturating_add(RETRY_NS);
-            wait_until(&channel, &timer, next);
-        }
+        let found = look(&parent, &mut files) == Look::Found;
+        FOUND[i].store(found, Ordering::Release);
     }
     loop {
         let _ = sys::receive(&channel);
@@ -290,6 +386,8 @@ struct Button<'a> {
     /// The line of the button and its window, which stays mapped for the service's life.
     device: Option<(rt::Handle<Interrupt>, rt::Handle<Memory>)>,
     asked: bool,
+    /// The end of the mode, in the modes below the normal one.
+    exit: Option<Exit>,
 }
 
 impl Button<'_> {
@@ -328,8 +426,10 @@ impl Service<0> for Button<'_> {
     }
 
     fn notification(&mut self, n: Notice) {
-        if n.source == Source::Interrupt {
-            self.interrupt();
+        match (n.source, &mut self.exit) {
+            (Source::Interrupt, _) => self.interrupt(),
+            (Source::Timer, Some(exit)) if n.label == EXIT_LABEL => exit.expired(self.parent),
+            _ => {}
         }
     }
 }

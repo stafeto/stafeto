@@ -40,7 +40,7 @@ stamp accounts
 # The start as the boot loader counted it (stafeto#1536): /etc/boot-mode holds the mode (0 the
 # normal one, 1 safe, 2 the console alone) and the number of the start in a row, after eight
 # bytes of signature. From the fourth start in a row on, and in a mode below the normal one, the
-# console says so, and SSH shows it before a login.
+# console says so, and a login shell shows it after the login (/etc/profile).
 mode=0
 count=0
 if [ -r /etc/boot-mode ]; then

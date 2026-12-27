@@ -8,7 +8,7 @@
 //! variables of the firmware kept: the safe mode answers SSH and is kept by `/run/stay-safe`, the
 //! console alone restarts by itself and the next start is a normal one. `cargo xtask safe-mode
 //! console` boots the kernel by QEMU with the mode written into the boot image, the console alone is cancelled from its shell,
-//! and a look at the file that fails does not cancel the restart.
+//! and a look at the file that never returns does not cancel the restart.
 
 use crate::net_ssh::{Client, run_for};
 use crate::{Artifacts, ImageProgram, efi, net_try, qemu};
@@ -26,8 +26,8 @@ const SSH_WITHIN: Duration = Duration::from_secs(120);
 /// try-out (`aws_qemu_program_list`), which hold the features of their images already.
 const SHORT: &[&str] = &["short-ladder"];
 const NO_TIMER: &[&str] = &["short-ladder", "break-no-exit-timer"];
-const LOST: &[&str] = &["probe-lost-files"];
-const CANCELS: &[&str] = &["probe-lost-files", "break-stay-error-cancels"];
+const HUNG: &[&str] = &["probe-hung-files"];
+const CANCELS: &[&str] = &["probe-hung-files", "break-stay-error-cancels"];
 
 const CANCELLED: &str = "power: /run/stay-safe is there, no restart";
 const ENDS: &str = "power: the mode ends, the system restarts";
@@ -165,6 +165,17 @@ fn login(rig: &Rig, port: u16, name: &str, command: &str) -> Result<String, Stri
     }
 }
 
+/// What a login shell on a terminal shows.
+fn session(rig: &Rig, port: u16, name: &str) -> Result<String, String> {
+    let client = Client {
+        port,
+        dir: rig.dir.join(format!("ssh-{name}")),
+    };
+    let mut ssh = client.command("user", Some(&rig.key), true);
+    ssh.arg("-tt");
+    Ok(run_for(ssh, b"exit\n", SSH_WITHIN)?.text())
+}
+
 /// The ladder under edk2 (see the module).
 fn chain(rig: &Rig) -> Result<(), String> {
     let artifacts = rig.build(&programs(SHORT, &[]), "boot-safe-mode-efi.img")?;
@@ -216,12 +227,15 @@ fn chain(rig: &Rig) -> Result<(), String> {
         wait_for(&mut run, "rc: Start 6 in a row", 1, BOOT_WITHIN)?;
         wait_for(&mut run, "net: lease ", 1, BOOT_WITHIN)?;
         wait_for(&mut run, "dropbear: dropbear -F", 1, BOOT_WITHIN)?;
-        let banner = login(rig, port, "safe", "touch /run/stay-safe")?;
-        if !banner.contains("Start 6 in a row") || !banner.contains("/run/stay-safe") {
-            return Err(format!(
-                "SSH did not say the mode before the login: {banner:?}"
-            ));
+        let before = login(rig, port, "safe", "true")?;
+        if before.contains("Start 6 in a row") {
+            return Err(format!("SSH says the mode before the login: {before:?}"));
         }
+        let shown = session(rig, port, "safe")?;
+        if !shown.contains("Start 6 in a row") || !shown.contains("/run/stay-safe") {
+            return Err(format!("the login shell does not say the mode: {shown:?}"));
+        }
+        login(rig, port, "safe", "touch /run/stay-safe")?;
         wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
         Ok(())
     })();
@@ -232,7 +246,7 @@ fn chain(rig: &Rig) -> Result<(), String> {
             return Err(format!("the safe mode shows {line:?}"));
         }
     }
-    println!("safe-mode: the sixth start is safe, SSH says so and answers, stay-safe keeps it");
+    println!("safe-mode: the sixth start is safe, the login shell says so, stay-safe keeps it");
     Ok(())
 }
 
@@ -287,7 +301,8 @@ fn cancelled_from_the_console(artifacts: &Artifacts) -> Result<(), String> {
     checked
 }
 
-/// The console alone restarts although the file is there, when the look at it fails.
+/// The console alone restarts although the file is there, when the look at it never returns.
+/// The power service stays whole meanwhile: init says nothing of it.
 fn restarts_when_the_look_fails(artifacts: &Artifacts) -> Result<(), String> {
     let mut run = console_alone(artifacts)?;
     let checked = (|| {
@@ -295,6 +310,16 @@ fn restarts_when_the_look_fails(artifacts: &Artifacts) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(5));
         run.send("touch /run/stay-safe")?;
         wait_for(&mut run, ENDS, 1, EXIT_WITHIN)?;
+        for line in [
+            "init: power is silent",
+            "init: power silent",
+            "init: power missed",
+            "init: power ended",
+        ] {
+            if said(run.lines(), line) > 0 {
+                return Err(format!("the hung look shows {line:?}"));
+            }
+        }
         // A real reset: init starts a second time.
         wait_for(&mut run, "init: start 9 in a row", 2, BOOT_WITHIN)
     })();
@@ -317,9 +342,9 @@ fn console() -> Result<(), String> {
     let short = rig.build(&programs(SHORT, &[]), "boot-safe-mode.img")?;
     cancelled_from_the_console(&short)?;
     println!("safe-mode: touch /run/stay-safe at the console keeps the mode");
-    let lost = rig.build(&programs(SHORT, LOST), "boot-safe-lost.img")?;
-    restarts_when_the_look_fails(&lost)?;
-    println!("safe-mode: a look at the file that fails does not cancel the restart");
+    let hung = rig.build(&programs(SHORT, HUNG), "boot-safe-hung.img")?;
+    restarts_when_the_look_fails(&hung)?;
+    println!("safe-mode: a look at the file that never returns does not cancel the restart");
     Ok(())
 }
 

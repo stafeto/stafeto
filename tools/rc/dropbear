@@ -24,9 +24,6 @@
 
 args="-F -s -j -k -w"
 # What /etc/rc says of a start in a row, before a login.
-if [ -f /run/boot-banner ]; then
-    args="$args -b /run/boot-banner"
-fi
 key=/etc/dropbear/dropbear_ed25519_host_key
 
 if [ ! -x /bin/dropbear ]; then

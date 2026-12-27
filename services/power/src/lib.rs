@@ -19,12 +19,15 @@
 pub const STAY_FILE: &str = "/run/stay-safe";
 /// How long before the restart the console says that it comes.
 pub const WARN_S: u64 = 60;
+/// How long before the line, and before the restart, the file is looked for: the time the file
+/// service has to answer.
+pub const LOOK_AHEAD_S: u64 = 5;
 
 /// What a look at `STAY_FILE` found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     Found,
-    /// No file, or the file service did not answer: the service cannot tell the two apart and
+    /// No file, or the file service failed or did not answer in time: the service cannot tell the two apart and
     /// does not need to.
     NotFound,
 }
