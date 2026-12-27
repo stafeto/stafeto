@@ -45,7 +45,7 @@ use bootimg::Program;
 use core::fmt;
 use core::mem;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use init::PAGE;
 use init::feed;
 use init::labels::Labels;
@@ -109,6 +109,9 @@ pub struct Instance {
     thread: Option<Handle<Thread>>,
     /// `thread` is the one a heartbeat named: a thread of netd's besides its first.
     named: bool,
+    /// The CPU of `thread` (`object_info` THREAD_PLACE), read at its first judgement: a thread
+    /// never moves once it started. None until then, and again when a heartbeat names a thread.
+    cpu: Option<u8>,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -131,6 +134,7 @@ impl Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
+            cpu: None,
             named: false,
             label: spawned.label,
             giver: spawned.giver,
@@ -198,12 +202,16 @@ impl Drop for Instance {
 /// What each record's process had run at the last nudge, ns. The main thread alone uses it.
 static NUDGED_RAN: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
 
-/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
-struct RanSince<'a>(&'a Init);
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge of the
+/// record at the given place, ` unknown` where no snapshot was taken for it.
+struct RanSince<'a>(&'a Init, usize);
 
 impl fmt::Display for RanSince<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let init = self.0;
+        if init.nudged.is_none_or(|(p, _)| p != self.1) {
+            return f.write_str(" unknown");
+        }
         for (place, record) in table::table().iter().enumerate() {
             let now = init.ran_ns(place).unwrap_or(0);
             let ran = now.saturating_sub(NUDGED_RAN[place].load(Ordering::Relaxed)) / MS;
@@ -402,22 +410,12 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
     (cpus, up, init_cpu)
 }
 
-/// The time the CPUs of the mask `cpus` have slept in all, in ns, as the kernel counts it (`object_info`
-/// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
-/// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
-/// that is up.
-fn slept_ns(cpus: u64) -> Option<u64> {
-    let (sleep, up, _) = read_cpus();
-    let (mask, _) = table::on_cpus(cpus, abi::first_cpus(up.max(1)));
-    let mut read = false;
-    let mut idle_us = 0u64;
-    for (n, cpu) in sleep[..up].iter().enumerate() {
-        if mask & (1 << n) != 0 {
-            read = true;
-            idle_us = idle_us.saturating_add(cpu.idle_us);
-        }
+/// Keeps init on its CPU for `ns`, as slow calls would.
+fn spin_for(ns: u64) {
+    let until = now().saturating_add(ns);
+    while now() < until {
+        core::hint::spin_loop();
     }
-    read.then(|| idle_us.saturating_mul(1000))
 }
 
 /// The room of the counts of the overruns, which live as long as init: the
@@ -465,6 +463,8 @@ fn stamps_room() -> &'static mut Stamps {
 /// Init as the service of its channel.
 pub struct Init {
     own: Handle<Process>,
+    /// Init's first thread, the one that judges the watchdogs (`watch::Reading::init`).
+    thread: Handle<Thread>,
     /// Init's channel, which the main thread keeps for good: the start
     /// channel of a POSIX process is a copy of it (`offer_one`).
     channel: ManuallyDrop<Handle<Channel>>,
@@ -570,6 +570,7 @@ impl Init {
     /// program of each record of the table.
     pub fn new(
         own: Handle<Process>,
+        thread: Handle<Thread>,
         channel: &Handle<Channel>,
         resource: Handle<Resource>,
         worker: Worker,
@@ -580,6 +581,7 @@ impl Init {
         Init {
             status,
             own,
+            thread,
             channel: Handle::borrowed(channel.raw()),
             resource,
             worker,
@@ -2073,6 +2075,7 @@ impl Init {
         Ok(Instance {
             process: watched,
             thread: None,
+            cpu: None,
             named: false,
             label: ticket,
             giver,
@@ -2128,24 +2131,28 @@ impl Init {
     /// a failure (`failed`) whose line names the level the worker kills its
     /// instance from, above its ceiling and below its clients (init::work).
     /// Its later exit notification is skipped (`ended`).
-    fn silent(&mut self, place: usize, at: u64) {
+    fn silent(&mut self, place: usize, at: u64, reading: Option<watch::Reading>) {
         let record = &table::table()[place];
         let never = record.restart == Restart::Never;
         let response = self.entries[place]
             .watch
             .as_mut()
             .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+        // The start of the handling that the next window follows: the lines of a first silence
+        // are long and take the port's time, so they are left out of it.
+        let mut start = at;
         match response {
             Response::Kill => {}
-            Response::Hold { first, deadline } => {
+            Response::Hold { first, .. } => {
                 if first {
                     self.describe_silence(place, at);
                     println!(
                         "init: {} is silent and not restarted: kept, its heartbeat is awaited",
                         record.name
                     );
+                    start = now();
                 }
-                self.set_deadline(place, deadline);
+                self.confirm(place, start, reading);
                 return;
             }
             Response::Reset { silent_ns } => {
@@ -2198,7 +2205,7 @@ impl Init {
             } else {
                 "is the service's first"
             },
-            RanSince(self)
+            RanSince(self, place)
         );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
@@ -2550,17 +2557,35 @@ impl Init {
                 self.launch(place);
             }
             State::Starting | State::Running => {
+                // The planted slowness of the probe `watch-slow`: a machine where the calls of
+                // one expiry take 80 ms.
+                if cfg!(feature = "table-watch-slow") {
+                    spin_for(80 * MS);
+                }
                 // A CONNECT init holds back pauses the watchdog while the thread that beats
                 // waits for the answer.
                 let paused = entry.watch.as_ref().is_some_and(Watched::paused);
                 let blocked = !paused || self.loop_awaits_reply(place);
-                // The spare time of the record's CPUs: a confirmation period in which others
-                // took them judges no silence (watch::Watched::expired_on).
-                let spare =
-                    watch::spare_ns(slept_ns(table::table()[place].cpus), self.ran_ns(place));
+                // A suspect service is judged by what its beating thread had since the window
+                // began (watch::Reading); a first miss judges nothing and reads after the nudge.
+                let suspect = self.entries[place]
+                    .watch
+                    .as_ref()
+                    .is_some_and(Watched::suspect);
+                let reading = if suspect { self.reading(place) } else { None };
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
-                let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
+                let held_before = watch.as_ref().map_or(0, |w| w.held_by_init_ns());
+                let expired = watch.map(|w| {
+                    let action = w.expired_first_read(now, blocked, reading);
+                    if held_before == 0 && w.held_by_init_ns() > 0 {
+                        println!(
+                            "init: {} is not judged: init itself held its CPU",
+                            table::table()[place].name
+                        );
+                    }
+                    (action, w.busy())
+                });
                 if let Some((_, busy)) = expired
                     && busy > busy_before
                 {
@@ -2570,16 +2595,29 @@ impl Init {
                     );
                 }
                 match expired.map(|(e, _)| e) {
-                    Some((Action::Suspect { deadline }, first)) => {
-                        self.set_deadline(place, deadline);
+                    Some((Action::Suspect { .. }, first)) => {
                         // The first miss: a nudge, so that the line of a silence that follows
-                        // has the answer of the service's heartbeat before it.
-                        if first {
-                            self.nudge_and_note(place);
-                        }
+                        // has the answer of the service's heartbeat before it. The snapshot of
+                        // the machine costs calls for each record, so it is taken for one
+                        // suspect at a time.
+                        let reading = if first {
+                            if self.other_suspect(place) {
+                                // A note of an earlier miss of this record would tell of this one.
+                                if self.nudged.is_some_and(|(p, _)| p == place) {
+                                    self.nudged = None;
+                                }
+                                self.nudge(place);
+                            } else {
+                                self.nudge_and_note(place);
+                            }
+                            self.reading(place)
+                        } else {
+                            reading
+                        };
+                        self.confirm(place, now, reading);
                     }
-                    Some((Action::Paused { recheck }, _)) => self.set_deadline(place, recheck),
-                    Some((Action::Silent, _)) => self.silent(place, now),
+                    Some((Action::Paused { .. }, _)) => self.confirm(place, now, reading),
+                    Some((Action::Silent, _)) => self.silent(place, now, reading),
                     _ => {}
                 }
             }
@@ -2588,13 +2626,64 @@ impl Init {
     }
 
     /// The time all threads of the instance at `place` have run, in ns (the kernel's sum for the
-    /// process, the threads that ended included); None when it cannot be read. The first thread
-    /// of a service may idle while another one beats (netd's first thread waits for ever), so
-    /// the time of one thread tells nothing of whether the service used the CPUs.
+    /// process, the threads that ended included); None when it cannot be read. The line of a
+    /// silence tells what each service ran since the nudge with it.
     fn ran_ns(&self, place: usize) -> Option<u64> {
         let process = &self.entries[place].held.running()?.process;
         let ran = sys::process_time(process).ok()?;
         Some(time::ticks_to_ns(ran))
+    }
+
+    /// Whether a service besides the one at `place` is suspect and not yet told of: one kept in
+    /// its silence stays suspect for good.
+    fn other_suspect(&self, place: usize) -> bool {
+        let others = self.entries.iter().enumerate().filter(|&(p, _)| p != place);
+        others
+            .filter_map(|(_, e)| e.watch.as_ref())
+            .any(|w| w.suspect() && !w.kept_silent())
+    }
+
+    /// What judges the service of `place` (watch::Reading): the CPU of its beating thread, read
+    /// once for the instance, the sleep of that CPU, the run time of the thread, and init's own
+    /// where it stands on the same CPU. None when init holds no thread of it or a call failed.
+    fn reading(&mut self, place: usize) -> Option<watch::Reading> {
+        let instance = self.entries[place].held.running_mut()?;
+        let thread = instance.thread.as_ref()?;
+        let cpu = match instance.cpu {
+            Some(cpu) => u64::from(cpu),
+            None => {
+                let cpu = sys::thread_place(thread, &self.resource).ok()?.cpu;
+                instance.cpu = u8::try_from(cpu).ok();
+                cpu
+            }
+        };
+        let ran = sys::thread_ran(thread).ok().map(time::ticks_to_ns);
+        let here = sys::cpu_info(cpu).ok()?;
+        let init = if here.current == cpu {
+            time::ticks_to_ns(sys::thread_ran(&self.thread).ok()?)
+        } else {
+            0
+        };
+        // The mask and the count of the CPUs serve the planted `break-watch-mask-spare` alone.
+        let up = usize::try_from(here.cpus).unwrap_or(1).max(1);
+        let (mask, _) = table::on_cpus(table::table()[place].cpus, abi::first_cpus(up));
+        let slept = |n: usize| {
+            let info = sys::cpu_info(n as u64).ok()?;
+            Some(time::ticks_to_ns(info.idle))
+        };
+        watch::Reading::of(cpu as usize, mask, slept, ran, init)
+    }
+
+    /// Arms the window that follows the handling of the expiry of `place` which began at
+    /// `start`, from the end of that handling (watch::Watched::confirm_from).
+    fn confirm(&mut self, place: usize, start: u64, reading: Option<watch::Reading>) {
+        let watched = self.entries.iter().filter(|e| e.watch.is_some()).count();
+        let end = now();
+        let Some(watch) = self.entries[place].watch.as_mut() else {
+            return;
+        };
+        let deadline = watch.confirm_from(end, end.saturating_sub(start), watched, reading);
+        self.set_deadline(place, deadline);
     }
 
     /// Whether the first thread of the instance at `place` waits for a reply: the state
@@ -3101,6 +3190,7 @@ impl Init {
         if let (Some(beats), Some(instance)) = (beats, entry.held.running_mut()) {
             instance.thread = Some(beats);
             instance.named = true;
+            instance.cpu = None;
         }
         let at = now();
         #[cfg(feature = "break-heartbeat-refuse")]
@@ -3380,7 +3470,13 @@ impl Service<1> for Init {
             Some(Method::Start) => self.start_data(place, r),
             Some(Method::Register) => self.register(place, r),
             Some(Method::Connect) => self.connect(place, r),
-            Some(Method::Heartbeat) => self.heartbeat(place, r),
+            Some(Method::Heartbeat) => {
+                let answer = self.heartbeat(place, r);
+                if cfg!(feature = "table-watch-slow") {
+                    self.stall_once();
+                }
+                answer
+            }
             Some(Method::List) => self.list(r),
             Some(Method::Stats) => self.stats(r),
             Some(Method::Adopt) => self.adopt(place, r),
@@ -3466,5 +3562,25 @@ impl Service<1> for Init {
             _ => {}
         }
         self.advance();
+    }
+}
+
+impl Init {
+    /// The one stall of the probe `watch-slow`: once every watched service has registered, init
+    /// keeps its CPU for 1.3 s, past the deadline of each, as a slow host can.
+    fn stall_once(&mut self) {
+        static STALLED: AtomicBool = AtomicBool::new(false);
+        let registered = self
+            .entries
+            .iter()
+            .take(table::table().len())
+            .all(|e| e.watch.as_ref().is_none_or(|w| w.marks().0.is_some()));
+        if self.started == table::table().len()
+            && registered
+            && !STALLED.swap(true, Ordering::Relaxed)
+        {
+            println!("init: the probe holds the loop for 1300 ms");
+            spin_for(1300 * MS);
+        }
     }
 }

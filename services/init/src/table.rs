@@ -1924,6 +1924,7 @@ pub mod ramfs;
 pub mod shutdown;
 pub mod test;
 pub mod vz;
+pub mod watch_slow;
 pub mod wayland;
 pub mod wfc;
 pub mod wfd;
@@ -1933,6 +1934,7 @@ pub mod window;
 const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
+    + cfg!(feature = "table-watch-slow") as usize
     + cfg!(feature = "table-cycle") as usize
     + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
@@ -2095,6 +2097,7 @@ const _: () = assert!(
     feature = "table-test",
     feature = "table-never-policy",
     feature = "table-late-connect",
+    feature = "table-watch-slow",
     feature = "table-cycle",
     feature = "table-ceiling",
     feature = "table-budget-journal",
@@ -2396,6 +2399,8 @@ pub const TABLE: &[Record] = vz::RTBENCH_POSIX_TABLE;
 pub const TABLE: &[Record] = test::TABLE;
 #[cfg(feature = "table-late-connect")]
 pub const TABLE: &[Record] = late::TABLE;
+#[cfg(feature = "table-watch-slow")]
+pub const TABLE: &[Record] = watch_slow::TABLE;
 #[cfg(feature = "table-never-policy")]
 pub const TABLE: &[Record] = never::TABLE;
 #[cfg(feature = "table-cycle")]

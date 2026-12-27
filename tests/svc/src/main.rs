@@ -20,7 +20,8 @@
 //! system (stopper.rs, the table `table-shutdown`), `w` the same after the file written by `W` to
 //! `/data`, which keeps its session open (the table `table-stop-handlers`), `L`, `E`, `K`, `G`, `H` and `D` the
 //! services and the client of the probe `late-connect` (late.rs), `N`, `S` and `M` those of the probe
-//! `never-policy` (policy.rs), `a` the client that prints the Ethernet address init gave it (the
+//! `never-policy` (policy.rs), `I`, `O` and `R` the services and the client of the probe
+//! `watch-slow` (late.rs), `a` the client that prints the Ethernet address init gave it (the
 //! table `table-mac`). A service registers
 //! its channel with init (rt::service::register) and serves it with its
 //! heartbeat (rt::service::run). The program ends with the code of its
@@ -72,6 +73,9 @@ const EARLY_WORK: u8 = b'K';
 const WINDOW: u8 = b'D';
 const GHOST: u8 = b'G';
 const HOLD: u8 = b'H';
+const IDLE: u8 = b'I';
+const OVER_WINDOW: u8 = b'O';
+const RUNAWAY: u8 = b'R';
 const NAPPER: u8 = b'N';
 const STUCK: u8 = b'S';
 const MORTAL: u8 = b'M';
@@ -136,6 +140,9 @@ fn main(_: u64) -> u64 {
         Some(&WINDOW) => late::window(s),
         Some(&GHOST) => late::ghost(s),
         Some(&HOLD) => late::hold(s),
+        Some(&IDLE) => late::idle(s),
+        Some(&OVER_WINDOW) => late::slow_window(s),
+        Some(&RUNAWAY) => late::runaway(s),
         Some(&NAPPER) => policy::napper(s),
         Some(&STUCK) => policy::sleeper(s, "stuck"),
         Some(&MORTAL) => policy::sleeper(s, "mortal"),
