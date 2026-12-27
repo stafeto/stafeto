@@ -289,17 +289,14 @@ pub const RP1_SERVICE: Record = Record {
         deadline_ns: 30_000_000_000,
     }),
     // `break-rp1-plain` leaves the service at the programs' level with no budget, where a busy
-    // SCHED_FIFO program of that level silences it (xtask pi5-rp1 beat fifo).
+    // SCHED_FIFO program silences it (xtask pi5-rp1 beat fifo). The ceiling stays: init takes
+    // the expiry of the service's watchdog at it, and must run above that program.
     priority: if cfg!(feature = "break-rp1-plain") {
         levels::ORDINARY
     } else {
         levels::DATAKEY.level
     },
-    ceiling: if cfg!(feature = "break-rp1-plain") {
-        levels::ORDINARY
-    } else {
-        levels::DATAKEY.ceiling
-    },
+    ceiling: levels::DATAKEY.ceiling,
     quota: 32 * crate::PAGE,
     handle_limit: 32,
     restart: Restart::Always,

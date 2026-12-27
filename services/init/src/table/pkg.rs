@@ -731,18 +731,16 @@ pub const DATAKEY: Record = Record {
         period_ns: 1000 * MS,
         deadline_ns: 30_000 * MS,
     }),
-    // `break-datakey-plain` leaves the service at the programs' level with no budget, where a
-    // busy SCHED_FIFO program of that level silences it (xtask nvme-persist key busy).
+    // `break-datakey-plain` puts the service among the programs with no budget, at the lowest
+    // level its client's ceiling allows, where a busy SCHED_FIFO 32 program silences it (xtask
+    // nvme-persist key busy). The ceiling stays: init takes the expiry of the service's
+    // watchdog at it, and must run above that program.
     priority: if cfg!(feature = "break-datakey-plain") {
-        levels::ORDINARY
+        levels::POSIX_CEILING - 2
     } else {
         levels::DATAKEY.level
     },
-    ceiling: if cfg!(feature = "break-datakey-plain") {
-        levels::ORDINARY
-    } else {
-        levels::DATAKEY.ceiling
-    },
+    ceiling: levels::DATAKEY.ceiling,
     quota: 128 * PAGE,
     handle_limit: 64,
     restart: Restart::Never,
