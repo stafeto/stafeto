@@ -360,6 +360,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
     ),
+    // keymap
+    (
+        "keymap/break-keymap-ctrl",
+        "tests::ctrl_gives_the_control_characters_and_alt_an_escape",
+        "left: [99]\n right: [3]",
+    ),
     // tty
     (
         "tty/break-tty-master-any",
