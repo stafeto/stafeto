@@ -86,6 +86,30 @@ fn number_after_label(line: &str, label: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// The text of the last screen of ncdu in the lines of the console: from the line that opens the
+/// screen (the terminfo entry's `smcup`) to the one that leaves it (`rmcup`), without the lines of
+/// init. A line of the journal (an overrun of a budget) can come while ncurses draws, and ncurses
+/// sends no byte of a cell it drew before, so the title may stand in an earlier line than the
+/// footer. One space between words: ncdu pads its columns.
+fn screen_of<S: AsRef<str>>(lines: &[S]) -> Option<String> {
+    let end = lines
+        .iter()
+        .rposition(|l| l.as_ref().contains("\x1b[?1049l"))?;
+    let start = lines[..=end]
+        .iter()
+        .rposition(|l| l.as_ref().contains("\x1b[?1049h"))?;
+    let drawn: String = lines[start..=end]
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|l| !l.starts_with("init: "))
+        .collect();
+    let words = plain(&drawn)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(words)
+}
+
 /// Starts `command` (ncdu with its arguments), waits for the screen of the
 /// finished scan, which ends with the footer's item count, and gives that
 /// screen's text and the count. The key `q` leaves ncdu and ash prompts
@@ -101,19 +125,9 @@ fn browse(run: &mut qemu::Run, command: &str, shown: &[&str]) -> Result<(String,
     run.send("echo ncdu-status:$?")?;
     run.expect_line("the status", |l| l == "ncdu-status:0", DIALOG_STEP)?;
     run.expect("# ", DIALOG_STEP)?;
-    // The screen is part of the line the echo of the next command ended.
-    let screen = run
-        .lines()
-        .iter()
-        .rev()
-        .find(|l| l.contains("Total disk usage:"))
-        .cloned()
+    let screen = screen_of(run.lines())
+        .filter(|s| s.contains("Total disk usage:"))
         .ok_or_else(|| format!("{command}: no footer on the screen"))?;
-    // One space between words: ncdu pads its columns.
-    let screen = plain(&screen)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
     for name in shown {
         if !screen.contains(name) {
             return Err(format!("{command}: the screen lacks {name}: {screen:?}"));
@@ -144,7 +158,7 @@ pub fn ncdu_dialog() -> Result<(), String> {
         // The directories of `/` with their sizes: the title of ncdu with
         // its version, a row of each top directory, and the footer's totals.
         let title = format!("ncdu {version} ~ Use the arrow keys");
-        browse(
+        let (root, _) = browse(
             &mut run,
             "ncdu /",
             &[
@@ -158,6 +172,12 @@ pub fn ncdu_dialog() -> Result<(), String> {
                 "Apparent size:",
             ],
         )?;
+        // The flag `.` of a row says that ncdu could not read a directory below it.
+        if root.contains(". 0.0 B [ ] /proc") {
+            return Err(format!(
+                "ncdu /: a directory under /proc was not read: {root:?}"
+            ));
+        }
         // BusyBox under three names: a copy of it with a second hard link
         // (a file of a package takes no new name: it is the package's) and a
         // symbolic link. ncdu counts the file once and does not follow the
@@ -185,12 +205,28 @@ pub fn ncdu_dialog() -> Result<(), String> {
                 "ncdu -x /proc marks {marked} rows as another file system: {other:?}"
             ));
         }
-        let (same, _) = browse(&mut run, "ncdu /proc", &["uptime", "Items: 9"])?;
-        if same.contains("> 0.0 B [") {
+        // Without `-x` ncdu enters the directory of each process (`chdir`) and counts its
+        // files, so it shows more than the 9 entries of `/proc` itself.
+        let (same, items) = browse(&mut run, "ncdu /proc", &["uptime", "Items: "])?;
+        if same.contains("> 0.0 B [") || same.contains("! 0.0 B [") || items <= 9 {
             return Err(format!(
-                "ncdu /proc marks rows as another file system: {same:?}"
+                "ncdu /proc: a row is marked or a process was not entered: {same:?}"
             ));
         }
+        // The directory of a process that ends while the shell stands in it: its files and it
+        // itself are gone, as on Linux, and `..` leads back to `/proc`.
+        run.send(
+            "sleep 2 & p=$!; cd /proc/$p && echo inside:$(($(cut -d' ' -f1 stat) - p)); wait $p; \
+             cat stat; cd /proc/$p; cd .. && echo back:$PWD",
+        )?;
+        run.expect_line("inside", |l| l == "inside:0", DIALOG_STEP)?;
+        run.expect(
+            "cat: can't open 'stat': No such file or directory",
+            DIALOG_STEP,
+        )?;
+        run.expect("can't cd to /proc/", DIALOG_STEP)?;
+        run.expect_line("back", |l| l == "back:/proc", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
         // Ctrl-D on an empty line ends ash.
         run.type_raw(b"\x04")?;
         run.expect(
@@ -217,4 +253,27 @@ pub fn ncdu_dialog() -> Result<(), String> {
         .len();
     println!("ncdu {version} interactive guest dialog passed; ELF {size} bytes");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_of;
+
+    #[test]
+    fn a_line_of_init_inside_the_drawing_leaves_the_title_on_the_screen() {
+        let lines = [
+            "/ # ncdu /",
+            "\x1b[?1049h\x1b[2Jncdu 1.22 ~ Use the arrow keys\x1b[10;3HTotal items: 2",
+            "",
+            "init: ramfs budget serve: at least 90 overruns",
+            "\x1b[24;1HTotal disk usage:   6.5 MiB  Items: 270\x1b[?1049l",
+        ];
+        let screen = screen_of(&lines).unwrap();
+        assert!(
+            screen.contains("ncdu 1.22 ~ Use the arrow keys"),
+            "{screen}"
+        );
+        assert!(screen.contains("Items: 270"), "{screen}");
+        assert!(!screen.contains("overruns"), "{screen}");
+    }
 }
