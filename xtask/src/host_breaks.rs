@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks` and
+//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `keymap-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
@@ -516,6 +516,44 @@ pub(crate) const NVME_BREAKS: [(&str, &str, &str); 10] = [
         "assertion `left == right` failed",
     ),
 ];
+
+/// The deliberate breaks of the keyboard layouts (`cargo xtask keymap-breaks`): each is a
+/// feature of `lib/keymap` that writes something wrong for a key, and its host tests pass
+/// without it and fail with it.
+pub(crate) const KEYMAP_BREAKS: [HostBreak; 4] = [
+    (
+        "break-ctrl-map",
+        "tests::ctrl_gives_control_characters_in_either_layout",
+        "assertion `left == right` failed: Ctrl with key 30",
+    ),
+    (
+        "break-repeat-after-release",
+        "tests::a_released_key_repeats_no_more",
+        "assertion `left == right` failed: a repeat after the release",
+    ),
+    (
+        "break-toggle-after-key",
+        "tests::alt_and_shift_alone_change_the_layout",
+        "assertion `left == right` failed: Alt, Shift and a letter",
+    ),
+    (
+        "break-caps-on-digits",
+        "tests::caps_lock_raises_letters_alone",
+        "assertion `left == right` failed: caps lock",
+    ),
+];
+
+pub(crate) fn keymap_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "keymap", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in KEYMAP_BREAKS {
+        let args = ["-p", "keymap", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("keymap-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
 
 /// A break that a host test catches: the feature, the test that must fail and words of its
 /// failure (`caught::host_break`).
