@@ -10722,7 +10722,61 @@ fn hold_rows() -> Result<(), &'static str> {
         done?;
         kprintln!("thread_create_full hold: {name}={held}");
     }
+    // The calls that walk every thread of a process in one section, at one
+    // thread, half of abi::MAX_THREADS and all of them.
+    for n in [1, abi::MAX_THREADS as usize / 2, abi::MAX_THREADS as usize] {
+        let info = Call::ObjectInfo.number().into();
+        let before = crate::obj::swap_hold(info, 0);
+        let done = with_caller(|c| thread_walks(c, n));
+        let held = crate::obj::swap_hold(info, before);
+        crate::obj::swap_hold(info, before.max(held));
+        let (time, next) = done?;
+        kprintln!("thread walk hold: threads={n} process_time={time} debug_thread={next}");
+    }
     with_caller(map_lazy_present)
+}
+
+/// The holds of OBJ of PROCESS_TIME and DEBUG_THREAD on a process of
+/// `n` threads, in ticks.
+#[cfg(feature = "icount")]
+fn thread_walks(c: &Caller, n: usize) -> Result<(u64, u64), &'static str> {
+    let info = Call::ObjectInfo.number();
+    let (t, th) = target_of(c)?;
+    let mut others = [None; abi::MAX_THREADS as usize];
+    let result = (|| {
+        for slot in others.iter_mut().take(n) {
+            let made = thread::create(t, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+            *slot = Some(made.map_err(|_| "thread_walks: no thread")?);
+        }
+        let p = c.insert(Object::Process(t), Rights::DEBUG)?;
+        let channel = c.created(Call::CreateChannel.number(), &[10, 0])?;
+        let attach = [p.0, channel.0, 10, 0, 0];
+        let session = c.created(Call::DebugAttach.number(), &attach)?;
+        let hold = |args: &[u64]| -> Result<u64, &'static str> {
+            crate::obj::swap_hold(info.into(), 0);
+            let got = c.call(info, args);
+            check(got[0] == 0, "thread_walks: object_info failed")?;
+            Ok(crate::obj::swap_hold(info.into(), 0))
+        };
+        let time = hold(&[th.0, abi::INFO_PROCESS_TIME, 0]);
+        let next = hold(&[session.0, abi::INFO_DEBUG_THREAD, 0]);
+        // The longest of the two goes back for the guard of the kind.
+        if let (Ok(a), Ok(b)) = (time, next) {
+            crate::obj::swap_hold(info.into(), a.max(b));
+        }
+        c.close(session)?;
+        c.close(channel)?;
+        c.close(p)?;
+        Ok((time?, next?))
+    })();
+    for t in others.into_iter().flatten() {
+        // SAFETY: the test owns the reference and never ran this thread.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.close(th)?;
+    release_target(t);
+    cleanup::drain();
+    result
 }
 
 /// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
