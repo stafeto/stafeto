@@ -1933,6 +1933,11 @@ impl Driver<'_> {
             self.ask_at = None;
             self.ask_neighbours();
         }
+        if netd::gemwatch::ASK_PEER.load(core::sync::atomic::Ordering::Relaxed)
+            && netd::gemwatch::ASK_PEER.swap(false, core::sync::atomic::Ordering::Acquire)
+        {
+            self.ask_gateway();
+        }
         if deadline && self.inst.net.orphans_wait() {
             self.tell(SWEEP);
         }
@@ -2161,6 +2166,16 @@ impl Driver<'_> {
         self.switch_ip.done((ip, prefix));
         self.tell_consumers(proto_net::switch::WAKE_ADDRESS);
         false
+    }
+
+    /// One ARP request to the gateway, for the watch of the Pi 5's receiver
+    /// (`netd::gemwatch::RxWatch`).
+    fn ask_gateway(&mut self) {
+        if let Some(lease) = self.inst.stack.lease
+            && let Some(gateway) = lease.gateway
+        {
+            self.inst.device.ask_neighbours(lease.address, &[gateway]);
+        }
     }
 
     /// Asks the gateway and the name servers on the link for their hardware
