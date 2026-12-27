@@ -16485,6 +16485,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             let all = data_posix::BREAKS.map(|b| b.0).join(",");
             data_posix::atomic_break(&all, &qemu::VIRT)
         }),
+        job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
+        job("data-posix walk breaks", || {
+            data_posix::walk(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -16656,6 +16660,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix boot", || layer_posix::boot_check(&qemu::VIRT)),
         job("layer-posix boot breaks", || {
             layer_posix::boot_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix growth", || layer_posix::growth(&qemu::VIRT)),
+        job("layer-posix growth breaks", || {
+            layer_posix::growth_breaks(&qemu::VIRT)
         }),
         // No layer service in the image: the process service says ABSENT, and the program does not
         // wait for a root that never comes.
@@ -21310,6 +21318,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",
     "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-walk-unsynced",
+    "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",
@@ -21321,6 +21331,12 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
+    "datafsd/break-grow-whole",
+    "datafsd/break-grow-unheld",
+    "datafsd/break-grow-stat-held",
+    "datafsd/break-grow-walk-blind",
+    "datafsd/break-grow-walk-syncs",
+    "datafsd/break-datafs-walk-file-whole",
     "datafsd/break-datafs-files-24",
     "layer/break-layer-check-exit",
     "layerd/break-layerd-data-in-loop",

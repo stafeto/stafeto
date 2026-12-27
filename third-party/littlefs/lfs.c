@@ -5648,6 +5648,81 @@ void lfs_walk_rewind(struct lfs_walk *walk) {
     walk->done = 0;
 }
 
+// stafeto: the blocks an open file holds that no entry of the tree names,
+// marked in the bits of the walk with no commit, in steps: for a file whose
+// sync fails and for a file that grows. The lists are taken as they stand at
+// the first step. A block of a list is never written again, and a block
+// allocated after the walk began is marked by the allocator, so the place in a
+// list stays good while the file is written on.
+static int lfs_walk_list_(lfs_t *lfs, struct lfs_walk *walk,
+        lfs_file_t *file, lfs_block_t *head, lfs_off_t *index,
+        uint32_t *reads) {
+    while (true) {
+        lfs_walk_mark(lfs, walk, *head);
+        if (*index == 0) {
+            return 0;
+        }
+
+        if (*reads == 0) {
+            return 1;
+        }
+
+        lfs_block_t heads[2];
+        int count = 2 - (*index & 1);
+        int err = lfs_bd_read(lfs, &file->cache, &lfs->rcache,
+                count*sizeof(lfs_block_t),
+                *head, 0, &heads, count*sizeof(lfs_block_t));
+        if (err) {
+            return err;
+        }
+        *reads -= 1;
+
+        for (int i = 0; i < count; i++) {
+            heads[i] = lfs_fromle32(heads[i]);
+            lfs_walk_mark(lfs, walk, heads[i]);
+        }
+        *head = heads[count-1];
+        *index -= count;
+    }
+}
+
+int lfs_walk_file(lfs_t *lfs, struct lfs_walk *walk, lfs_file_t *file,
+        struct lfs_walk_cursor *cursor, uint32_t reads) {
+    if (file->flags & LFS_F_INLINE) {
+        return 0;
+    }
+
+    if (!cursor->started) {
+        cursor->started = 1;
+        cursor->lists = 0;
+        if (((file->flags & LFS_F_DIRTY) || (file->flags & LFS_F_DUSTY))
+                && file->ctz.size > 0) {
+            cursor->head[cursor->lists] = file->ctz.head;
+            cursor->index[cursor->lists] = lfs_ctz_index(lfs,
+                    &(lfs_off_t){file->ctz.size-1});
+            cursor->lists += 1;
+        }
+        if ((file->flags & LFS_F_WRITING) && file->pos > 0) {
+            cursor->head[cursor->lists] = file->block;
+            cursor->index[cursor->lists] = lfs_ctz_index(lfs,
+                    &(lfs_off_t){file->pos-1});
+            cursor->lists += 1;
+        }
+    }
+
+    while (cursor->lists > 0) {
+        uint32_t i = cursor->lists - 1;
+        int res = lfs_walk_list_(lfs, walk, file,
+                &cursor->head[i], &cursor->index[i], &reads);
+        if (res) {
+            return res;
+        }
+        cursor->lists -= 1;
+    }
+
+    return 0;
+}
+
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
     // The walk runs beside the changes: the directory it stands in is read again (its entries
     // may have been written since the last step, the pair itself stays where it is).

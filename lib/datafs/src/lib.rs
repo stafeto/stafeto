@@ -47,6 +47,8 @@ mod tests_data_cache;
 #[cfg(test)]
 mod tests_entry_attr;
 #[cfg(test)]
+mod tests_grow;
+#[cfg(test)]
 mod tests_lease;
 #[cfg(test)]
 mod tests_live;
@@ -68,6 +70,8 @@ mod tests_statfs;
 mod tests_storage;
 #[cfg(test)]
 mod tests_tail;
+#[cfg(test)]
+mod tests_unsynced;
 #[cfg(test)]
 mod tests_walk;
 #[cfg(test)]

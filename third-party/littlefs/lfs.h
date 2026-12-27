@@ -686,6 +686,19 @@ void lfs_walk_begin(lfs_t *lfs, struct lfs_walk *walk, uint8_t *bits);
 // walk left at the last whole unit (a pair, an entry, a block of a list).
 int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
 
+// stafeto: the place of a step in the lists of an open file (lfs_walk_file)
+struct lfs_walk_cursor {
+    uint32_t started;
+    uint32_t lists;
+    lfs_block_t head[2];
+    lfs_off_t index[2];
+};
+
+// stafeto: marks the blocks of an open file that no entry names, at most
+// `reads` reads at a call: 1 when more is left, 0 when done
+int lfs_walk_file(lfs_t *lfs, struct lfs_walk *walk, lfs_file_t *file,
+        struct lfs_walk_cursor *cursor, uint32_t reads);
+
 // Starts the pass the walk is in again from the first pair, keeping the bits marked: a change that
 // removes or moves an entry (an unlink, a rename) may have put one the walk has not come to into a
 // place it has passed. The blocks marked stay marked.

@@ -49,7 +49,7 @@ impl Server {
         if cfg!(feature = "break-datafs-short-pick") {
             return true;
         }
-        self.deep.job.is_none() && !self.leases_may_be() && !self.tails_may_be()
+        self.deep.job.is_none() && !self.leases_may_be() && !self.tails_may_be() && !self.growing()
     }
 }
 
