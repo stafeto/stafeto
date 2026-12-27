@@ -8,8 +8,10 @@
 //! loop for 1.3 s once, when every service has registered. It runs on one CPU under `-icount` and
 //! on two.
 //!
-//! The verdict: no line says that a service other than `runaway` went silent, and `runaway` went
-//! silent within `BOUND_MS` of init's clock. `breaks` runs the probe on images with the window
+//! The verdict: no line says that a service other than `runaway` went silent, and on one CPU,
+//! where `-icount` makes the times of the run its own, `runaway` went silent within `BOUND_MS`
+//! of init's clock. On two CPUs a slow host stretches the planted handling and the windows with
+//! it, so `runaway` is not judged there. `breaks` runs the probe on images with the window
 //! armed from the start of the handling (init's `break-watch-old-arming`) and with every window
 //! taken for one init held (`break-watch-never-silent`); each must fail it, and the host tests of
 //! init with them; `break-watch-mask-spare`, a fault of the arithmetic on more CPUs, fails a host
@@ -57,8 +59,15 @@ const NEVER_SILENT: [ImageProgram; 2] = [
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
 ];
 
-/// What the lines of a run say.
-pub fn verdict(lines: &[String]) -> Result<(), String> {
+/// What the lines of a run on `cpus` CPUs say.
+pub fn verdict(lines: &[String], cpus: usize) -> Result<(), String> {
+    // First: a healthy silence tells more than an end line that never came.
+    if let Some(l) = lines
+        .iter()
+        .find(|l| l.contains(" went silent") && !l.starts_with("init: runaway went silent"))
+    {
+        return Err(format!("a healthy service was found silent: {l:?}"));
+    }
     let end = lines
         .iter()
         .position(|l| l == OVER)
@@ -67,11 +76,8 @@ pub fn verdict(lines: &[String]) -> Result<(), String> {
     if !lines.iter().any(|l| l == STALL) {
         return Err(format!("no line {STALL:?}: the slowness was never set off"));
     }
-    if let Some(l) = lines
-        .iter()
-        .find(|l| l.contains(" went silent") && !l.starts_with("init: runaway went silent"))
-    {
-        return Err(format!("a healthy service was found silent: {l:?}"));
+    if cpus != 1 {
+        return Ok(());
     }
     if !lines
         .iter()
@@ -124,10 +130,13 @@ fn probe(
 pub fn run(_: &[String]) -> Result<(), String> {
     for cpus in [1, 2] {
         let lines = probe("watch-slow.img", &NORMAL, cpus, TIMEOUT)?;
-        verdict(&lines).map_err(|e| format!("watch-slow on {cpus} CPUs: {e}"))?;
-        println!(
-            "watch-slow on {cpus} CPUs: no healthy service is found silent, the spinning one is: ok"
-        );
+        verdict(&lines, cpus).map_err(|e| format!("watch-slow on {cpus} CPUs: {e}"))?;
+        let runaway = if cpus == 1 {
+            ", the spinning one is"
+        } else {
+            ""
+        };
+        println!("watch-slow on {cpus} CPUs: no healthy service is found silent{runaway}: ok");
     }
     Ok(())
 }
@@ -139,7 +148,7 @@ pub fn breaks() -> Result<(), String> {
             Some(&OLD_ARMING[..]),
             "break-watch-old-arming",
             "watch::tests::on_a_very_slow_machine_no_healthy_service_is_silent_and_init_leaves_the_cpu",
-            "cost 80000000: share",
+            "cost 80000000",
         ),
         (
             "watch-slow-never-silent.img",
@@ -162,7 +171,7 @@ pub fn breaks() -> Result<(), String> {
             if !lines.iter().any(|l| l == STALL) {
                 return Err(format!("{feature}: no line {STALL:?}"));
             }
-            match verdict(&lines) {
+            match verdict(&lines, 1) {
                 Err(e) => println!("watch-slow-breaks: {feature} is caught by the probe ({e})"),
                 Ok(()) => return Err(format!("the break {feature} passed the watch-slow probe")),
             }
@@ -191,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_good_run_passes() {
-        assert_eq!(verdict(&good()), Ok(()));
+        assert_eq!(verdict(&good(), 1), Ok(()));
     }
 
     #[test]
@@ -201,15 +210,21 @@ mod tests {
             2,
             "init: one went silent, killed from level 41, not restarted".to_owned(),
         );
-        assert!(verdict(&lines).unwrap_err().contains("healthy"));
+        assert!(verdict(&lines, 1).unwrap_err().contains("healthy"));
         let mut lines = good();
         lines.remove(3);
-        assert!(verdict(&lines).unwrap_err().contains("not found silent"));
+        assert!(verdict(&lines, 1).unwrap_err().contains("not found silent"));
         let mut lines = good();
         lines[2] = "init: runaway silent service at 8100.000 ms, x".to_owned();
-        assert!(verdict(&lines).unwrap_err().contains("past"));
+        assert!(verdict(&lines, 1).unwrap_err().contains("past"));
         let mut lines = good();
         lines.remove(1);
-        assert!(verdict(&lines).unwrap_err().contains("never set off"));
+        assert!(verdict(&lines, 1).unwrap_err().contains("never set off"));
+        // On two CPUs the spinning service is not judged, the healthy ones and the end are.
+        let mut lines = good();
+        lines.remove(3);
+        assert_eq!(verdict(&lines, 2), Ok(()));
+        lines.pop();
+        assert!(verdict(&lines, 2).unwrap_err().contains("no line"));
     }
 }

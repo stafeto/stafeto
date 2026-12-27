@@ -24,13 +24,19 @@
 //!   itself and is judged; one kept off its CPU by others is found silent at the latest one
 //!   deadline later than on a machine with time to spare. A slow host (TCG on a shared runner)
 //!   is such a machine for whole seconds;
-//! * init itself ran on that CPU for three quarters of the window or more: nobody is judged,
-//!   and no count moves.
+//! * init itself ran on that CPU for three quarters of the window or more: the service is not
+//!   judged and no count moves. Such windows add up to `HELD_MAX_NS` since the last heartbeat
+//!   at most; past that the two rules above judge alone, so that a steady load of init cannot
+//!   keep a silent service from being told of.
 //!
 //! At normal speed a hung service is found silent 1.25 s after its last heartbeat (a period of
 //! 250 ms, a deadline of 1000 ms) when its CPU is otherwise free, and in up to 2.25 s when other
-//! work holds that CPU. The longest is deadline + (1 + `LATE_MAX`) periods + the lateness of
-//! init's slot at the ceiling + one deadline, plus the windows that init itself took.
+//! work holds that CPU. The longest is the deadline, then 1 + `LATE_MAX` + deadline/period
+//! windows, the lateness of init's slot at the ceiling, and `HELD_MAX_NS` with one window more
+//! for the windows init held. With every window at `WINDOW_MAX_NS` the record of 250 ms and
+//! 1000 ms takes 1 s and 8 windows, 81 s, besides the windows init held; a record of 1 s and
+//! 30 s has 30 busy windows. The silence before the reset of the AWS image is looked at once a
+//! window, so the reset can come up to a window later than its 30 s.
 //! Before its REGISTER an instance counts from its start.
 //!
 //! The timers belong to the CPU that armed them, so init's expiry can come on time on one CPU
@@ -130,6 +136,10 @@ impl Reading {
     }
 }
 
+/// The most that windows held by init add up to since the last heartbeat: past it a service is
+/// judged whatever init did.
+pub const HELD_MAX_NS: u64 = 30_000_000_000;
+
 /// The longest confirmation window: one very long handling cannot put the watch off for more.
 /// The loop of stafeto#1632 would return only with a cost of a handling above
 /// `WINDOW_MAX_NS / (4 * watched)`: 500 ms with 5 services, 147 ms with 17.
@@ -195,6 +205,7 @@ impl Watch {
             window_from: 0,
             init_at: None,
             window_ns: self.period_ns,
+            held_ns: 0,
         }
     }
 }
@@ -236,6 +247,8 @@ pub struct Watched {
     /// window.
     init_at: Option<u64>,
     window_ns: u64,
+    /// The windows init held since the last heartbeat, added up.
+    held_ns: u64,
 }
 
 /// What an expiry of the timer means.
@@ -317,14 +330,14 @@ impl Watched {
         watched: usize,
         reading: Option<Reading>,
     ) -> u64 {
+        self.spare_at = reading.map(|r| r.spare);
+        self.init_at = reading.map(|r| r.init);
         // The planted fault: the deadline stays a period after the start of the handling.
         if cfg!(feature = "break-watch-old-arming") {
             return self.deadline;
         }
         self.window_ns = self.window_for(spent, watched);
         self.window_from = end;
-        self.spare_at = reading.map(|r| r.spare);
-        self.init_at = reading.map(|r| r.init);
         self.deadline = end.saturating_add(self.window_ns);
         self.deadline
     }
@@ -359,7 +372,14 @@ impl Watched {
                 recheck: self.deadline,
             };
         }
-        if self.suspect && !self.held_by_init(now, init) {
+        // The planted fault `break-watch-never-silent` has no end to the held windows either.
+        let held = self.suspect
+            && (self.held_ns < HELD_MAX_NS || cfg!(feature = "break-watch-never-silent"))
+            && self.held_by_init(now, init);
+        if held {
+            let window = now.saturating_sub(self.window_from);
+            self.held_ns = self.held_ns.saturating_add(window);
+        } else if self.suspect {
             let on_time = now - self.deadline <= self.window_ns / LATE_DIVISOR;
             if !on_time && self.late < LATE_MAX {
                 self.late += 1;
@@ -439,6 +459,7 @@ impl Watched {
         self.late = 0;
         self.busy = 0;
         self.window_ns = self.watch.period_ns;
+        self.held_ns = 0;
         self.deadline
     }
 
@@ -550,6 +571,16 @@ impl Watched {
     /// The deadline the timer is set to.
     pub fn deadline(&self) -> u64 {
         self.deadline
+    }
+
+    /// The windows init held since the last heartbeat, added up.
+    pub fn held_by_init_ns(&self) -> u64 {
+        self.held_ns
+    }
+
+    /// Whether the service is kept in its silence (`Response::Hold`).
+    pub fn kept_silent(&self) -> bool {
+        self.silent_since != 0
     }
 
     pub fn suspect(&self) -> bool {
@@ -1281,20 +1312,46 @@ mod tests {
         assert_eq!(w.window_for(u64::MAX, 64), WINDOW_MAX_NS);
     }
 
+    /// Windows of which init held three quarters, for ever: a window is given again and counts
+    /// nothing until such windows add up to `HELD_MAX_NS`, then the service is judged; one kept
+    /// in its silence on the AWS image resets the system.
     #[test]
-    fn a_window_that_init_held_is_given_again_and_counts_nothing() {
-        let read = |init| Some(Reading { spare: 0, init });
+    fn a_window_that_init_held_is_given_again_until_the_held_windows_reach_their_bound() {
+        let window = REAL.period_ns;
+        let read = |turn: u64| {
+            Some(Reading {
+                spare: 0,
+                init: turn * window * 3 / 4,
+            })
+        };
         let mut w = REAL.arm(0);
         let at = REAL.deadline_ns;
         w.expired_first_read(at, true, None);
         w.confirm_from(at, 0, 5, read(0));
-        let window = REAL.period_ns;
-        for turn in 1..=20 {
+        let (mut turn, mut silent) = (0, None);
+        loop {
+            turn += 1;
             let now = w.deadline();
-            let (action, _) = w.expired_first_read(now, true, read(turn * window * 3 / 4));
-            assert!(matches!(action, Action::Suspect { .. }), "turn {turn}");
-            w.confirm_from(now, 0, 5, read(turn * window * 3 / 4));
+            let (action, _) = w.expired_first_read(now, true, read(turn));
+            if action == Action::Silent {
+                silent.get_or_insert(now);
+                if turn <= 20 {
+                    panic!("silent at turn {turn}");
+                }
+                if let Response::Reset { .. } = w.silence(Image::Aws, true, now) {
+                    let first = silent.unwrap_or(0);
+                    assert!(first - at <= HELD_MAX_NS + 6 * window, "{first}");
+                    assert!(now - first <= RESET_AFTER_NS + window, "{now}");
+                    break;
+                }
+            } else if turn == 20 {
+                assert_eq!((w.late(), w.busy()), (0, 0));
+                assert_eq!(w.held_by_init_ns(), 20 * window);
+            }
+            w.confirm_from(now, 0, 5, read(turn));
+            assert!(turn < 1000, "never silent");
         }
-        assert_eq!((w.late(), w.busy()), (0, 0));
+        w.beat(w.deadline());
+        assert_eq!(w.held_by_init_ns(), 0);
     }
 }

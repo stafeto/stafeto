@@ -202,12 +202,16 @@ impl Drop for Instance {
 /// What each record's process had run at the last nudge, ns. The main thread alone uses it.
 static NUDGED_RAN: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
 
-/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
-struct RanSince<'a>(&'a Init);
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge of the
+/// record at the given place, ` unknown` where no snapshot was taken for it.
+struct RanSince<'a>(&'a Init, usize);
 
 impl fmt::Display for RanSince<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let init = self.0;
+        if init.nudged.is_none_or(|(p, _)| p != self.1) {
+            return f.write_str(" unknown");
+        }
         for (place, record) in table::table().iter().enumerate() {
             let now = init.ran_ns(place).unwrap_or(0);
             let ran = now.saturating_sub(NUDGED_RAN[place].load(Ordering::Relaxed)) / MS;
@@ -2134,6 +2138,9 @@ impl Init {
             .watch
             .as_mut()
             .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+        // The start of the handling that the next window follows: the lines of a first silence
+        // are long and take the port's time, so they are left out of it.
+        let mut start = at;
         match response {
             Response::Kill => {}
             Response::Hold { first, .. } => {
@@ -2143,8 +2150,9 @@ impl Init {
                         "init: {} is silent and not restarted: kept, its heartbeat is awaited",
                         record.name
                     );
+                    start = now();
                 }
-                self.confirm(place, at, reading);
+                self.confirm(place, start, reading);
                 return;
             }
             Response::Reset { silent_ns } => {
@@ -2197,7 +2205,7 @@ impl Init {
             } else {
                 "is the service's first"
             },
-            RanSince(self)
+            RanSince(self, place)
         );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
@@ -2567,8 +2575,17 @@ impl Init {
                 let reading = if suspect { self.reading(place) } else { None };
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
-                let expired =
-                    watch.map(|w| (w.expired_first_read(now, blocked, reading), w.busy()));
+                let held_before = watch.as_ref().map_or(0, |w| w.held_by_init_ns());
+                let expired = watch.map(|w| {
+                    let action = w.expired_first_read(now, blocked, reading);
+                    if held_before == 0 && w.held_by_init_ns() > 0 {
+                        println!(
+                            "init: {} is not judged: init itself held its CPU",
+                            table::table()[place].name
+                        );
+                    }
+                    (action, w.busy())
+                });
                 if let Some((_, busy)) = expired
                     && busy > busy_before
                 {
@@ -2585,6 +2602,10 @@ impl Init {
                         // suspect at a time.
                         let reading = if first {
                             if self.other_suspect(place) {
+                                // A note of an earlier miss of this record would tell of this one.
+                                if self.nudged.is_some_and(|(p, _)| p == place) {
+                                    self.nudged = None;
+                                }
                                 self.nudge(place);
                             } else {
                                 self.nudge_and_note(place);
@@ -2613,12 +2634,13 @@ impl Init {
         Some(time::ticks_to_ns(ran))
     }
 
-    /// Whether a service besides the one at `place` is suspect.
+    /// Whether a service besides the one at `place` is suspect and not yet told of: one kept in
+    /// its silence stays suspect for good.
     fn other_suspect(&self, place: usize) -> bool {
         let others = self.entries.iter().enumerate().filter(|&(p, _)| p != place);
         others
             .filter_map(|(_, e)| e.watch.as_ref())
-            .any(Watched::suspect)
+            .any(|w| w.suspect() && !w.kept_silent())
     }
 
     /// What judges the service of `place` (watch::Reading): the CPU of its beating thread, read
@@ -2642,6 +2664,7 @@ impl Init {
         } else {
             0
         };
+        // The mask and the count of the CPUs serve the planted `break-watch-mask-spare` alone.
         let up = usize::try_from(here.cpus).unwrap_or(1).max(1);
         let (mask, _) = table::on_cpus(table::table()[place].cpus, abi::first_cpus(up));
         let slept = |n: usize| {
