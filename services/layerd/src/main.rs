@@ -3508,8 +3508,12 @@ impl Layerd {
         self.tell_walk();
         layerd::stamps::end(layerd::stamps::TELL, t_tell);
         // A change of level the kernel refused is made again in every step while it is pending
-        // (`rt::lend`): no add or remove may be left to trigger it.
-        if self.worker_lend.pending().is_some()
+        // (`rt::lend`): no add or remove may be left to trigger it. An order a step of this
+        // notice posted is lent for here: with one CPU its thread stands below an ordinary
+        // program and waits for the lend. The break `break-layerd-posted-unlent` leaves the
+        // posted level where it is.
+        if (self.core.volume.posted_waits() && !cfg!(feature = "break-layerd-posted-unlent"))
+            || self.worker_lend.pending().is_some()
             || self.hasher_lend.pending().is_some()
             || self.data_lend.pending().is_some()
             || self.changes_lend.pending().is_some()
