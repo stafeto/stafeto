@@ -136,7 +136,13 @@ path = "align.rs"
     refuse([*commands[-1], "--bin", "kit-std"], "unset RUSTFLAGS", RUSTFLAGS="-Copt-level=1")
     refuse(commands[0], "requested ABI series 999.0", STAFETO_SERIES="999.0")
     for cmd in commands:
-        subprocess.run([*prefix, *cmd], env=env, cwd=work, check=True)
+        result = subprocess.run([*prefix, *cmd], env=env, cwd=work, stderr=subprocess.PIPE, text=True)
+        sys.stderr.write(result.stderr)
+        if result.returncode:
+            raise SystemExit(f"{cmd} failed")
+        # A flag that rustc does not support is a hard error in a later toolchain.
+        if "for `-Ctarget-feature`" in result.stderr:
+            raise SystemExit(f"{cmd}: the kit passes a target feature that rustc does not support")
     out = ROOT / "target/kit-probe"
     out.mkdir(exist_ok=True)
     for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt", "kit-tls", "kit-tls-dynamic", "kit-align", "kit-math", "kit-c11"]:
