@@ -1104,13 +1104,25 @@ int64_t datafs_tail(struct datafs *d, void *ctx, int slot)
 
 // The blocks of the open file `slot` that no entry of the tree names, marked in the walk beside the
 // changes: no commit, so it works for a file whose sync fails.
-int datafs_walk_file(struct datafs *d, void *ctx, int slot)
+int datafs_walk_file(struct datafs *d, void *ctx, int slot, struct lfs_walk_cursor *cursor,
+                     uint32_t reads)
 {
     d->ctx = ctx;
     if (!file_ok(d, slot)) {
         return LFS_ERR_BADF;
     }
-    return lfs_walk_file(&d->lfs, &d->walk, &d->file[slot]);
+    return lfs_walk_file(&d->lfs, &d->walk, &d->file[slot], cursor, reads);
+}
+
+// Closes a file with no commit of what was written since its last sync.
+int datafs_discard(struct datafs *d, void *ctx, int slot)
+{
+    d->ctx = ctx;
+    if (!file_ok(d, slot)) {
+        return LFS_ERR_BADF;
+    }
+    d->file[slot].flags |= LFS_F_ERRED;
+    return datafs_close(d, ctx, slot);
 }
 
 int datafs_flush_step(struct datafs *d, void *ctx, int slot, uint32_t blocks)

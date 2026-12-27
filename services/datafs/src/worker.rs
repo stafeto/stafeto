@@ -1041,6 +1041,26 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 stats::job_end();
                 continue;
             }
+            // A growth of a file by a gap runs in steps too (`Server::grow_step`, stafeto#1671):
+            // after each the job goes to the end of the queue.
+            let mut refused = None;
+            if job.kind == REQUEST
+                && !proto_data::is_root(job.owner)
+                && let Some(fs) = volume.as_mut()
+            {
+                let stopping = STOPPING.load(Acquire);
+                match server.grow_step(fs, job.owner, request, i, stopping) {
+                    datafs::server::Growth::More => {
+                        #[cfg(feature = "steps")]
+                        stretch::end();
+                        job.ticket.store(next_ticket(), Release);
+                        stats::job_end();
+                        continue;
+                    }
+                    datafs::server::Growth::Refused(status) => refused = Some(status),
+                    datafs::server::Growth::Run => {}
+                }
+            }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
             let offered = (job.kind == REQUEST && window_method(request) && job.aux != 0)
@@ -1048,6 +1068,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
             match (&mut volume, job.kind) {
+                (Some(_), REQUEST) if refused.is_some() => {
+                    if let Some(status) = refused.take() {
+                        let bytes = proto_wire::reply(status);
+                        job.reply[..bytes.len()].copy_from_slice(&bytes);
+                        job.reply_len = bytes.len();
+                    }
+                }
                 // At the stop a job that would take blocks from an empty window would walk the
                 // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
                 // it gets the status the service gives every request after the notice.
@@ -2193,6 +2220,7 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         #[cfg(feature = "read-cost")]
         readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
+        server.grows_abort(fs);
         server.tails_finish(fs);
     }
     #[cfg(feature = "read-cost")]

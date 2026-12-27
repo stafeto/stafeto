@@ -777,6 +777,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix script breaks", 30),
     ("layer-posix boot", 43),
     ("layer-posix boot breaks", 89),
+    ("layer-posix growth", 150),
+    ("layer-posix growth breaks", 40),
     ("data-posix absent-break", 27),
     ("vi-dialog", 22),
     ("posix-window", 52),
