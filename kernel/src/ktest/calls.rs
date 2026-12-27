@@ -5341,7 +5341,7 @@ fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// A boost of a thread of another CPU is asked once for each rise: a second
+/// A boost of a thread of another CPU is asked once for each rise: a later
 /// request at the level already asked posts no command, a higher one does,
 /// and once a replenishment or a reply takes the level away, the same level
 /// is asked again (cmd::BOOST).
@@ -5356,6 +5356,11 @@ pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<()
             queue_from_another_cpu(h, t2, 40)? == (true, 40),
             "a request at 40 did not ask the other CPU for a boost",
         )?;
+        // The sender goes and the level stays with the server, so the next
+        // request at it, now the head of the queue, has nothing to raise.
+        // SAFETY: the test holds the thread.
+        unsafe { sched::exit(t2, CAUSE) };
+        release_ended(&mut others[0]);
         let t3 = *others[1].insert(running_at(h.client, 40)?);
         check(
             queue_from_another_cpu(h, t3, 40)? == (false, 40),
@@ -5367,7 +5372,7 @@ pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<()
             "a higher request asked for no boost",
         )?;
         // Every client goes, and a replenishment takes the level.
-        for t in [t2, t3, t4, h.t] {
+        for t in [t3, t4, h.t] {
             // SAFETY: the test holds the thread.
             unsafe { sched::exit(t, CAUSE) };
         }
