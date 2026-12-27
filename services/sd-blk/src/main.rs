@@ -450,8 +450,9 @@ struct Disk<'a> {
     _window: Handle<Memory>,
 }
 
-/// What the reading build measures for the budget of the service: the time its handlers took and
-/// the time the kernel charged the budget, both since the last line of the report.
+/// What the reading build measures for the budget of the service: the time its thread ran, the
+/// time its handlers took and the time the kernel charged the budget, all since the last line of
+/// the report.
 #[cfg(feature = "read-only")]
 #[derive(Default)]
 struct Busy {
@@ -459,27 +460,39 @@ struct Busy {
     budget: Option<Handle<rt::handle::Budget>>,
     charged: u64,
     overruns: u64,
+    ran: u64,
+    in_kernel: u64,
 }
 
 #[cfg(feature = "read-only")]
 impl Busy {
-    /// The microseconds in the handlers, the microseconds charged and the overruns since the last
-    /// call. The kernel does not charge what the thread runs below its own level after an
-    /// overrun, so the charged time is a lower bound then.
-    fn take(&mut self) -> (u64, u64, u64) {
+    /// The microseconds the thread ran and those of them in the kernel (the kernel's own count,
+    /// at every level: the number a budget is made from), the microseconds in the handlers (the
+    /// time on the clock, preemptions in it, to compare), the microseconds charged and the
+    /// overruns, since the last call. The kernel does not charge what the thread runs below its
+    /// own level after an overrun, so the charged time is a lower bound then.
+    fn take(&mut self) -> [u64; 5] {
+        let (run, in_kernel) = sys::self_thread()
+            .and_then(|me| sys::thread_times(&me))
+            .unwrap_or((self.ran, self.in_kernel));
         let (ran, overruns) = self
             .budget
             .as_ref()
             .and_then(|b| sys::budget_info(b).ok())
             .map_or((0, 0), |info| (info.ran, info.overruns));
-        let told = (
+        let us = |ticks: u64| time::ticks_to_ns(ticks) / 1000;
+        let told = [
+            us(run.saturating_sub(self.ran)),
+            us(in_kernel.saturating_sub(self.in_kernel)),
             self.handlers_ns / 1000,
-            time::ticks_to_ns(ran - self.charged) / 1000,
-            overruns - self.overruns,
-        );
+            us(ran.saturating_sub(self.charged)),
+            overruns.saturating_sub(self.overruns),
+        ];
         self.handlers_ns = 0;
         self.charged = ran;
         self.overruns = overruns;
+        self.ran = run;
+        self.in_kernel = in_kernel;
         told
     }
 }
@@ -588,9 +601,9 @@ impl Disk<'_> {
         }
         self.requests += 1;
         if self.requests.is_multiple_of(1024) {
-            let (handlers, charged, overruns) = self.busy.take();
+            let [run, in_kernel, handlers, charged, overruns] = self.busy.take();
             rt::println!(
-                "sd-blk: {} requests, {} interrupts; the last 1024: {handlers} us in the handlers, {charged} us charged, {overruns} overruns",
+                "sd-blk: {} requests, {} interrupts; the last 1024: the thread ran {run} us ({in_kernel} us in the kernel), {handlers} us in the handlers, {charged} us charged, {overruns} overruns",
                 self.requests,
                 self.interrupts
             );
