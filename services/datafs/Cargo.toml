@@ -76,6 +76,8 @@ break-datafs-flush-each = []
 # lib/datafs.
 break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]
 break-datafs-walk-whole-tree = ["datafs/break-datafs-walk-whole-tree"]
+break-datafs-walk-unsynced = ["datafs/break-datafs-walk-unsynced"]
+break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
 break-datafs-statfs-walks = ["datafs/break-datafs-statfs-walks"]
 break-datafs-walk-wait-never-holds = ["datafs/break-datafs-walk-wait-never-holds"]
 break-datafs-walk-no-second-look = ["datafs/break-datafs-walk-no-second-look"]
