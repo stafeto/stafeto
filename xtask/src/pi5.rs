@@ -92,6 +92,97 @@ pub const RP1_IMAGE: &str = "boot-pi5-rp1.img";
 /// second flash bank, backed by a file of zeros, and there is no CPU window.
 pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
 
+/// The image of the probe of the USB controllers (`cargo xtask pi5 --usb-probe`, stafeto#1619
+/// step 1): the board's with the program of tests/usb-probe and its eight records.
+pub const USB_PROBE_IMAGE: &str = "boot-pi5-usb-probe.img";
+/// The same on QEMU (`cargo xtask pi5-usb-probe`), and with the planted fault.
+pub const USB_PROBE_QEMU_IMAGE: &str = "boot-pi5-usb-probe-qemu.img";
+pub const USB_PROBE_BREAK_IMAGE: &str = "boot-pi5-usb-probe-break.img";
+
+fn usb_probe_programs_with(
+    init: &'static [&'static str],
+    probe: &'static [&'static str],
+) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    programs.push(("usb-probe", "usb-probe", SVC_STACK_SIZE, probe));
+    programs
+}
+
+/// The programs of the USB probe's image for the board.
+pub fn usb_probe_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| usb_probe_programs_with(&["table-pi5", "pi5-usb-probe"], &[]))
+}
+
+/// `cargo xtask pi5-usb-probe [break]`: the USB probe on QEMU's virt machine, whose bridge
+/// window lies over a flash bank of zeros. Each of the eight groups starts, finds the link down
+/// and reads nothing else; `break` builds the probe with `break-ignore-link`, which must be
+/// caught. What the board shows is not tried.
+pub fn usb_probe_qemu(args: &[String]) -> Result<(), String> {
+    let broken = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => false,
+        ["break"] => true,
+        _ => return Err("pi5-usb-probe: usage: cargo xtask pi5-usb-probe [break]".into()),
+    };
+    LIMIT_FILE
+        .set(limit_bytes(RP1_LIMIT))
+        .map_err(|_| "pi5-usb-probe: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let probe: &'static [&'static str] = if broken { &["break-ignore-link"] } else { &[] };
+    let programs: &'static [ImageProgram] = Box::leak(Box::new(usb_probe_programs_with(
+        &["table-pi5", "pi5-qemu", "pi5-usb-probe"],
+        probe,
+    )));
+    let name = if broken {
+        USB_PROBE_BREAK_IMAGE
+    } else {
+        USB_PROBE_QEMU_IMAGE
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let zeros = target_dir().join("pi5-usb-probe-flash.img");
+    std::fs::File::create(&zeros)
+        .and_then(|f| f.set_len(64 << 20))
+        .map_err(|e| format!("{}: {e}", zeros.display()))?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args([
+        "-drive",
+        &format!("if=pflash,format=raw,unit=1,file={}", zeros.display()),
+    ]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    // Init starts a record when the one before it has ended.
+    let driven = run.expect("usb: group 8 done, nothing written", BOOT_TIMEOUT);
+    let outcome = run.stop();
+    let said = |line: &str| outcome.lines.iter().filter(|l| l.contains(line)).count();
+    let down = said("usb: the link is down");
+    if broken {
+        return if said("usb: ext cfg index") > 0 {
+            println!("pi5-usb-probe break: the probe went past a link that is down, and is caught");
+            Ok(())
+        } else {
+            Err("pi5-usb-probe break: the planted fault went unseen".into())
+        };
+    }
+    driven?;
+    for group in 1..=8 {
+        if said(&format!("usb: group {group} done")) != 1 {
+            return Err(format!("pi5-usb-probe: group {group} did not end once"));
+        }
+    }
+    if down != 8 || said("usb: ext cfg") != 0 || said("usb: reading") != 0 {
+        return Err(format!(
+            "pi5-usb-probe: a group went past a link that is down ({down} of 8 said it)"
+        ));
+    }
+    println!("pi5-usb-probe: eight groups start, find the link down and stop there");
+    Ok(())
+}
+
 /// The RP1 service of step 2 (`cargo xtask pi5 --rp1-phy [--read-only]`): the board's image with
 /// the program of services/rp1; `read-only` builds it to print the state and write nothing.
 pub const RP1_PHY_IMAGE: &str = "boot-pi5-rp1-phy.img";
@@ -602,7 +693,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--usb-probe | --rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -610,6 +701,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut rp1 = false;
+    let mut usb_probe = false;
     let mut rp1_phy = false;
     let mut gem_probe = false;
     let mut gem_net = false;
@@ -654,6 +746,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--wake" => wake = true,
             "--rp1" => rp1 = true,
+            "--usb-probe" => usb_probe = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
             "--gem-net" => gem_net = true,
@@ -681,7 +774,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--usb-probe | --rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -699,6 +792,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
+    }
+    if usb_probe && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net) {
+        return Err("pi5: --usb-probe stands alone: it is an image of its own kind".into());
     }
     if gem_variant.is_some() && !gem_net {
         return Err("pi5: the probes of the driver go with --gem-net".into());
@@ -726,6 +822,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         target_dir().join(match (break_init, break_power) {
             (true, _) => "pi5-break-init",
             (_, true) => "pi5-break-power",
+            _ if usb_probe => "pi5-usb-probe",
             _ if rp1 => "pi5-rp1",
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
@@ -736,7 +833,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake {
         WAKE_LIMIT
-    } else if rp1_any {
+    } else if rp1_any || usb_probe {
         RP1_LIMIT
     } else {
         DEFAULT_LIMIT
@@ -757,6 +854,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(BREAK_INIT_IMAGE, break_init_programs(), BOOT_PROFILE)?
     } else if break_power {
         build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
+    } else if usb_probe {
+        build_boot_image(USB_PROBE_IMAGE, usb_probe_programs(), BOOT_PROFILE)?
     } else if rp1 {
         build_boot_image(RP1_IMAGE, rp1_programs(), BOOT_PROFILE)?
     } else if rp1_phy {
@@ -789,7 +888,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let tryboot = out.join("tryboot.txt");
     std::fs::write(
         &tryboot,
-        tryboot_txt(watchdog, fixed_clock || wake, rp1_any),
+        tryboot_txt(watchdog, fixed_clock || wake, rp1_any || usb_probe),
     )
     .map_err(|e| format!("{}: {e}", tryboot.display()))?;
     println!("pi5: files in {}", out.display());

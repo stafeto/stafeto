@@ -1,0 +1,20 @@
+The register offsets and bit positions in src/lib.rs are facts read from the
+files below. Only numbers were carried over: no text or function body of them
+is part of this program. The bridge of the BCM2712 is read through the library
+of tests/rp1-probe, whose own NOTICE names its source.
+
+  OpenBSD sys/dev/usb/xhcireg.h (BSD-2-Clause): the capability, operational,
+    runtime and extended capability registers of an xHCI controller
+    Copyright (c) 2014 Martin Pieuchot; Copyright (c) 2010 Hans Petter Selasky
+  OpenBSD sys/arch/arm64/dev/rpigpio.c (ISC): the GPIO banks of the RP1, the
+    status and control register of a pin and the pad register
+    Copyright (c) 2024 Patrick Wildt <patrick@blueri.se>
+  OpenBSD sys/arch/arm64/dev/rpone.c (ISC): the registers MSIX_CFG_n
+    Copyright (c) 2025 Mark Kettenis <kettenis@openbsd.org>
+  FreeBSD sys/dev/usb/controller/dwc3/dwc3.h (BSD-2-Clause): the global
+    registers of the DWC3 core
+    Copyright (c) 2019 Emmanuel Vadot <manu@FreeBSD.Org>
+
+The addresses of the two controllers, of the GPIO banks and the pins 42, 43 and
+49, and the inputs 31 and 36 of the RP1, come from the device tree of the board
+and the RP1 Peripherals document.

@@ -1,0 +1,27 @@
+[package]
+name = "usb-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads the state of the two USB controllers of the RP1 on a Raspberry Pi 5 and writes nothing (stafeto#1619, step 1)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "usb-probe"
+test = false
+bench = false
+
+[features]
+# A planted fault: the link check passes whatever the status says (`cargo xtask pi5-usb-probe
+# break` and the host test `a_link_that_is_down_reads_nothing_behind_it` catch it).
+break-ignore-link = ["rp1-probe/break-ignore-link"]
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+rp1-probe = { path = "../rp1-probe" }
+rt = { path = "../../lib/rt" }

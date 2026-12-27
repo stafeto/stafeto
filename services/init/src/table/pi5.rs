@@ -125,7 +125,12 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-usb-probe"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -246,6 +251,132 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = RP1_PROBE;
+    out
+};
+
+/// The windows and records of the probe of the USB controllers (tests/usb-probe,
+/// `cargo xtask pi5 --usb-probe`, stafeto#1619 step 1): the bridge and the blocks of the RP1 and
+/// of the SoC each group reads. The program maps them for reading only.
+#[cfg(feature = "pi5-usb-probe")]
+mod usb_probe {
+    use super::*;
+    use crate::table::Window;
+
+    #[cfg(not(feature = "pi5-qemu"))]
+    const fn window(name: &'static str, base: u64, len: u64) -> Window {
+        Window {
+            name,
+            base,
+            len,
+            duplicate: false,
+            write_combine: false,
+            at: super::super::At::Fixed,
+        }
+    }
+
+    /// On QEMU the bridge window lies over the second flash bank of the virt machine, backed by
+    /// zeros (`cargo xtask pi5-usb-probe`): the link reads down and no group goes further.
+    #[cfg(feature = "pi5-qemu")]
+    const fn windows_of(_: u8) -> &'static [Window] {
+        &[Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0xa000,
+            duplicate: false,
+            write_combine: false,
+            at: super::super::At::Fixed,
+        }]
+    }
+
+    #[cfg(not(feature = "pi5-qemu"))]
+    const fn windows_of(group: u8) -> &'static [Window] {
+        const RP1: u64 = 0x1c_0000_0000;
+        const BRIDGE: Window = window("bridge", 0x10_0012_0000, 0xa000);
+        match group {
+            1 => &[BRIDGE],
+            2 => {
+                const {
+                    &[
+                        BRIDGE,
+                        window("io", RP1 + 0xd_8000, 0x1000),
+                        window("rio", RP1 + 0xe_8000, 0x1000),
+                        window("pads", RP1 + 0xf_8000, 0x1000),
+                    ]
+                }
+            }
+            8 => {
+                const {
+                    &[
+                        BRIDGE,
+                        window("msix", RP1 + 0x10_8000, 0x1000),
+                        window("bar0", 0x1c_0041_0000, 0x1000),
+                        window("mip", 0x10_0013_0000, 0x1000),
+                    ]
+                }
+            }
+            _ => {
+                const {
+                    &[
+                        BRIDGE,
+                        window("xhci0", RP1 + 0x20_0000, 0x1_0000),
+                        window("xhci1", RP1 + 0x30_0000, 0x1_0000),
+                    ]
+                }
+            }
+        }
+    }
+
+    /// The record of one group: it ends by itself, and init then starts the next.
+    const fn group(number: u8, name: &'static str, args: &'static [u8]) -> Record {
+        Record {
+            name,
+            program: "usb-probe",
+            kind: super::super::Kind::Service(crate::watch::Watch {
+                period_ns: 10_000_000_000,
+                deadline_ns: 40_000_000_000,
+            }),
+            priority: 30,
+            ceiling: 30,
+            quota: 32 * crate::PAGE,
+            handle_limit: 32,
+            restart: Restart::Never,
+            console: true,
+            log: false,
+            windows: windows_of(number),
+            bindings: &[],
+            connects: &[],
+            args,
+            budgets: &[],
+            free: 0,
+            ..super::super::aws::CONSOLE
+        }
+    }
+
+    pub const GROUPS: [Record; 8] = [
+        group(1, "usb-probe-1", b"1"),
+        group(2, "usb-probe-2", b"2"),
+        group(3, "usb-probe-3", b"3"),
+        group(4, "usb-probe-4", b"4"),
+        group(5, "usb-probe-5", b"5"),
+        group(6, "usb-probe-6", b"6"),
+        group(7, "usb-probe-7", b"7"),
+        group(8, "usb-probe-8", b"8"),
+    ];
+}
+
+#[cfg(feature = "pi5-usb-probe")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + usb_probe::GROUPS.len()];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    while at < N + usb_probe::GROUPS.len() {
+        out[at] = usb_probe::GROUPS[at - N];
+        at += 1;
+    }
     out
 };
 
@@ -965,7 +1096,11 @@ mod tests {
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.
-    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[cfg(any(
+        feature = "pi5-rp1-phy",
+        feature = "pi5-rp1",
+        feature = "pi5-usb-probe"
+    ))]
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();
