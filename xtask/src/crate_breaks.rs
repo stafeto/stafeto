@@ -382,6 +382,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "qemu::wake_tests::a_guest_that_stays_silent_fails",
         "a silent guest was counted",
     ),
+    (
+        "xtask/break-wake-once",
+        "qemu::wake_tests::a_guest_that_sleeps_twice_is_woken_twice",
+        "the second silence got no connect",
+    ),
     // sdhci
     (
         "sdhci/break-cache-on",

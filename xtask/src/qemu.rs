@@ -930,10 +930,11 @@ pub fn woken() -> u32 {
 /// synchronously in the thread of a CPU, and the event loop that the read runs takes the wake-up.
 ///
 /// So a run on a machine with an SD card, and no other, gets a monitor of its own, and after
-/// `WAKE_AFTER` with no output xtask connects to it, once. The connect sends the guest nothing:
-/// QEMU looks at its timers again. A guest that goes on within `WAKE_AFTER` of the connect is
-/// told and counted; a guest that stays silent, as one that lost a timer or an interrupt, fails
-/// its run at the run's own limit.
+/// `WAKE_AFTER` with no output xtask connects to it, once for one silence. The connect sends the
+/// guest nothing: QEMU looks at its timers again. A guest that goes on within `WAKE_AFTER` of the
+/// connect is told and counted, and its next silence gets a connect of its own: one run has slept
+/// past a timer twice. A guest that stays silent after the connect, as one that lost a timer or an
+/// interrupt, gets no other and fails its run at the run's own limit.
 ///
 /// The UEFI rows write their variables to flash, which QEMU does synchronously too. No hang was
 /// traced there and they are not watched: trace a silent run of theirs first
@@ -999,6 +1000,9 @@ impl Watch {
                 "qemu: the main loop slept past a timer, woken: output {} ms after the connect",
                 late.as_millis()
             );
+            if !cfg!(feature = "break-wake-once") {
+                (self.connected, self.judged) = (None, false);
+            }
         }
     }
 }
@@ -4361,6 +4365,24 @@ mod wake_tests {
         run.stop();
         assert_eq!(connects.load(Ordering::SeqCst), 1);
         assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(flag);
+    }
+
+    /// A child that falls silent twice and goes on at each connect.
+    #[test]
+    fn a_guest_that_sleeps_twice_is_woken_twice() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let (socket, flag, connects) = monitor("twice");
+        let wait = "while [ ! -e \"$1\" ]; do sleep 0.02; done; rm \"$1\"";
+        let script = format!("echo one; {wait}; echo two; {wait}; echo three");
+        let mut run = watched(&script, &flag, socket, &COUNT);
+        assert!(
+            run.expect("three", Duration::from_secs(5)).is_ok(),
+            "the second silence got no connect"
+        );
+        run.stop();
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_file(flag);
     }
 
