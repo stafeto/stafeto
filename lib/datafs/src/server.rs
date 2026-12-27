@@ -1042,8 +1042,11 @@ impl Server {
                 if !cfg!(feature = "break-generation-close") {
                     self.invalidate(usize::from(d.object));
                 }
+                // A flush that failed is counted on the node now: another description may keep the
+                // file open, and no sync runs at this close.
+                self.note_flushes(fs, usize::from(d.object));
                 let closed = self.node_unref(fs, usize::from(d.object));
-                // The last close of the description is where its writes are answered for.
+                // The close that ends the description is where its writes are answered for.
                 let lost = self.nodes[usize::from(d.object)].lost;
                 if cfg!(feature = "break-datafs-flush-mark") || d.seen == lost {
                     closed

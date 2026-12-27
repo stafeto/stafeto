@@ -540,7 +540,6 @@ fn synced(lines: &[String]) -> u32 {
         .unwrap_or(0)
 }
 
-/// The run on a disk of zeros and the run on the same file after the machine ended.
 /// The line of `datafs` when the FLUSH before the open failed.
 const FIRST_FLUSH_FAILED: &str = "datafs: the disk failed the FLUSH before the volume is opened";
 
@@ -589,6 +588,7 @@ fn owed_flush_boot(features: &'static [&'static str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The run on a disk of zeros and the run on the same file after the machine ended.
 pub fn probe() -> Result<(), String> {
     let built = Built {
         kernel: probe_kernel(&PROGRAMS)?,

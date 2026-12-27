@@ -6,8 +6,11 @@
 
 use crate::Device;
 use crate::mem::MemDevice;
+use crate::server::Candidate;
+use crate::tests_lease::{fixture, read_job};
 use crate::tests_perm::{OTHER, OWNER, ROOT, Rig};
 use proto_data as p;
+use proto_data::Method;
 use proto_wire::Status;
 
 const IO: u32 = p::code(p::IO).code();
@@ -174,4 +177,72 @@ fn a_write_that_fails_in_a_walk_is_not_a_lost_flush() {
     w.rig.fs.device().fail_write_after(None);
     assert_eq!(fsync(&mut w.rig, OWNER, w.f), 0);
     let _ = w.rig.fs.device().flush();
+}
+
+#[test]
+fn the_close_of_one_description_tells_it_though_another_keeps_the_file() {
+    // With and without an open in between, which counts the failure on the node by itself.
+    for noted in [false, true] {
+        let mut w = world();
+        fail_next_flush(&mut w.rig);
+        assert!(w.rig.mkdir(OTHER, b"/d/x", 0o755).is_err());
+        if noted {
+            w.rig.open(OWNER, b"/d/f", p::READ, 0).unwrap();
+        }
+        assert_eq!(
+            close(&mut w.rig, OWNER, w.f),
+            IO,
+            "noted {noted}: the loss is not told"
+        );
+        assert_eq!(fsync(&mut w.rig, OTHER, w.f2), IO, "the second holder");
+        assert_eq!(fsync(&mut w.rig, OTHER, w.f2), 0);
+    }
+}
+
+/// The client of the lease tests with a description with SYNC of `/d/f`.
+const B: u64 = 12;
+const C: u64 = 13;
+
+#[test]
+fn a_lapse_whose_sync_fails_is_told_to_the_writer() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    let lease = fx
+        .part(B, Method::PwriteFrom, h, 4000, 0, true)
+        .unwrap()
+        .lease;
+    assert!(lease != 0);
+    fx.rig.fs.device().drop_cache_on_failed_flush(true);
+    fail_next_flush(&mut fx.rig);
+    // A waiter, and a client that takes 1.2 s: the lapse syncs for SYNC and drops the error.
+    let waiter = read_job(fx.hc);
+    let queued = [Candidate {
+        id: 0,
+        ticket: 1,
+        owner: C,
+        queued_at: 1_200_000_000,
+        request: &waiter,
+    }];
+    fx.sweep(1_200_000_000, &queued);
+    assert_eq!(fx.rig.server.lease_count(), 0, "the lease did not lapse");
+    assert_eq!(close(&mut fx.rig, B, h), IO, "the loss is not told");
+}
+
+#[test]
+fn a_part_that_fails_and_syncs_tells_the_loss_later() {
+    let mut fx = fixture();
+    let h = fx.rig.open(B, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
+    let lease = fx
+        .part(B, Method::PwriteFrom, h, 4000, 0, true)
+        .unwrap()
+        .lease;
+    fx.rig.fs.device().drop_cache_on_failed_flush(true);
+    fail_next_flush(&mut fx.rig);
+    // A part past the largest offset writes nothing: what the parts before it wrote is synced
+    // for SYNC, and the error of that sync goes to nobody.
+    fx.next.insert(lease, p::FILE_MAX);
+    let failed = fx.part(B, Method::PwriteFrom, h, 4000, lease, true);
+    assert!(failed.is_err(), "the part was run");
+    assert_eq!(fx.rig.server.lease_count(), 0);
+    assert_eq!(close(&mut fx.rig, B, h), IO, "the loss is not told");
 }

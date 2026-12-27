@@ -432,9 +432,6 @@ impl Disk {
         }
     }
 
-    /// TAKE of `key` until it is READY, with a deadline for the wait.
-    /// Waits for the disk call `key` and stamps the instant it completed, for the look of the request
-    /// thread at the worker's progress.
     /// The first FLUSH of this service's connection, before the volume is opened. A disk service
     /// that was started again may answer it IO, for writes of the client before; this service has
     /// written nothing yet, so the debt ends here (stafeto#1712). A disk that fails for real says
@@ -450,6 +447,9 @@ impl Disk {
         }
     }
 
+    /// TAKE of `key` until it is READY, with a deadline for the wait.
+    /// Waits for the disk call `key` and stamps the instant it completed, for the look of the request
+    /// thread at the worker's progress.
     fn finish(&self, key: u64) -> Result<(), Status> {
         let done = self.finish_call(key);
         stats::job_disk_call();
