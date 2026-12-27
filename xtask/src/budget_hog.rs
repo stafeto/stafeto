@@ -824,7 +824,10 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
         // The cycle of the lift and the interrupts of another CPU need a second CPU.
         let cpus = if matches!(
             variant,
-            Variant::LiftNoRiseTest | Variant::RingEveryRequestTest
+            Variant::LiftNoRiseTest
+                | Variant::RingEveryRequestTest
+                | Variant::BoostRepeatTest
+                | Variant::BoostKeepReviewTest
         ) {
             2
         } else {
