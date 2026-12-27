@@ -202,6 +202,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("lib/datafs/", DATA),
     ("lib/gpt/", DATA),
     ("lib/sd-window/", DATA),
+    ("lib/sdhci/", DATA),
     ("lib/nvme/", DATA),
     ("proto/data/", DATA),
     ("proto/blk/", DATA),
