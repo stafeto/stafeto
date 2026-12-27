@@ -143,8 +143,11 @@ const fn budget(cpu: u8, c_us: u64, t_us: u64, low: u8) -> Option<Budget> {
     })
 }
 
-/// The level the worker of the layer service falls to once its budget is spent.
-pub const WORKER_LOW: u8 = 30;
+/// The level of an ordinary program. Every thread of a service that shares the CPU with the
+/// programs on equal terms stands here by this name.
+pub const ORDINARY: u8 = 30;
+/// The level a worker of the layer service falls to once its budget is spent.
+pub const WORKER_LOW: u8 = ORDINARY;
 
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
@@ -461,18 +464,32 @@ pub const DATAFS: Row = row(
     How::Fixed,
     PKG_T,
 );
-/// The worker thread of the data file service: 30 with no budget, 33 under its budget.
+/// The worker thread of the data file service: 33 under its budget. With no budget it stands at
+/// the level of the ordinary programs and is lent the level of the highest request it serves
+/// (`rt::lend`), up to 33.
 pub const DATAFS_WORKER: Row = row(
     "datafs-worker",
-    30,
+    ORDINARY,
     33,
     33,
     budget(1, 3_000, T10, 1),
     How::WithBudget,
     "services/datafs/src/worker.rs",
 );
-/// The key service of the data volume.
-pub const DATAKEY: Row = row("datakey", 30, 30, 0, None, How::Fixed, PKG_T);
+/// The key service of the data volume. It beats for init once a second, and a silence of a minute
+/// resets the machine, so it stands above the programs under a budget of 100 us of each 10 ms: a
+/// program that never waits cannot silence it. Once the budget is spent it shares the CPU with the
+/// ordinary programs. The RP1 service of the Raspberry Pi 5, which beats for init as well, has
+/// the same level and budget.
+pub const DATAKEY: Row = row(
+    "datakey",
+    32,
+    32,
+    0,
+    budget(0, 100, T10, ORDINARY),
+    How::Fixed,
+    PKG_T,
+);
 /// The loop of the layer service.
 pub const LAYERD: Row = row(
     "layerd",
@@ -484,42 +501,41 @@ pub const LAYERD: Row = row(
     PKG_T,
 );
 /// The thread of the layer service that copies files up and writes COMPOSITION: at the floor of the
-/// services under a budget of 0.5 ms of each 10 ms on CPU 1 (`low` 30, the level the pressed worker
-/// stood at before: once the budget is spent it shares the CPU round robin with the busiest
-/// program, never worse off than before), and at the level of the
+/// services under a budget of 0.5 ms of each 10 ms on CPU 1 (`low` `ORDINARY`: once the budget
+/// is spent it shares the CPU round robin with the ordinary programs), and at the level of the
 /// highest request it serves while work is queued for it (`rt::lend`). With no budget (a table
-/// with no CPU 1) its base is 29, below the programs.
+/// with no CPU 1) its base is `ORDINARY`.
 pub const LAYERD_WORKER: Row = row(
     "layerd-worker",
     33,
     34,
-    29,
+    ORDINARY,
     budget(1, 500, T10, WORKER_LOW),
     How::Lent,
     "services/layerd/src/worker.rs",
 );
 /// The hasher thread of the layer service: at the floor of the services under its budget, and at
 /// the level of the highest request it serves while a job is queued for it (`rt::lend`). With no
-/// budget its base is 29.
+/// budget its base is 1: the long sums run when nothing else wants the CPU.
 pub const LAYERD_HASHER: Row = row(
     "layerd-hasher",
     33,
     34,
-    29,
+    1,
     budget(1, 1_500, T10, 1),
     How::Lent,
     "services/layerd/src/hasher.rs",
 );
 /// The data thread of the layer service (#663): the loop posts its reads of the data file service
 /// as orders and this thread sends them on its own session. At the floor of the services under a
-/// budget of 25 us of each 10 ms on CPU 1 (`low` 30; the 50 us the hasher gave are shared with the
+/// budget of 25 us of each 10 ms on CPU 1 (`low` `ORDINARY`; the 50 us the hasher gave are shared with the
 /// change thread), and at the level of the highest request an order is for (`rt::lend`). With no
-/// budget (no CPU 1) its base is 29 and the build is lent 31.
+/// budget (no CPU 1) its base is `ORDINARY` and the build is lent 31.
 pub const LAYERD_DATA: Row = row(
     "layerd-data",
     33,
     34,
-    29,
+    ORDINARY,
     budget(1, 25, T10, WORKER_LOW),
     How::Lent,
     "services/layerd/src/datathread.rs",
@@ -527,14 +543,14 @@ pub const LAYERD_DATA: Row = row(
 /// The change thread of the layer service (#910): the loop posts its changes of the data file
 /// service (and the reads that belong to them) as orders and this thread sends them on a session of
 /// its own, so that a read on the other session runs between the steps of a long change. At the floor
-/// of the services under a budget of 25 us of each 10 ms on CPU 1 (`low` 30, the other half of the
+/// of the services under a budget of 25 us of each 10 ms on CPU 1 (`low` `ORDINARY`, the other half of the
 /// 50 us of the data thread before), and at the level of the request an order is for (`rt::lend`); the
-/// commit and the reaper lend 33. With no budget its base is 29.
+/// commit and the reaper lend 33. With no budget its base is `ORDINARY`.
 pub const LAYERD_CHANGES: Row = row(
     "layerd-changes",
     33,
     34,
-    29,
+    ORDINARY,
     budget(1, 25, T10, WORKER_LOW),
     How::Lent,
     "services/layerd/src/changethread.rs",
@@ -611,14 +627,15 @@ pub const WGD_SHAKE: Row = row(
 );
 /// The package service.
 pub const PKGD: Row = row("pkgd", 32, 32, 0, None, How::Fixed, PKG_T);
-/// The worker thread of the package service.
+/// The worker thread of the package service: at the level of the ordinary programs, and lent the
+/// level of the request whose job it does (`rt::lend`), up to 30.
 pub const PKGD_WORKER: Row = row(
     "pkgd-worker",
-    30,
+    ORDINARY,
     30,
     0,
     None,
-    How::Fixed,
+    How::Lent,
     "services/pkgd/src/worker.rs",
 );
 /// The driver of the input device.

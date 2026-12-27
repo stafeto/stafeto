@@ -293,8 +293,18 @@ pub const RP1_SERVICE: Record = Record {
         period_ns: 6_000_000_000,
         deadline_ns: 30_000_000_000,
     }),
-    priority: 30,
-    ceiling: 30,
+    // `break-rp1-plain` leaves the service at the programs' level with no budget, where a busy
+    // SCHED_FIFO program of that level silences it (xtask pi5-rp1 beat fifo).
+    priority: if cfg!(feature = "break-rp1-plain") {
+        levels::ORDINARY
+    } else {
+        levels::DATAKEY.level
+    },
+    ceiling: if cfg!(feature = "break-rp1-plain") {
+        levels::ORDINARY
+    } else {
+        levels::DATAKEY.ceiling
+    },
     quota: 32 * crate::PAGE,
     handle_limit: 32,
     restart: Restart::Always,
@@ -382,8 +392,16 @@ pub const RP1_SERVICE: Record = Record {
     bindings: &[],
     connects: &[],
     args: &[],
-    budgets: &[],
-    free: 0,
+    budgets: if cfg!(feature = "break-rp1-plain") {
+        &[]
+    } else {
+        &[crate::table::Budget::of("serve", levels::DATAKEY.budget())]
+    },
+    free: if cfg!(feature = "break-rp1-plain") {
+        0
+    } else {
+        levels::ORDINARY
+    },
     ..super::aws::CONSOLE
 };
 
@@ -393,13 +411,20 @@ pub const RP1_SERVICE: Record = Record {
 ))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
-    let mut out = [BASE_TABLE[0]; N + 1];
+    const SPIN: usize = cfg!(feature = "probe-beat-spin") as usize;
+    let mut out = [BASE_TABLE[0]; N + 1 + SPIN];
     let mut at = 0;
     while at < N {
         out[at] = BASE_TABLE[at];
         at += 1;
     }
     out[N] = RP1_SERVICE;
+    if SPIN != 0 {
+        out[N + SPIN] = super::console_flood::beat_spin(&[super::Wait {
+            service: "rp1",
+            deadline_ms: 60_000,
+        }]);
+    }
     out
 };
 
@@ -974,6 +999,43 @@ mod tests {
     #[test]
     fn the_table_of_the_board_passes_the_checks() {
         crate::table::check(TABLE).unwrap();
+    }
+
+    /// The response analysis on the page of the levels reads the images of QEMU and EC2, where
+    /// `rp1` is in none. Its budget is the one of `datakey`, and every other budget of the board's
+    /// table is in the layered image of EC2, so the response published for `datakey` there is an
+    /// upper estimate for `rp1`.
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    #[test]
+    fn the_analysis_of_ec2_covers_the_budgets_of_the_board() {
+        let rp1 = &RP1_SERVICE;
+        assert_eq!(
+            (rp1.priority, rp1.ceiling, rp1.free),
+            (
+                levels::DATAKEY.level,
+                levels::DATAKEY.ceiling,
+                levels::ORDINARY
+            )
+        );
+        assert_eq!(
+            rp1.budgets,
+            [crate::table::Budget::of("serve", levels::DATAKEY.budget())]
+        );
+        assert!(TABLE.iter().any(|r| r.name == "rp1"));
+        for r in TABLE.iter().filter(|r| r.name != "rp1") {
+            for b in r.budgets {
+                assert!(
+                    crate::table::aws::TABLE_LAYERED.iter().any(|a| {
+                        a.priority == r.priority
+                            && a.budgets.iter().any(|o| {
+                                (o.cpu, o.c_ns, o.t_ns, o.low) == (b.cpu, b.c_ns, b.t_ns, b.low)
+                            })
+                    }),
+                    "{}: budget {b:?} is not in the image of EC2",
+                    r.name
+                );
+            }
+        }
     }
 
     const CLOSE: [(&str, u64, u32); 2] = [("bridge", 0x2c, 0), ("bridge", 0xac, 0)];

@@ -590,10 +590,11 @@ pub struct Gate {
 pub const BUDGET_SHARE_MAX_PPM: u64 = 750_000;
 
 /// The share of a CPU the budgets of the records at levels 2 to `levels::SERVICE_LOW` may take
-/// together (`cwrelay` 2 % and `traced` 1 % in the tables of the network service): such a budget
+/// together (`cwrelay` 2 %, `traced` 1 % and `datakey` 1 % in the tables of the network service on
+/// AWS; `rp1` 1 % on the Pi 5): such a budget
 /// runs above programs, and without a cap of its own a table could take their CPU whole. Level 1
 /// is below every program and is not counted.
-pub const LOW_BUDGET_SHARE_MAX_PPM: u64 = 30_000;
+pub const LOW_BUDGET_SHARE_MAX_PPM: u64 = 40_000;
 
 /// What the budgets of CPU 0 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
 /// does not have yet: the process service and the package service (3 %). The sum of the
@@ -2494,7 +2495,11 @@ pub const TABLE: &[Record] = pkg::DATA_PROBE_TABLE;
 #[cfg(all(feature = "table-data-probe", feature = "sd-disk"))]
 pub const TABLE: &[Record] = pkg::DATA_PROBE_SD_TABLE;
 #[cfg(feature = "table-datakey-probe")]
-pub const TABLE: &[Record] = pkg::DATAKEY_PROBE_TABLE;
+pub const TABLE: &[Record] = if cfg!(feature = "probe-beat-spin") {
+    pkg::DATAKEY_SPIN_TABLE
+} else {
+    pkg::DATAKEY_PROBE_TABLE
+};
 #[cfg(feature = "table-store-probe")]
 pub const TABLE: &[Record] = pkg::STORE_PROBE_TABLE;
 #[cfg(feature = "table-init-wait")]
@@ -2917,6 +2922,31 @@ mod tests {
             }
         }
         assert!(seen > 0, "no table has both");
+    }
+
+    /// No service of an image that ships stands at the programs' level or just below it by a
+    /// number of its own: a service that shares the CPU with the programs takes
+    /// `levels::ORDINARY`, and the rest stand above them.
+    #[test]
+    fn no_service_of_a_released_image_stands_among_the_programs() {
+        for table in [
+            aws::TABLE,
+            aws::TABLE_LAYERED,
+            aws::VPN_TABLE,
+            base::BASE_TABLE,
+            pi5::TABLE,
+        ] {
+            for r in table {
+                if matches!(r.kind, Kind::Service(_)) {
+                    assert!(
+                        !(28..=30).contains(&r.priority),
+                        "{} at {}",
+                        r.name,
+                        r.priority
+                    );
+                }
+            }
+        }
     }
 
     /// Every record of every table whose program takes a budget at its start (the console drivers
@@ -6083,8 +6113,8 @@ mod tests {
 
     #[test]
     fn the_low_levels_have_a_cap_of_their_own() {
-        static THREE: [Budget; 1] = [budget("three", 0, 30_000, 1_000_000)];
-        static MORE: [Budget; 1] = [budget("more", 0, 31_000, 1_000_000)];
+        static FOUR: [Budget; 1] = [budget("four", 0, 40_000, 1_000_000)];
+        static MORE: [Budget; 1] = [budget("more", 0, 41_000, 1_000_000)];
         static HIGH: [Budget; 1] = [budget("high", 0, 720_000, 1_000_000)];
         let at = |name, budgets, level| {
             let mut r = budgeted(name, budgets);
@@ -6092,14 +6122,14 @@ mod tests {
             r.ceiling = level;
             r
         };
-        // 3 % at level 32 passes beside a CPU the levels above 32 fill to their cap.
-        let full = [at("a", &HIGH, 33), at("b", &THREE, 32)];
+        // 4 % at level 32 passes beside a CPU the levels above 32 fill to their cap.
+        let full = [at("a", &HIGH, 33), at("b", &FOUR, 32)];
         assert!(check(&full).is_ok(), "{:?}", check(&full));
         assert_eq!(
             check(&[at("b", &MORE, 32)]),
             Err(TableError::LowBudgetShare {
                 cpu: 0,
-                ppm: 31_000
+                ppm: 41_000
             })
         );
         // Level 33 counts against the first cap.
@@ -6107,7 +6137,7 @@ mod tests {
             check(&[at("a", &HIGH, 33), at("b", &MORE, 33)]),
             Err(TableError::BudgetShare {
                 cpu: 0,
-                ppm: 781_000
+                ppm: 791_000
             })
         );
     }

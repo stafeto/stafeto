@@ -35,10 +35,12 @@ fn a_row_stands_inside_its_ceiling() {
             assert!(b.c_ns <= b.t_ns, "{}: budget over its period", r.name);
             assert!(b.low <= r.ceiling, "{}: low above ceiling", r.name);
         }
-        let has_other = matches!(
-            r.how,
-            How::Lent | How::WithBudget | How::LowersForWalks | How::Overdue
-        );
+        // A thread that is lent levels and has no budget has one base, `level`.
+        let has_other = match r.how {
+            How::Lent => r.budget.is_some(),
+            How::WithBudget | How::LowersForWalks | How::Overdue => true,
+            _ => false,
+        };
         assert_eq!(r.other != 0, has_other, "{}: other level and way", r.name);
     }
 }
@@ -69,9 +71,11 @@ fn a_service_below_its_budget_works_at_low_or_one() {
 fn the_levels_above_the_programs_have_a_reason() {
     // `free` is the programs' ceiling: a thread of a service with no budget never works above.
     assert_eq!(SERVICE_FREE, POSIX_CEILING);
-    // A thread of the layer service with no budget stands below the programs; with its budget it
-    // stands at the floor of the services and is lent the level of the request it serves.
-    assert!(LAYERD_WORKER.other < POSIX_CEILING);
+    // A thread of the layer service with no budget stands with the programs, the hasher below
+    // them; with its budget it stands at the floor of the services. Both are lent the level of the
+    // request they serve.
+    assert_eq!(LAYERD_WORKER.other, ORDINARY);
+    assert_eq!(LAYERD_HASHER.other, 1);
     assert!(LAYERD_WORKER.level > POSIX_CEILING);
     assert!(LAYERD_WORKER.level <= LAYERD_WORKER.ceiling);
     // The compositor's thread for prepared images is cut at the programs' ceiling and the
@@ -93,9 +97,25 @@ fn a_worker_stands_below_the_loop_that_waits_for_it() {
     assert!(DATAFS_WORKER.other <= LAYERD.level);
     assert!(LAYERD.level < DATAFS.level);
     // Without a budget it stands at the programs' base.
-    assert_eq!(DATAFS_WORKER.level, 30);
-    // The worker of the package service stands where the clients of the service stand.
+    assert_eq!(DATAFS_WORKER.level, ORDINARY);
+    // The worker of the package service stands where the programs stand.
+    assert_eq!(PKGD_WORKER.level, ORDINARY);
     assert!(PKGD_WORKER.level < PKGD.level);
+}
+
+#[test]
+fn a_lent_worker_stays_inside_the_ceiling_of_its_service() {
+    for r in [
+        &LAYERD_WORKER,
+        &LAYERD_HASHER,
+        &LAYERD_DATA,
+        &LAYERD_CHANGES,
+    ] {
+        assert_eq!(r.ceiling, LAYERD.ceiling, "{}", r.name);
+    }
+    assert!(DATAFS_WORKER.ceiling <= DATAFS.ceiling);
+    // The package service is lent no higher than a program stands.
+    assert!(PKGD_WORKER.ceiling <= PKGD.ceiling && PKGD_WORKER.ceiling <= POSIX_CEILING);
 }
 
 #[test]
@@ -108,10 +128,11 @@ fn the_threads_of_the_layer_service_stand_at_the_floor() {
     assert_eq!(LAYERD_WORKER.ceiling, LAYERD.ceiling);
     assert_eq!(LAYERD_HASHER.ceiling, LAYERD.ceiling);
     assert!(LAYERD.level > POSIX_CEILING);
-    // With no budget they stand below the programs, as the worker did.
-    assert_eq!(LAYERD_HASHER.other, LAYERD_WORKER.other);
-    assert!(LAYERD_HASHER.other < POSIX_PROGRAM.ceiling);
-    // The worker falls to 30 once spent (round robin with the busiest program, as the pressed worker
+    // With no budget the worker shares the CPU with the programs and the hasher takes only what
+    // they leave.
+    assert_eq!(LAYERD_WORKER.other, ORDINARY);
+    assert!(LAYERD_HASHER.other < ORDINARY);
+    // The worker falls to `ORDINARY` once spent (round robin with the busiest program, as the pressed worker
     // stood), the hasher to 1: its jobs are hours of hashing that must not compete with programs.
     assert_eq!(LAYERD_WORKER.budget().low, WORKER_LOW);
     assert_eq!(LAYERD_HASHER.budget().low, 1);
@@ -270,4 +291,44 @@ fn the_consumer_share_and_the_wire_reserve_fit_the_switch_budget() {
     assert_eq!(consumer_share_ns(Some(400_000)), 250_000);
     assert_eq!(consumer_share_ns(Some(150_000)), 37_500);
     assert_eq!(consumer_share_ns(None), 800_000);
+}
+
+/// A thread between the free levels and the programs' ceiling that runs there with no limit takes
+/// the CPU from every program below it for as long as it runs: a row with no budget, and a row
+/// with one on the levels it has without it (before the bind, with no CPU for the budget, or once
+/// the budget is spent). Each such level has its reason here.
+#[test]
+fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
+    for r in TABLE {
+        if r.how == How::Program {
+            continue;
+        }
+        let unbounded = match (r.budget, r.how) {
+            (None, _) => [Some(r.level), None],
+            (Some(b), How::Lent) => [Some(r.other), Some(b.low)],
+            (Some(b), How::WithBudget) => [Some(r.level), Some(b.low)],
+            (Some(b), _) => [Some(b.low), None],
+        };
+        for base in unbounded.into_iter().flatten() {
+            if !(3..=POSIX_CEILING).contains(&base) {
+                continue;
+            }
+            let reason = if base == ORDINARY {
+                "the level of the ordinary programs"
+            } else if base == SERVICE_FREE {
+                "a registrar waits for one call and stands with the highest programs"
+            } else if r.how == How::Overdue {
+                "a look that waits for the CPU the programs leave, lent its service's level when late"
+            } else if r.name == DESK.name {
+                "the holder of the desk starts the programs of the desk below itself"
+            } else {
+                ""
+            };
+            assert!(
+                !reason.is_empty(),
+                "{}: level {base} with no reason",
+                r.name
+            );
+        }
+    }
 }

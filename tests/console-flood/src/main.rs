@@ -7,13 +7,17 @@
 //! `console-flood n<NNNNNN> <filler> end` and then says `console-flood: done <N>`. xtask checks
 //! that init never marks the driver suspect or silent and that every line that came is whole and
 //! in order.
+//!
+//! With the argument 'F' the copy goes to SCHED_FIFO at its level and spins for ever: the busy
+//! real-time program beside which a service has to beat (`cargo xtask pi5-rp1 beat fifo`,
+//! `cargo xtask nvme-persist key busy`).
 
 #![no_std]
 #![no_main]
 
 use proto_init::ServiceArgs;
 use rt::handle::Resource;
-use rt::time;
+use rt::{sys, time};
 
 rt::entry!(main);
 
@@ -40,6 +44,18 @@ fn main(_: u64) -> u64 {
     }
     let role =
         ServiceArgs::read(start.args()).map_or(b'?', |a| a.own.first().copied().unwrap_or(b'?'));
+    if role == b'F' {
+        let Ok(info) = sys::thread_info(&start.thread) else {
+            return 2;
+        };
+        rt::println!("beat-spin: SCHED_FIFO at level {}, for ever", info.base);
+        if sys::thread_set_priority(&start.thread, info.base, rt::abi::Policy::Fifo).is_err() {
+            return 3;
+        }
+        loop {
+            core::hint::spin_loop();
+        }
+    }
     if role == b's' {
         loop {
             core::hint::spin_loop();

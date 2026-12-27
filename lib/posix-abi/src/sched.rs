@@ -260,7 +260,8 @@ pub fn thread_set(id: u64, policy: i32, priority: i32, tail: bool) -> Result<i32
 /// word keeps the priority asked for and carries the caller's top (bits 16
 /// to 23), which is the child's reference for the levels of its priorities.
 /// A caller that itself started below its parent passes its top on, and a
-/// plain spawn or exec of it starts at its own level. EINVAL for a policy or
+/// plain spawn or exec of it starts at its own level. Any other plain spawn or
+/// exec starts at the level its program gets, with the caller's top as its own. EINVAL for a policy or
 /// priority out of range, EPERM for a rise the caller may not make.
 pub(crate) fn for_child(spec: Option<(i32, i32)>) -> Result<(u8, u64), i32> {
     let block = crate::threads::own_block();
@@ -282,6 +283,9 @@ pub(crate) fn for_child(spec: Option<(i32, i32)>) -> Result<(u8, u64), i32> {
     let mut word = START | pack(policy, priority);
     if let Some(top) = child.top {
         word |= u64::from(top) << TOP_SHIFT;
+        if !child.inherits {
+            word |= OWN_TOP;
+        }
     }
     if child.lowered {
         word |= proto_process::START_LOWERED;
@@ -296,6 +300,9 @@ pub fn own_policy() -> i32 {
 
 /// Where a start word carries the top of the parent's levels (0 for none).
 const TOP_SHIFT: u32 = 16;
+
+/// Bit 24 of a start word: the top it carries is the child's own (`posix_thread::levels::Child`).
+const OWN_TOP: u64 = 1 << 24;
 
 /// Bit 63 of a start word: the word names a scheduling.
 pub(crate) const START: u64 = 1 << 63;
@@ -316,7 +323,7 @@ pub(crate) fn start_apply(word: u64) -> Result<(), i32> {
     let parent_top = (word >> TOP_SHIFT & 0xFF) as u8;
     if parent_top != 0 {
         set_top(parent_top);
-        TOP_INHERITED.store(true, Ordering::Relaxed);
+        TOP_INHERITED.store(word & OWN_TOP == 0, Ordering::Relaxed);
     }
     let Ok((level, kernel)) = level_of(policy, priority) else {
         return Ok(());

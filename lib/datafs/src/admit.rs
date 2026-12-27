@@ -341,6 +341,17 @@ pub const fn closers(sessions: usize, passes: usize, jobs: usize) -> usize {
     sessions + passes + 3 * jobs
 }
 
+/// The level the worker is lent (`rt::lend`): the highest level among the requests of the jobs it
+/// has still to do, 0 for none. Each job comes as whether it is still to be done and the level of
+/// its request; a job with no client has level 0.
+pub fn lent_level(jobs: impl IntoIterator<Item = (bool, u8)>) -> u8 {
+    jobs.into_iter()
+        .filter(|(to_do, _)| *to_do)
+        .map(|(_, level)| level)
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -683,5 +694,15 @@ mod tests {
         assert!(may_make(65 - SERVICE_SESSIONS - 1, 65));
         assert!(!may_make(65 - SERVICE_SESSIONS, 65));
         assert!(!may_make(65, 65));
+    }
+
+    #[test]
+    fn the_worker_is_lent_the_highest_level_among_the_jobs_to_be_done() {
+        assert_eq!(lent_level([]), 0);
+        // A free or done job does not count, whatever its level was.
+        assert_eq!(lent_level([(false, 33), (true, 8), (true, 30)]), 30);
+        assert_eq!(lent_level([(false, 33)]), 0);
+        // A job with no client lends nothing.
+        assert_eq!(lent_level([(true, 0)]), 0);
     }
 }

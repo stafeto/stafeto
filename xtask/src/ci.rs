@@ -159,7 +159,7 @@ fn nightly_all_for(stress: &[(&str, &[&str])]) -> Vec<String> {
         .collect()
 }
 
-/// The boots that run in the nightly run and in no request: 9 of the 19 variants of
+/// The boots that run in the nightly run and in no request: 9 of the 21 variants of
 /// `nvme-persist`, the ones on the key and the volume of the data disk (a missing, a foreign and a
 /// wrong disk, the image of the AMI) and the probe of the disk service over NVMe. A request keeps
 /// the plain run, `breaks`, `steps`, `key` and `upgrade`, and five that guard paths a change of a
@@ -270,13 +270,15 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 10] = [
+pub(crate) const OWN_STEPS: [&[&str]; 12] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
     &["pi5-rp1", "break"],
     &["pi5-rp1", "beat"],
     &["pi5-rp1", "beat", "break"],
+    &["pi5-rp1", "beat", "fifo"],
+    &["pi5-rp1", "beat", "fifo", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
     &["posix-so", "tls-break"],
@@ -649,6 +651,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("nvme-persist mdts1", 87),
     ("nvme-persist steps", 30),
     ("nvme-persist key", 92),
+    ("nvme-persist key busy", 106),
+    ("nvme-persist key busy break", 37),
     ("users", 62),
     ("nvme-persist key nodisk", 23),
     ("nvme-persist key wrongdisk", 14),
@@ -3482,12 +3486,12 @@ mod tests {
             assert!(!is_nightly(stays), "{stays}");
             assert!(names.iter().any(|n| n == stays), "{stays}");
         }
-        // 19 variants of the family in all, 10 in a request, 9 in the night.
+        // 21 variants of the family in all, 12 in a request, 9 in the night.
         let family = names
             .iter()
             .filter(|n| n.starts_with("nvme-persist"))
             .count();
-        assert_eq!(family, 19);
+        assert_eq!(family, 21);
         assert_eq!(
             nightly
                 .iter()

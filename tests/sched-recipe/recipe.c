@@ -22,7 +22,9 @@
  * program:    the loop at SCHED_FIFO 10 beside a busy ordinary program.
  * starts:     the loop at SCHED_FIFO 10 while main starts short programs.
  * starts-low: the same with main at SCHED_RR 1 and no scheduling attributes
- *             for the program: its loader starts at the top level.
+ *             for the program: its loader starts at the level the program gets,
+ *             below the loop, so the loop at 10 is held no longer than the loop
+ *             at 32: what is left is the time of the services.
  *
  * Each has a row with the loop at SCHED_FIFO 32 under the same load (program30,
  * starts30, starts-low30), and idle30 is that loop alone. Today the loop at 32
@@ -96,7 +98,48 @@ struct loop {
     int cpu;
     /* The programs main started and saw end while the loop ran. */
     unsigned starts;
+    /* The mode `loop` keeps each long pause. */
+    int record;
 };
+
+/* What the CPU counted about its own time (object_info CPU, the call 27 with
+ * kind 15): the ticks since it started, those it slept and those in the kernel
+ * for calls from EL0. */
+struct cpu_times {
+    unsigned long since, idle, system;
+};
+
+static struct cpu_times cpu_times(int cpu) {
+    register unsigned long x0 __asm__("x0") = 0;
+    register unsigned long x1 __asm__("x1") = 15;
+    register unsigned long x2 __asm__("x2") = (unsigned long)cpu;
+    register unsigned long x3 __asm__("x3");
+    register unsigned long x4 __asm__("x4");
+    register unsigned long x5 __asm__("x5");
+    register unsigned long x6 __asm__("x6");
+    register unsigned long x7 __asm__("x7");
+    register unsigned long x8 __asm__("x8");
+    register unsigned long x9 __asm__("x9");
+    __asm__ volatile("svc #27" : "+r"(x0), "+r"(x1), "+r"(x2), "=r"(x3), "=r"(x4), "=r"(x5), "=r"(x6),
+                     "=r"(x7), "=r"(x8), "=r"(x9) : : "memory");
+    CHECK(x0 == 0);
+    struct cpu_times t = {x2, x3, x4};
+    return t;
+}
+
+static long long ticks_us(unsigned long ticks) {
+    unsigned long hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return (long long)(ticks * 1000000ULL / hz);
+}
+
+/* The pauses of 3 periods or more of the mode `loop`: when it woke, how late,
+ * and what its CPU counted between the wake before and this one. */
+#define PAUSES 48
+static struct {
+    long long at, late, since, idle, system;
+} pauses[PAUSES];
+static unsigned pause_count;
 
 static void *loop_thread(void *arg) {
     struct loop *l = arg;
@@ -104,6 +147,8 @@ static void *loop_thread(void *arg) {
     l->cpu = sched_getcpu();
     long long deadline = l->start, end = deadline + l->length;
     if (deadline > now()) sleep_until(deadline);
+    struct cpu_times before = {0};
+    if (l->record) before = cpu_times(l->cpu);
     while (deadline < end) {
         deadline += PERIOD_NS;
         sleep_until(deadline);
@@ -113,6 +158,18 @@ static void *loop_thread(void *arg) {
         if (late >= 3 * PERIOD_NS) l->very_late++;
         l->sum += late;
         if (late > l->longest) l->longest = late;
+        if (l->record) {
+            struct cpu_times t = cpu_times(l->cpu);
+            if (late >= 3 * PERIOD_NS && pause_count < PAUSES) {
+                pauses[pause_count].at = (deadline - l->start) / 1000000;
+                pauses[pause_count].late = late / 1000;
+                pauses[pause_count].since = ticks_us(t.since - before.since);
+                pauses[pause_count].idle = ticks_us(t.idle - before.idle);
+                pauses[pause_count].system = ticks_us(t.system - before.system);
+                pause_count++;
+            }
+            before = t;
+        }
     }
     return NULL;
 }
@@ -262,10 +319,14 @@ static int alone_loop(int priority, int periods, int cpu) {
     pthread_t thread;
     l.start = now() + 10000000LL;
     l.length = periods * PERIOD_NS;
+    l.record = 1;
     start_loop(&thread, priority, &l);
     CHECK(pthread_join(thread, NULL) == 0);
     printf("loop: priority %d level %u cpu %d, %u periods, %u late, %u late by 3 periods, mean %lld us, longest %lld us\n",
            priority, l.level, l.cpu, l.periods, l.late, l.very_late, l.sum / l.periods / 1000, l.longest / 1000);
+    for (unsigned n = 0; n < pause_count; n++)
+        printf("pause: at %lld ms, late %lld us, of %lld us on the CPU since the wake before: %lld us asleep, %lld us in calls\n",
+               pauses[n].at, pauses[n].late, pauses[n].since, pauses[n].idle, pauses[n].system);
     return 0;
 }
 
@@ -320,8 +381,11 @@ int main(int argc, char **argv) {
         CHECK(alone.late == 0 && recipe.late == 0 && low.late == 0);
         CHECK(other.late > 0);
         CHECK(idle.late == 0 && idle30.late == 0);
-        /* What SCHED_OTHER above SCHED_FIFO 10 does today (#1569). */
-        CHECK(program.late > 0 && starts.late > 0 && starts_low.late > 0);
+        /* What SCHED_OTHER above SCHED_FIFO 10 does today (#1569). A main at
+         * SCHED_RR 1 starts its programs below the loop. */
+        CHECK(program.late > 0 && starts.late > 0);
+        CHECK(starts_low.late <= starts_low30.late + 10);
+        CHECK(starts_low.longest <= starts_low30.longest + 200 * 1000);
         CHECK(starts.starts >= LEAST_STARTS && starts30.starts >= LEAST_STARTS);
         CHECK(starts_low.starts >= LEAST_STARTS && starts_low30.starts >= LEAST_STARTS);
     } else {

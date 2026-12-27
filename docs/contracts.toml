@@ -24,6 +24,7 @@ netd_switch_vpn = ["220000", "1000000", "0", "uncapped", "design/vpn.md: the VPN
 netd_stack0_vpn = ["budget", "none", "0", "0", "design/vpn.md: the VPN image, network stack"]
 netd_stack0_frame = ["budget", "none", "0", "0", "levels.md: frame stack CPU 0"]
 netd_stack1_frame = ["budget", "none", "0", "0", "levels.md: frame stack CPU 1"]
+datakey = ["budget", "none", "0", "0", "levels.md: key service, 1% of CPU 0 at level 32"]
 datafs = ["budget", "none", "0", "0", "levels.md: Loans and budgets; overruns observed"]
 datafs_worker = ["budget", "none", "0", "0", "levels.md: data file worker"]
 layerd = ["budget", "none", "0", "0", "levels.md: layer loop"]
