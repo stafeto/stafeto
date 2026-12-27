@@ -579,8 +579,8 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
 /// hashes the layers (the seal of a frozen layer and the check of a sealed one, SHA-256 in
 /// software), loads a sealed layer from its MANIFEST at the start, merges the layers of a SQUASH
 /// and removes the files of removed layers, with a third session with the data file service and a
-/// window of its own. A thread whose budget the record cannot give (no CPU 1) stands at 29 on the
-/// CPU of the loop. The work of the RAM file service goes on at its level in steps of 12 KiB, and
+/// window of its own. A thread whose budget the record cannot give (no CPU 1) stands at
+/// `levels::ORDINARY` (the hasher at 1) on the CPU of the loop. The work of the RAM file service goes on at its level in steps of 12 KiB, and
 /// the work of the data file service under its budget.
 ///
 /// It restarts. A new instance registers its root again (the process service replaces the old
@@ -731,8 +731,18 @@ pub const DATAKEY: Record = Record {
         period_ns: 1000 * MS,
         deadline_ns: 30_000 * MS,
     }),
-    priority: levels::DATAKEY.level,
-    ceiling: levels::DATAKEY.ceiling,
+    // `break-datakey-plain` leaves the service at the programs' level with no budget, where a
+    // busy SCHED_FIFO program of that level silences it (xtask nvme-persist key busy).
+    priority: if cfg!(feature = "break-datakey-plain") {
+        levels::ORDINARY
+    } else {
+        levels::DATAKEY.level
+    },
+    ceiling: if cfg!(feature = "break-datakey-plain") {
+        levels::ORDINARY
+    } else {
+        levels::DATAKEY.ceiling
+    },
     quota: 128 * PAGE,
     handle_limit: 64,
     restart: Restart::Never,
@@ -756,8 +766,16 @@ pub const DATAKEY: Record = Record {
     // No wait: a request to `datafs` is answered once its start is over, the volume mounted or not,
     // and the POSIX launcher may wait for this service (a waited service has no waits of its own).
     waits: &[],
-    budgets: &[Budget::of("serve", levels::DATAKEY.budget())],
-    free: levels::ORDINARY,
+    budgets: if cfg!(feature = "break-datakey-plain") {
+        &[]
+    } else {
+        &[Budget::of("serve", levels::DATAKEY.budget())]
+    },
+    free: if cfg!(feature = "break-datakey-plain") {
+        0
+    } else {
+        levels::ORDINARY
+    },
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
@@ -791,6 +809,21 @@ pub const DATAKEY_PROBE_TABLE: &[Record] = &[
     DATAFS,
     DATAKEY,
     DATAKEY_PROBE,
+];
+
+/// The image of the host key probe with a busy real-time program on the only CPU, from the moment
+/// the key service is READY (`cargo xtask nvme-persist key busy`).
+pub const DATAKEY_SPIN_TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    super::ramfs::RAM_LEGACY,
+    NVME_QEMU_DATA,
+    DATAFS,
+    DATAKEY,
+    DATAKEY_PROBE,
+    super::console_flood::beat_spin(&[super::Wait {
+        service: "datakey",
+        deadline_ms: 60_000,
+    }]),
 ];
 
 /// The image of the disk probe over the NVMe disk of QEMU's machine with edk2

@@ -2486,7 +2486,11 @@ pub const TABLE: &[Record] = pkg::BLK_PROBE_NVME_TABLE;
 #[cfg(feature = "table-data-probe")]
 pub const TABLE: &[Record] = pkg::DATA_PROBE_TABLE;
 #[cfg(feature = "table-datakey-probe")]
-pub const TABLE: &[Record] = pkg::DATAKEY_PROBE_TABLE;
+pub const TABLE: &[Record] = if cfg!(feature = "probe-beat-spin") {
+    pkg::DATAKEY_SPIN_TABLE
+} else {
+    pkg::DATAKEY_PROBE_TABLE
+};
 #[cfg(feature = "table-store-probe")]
 pub const TABLE: &[Record] = pkg::STORE_PROBE_TABLE;
 #[cfg(feature = "table-init-wait")]

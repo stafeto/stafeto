@@ -16321,6 +16321,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("nvme-persist key", || {
             store_probe::nvme_persist(&["key".to_string()])
         }),
+        job("nvme-persist key busy", || {
+            store_probe::nvme_persist(&["key".to_string(), "busy".to_string()])
+        }),
+        job("nvme-persist key busy break", || {
+            store_probe::nvme_persist(&["key".to_string(), "busy".to_string(), "break".to_string()])
+        }),
         job("nvme-persist key nodisk", || {
             store_probe::nvme_persist(&["key".to_string(), "nodisk".to_string()])
         }),
@@ -21329,6 +21335,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/vpn-boot-probe",
     "init/break-boot-kill-behind-worker",
     "netd/break-join-answers-early",
+    "init/probe-beat-spin",
+    "init/break-rp1-plain",
+    "init/break-datakey-plain",
 ];
 
 /// The lints of `ci` of the host crates and the programs. All of them run and the error names

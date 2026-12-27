@@ -293,33 +293,42 @@ fn the_consumer_share_and_the_wire_reserve_fit_the_switch_budget() {
     assert_eq!(consumer_share_ns(None), 800_000);
 }
 
-/// A thread with no budget between the free levels and the programs' ceiling takes the CPU from
-/// every program below it for as long as it runs. Each one has its reason here.
+/// A thread between the free levels and the programs' ceiling that runs there with no limit takes
+/// the CPU from every program below it for as long as it runs: a row with no budget, and a row
+/// with one on the levels it has without it (before the bind, with no CPU for the budget, or once
+/// the budget is spent). Each such level has its reason here.
 #[test]
-fn no_row_without_a_budget_stands_among_the_programs_without_a_reason() {
+fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
     for r in TABLE {
-        let base = match (r.budget, r.how) {
-            (Some(_), _) | (_, How::Program) => continue,
-            (None, _) => r.level,
-        };
-        if !(3..=POSIX_CEILING).contains(&base) {
+        if r.how == How::Program {
             continue;
         }
-        let reason = if base == ORDINARY {
-            "the level of the ordinary programs"
-        } else if base == SERVICE_FREE {
-            "a registrar waits for one call and stands with the highest programs"
-        } else if r.how == How::Overdue {
-            "a look that waits for the CPU the programs leave, lent its service's level when late"
-        } else if r.name == DESK.name {
-            "the holder of the desk starts the programs of the desk below itself"
-        } else {
-            ""
+        let unbounded = match (r.budget, r.how) {
+            (None, _) => [Some(r.level), None],
+            (Some(b), How::Lent) => [Some(r.other), Some(b.low)],
+            (Some(b), How::WithBudget) => [Some(r.level), Some(b.low)],
+            (Some(b), _) => [Some(b.low), None],
         };
-        assert!(
-            !reason.is_empty(),
-            "{}: level {base} with no reason",
-            r.name
-        );
+        for base in unbounded.into_iter().flatten() {
+            if !(3..=POSIX_CEILING).contains(&base) {
+                continue;
+            }
+            let reason = if base == ORDINARY {
+                "the level of the ordinary programs"
+            } else if base == SERVICE_FREE {
+                "a registrar waits for one call and stands with the highest programs"
+            } else if r.how == How::Overdue {
+                "a look that waits for the CPU the programs leave, lent its service's level when late"
+            } else if r.name == DESK.name {
+                "the holder of the desk starts the programs of the desk below itself"
+            } else {
+                ""
+            };
+            assert!(
+                !reason.is_empty(),
+                "{}: level {base} with no reason",
+                r.name
+            );
+        }
     }
 }

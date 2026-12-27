@@ -148,7 +148,7 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = s.take::<Resource>("console") {
         rt::console::set(console);
     }
-    // The budget the record gives (`levels::RP1`), above the programs.
+    // The budget the record gives (`levels::DATAKEY`), above the programs.
     let budget = rt::budget::take(&mut s, rt::budget::SERVE);
     if rt::budget::bind("rp1", rt::budget::SERVE, budget, &s.thread).is_err() {
         return NOT_REGISTERED;

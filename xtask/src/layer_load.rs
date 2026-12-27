@@ -149,7 +149,7 @@ const MACHINE: qemu::Machine = qemu::Machine {
 /// left at the level of the programs is caught by the check of its own wake (L), or earlier by the
 /// seal of the frozen layer, which waits for that worker through the hasher and the worker of the
 /// layer service; the hasher left at its base below the programs by the check of the build of the
-/// new instance (T) or by the same seal; the worker of the layer service left at 29 with no
+/// new instance (T) or by the same seal; the worker of the layer service left below the programs with no
 /// `rt::lend` never commits the FREEZE under load.
 pub const BREAKS: [(&str, &str, &[&str]); 5] = [
     (

@@ -99,6 +99,10 @@ pub const RP1_PHY_RO_IMAGE: &str = "boot-pi5-rp1-phy-ro.img";
 pub const RP1_PHY_QEMU_IMAGE: &str = "boot-pi5-rp1-phy-qemu.img";
 pub const RP1_BEAT_IMAGE: &str = "boot-pi5-rp1-beat.img";
 pub const RP1_BEAT_BREAK_IMAGE: &str = "boot-pi5-rp1-beat-break.img";
+/// The image of `cargo xtask pi5-rp1 beat fifo`.
+pub const RP1_FIFO_IMAGE: &str = "boot-pi5-rp1-fifo.img";
+/// The same with the service at the programs' level.
+pub const RP1_FIFO_BREAK_IMAGE: &str = "boot-pi5-rp1-fifo-break.img";
 /// The probe of step 3 (`cargo xtask pi5 --gem-probe`): the RP1 service up to the link, then the
 /// program of tests/gem-probe that brings the Ethernet controller up and shows its frames.
 pub const GEM_PROBE_IMAGE: &str = "boot-pi5-gem-probe.img";
@@ -414,6 +418,81 @@ pub fn rp1_phy_qemu_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| rp1_service_programs(&["table-pi5", "pi5-qemu", "pi5-rp1-phy"], &[]))
 }
 
+/// The programs of the probe of the beat beside a SCHED_FIFO program that never waits, with the
+/// service's record as it ships or left at the programs' level.
+fn rp1_fifo_programs(planted: bool) -> &'static [ImageProgram] {
+    static GOOD: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static PLANTED: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let with = |init: &'static [&'static str]| {
+        let mut programs = rp1_service_programs(init, &["probe-stay"]);
+        programs.push(("console-flood", "console-flood", SVC_STACK_SIZE, &[]));
+        programs
+    };
+    if planted {
+        PLANTED.get_or_init(|| {
+            with(&[
+                "table-pi5",
+                "pi5-qemu",
+                "pi5-rp1-phy",
+                "probe-beat-spin",
+                "break-rp1-plain",
+            ])
+        })
+    } else {
+        GOOD.get_or_init(|| with(&["table-pi5", "pi5-qemu", "pi5-rp1-phy", "probe-beat-spin"]))
+    }
+}
+
+/// How long the FIFO program spins: a silent `rp1` is given its deadline of 30 s and, on a busy
+/// machine, one more deadline of periods.
+const FIFO_WAIT: std::time::Duration = std::time::Duration::from_secs(100);
+
+/// `cargo xtask pi5-rp1 beat fifo [break]`: the service beats while a SCHED_FIFO program that
+/// never waits keeps the only CPU. With `break` the service stands at the programs' level.
+fn rp1_fifo_beat(planted: bool) -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(RP1_FIFO_LIMIT))
+        .map_err(|_| "pi5-rp1: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let programs = rp1_fifo_programs(planted);
+    let name = if planted {
+        RP1_FIFO_BREAK_IMAGE
+    } else {
+        RP1_FIFO_IMAGE
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let zeros = target_dir().join("pi5-rp1-flash.img");
+    std::fs::File::create(&zeros)
+        .and_then(|f| f.set_len(64 << 20))
+        .map_err(|e| format!("{}: {e}", zeros.display()))?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args([
+        "-drive",
+        &format!("if=pflash,format=raw,unit=1,file={}", zeros.display()),
+    ]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let spinning = run.expect("beat-spin: SCHED_FIFO", BOOT_TIMEOUT);
+    let missed = spinning.map(|()| {
+        run.expect("init: rp1 missed its heartbeat", FIFO_WAIT)
+            .is_ok()
+    });
+    run.stop();
+    match (planted, missed?) {
+        (false, false) => println!("pi5-rp1 beat fifo: init hears the service beside a FIFO spin"),
+        (true, true) => println!("pi5-rp1 beat fifo break: the silent service is caught"),
+        (false, true) => return Err("pi5-rp1 beat fifo: init missed the heartbeat of rp1".into()),
+        (true, false) => {
+            return Err("pi5-rp1 beat fifo break: the planted fault went unseen".into());
+        }
+    }
+    Ok(())
+}
+
 /// The programs of the probe of the beat: the service's, staying after its run, with the planted
 /// fault or without it.
 fn rp1_beat_programs(planted: bool) -> &'static [ImageProgram] {
@@ -504,6 +583,8 @@ pub fn rp1_break_qemu_programs() -> &'static [ImageProgram] {
 /// The limit of a run of the probe, in seconds: the board is back in its own system by itself
 /// after it.
 const RP1_LIMIT: u32 = 120;
+/// The limit of the run beside a FIFO program, past `FIFO_WAIT` and the boot.
+const RP1_FIFO_LIMIT: u32 = 300;
 
 fn rp1_programs_with(features: &'static [&'static str]) -> Vec<ImageProgram> {
     let mut programs = programs().to_vec();
@@ -810,6 +891,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 pub fn rp1_qemu(args: &[String]) -> Result<(), String> {
     let mode = args.first().map(String::as_str).unwrap_or("");
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["beat", "fifo"] => return rp1_fifo_beat(false),
+        ["beat", "fifo", "break"] => return rp1_fifo_beat(true),
         ["beat"] => return rp1_beat(false),
         ["beat", "break"] => return rp1_beat(true),
         [] | ["break"] | ["phy"] => {}

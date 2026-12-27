@@ -407,11 +407,10 @@ impl Datafs {
     /// Lends the worker the highest level among the requests whose jobs are not done, and takes it
     /// back when they are (`rt::lend`). A job with no client has level 0 and lends nothing.
     fn relend(&mut self) {
-        let want = (0..JOBS)
-            .filter(|&i| !matches!(state(i).load(Acquire), FREE | DONE))
-            .map(|i| self.asked[i])
-            .max()
-            .unwrap_or(0);
+        let want = admit::lent_level((0..JOBS).map(|i| {
+            let to_do = !matches!(state(i).load(Acquire), FREE | DONE);
+            (to_do, self.asked[i])
+        }));
         if want != self.lent {
             self.lend.remove(self.lent);
             self.lend.add(want);
