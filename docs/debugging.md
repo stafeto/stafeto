@@ -75,7 +75,9 @@
    An SError or FIQ taken at EL0 stops the machine. The report starts with
    the line `device windows mapped in the running process N: M; ...`, where
    N is the number of the process in the order of creation, and up to 16
-   lines `window va 0x... pa 0x... len 0x... rw` name the windows it had.
+   lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of
+   the handle each was mapped through (`handle r` or `handle rw`; a window may be mapped for less
+   than its handle allows).
    The line `system error at EL0, thread 0x...` follows, with the
    program's registers and a panic naming the entry point. The error is
    asynchronous: it is a system error (for example, an external error while

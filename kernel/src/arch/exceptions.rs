@@ -335,8 +335,10 @@ fn print_windows(running: NonNull<Process>) {
         } else {
             "r"
         };
+        // The rights of the handle the window was mapped through: the page may be mapped for
+        // less.
         kprintln!(
-            "  window va {:#x} pa {:#x} len {:#x} {rights}",
+            "  window va {:#x} pa {:#x} len {:#x} handle {rights}",
             w.va,
             w.pa,
             w.len

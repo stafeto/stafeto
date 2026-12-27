@@ -47,8 +47,9 @@ const WRAPPERS: [&str; 5] = [
     "lib/ena/src/llq.rs",
 ];
 
-/// The plain loads, which no wrapper reads a register with: an SError comes of them.
-const PLAIN_LOADS: [&str; 3] = ["\"ldr ", "\"ldrb ", "\"ldrh "];
+/// The loads a wrapper reads a register with. Another load of a wrapper may raise an SError, or
+/// lack the order the drivers rely on.
+const ACQUIRE_LOADS: [&str; 3] = ["\"ldar ", "\"ldarb ", "\"ldarh "];
 
 /// What counts as a raw access.
 const RAW: [&str; 10] = [
@@ -321,11 +322,11 @@ fn judge(sources: &[(String, String)]) -> Vec<String> {
         if WRAPPERS.contains(&path.as_str()) {
             // The host's tests build the volatile access of core in place of the instruction.
             let plain = code(text)
-                .filter(|l| PLAIN_LOADS.iter().any(|p| l.contains(p)))
+                .filter(|l| l.contains("\"ld") && !ACQUIRE_LOADS.iter().any(|a| l.contains(a)))
                 .count();
             if plain != 0 {
                 wrong.push(format!(
-                    "{path}: {plain} plain loads: a register is read with `ldar` (stafeto#1627)"
+                    "{path}: {plain} loads other than `ldar`: a register is read with it (stafeto#1627)"
                 ));
             }
             continue;
@@ -406,14 +407,17 @@ mod tests {
         assert!(wrong.iter().all(|w| w.starts_with(uart)));
     }
 
-    /// The break of the third rule: a wrapper that reads with a plain `ldr` again.
+    /// The break of the third rule: a wrapper that reads with another load.
     #[test]
     fn a_plain_load_in_a_wrapper_is_red() {
-        for path in &WRAPPERS[..4] {
+        for (path, load) in WRAPPERS[..4]
+            .iter()
+            .flat_map(|p| ["\"ldr ", "\"ldur ", "\"ldp ", "\"ldxr "].map(|l| (p, l)))
+        {
             let mut all = sources(&crate::root()).unwrap();
             let text = &mut all.iter_mut().find(|(p, _)| p == path).unwrap().1;
             assert!(text.contains("\"ldar "), "{path}");
-            *text = text.replacen("\"ldar ", "\"ldr ", 1);
+            *text = text.replacen("\"ldar ", load, 1);
             let wrong = judge(&all);
             assert_eq!(wrong.len(), 1, "{wrong:?}");
             assert!(wrong[0].starts_with(path), "{wrong:?}");
