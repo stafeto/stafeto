@@ -1669,6 +1669,18 @@ impl SpawnStart {
     }
 }
 
+/// What a signal from the superuser to PID 1 asks of init, as the `init` of BusyBox takes
+/// them and its applets `halt`, `poweroff` and `reboot` send them: SIGUSR1 and SIGUSR2 stop
+/// the system, SIGTERM restarts it. The value is SHUTDOWN's `kind`
+/// (`proto_init::SHUTDOWN_OFF`, `SHUTDOWN_RESET`); None for any other signal.
+pub const fn stop_of_signal(signal: u8) -> Option<u32> {
+    match signal {
+        SIGUSR1 | SIGUSR2 => Some(0),
+        SIGTERM => Some(1),
+        _ => None,
+    }
+}
+
 /// The name of a record from the path of its program: the last
 /// component, at most `NAME_LEN - 1` bytes, then zeros.
 pub fn name_of(path: &[u8]) -> [u8; NAME_LEN] {
@@ -2006,6 +2018,7 @@ pub const SIGBUS: u8 = 7;
 pub const SIGFPE: u8 = 8;
 pub const SIGKILL: u8 = 9;
 pub const SIGUSR1: u8 = 10;
+pub const SIGUSR2: u8 = 12;
 pub const SIGALRM: u8 = 14;
 pub const SIGSEGV: u8 = 11;
 pub const SIGTERM: u8 = 15;
@@ -2122,6 +2135,17 @@ pub const fn signal_name(n: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_three_signals_of_busybox_stop_the_system_and_no_other_does() {
+        for signal in 0..=64 {
+            let expected = match signal {
+                SIGUSR1 | SIGUSR2 => Some(0),
+                SIGTERM => Some(1),
+                _ => None,
+            };
+            assert_eq!(stop_of_signal(signal), expected, "{signal}");
+        }
+    }
     #[test]
     fn exhausted_generation_never_reopens_an_old_authority() {
         assert_eq!(next_generation(0, false), 1);

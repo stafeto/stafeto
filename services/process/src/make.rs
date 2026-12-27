@@ -52,6 +52,35 @@ pub fn init() -> ManuallyDrop<Handle<Channel>> {
     Handle::borrowed(abi::Handle(OWN[2].load(Ordering::Acquire)))
 }
 
+const _: () = assert!(
+    matches!(
+        proto_process::stop_of_signal(proto_process::SIGTERM),
+        Some(proto_init::SHUTDOWN_RESET)
+    ) && matches!(
+        proto_process::stop_of_signal(proto_process::SIGUSR2),
+        Some(proto_init::SHUTDOWN_OFF)
+    )
+);
+
+/// SHUTDOWN with `kind` to init; true when init took it. Init answers at once and then
+/// stops the system in its waves, the processes and this service among them.
+pub fn shutdown(kind: u32) -> bool {
+    let mut w = Writer::new();
+    let ask = proto_init::ShutdownAsk { kind, flags: 0 };
+    let written = proto_init::Method::Shutdown
+        .header()
+        .write(&mut w)
+        .and_then(|()| ask.write(&mut w));
+    if written.is_err() {
+        return false;
+    }
+    let reply = sys::send(&init(), w.as_bytes()).map(|reply| {
+        let mut buffer = [0; abi::MESSAGE_MAX];
+        Reader::new(reply.bytes(&mut buffer)).u32()
+    });
+    reply == Ok(Ok(Status::Ok.code()))
+}
+
 /// The service's channel with no label.
 pub fn channel() -> ManuallyDrop<Handle<Channel>> {
     Handle::borrowed(abi::Handle(OWN[0].load(Ordering::Acquire)))

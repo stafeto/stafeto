@@ -2495,19 +2495,26 @@ impl Processes {
         }
     }
 
-    /// PID 1 is init, which has no record of its own: it belongs to root and
-    /// ignores what it is sent, so a signal to it is allowed to root alone
-    /// (PERMISSION for anyone else) and goes nowhere. None for another PID.
+    /// PID 1 is init, which has no record of its own: it belongs to root, so a
+    /// signal to it is allowed to root alone (PERMISSION for anyone else). The
+    /// three signals that the applets `halt`, `poweroff` and `reboot` of BusyBox
+    /// send ask init to stop the system (`proto_process::stop_of_signal`); any
+    /// other goes nowhere. None for another PID.
     fn init_pid(&self, sender: usize, pid: i32, signal: u8) -> Option<Answer> {
         if pid != INIT_PID as i32 || signal > SIGNAL_MAX {
             return None;
         }
         let creds = self.records.get(sender)?.credentials;
-        Some(if creds.euid == 0 {
-            Answer::Status(Status::Ok)
-        } else {
-            refuse(proto_process::PERMISSION)
-        })
+        Some(
+            if creds.euid == 0 || cfg!(feature = "break-stop-any-user") {
+                match proto_process::stop_of_signal(signal) {
+                    Some(kind) if !make::shutdown(kind) => refuse(proto_process::AGAIN),
+                    _ => Answer::Status(Status::Ok),
+                }
+            } else {
+                refuse(proto_process::PERMISSION)
+            },
+        )
     }
 
     /// sigqueue of the record in `index`: pid u32, signal u32 and the value

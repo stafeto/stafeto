@@ -8,6 +8,7 @@ mod low_lpi;
 mod out;
 mod pi5;
 mod pi5_ssh;
+mod reboot;
 mod step_line;
 
 mod caught;
@@ -4198,6 +4199,8 @@ commands:
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
   vpn-writes [break] the VPN image (`aws image --kind vpn`) on its twin under edk2 with swtpm and the root disk on NVMe, with no snapshot mode: over a boot, two handshakes with 2 MiB through the tunnel after each, a restart of wgd and the orderly stop of the system the root disk gets no command but reads and flushes, and none after the host saw the first line of the kernel (QEMU's block statistics and the trace of the controller, counted by the host), and the file is the same. break: the loader reads sector 0 and writes it back, and the count must catch it
   efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
+  reboot [break]  reboot and poweroff of BusyBox: nobody is refused, root's reboot restarts the machine
+             and poweroff stops it; break: a service that lets any user stop is caught
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -4936,6 +4939,7 @@ fn main() {
         Some("debug-serial") => debug_serial::command(),
         Some("debug") => debug_command::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
+        Some("reboot") => reboot::run(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
         Some("net-bench") => net_bench::command(&args[1..]),
@@ -16876,6 +16880,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
         job("users", || users::probe(&qemu::VIRT)),
+        // `reboot` and `poweroff` of BusyBox, and the planted service that lets any user stop.
+        job("reboot", || reboot::run(&[])),
+        job("reboot break", || reboot::run(&["break".to_string()])),
         // TLS: curl and `openssl s_client` of the guest against two
         // `openssl s_server` of the host, the certificate checked both ways.
         job("net-tls", || {

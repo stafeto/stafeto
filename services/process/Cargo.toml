@@ -20,6 +20,9 @@ bench = false
 # The method DEBUG: debug sessions on programs (`cargo xtask debug`). Only the debug image
 # has it; the normal build has none of it.
 debug = []
+# Deliberate break of `reboot` and `poweroff` (xtask `reboot break`): a signal to PID 1 from any
+# user stops the system.
+break-stop-any-user = []
 # Deliberate breaks of the rules of DEBUG, each caught by a host test of `debug` (xtask
 # debug-rule-breaks): a caller of another UID, a target above the caller, a target between
 # two images, a program init started, a second session of one caller and a fifth caller pass.
