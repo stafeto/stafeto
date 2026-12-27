@@ -175,7 +175,9 @@ fn main(_: u64) -> u64 {
     rt::println!("rp1: service starts");
     let outcome = rp1::run(&mut Board, &mut Console);
     rt::println!("rp1: done, {outcome:?}");
-    if !outcome.ready() {
+    // The probe of the beat (`probe-stay`, QEMU): the link of the stand is down, and the
+    // service stays all the same.
+    if !outcome.ready() && !cfg!(feature = "probe-stay") {
         return NOT_READY;
     }
     // The records that wait for this one start once the PHY is as the run left it.
@@ -187,13 +189,24 @@ fn main(_: u64) -> u64 {
 
 /// Beats for init until it ends the service.
 fn stay(s: &rt::startup::Startup) -> u64 {
-    let Ok(channel) = sys::channel_create(1) else {
+    let Ok(info) = sys::thread_info(&s.thread) else {
         return NOT_REGISTERED;
     };
-    let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, 1) else {
+    // The kernel fires an expired timer at the level of its slot: below the thread's own level, a
+    // program on the thread's CPUs would hold the beat back for as long as it runs
+    // (`break-low-beat` plants that).
+    let level = if cfg!(feature = "break-low-beat") {
+        1
+    } else {
+        info.base
+    };
+    let Ok(channel) = sys::channel_create(level) else {
         return NOT_REGISTERED;
     };
-    let Ok(timer) = sys::timer_create(&view, 1) else {
+    let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(timer) = sys::timer_create(&view, level) else {
         return NOT_REGISTERED;
     };
     let follow = cfg!(feature = "probe-rp1-follow");

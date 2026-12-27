@@ -179,10 +179,15 @@ fn now_ns() -> u64 {
 /// Waits `ns` nanoseconds on a timer of its own channel; false when there is no timer.
 fn pause(ns: u64) -> bool {
     let until = now_ns() + ns;
-    let Ok(channel) = sys::channel_create(1) else {
+    // The expiry of a timer is fired at its level: below the thread's own it would wait for the
+    // programs that keep the CPU busy.
+    let Ok(info) = sys::self_thread_shared().and_then(|thread| sys::thread_info(&thread)) else {
         return false;
     };
-    let Ok(timer) = sys::timer_create(&channel, 1) else {
+    let Ok(channel) = sys::channel_create(info.base) else {
+        return false;
+    };
+    let Ok(timer) = sys::timer_create(&channel, info.base) else {
         return false;
     };
     if sys::timer_set(&timer, until).is_err() {

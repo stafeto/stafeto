@@ -68,6 +68,8 @@ tail step: pi5-feed
 tail step: pi5-feed breaks
 tail step: pi5-rp1
 tail step: pi5-rp1 break
+tail step: pi5-rp1 beat
+tail step: pi5-rp1 beat break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
 tail step: posix-so tls-break
