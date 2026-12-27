@@ -17410,7 +17410,97 @@ fn filled_levels(level: u8) -> Result<[Option<NonNull<Process>>; FIRE_PAYERS + 1
 /// timer and the level of the events is full. `drain sections ticks:` gives
 /// the ticks of each row.
 #[cfg(feature = "icount")]
-pub fn drain_sections_weigh_their_threads(_: &Boot) -> Result<(), &'static str> {
+pub fn drain_sections_weigh_their_threads(boot: &Boot) -> Result<(), &'static str> {
+    drain_sections_by_weight(boot)?;
+    command_burst_ticks()
+}
+
+/// Threads of the burst, in two processes (a process holds 128 at most).
+#[cfg(feature = "icount")]
+const BURST: usize = 240;
+
+/// The time a queue of plain commands takes before the CPU goes on to decide
+/// (stafeto#936): BURST waiting threads with a wake each, drained section by
+/// section as the SGIs would, and one new level for one waiting thread, the
+/// unit of a stream of them. `command burst ticks:` gives the rows; the
+/// entry of the SGI itself is no part of them.
+#[cfg(feature = "icount")]
+fn command_burst_ticks() -> Result<(), &'static str> {
+    let owners = [Caller::new()?, Caller::new()?];
+    let mut threads = [None; BURST];
+    for (i, slot) in threads.iter_mut().enumerate() {
+        let owner = &owners[i % owners.len()];
+        let t = thread::create(owner.process, USER_VA, USER_VA, 0, 10, Policy::Fifo)
+            .map_err(|_| "no thread")?;
+        *slot = Some(t);
+        sched::start(t).map_err(|_| "a thread did not start")?;
+        // SAFETY: the scheduler's threads are alive.
+        let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), None) });
+        check(
+            matches!(picked, kcore::sched::Decision::Run(r) if r == t),
+            "the thread did not run",
+        )?;
+        // SAFETY: as above; the running thread waits.
+        sched::locked(|k| unsafe { k.s.block(timer::now()) });
+    }
+    let row = |name: &str, commands: usize| {
+        let me = crate::arch::cpu::this().index();
+        let mut sections = 0;
+        let began = timer::now();
+        while cmd::queued_to(me) > 0 && sections < commands {
+            cmd::drain();
+            sections += 1;
+        }
+        let took = timer::now() - began;
+        kprintln!("command burst ticks: {name}={took} commands={commands} sections={sections}");
+        take_command_sgi()
+    };
+    let first = threads[0].expect("a thread");
+    // The level word of `pack_level`: a new priority, FIFO.
+    {
+        let _section = obj::lock();
+        cmd::ask_level(first, 1 << 15 | 11);
+    }
+    post_commands(&[(first, cmd::LEVEL)]);
+    row("level", 1)?;
+    for chunk in threads.chunks(cmd::OUTBOX / 2) {
+        let mut posts = [(NonNull::dangling(), cmd::WAKE); cmd::OUTBOX / 2];
+        for (post, t) in posts.iter_mut().zip(chunk) {
+            post.0 = t.expect("a thread");
+        }
+        post_commands(&posts[..chunk.len()]);
+    }
+    row("wakes", BURST)?;
+    for t in threads.into_iter().flatten() {
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+    }
+    drain_queue_of(BURST)?;
+    for t in threads.into_iter().flatten() {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    cleanup::drain();
+    let [a, b] = owners;
+    a.release();
+    b.release();
+    Ok(())
+}
+
+#[cfg(feature = "icount")]
+fn drain_queue_of(commands: usize) -> Result<(), &'static str> {
+    let me = crate::arch::cpu::this().index();
+    for _ in 0..commands {
+        if cmd::queued_to(me) == 0 {
+            break;
+        }
+        cmd::drain();
+    }
+    take_command_sgi()
+}
+
+#[cfg(feature = "icount")]
+fn drain_sections_by_weight(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 40;
     const N: usize = cmd::DRAIN_BATCH;
     let me = crate::arch::cpu::this().index();
