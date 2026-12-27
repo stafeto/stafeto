@@ -34,7 +34,6 @@
 //! had its answer before the service took the FLUSH is on the medium. A
 //! WRITE READY means only that the device took the data. A FLUSH is refused
 //! BUSY while a write is with the device, and a WRITE while a flush is.
-
 //!
 //! A service that ended and was started again keeps one promise: a WRITE
 //! that answered READY is still on the disk, as long as the device kept its
