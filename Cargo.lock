@@ -626,6 +626,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+ "textscreen",
+]
+
+[[package]]
 name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3010,6 +3020,7 @@ dependencies = [
  "elfcore",
  "entries",
  "fatfs",
+ "fb-probe",
  "firmware-tree",
  "frame-load",
  "fscommon",
@@ -3045,6 +3056,7 @@ dependencies = [
  "rtc",
  "sha2",
  "syn 2.0.119",
+ "textscreen",
  "trace",
  "uart",
  "virtio-pci",

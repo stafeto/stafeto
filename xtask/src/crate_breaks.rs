@@ -48,6 +48,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-fb-in-ram",
+        "framebuffer::tests::a_range_in_memory_is_refused",
+        "right: None(InMemory)",
+    ),
+    (
+        "init/break-fb-stride",
+        "framebuffer::tests::a_node_that_passes_gives_its_buffer",
+        "stride: 3840, format: R5g6b5",
+    ),
+    (
         "init/break-identity-keep",
         "identity::tests::the_key_bytes_are_wiped_after_the_read_and_the_rest_stays",
         "assertion `left == right` failed\n  left: [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 1",

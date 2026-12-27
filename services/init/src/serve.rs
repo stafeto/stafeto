@@ -58,7 +58,7 @@ use init::silent::{
     PlaceReading, STUCK_GAP_US, ThreadLook,
 };
 use init::stamps::{self, Kind as Stamp, Stamps};
-use init::table::{self, MAX_RECORDS, Record, Restart};
+use init::table::{self, At, MAX_RECORDS, Record, Restart};
 use init::waits::{self, Gate, Release, Standing, Step};
 use init::watch::{self, Action, Response, Watched};
 use init::work::{Job, Jobs, WORKER_IDLE, worker_level};
@@ -2845,7 +2845,9 @@ impl Init {
         // The windows of the start data (`table::is_start_window`) are not in the reply. The
         // line says so: a service that asks the reply for one of them ends with no other word.
         for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
-            let why = if w.write_combine {
+            let why = if w.at == At::Framebuffer {
+                "it is the frame buffer"
+            } else if w.write_combine {
                 "it is write-combined"
             } else {
                 "it lies over MSI-X"

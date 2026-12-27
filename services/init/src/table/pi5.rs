@@ -8,9 +8,11 @@
 //! driver: its source is the boot seed, which the firmware may not give; the
 //! services that need a key then wait, and the shell does not.
 
-use super::aws::named;
 #[cfg(not(feature = "pi5-qemu"))]
-use super::{Binding, Window};
+use super::Binding;
+#[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-fb-probe"))]
+use super::Window;
+use super::aws::named;
 use super::{Record, Restart};
 #[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-gem-net"))]
 use crate::PAGE as PAGE_BYTES;
@@ -99,6 +101,7 @@ pub const POWER: Record = Record {
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(feature = "pi5-shell-net"))]
+#[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -125,7 +128,12 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-fb-probe"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -161,6 +169,124 @@ pub const TABLE: &[Record] = &{
     out[N] = WAKE;
     out
 };
+
+/// The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
+/// step 1): a client of init with the console and the window over the buffer the device tree
+/// names (`super::At::Framebuffer`). It ends by itself and is never restarted.
+/// Its quota holds the tables of the pages of a window of 64 MiB.
+#[cfg(feature = "pi5-fb-probe")]
+pub const FB_PROBE: Record = Record {
+    name: "fb-probe",
+    program: "fb-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 128 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    windows: &[
+        Window {
+            name: "fb",
+            base: 0,
+            len: 0,
+            duplicate: false,
+            write_combine: true,
+            at: super::At::Framebuffer,
+        },
+        // The display of QEMU's virt machine, `-device bochs-display,addr=05.0`: the page of
+        // its configuration and its registers, which init sets up as the firmware of the board
+        // sets up its buffer.
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbconfig", fb_qemu::CONFIG, crate::PAGE, false),
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbregs", fb_qemu::REGISTERS, crate::PAGE, false),
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    start: &fb_qemu::START,
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// What the firmware of the board does, done for QEMU: the BARs of `bochs-display`, its
+/// memory decoding and its mode.
+#[cfg(all(feature = "pi5-fb-probe", feature = "pi5-qemu"))]
+mod fb_qemu {
+    use super::super::Write;
+
+    /// The page of the function 00:05.0 in the ECAM of the virt machine of the probes
+    /// (`highmem-ecam=off`).
+    pub const CONFIG: u64 = 0x3f02_8000;
+    /// Where the start puts BAR 2, the registers; BAR 0, the buffer, goes to 0x1000_0000, the
+    /// place xtask writes into the tree (`xtask/src/fb.rs`).
+    pub const REGISTERS: u64 = 0x1100_0000;
+    const BUFFER: u32 = 0x1000_0000;
+
+    /// The mode: 1920x1080 in 16 bits with lines of 1984 pixels, as the firmware of the board
+    /// pads them; 32 bits, or 1280x720.
+    const WIDTH: u32 = if cfg!(feature = "pi5-fb-mode-720") {
+        1280
+    } else {
+        1920
+    };
+    const HEIGHT: u32 = if cfg!(feature = "pi5-fb-mode-720") {
+        720
+    } else {
+        1080
+    };
+    const BITS: u32 = if cfg!(feature = "pi5-fb-mode-32") {
+        32
+    } else {
+        16
+    };
+    const LINE: u32 = if cfg!(any(feature = "pi5-fb-mode-32", feature = "pi5-fb-mode-720")) {
+        WIDTH
+    } else {
+        1984
+    };
+
+    const fn write(window: &'static str, offset: u64, value: u32) -> Write {
+        Write {
+            window,
+            offset,
+            bits: 32,
+            value,
+            settled: 0,
+            only_if: None,
+            confirm: None,
+        }
+    }
+
+    /// The registers of the mode are 16 bits wide, from 0x500; QEMU takes a write of 32 bits as
+    /// two of them.
+    pub static START: [Write; 7] = [
+        write("fbconfig", 0x10, BUFFER),
+        write("fbconfig", 0x18, REGISTERS as u32),
+        // The command word: memory decoding.
+        write("fbconfig", 0x04, 2),
+        // ID, XRES.
+        write("fbregs", 0x500, 0xb0c5 | WIDTH << 16),
+        // YRES, BPP.
+        write("fbregs", 0x504, HEIGHT | BITS << 16),
+        // VIRT_WIDTH, VIRT_HEIGHT.
+        write("fbregs", 0x50c, LINE | HEIGHT << 16),
+        // ENABLE (enabled, linear buffer), BANK.
+        write("fbregs", 0x508, 0x41),
+    ];
+}
+
+/// The probe's image holds the console and the probe: nothing feeds the watchdog, so the board
+/// is back in its own system by itself after it.
+#[cfg(feature = "pi5-fb-probe")]
+pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]

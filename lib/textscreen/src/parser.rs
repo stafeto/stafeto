@@ -51,7 +51,7 @@ impl Screen<'_> {
     /// The caller gives the rest again. The answer to a question of the program (`CSI 6 n`)
     /// goes to `reply`.
     ///
-    /// A sequence of three bytes rewrites two whole screens (`ESC c`), so the work of a call
+    /// A sequence of two bytes rewrites two whole screens (`ESC c`), so the work of a call
     /// is bounded by the cells, whatever the bytes are.
     pub fn feed(&mut self, bytes: &[u8], budget: usize, reply: &mut dyn FnMut(&[u8])) -> usize {
         self.touched = 0;

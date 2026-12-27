@@ -67,7 +67,9 @@ pub fn is_start_window(w: &Window) -> bool {
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
 /// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(|w| w.write_combine)
+    r.windows
+        .iter()
+        .any(|w| w.write_combine && w.at != At::Framebuffer)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -436,6 +438,11 @@ pub enum At {
     },
     /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
     MsixFound,
+    /// The frame buffer the device tree names (`init::framebuffer`); `base` and `len` are 0 and
+    /// the window is write-combined. Init makes it for the start data, in the length the
+    /// picture takes, and puts what it read in the arguments of the record
+    /// (`textscreen::handoff`). The record has no such window when the tree names no buffer.
+    Framebuffer,
 }
 
 impl Window {
@@ -1699,11 +1706,21 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     }
     for w in r.windows {
         // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
-        // from a prefetchable BAR alone), and it travels to no one else.
+        // from a prefetchable BAR alone) or over the frame buffer, and it travels to no one
+        // else.
         let combined_ok = !w.write_combine
-            || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::BarWhole { .. } | At::Fixed));
-        if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
-        {
+            || (!w.duplicate
+                && matches!(
+                    w.at,
+                    At::Bar { .. } | At::BarWhole { .. } | At::Fixed | At::Framebuffer
+                ));
+        // The frame buffer's place is the device tree's: the table names none.
+        let placed = if w.at == At::Framebuffer {
+            w.base == 0 && w.len == 0 && w.write_combine
+        } else {
+            w.len != 0 && w.base.is_multiple_of(PAGE) && w.len.is_multiple_of(PAGE)
+        };
+        if !placed || !combined_ok {
             return Err(TableError::Window {
                 record,
                 name: w.name,
@@ -1730,7 +1747,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key;
+    let buffer = if r.windows.iter().any(|w| w.at == At::Framebuffer) {
+        textscreen::handoff::HANDOFF_LEN
+    } else {
+        0
+    };
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key + buffer;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -5737,14 +5759,15 @@ mod tests {
     /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
     /// init maps its windows of writes as device memory and never as write-combined.
     /// No record of the static tables holds a fixed write-combined window: the one `resolve`
-    /// makes from a prefetchable BAR is the only kind there is.
+    /// makes from a prefetchable BAR and the frame buffer of the device tree are the kinds
+    /// there are.
     #[test]
     fn no_static_record_has_a_fixed_write_combined_window() {
         for r in TABLE.iter().chain(aws::TABLE.iter()) {
             assert!(
                 r.windows
                     .iter()
-                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. })),
+                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. } | At::Framebuffer)),
                 "{}",
                 r.name
             );

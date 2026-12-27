@@ -911,7 +911,7 @@ fn feed_stops_at_its_bound_of_cells_and_goes_on_from_there() {
             .windows(2)
             .filter(|w| w == b"\x1bc")
             .count();
-        assert!(taken > 0 && resets <= 2, "{resets} resets in one call");
+        assert!(taken > 0 && resets <= 1, "{resets} resets in one call");
         at += taken;
         calls += 1;
     }

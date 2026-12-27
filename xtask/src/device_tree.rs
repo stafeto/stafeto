@@ -69,7 +69,7 @@ fn with_ethernet(blob: &[u8], props: &[(&str, &[u8])]) -> Result<Vec<u8>, String
 }
 
 /// QEMU's tree of the machine of the probe, written to `path`.
-fn dump(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn dump(path: &Path) -> Result<Vec<u8>, String> {
     let m = &qemu::VIRT;
     let status = Command::new("qemu-system-aarch64")
         .args([

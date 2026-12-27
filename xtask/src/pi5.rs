@@ -23,6 +23,9 @@
 
 use super::*;
 
+mod fb;
+pub use fb::qemu_double as fb_qemu;
+
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
 
@@ -621,6 +624,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut break_power = false;
     if args.iter().any(|a| a == "--debug") {
         return debug(args);
+    }
+    if args.iter().any(|a| a == "--fb-probe" || a == "--fb-paint") {
+        return fb::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;

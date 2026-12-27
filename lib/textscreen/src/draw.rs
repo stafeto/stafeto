@@ -35,6 +35,17 @@ impl Format {
         })
     }
 
+    /// The name of the format in the device tree.
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::R5g6b5 => "r5g6b5",
+            Format::X8r8g8b8 => "x8r8g8b8",
+            Format::A8r8g8b8 => "a8r8g8b8",
+            Format::X8b8g8r8 => "x8b8g8r8",
+            Format::A8b8g8r8 => "a8b8g8r8",
+        }
+    }
+
     /// The bytes of one pixel.
     pub fn bytes(self) -> u32 {
         match self {
@@ -190,7 +201,7 @@ impl Screen<'_> {
     /// cell at least, and the margins of a new buffer whole). Returns true while cells are
     /// left. A buffer shorter than `layout.size()` is left alone and gives false. Cells that
     /// lie outside the buffer are not drawn. The budget counts bytes written: comparing cells
-    /// that need no drawing is outside it (a few microseconds for a whole screen).
+    /// that need no drawing is outside it.
     pub fn draw(&mut self, layout: &Layout, buf: &mut [u8], budget: usize) -> bool {
         let Some(buf) = buf.get_mut(..layout.size()) else {
             return false;

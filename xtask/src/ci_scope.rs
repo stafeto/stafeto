@@ -159,10 +159,6 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("README.md", DOCS),
     ("SECURITY.md", DOCS),
     ("LICENSE", DOCS),
-    // The text console and its font: no program links them yet. The step that links the crate
-    // takes these two rows out, so that the graph gives the reach.
-    ("lib/textscreen/", &["host"]),
-    ("third-party/spleen/", &["host"]),
     // One service and its protocol, library and tests.
     ("services/netd/", NET),
     ("services/wgd/", NET),

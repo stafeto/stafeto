@@ -270,7 +270,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 10] = [
+pub(crate) const OWN_STEPS: [&[&str]; 12] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
@@ -279,6 +279,8 @@ pub(crate) const OWN_STEPS: [&[&str]; 10] = [
     &["pi5-rp1", "beat", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
+    &["pi5-fb"],
+    &["pi5-fb", "break"],
     &["posix-so", "tls-break"],
     &["posix-so", "tls-mark"],
 ];

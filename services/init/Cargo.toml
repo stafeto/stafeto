@@ -186,6 +186,10 @@ pi5-rp1 = ["table-pi5"]
 # The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
 # step 1): init prints what the device tree says of it and gives the program a window over it.
 pi5-fb-probe = ["table-pi5"]
+# The modes of the double of the probe on QEMU (`cargo xtask pi5-fb`); without them the
+# mode is 1920x1080 in 16 bits with lines of 1984 pixels.
+pi5-fb-mode-32 = ["pi5-fb-probe"]
+pi5-fb-mode-720 = ["pi5-fb-probe"]
 # A planted fault: the stride is taken from the width (the host test of init and `pi5-fb`).
 break-fb-stride = []
 # A planted fault: a buffer in memory is taken (the host test of init).
