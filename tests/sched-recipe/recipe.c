@@ -27,7 +27,11 @@
  * Each has a row with the loop at SCHED_FIFO 32 under the same load (program30,
  * starts30, starts-low30), and idle30 is that loop alone. Today the loop at 32
  * shares its level with the ordinary load, so these rows become the reference
- * of the others only when SCHED_OTHER stands below. */
+ * of the others only when SCHED_OTHER stands below.
+ *
+ * With the arguments `loop PRIORITY PERIODS CPU` the program is that loop
+ * alone, at SCHED_FIFO PRIORITY on CPU, and prints one line (cargo xtask
+ * sched-load). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -248,7 +252,25 @@ static struct loop row(const char *name, int priority, int other, int apart, int
     return l;
 }
 
+/* The mode `loop`: the loop alone on the main thread. */
+static int alone_loop(int priority, int periods, int cpu) {
+    struct loop l = {0};
+    if (sysconf(_SC_NPROCESSORS_ONLN) > 1) use_cpus(cpu, cpu);
+    CHECK(mlockall(MCL_CURRENT | MCL_FUTURE) == 0);
+    /* A thread stays on the CPU it started on, so the loop is a thread made
+     * after the affinity is set. */
+    pthread_t thread;
+    l.start = now() + 10000000LL;
+    l.length = periods * PERIOD_NS;
+    start_loop(&thread, priority, &l);
+    CHECK(pthread_join(thread, NULL) == 0);
+    printf("loop: priority %d level %u cpu %d, %u periods, %u late, %u late by 3 periods, mean %lld us, longest %lld us\n",
+           priority, l.level, l.cpu, l.periods, l.late, l.very_late, l.sum / l.periods / 1000, l.longest / 1000);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 4 && strcmp(argv[1], "loop") == 0) return alone_loop(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
     if (argc > 1 && strcmp(argv[1], "quit") == 0) return 0;
     if (argc > 1 && strcmp(argv[1], "busy") == 0) {
         struct busy b = {0};

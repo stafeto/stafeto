@@ -3743,6 +3743,8 @@ commands:
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
   core-probe [breaks]  crash C programs and open their cores on the host
+  sched-load [build|1|2]
+            a control loop and an SSH echo while a package is installed, on HVF (#1569)
   sched-recipe a control loop at SCHED_FIFO 32 beside busy ordinary threads and programs, under load
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
@@ -4756,6 +4758,7 @@ fn main() {
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("sched-recipe") => sched_recipe(),
+        Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
             None => core_probe(),
