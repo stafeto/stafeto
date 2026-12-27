@@ -43,6 +43,7 @@ trace = { path = "../lib/trace" }
 sha2 = { version = "0.11", default-features = false }
 console-line = { path = "../lib/console-line" }
 datafs = { path = "../lib/datafs", features = ["model"] }
+sd-window = { path = "../lib/sd-window" }
 rawframe = { path = "../lib/rawframe" }
 bootimg = { path = "../lib/bootimg", features = ["write"] }
 # The core files of `core` and `core-probe` (core_dump.rs).

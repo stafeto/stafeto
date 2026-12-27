@@ -617,6 +617,25 @@ pub fn store(image: &Path, faults: Option<&Path>) -> Vec<String> {
     store_cached(image, faults, "writeback")
 }
 
+/// The SD card of a run: a standard SD host controller at device 3 with a card over `image`,
+/// whose size is a power of two above 2 GiB (below, QEMU's card takes byte addresses).
+pub fn sd_card(image: &Path) -> Vec<String> {
+    [
+        "-drive",
+        &format!(
+            "if=none,id=sd,format=raw,file={},cache=writeback",
+            option_path(image)
+        ),
+        "-device",
+        "sdhci-pci,bus=pcie.0,addr=0x3",
+        "-device",
+        "sd-card,drive=sd",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// The disk of a run whose file is temporary and whose data nobody keeps (the frame image's):
 /// `store` with `cache=unsafe`, so that a FLUSH of the guest never reaches the host's disk and
 /// the host's `fsync` cannot stall QEMU's loop in the middle of a frame.

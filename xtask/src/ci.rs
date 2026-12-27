@@ -662,6 +662,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("store-crash", 358),
     ("data-probe", 38),
     ("data-crash", 115),
+    ("sd-probe", 60),
+    ("sd-breaks", 45),
     ("init-wait", 51),
     ("late-connect", 15),
     ("late-connect breaks", 51),

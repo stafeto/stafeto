@@ -252,6 +252,51 @@ const PROGRAMS_BROKEN: [[ImageProgram; 5]; 3] = [
 /// The break the boots carry: 0 none, k the feature `FILL_BREAKS[k - 1]`.
 static FILL_BREAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The programs of a run whose disk is a partition of the SD card (`xtask sd-probe`).
+const fn card_programs(crash: bool) -> [ImageProgram; 5] {
+    let mut list = programs(crash, None);
+    list[0].3 = &["table-data-probe", "sd-disk"];
+    list[2] = ("sd-blk", "sd-blk", blk_probe::BLK_STACK_SIZE, &[]);
+    list
+}
+const PROGRAMS_CARD: [ImageProgram; 5] = card_programs(false);
+const PROGRAMS_CARD_CRASH: [ImageProgram; 5] = card_programs(true);
+
+thread_local! {
+    /// The disk of the runs of this thread is the card (`on_card`).
+    static ON_CARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with the disk of the data probe on the SD card.
+pub fn on_card<T>(f: impl FnOnce() -> T) -> T {
+    let before = ON_CARD.replace(true);
+    let out = f();
+    ON_CARD.set(before);
+    out
+}
+
+fn card() -> bool {
+    ON_CARD.get()
+}
+
+/// A new disk for a run: a file of zeros, or a card whose partition is zeros.
+fn new_disk(disk: &Disk) -> Result<(), String> {
+    if card() {
+        crate::sd_probe::make_card(&disk.0, DISK_BYTES)
+    } else {
+        qemu::store_file(&disk.0, DISK_BYTES, true)
+    }
+}
+
+/// The name of a boot image: the runs on the card keep their own.
+fn image_file(name: &'static str) -> &'static str {
+    if card() {
+        Box::leak(format!("sd-{name}").into_boxed_str())
+    } else {
+        name
+    }
+}
+
 /// The disk of a run: named by the process and the variant, removed at the end.
 struct Disk(PathBuf);
 
@@ -302,14 +347,20 @@ fn image(
             },
         ),
     ];
-    let programs: &'static [ImageProgram] = if crash_at.is_some() {
+    let programs: &'static [ImageProgram] = if card() {
+        if crash_at.is_some() {
+            &PROGRAMS_CARD_CRASH
+        } else {
+            &PROGRAMS_CARD
+        }
+    } else if crash_at.is_some() {
         &PROGRAMS_CRASH
     } else if let k @ 1.. = FILL_BREAK.load(std::sync::atomic::Ordering::Relaxed) {
         &PROGRAMS_BROKEN[k - 1]
     } else {
         &PROGRAMS
     };
-    let image = write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())?;
+    let image = write_boot_image_files(image_file(name), programs, BOOT_PROFILE, &env, Vec::new())?;
     if let Some(point) = crash_at {
         crate::write_mark(&image, "STAFETO-DATAFS-CRASH-AT=", &point.to_string(), 16)?;
     }
@@ -323,7 +374,12 @@ fn image(
 /// the disk service) before the completion of the host's file I/O comes (stafeto/stafeto#459).
 fn machine(built: &Built, image: &Path, disk: &Path, icount: bool) -> Command {
     let mut cmd = qemu::command(&qemu::VIRT, &built.kernel.image, Some(image));
-    cmd.args(qemu::HEADLESS).args(qemu::store(disk, None));
+    cmd.args(qemu::HEADLESS);
+    if card() {
+        cmd.args(qemu::sd_card(disk));
+    } else {
+        cmd.args(qemu::store(disk, None));
+    }
     if icount {
         cmd.args(["-icount", "shift=4,sleep=on"]);
     }
@@ -543,10 +599,10 @@ fn synced(lines: &[String]) -> u32 {
 /// The run on a disk of zeros and the run on the same file after the machine ended.
 pub fn probe() -> Result<(), String> {
     let built = Built {
-        kernel: probe_kernel(&PROGRAMS)?,
+        kernel: probe_kernel(if card() { &PROGRAMS_CARD } else { &PROGRAMS })?,
     };
-    let disk = Disk::new("probe");
-    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let disk = Disk::new(if card() { "sd-probe" } else { "probe" });
+    new_disk(&disk)?;
     let writer = image("boot-data-probe-write.img", None, "write", 0, 0)?;
     let lines = run_to_end(&built, machine(&built, &writer, &disk.0, true), "writing")?;
     let written = lines.clone();
@@ -628,17 +684,39 @@ pub fn probe() -> Result<(), String> {
         "data-probe: a cell of 16 pages maps in {map} ticks and unmaps in {unmap}, against term B {}: ok",
         crate::TERM_B
     );
+    if card() {
+        crate::sd_probe::outside_unchanged(&disk.0, DISK_BYTES)?;
+    }
     println!(
         "data-probe: a table with store and data, littlefs formatted, 12 steps of files made, synced, renamed and removed, the same tree after a new start of QEMU: ok"
     );
     Ok(())
 }
 
+/// A boot of the data volume over a disk the caller made: the lines up to the probe's end,
+/// whatever it says.
+pub fn writing_boot(disk: &Path) -> Result<Vec<String>, String> {
+    let built = Built {
+        kernel: probe_kernel(if card() { &PROGRAMS_CARD } else { &PROGRAMS })?,
+    };
+    let image = image("boot-data-probe-write.img", None, "write", 0, 0)?;
+    let output = run_until(
+        machine(&built, &image, disk, false),
+        BOOT_TIMEOUT * 2,
+        Some(ENDS),
+        &built.kernel.elf,
+    )?;
+    if !output.stopped_on_marker {
+        return Err("data-probe: the probe did not end".into());
+    }
+    Ok(output.lines)
+}
+
 /// The sectors the series writes, from a run of the service built for the crash tests that does not
 /// stop (its STATFS at the end prints the count).
 fn series_sectors(built: &Built) -> Result<u64, String> {
     let disk = Disk::new("crash-count");
-    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    new_disk(&disk)?;
     let image = image("boot-data-crash-count.img", Some(0), "write", 0, 0)?;
     let lines = run_to_end(built, machine(built, &image, &disk.0, false), "counting")?;
     datafs_line(&lines, "written ")
@@ -651,7 +729,7 @@ fn series_sectors(built: &Built) -> Result<u64, String> {
 /// One point: the machine killed after sector `point` of the series, started again.
 fn crash_point(built: &Built, point: u64) -> Result<(), String> {
     let disk = Disk::new(&format!("crash-{point}"));
-    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    new_disk(&disk)?;
     let crashed = image("boot-data-crash.img", Some(point), "write", 0, 0)?;
     let marker = format!("datafs: crash point {point}");
     let output = run_until(
@@ -691,6 +769,9 @@ fn crash_point(built: &Built, point: u64) -> Result<(), String> {
                 .collect::<Vec<_>>()
         ));
     }
+    if card() {
+        crate::sd_probe::outside_unchanged(&disk.0, DISK_BYTES)?;
+    }
     println!(
         "data-crash {point}: killed after sector {point} of the series (step {last} synced), found progress={ok}: ok"
     );
@@ -699,7 +780,7 @@ fn crash_point(built: &Built, point: u64) -> Result<(), String> {
 
 pub fn crash(args: &[String]) -> Result<(), String> {
     let built = Built {
-        kernel: probe_kernel(&PROGRAMS)?,
+        kernel: probe_kernel(if card() { &PROGRAMS_CARD } else { &PROGRAMS })?,
     };
     let points: Vec<u64> = match args.first() {
         Some(n) => vec![

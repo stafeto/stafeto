@@ -383,6 +383,132 @@ pub const QEMU_PLATFORM: crate::resolve::Platform = crate::resolve::Platform {
     optional: &["datadisk"],
 };
 
+/// BAR 0 of the function, the command and data lines' register of the SD host controller (SD
+/// Host Controller 4.20, 2.2.16) and its two reset bits.
+const BAR0: u64 = 0x10;
+const SD_RESET: u64 = 0x2c;
+const SD_RESET_CMD: u32 = 1 << 25;
+const SD_RESET_DAT: u32 = 1 << 26;
+/// The command word the service runs with: memory decoding and bus mastering, INTx on.
+const SD_COMMAND: u32 = pci::MEMORY | pci::BUS_MASTER;
+/// Before each load of the service: the BAR of its registers, then the command word.
+static SD_START: [Write; 2] = [
+    Write {
+        window: "ecam",
+        offset: BAR0,
+        bits: 32,
+        value: qemu::SD_BAR as u32,
+        settled: 0xFFFF_FFF0,
+        only_if: None,
+        confirm: None,
+    },
+    Write {
+        window: "ecam",
+        offset: COMMAND,
+        bits: 32,
+        value: SD_COMMAND,
+        settled: SD_COMMAND | pci::INTX_DISABLE,
+        only_if: None,
+        confirm: None,
+    },
+];
+/// The stop of the controller before its memory goes (spec of the controller, 3.10.1): the
+/// command line, then the data lines with the DMA, each confirmed by its bit reading 0. The
+/// same writes stop the card's clock.
+const fn sd_reset(bit: u32) -> Write {
+    Write {
+        window: "bar",
+        offset: SD_RESET,
+        bits: 32,
+        value: bit,
+        settled: 0,
+        only_if: Some(Gate {
+            window: "ecam",
+            offset: COMMAND,
+            bits: MEMORY,
+        }),
+        confirm: Some(Confirm {
+            window: "bar",
+            offset: SD_RESET,
+            mask: bit,
+            value: 0,
+        }),
+    }
+}
+static SD_STOP: [Write; 2] = [sd_reset(SD_RESET_CMD), sd_reset(SD_RESET_DAT)];
+/// The card's memory: the descriptor table and the short answers in one uncached page, and four
+/// cells of 16 KiB, cached (the service writes them back and drops them itself). The controller
+/// takes 32-bit addresses here: QEMU's machine has its memory below 4 GiB, and the library
+/// refuses an object above.
+const SD_DMA: &[Dma] = &[
+    Dma {
+        name: "sd",
+        size: PAGE,
+        uncached: true,
+        duplicate: false,
+    },
+    Dma {
+        name: "cells",
+        size: 16 * PAGE,
+        uncached: false,
+        duplicate: false,
+    },
+];
+
+/// The disk service over one partition of the SD card of QEMU's `virt` (`-device sdhci-pci`
+/// and `sd-card`), under the name and at the level of the Virtio driver. The controller masters
+/// the bus with no SMMU, so it is trusted. The own arguments past the addresses name no type of
+/// partition: the service takes the one of this system.
+pub const SD_BLK: Record = Record {
+    program: "sd-blk",
+    quota: 96 * PAGE,
+    windows: &[
+        Window {
+            name: "ecam",
+            base: qemu::SD_FUNCTION,
+            len: PAGE,
+            duplicate: false,
+            write_combine: false,
+            at: At::Fixed,
+        },
+        Window {
+            name: "bar",
+            base: qemu::SD_BAR,
+            len: PAGE,
+            duplicate: false,
+            write_combine: false,
+            at: At::Fixed,
+        },
+    ],
+    bindings: &[Binding {
+        name: "irq",
+        line: qemu::SD_LINE,
+        edge: false,
+        of: None,
+    }],
+    args: &[],
+    dma: SD_DMA,
+    quiesce: &SD_STOP,
+    start: &SD_START,
+    release: &NVME_RELEASE,
+    budgets: NVME_BUDGETS,
+    free: super::ramfs::SERVICE_FREE,
+    ..BLK
+};
+
+/// The data volume that the SD card gives, under the name `datadisk`.
+pub const SD_DATADISK: Record = Record {
+    name: "datadisk",
+    ..SD_BLK
+};
+
+/// The image of the block probe over the SD card.
+pub const BLK_PROBE_SD_TABLE: &[Record] = &[super::normal::TABLE[0], SD_BLK, BLK_PROBE];
+
+/// The image of the data probe over the SD card.
+pub const DATA_PROBE_SD_TABLE: &[Record] =
+    &[super::normal::TABLE[0], SD_DATADISK, DATAFS, DATA_PROBE];
+
 /// The disk service of the probe of the package service: the Virtio disk, or with the feature
 /// `nvme-store` the NVMe disk (`cargo xtask nvme-persist`).
 pub const PROBE_BLK: Record = if cfg!(feature = "nvme-store") {

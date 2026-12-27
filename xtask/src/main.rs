@@ -226,6 +226,7 @@ mod rtbench2;
 mod rtbench_check;
 mod scan_replay;
 mod script_exec;
+mod sd_probe;
 mod service_budget;
 mod smp_check;
 mod smp_speedup;
@@ -3913,6 +3914,7 @@ commands:
             under HVF, with --plain on QEMU's emulation without -icount
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
+  sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
   data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
@@ -4839,6 +4841,8 @@ fn main() {
         Some("pci-walk") => pci_walk::command_qemu(&args[1..]),
         Some("pci-walk-vz") => pci_walk::command(&args[1..]),
         Some("blk-probe") => blk_probe::command(&args[1..]),
+        Some("sd-probe") => sd_probe::probe(),
+        Some("sd-breaks") => sd_probe::breaks(),
         Some("data-probe") => data_probe::command(&args[1..]),
         Some("data-crash") => data_probe::crash(&args[1..]),
         Some("store-probe") => store_probe::command(&args[1..]),
@@ -16304,6 +16308,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The data file service: files made, synced, renamed and removed on littlefs, the same tree
         // after a new start of QEMU.
         job("data-probe", data_probe::probe),
+        // The disk service over a partition of the SD card, and the data volume on it.
+        job("sd-probe", sd_probe::probe),
+        job("sd-breaks", sd_probe::breaks),
         // A hostile call beside an honest one on a file (issue 1134), and the break it catches.
         job("data-probe lease", data_probe::lease),
         job("data-probe lease break", data_probe::lease_break),
@@ -17157,6 +17164,8 @@ fn host_tests() -> Result<(), String> {
         "sd-window",
         "--package",
         "sdhci",
+        "--package",
+        "sd-blk",
         "--package",
         "proto-entropy",
         "--package",
@@ -20951,6 +20960,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pci-walk",
     "virtio-blk",
     "nvme-blk",
+    "sd-blk",
     "datafsd",
     "datakey",
     "data-probe",
@@ -21063,6 +21073,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-switch-below-stack",
     "virtio-blk/crash",
     "virtio-blk/steps",
+    "sd-blk/crash",
+    "sd-blk/break-sd-blk-range",
+    "sd-blk/break-sd-blk-write-lost",
+    "sd-blk/break-sd-blk-error-ok",
+    "sd-blk/break-sd-blk-write-offset",
     "nvme-blk/steps",
     "nvme-blk/crash",
     "nvme-blk/break-nvme-identity",
@@ -21296,6 +21311,8 @@ fn ci_lints() -> Result<(), String> {
         "sd-window",
         "--package",
         "sdhci",
+        "--package",
+        "sd-blk",
         "--package",
         "datafs",
         "--package",

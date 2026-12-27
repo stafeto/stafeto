@@ -197,6 +197,11 @@ fn verdict(lines: &[String], starts: usize, wanted: &[&str]) -> Result<(), Strin
         return Err(failed.clone());
     }
     driver_lines(lines, starts)?;
+    probe_lines(lines, wanted)
+}
+
+/// Every line of `wanted`, and the two of the start, came once.
+pub fn probe_lines(lines: &[String], wanted: &[&str]) -> Result<(), String> {
     for marker in [NO_BUFFER, INFO].iter().chain(wanted) {
         let n = lines.iter().filter(|l| l.as_str() == *marker).count();
         if n != 1 {

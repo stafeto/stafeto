@@ -20,6 +20,12 @@
 //!   and READY for the second try. The host also holds each write after the
 //!   first for a second, so a FLUSH sent right after a write meets a
 //!   write that is with the device and is refused BUSY.
+//! - `STAFRST1`, a restart under writes: writes that were answered, then four
+//!   writes in flight and CRASH; the restarted service gives back every
+//!   answered sector, each sector of the others whole, old or new.
+//! - `STAFGONE`, a card that goes: after `blk-probe: waiting for the card to
+//!   go` the host takes the medium away; reads end in IO from then on, and so
+//!   do a write and a flush.
 //!
 //! Every operation goes in two steps (proto_blk, proto_wire::long). Each
 //! check prints its line, and xtask reads them.
@@ -45,6 +51,14 @@ const TAIL: u64 = 32;
 /// The marks of sector 0.
 const WRITTEN: &[u8; 8] = b"STAFBLK1";
 const FAULTS: &[u8; 8] = b"STAFFLT1";
+const RESTART: &[u8; 8] = b"STAFRST1";
+const GONE: &[u8; 8] = b"STAFGONE";
+/// The sectors of the restart mode: those answered before the crash, and those in flight.
+const ANSWERED_AT: u64 = 2048;
+const IN_FLIGHT_AT: u64 = 8192;
+const ANSWERED_CELLS: u64 = 8;
+/// The reads a card that goes is given to end in IO, with `PAUSE_NS` between them.
+const GONE_TRIES: usize = 500;
 /// The tries of a check that depends on the device being slower than the
 /// probe.
 const TRIES: usize = 200;
@@ -277,6 +291,10 @@ impl Probe<'_> {
     /// TAKE of `key`, with a labelled copy of the probe's channel the first
     /// time, until the result comes: Ok when READY, the refusal otherwise.
     fn finish(&self, key: u64) -> Result<(), Status> {
+        // A service that was done before the first TAKE closes the handle that TAKE brought, and
+        // the kernel says so on the channel: what lies there is of operations that ended, and
+        // left there it would keep their labels in the probe's quota.
+        while sys::try_receive(&self.channel).is_ok() {}
         let mut w = Writer::new();
         Key { key }.write(Method::Take, &mut w)?;
         let mut notify = Some(
@@ -417,6 +435,10 @@ impl Probe<'_> {
             self.check_mode()
         } else if mark == FAULTS {
             self.faults_mode()
+        } else if mark == RESTART {
+            self.restart_mode()
+        } else if mark == GONE {
+            self.gone_mode()
         } else {
             Err("sector 0 has no mark of the probe")
         }
@@ -603,6 +625,115 @@ impl Probe<'_> {
             }
         }
         rt::println!("blk-probe: restarted");
+        Ok(())
+    }
+
+    /// The pattern of the sectors from `sector` in `cell_no`.
+    fn fill(&self, cell_no: u32, sector: u64) {
+        let bytes = cell(cell_no as usize, SECTORS_MAX);
+        for (k, out) in bytes.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+            pattern(sector + k as u64, out);
+        }
+    }
+
+    /// Reads the cell's worth at `sector`: every sector is the pattern, or with `or_zeros` all
+    /// zeros.
+    fn holds(&self, sector: u64, or_zeros: bool) -> Result<bool, Fail> {
+        self.read_into(1, SECTORS_MAX, sector)?;
+        let mut want = [0u8; SECTOR];
+        let sectors = cell(1, SECTORS_MAX).as_chunks::<SECTOR>().0;
+        Ok(sectors.iter().enumerate().all(|(k, got)| {
+            pattern(sector + k as u64, &mut want);
+            *got == want || (or_zeros && *got == [0; SECTOR])
+        }))
+    }
+
+    fn write_one(&self, sector: u64) -> Result<(), Fail> {
+        self.fill(0, sector);
+        let key = self
+            .start(Method::Write, 0, SECTORS_MAX, sector)
+            .map_err(|_| "WRITE refused")?;
+        self.finish(key).map_err(|_| "WRITE failed")
+    }
+
+    fn restart_mode(&mut self) -> Result<(), Fail> {
+        let step = u64::from(SECTORS_MAX);
+        for n in 0..ANSWERED_CELLS {
+            self.write_one(ANSWERED_AT + n * step)?;
+        }
+        for n in 0..CELLS {
+            let sector = IN_FLIGHT_AT + u64::from(n) * step;
+            self.fill(n, sector);
+            self.start(Method::Write, n, SECTORS_MAX, sector)
+                .map_err(|_| "WRITE refused")?;
+        }
+        check(
+            sys::send(self.service()?, &Method::Crash.header().bytes()).is_err(),
+            "CRASH answered",
+        )?;
+        rt::println!("blk-probe: crashed blk with four writes in flight");
+        self.service = None;
+        self.pause();
+        self.open(false)?;
+        for n in 0..ANSWERED_CELLS {
+            check(
+                self.holds(ANSWERED_AT + n * step, false)?,
+                "an answered write was lost in the restart",
+            )?;
+        }
+        for n in 0..u64::from(CELLS) {
+            let sector = IN_FLIGHT_AT + n * step;
+            check(
+                self.holds(sector, true)?,
+                "a sector in flight is neither old nor new",
+            )?;
+            self.write_one(sector)?;
+        }
+        self.flush_all()?;
+        for n in 0..u64::from(CELLS) {
+            check(
+                self.holds(IN_FLIGHT_AT + n * step, false)?,
+                "a write after the restart does not read back",
+            )?;
+        }
+        rt::println!("blk-probe: restart under writes: answered sectors kept, writes go on");
+        Ok(())
+    }
+
+    fn gone_mode(&mut self) -> Result<(), Fail> {
+        self.write_one(ANSWERED_AT)?;
+        self.flush_all()?;
+        check(self.holds(ANSWERED_AT, false)?, "the write reads back")?;
+        rt::println!("blk-probe: waiting for the card to go");
+        let io = code(proto_blk::IO);
+        let mut gone = false;
+        for _ in 0..GONE_TRIES {
+            let key = self
+                .start(Method::Read, 1, 1, ANSWERED_AT)
+                .map_err(|_| "READ refused")?;
+            match self.finish(key) {
+                Ok(()) => self.pause(),
+                Err(status) if status == io => {
+                    gone = true;
+                    break;
+                }
+                Err(_) => return Err("a card that is gone failed otherwise than IO"),
+            }
+        }
+        check(gone, "a card that is gone never gave IO")?;
+        let write = self
+            .start(Method::Write, 0, 1, ANSWERED_AT)
+            .map_err(|_| "WRITE refused")?;
+        check(
+            self.finish(write) == Err(io),
+            "a write to a card that is gone",
+        )?;
+        let flush = self.start_flush().map_err(|_| "FLUSH refused")?;
+        check(
+            self.finish(flush) == Err(io),
+            "a FLUSH of a card that is gone",
+        )?;
+        rt::println!("blk-probe: a card that is gone is IO");
         Ok(())
     }
 
