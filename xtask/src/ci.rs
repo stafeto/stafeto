@@ -395,6 +395,15 @@ impl Lints {
         }
     }
 
+    /// A step of the lint that is no command of its own.
+    pub fn step(&mut self, label: &str, result: Result<(), String>) {
+        self.total += 1;
+        if let Err(e) = result {
+            println!("== FAILED lint: {label}: {e}");
+            self.failed.push(label.to_owned());
+        }
+    }
+
     pub fn finish(self) -> Result<(), String> {
         if self.failed.is_empty() {
             return Ok(());

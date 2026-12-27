@@ -21997,6 +21997,12 @@ fn ci_kernel_lints() -> Result<(), String> {
         "-D",
         "clippy::undocumented_unsafe_blocks",
     ]));
+    // The loops that `wcet bound` has a row for. A change of the kernel
+    // shows here when a row no longer matches its loop, before the batch
+    // that runs the analysis.
+    let started = std::time::Instant::now();
+    failed.step("wcet keys", wcet::check_keys());
+    println!("wcet keys: {} s", started.elapsed().as_secs());
     failed.finish()
 }
 
