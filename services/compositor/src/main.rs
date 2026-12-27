@@ -54,8 +54,8 @@ use compositor::frame::{self, Fire, Pacer, Wake};
 use compositor::mapping::{self, CHUNK, Pick, Wait};
 use compositor::prep::{self, Pass, Reads, Table};
 use compositor::{
-    Band, Format, FrameKind, MAX_WINDOWS, Refusal, Scene, ScreenAsk, ScreenPhase,
-    Source as PixelSource, compose_planned, wake_targets,
+    Band, Down, Format, FrameKind, Input, MAX_WINDOWS, Motion, Refusal, Scene, ScreenAsk,
+    ScreenPhase, Source as PixelSource, compose_planned, wake_targets,
 };
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
@@ -74,7 +74,7 @@ use proto_gpu::{
     SOURCE_POOL, SOURCE_TARGET, Screen, SourceInfo, VERSION, code,
 };
 use proto_init::ServiceArgs;
-use proto_input::{ABS_MAX, ABS_X, ABS_Y, EV_ABS, EV_KEY, Method as InputMethod};
+use proto_input::Method as InputMethod;
 use proto_wire::clones::Clones;
 use proto_wire::{Status, Writer};
 use rt::handle::{Channel, Memory, Outgoing, Process, Thread, Timer};
@@ -406,6 +406,8 @@ struct Device {
     link: Link,
     /// The session of focus the service made for the compositor.
     own: Option<Handle<Channel>>,
+    /// What the service holds down, released when it is lost.
+    down: Down,
 }
 
 impl Device {
@@ -416,16 +418,9 @@ impl Device {
             generation: 0,
             link: Link::Absent,
             own: None,
+            down: Down::new(),
         }
     }
-}
-
-/// The place the absolute pointer last said, a number of the device's axes
-/// (0 to ABS_MAX) each.
-#[derive(Default)]
-struct Axes {
-    x: Option<i32>,
-    y: Option<i32>,
 }
 
 /// The frame being made: the rectangle and the next line.
@@ -522,7 +517,7 @@ struct Compositor {
     raster: px::Pixman,
     keys: Device,
     pointer: Device,
-    axes: Axes,
+    axes: Motion,
     /// The hint copies of the contexts (`WAKE`): the copy of a client thread's channel, notified with
     /// `WAKE_BIT` each time the context's window or manager channel is told a bit.
     hints: [Option<(u64, Handle<Channel>)>; MAX_WINDOWS + 1],
@@ -703,7 +698,7 @@ fn main(_: u64) -> u64 {
         raster: px::Pixman::warm(),
         keys: Device::new("input", KEYS),
         pointer: Device::new("pointer", POINTER),
-        axes: Axes::default(),
+        axes: Motion::default(),
         hints: [const { None }; MAX_WINDOWS + 1],
         woken: 0,
         manager_woken: false,
@@ -1457,9 +1452,7 @@ impl Compositor {
         let reply = match sys::send(own, request.as_bytes()) {
             Ok(reply) => reply,
             Err(Error::PeerClosed) => {
-                device.own = None;
-                device.link = Link::Lost;
-                let _ = sys::notify(&self.notify, WORK);
+                self.lose(which);
                 return;
             }
             Err(_) => return,
@@ -1487,35 +1480,48 @@ impl Compositor {
         self.kick();
     }
 
+    /// The service of an input device ended: what it held down goes up, and
+    /// its focus is to be taken again from its next instance.
+    fn lose(&mut self, which: Which) {
+        let device = match which {
+            Which::Keys => &mut self.keys,
+            Which::Pointer => &mut self.pointer,
+        };
+        device.own = None;
+        device.link = Link::Lost;
+        device.down.release(&mut self.scene);
+        let _ = sys::notify(&self.notify, WORK);
+        self.kick();
+    }
+
     /// An event of a device into the scene.
     fn route(&mut self, which: Which, e: proto_input::Event) {
-        match (which, e.kind) {
-            (Which::Keys, EV_KEY) => self.scene.key(e.code, e.value == proto_input::PRESS),
-            (Which::Pointer, EV_KEY) => {
+        match compositor::input(e) {
+            Some(Input::Key { code, pressed }) => {
+                self.device(which).down.set(code, pressed);
+                self.scene.key(code, pressed);
+            }
+            Some(Input::Button { code, pressed }) => {
                 // The place first, then the button that was pressed there.
                 self.pointer_to_axes();
-                self.scene.button(e.code, e.value == proto_input::PRESS);
+                self.device(which).down.set(code, pressed);
+                self.scene.button(code, pressed);
             }
-            (Which::Pointer, EV_ABS) if e.code == ABS_X => self.axes.x = Some(e.value),
-            (Which::Pointer, EV_ABS) if e.code == ABS_Y => self.axes.y = Some(e.value),
-            _ => {}
+            Some(Input::Place { y, value }) => self.axes.place(y, value),
+            Some(Input::Move { y, value }) => self.axes.move_by(y, value),
+            None => {}
         }
     }
 
     /// The pointer goes where the axes say, once something moved them.
     fn pointer_to_axes(&mut self) {
-        let (x, y) = (self.axes.x.take(), self.axes.y.take());
-        if x.is_none() && y.is_none() {
-            return;
-        }
-        let (px, py) = self.scene.pointer().unwrap_or((0, 0));
-        let scale = |v: i32, size: u32| {
-            (i64::from(v.clamp(0, ABS_MAX)) * i64::from(size) / (i64::from(ABS_MAX) + 1)) as i32
-        };
         let mode = self.scene.mode();
-        let x = x.map_or(px, |v| scale(v, mode.width));
-        let y = y.map_or(py, |v| scale(v, mode.height));
-        self.scene.pointer_to(x, y);
+        if let Some((x, y)) = self
+            .axes
+            .take(self.scene.pointer(), mode.width, mode.height)
+        {
+            self.scene.pointer_to(x, y);
+        }
     }
 
     /// WAKE: the hint copy of the context `r.label()`, one thread's channel that may only be
@@ -3465,9 +3471,7 @@ impl Service<1> for Compositor {
             // the focus is to be taken again, from its next instance.
             let device = self.device(which);
             if label & GENERATION == device.generation {
-                device.own = None;
-                device.link = Link::Lost;
-                let _ = sys::notify(&self.notify, WORK);
+                self.lose(which);
             }
             return;
         }

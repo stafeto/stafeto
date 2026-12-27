@@ -181,6 +181,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("proto/comp/", GRAPHICS),
     ("proto/gpu/", GRAPHICS),
     ("proto/input/", GRAPHICS),
+    ("lib/input-focus/", GRAPHICS),
     ("lib/comp-client/", GRAPHICS),
     ("lib/wfc/", GRAPHICS),
     ("lib/wfd/", GRAPHICS),

@@ -34,6 +34,21 @@ pub const fn allowed(label: u64, method: Method) -> bool {
     }
 }
 
+/// A device that tells its state: a keyboard that reports the keys down. The
+/// service keeps what each reader was told, hands out the differences one by
+/// one and keeps the rest while the ring is full, so a press that reaches the
+/// reader is followed by its release.
+pub trait Source {
+    /// The next difference between the state and what the reader was told,
+    /// marked as told.
+    fn take(&mut self) -> Option<Event>;
+    /// Another reader takes over: it was told of nothing, and the keys down
+    /// now are kept from it.
+    fn new_reader(&mut self);
+    /// Whether a change went unseen since the last call.
+    fn take_lost(&mut self) -> bool;
+}
+
 /// The focus and its events.
 #[derive(Debug)]
 pub struct Focus {
@@ -113,6 +128,34 @@ impl Focus {
         }
     }
 
+    /// Moves the changes of `source` into the ring while it has room; true:
+    /// the holder has something to read. `reader` is the source's memory of
+    /// the focus it last served, 0 at first. The service calls this after
+    /// GRANT, after each report of the device and after each READ, so that a
+    /// new holder starts from the keys down at its GRANT.
+    pub fn feed(&mut self, source: &mut impl Source, reader: &mut u64) -> bool {
+        if self.current.is_none() {
+            return false;
+        }
+        if *reader != self.given {
+            *reader = self.given;
+            if !cfg!(feature = "break-reader-kept") {
+                source.new_reader();
+            }
+        }
+        let mut pushed = false;
+        while (self.ring.room() > 0 || cfg!(feature = "break-told-forgotten"))
+            && let Some(event) = source.take()
+        {
+            self.ring.push(event);
+            pushed = true;
+        }
+        if source.take_lost() {
+            self.ring.mark_lost();
+        }
+        pushed
+    }
+
     /// READ by the session `label`: up to `out.len()` events and whether
     /// LOST is set; Revoked unless `label` is the focus.
     pub fn read(&mut self, label: u64, out: &mut [Event]) -> Result<(usize, bool), Refusal> {
@@ -127,6 +170,96 @@ impl Focus {
 mod tests {
     use super::*;
     use proto_input::RING;
+
+    /// A source of state for the tests: the keys down and the keys told.
+    #[derive(Default)]
+    struct Keys {
+        down: Vec<u16>,
+        told: Vec<u16>,
+        muted: Vec<u16>,
+    }
+
+    impl Keys {
+        fn set(&mut self, down: &[u16]) {
+            self.down = down.to_vec();
+            self.muted.retain(|c| down.contains(c));
+        }
+    }
+
+    impl Source for Keys {
+        fn take(&mut self) -> Option<Event> {
+            if let Some(i) = self.told.iter().position(|c| !self.down.contains(c)) {
+                return Some(Event::key(self.told.remove(i), false));
+            }
+            let code = *self
+                .down
+                .iter()
+                .find(|c| !self.told.contains(c) && !self.muted.contains(c))?;
+            self.told.push(code);
+            Some(Event::key(code, true))
+        }
+
+        fn new_reader(&mut self) {
+            self.told.clear();
+            self.muted = self.down.clone();
+        }
+
+        fn take_lost(&mut self) -> bool {
+            false
+        }
+    }
+
+    fn read_all(f: &mut Focus, label: u64) -> (Vec<Event>, bool) {
+        let mut out = [Event::default(); RING];
+        let (n, lost) = f.read(label, &mut out).expect("the focus");
+        (out[..n].to_vec(), lost)
+    }
+
+    #[test]
+    fn a_full_ring_keeps_the_changes_of_a_source_for_later() {
+        let mut f = Focus::new();
+        let label = f.grant();
+        let (mut keys, mut reader) = (Keys::default(), 0);
+        f.feed(&mut keys, &mut reader);
+        for c in 0..RING as u16 {
+            f.event(Event::key(200 + c, true));
+        }
+        keys.set(&[30]);
+        assert!(
+            !f.feed(&mut keys, &mut reader),
+            "the full ring took a change"
+        );
+        let (events, lost) = read_all(&mut f, label);
+        assert_eq!((events.len(), lost), (RING, false));
+        assert!(f.feed(&mut keys, &mut reader));
+        assert_eq!(read_all(&mut f, label).0, [Event::key(30, true)]);
+        keys.set(&[]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, label).0, [Event::key(30, false)]);
+    }
+
+    #[test]
+    fn a_new_holder_is_told_nothing_of_the_keys_already_down() {
+        let mut f = Focus::new();
+        let (mut keys, mut reader) = (Keys::default(), 0);
+        keys.set(&[30]);
+        assert!(!f.feed(&mut keys, &mut reader));
+        let first = f.grant();
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(
+            read_all(&mut f, first).0,
+            [],
+            "a key from before the holder"
+        );
+        keys.set(&[30, 31]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, first).0, [Event::key(31, true)]);
+        let second = f.grant();
+        f.feed(&mut keys, &mut reader);
+        keys.set(&[]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, second).0, []);
+    }
 
     #[test]
     fn only_the_display_service_grants_and_only_the_focus_reads() {
