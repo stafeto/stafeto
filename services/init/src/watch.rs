@@ -142,6 +142,9 @@ impl Reading {
 /// judged whatever init did.
 pub const HELD_MAX_NS: u64 = 30_000_000_000;
 
+/// No spare time was read when the window began. The counts grow from 0 and do not reach it.
+const NOT_READ: u64 = u64::MAX;
+
 /// The longest confirmation window: one very long handling cannot put the watch off for more.
 /// The loop of stafeto#1632 would return only with a cost of a handling above
 /// `WINDOW_MAX_NS / (4 * watched)`: 500 ms with 5 services, 147 ms with 17.
@@ -161,6 +164,12 @@ const BUSY_DIVISOR: u64 = 4;
 const PAUSE_DEADLINES: u64 = 4;
 
 const MS: u64 = 1_000_000;
+
+/// A span or a count of time in µs, in 32 bits: it wraps after 71 minutes, which no window and
+/// no sum of held windows reaches.
+fn micros(ns: u64) -> u32 {
+    (ns / 1000) as u32
+}
 
 /// An instant as milliseconds of the clock, at least 1 (0 is "never"): a word of 32 bits per
 /// mark keeps the table of init small (it wraps after 49 days, which a mark of a lifetime of the
@@ -203,11 +212,10 @@ impl Watch {
             connect_answered: 0,
             silent_since: 0,
             busy: 0,
-            spare_at: None,
+            spare_at: NOT_READ,
             window_from: 0,
-            init_at: None,
-            window_ns: self.period_ns,
-            held_ns: 0,
+            init_at: 0,
+            held_us: 0,
         }
     }
 }
@@ -242,15 +250,15 @@ pub struct Watched {
     /// the deadline.
     busy: u8,
     /// The spare time (`expired_on`), in ns, and the instant when the confirmation period began:
-    /// the first miss, or the last re-arm.
-    spare_at: Option<u64>,
+    /// the first miss, or the last re-arm. `NOT_READ` where the spare time could not be read;
+    /// an `Option` would take a word more in each record of the table.
+    spare_at: u64,
     window_from: u64,
-    /// The time of init's thread when the window began (`Reading::init`), and the width of the
-    /// window.
-    init_at: Option<u64>,
-    window_ns: u64,
-    /// The windows init held since the last heartbeat, added up.
-    held_ns: u64,
+    /// The time of init's thread when the window began (`Reading::init`), in µs, wrapping: it
+    /// means something where `spare_at` is there, which the same reading gave.
+    init_at: u32,
+    /// The windows init held since the last heartbeat, added up, in µs.
+    held_us: u32,
 }
 
 /// What an expiry of the timer means.
@@ -332,16 +340,20 @@ impl Watched {
         watched: usize,
         reading: Option<Reading>,
     ) -> u64 {
-        self.spare_at = reading.map(|r| r.spare);
-        self.init_at = reading.map(|r| r.init);
+        self.keep(reading.map(|r| r.spare), reading.map(|r| r.init));
         // The planted fault: the deadline stays a period after the start of the handling.
         if cfg!(feature = "break-watch-old-arming") {
             return self.deadline;
         }
-        self.window_ns = self.window_for(spent, watched);
         self.window_from = end;
-        self.deadline = end.saturating_add(self.window_ns);
+        self.deadline = end.saturating_add(self.window_for(spent, watched));
         self.deadline
+    }
+
+    /// Keeps what a window begins with.
+    fn keep(&mut self, spare: Option<u64>, init: Option<u64>) {
+        self.spare_at = spare.unwrap_or(NOT_READ);
+        self.init_at = init.map_or(0, micros);
     }
 
     /// The window after a handling that cost `spent` with `watched` services watched.
@@ -357,11 +369,12 @@ impl Watched {
         if cfg!(feature = "break-watch-never-silent") {
             return true;
         }
-        let (Some(then), Some(init)) = (self.init_at, init) else {
+        let (true, Some(init)) = (self.spare_at != NOT_READ, init) else {
             return false;
         };
         let window = now.saturating_sub(self.window_from);
-        window != 0 && init.saturating_sub(then) >= window - window / WATCH_SHARE
+        let ran = u64::from(micros(init).wrapping_sub(self.init_at)) * 1000;
+        window != 0 && ran >= window - window / WATCH_SHARE
     }
 
     fn judge(&mut self, now: u64, blocked: bool, spare: Option<u64>, init: Option<u64>) -> Action {
@@ -374,15 +387,17 @@ impl Watched {
                 recheck: self.deadline,
             };
         }
+        // The window that ends here was armed from `window_from` to the deadline.
+        let armed = self.deadline.saturating_sub(self.window_from);
         // The planted fault `break-watch-never-silent` has no end to the held windows either.
         let held = self.suspect
-            && (self.held_ns < HELD_MAX_NS || cfg!(feature = "break-watch-never-silent"))
+            && (self.held_by_init_ns() < HELD_MAX_NS || cfg!(feature = "break-watch-never-silent"))
             && self.held_by_init(now, init);
         if held {
             let window = now.saturating_sub(self.window_from);
-            self.held_ns = self.held_ns.saturating_add(window);
+            self.held_us = self.held_us.saturating_add(micros(window));
         } else if self.suspect {
-            let on_time = now - self.deadline <= self.window_ns / LATE_DIVISOR;
+            let on_time = now - self.deadline <= armed / LATE_DIVISOR;
             if !on_time && self.late < LATE_MAX {
                 self.late += 1;
             } else if self.busy < self.busy_max() && self.taken(now, spare) {
@@ -392,10 +407,8 @@ impl Watched {
             }
         }
         self.suspect = true;
-        self.spare_at = spare;
-        self.init_at = init;
+        self.keep(spare, init);
         self.window_from = now;
-        self.window_ns = self.watch.period_ns;
         self.deadline = now.saturating_add(self.watch.period_ns);
         Action::Suspect {
             deadline: self.deadline,
@@ -448,7 +461,8 @@ impl Watched {
         if cfg!(feature = "break-watch-busy-silent") {
             return false;
         }
-        let (Some(then), Some(spare)) = (self.spare_at, spare) else {
+        let then = (self.spare_at != NOT_READ).then_some(self.spare_at);
+        let (Some(then), Some(spare)) = (then, spare) else {
             return false;
         };
         let window = now.saturating_sub(self.window_from);
@@ -460,8 +474,7 @@ impl Watched {
         self.suspect = false;
         self.late = 0;
         self.busy = 0;
-        self.window_ns = self.watch.period_ns;
-        self.held_ns = 0;
+        self.held_us = 0;
         self.deadline
     }
 
@@ -577,7 +590,7 @@ impl Watched {
 
     /// The windows init held since the last heartbeat, added up.
     pub fn held_by_init_ns(&self) -> u64 {
-        self.held_ns
+        u64::from(self.held_us) * 1000
     }
 
     /// Whether the service is kept in its silence (`Response::Hold`).

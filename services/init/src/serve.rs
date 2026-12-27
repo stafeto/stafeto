@@ -111,7 +111,7 @@ pub struct Instance {
     named: bool,
     /// The CPU of `thread` (`object_info` THREAD_PLACE), read at its first judgement: a thread
     /// never moves once it started. None until then, and again when a heartbeat names a thread.
-    cpu: Option<u64>,
+    cpu: Option<u8>,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -2650,10 +2650,10 @@ impl Init {
         let instance = self.entries[place].held.running_mut()?;
         let thread = instance.thread.as_ref()?;
         let cpu = match instance.cpu {
-            Some(cpu) => cpu,
+            Some(cpu) => u64::from(cpu),
             None => {
                 let cpu = sys::thread_place(thread, &self.resource).ok()?.cpu;
-                instance.cpu = Some(cpu);
+                instance.cpu = u8::try_from(cpu).ok();
                 cpu
             }
         };
