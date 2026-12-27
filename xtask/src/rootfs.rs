@@ -2813,7 +2813,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-service-budget-1.img"
         | "boot-service-budget-ramfs-unbound.img"
         | "boot-service-budget-pipe-unbound.img"
-        | "boot-service-budget-tty-unbound.img" => service_budget(),
+        | "boot-service-budget-tty-unbound.img"
+        | "boot-service-budget-beat-spin.img"
+        | "boot-service-budget-uncounted.img" => service_budget(),
         "boot-ramfs-cleanup.img"
         | "boot-loader-abort.img"
         | "boot-loader-abort-steps.img"

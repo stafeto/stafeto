@@ -1402,10 +1402,12 @@ pub fn posix_budgets(
 /// reads the ticks each service's `serve` budget has charged (`BudgetInfo::ran`), so init gives
 /// it a copy of each, with no right but TRANSFER (enough for `object_info`), under the names
 /// `ran-ramfs`, `ran-pipe` and `ran-tty`, and the same for the counting budget of the console
-/// driver's stub, `ran-uart`. The services start before the probe, in the order of the table.
+/// driver's stub, `ran-uart`. It gets init's own process as well, with TRANSFER alone, under the
+/// name `ran-init`: the probe reads the time init's threads ran (PROCESS_TIME, which needs no
+/// right). The services start before the probe, in the order of the table.
 #[cfg(feature = "table-service-budget")]
 mod observed {
-    use super::{AtomicU64, Budget, Giver, Handle, Ordering, Rights, sys};
+    use super::{AtomicU64, Budget, Giver, Handle, OWN, Ordering, Process, Rights, sys, view};
 
     const SERVICES: [&str; 4] = ["ramfs", "pipe", "tty", "uart"];
     const NAMES: [&str; 4] = ["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"];
@@ -1442,6 +1444,9 @@ mod observed {
             if let Ok(copy) = sys::handle_duplicate(&budget, Rights::TRANSFER) {
                 let _ = giver.give(name, copy.erase());
             }
+        }
+        if let Ok(copy) = sys::handle_duplicate(&*view::<Process>(OWN), Rights::TRANSFER) {
+            let _ = giver.give("ran-init", copy.erase());
         }
     }
 }

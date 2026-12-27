@@ -35,6 +35,7 @@ use rt::{Handle, Stack, println, sys, time};
 rt::entry!(main);
 
 mod terms;
+use terms::{B_K_US, INIT_PER_SERVICE_US, OVERRUN_US};
 
 const MS: u64 = 1_000_000;
 /// The level of the victims. The three services take at most C of each T from the levels 33 and
@@ -720,32 +721,15 @@ fn main(_: u64) -> u64 {
 // information.
 // On one CPU everything below runs on CPU 0 and the numbers are the kernel's.
 
-/// C of each service's budget in microseconds and the longest stretch B of the kernel
-/// (`budget-hog`); the cost of one timer event is measured (`control_budget`).
+/// C of each service's budget in microseconds; the longest stretch of the kernel is
+/// `terms::B_K_US` (`budget-hog`), and the cost of one timer event is measured
+/// (`control_budget`).
 const C_US: [u64; 3] = [250, 75, 75];
-const B_K_US: u64 = 150;
-/// The budget of the console driver (`CONSOLE_BUDGETS` of init's table): 150 us of each 10 ms.
-const DRIVER_C_US: u64 = 150;
-const DRIVER_T_US: u64 = 10_000;
 /// The period T of the three budgets, microseconds.
 const T_US: u64 = 5_000;
 /// One round trip of a call (C_ipc, about 2 000 ticks; the comment above `CALL_WAIT_MAX` in
 /// `xtask/src/main.rs`).
 const C_IPC_US: u64 = 32;
-/// What init (level 63, no budget) takes from one window of the level-40 phase for one service:
-/// the answer to its heartbeat (43 us: in the time stamps of the kernel, `STAMP_RUN` records of a
-/// window with a heartbeat of the RAM service, init ran 2 688 ticks) and up to two notifications
-/// of the overruns of its budget (13 us each: 824 and 766 ticks), 69 us in all.
-const INIT_PER_SERVICE_US: u64 = 70;
-/// What one overrun of a budget is, microseconds: the kernel charges a loan at the end of the
-/// request, so a budget runs over by at most one step of its service before the next
-/// replenishment repays it (`B_K_US`, the kernel's longest stretch, and the longest step of a
-/// service, `STEP_LIMIT_US`, 18 369 ticks).
-const OVERRUN_US: u64 = B_K_US + STEP_LIMIT_US;
-/// The longest step of a service, microseconds: the bound of a notice or a request of the
-/// services (`xtask` holds each step under 18 369 ticks, 294 us at 62.5 MHz).
-const STEP_LIMIT_US: u64 = 294;
-
 /// The cost of one timer event of a budget in microseconds, by C: [250, 75] (`control`), measured.
 static E_MEASURED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The cycles of the duty-cycled victim: the time it ran and the time it was awake, in ticks.
@@ -756,37 +740,88 @@ static CYC_T0: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static CYC_T1: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
 static CYCLES: AtomicU64 = AtomicU64::new(0);
 
-/// What the victim reads of the two budgets around each cycle (`sample`): `ran`, `overruns` and
-/// `pending` of the `serve` budget of the phase's service, `ran` and `overruns` of the budget of
-/// the console driver (the stub of the probe image). The first set is read just before a cycle
-/// starts, the second just after it ends, so the difference of the end of the tenth cycle and the
-/// start of the first is what a window of ten cycles holds, the sleeps between them included.
-const SAMPLE_WORDS: usize = 5;
+/// What the victim reads around each cycle (`sample`): `ran` and `overruns` of each of the four
+/// budgets above it (`terms::BUDGETS`), `pending` of the budget of the phase's service, and the
+/// ticks the threads of init have run. The first set is read just before a cycle starts, the
+/// second just after it ends, so the difference of the end of the tenth cycle and the start of
+/// the first is what a window of ten cycles holds, the sleeps between them included.
+const PENDING: usize = 8;
+const INIT_RAN: usize = 9;
+const SAMPLE_WORDS: usize = 10;
 type Sample = [AtomicU64; SAMPLE_WORDS];
 static SAMPLE_START: [Sample; 512] = [const { [const { AtomicU64::new(0) }; SAMPLE_WORDS] }; 512];
 static SAMPLE_END: [Sample; 512] = [const { [const { AtomicU64::new(0) }; SAMPLE_WORDS] }; 512];
-/// The raw handles of the two budgets the victim reads (0: none).
-static SERVE_BUDGET: AtomicU64 = AtomicU64::new(0);
-static DRIVER_BUDGET: AtomicU64 = AtomicU64::new(0);
+/// The cycles with no clean sample on one side: a counter may hold a service's run that the loss
+/// does not.
+static CYC_BAD: [AtomicBool; 512] = [const { AtomicBool::new(false) }; 512];
+/// The raw handles of the four budgets and of init's process, which the victim reads (0: none).
+static BUDGET_RAW: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static INIT_PROCESS: AtomicU64 = AtomicU64::new(0);
+/// The index of the phase's service in `terms::BUDGETS`.
+static SERVED: AtomicU64 = AtomicU64::new(0);
+/// The tries of one sample before the cycle counts as invalid.
+const SAMPLE_TRIES: usize = 8;
 
-/// Reads the two budgets into `slot`. A call is a kernel entry of some microseconds of the
-/// victim's own time, made between cycles.
-fn sample(slot: &Sample) {
-    let read = |raw: &AtomicU64| {
-        let raw = raw.load(Relaxed);
-        (raw != 0)
-            .then(|| Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw)))
-            .and_then(|b| sys::budget_info(&b).ok())
+/// Reads the four budgets and init's time into `slot`. A call is a kernel entry of some
+/// microseconds of the victim's own time; `look` is told the clock before and after each, and
+/// the sample is clean when no call took longer than GAP_NS (a longer one had the victim off the
+/// CPU, and what ran then is in a counter and not in the loss).
+fn read_once(slot: &Sample, look: &mut impl FnMut(u64)) -> (bool, u64) {
+    let gap_ticks = time::ns_to_ticks(GAP_NS);
+    let mut clean = true;
+    let mut last = time::now();
+    look(last);
+    let mut mark = || {
+        let now = time::now();
+        look(now);
+        clean &= now - last <= gap_ticks;
+        last = now;
     };
-    if let Some(i) = read(&SERVE_BUDGET) {
-        slot[0].store(i.ran, Relaxed);
-        slot[1].store(i.overruns, Relaxed);
-        slot[2].store(i.pending, Relaxed);
+    let mut timed = |call: &mut dyn FnMut()| {
+        mark();
+        call();
+        mark();
+    };
+    let served = SERVED.load(Relaxed) as usize;
+    for (j, raw) in BUDGET_RAW.iter().enumerate() {
+        let raw = raw.load(Relaxed);
+        if raw == 0 {
+            continue;
+        }
+        timed(&mut || {
+            let budget = Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw));
+            if let Ok(i) = sys::budget_info(&budget) {
+                slot[2 * j].store(i.ran, Relaxed);
+                slot[2 * j + 1].store(i.overruns, Relaxed);
+                if j == served {
+                    slot[PENDING].store(i.pending, Relaxed);
+                }
+            }
+        });
     }
-    if let Some(i) = read(&DRIVER_BUDGET) {
-        slot[3].store(i.ran, Relaxed);
-        slot[4].store(i.overruns, Relaxed);
+    let init = INIT_PROCESS.load(Relaxed);
+    if init != 0 {
+        timed(&mut || {
+            let process = Handle::<Process>::borrowed(abi::Handle(init));
+            if let Ok(ran) = sys::process_time(&process) {
+                slot[INIT_RAN].store(ran, Relaxed);
+            }
+        });
     }
+    (clean, last)
+}
+
+/// `read_once` until a clean one, at most SAMPLE_TRIES times; whether the last was clean, and
+/// its last look at the clock.
+fn sample(slot: &Sample, look: &mut impl FnMut(u64)) -> (bool, u64) {
+    let mut taken = read_once(slot, look);
+    for _ in 1..SAMPLE_TRIES {
+        if taken.0 {
+            break;
+        }
+        taken = read_once(slot, look);
+    }
+    taken
 }
 
 /// The ticks `serve` of the service has charged (`BudgetInfo::ran`), or None when init gave the
@@ -898,30 +933,46 @@ extern "C" fn victim_duty(_: u64) -> ! {
     let mut i = 0u64;
     loop {
         let c = CYCLES.load(Relaxed) as usize;
-        if c < SAMPLE_START.len() {
-            sample(&SAMPLE_START[c]);
-        }
-        let awake = time::now();
+        let kept = c < SAMPLE_START.len();
+        // The span starts at the last look of the start sample: no look of a clean sample lies
+        // further than GAP_NS from the one before it.
+        let (mut clean, awake) = if kept {
+            sample(&SAMPLE_START[c], &mut |_| {})
+        } else {
+            (true, time::now())
+        };
         let (mut run, mut last) = (0u64, awake);
+        // The victim's own time: what lies between two looks no further apart than GAP_NS.
+        let mut look = |run: &mut u64, now: u64| {
+            let gap = now - last;
+            last = now;
+            if gap <= gap_ticks {
+                *run += gap;
+            }
+        };
         while run < want {
             for _ in 0..16 {
                 i = black_box(i.wrapping_add(1));
             }
-            let now = time::now();
-            let gap = now - last;
-            last = now;
-            if gap <= gap_ticks {
-                run += gap;
-            }
+            look(&mut run, time::now());
         }
-        let ended = time::now();
+        // The end sample is inside the span: what its reads take counts on both sides.
+        let ended = if kept {
+            let (taken, ended) = sample(&SAMPLE_END[c], &mut |now| look(&mut run, now));
+            clean &= taken;
+            ended
+        } else {
+            let ended = time::now();
+            look(&mut run, ended);
+            ended
+        };
         let wall = ended - awake;
         if c < CYC_RUN.len() {
             CYC_RUN[c].store(run, Relaxed);
             CYC_WALL[c].store(wall, Relaxed);
             CYC_T0[c].store(awake, Relaxed);
             CYC_T1[c].store(ended, Relaxed);
-            sample(&SAMPLE_END[c]);
+            CYC_BAD[c].store(!clean, Relaxed);
         }
         CYCLES.store(c as u64 + 1, Relaxed);
         if time::now() >= end {
@@ -965,31 +1016,25 @@ fn duty_windows() -> (u64, u64, u64) {
     (shares[0], shares[count / 2], n as u64)
 }
 
-/// The terms of one window of ten cycles of the victim, in microseconds (`worst_window`). The
-/// counters of the budgets are taken over the awake time of the victim (`serve_ran`,
-/// `serve_overruns`, `driver_ran`, `driver_overruns`: the sum over the cycles of what each
-/// cycle's two samples differ by), the same time the loss `W - R` is counted over; the `_l`
-/// fields are the differences over the whole length of the window, sleeps included (the bound of
-/// the gate is taken over `l`).
+/// One window of ten cycles of the victim, in microseconds (`worst_window`): the time it ran and
+/// was awake, its length, what the counters held over its awake spans and over the whole of it,
+/// and how many windows there were and how many an invalid cycle left out.
 struct Window {
     r: u64,
     w: u64,
     l: u64,
-    serve_ran: u64,
-    serve_overruns: u64,
-    serve_ran_l: u64,
-    serve_overruns_l: u64,
+    ran_w: [u64; 4],
+    k_w: [u64; 4],
+    ran_l: [u64; 4],
+    k_l: [u64; 4],
+    init_w: u64,
     pending_max: u64,
-    driver_ran: u64,
-    driver_overruns: u64,
-    driver_overruns_l: u64,
-    driver_ran_l: u64,
+    windows: u64,
+    invalid: u64,
 }
 
 /// The window of ten consecutive cycles in which the victim kept the least share of its awake
-/// time (the first two cycles are the start of the threads), with what the two budgets did in it:
-/// over the awake spans of the ten cycles (`terms::awake_sum`) and over the whole window, from
-/// the start of its first cycle to the end of its tenth.
+/// time (the first two cycles are the start of the threads), among those with no invalid cycle.
 fn worst_window() -> Option<Window> {
     let n = (CYCLES.load(Relaxed) as usize).min(CYC_RUN.len());
     let sums = |first: usize| {
@@ -1004,27 +1049,31 @@ fn worst_window() -> Option<Window> {
         (run, wall)
     };
     let mut worst: Option<(usize, u64, u64)> = None;
+    let (mut windows, mut invalid) = (0, 0);
     let mut first = 2;
     while first + 10 <= n {
-        let (r, w) = sums(first);
-        // r / w < best_r / best_w, without a division.
-        if worst.is_none_or(|(_, br, bw)| r * bw < br * w) {
-            worst = Some((first, r, w));
+        windows += 1;
+        if CYC_BAD[first..first + 10].iter().any(|b| b.load(Relaxed)) {
+            invalid += 1;
+        } else {
+            let (r, w) = sums(first);
+            // r / w < best_r / best_w, without a division.
+            if worst.is_none_or(|(_, br, bw)| r * bw < br * w) {
+                worst = Some((first, r, w));
+            }
         }
         first += 1;
     }
     let (first, r, w) = worst?;
     let last = first + 9;
     let us = |t: u64| time::ticks_to_ns(t) / 1000;
-    let start = &SAMPLE_START[first];
-    let end = &SAMPLE_END[last];
     // The difference over the whole window, sleeps included.
     let diff = |word: usize| {
-        end[word]
+        SAMPLE_END[last][word]
             .load(Relaxed)
-            .saturating_sub(start[word].load(Relaxed))
+            .saturating_sub(SAMPLE_START[first][word].load(Relaxed))
     };
-    // The sum over the cycles of what the budget counted between the samples around the cycle:
+    // The sum over the cycles of what a counter grew by between the samples around the cycle:
     // the victim's awake time only.
     let awake = |word: usize| {
         terms::awake_sum((first..=last).map(|c| {
@@ -1035,7 +1084,7 @@ fn worst_window() -> Option<Window> {
         }))
     };
     let pending_max = (first..=last)
-        .flat_map(|c| [&SAMPLE_START[c][2], &SAMPLE_END[c][2]])
+        .flat_map(|c| [&SAMPLE_START[c][PENDING], &SAMPLE_END[c][PENDING]])
         .map(|p| p.load(Relaxed))
         .max()
         .unwrap_or(0);
@@ -1043,16 +1092,41 @@ fn worst_window() -> Option<Window> {
         r: us(r),
         w: us(w),
         l: us(CYC_T1[last].load(Relaxed) - CYC_T0[first].load(Relaxed)),
-        serve_ran: us(awake(0)),
-        serve_overruns: awake(1),
-        serve_ran_l: us(diff(0)),
-        serve_overruns_l: diff(1),
+        ran_w: core::array::from_fn(|j| us(awake(2 * j))),
+        k_w: core::array::from_fn(|j| awake(2 * j + 1)),
+        ran_l: core::array::from_fn(|j| us(diff(2 * j))),
+        k_l: core::array::from_fn(|j| diff(2 * j + 1)),
+        init_w: us(awake(INIT_RAN)),
         pending_max,
-        driver_ran: us(awake(3)),
-        driver_overruns: awake(4),
-        driver_overruns_l: diff(4),
-        driver_ran_l: us(diff(3)),
+        windows,
+        invalid,
     })
+}
+
+/// Four numbers as `a,b,c,d`.
+struct Four([u64; 4]);
+
+impl core::fmt::Display for Four {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let [a, b, c, d] = self.0;
+        write!(f, "{a},{b},{c},{d}")
+    }
+}
+
+/// The planted fault `break-uncounted`: a thread at 40, above the victim and counted by nothing,
+/// spins 300 us of every 5 ms.
+extern "C" fn uncounted(_: u64) -> ! {
+    let channel = sys::channel_create_wait(40).expect("channel");
+    let timer = sys::timer_create(&channel, 40).expect("timer");
+    while !STOP.load(Relaxed) {
+        sleep_until(&channel, &timer, now_ns() + 5 * MS);
+        let until = now_ns() + 300_000;
+        while now_ns() < until {
+            core::hint::spin_loop();
+        }
+    }
+    ENDED.fetch_add(1, Relaxed);
+    sys::thread_exit()
 }
 
 /// The starvation phase against `SERVICES[which]`: 24 clients at 20 on CPU 0 ask the service the
@@ -1074,12 +1148,12 @@ fn starve(
     process: &Handle<Process>,
     parent: &Handle<Channel>,
     which: usize,
-    budget: &Option<Handle<rt::handle::Budget>>,
-    driver: &Option<Handle<rt::handle::Budget>>,
+    observed: &Observed,
     wait: &Handle<Channel>,
     timer: &Handle<Timer>,
 ) {
     let name = SERVICES[which];
+    let (budget, driver) = (&observed.budgets[which], &observed.budgets[3]);
     let n = GREEDIES;
     let sessions: [Option<Handle<Channel>>; GREEDIES] = core::array::from_fn(|i| {
         (i < n)
@@ -1102,9 +1176,16 @@ fn starve(
     }
     reset();
     CYCLES.store(0, Relaxed);
-    // The victim reads the two budgets around each of its cycles.
-    SERVE_BUDGET.store(budget.as_ref().map_or(0, |b| b.raw().0), Relaxed);
-    DRIVER_BUDGET.store(driver.as_ref().map_or(0, |b| b.raw().0), Relaxed);
+    // The victim reads the four budgets and init's time around each of its cycles.
+    SERVED.store(which as u64, Relaxed);
+    for (raw, b) in BUDGET_RAW.iter().zip(&observed.budgets) {
+        raw.store(b.as_ref().map_or(0, |b| b.raw().0), Relaxed);
+    }
+    INIT_PROCESS.store(observed.init.as_ref().map_or(0, |p| p.raw().0), Relaxed);
+    if observed.budgets.iter().any(Option::is_none) || observed.init.is_none() {
+        println!("svcbudget1 {name} FAILED a budget or init is missing from the start data");
+        return;
+    }
     CLIENTS.store(n, Relaxed);
     let clients = spawn_greedies(process, 0);
     let victim_thread = spawn_on(process, 0, victim_duty, 0, VICTIM_LEVEL, 0);
@@ -1119,10 +1200,15 @@ fn starve(
     let driver_overruns_before = overruns_of(driver);
     let began = time::now();
     start_all(&clients);
+    let stray = cfg!(feature = "break-uncounted").then(|| {
+        let t = spawn_on(process, 1, uncounted, 0, 40, 0);
+        sys::thread_start(&t).expect("start the uncounted thread");
+        t
+    });
     sys::thread_start(&victim_thread).expect("start the victim");
     sleep_until(wait, timer, now_ns() + 155 * MS);
     STOP.store(true, Relaxed);
-    wait_ended(wait, timer, n as u64);
+    wait_ended(wait, timer, n as u64 + u64::from(stray.is_some()));
     let (ran_after, ended) = (ran_of(budget), time::now());
     let driver_after = ran_of(driver);
     let driver_overruns_after = overruns_of(driver);
@@ -1151,60 +1237,48 @@ fn starve(
             .unwrap_or(0)
             .saturating_sub(driver_overruns_before.unwrap_or(0))
     );
-    // The worst window of ten cycles by the exact loss and the terms of the gate's bound (the
-    // module `terms`). The heartbeats of init are not told by the probe image (init would have to
-    // record them, which is a change of its production code), so `beats` is `na`.
+    // The worst window of ten cycles with the counters of the window; `cargo xtask
+    // service-budget` judges them (`terms::Account`).
     let Some(w) = worst_window() else {
         println!("svcbudget1 {name} worst none");
         return;
     };
-    let c = C_US[which];
-    let loss = terms::loss_us(w.r, w.w);
-    let service = terms::service_us(c, T_US, B_K_US, w.l);
-    // The bound counts the events of the whole window, the account of the loss those of the
-    // awake spans.
-    let events = terms::events_us(e, w.serve_overruns_l);
-    // The console driver's part of the terminal's loss is bounded by its own budget, the bound
-    // of the kernel for the driver's C and T over the whole window.
-    let driver_term = if which == 2 {
-        terms::service_us(DRIVER_C_US, DRIVER_T_US, B_K_US, w.l)
-    } else {
-        0
-    };
-    // The timer events of the driver's own budget, by its overruns over the whole window: the
-    // stub spends about 5 % of the CPU against 1.5 %, so its budget runs out in every period.
-    let driver_events = if which == 2 {
-        terms::events_us(e, w.driver_overruns_l)
-    } else {
-        0
-    };
-    let bound = terms::bound_us(
-        service,
-        events,
-        INIT_PER_SERVICE_US,
-        driver_term,
-        driver_events,
-    );
     println!(
-        "svcbudget1 {name} worst R_us={} W_us={} l_us={} n={} loss_us={loss} serve_ran_us={} serve_overruns={} serve_ran_l_us={} serve_overruns_l={} pending_max={} drv_ran_us={} drv_overruns={} drv_overruns_l={} drv_ran_l_us={} beats=na c_us={c} e_us={e} s_us={service} events_us={events} entries_us={} init_us={INIT_PER_SERVICE_US} d_us={driver_term} events_d_us={driver_events} bound_loss_us={bound} bound_share={} share={} x_us={}",
+        "svcbudget1 {name} worst R_us={} W_us={} l_us={} n={} loss_us={} ran_w={} k_w={} ran_l={} k_l={} init_us={} pending_max={} windows={} invalid={} e250={} e75={} share={}",
         w.r,
         w.w,
         w.l,
         w.l / T_US,
-        w.serve_ran,
-        w.serve_overruns,
-        w.serve_ran_l,
-        w.serve_overruns_l,
+        terms::loss_us(w.r, w.w),
+        Four(w.ran_w),
+        Four(w.k_w),
+        Four(w.ran_l),
+        Four(w.k_l),
+        w.init_w,
         w.pending_max,
-        w.driver_ran,
-        w.driver_overruns,
-        w.driver_overruns_l,
-        w.driver_ran_l,
-        terms::ENTRIES_US,
-        terms::share_bound_permille(w.r, bound),
+        w.windows,
+        w.invalid,
+        e_of(0),
+        e_of(1),
         w.r * 1000 / w.w.max(1),
-        terms::left_us(loss, w.serve_ran, w.driver_ran, e, w.serve_overruns)
     );
+}
+
+/// What init gives the probe to read: the budgets above the victim, in the order of
+/// `terms::BUDGETS`, and init's own process.
+struct Observed {
+    budgets: [Option<Handle<rt::handle::Budget>>; 4],
+    init: Option<Handle<Process>>,
+}
+
+impl Observed {
+    fn take(start: &mut rt::startup::Startup) -> Observed {
+        Observed {
+            budgets: ["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"]
+                .map(|name| rt::budget::take(start, name)),
+            init: start.take::<Process>("ran-init").ok(),
+        }
+    }
 }
 
 /// The level-40 phase against `SERVICES[which]`: 8 clients at 20 queue the dear request of the
@@ -1368,21 +1442,8 @@ fn only_service() -> Option<usize> {
 fn one_cpu(start: &mut rt::startup::Startup, wait: &Handle<Channel>, timer: &Handle<Timer>) {
     replies(&start.process, wait, timer);
     if let Some(which) = only_service() {
-        let observed = [
-            rt::budget::take(start, "ran-ramfs"),
-            rt::budget::take(start, "ran-pipe"),
-            rt::budget::take(start, "ran-tty"),
-        ];
-        let driver = rt::budget::take(start, "ran-uart");
-        starve(
-            &start.process,
-            &start.parent,
-            which,
-            &observed[which],
-            &driver,
-            wait,
-            timer,
-        );
+        let observed = Observed::take(start);
+        starve(&start.process, &start.parent, which, &observed, wait, timer);
         return;
     }
     // The control phases first: they measure e for the two C of the services.
@@ -1390,26 +1451,11 @@ fn one_cpu(start: &mut rt::startup::Startup, wait: &Handle<Channel>, timer: &Han
     let pipe_budget = rt::budget::take(start, "ctl-pipe");
     control_budget(&start.process, ramfs_budget, 250, 0, wait, timer);
     control_budget(&start.process, pipe_budget, 75, 1, wait, timer);
-    // The budgets of the services' request threads, read-only, from init (feature
-    // `table-service-budget`): the account of what each charged.
-    let observed = [
-        rt::budget::take(start, "ran-ramfs"),
-        rt::budget::take(start, "ran-pipe"),
-        rt::budget::take(start, "ran-tty"),
-    ];
-    // The budget of the console driver's stub, which counts its time (2 ms of each 5 ms, `low`
-    // at its own level so that it never demotes) and charges it to nobody else.
-    let driver = rt::budget::take(start, "ran-uart");
-    for (which, budget) in observed.iter().enumerate() {
-        starve(
-            &start.process,
-            &start.parent,
-            which,
-            budget,
-            &driver,
-            wait,
-            timer,
-        );
+    // The budgets above the victim and init's process, read-only, from init (feature
+    // `table-service-budget`).
+    let observed = Observed::take(start);
+    for which in 0..SERVICES.len() {
+        starve(&start.process, &start.parent, which, &observed, wait, timer);
         level40(&start.process, &start.parent, which, wait, timer);
     }
 }
