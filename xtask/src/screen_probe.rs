@@ -530,6 +530,7 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.keep("vi.ppm")?;
         boot.types(":wq\n")?;
         boot.listen(Duration::from_secs(3));
+        boot.shows("marker\n> vi /tmp/v\n> ", step)?;
         boot.keep("after-vi.ppm")?;
         boot.types("echo vi-$(cat /tmp/v) >/dev/console\n")?;
         boot.run.expect("vi-ab ef", step)?;
@@ -545,6 +546,19 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.listen(Duration::from_secs(3));
         boot.types("n=0;while read l;do n=$((n+1));done </tmp/long;echo long-$n >/dev/console\n")?;
         boot.run.expect("long-99", step)?;
+        // The picture after a flood is that of all its lines: no last state is lost.
+        boot.types("printf '\\033c';i=0;while [ $i -lt 2000 ];do echo f$i;i=$((i+1));done\n")?;
+        let flood: String = (0..2000)
+            .map(|i| format!("f{i}\n"))
+            .chain(["> ".into()])
+            .collect();
+        boot.shows(&flood, step)?;
+        // Ctrl-C answers while a flood runs.
+        boot.types("while :;do echo flood;done\n")?;
+        boot.listen(Duration::from_secs(3));
+        boot.press("ctrl-c")?;
+        boot.types("echo stop-$((1+1)) >/dev/console\n")?;
+        boot.run.expect("stop-2", step)?;
         // A program that asks where the cursor is, over and over, and reads no answer leaves
         // Ctrl-C its way to the terminal.
         boot.types("i=0;while [ $i -lt 1000 ];do printf '\\033[6n';i=$((i+1));done;sleep 100\n")?;

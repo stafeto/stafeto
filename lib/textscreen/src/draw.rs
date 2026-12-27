@@ -197,9 +197,10 @@ impl Layout {
 }
 
 impl Screen<'_> {
-    /// Draws cells that differ from the pixels, until about `budget` bytes are written (one
-    /// cell at least, and the margins of a new buffer whole). Returns true while cells are
-    /// left. A buffer shorter than `layout.size()` is left alone and gives false. Cells that
+    /// Draws cells that differ from the pixels in one pass over the rows from the first to the
+    /// last, until about `budget` bytes are written (one cell at least, and the margins of a
+    /// new buffer whole). Returns true while the pass goes on; a row changed behind it waits
+    /// for the next pass, so a pass ends however fast the text comes. A buffer shorter than `layout.size()` is left alone and gives false. Cells that
     /// lie outside the buffer are not drawn. The budget counts bytes written: comparing cells
     /// that need no drawing is outside it.
     pub fn draw(&mut self, layout: &Layout, buf: &mut [u8], budget: usize) -> bool {
@@ -228,18 +229,12 @@ impl Screen<'_> {
             }
         }
         let (first_row, first_col) = self.next;
-        for turn in 0..rows {
-            let row = (first_row + turn) % rows;
+        for row in first_row..rows {
             if !self.dirty[row] {
                 continue;
             }
-            // The first row of a step starts where the last one stopped. The position only
-            // goes forward, so a row that changes all the time leaves the others their turn.
-            let from = if turn == 0 && row == first_row {
-                first_col
-            } else {
-                0
-            };
+            // The first row of a step starts where the last one stopped.
+            let from = if row == first_row { first_col } else { 0 };
             for col in from..cols {
                 let cell = self.look(row, col);
                 let under_cursor = self.cursor_shown && (row, col) == (self.row, self.col);
@@ -268,7 +263,7 @@ impl Screen<'_> {
             });
         }
         self.next = (0, 0);
-        self.dirty[..rows].contains(&true)
+        false
     }
 
     /// What the pixels of a cell are to show: the cell, inverted under the cursor.

@@ -54,8 +54,7 @@ pub struct Screen<'a> {
     pub(crate) dirty: [bool; MAX_ROWS],
     /// The row the pixels show the cursor on.
     pub(crate) cursor_drawn: usize,
-    /// The row and column the next drawing step starts at, so that rows which change all the
-    /// time leave the others their turn.
+    /// The row and column the next drawing step of the pass starts at.
     pub(crate) next: (usize, usize),
     /// The margins beside and below the grid are to be painted.
     pub(crate) margins: bool,

@@ -750,6 +750,26 @@ fn rows_that_change_all_the_time_leave_the_others_their_turn() {
 }
 
 #[test]
+fn a_pass_ends_while_every_row_changes_before_every_step() {
+    let mut p = Picture::new(160, 128, 640, Format::X8r8g8b8);
+    let mut s = screen(20, 8);
+    put(&mut s, "\x1b[?25l");
+    let mut steps = 0;
+    loop {
+        put(&mut s, "\x1b[H");
+        put(
+            &mut s,
+            &(if steps % 2 == 0 { "a" } else { "b" }).repeat(160),
+        );
+        if !s.draw(&p.layout, &mut p.buf, 20 * 8 * 16 * 4) {
+            break;
+        }
+        steps += 1;
+        assert!(steps < 20, "the pass does not end");
+    }
+}
+
+#[test]
 fn drawing_in_steps_gives_the_picture_of_one_full_drawing() {
     let mut random = Random(0xfeed);
     for round in 0..150 {
@@ -764,7 +784,10 @@ fn drawing_in_steps_gives_the_picture_of_one_full_drawing() {
             stream.extend(piece);
             s.draw(&steps.layout, &mut steps.buf, random.next(2000) as usize);
         }
-        while s.draw(&steps.layout, &mut steps.buf, 700) {}
+        // The pass in progress, then one for what changed behind it.
+        for _ in 0..2 {
+            while s.draw(&steps.layout, &mut steps.buf, 700) {}
+        }
         let mut full = Picture::new(96, 80, 96 * format.bytes() + 8, format);
         let mut fresh = screen(cols, rows);
         fresh.feed(&stream, usize::MAX, &mut |_| {});

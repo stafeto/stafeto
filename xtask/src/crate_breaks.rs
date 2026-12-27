@@ -372,6 +372,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "screen::tests::a_session_without_the_mark_and_a_clone_are_refused",
         "assertion failed: !needs_no_identity(label, Asks::OpenMaster)",
     ),
+    // screen
+    (
+        "screen/break-screen-draw-per-line",
+        "tests::slow_drawing_does_not_delay_intake",
+        "intake waits for the picture",
+    ),
     // textscreen
     (
         "textscreen/break-text-alpha",

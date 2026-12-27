@@ -22,6 +22,8 @@ probe-cpu = []
 probe-crash = []
 # The shell's terminal is read and dropped, for `cargo xtask screen-probe shell slow`.
 probe-discard = []
+# Intake waits for the picture to be drawn: caught by a host test of the clocks.
+break-screen-draw-per-line = []
 # Planted faults, each caught by `cargo xtask screen-probe break`.
 break-screen-log-seen = []
 break-screen-needs-fb = []

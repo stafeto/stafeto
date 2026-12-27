@@ -6,8 +6,8 @@
 //! shell opens (`/dev/pts/8`), and the focus of the input service, whose keys go to the master
 //! as the bytes of a terminal (lib/keymap).
 //!
-//! The master is read only when nothing waits for the picture, so a program that writes to the
-//! terminal goes at the pace of the screen. Every call here ends at once: a read with nothing to
+//! The master is read while there is room for its bytes, so a program that writes to the
+//! terminal goes at the pace of the parser; the picture follows on its own clock. Every call here ends at once: a read with nothing to
 //! give is a long operation the terminal service tells of, and a write it has no room for is
 //! taken back and its bytes are dropped.
 
@@ -22,7 +22,7 @@ use rt::{Handle, sys};
 use screen::Pending;
 
 /// The labels of the handles of the service's channel the two services tell by.
-const TTY_LABEL: u64 = 2;
+pub const TTY_LABEL: u64 = 2;
 const INPUT_LABEL: u64 = 3;
 
 /// The bytes typed and not yet taken by the terminal.
@@ -309,16 +309,19 @@ impl Shell {
         core::mem::take(&mut self.lost)
     }
 
-    /// Takes what the terminal has to say into `pending`, while there is room.
-    pub fn read_terminal(&mut self, channel: &Handle<Channel>, pending: &mut Pending) {
+    /// Takes what the terminal has to say into `pending`, while there is room, and returns
+    /// whether it had any. Then more may follow and the caller looks again by its timer; a
+    /// look that finds nothing arms the read, so the terminal tells of its next output.
+    pub fn read_terminal(&mut self, channel: &Handle<Channel>, pending: &mut Pending) -> bool {
         let level = self.level;
         let Some(master) = &mut self.master else {
-            return;
+            return false;
         };
         let mut lost = false;
+        let mut got = false;
         for _ in 0..READS {
             if pending.room() < proto_tty::MAX_READ {
-                return;
+                return true;
             }
             let mut w = Writer::new();
             let request = Read {
@@ -336,11 +339,11 @@ impl Shell {
                     level,
                 ) {
                     Ok(handle) => Some(handle),
-                    Err(_) => return,
+                    Err(_) => return got,
                 },
             };
             if request.write_side(&mut w, true).is_err() {
-                return;
+                return got;
             }
             let mut buffer = [0; MESSAGE_MAX];
             let Ok(reply) = call(&master.session, w.as_bytes(), notify, &mut buffer) else {
@@ -352,26 +355,33 @@ impl Shell {
                     master.read = None;
                     if bytes.is_empty() {
                         // No shell has the terminal open: ask at a later step.
-                        return;
+                        return got;
                     }
                     self.spoke = true;
+                    got = true;
                     // For the measure of the picture's cost: a reader with no screen.
                     if !cfg!(feature = "probe-discard") {
                         pending.push_terminal(bytes);
                     }
                 }
-                // The next round arms the read with a handle to be told by.
-                Ok(long::Reply::Wait(key)) => master.read = Some(key),
+                // With nothing read the next round arms the read with a handle to be told by.
+                Ok(long::Reply::Wait(key)) => {
+                    master.read = Some(key);
+                    if got {
+                        return got;
+                    }
+                }
                 Err(status) => {
                     lost = gone(status);
                     break;
                 }
-                _ => return,
+                _ => return got,
             }
         }
         if lost {
             self.drop_master();
         }
+        got
     }
 }
 

@@ -5,13 +5,15 @@
 //! buffer the firmware left, and takes no input.
 //!
 //! The log is read by looking: the boot log of the kernel, then the rings of the CPUs with a
-//! cursor of its own for each, so nothing is taken from the driver of the serial console. A
-//! step reads one batch at most, rewrites about `FEED_CELLS` cells and writes about
-//! `DRAW_BYTES` bytes of the picture, then rests nine times as long as it worked
-//! (`screen::Pace`), so a program that writes without end neither keeps the service from its
-//! heartbeat nor takes more than a tenth of its CPU. The budget of the record is the bound
-//! behind that. With a shell (`shell` in the record) a notification of the terminal or of a key
-//! starts a step at once, so under a program that writes without end the budget is the bound.
+//! cursor of its own for each, so nothing is taken from the driver of the serial console.
+//!
+//! Text comes in and the picture goes out on two clocks (`screen::Pace`). An intake reads one
+//! batch of the log, rewriting about `FEED_CELLS` cells, or the output of the shell's terminal
+//! until it has no more, and rests nine times as long as it worked. A frame is one pass over
+//! the rows in slices of about `DRAW_BYTES` bytes, each followed by nine times its time, at
+//! most 30 frames a second. So a flood skips pictures and its writer waits for its bytes
+//! alone. The two rests together allow about a fifth of a CPU; the budget of the record holds
+//! the service to a tenth at its level, and the rest runs at level 1.
 //!
 //! Without a frame buffer the service says so and stays: nothing waits for it.
 
@@ -27,7 +29,7 @@ use proto_wire::Status;
 use rt::handle::{Channel, Memory, Resource, Timer};
 use rt::service::{Answer, Config, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, sys, time};
-use screen::{CELLS, DRAW_BYTES, Pace, Pending, Shown, grid};
+use screen::{CELLS, DRAW_BYTES, FEED_CELLS, LOOK_NS, Pace, Pending, Shown, TERMINAL_CELLS, grid};
 use shell::Shell;
 use textscreen::handoff::{HANDOFF_LEN, Handoff, Refusal};
 use textscreen::{Cell, Layout, Screen};
@@ -161,49 +163,37 @@ struct Picture {
 }
 
 impl Picture {
-    /// One step, and the timer of the next one.
-    fn step(&mut self) {
+    /// One step for the notification of the handle `label`, and the timer of the next one.
+    /// Keys and their write to the terminal never wait: they are short and Ctrl-C is one.
+    fn step(&mut self, label: u64) {
         let began = now();
-        self.steps = self.steps.saturating_add(1);
+        if label == shell::TTY_LABEL {
+            self.pace.told();
+        }
         let caught_up = self.reader.boot.done() && self.reader.left == 0 && self.pending.is_empty();
+        let takes = self.pace.takes(began);
+        self.steps = self.steps.saturating_add(u32::from(takes));
+        let mut more = false;
         if let Some(shell) = &mut self.shell
             && (caught_up || self.steps > CATCH_UP)
         {
             shell.start(&self.channel, now());
-            shell.read_keys(began);
+            if label != shell::TTY_LABEL {
+                shell.read_keys(began);
+            }
             shell.write_typed();
-            shell.read_terminal(&self.channel, self.pending);
+            if takes {
+                more = shell.read_terminal(&self.channel, self.pending);
+            }
             if shell.take_lost() {
                 self.pending.restore();
             }
         }
-        // Once the terminal has spoken the log stays off the screen: its lines would break
-        // what a program drew there.
-        if self.pending.is_empty() && !self.shell.as_ref().is_some_and(|s| s.spoke) {
-            self.reader.read(&self.log, self.pending);
+        if takes {
+            self.take(began, more);
         }
-        let shell = &mut self.shell;
-        self.pace.stale |= self.pending.feed(&mut self.screen, &mut |answer| {
-            if let Some(shell) = shell {
-                shell.answer(answer);
-            }
-        });
-        if self.pace.draws(began) {
-            let layout = self.layout;
-            // SAFETY: the window is mapped read and write at AT to the end of the process,
-            // whole pages that hold `layout.size()` bytes, and the program has one thread.
-            let buffer = unsafe { core::slice::from_raw_parts_mut(AT as *mut u8, layout.size()) };
-            self.pace.drawing = self.screen.draw(&layout, buffer, DRAW_BYTES);
-            if !self.pace.drawing {
-                // SAFETY: a barrier; the writes leave the write buffer before the frame ends.
-                unsafe { core::arch::asm!("dsb st", options(nostack, preserves_flags)) };
-            }
-        }
-        let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
-        let waiting = !self.pending.is_empty()
-            || (!spoke && self.reader.left > 0)
-            || self.shell.as_ref().is_some_and(Shell::answering);
-        let mut next = self.pace.next(began, now(), waiting);
+        self.draw();
+        let mut next = self.pace.next();
         if let Some(at) = self.shell.as_ref().and_then(Shell::next_repeat) {
             next = next.min(at);
         }
@@ -212,6 +202,47 @@ impl Picture {
         if sys::timer_set(&self.timer, next).is_err() {
             sys::process_exit(NO_TIMER);
         }
+    }
+
+    /// Reads the log while the screen is its, and gives the screen what waits. `more`: the
+    /// terminal had output, and may have more.
+    fn take(&mut self, began: u64, mut more: bool) {
+        // Once the terminal has spoken the log stays off the screen: its lines would break
+        // what a program drew there.
+        let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
+        if self.pending.is_empty() && !spoke {
+            self.reader.read(&self.log, self.pending);
+        }
+        let shell = &mut self.shell;
+        let cells = if spoke { TERMINAL_CELLS } else { FEED_CELLS };
+        let changed = self.pending.feed(&mut self.screen, cells, &mut |answer| {
+            if let Some(shell) = shell {
+                shell.answer(answer);
+            }
+        });
+        more |= !self.pending.is_empty()
+            || (!spoke && self.reader.left > 0)
+            || self.shell.as_ref().is_some_and(Shell::answering);
+        let least = if spoke { LOOK_NS } else { 0 };
+        self.pace.took(began, now(), changed, more, least);
+    }
+
+    /// A slice of the frame, if its time has come.
+    fn draw(&mut self) {
+        let began = now();
+        if !self.pace.draws(began) {
+            return;
+        }
+        let layout = self.layout;
+        // SAFETY: the window is mapped read and write at AT to the end of the process, whole
+        // pages that hold `layout.size()` bytes, and the program has one thread.
+        let buffer = unsafe { core::slice::from_raw_parts_mut(AT as *mut u8, layout.size()) };
+        let more = self.screen.draw(&layout, buffer, DRAW_BYTES);
+        if !more {
+            // SAFETY: a barrier; the writes leave the write buffer before the frame ends.
+            unsafe { core::arch::asm!("dsb st", options(nostack, preserves_flags)) };
+        }
+        self.pace.drew(began, now(), more);
     }
 }
 
@@ -244,9 +275,9 @@ impl Service<0> for Console {
         Answer::Status(Status::UnknownMethod)
     }
 
-    fn notification(&mut self, _: Notice) {
+    fn notification(&mut self, notice: Notice) {
         if let Some(picture) = &mut self.picture {
-            picture.step();
+            picture.step(notice.label);
         }
         #[cfg(feature = "probe-cpu")]
         self.report.tick();
@@ -396,7 +427,7 @@ fn main(_: u64) -> u64 {
                 picture.layout.height(),
                 picture.layout.format().name()
             );
-            picture.step();
+            picture.step(TIMER_LABEL);
             Some(picture)
         }
         Err(why) => {
