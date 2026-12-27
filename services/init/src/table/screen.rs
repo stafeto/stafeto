@@ -95,7 +95,7 @@ const SCREEN_SHELL: Record = Record {
 /// its children.
 #[cfg(feature = "screen-shell")]
 const LAUNCHER: Record = Record {
-    args: b"ash-launch\0--screen\0",
+    args: b"ash-launch\0--screen\0/etc/rc\0",
     ..ramfs::BUSYBOX_DIALOG_TABLE[5]
 };
 

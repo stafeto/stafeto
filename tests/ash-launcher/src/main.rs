@@ -22,6 +22,9 @@
 //! shell ends starts the shell and no second boot. A third argument, the
 //! public key of the user that init read from the command line, goes to the
 //! script as its first.
+//!
+//! With `--screen` before them (stafeto#1620) the launcher also starts a shell on the screen's
+//! terminal, `/dev/pts/8`, and starts it again when it ends.
 
 #![no_std]
 #![no_main]
@@ -203,8 +206,8 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
     let argument = |at: usize| {
         (argc > at as isize).then(|| unsafe { core::ffi::CStr::from_ptr(*argv.add(at)) })
     };
-    if argument(1) == Some(SCREEN) {
-        return launch_ash(None, None, true);
-    }
-    launch_ash(argument(1), argument(2), false)
+    // `--screen` comes first when the record asks for it; the script and the key follow.
+    let screen = argument(1) == Some(SCREEN);
+    let first = if screen { 2 } else { 1 };
+    launch_ash(argument(first), argument(first + 1), screen)
 }

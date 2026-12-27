@@ -1143,6 +1143,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
         || image == crate::pi5::GEM_IMAGE
         || image == crate::debug_image::IMAGE
         || image == crate::debug_image::PI5_IMAGE
+        || image == crate::screen_probe::SHELL_IMAGE
     {
         image
     } else {
@@ -3914,6 +3915,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
+    // The probe of the shell on the screen runs a boot script beside its two shells.
+    if image == crate::screen_probe::SHELL_IMAGE {
+        files.push(of(
+            "/etc/rc",
+            0o755,
+            ROOT,
+            Source::Bytes("rc-screen", b"echo screen-rc >/dev/console\n"),
+        ));
+    }
     // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.
     if image == crate::pi5::GEM_IMAGE {
         files.push(of(

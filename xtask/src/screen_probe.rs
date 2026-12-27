@@ -497,6 +497,15 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         boot.run.expect("screen: 1920x1080", BOOT_TIMEOUT)?;
         boot.run.expect("# ", BOOT_TIMEOUT)?;
         boot.listen(Duration::from_secs(10));
+        // The boot script runs beside the two shells.
+        if !boot
+            .run
+            .text()
+            .iter()
+            .any(|line| line.ends_with("screen-rc"))
+        {
+            return Err("screen-probe shell: the boot script did not run".into());
+        }
         boot.types("echo key-$((6*7)) >/dev/console\n")?;
         boot.run.expect("key-42", step)?;
         boot.types("stty size >/dev/console\n")?;
