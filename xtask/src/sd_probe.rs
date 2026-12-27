@@ -180,6 +180,7 @@ const BREAK_RANGE: [ImageProgram; 4] = programs(&["crash", "break-sd-blk-range"]
 const BREAK_OFFSET: [ImageProgram; 4] = programs(&["crash", "break-sd-blk-write-offset"]);
 const BREAK_LOST: [ImageProgram; 4] = programs(&["crash", "break-sd-blk-write-lost"]);
 const BREAK_ERROR_OK: [ImageProgram; 4] = programs(&["crash", "break-sd-blk-error-ok"]);
+const BREAK_FLUSH: [ImageProgram; 4] = programs(&["crash", "break-sd-blk-flush-forgets"]);
 
 struct Guest {
     kernel: Artifacts,
@@ -287,6 +288,7 @@ fn restart(programs: &'static [ImageProgram], name: &'static str) -> Result<(), 
         2,
         &[
             "blk-probe: crashed blk with four writes not yet taken",
+            "blk-probe: the first FLUSH after the restart: IO",
             "blk-probe: restart under writes: answered sectors kept, writes go on",
         ],
     )?;
@@ -504,7 +506,7 @@ fn silent_guest() -> Result<(), String> {
 /// Each break of the service, caught by its row with its words, and a silent machine.
 pub fn breaks() -> Result<(), String> {
     silent_guest()?;
-    let rows: [(&str, &[ImageProgram], &str, Row, &str); 4] = [
+    let rows: [(&str, &[ImageProgram], &str, Row, &str); 5] = [
         ("range", &BREAK_RANGE, "boot-sd-range.img", blk, CHANGED),
         (
             "write-offset",
@@ -526,6 +528,13 @@ pub fn breaks() -> Result<(), String> {
             "boot-sd-error-ok.img",
             gone,
             "blk-probe: failed: a card that is gone never gave IO",
+        ),
+        (
+            "flush-forgets",
+            &BREAK_FLUSH,
+            "boot-sd-flush.img",
+            restart,
+            "blk-probe: the first FLUSH after the restart: IO",
         ),
     ];
     for (name, programs, image, row, words) in rows {

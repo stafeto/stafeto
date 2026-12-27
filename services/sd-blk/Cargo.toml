@@ -29,6 +29,8 @@ break-sd-blk-write-lost = []
 break-sd-blk-error-ok = []
 # A write lands one sector before where it was asked.
 break-sd-blk-write-offset = []
+# A restarted instance answers its first FLUSH as if nothing was lost with the one before it.
+break-sd-blk-flush-forgets = []
 
 [dependencies]
 sd-window = { path = "../../lib/sd-window" }

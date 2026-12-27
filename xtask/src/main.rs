@@ -21078,6 +21078,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "sd-blk/break-sd-blk-write-lost",
     "sd-blk/break-sd-blk-error-ok",
     "sd-blk/break-sd-blk-write-offset",
+    "sd-blk/break-sd-blk-flush-forgets",
     "nvme-blk/steps",
     "nvme-blk/crash",
     "nvme-blk/break-nvme-identity",

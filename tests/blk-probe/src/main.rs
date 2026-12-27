@@ -694,7 +694,16 @@ impl Probe<'_> {
             )?;
             self.write_one(sector)?;
         }
-        self.flush_all()?;
+        // A disk that cannot know what its ended service owed (an SD card) answers IO to the
+        // first FLUSH after a restart.
+        match self.start_flush() {
+            Ok(key) => self.finish(key).map_err(|_| "FLUSH failed")?,
+            Err(status) if status == code(proto_blk::IO) => {
+                rt::println!("blk-probe: the first FLUSH after the restart: IO");
+                self.flush_all()?;
+            }
+            Err(_) => return Err("FLUSH refused"),
+        }
         for n in 0..u64::from(CELLS) {
             check(
                 self.holds(IN_FLIGHT_AT + n * step, false)?,

@@ -18,6 +18,23 @@ pub fn wanted(own: &[u8]) -> gpt::Guid {
         .unwrap_or(sd_window::TYPE_STAFETO)
 }
 
+/// The IO a restarted instance owes to the first FLUSH. A write the card failed is told at the
+/// next FLUSH, and that debt ends with the process: an instance that is not the record's first
+/// cannot know whether it was owed, so it answers as if it was (stafeto#1683).
+pub struct FlushDebt(bool);
+
+impl FlushDebt {
+    /// `instance` is the count of starts of the record before this one.
+    pub const fn new(instance: u32) -> FlushDebt {
+        FlushDebt(instance > 0 && !cfg!(feature = "break-sd-blk-flush-forgets"))
+    }
+
+    /// Whether this FLUSH answers IO; true once at most.
+    pub fn take(&mut self) -> bool {
+        core::mem::replace(&mut self.0, false)
+    }
+}
+
 /// The requests of the protocol that wait for the driver: at most one in each cell and a flush.
 pub const PLACES: usize = 5;
 
@@ -84,6 +101,14 @@ mod tests {
             sector: 0,
             count: 1,
         }
+    }
+
+    #[test]
+    fn a_restarted_instance_owes_one_flush_an_error() {
+        assert!(!FlushDebt::new(0).take());
+        let mut debt = FlushDebt::new(1);
+        assert!(debt.take());
+        assert!(!debt.take());
     }
 
     #[test]

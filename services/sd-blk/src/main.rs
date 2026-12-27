@@ -14,6 +14,10 @@
 //! follows. Init resets the command and data lines before it lets the objects of an instance
 //! that ended go.
 //!
+//! A write the card failed is told at the next FLUSH. That debt ends with the process, so a
+//! restarted instance answers IO to its first FLUSH: the client learns that writes it had not
+//! flushed may be lost (stafeto#1683).
+//!
 //! The service has one thread. The library does the controller's work in steps (`Sd::poll`);
 //! a request waits in a queue until the driver is free, and the step that an interrupt, the
 //! timer or the heartbeat starts finds its end. The data of a write are copied from the
@@ -45,7 +49,7 @@ use rt::service::{
     Answer, Config, Heartbeat, LongOps, LongSession, Notice, Request, Service, Session,
 };
 use rt::{Handle, sys, time};
-use sd_blk::{Kind as Ask, PLACES, Pending, Queue};
+use sd_blk::{FlushDebt, Kind as Ask, PLACES, Pending, Queue};
 use sd_window::Extent;
 use sdhci::mmio::Window;
 use sdhci::{Completion as DriverDone, Event, Failure, Platform, Region, Sd, Wake};
@@ -349,6 +353,7 @@ fn main(_: u64) -> u64 {
     let mut disk = Disk {
         sd,
         window,
+        flush_debt: FlushDebt::new(args.map_or(0, |a| a.instance)),
         cells: Cells::new(sectors, flags),
         queue: Queue::default(),
         current: None,
@@ -393,6 +398,8 @@ struct Disk<'a> {
     sd: Sd<Hw<'a>>,
     /// None when there is nothing to serve: every operation is IO.
     window: Option<Extent>,
+    /// The first FLUSH of a restarted instance answers IO.
+    flush_debt: FlushDebt,
     cells: Cells,
     queue: Queue,
     /// The place of the request with the driver.
@@ -612,6 +619,9 @@ impl Disk<'_> {
         };
         debug_assert_eq!(place, FLUSH_PLACE);
         debug_assert!(place < PLACES);
+        if self.flush_debt.take() {
+            return Answer::Status(code(proto_blk::IO));
+        }
         let pending = Pending {
             place,
             kind: Ask::Flush,
