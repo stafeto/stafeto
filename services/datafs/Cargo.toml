@@ -44,6 +44,8 @@ probe-restart = []
 # or before every request of the disk (`xtask data-probe reconnect`, stafeto#1683).
 probe-disk-crash = []
 probe-disk-crash-every = []
+# The disk service is crashed at the first request of the disk after the stop notice.
+probe-disk-crash-stop = []
 # The breaks of following a disk service that init started again (lib/datafs/src/follow.rs).
 break-follow-none = ["datafs/break-follow-none"]
 break-follow-no-repeat = ["datafs/break-follow-no-repeat"]

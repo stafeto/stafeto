@@ -37,10 +37,11 @@
 
 //!
 //! A service that ended and was started again keeps one promise: a WRITE
-//! that answered READY is still on the disk, where the device's own cache
-//! and power are what they were. The sectors of a request that had no
-//! answer hold the old or the new bytes. READ, WRITE and FLUSH may be sent
-//! again to the new instance.
+//! that answered READY is still on the disk, as long as the device kept its
+//! power and its cache. A service that cannot keep this after a failure of
+//! its device stays alive and answers IO. The sectors of a request that had
+//! no answer hold the old or the new bytes. READ, WRITE and FLUSH may be
+//! sent again to the new instance.
 
 #![cfg_attr(not(test), no_std)]
 

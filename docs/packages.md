@@ -975,10 +975,16 @@ image. The optional data volume keeps the SSH host key, `/data` and changes to t
 disk), removes Doom, installs it again, and boots the machine anew: the store holds no package
 and no file of Doom is there.
 
+`proto/blk` is version 2: version 2 added ID, the name of the device. A disk service and a client
+of different versions do not talk: the service answers every request BAD_VERSION. `datafs` then
+prints `datafs: no disk: the disk service speaks another version of proto/blk` (a `datafs` of the
+series before prints `the disk service refused the buffer`), and the volume is not there. The
+services and their clients of one image are built from one tree.
+
 ### The store on an NVMe disk
 
 `services/nvme` (the program `nvme-blk`) is the `blk` of an image whose store is an NVMe disk: the
-same protocol as the Virtio driver (`proto/blk` version 1), over the library `lib/nvme`. Init finds
+same protocol as the Virtio driver (`proto/blk` version 2), over the library `lib/nvme`. Init finds
 the controller by its PCI id and its index in the walk of the bus (`At::Bar`, `At::Config`), and
 gives the service BAR 0, the function's page of configuration, the two MSI-X vectors (vector 0 for
 the admin queue, vector 1 for the I/O pair) and two DMA objects: the queues of 32 KiB, uncached,

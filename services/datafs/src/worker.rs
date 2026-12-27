@@ -400,9 +400,24 @@ pub struct Disk {
     /// What the disk showed when the volume was opened.
     known: Option<Identity>,
     /// Whether the volume is open (the crash probes count from then), and their sends.
-    #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
     known_opened: bool,
-    #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+    /// Set at the stop notice: the next request of the disk crashes its service first.
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    stop_crash: bool,
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
     probe_sends: [u32; 3],
     notify: Handle<Channel>,
     sectors: u64,
@@ -432,6 +447,9 @@ impl Link for Disk {
     /// CONNECT through init, which makes the call wait while the service starts again and refuses
     /// one that broke; the old session goes.
     fn connect(&mut self) -> Result<Identity, Connect> {
+        // The call of the disk before this one has returned: the CONNECT that follows may be held
+        // for init's whole pause and the service's start.
+        PROGRESS.disk_call(self.now_ns());
         let parent = view::<Channel>(PARENT);
         let session = rt::service::connect(&parent, "datadisk").map_err(|status| {
             if status == Status::Kernel(abi::Error::LimitReached) {
@@ -443,7 +461,7 @@ impl Link for Disk {
         let old = core::mem::replace(&mut self.session, core::mem::ManuallyDrop::new(session));
         drop(core::mem::ManuallyDrop::into_inner(old));
         PROGRESS.disk_call(self.now_ns());
-        self.hand_buffer()?;
+        self.hand_buffer().map_err(ended)?;
         let found = self.describe()?;
         PROGRESS.disk_call(self.now_ns());
         rt::println!("datafs: connected to the disk service again");
@@ -588,7 +606,11 @@ impl Disk {
     fn request(&mut self, method: Blk, count: u32, sector: u64) -> Result<(), DeviceError> {
         let known = self.known.take();
         let done = follow::request(self, known.as_ref(), |disk| {
-            #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+            #[cfg(any(
+                feature = "probe-disk-crash",
+                feature = "probe-disk-crash-every",
+                feature = "probe-disk-crash-stop"
+            ))]
             if disk.known_opened {
                 return disk.once_crashed(method, count, sector);
             }
@@ -613,7 +635,11 @@ impl Disk {
     /// `once`, with the disk service crashed (its method CRASH) before the send or after it at the
     /// points of the probe: every send with `probe-disk-crash-every`, else one read after it went,
     /// one write after it went, one flush before and one after.
-    #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
     fn once_crashed(&mut self, method: Blk, count: u32, sector: u64) -> Result<(), Fault> {
         let kind = match method {
             Blk::Flush => 2,
@@ -622,6 +648,13 @@ impl Disk {
         };
         self.probe_sends[kind] += 1;
         let n = self.probe_sends[kind];
+        if cfg!(feature = "probe-disk-crash-stop") {
+            if self.stop_crash {
+                self.stop_crash = false;
+                self.crash_disk_service(kind, n);
+            }
+            return self.once(method, 0, count, sector);
+        }
         let every = cfg!(feature = "probe-disk-crash-every");
         let after = !every && matches!((kind, n), (0, 2) | (1, 3) | (2, 4));
         if every || (kind, n) == (2, 2) {
@@ -645,7 +678,11 @@ impl Disk {
         done.map_err(|status| self.fault(status))
     }
 
-    #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
     fn crash_disk_service(&self, kind: usize, n: u32) {
         rt::println!(
             "datafs: probe: the disk service is crashed at {} {n}",
@@ -656,20 +693,20 @@ impl Disk {
     }
 
     /// BUFFER: the shared buffer, for the instance the session is with.
-    fn hand_buffer(&self) -> Result<(), Connect> {
+    fn hand_buffer(&self) -> Result<(), Status> {
         let mut buffer = [0; MESSAGE_MAX];
         let copy = sys::handle_duplicate(
             &self.buffer,
             Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
         )
-        .map_err(|_| Connect::Refused)?;
+        .map_err(Status::Kernel)?;
         let mut w = Writer::new();
-        proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w).map_err(ended)?;
-        let reply = sys::send_handles(&self.session, w.as_bytes(), [copy.erase()])
-            .map_err(|r| ended(r.error.into()))?;
-        match proto_wire::Reader::new(reply.bytes(&mut buffer)).u32() {
-            Ok(0) => Ok(()),
-            _ => Err(Connect::Refused),
+        proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w)?;
+        let reply =
+            sys::send_handles(&self.session, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)?;
+        match Status::from_code(proto_wire::Reader::new(reply.bytes(&mut buffer)).u32()?) {
+            Status::Ok => Ok(()),
+            refused => Err(refused),
         }
     }
 
@@ -721,14 +758,26 @@ impl Disk {
     /// Keeps what the disk shows now: the volume is open, and a new instance of the disk service is
     /// taken for the same disk when it shows this.
     fn remember(&mut self) {
-        #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
         {
             self.known_opened = true;
         }
-        match self.describe() {
-            Ok(found) => self.known = Some(found),
-            Err(_) => rt::println!("datafs: the disk is not known again after a restart"),
+        // A driver that still asks its device for the name answers BUSY: a few tries.
+        for _ in 0..3 {
+            match self.describe() {
+                Ok(found) => {
+                    self.known = Some(found);
+                    return;
+                }
+                Err(Connect::Gone) => self.pause(),
+                Err(Connect::Refused) => break,
+            }
         }
+        rt::println!("datafs: the disk is not known again after a restart");
     }
 
     fn cell() -> *mut u8 {
@@ -930,9 +979,23 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
         dead: AtomicBool::new(false),
         buffer: object,
         known: None,
-        #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
         known_opened: false,
-        #[cfg(any(feature = "probe-disk-crash", feature = "probe-disk-crash-every"))]
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
+        stop_crash: false,
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
         probe_sends: [0; 3],
         sectors: 0,
         flush: false,
@@ -940,8 +1003,10 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
         writes: 0,
         flushes: 0,
     };
-    disk.hand_buffer()
-        .map_err(|_| "the disk service refused the buffer")?;
+    disk.hand_buffer().map_err(|status| match status {
+        Status::BadVersion => "the disk service speaks another version of proto/blk",
+        _ => "the disk service refused the buffer",
+    })?;
     let mut buffer = [0; MESSAGE_MAX];
     let reply = sys::send(&disk.session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
     let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
@@ -2313,6 +2378,10 @@ static FIRST_CHANGE_TOLD: core::sync::atomic::AtomicBool =
 /// The stop: closes what is still open, unmounts the volume and makes its writes durable.
 fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
     let Some(fs) = volume.as_mut() else { return };
+    #[cfg(feature = "probe-disk-crash-stop")]
+    {
+        fs.device().device.stop_crash = true;
+    }
     put_volume(server, fs);
 }
 
