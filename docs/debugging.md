@@ -271,8 +271,8 @@ What differs from QEMU's own emulation:
 - QEMU emulates a device register from the syndrome of the access. An
   access that has none, a load or store pair or one with writeback,
   stops QEMU with `Assertion failed: (isv)` and status 134. Device
-  registers are reached through `arch::mmio` and `rt::mmio`, one `ldr` or
-  `str` each.
+  registers are reached through `arch::mmio` (`ldr` or `str`) and
+  `rt::mmio` (`ldar` or `str`), one instruction each.
 - `ID_AA64PFR0_EL1.GIC` reads 0 though the GICv3 system registers work;
   the kernel takes the GIC's version from the device tree.
 - The processor has no AArch32 at EL0 and holds `SCTLR_EL1.ITD` and

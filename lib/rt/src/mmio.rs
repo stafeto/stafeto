@@ -2,11 +2,16 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! Access to the registers of a device window (spec 9): each access is one
-//! `ldr` or `str` of the register's width with the address in a register,
-//! no writeback and no pair, which a hypervisor emulates from the syndrome
-//! of the fault [G34]. Under QEMU's HVF any other form of access to an
-//! emulated device stops QEMU whole; `read_volatile` does not promise the
-//! form. The kernel's arch::mmio has the same text.
+//! load or `str` of the register's width with the address in a register, no
+//! writeback and no pair, which a hypervisor emulates from the syndrome of
+//! the fault [G34]. Under QEMU's HVF any other form of access to an emulated
+//! device stops QEMU whole; `read_volatile` does not promise the form.
+//!
+//! A read is a load with acquire semantics (`ldar`). A register where nothing
+//! answers may then end the reading program with a data abort, where a plain
+//! `ldr` raises an SError that stops the machine: seen on the Raspberry Pi 5
+//! for one register (stafeto#1627), and promised by Arm for Neoverse V1 and
+//! later. A write stays `str`, and its error still comes as an SError.
 
 use core::arch::asm;
 
@@ -20,7 +25,7 @@ pub unsafe fn read8(addr: usize) -> u8 {
     let value: u8;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldrb {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldarb {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -46,7 +51,7 @@ pub unsafe fn read16(addr: usize) -> u16 {
     let value: u16;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldrh {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldarh {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -72,7 +77,7 @@ pub unsafe fn read32(addr: usize) -> u32 {
     let value: u32;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldr {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldar {v:w}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }
@@ -98,7 +103,7 @@ pub unsafe fn read64(addr: usize) -> u64 {
     let value: u64;
     // SAFETY: the caller's promise.
     unsafe {
-        asm!("ldr {v}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
+        asm!("ldar {v}, [{a}]", a = in(reg) addr, v = out(reg) value, options(nostack, preserves_flags))
     };
     value
 }

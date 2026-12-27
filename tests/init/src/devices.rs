@@ -636,6 +636,8 @@ fn unaligned_load_in_a_device_window_faults() -> Outcome {
 /// and ends only that process. Init maps a window on a hole into a child
 /// with code, which loads from it (Role::Load): the child ends with a data
 /// abort from EL0 whose fault is external, FAR at the load; init lives on.
+/// Twice: with `ldr`, and with `ldar` as `rt::mmio` reads a register
+/// (stafeto#1627).
 fn window_over_a_hole_faults_only_its_process() -> Outcome {
     if skipped(
         "window_over_a_hole_faults_only_its_process",
@@ -643,28 +645,31 @@ fn window_over_a_hole_faults_only_its_process() -> Outcome {
     ) {
         return Ok(());
     }
-    let page = PAGE as u64;
-    let w = device_window(HOLE, page)?;
-    let kid = Kid::load(LEAF_QUOTA, 16, LEVEL)?;
-    let at = child::SHARED;
-    let state = sys::mem_map(&kid.process, &w, 0, page, at, Access::Read)
-        .map_err(|_| "the window did not map into the child")
-        .and_then(|()| kid.start())
-        .and_then(|()| kid.serve(Role::Load, &[at as u64], &[]))
-        .and_then(|()| kid.end());
-    kid.close()?;
-    let_run()?;
-    close(w)?;
-    match state? {
-        ProcessState::Fault { esr, far, .. } => check(
-            (esr >> 26 & 0x3F, esr & 0x3F, far) == (DATA_ABORT, EXTERNAL, at as u64),
-            "the child's fault is no external abort at the load",
-        ),
-        ProcessState::Exited { code } if code == child::NO_FAULT => {
-            Err("the child read the hole and did not fault")
-        }
-        _ => Err("the child did not end with a fault"),
+    for load in [0, child::LOAD_ACQUIRE] {
+        let page = PAGE as u64;
+        let w = device_window(HOLE, page)?;
+        let kid = Kid::load(LEAF_QUOTA, 16, LEVEL)?;
+        let at = child::SHARED;
+        let state = sys::mem_map(&kid.process, &w, 0, page, at, Access::Read)
+            .map_err(|_| "the window did not map into the child")
+            .and_then(|()| kid.start())
+            .and_then(|()| kid.serve(Role::Load, &[at as u64, load], &[]))
+            .and_then(|()| kid.end());
+        kid.close()?;
+        let_run()?;
+        close(w)?;
+        match state? {
+            ProcessState::Fault { esr, far, .. } => check(
+                (esr >> 26 & 0x3F, esr & 0x3F, far) == (DATA_ABORT, EXTERNAL, at as u64),
+                "the child's fault is no external abort at the load",
+            ),
+            ProcessState::Exited { code } if code == child::NO_FAULT => {
+                Err("the child read the hole and did not fault")
+            }
+            _ => Err("the child did not end with a fault"),
+        }?;
     }
+    Ok(())
 }
 
 /// The lines of window_over_the_console_sends_debug_write_to_the_log:

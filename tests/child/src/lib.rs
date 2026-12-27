@@ -66,6 +66,9 @@ pub const CEILING: u8 = 30;
 /// binding.
 pub const BIND: u64 = u64::from_le_bytes(*b"bind rtc");
 
+/// The second argument of Role::Load that makes it load 32 bits with `ldar`.
+pub const LOAD_ACQUIRE: u64 = 2;
+
 /// The code a role ends with when the fault it exists for did not come.
 pub const NO_FAULT: u64 = 0xFA17;
 /// The code a child ends with when its start data named no role, and
