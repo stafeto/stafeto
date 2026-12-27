@@ -69,6 +69,13 @@ break-gem-full-missed = []
 break-gem-send-ends = []
 break-gem-send-unlimited = []
 break-gem-busy-ends = []
+# Planted faults of the watch of the receiving side: it never asks the gateway; restarts for
+# silence have no least time between them; a full stack counts as a stuck ring; a silence is
+# restarted after 10 s whatever answered before.
+break-gem-rx-no-ask = []
+break-gem-rx-unlimited = []
+break-gem-rx-room = []
+break-gem-rx-fault = []
 # A probe of the stop of a driver that dies (`cargo xtask pi5 --gem-net --gem-die`): the Ethernet
 # switch thread ends the process once 1000 frames arrived.
 probe-gem-die = []
