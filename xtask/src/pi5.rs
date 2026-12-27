@@ -108,7 +108,7 @@ pub fn gem_probe_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem"], &["no-cycle"]);
-        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, &[]));
+        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, PI5_NETD));
         programs
     })
 }

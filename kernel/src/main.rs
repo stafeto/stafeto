@@ -228,7 +228,7 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
         kprintln!("usable     {:#x}..{:#x}", r.base, r.end());
     }
     let total: u64 = boot.usable.as_slice().iter().map(|r| r.size).sum();
-    report_usable(total);
+    report_usable(total, boot.info.memory.as_slice());
     // The other CPUs are up and may use the frames: the count is read in a
     // section.
     let free = {
@@ -244,17 +244,20 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
     smp::boot_report_done();
 }
 
-/// The boot's line of the usable RAM, and one for each range the board keeps back. At the end
-/// of the file for the reason `boot::reserved_and_board` is.
+/// The boot's line of the usable RAM, and one for each range the board keeps back out of its
+/// `memory`. At the end of the file for the reason `boot::reserved_and_board` is.
 #[inline(always)]
-fn report_usable(total: u64) {
+#[cfg_attr(not(feature = "rp1-usb-window"), allow(unused_variables))]
+fn report_usable(total: u64, memory: &[kboot::bootinfo::Region]) {
     kprintln!("usable     {} MiB in total", total >> 20);
     #[cfg(feature = "rp1-usb-window")]
-    for r in boot::BOARD_RANGES {
-        kprintln!(
-            "withheld   {:#x}..{:#x} (RP1 USB, firmware)",
-            r.base,
-            r.end()
-        );
+    for kept in boot::BOARD_RANGES {
+        for r in memory.iter().filter_map(|m| kboot::memmap::clip(*kept, *m)) {
+            kprintln!(
+                "withheld   {:#x}..{:#x} (RP1 USB, firmware)",
+                r.base,
+                r.end()
+            );
+        }
     }
 }
