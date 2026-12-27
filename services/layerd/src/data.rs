@@ -329,7 +329,7 @@ fn pause(ns: u64) {
         let _ = sys::yield_now();
         return;
     };
-    let Ok(timer) = sys::timer_create(&channel, 1) else {
+    let Ok(timer) = sys::timer_create(&channel, crate::worker::LEVEL) else {
         let _ = sys::yield_now();
         return;
     };

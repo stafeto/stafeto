@@ -21105,6 +21105,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/no-cycle",
     "rp1/break-ready-always",
     "rp1/break-rp1-live",
+    "rp1/probe-stay",
+    "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
     "posix-clock-service/publish-delay",
