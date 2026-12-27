@@ -3,7 +3,7 @@
 
 //! The shell's side of the service (stafeto#1620 step 4), for a record whose arguments say
 //! `shell`: the master of the screen's terminal in the terminal service, whose other side a
-//! shell opens (`/dev/pts/7`), and the focus of the input service, whose keys go to the master
+//! shell opens (`/dev/pts/8`), and the focus of the input service, whose keys go to the master
 //! as the bytes of a terminal (lib/keymap).
 //!
 //! The master is read only when nothing waits for the picture, so a program that writes to the
@@ -31,6 +31,9 @@ const TYPED: usize = 256;
 /// The most reads of the master in one step.
 const READS: usize = 16;
 
+/// The pause between two requests for a missing service.
+const RETRY_NS: u64 = 1_000_000_000;
+
 /// The events of one READ of the focus.
 const EVENTS: u32 = 64;
 
@@ -54,6 +57,8 @@ pub struct Shell {
     keys: Keymap,
     typed: [u8; TYPED],
     held: usize,
+    /// The earliest time of the next request for a missing service.
+    next: u64,
     /// The terminal has said something: the log stays off the screen from here on.
     pub spoke: bool,
 }
@@ -104,13 +109,20 @@ impl Shell {
             keys: Keymap::new(),
             typed: [0; TYPED],
             held: 0,
+            next: 0,
             spoke: false,
         }
     }
 
     /// The terminal and the keys, as far as they are there: a service that is not ready is
     /// asked again at a later step.
-    pub fn start(&mut self, channel: &Handle<Channel>) {
+    /// A service that is missing is asked for once a second. A connect to one that has not
+    /// registered yet is answered when it has, and the picture waits meanwhile.
+    pub fn start(&mut self, channel: &Handle<Channel>, now: u64) {
+        if (self.master.is_some() && self.focus.is_some()) || now < self.next {
+            return;
+        }
+        self.next = now + RETRY_NS;
         if self.tty.is_none() {
             self.tty = rt::service::connect(&self.parent, "tty").ok();
         }
@@ -123,7 +135,8 @@ impl Shell {
     }
 
     fn open(&mut self) -> Result<Master, Status> {
-        let session = self.tty.as_ref().ok_or(Status::BadSize)?;
+        // A failure on the way drops the session, and with it a master already opened.
+        let session = self.tty.take().ok_or(Status::BadSize)?;
         let mut buffer = [0; MESSAGE_MAX];
         let mut w = Writer::new();
         Open {
@@ -132,10 +145,10 @@ impl Shell {
             number: 0,
         }
         .write(&mut w)?;
-        let description = word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+        let description = word(call(&session, w.as_bytes(), None, &mut buffer)?)?;
         let mut w = Writer::new();
         proto_tty::description(Method::Lock, description, Some(0), &mut w)?;
-        word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+        word(call(&session, w.as_bytes(), None, &mut buffer)?)?;
         if !cfg!(feature = "break-screen-winsize") {
             let mut w = Writer::new();
             SetWinsize {
@@ -149,9 +162,8 @@ impl Shell {
                 },
             }
             .write(&mut w)?;
-            word(call(session, w.as_bytes(), None, &mut buffer)?)?;
+            word(call(&session, w.as_bytes(), None, &mut buffer)?)?;
         }
-        let session = self.tty.take().ok_or(Status::BadSize)?;
         Ok(Master {
             session,
             description,
@@ -186,9 +198,12 @@ impl Shell {
         if let Some(focus) = &self.focus {
             let mut w = Writer::new();
             let mut buffer = [0; MESSAGE_MAX];
-            if write_read(EVENTS, &mut w).is_ok()
-                && let Ok(reply) = sys::send(focus, w.as_bytes())
-            {
+            let sent = write_read(EVENTS, &mut w)
+                .ok()
+                .map(|()| sys::send(focus, w.as_bytes()));
+            // A send that fails: the input service is gone.
+            lost = matches!(sent, Some(Err(_)));
+            if let Some(Ok(reply)) = sent {
                 let (keys, typed, held) = (&mut self.keys, &mut self.typed, &mut self.held);
                 let flags = read_events(reply.bytes(&mut buffer), |event| {
                     if event.kind == EV_KEY
@@ -224,6 +239,7 @@ impl Shell {
         let Some(master) = &self.master else {
             return;
         };
+        let mut lost = false;
         if self.held == 0 {
             return;
         }
@@ -239,6 +255,7 @@ impl Shell {
             return;
         }
         let Ok(reply) = call(&master.session, w.as_bytes(), None, &mut buffer) else {
+            self.drop_master();
             return;
         };
         match long::Reply::read(reply) {
@@ -257,8 +274,19 @@ impl Shell {
                     let _ = call(&master.session, w.as_bytes(), None, &mut buffer);
                 }
             }
-            _ => {}
+            Ok(_) => {}
+            Err(status) => lost = gone(status),
         }
+        if lost {
+            self.drop_master();
+        }
+    }
+
+    /// The master is gone with its service or its description: `start` opens a new one, and
+    /// what was typed for the old one is dropped.
+    fn drop_master(&mut self) {
+        self.master = None;
+        self.held = 0;
     }
 
     /// Takes what the terminal has to say into `pending`, while there is room.
@@ -267,6 +295,7 @@ impl Shell {
         let Some(master) = &mut self.master else {
             return;
         };
+        let mut lost = false;
         for _ in 0..READS {
             if pending.room() < proto_tty::MAX_READ {
                 return;
@@ -295,7 +324,8 @@ impl Shell {
             }
             let mut buffer = [0; MESSAGE_MAX];
             let Ok(reply) = call(&master.session, w.as_bytes(), notify, &mut buffer) else {
-                return;
+                lost = true;
+                break;
             };
             match long::Reply::read(reply) {
                 Ok(long::Reply::Ready(bytes)) => {
@@ -309,10 +339,23 @@ impl Shell {
                 }
                 // The next round arms the read with a handle to be told by.
                 Ok(long::Reply::Wait(key)) => master.read = Some(key),
+                Err(status) => {
+                    lost = gone(status);
+                    break;
+                }
                 _ => return,
             }
         }
+        if lost {
+            self.drop_master();
+        }
     }
+}
+
+/// Whether a status says that the description is no more. IO_ERROR is the master whose other
+/// side no shell has open, which passes.
+fn gone(status: Status) -> bool {
+    status.code() == proto_tty::BAD_DESCRIPTION
 }
 
 fn push(typed: &mut [u8; TYPED], held: &mut usize, bytes: &[u8]) {

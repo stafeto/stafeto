@@ -5,12 +5,14 @@
 //! IDs carry a generation; a retired PTY stays allocated while its old slave
 //! descriptions or its controlling link remain live.
 
+/// The pseudo-terminals an ordinary open may take.
 pub const PTYS: usize = 8;
-pub const TERMINALS: usize = PTYS + 1;
-/// The terminal of the screen's shell, the last one: other opens take the lowest free, so they
-/// reach it only with every other one in use.
+/// The console, the ordinary pairs and the screen's one.
+pub const TERMINALS: usize = PTYS + 2;
+/// The terminal of the screen's shell, the last one. No ordinary open takes it: the launcher
+/// opens its other side by name as root, so its master is the screen's alone.
 pub const SCREEN_TERMINAL: usize = proto_tty::SCREEN_PTY as usize + 1;
-const _: () = assert!(SCREEN_TERMINAL == PTYS);
+const _: () = assert!(SCREEN_TERMINAL == TERMINALS - 1);
 pub const DESCRIPTIONS: usize = proto_tty::DESCRIPTIONS_MAX;
 pub const HOLDS: usize = 32;
 const ID_GENERATION_MAX: u32 = u32::MAX >> 9;
@@ -336,7 +338,7 @@ impl Endpoints {
         )
     }
     pub fn open_master(&mut self, holds: &mut Holds, flags: u32) -> Result<u32, Failure> {
-        let terminal = (1..TERMINALS).find(|&n| self.instance_free(n));
+        let terminal = (1..SCREEN_TERMINAL).find(|&n| self.instance_free(n));
         self.open_master_at(holds, flags, terminal)
     }
 
@@ -802,6 +804,11 @@ mod tests {
     fn the_screen_takes_the_last_terminal_and_holds_it_alone() {
         let mut table = Endpoints::new();
         let (mut screen, mut other) = (Holds::new(), Holds::new());
+        // Every ordinary pair is taken and the screen's terminal is still free.
+        for _ in 0..PTYS {
+            table.open_master(&mut other, 2).unwrap();
+        }
+        assert_eq!(table.open_master(&mut other, 2), Err(Failure::Limit));
         let master = table.open_screen_master(&mut screen, 2).unwrap();
         assert_eq!(
             table.resolve(&screen, master).unwrap().terminal,
@@ -809,8 +816,9 @@ mod tests {
         );
         // Another session reaches no description it does not hold.
         assert_eq!(table.resolve(&other, master), Err(Failure::BadDescription));
-        assert_eq!(table.open_screen_master(&mut other, 2), Err(Failure::Limit));
-        let first = table.open_master(&mut other, 2).unwrap();
-        assert_eq!(table.resolve(&other, first).unwrap().terminal, 1);
+        assert_eq!(
+            table.open_screen_master(&mut Holds::new(), 2),
+            Err(Failure::Limit)
+        );
     }
 }

@@ -10,7 +10,8 @@
 //! `DRAW_BYTES` bytes of the picture, then rests nine times as long as it worked
 //! (`screen::Pace`), so a program that writes without end neither keeps the service from its
 //! heartbeat nor takes more than a tenth of its CPU. The budget of the record is the bound
-//! behind that.
+//! behind that. With a shell (`shell` in the record) a notification of the terminal or of a key
+//! starts a step at once, so under a program that writes without end the budget is the bound.
 //!
 //! Without a frame buffer the service says so and stays: nothing waits for it.
 
@@ -168,7 +169,7 @@ impl Picture {
         if let Some(shell) = &mut self.shell
             && (caught_up || self.steps > CATCH_UP)
         {
-            shell.start(&self.channel);
+            shell.start(&self.channel, now());
             shell.read_keys(began);
             shell.write_typed();
             shell.read_terminal(&self.channel, self.pending);

@@ -91,7 +91,7 @@ const SCREEN_SHELL: Record = Record {
 };
 
 /// The launcher of the shell: beside the shell of the serial console it starts one on the
-/// screen's terminal (`/dev/pts/7`). One POSIX process of init's has root, so both shells are
+/// screen's terminal (`/dev/pts/8`). One POSIX process of init's has root, so both shells are
 /// its children.
 #[cfg(feature = "screen-shell")]
 const LAUNCHER: Record = Record {

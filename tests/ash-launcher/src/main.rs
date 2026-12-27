@@ -34,6 +34,7 @@ use core::ffi::{c_char, c_int};
 static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
 const SIGKILL: c_int = 9;
+const WNOHANG: c_int = 1;
 
 /// The first argument of the getty (BusyBox's own, tests/busybox).
 const GETTY: &core::ffi::CStr = c"ash-getty";
@@ -58,7 +59,7 @@ unsafe extern "C" {
 /// (stafeto#1620).
 const SCREEN: &core::ffi::CStr = c"--screen";
 /// The other side of the terminal the screen's service holds.
-const SCREEN_TTY: &core::ffi::CStr = c"/dev/pts/7";
+const SCREEN_TTY: &core::ffi::CStr = c"/dev/pts/8";
 
 /// Starts the getty on `terminal`, or on the console; its pid, or None with a line that says
 /// why.
@@ -108,18 +109,33 @@ fn launch_ash(
     let rc = script
         .filter(|_| cfg!(feature = "break-rc-every-start") || posix_crt::instance() == 0)
         .map(|script| start_script(script, key));
-    let mut on_screen = screen.then(screen_getty).flatten();
     // Without a terminal of its own the getty opens the console.
     let Some(pid) = getty(None) else {
         return 125;
     };
+    // After the console's shell, so that no way out before this leaves it running.
+    let mut on_screen = screen.then(screen_getty).flatten();
     let mut status: c_int = 0;
     // With a script the launcher has two children and takes whichever ends
     // first until the getty has: the script's status is not the shell's.
     let wanted = if rc.is_some() || screen { -1 } else { pid };
     loop {
         // SAFETY: `status` is writable and `wanted` is a child of this process or -1.
-        let ended = unsafe { waitpid(wanted, &mut status, 0) };
+        let ended = if screen && on_screen.is_none() {
+            // The start of the screen's shell failed: it is tried again a second later.
+            // SAFETY: as above; the flag asks for no wait.
+            let ended = unsafe { waitpid(wanted, &mut status, WNOHANG) };
+            if ended == 0 {
+                // SAFETY: no argument but the count of seconds.
+                unsafe { sleep(1) };
+                on_screen = screen_getty();
+                continue;
+            }
+            ended
+        } else {
+            // SAFETY: as above.
+            unsafe { waitpid(wanted, &mut status, 0) }
+        };
         if ended == pid {
             break;
         }
@@ -135,7 +151,9 @@ fn launch_ash(
         if ended < 0 {
             // SAFETY: relibc's errno of this thread.
             if unsafe { *__errno_location() } != EINTR {
-                return 125;
+                // The status of a shell that exited with 125.
+                status = 125 << 8;
+                break;
             }
         }
     }

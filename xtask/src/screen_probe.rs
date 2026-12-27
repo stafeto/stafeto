@@ -409,7 +409,7 @@ fn shell_screen_programs(screen: &'static [&'static str]) -> &'static [ImageProg
         "virtio-input",
         "virtio-input",
         crate::input_probe::INPUT_STACK_SIZE,
-        &[],
+        &["probe-crash"],
     ));
     Box::leak(list.into_boxed_slice())
 }
@@ -504,6 +504,12 @@ fn shell_on_screen(screen: &'static [&'static str], costs: bool) -> Result<(), S
         // The serial shell still answers.
         boot.run.send("echo serial-$((2+3))")?;
         boot.run.expect("serial-5", step)?;
+        // The input service ends and starts again; the screen's service takes its focus anew.
+        boot.press("f12")?;
+        boot.run.expect("the probe's F12", step)?;
+        boot.listen(Duration::from_secs(8));
+        boot.types("echo keys-$((3+4)) >/dev/console\n")?;
+        boot.run.expect("keys-7", step)?;
         if costs {
             // The image's shell has no `seq` and no `yes`: loops of built-ins print the lines.
             boot.types(

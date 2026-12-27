@@ -21,6 +21,8 @@ bench = false
 # feature step-stats), for the measurement under -icount.
 [features]
 steps = ["rt/step-stats"]
+# The F12 key ends the service, so that `cargo xtask screen-probe shell` sees its client ask anew.
+probe-crash = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }

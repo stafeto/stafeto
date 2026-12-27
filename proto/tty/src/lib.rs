@@ -168,7 +168,7 @@ pub const OWN: u64 = 1 << 63;
 pub const SCREEN: u64 = 1 << 60;
 
 /// The number under `/dev/pts` of the terminal the session of [`SCREEN`] opens.
-pub const SCREEN_PTY: u32 = 7;
+pub const SCREEN_PTY: u32 = 8;
 
 /// SET_ATTR's actions (TCSANOW, TCSADRAIN, TCSAFLUSH).
 pub const NOW: u32 = 0;
