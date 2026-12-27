@@ -844,6 +844,7 @@ dependencies = [
  "proto-process",
  "proto-wire",
  "rt",
+ "textscreen",
  "trace",
  "uart",
  "virtio-pci",

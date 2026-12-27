@@ -918,3 +918,24 @@ fn feed_stops_at_its_bound_of_cells_and_goes_on_from_there() {
     assert!(calls >= 50, "{calls} calls");
     assert_eq!(state(&s, &pieces), state(&whole, &reply));
 }
+
+#[test]
+fn what_init_tells_of_a_buffer_reads_back() {
+    use crate::handoff::{Handoff, Refusal};
+    let layout = Layout::new(1920, 1080, 7936, Format::A8b8g8r8).unwrap();
+    for told in [
+        Handoff::Buffer {
+            base: 0x3f40_0000,
+            layout,
+        },
+        Handoff::None(Refusal::Tree),
+        Handoff::None(Refusal::InDevice),
+    ] {
+        assert_eq!(Handoff::from_bytes(&told.to_bytes()), Some(told));
+    }
+    let mut bytes = Handoff::None(Refusal::Tree).to_bytes();
+    bytes[21] = 11;
+    assert_eq!(Handoff::from_bytes(&bytes), None);
+    assert_eq!(Handoff::from_bytes(&[0; 24]), None);
+    assert_eq!(Handoff::from_bytes(&[0; 23]), None);
+}

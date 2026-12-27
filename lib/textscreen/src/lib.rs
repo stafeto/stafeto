@@ -27,6 +27,7 @@
 mod cell;
 mod draw;
 pub mod font;
+pub mod handoff;
 mod parser;
 mod screen;
 
