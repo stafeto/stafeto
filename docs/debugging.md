@@ -73,10 +73,16 @@
    the panics above, as before.
 
    An SError or FIQ taken at EL0 stops the machine. The report starts with
-   the line `system error at EL0, thread 0x...`, followed by the
-   program's registers and a panic naming the entry point: this is a
-   system error (for example, an external error while the kernel writes
-   to a device), and the program is not at fault. In a build with kernel
+   the line `device windows mapped in the running process N: M; ...`, where
+   N is the number of the process in the order of creation, and up to 16
+   lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of
+   the handle each was mapped through (`handle r` or `handle rw`; a window may be mapped for less
+   than its handle allows).
+   The line `system error at EL0, thread 0x...` follows, with the
+   program's registers and a panic naming the entry point. The error is
+   asynchronous: it is a system error (for example, an external error while
+   the kernel writes to a device) or an access of this or an earlier program
+   to a register where nothing answers, so the windows are a hint. In a build with kernel
    tests, a fault that the running test does not expect likewise stops
    the machine, with a report starting with the line
    `program fault at EL0, thread 0x...`: an error in the test program is
@@ -271,8 +277,8 @@ What differs from QEMU's own emulation:
 - QEMU emulates a device register from the syndrome of the access. An
   access that has none, a load or store pair or one with writeback,
   stops QEMU with `Assertion failed: (isv)` and status 134. Device
-  registers are reached through `arch::mmio` and `rt::mmio`, one `ldr` or
-  `str` each.
+  registers are reached through `arch::mmio` (`ldr` or `str`) and
+  `rt::mmio` (`ldar` or `str`), one instruction each.
 - `ID_AA64PFR0_EL1.GIC` reads 0 though the GICv3 system registers work;
   the kernel takes the GIC's version from the device tree.
 - The processor has no AArch32 at EL0 and holds `SCTLR_EL1.ITD` and

@@ -20,7 +20,7 @@ use crate::regs::{self, Cap};
 use core::fmt;
 
 /// What the controller and the platform give the driver: the 32-bit registers
-/// of BAR 0 (each a single `ldr` or `str`, no writeback [G34]), a clock, the
+/// of BAR 0 (each a single `ldar` or `str`, no writeback [G34]), a clock, the
 /// barriers that order stores to the queues against a doorbell write and a
 /// load of a completion against the phase read before it, and the console.
 pub trait Platform {

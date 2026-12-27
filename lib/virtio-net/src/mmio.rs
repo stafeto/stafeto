@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Access to the registers of a device: each access is one `ldr` or `str` of
+//! Access to the registers of a device: each access is one `ldar` or `str` of
 //! the register's width with the address in a register, no writeback and no
 //! pair, which a hypervisor emulates from the syndrome of the fault. Under
 //! QEMU's HVF any other form of access to an emulated device stops QEMU
-//! whole, and `read_volatile` does not promise the form. The host's tests
-//! build the volatile accesses of core in their place.
+//! whole, and `read_volatile` does not promise the form. The read has acquire
+//! semantics, so that a register where nothing answers may end this program
+//! alone (rt::mmio, stafeto#1627). The host's tests build the volatile
+//! accesses of core in their place.
 
 /// Reads the 32-bit register at `addr`.
 ///
@@ -22,7 +24,7 @@ pub unsafe fn read32(addr: usize) -> u32 {
         // SAFETY: the caller's promise.
         unsafe {
             core::arch::asm!(
-                "ldr {v:w}, [{a}]",
+                "ldar {v:w}, [{a}]",
                 a = in(reg) addr,
                 v = out(reg) value,
                 options(nostack, preserves_flags)
