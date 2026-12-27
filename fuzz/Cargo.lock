@@ -466,6 +466,7 @@ dependencies = [
  "rawframe",
  "relibc-dns",
  "sd-window",
+ "sdhci",
  "smoltcp 0.14.0",
  "tpm-wire",
  "virtio-net",
@@ -713,6 +714,15 @@ name = "sd-window"
 version = "0.1.0"
 dependencies = [
  "gpt",
+]
+
+[[package]]
+name = "sdhci"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+ "rt",
+ "sd-window",
 ]
 
 [[package]]

@@ -5134,6 +5134,7 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
             "dynlink_elf",
             "fdt_tree",
             "sd_window",
+            "sd_card",
         ],
     ),
     ("vpn", &["vpn_userdata"]),
@@ -5154,6 +5155,7 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
         "sd_window" => 4 << 10,
+        "sd_card" => 1024,
         "vpn_userdata" => 17 << 10,
         "gdb_session" => 16 << 10,
         _ => return None,
@@ -5173,6 +5175,7 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
     ("break-gdb-page", "gdb_session"),
     ("break-sd-window", "sd_window"),
+    ("break-sd-card-pointer", "sd_card"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its

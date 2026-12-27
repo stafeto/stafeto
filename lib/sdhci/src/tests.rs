@@ -83,17 +83,14 @@ fn extent(sd: &mut Driver<'_>, m: &Model) -> Extent {
             self.1
         }
         fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError> {
-            for (i, block) in out.chunks_exact_mut(SECTOR).enumerate() {
-                block.copy_from_slice(&self.0.block(sector as u32 + i as u32));
+            for (i, block) in out.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
+                *block = self.0.block(sector as u32 + i as u32);
             }
             Ok(())
         }
         fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
-            for (i, block) in data.chunks_exact(SECTOR).enumerate() {
-                self.0.put_block(
-                    sector as u32 + i as u32,
-                    block.try_into().expect("a sector"),
-                );
+            for (i, block) in data.as_chunks::<SECTOR>().0.iter().enumerate() {
+                self.0.put_block(sector as u32 + i as u32, *block);
             }
             Ok(())
         }
@@ -619,6 +616,11 @@ fn a_card_pulled_out_takes_no_more_requests() {
         Failure::CardGone,
         "a removal was forgotten"
     );
+    // With no request at all: the next step says so.
+    let m = Model::new(Setup::default());
+    let mut sd = up(&m);
+    m.pull_card();
+    assert_eq!(sd.poll(), Event::Failed(Failure::CardGone));
     // In the middle of one.
     let m = Model::new(Setup::default());
     let (mut sd, e) = ready(&m);

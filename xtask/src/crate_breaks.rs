@@ -443,6 +443,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: a third start was made",
     ),
     (
+        "sdhci/break-trusted-pointer",
+        "tests::an_extension_page_that_lies_names_no_function",
+        "index out of bounds: the len is 512 but the index is 1048",
+    ),
+    (
         "sdhci/break-wait-forever",
         "tests::a_card_that_stays_busy_costs_ten_seconds_at_most",
         "the driver never stops waiting",

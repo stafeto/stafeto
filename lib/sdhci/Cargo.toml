@@ -47,6 +47,8 @@ break-removal-ignored = []
 break-no-stop = []
 # The card is started again any number of times.
 break-start-forever = []
+# A pointer of the card's extension page is followed without a bound.
+break-trusted-pointer = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

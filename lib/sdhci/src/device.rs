@@ -572,6 +572,16 @@ impl<P: Platform> Sd<P> {
                 Event::Working
             }
             Mode::Down => Event::Idle,
+            // Between requests the status is read so that no interrupt stays up, and a card
+            // that was pulled out is told at once.
+            Mode::Running if matches!(self.op, Op::None) => {
+                self.take_status();
+                if !self.removed {
+                    return Event::Idle;
+                }
+                self.fail(Failure::CardGone);
+                self.ending.take().map_or(Event::Idle, Event::Failed)
+            }
             Mode::Starting | Mode::Running => match self.advance() {
                 None => Event::Idle,
                 Some(result) => {
@@ -1216,6 +1226,7 @@ impl<P: Platform> Sd<P> {
                     self.restart();
                 }
             }
+            (_, Err(Fault::ClockStuck)) => self.fail(Failure::ClockStuck),
             (_, Err(fault)) => self.recover(fault),
             _ => self.finish(Outcome::Io),
         }
@@ -1363,6 +1374,10 @@ impl<P: Platform> Sd<P> {
 
     /// The operation in progress: None while it waits.
     fn advance(&mut self) -> Option<Result<[u32; 4], Fault>> {
+        // A command takes the status itself; a wait of another kind only clears it.
+        if !matches!(self.op, Op::Cmd(_)) {
+            self.take_status();
+        }
         let result = match self.op {
             Op::None => return None,
             Op::Sleep { until } => {

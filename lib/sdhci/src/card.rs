@@ -87,11 +87,16 @@ pub const CACHE_ENABLE: u32 = 260;
 /// (5.7.3): the function number and the start address. None when the page names no such
 /// function or names it in a way that does not hold together.
 pub fn find_function(page: &[u8; 512], code: u16) -> Option<(u32, u32)> {
-    let le16 = |at: usize| Some(u16::from_le_bytes([*page.get(at)?, *page.get(at + 1)?]));
+    let le16 = |at: usize| {
+        if cfg!(feature = "break-trusted-pointer") {
+            return Some(u16::from_le_bytes([page[at], page[at + 1]]));
+        }
+        Some(u16::from_le_bytes([*page.get(at)?, *page.get(at + 1)?]))
+    };
     let count = page[4].min(15);
     let mut at = 16;
     for _ in 0..count {
-        let next = usize::from(le16(at + 0x28)?) & 0x3FF;
+        let next = usize::from(le16(at + 0x28)?);
         if le16(at)? == code {
             if *page.get(at + 0x2A)? == 0 {
                 return None;
