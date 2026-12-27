@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! What the SD card service decides apart from the controller and the calls: tested on the host.
+//! What the SD card service decides apart from the calls of the system: tested on the host, over
+//! the model of the controller and the card.
 //! The driver of the card runs one request at a time, while the protocol of the disk takes one
 //! in each cell and a flush, so the requests wait in a queue in the order they came.
 
 #![cfg_attr(not(test), no_std)]
+
+#[cfg(test)]
+mod cut;
+
+use sd_window::Extent;
+use sdhci::{Platform, Sd};
 
 /// Where the physical addresses of the DMA objects end in the own arguments (two words); the
 /// record's own bytes, the type GUID of the partition, follow.
@@ -56,7 +63,12 @@ impl Queue {
         if self.len == PLACES {
             return false;
         }
-        self.items[(self.head + self.len) % PLACES] = Some(request);
+        if cfg!(feature = "break-sd-blk-flush-first") && request.kind == Kind::Flush {
+            self.head = (self.head + PLACES - 1) % PLACES;
+            self.items[self.head] = Some(request);
+        } else {
+            self.items[(self.head + self.len) % PLACES] = Some(request);
+        }
         self.len += 1;
         true
     }
@@ -70,6 +82,41 @@ impl Queue {
         self.head = (self.head + 1) % PLACES;
         self.len -= 1;
         Some(item)
+    }
+}
+
+/// What became of a request handed to the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// With the driver: its completion comes from `Sd::poll`.
+    Taken,
+    /// Answered at once, well or with IO.
+    Answered(bool),
+}
+
+/// Hands `request` to a driver that is free. The cell of the request is its place. Its sectors
+/// go through the window of the partition, the only source of block addresses.
+pub fn send<P: Platform>(sd: &mut Sd<P>, window: &Extent, request: Pending) -> Sent {
+    let cell = request.place as u8;
+    let taken = match request.kind {
+        Kind::Read => window
+            .place_read(request.sector, request.count)
+            .is_some_and(|b| sd.read(cell, b).is_ok()),
+        Kind::Write => {
+            let shift = u64::from(cfg!(feature = "break-sd-blk-write-offset"));
+            window
+                .place_write(request.sector.saturating_sub(shift), request.count)
+                .is_some_and(|b| sd.write(cell, b).is_ok())
+        }
+        Kind::Flush if cfg!(feature = "break-sd-blk-flush-unasked") => {
+            return Sent::Answered(true);
+        }
+        Kind::Flush => sd.flush().is_ok(),
+    };
+    if taken {
+        Sent::Taken
+    } else {
+        Sent::Answered(false)
     }
 }
 

@@ -2311,6 +2311,7 @@ name = "sd-blk"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "datafs",
  "gpt",
  "proto-blk",
  "proto-init",
