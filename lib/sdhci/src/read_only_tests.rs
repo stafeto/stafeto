@@ -134,3 +134,29 @@ fn a_silent_status_after_the_fast_clock_is_asked_again_and_the_start_still_fails
         }
     }
 }
+
+/// The steps of the experiment tell whether the reset bits are clear after them.
+#[cfg(feature = "diagnose")]
+#[test]
+fn a_step_on_stuck_lines_says_whether_the_reset_bits_clear() {
+    let m = Model::new(Setup::default());
+    m.faults(|f| f.reset_stuck = true);
+    let config = Config {
+        irq: true,
+        power_when_off: false,
+    };
+    let mut d = Sd::new(&m, config, m.table(), m.cells());
+    // A reset written first leaves the bits that step 0 only waits for.
+    for step in [1, 0, 2, 3] {
+        assert!(!d.unstick(step), "step {step}");
+    }
+    m.faults(|f| f.reset_stuck = false);
+    for step in 0..4 {
+        assert!(d.unstick(step), "step {step}: {:?}", m.log_lines());
+    }
+    assert!(
+        m.log_lines()
+            .iter()
+            .any(|l| l.starts_with("sd-diag: step 3: CLOCK "))
+    );
+}

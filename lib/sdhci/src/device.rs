@@ -867,9 +867,14 @@ impl<P: Platform> Sd<P> {
     /// one bit at a time. The card may still be looking for the data, be sending them or have sent
     /// them all. Nothing is waited for. The driver is to be dropped after this.
     #[cfg(feature = "diagnose")]
-    pub fn abandon_read(&mut self, blocks: ReadBlocks, delay_ns: u64) -> bool {
+    pub fn abandon_read(
+        &mut self,
+        blocks: ReadBlocks,
+        delay_ns: u64,
+        keep_clock: bool,
+    ) -> Option<bool> {
         if self.read(0, blocks).is_err() {
-            return false;
+            return None;
         }
         for _ in 0..1000 {
             self.poll();
@@ -879,16 +884,97 @@ impl<P: Platform> Sd<P> {
         }
         let until = self.p.now_ns() + delay_ns;
         while self.p.now_ns() < until {}
+        let clock = if keep_clock { self.clock } else { 0 };
         for bit in [RESET_CMD, RESET_DAT] {
-            self.p.write32(CLOCK, bit);
+            self.p.write32(CLOCK, clock | bit);
             let deadline = self.p.now_ns() + RESET_NS;
             while self.p.read32(CLOCK) & bit != 0 {
                 if self.p.now_ns() > deadline {
-                    return false;
+                    return Some(false);
                 }
             }
         }
-        true
+        if keep_clock {
+            self.p.write32(CLOCK, self.clock & !CLK_SD);
+        }
+        Some(true)
+    }
+
+    /// One step of what may free a controller whose line reset does not end, for the experiment
+    /// (stafeto#1747): 0 waits up to 1 s; 1 resets the lines with the clock off, as a stop does; 2
+    /// resets them with the clock running; 3 resets the whole controller and puts the power, the
+    /// signalling and the clock back. Tells what the registers hold after it and whether the reset
+    /// bits are clear.
+    #[cfg(feature = "diagnose")]
+    pub fn unstick(&mut self, step: u8) -> bool {
+        let began = self.p.now_ns();
+        let lines = RESET_CMD | RESET_DAT;
+        match step {
+            0 => self.spin_reset_clear(SEC),
+            1 => {
+                self.p.write32(CLOCK, lines);
+                self.spin_reset_clear(RESET_NS);
+            }
+            2 => {
+                self.restart_clock(self.clock);
+                self.p.write32(CLOCK, self.clock | lines);
+                self.spin_reset_clear(RESET_NS);
+            }
+            _ => {
+                let host = self.p.read32(HOST);
+                let host2 = self.p.read32(HOST2);
+                self.p.write32(CLOCK, RESET_ALL);
+                self.spin_reset_clear(SEC);
+                self.p
+                    .write32(HOST, (host & !0xF00) | HC_VOLTS_33 | HC_POWER);
+                self.spin_for(POWER_NS);
+                self.p.write32(HOST2, host2);
+                self.restart_clock(self.clock);
+            }
+        }
+        let clock = self.p.read32(CLOCK);
+        let clear = clock & RESETS == 0;
+        self.p.log(format_args!(
+            "sd-diag: step {step}: CLOCK {clock:#010x} PRESENT {:#010x} HOST {:#010x} after {} ms, reset bits {}",
+            self.p.read32(PRESENT),
+            self.p.read32(HOST),
+            (self.p.now_ns() - began) / MS,
+            if clear { "clear" } else { "set" },
+        ));
+        clear
+    }
+
+    #[cfg(feature = "diagnose")]
+    fn spin_for(&self, ns: u64) {
+        let until = self.p.now_ns() + ns;
+        while self.p.now_ns() < until {
+            self.p.idle(Wake {
+                at: until,
+                irq: false,
+            });
+        }
+    }
+
+    #[cfg(feature = "diagnose")]
+    fn spin_reset_clear(&self, ns: u64) {
+        let until = self.p.now_ns() + ns;
+        while self.p.read32(CLOCK) & RESETS != 0 && self.p.now_ns() < until {
+            self.p.idle(Wake {
+                at: self.p.now_ns() + MS,
+                irq: false,
+            });
+        }
+    }
+
+    /// The divisor of `clock` with the internal clock and then the card's clock on.
+    #[cfg(feature = "diagnose")]
+    fn restart_clock(&mut self, clock: u32) {
+        let clock = (clock & !(CLK_SD | RESETS)) | CLK_INTERNAL;
+        self.p.write32(CLOCK, clock);
+        let until = self.p.now_ns() + CLOCK_NS;
+        while self.p.read32(CLOCK) & CLK_STABLE == 0 && self.p.now_ns() < until {}
+        self.p.write32(CLOCK, clock | CLK_SD);
+        self.spin_for(CARD_CLOCK_NS);
     }
 
     #[cfg(feature = "diagnose")]
@@ -916,6 +1002,14 @@ impl<P: Platform> Sd<P> {
             self.p.read32(COMMAND),
             self.p.read32(RESPONSE),
         ));
+        if matches!(fault, Fault::Timeout) {
+            self.p.log(format_args!(
+                "sd-diag: data: BLOCK {:#010x} ADMA_ERROR {:#010x} ADMA {:#010x}",
+                self.p.read32(BLOCK),
+                self.p.read32(ADMA_ERROR),
+                self.p.read32(ADMA),
+            ));
+        }
     }
 
     #[cfg(feature = "diagnose")]

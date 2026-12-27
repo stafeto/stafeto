@@ -1021,6 +1021,8 @@ impl State {
                 v
             }
             HOST => self.host,
+            ADMA_ERROR => 0,
+            ADMA => self.adma as u32,
             CLOCK => {
                 let mut v = self.clock & !CLK_STABLE;
                 if v & CLK_INTERNAL != 0 && !self.faults.clock_stuck {

@@ -203,6 +203,16 @@ impl Platform for Hw<'_> {
 
 /// Runs the driver to `Up`, with a heartbeat to init on the way.
 fn bring_up(sd: &mut Sd<Hw<'_>>, parent: &Handle<Channel>, sleeper: &Sleeper) -> bool {
+    start_to_up(sd, parent, sleeper, true)
+}
+
+/// `bring_up` that ends the service on a stuck controller or leaves that to the caller.
+fn start_to_up(
+    sd: &mut Sd<Hw<'_>>,
+    parent: &Handle<Channel>,
+    sleeper: &Sleeper,
+    exit: bool,
+) -> bool {
     let mut beat = now_ns();
     loop {
         let now = now_ns();
@@ -213,7 +223,9 @@ fn bring_up(sd: &mut Sd<Hw<'_>>, parent: &Handle<Channel>, sleeper: &Sleeper) ->
         match sd.poll() {
             Event::Up => return true,
             Event::Failed(_) => {
-                exit_if_stuck(sd);
+                if exit {
+                    exit_if_stuck(sd);
+                }
                 return false;
             }
             Event::Idle => sleeper.sleep_until(sd.wake().at.min(now + START_TICK_NS)),
@@ -993,64 +1005,60 @@ fn long_answer(r: &mut Request<'_>, reply: long::Reply<'_>) -> Answer {
     }
 }
 
-/// The experiment on the restart failure (stafeto#1616): starts of the card in turns of two
-/// variants, each after a read abandoned as a stop of init leaves it. `F` is the driver as it is;
-/// `N` is the control, without the pause after the card's clock is enabled. Within one cycle the
-/// read is stopped after the same delay, and the same pause of 100 ms follows the stop or none; 16
-/// cycles take each pair. A start with no read abandoned before it (the first, and the one after a
-/// failure) is counted apart.
+/// The experiment on the stuck controller (stafeto#1747): every start follows a read abandoned
+/// by one of two stops, in turns. `Z` is the stop as init and the driver make it now; `K` keeps the
+/// card's clock until both line resets have ended. A start that finds the lines stuck tries four
+/// steps that may free the controller, each followed by a trial start, and the experiment ends when
+/// none does. A start with no read abandoned before it (the first) is counted apart.
 #[cfg(feature = "starts")]
 mod starts {
     use super::*;
 
     /// One cell of the driver, so that the abandoned read is a transfer of several blocks.
     const CELL_SECTORS: u32 = proto_blk::CELL_BYTES / SECTOR as u32;
-    /// QEMU's card starts slowly: its probe runs a few of each.
+    /// QEMU's card starts slowly: its probe runs a few of each. On the board the time ends the
+    /// experiment.
     const CYCLES: u32 = if cfg!(feature = "starts-short") {
         20
     } else {
-        300
+        u32::MAX
     };
-    const NAMES: [&str; 2] = ["F", "N"];
+    /// A count of cycles between two reports.
+    const REPORT: u32 = if cfg!(feature = "starts-short") {
+        5
+    } else {
+        500
+    };
+    const NAMES: [&str; 2] = ["Z", "K"];
     /// From the command of the abandoned read to the stop.
     const DELAYS_US: [u64; 8] = [0, 20, 100, 200, 400, 700, 1000, 1500];
-    /// What init waits before it starts a driver again, with the card's clock off.
-    const RESTART_NS: u64 = 100_000_000;
     /// The starts end here at the latest, so that the last counts come before the limit of the
-    /// board's image.
-    const BUDGET_NS: u64 = 900_000_000_000;
+    /// board's image of an hour.
+    const BUDGET_NS: u64 = 3_300_000_000_000;
+    /// The steps of `Sd::unstick`.
+    const STEPS: u8 = 4;
 
-    /// The starts of one variant.
+    /// The starts after one kind of stop.
     #[derive(Clone, Copy)]
     struct Counts {
         done: u32,
         failed: u32,
+        /// The starts that found the lines stuck, and the stops after which a reset bit stayed.
+        stuck: u32,
+        stop_unreset: u32,
         apart: u32,
         apart_failed: u32,
-        /// The least and the most of the time from CLK_SD to CMD13 and of the reads until
-        /// CLK_STABLE, over the starts that succeeded.
-        gap_ns: (u64, u64),
-        stable: (u32, u32),
     }
 
     impl Counts {
         const NONE: Counts = Counts {
             done: 0,
             failed: 0,
+            stuck: 0,
+            stop_unreset: 0,
             apart: 0,
             apart_failed: 0,
-            gap_ns: (u64::MAX, 0),
-            stable: (u32::MAX, 0),
         };
-    }
-
-    /// Sleeps `ns`, with the heartbeat that is due.
-    fn wait(parent: &Handle<Channel>, sleeper: &Sleeper, beat: &mut u64, ns: u64) {
-        let until = now_ns() + ns;
-        while now_ns() < until {
-            sleeper.sleep_until(until.min(now_ns() + START_TICK_NS));
-            beat_when_due(parent, beat);
-        }
     }
 
     fn beat_when_due(parent: &Handle<Channel>, beat: &mut u64) {
@@ -1064,52 +1072,71 @@ mod starts {
         let began = now_ns();
         let mut counts = [Counts::NONE; 2];
         let mut last: Option<Sd<Hw<'a>>> = None;
-        // `bring_up` beats only inside one long start: the loop beats between them.
+        // A start beats only inside itself when it is long: the loop beats between them.
         let mut beat = began;
         'all: for cycle in 0..CYCLES {
             let delay = DELAYS_US[cycle as usize % DELAYS_US.len()];
-            let paused = (cycle as usize / DELAYS_US.len()) % 2 == 1;
-            for variant in 0..NAMES.len() {
+            for kind in 0..NAMES.len() {
                 if now_ns() - began > BUDGET_NS {
                     break 'all;
                 }
                 beat_when_due(parent, &mut beat);
-                let mut sd = new();
-                sd.set_experiment(variant == 1);
-                let mut abandoned = false;
+                // The stop of this turn ends the read of the driver that started before it.
+                let mut stopped = None;
                 if let Some(mut before) = last.take() {
                     let sectors = before.info().map_or(0, |i| i.sectors);
-                    abandoned = Extent::whole_for_reading(sectors)
+                    stopped = Extent::whole_for_reading(sectors)
                         .place_read(0, CELL_SECTORS)
-                        .is_some_and(|b| before.abandon_read(b, delay * 1_000));
-                    if abandoned && paused {
-                        wait(parent, sleeper, &mut beat, RESTART_NS);
-                    }
+                        .and_then(|b| before.abandon_read(b, delay * 1_000, kind == 1));
                 }
-                let up = bring_up(&mut sd, parent, sleeper);
-                let c = &mut counts[variant];
-                if abandoned {
+                let mut sd = new();
+                sd.set_experiment(false);
+                let up = start_to_up(&mut sd, parent, sleeper, false);
+                let stuck = sd.failure() == Some(Failure::ResetStuck);
+                let c = &mut counts[kind];
+                if let Some(reset) = stopped {
                     c.done += 1;
                     c.failed += u32::from(!up);
+                    c.stuck += u32::from(stuck);
+                    c.stop_unreset += u32::from(!reset);
                 } else {
                     c.apart += 1;
                     c.apart_failed += u32::from(!up);
                 }
                 if up {
-                    let (gap, reads) = sd.start_timing();
-                    c.gap_ns = (c.gap_ns.0.min(gap), c.gap_ns.1.max(gap));
-                    c.stable = (c.stable.0.min(reads), c.stable.1.max(reads));
                     last = Some(sd);
-                } else {
+                    continue;
+                }
+                rt::println!(
+                    "sd-diag: a start failed: stop {}, cycle {cycle}, after {delay} us, reset after the stop {stopped:?}, stuck {stuck}",
+                    NAMES[kind]
+                );
+                if !stuck {
+                    continue;
+                }
+                for step in 0..STEPS {
+                    beat_when_due(parent, &mut beat);
+                    let clear = sd.unstick(step);
+                    let mut trial = new();
+                    trial.set_experiment(false);
+                    let up = start_to_up(&mut trial, parent, sleeper, false);
                     rt::println!(
-                        "sd-diag: a start failed: variant {}, cycle {cycle}, read abandoned {abandoned} after {delay} us, paused {}",
-                        NAMES[variant],
-                        abandoned && paused
+                        "sd-diag: stuck: after step {step}, reset bits clear {clear}, the trial start is {}",
+                        if up { "up" } else { "failed" }
                     );
-                    last = None;
+                    if up {
+                        last = Some(trial);
+                        break;
+                    }
+                    if step + 1 == STEPS {
+                        rt::println!(
+                            "sd-diag: stuck: no step frees the controller, the starts end"
+                        );
+                        break 'all;
+                    }
                 }
             }
-            if (cycle + 1).is_multiple_of(CYCLES / 4) {
+            if (cycle + 1).is_multiple_of(REPORT) {
                 tell(&counts, "so far");
             }
         }
@@ -1119,18 +1146,16 @@ mod starts {
     fn tell(counts: &[Counts; 2], what: &str) {
         for (name, c) in NAMES.iter().zip(counts) {
             rt::println!(
-                "sd-diag: starts {what}: variant {name}: {} failed of {}",
+                "sd-diag: starts {what}: stop {name}: {} failed of {}, {} stuck, {} stops with a reset bit left",
                 c.failed,
-                c.done
+                c.done,
+                c.stuck,
+                c.stop_unreset
             );
             rt::println!(
-                "sd-diag: starts {what}: variant {name}: apart {} failed of {}; CLK_SD to CMD13 {} to {} ns, CLK_STABLE reads {} to {}",
+                "sd-diag: starts {what}: stop {name}: apart {} failed of {}",
                 c.apart_failed,
-                c.apart,
-                c.gap_ns.0,
-                c.gap_ns.1,
-                c.stable.0,
-                c.stable.1
+                c.apart
             );
         }
         rt::println!("sd-diag: starts {what}: end");
