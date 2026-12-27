@@ -705,6 +705,7 @@ impl Init {
             return false;
         }
         if feeds == feed::STUCK_FEEDS
+            && self.stopping.is_none()
             && let (Some(job), Some((_, state))) = (self.jobs.current(), look)
         {
             println!(
@@ -763,8 +764,21 @@ impl Init {
             });
         }
         if self.worker_stuck() {
-            self.next_feed(now() + feed::INTERVAL_NS);
-            return;
+            // A stop of the system ends the way it was asked: the main loop goes on, so it
+            // feeds, and once the time of the whole stop is over it ends the stop itself.
+            let stop = self
+                .stopping
+                .filter(|_| !cfg!(feature = "break-wdog-stop-withhold"));
+            match stop {
+                None => {
+                    self.next_feed(now() + feed::INTERVAL_NS);
+                    return;
+                }
+                Some(stopping) if shutdown::overall_over(now(), stopping.began) => {
+                    self.stop_without_worker(stopping);
+                }
+                Some(_) => {}
+            }
         }
         self.arm_watchdog();
     }
@@ -1399,6 +1413,20 @@ impl Init {
         };
         println!("init: {} {what}", table::table()[place].name);
         self.settle(place, Some(instance), None, Work::Kill);
+    }
+
+    /// The time of the whole stop is over and the worker is stuck in its job: the stop ends
+    /// without it. What it had still to kill runs until the machine goes, as it would at a
+    /// reset.
+    fn stop_without_worker(&self, stopping: Stop) -> ! {
+        if let Some(job) = self.jobs.current() {
+            println!(
+                "init: the worker has not run in its job ({:?} of {}): the stop ends without it",
+                job.work,
+                table::table()[job.record].name
+            );
+        }
+        self.finish(stopping)
     }
 
     /// Every record stopped and the worker is done: init says how long it

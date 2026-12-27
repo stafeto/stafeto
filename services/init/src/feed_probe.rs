@@ -6,14 +6,40 @@
 //! `wdog-starve-worker`) and the job the probes of the worker's watch give the
 //! worker (`wdog-worker-job`). No image that ships has them.
 
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
 use rt::handle::{Process, Resource};
-use rt::{Handle, Stack, println, sys, time};
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
+use rt::{Handle, Stack};
+use rt::{println, sys, time};
 
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
 const STACK_SIZE: usize = 8 * 1024;
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
 /// A message buffer above those of the main thread and the worker.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 const S: u64 = 1_000_000_000;
 
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
 static STACK: Stack<STACK_SIZE> = Stack::new();
 
 /// The job of the worker has begun: the load of `wdog-starve-worker` begins.
@@ -52,6 +78,11 @@ pub fn worker_job() {
     println!("init: the probe's job ends");
 }
 
+#[cfg(any(
+    feature = "wdog-load",
+    feature = "break-wdog-feed-thread",
+    feature = "wdog-starve-worker"
+))]
 /// Starts the thread of this build's probe at `level`, with the raw handle of
 /// the resource: a process's handles are its threads' alike.
 pub fn start(own: &Handle<Process>, resource: &Handle<Resource>) {
@@ -76,6 +107,10 @@ pub fn start(own: &Handle<Process>, resource: &Handle<Resource>) {
     sys::thread_start(&thread).expect("the thread of the probe starts");
 }
 
+#[cfg(all(
+    any(feature = "wdog-load", feature = "break-wdog-feed-thread"),
+    not(feature = "wdog-starve-worker")
+))]
 extern "C" fn run(resource: u64) -> ! {
     let ns = || time::ticks_to_ns(time::now());
     if cfg!(feature = "wdog-load") {
@@ -85,21 +120,6 @@ extern "C" fn run(resource: u64) -> ! {
             core::hint::spin_loop();
         }
         println!("init: the load of the probe ends");
-        sys::thread_exit()
-    }
-    #[cfg(feature = "wdog-starve-worker")]
-    {
-        let channel = sys::channel_create(1).expect("a channel of the probe");
-        let timer = sys::timer_create(&channel, 57).expect("a timer of the probe");
-        while !JOB_BEGUN.load(core::sync::atomic::Ordering::Acquire) {
-            let _ = sys::timer_set(&timer, ns() + S / 10);
-            let _ = sys::receive(&channel);
-        }
-        println!("init: the load over the worker begins");
-        let until = ns() + JOB_NS;
-        while ns() < until {
-            core::hint::spin_loop();
-        }
         sys::thread_exit()
     }
     // The planted fault: the feed comes from a thread that answers for no
@@ -112,4 +132,23 @@ extern "C" fn run(resource: u64) -> ! {
         let _ = sys::timer_set(&timer, ns() + init::feed::INTERVAL_NS);
         let _ = sys::receive(&channel);
     }
+}
+
+/// The load of `wdog-starve-worker`: once the worker's job has begun, this thread, above the
+/// worker, takes the CPU for as long as the job lasts.
+#[cfg(feature = "wdog-starve-worker")]
+extern "C" fn run(_: u64) -> ! {
+    let ns = || time::ticks_to_ns(time::now());
+    let channel = sys::channel_create(1).expect("a channel of the probe");
+    let timer = sys::timer_create(&channel, 57).expect("a timer of the probe");
+    while !JOB_BEGUN.load(core::sync::atomic::Ordering::Acquire) {
+        let _ = sys::timer_set(&timer, ns() + S / 10);
+        let _ = sys::receive(&channel);
+    }
+    println!("init: the load over the worker begins");
+    let until = ns() + JOB_NS;
+    while ns() < until {
+        core::hint::spin_loop();
+    }
+    sys::thread_exit()
 }

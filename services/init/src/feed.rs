@@ -52,7 +52,7 @@ pub fn until_stored<T>(mut call: impl FnMut() -> Result<T, Error>) -> Result<T, 
 /// before init withholds the feed (stafeto#1537): four intervals of waiting with no progress.
 pub const STUCK_FEEDS: u32 = 5;
 
-/// What the main loop sees of a job the worker has begun, at one feed.
+/// What the main loop sees of a job of the worker that is not done, at one feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     /// The number of the job among those given: two jobs are never one.
@@ -82,7 +82,7 @@ impl WorkerWatch {
         }
     }
 
-    /// Takes the look of one feed (None with no begun job) and returns the feeds in a row that
+    /// Takes the look of one feed (None with no job) and returns the feeds in a row that
     /// found the worker stuck so: from `STUCK_FEEDS` on the feed is withheld.
     pub fn look(&mut self, look: Option<Look>) -> u32 {
         let Some(look) = look.filter(|l| l.waits || cfg!(feature = "break-wdog-worker-state"))

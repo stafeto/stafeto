@@ -370,10 +370,11 @@ impl Worker {
         sys::notify(&self.wake, 1)
     }
 
-    /// The job the worker has begun and not done, as it is now: what the watch of the main loop
-    /// reads at each feed (init::feed::WorkerWatch).
+    /// The job given to the worker and not done, as the worker is now: what the watch of the
+    /// main loop reads at each feed (init::feed::WorkerWatch). A job the worker never took, its
+    /// wake lost, counts as well; a worker that was woken and is starved is ready to run.
     pub fn look(&self) -> Option<(init::feed::Look, ThreadState)> {
-        if CELL.state.load(Ordering::Acquire) != GIVEN || !self.begun() {
+        if CELL.state.load(Ordering::Acquire) != GIVEN {
             return None;
         }
         let state = sys::thread_info(&self.thread).ok()?.state;
@@ -443,10 +444,12 @@ extern "C" fn work(_: u64) -> ! {
                 None
             }
             Order::ShowLog => {
+                // The probes of the worker's watch give their job under this order.
                 #[cfg(feature = "wdog-worker-job")]
                 crate::feed_probe::worker_job();
-                #[cfg(not(feature = "wdog-worker-job"))]
-                show_log();
+                if !cfg!(feature = "wdog-worker-job") {
+                    show_log();
+                }
                 None
             }
             #[cfg(feature = "vpn-boot-data")]

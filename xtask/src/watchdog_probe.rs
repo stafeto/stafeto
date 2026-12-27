@@ -319,13 +319,56 @@ fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
     cmd.args(["-smp", "1"]);
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let driven = run
-        .expect_line("the end of the job", |l| l.contains(JOB_ENDS), WITHIN)
-        .map(drop);
+    let driven = (|| {
+        // A starved control that starved nobody would pass as well.
+        if features.contains(&"wdog-starve-worker") {
+            run.expect_line(
+                "the load over the worker",
+                |l| l.contains("init: the load over the worker begins"),
+                WITHIN,
+            )?;
+        }
+        run.expect_line("the end of the job", |l| l.contains(JOB_ENDS), WITHIN)?;
+        Ok::<(), String>(())
+    })();
     let outcome = run.stop();
     quiet_of_the_watchdog(&outcome.lines)?;
     driven?;
     println!("watchdog: no reset over a worker that goes on ({features:?})");
+    Ok(())
+}
+
+/// The line of init when it ends a stop without its stuck worker.
+const STOPS_WITHOUT: &str = "the stop ends without it";
+
+/// A stop of the system with a worker blocked for ever: init feeds while it stops, and after the
+/// time of the whole stop it powers off as it was asked.
+fn stop_over_hung_worker(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&POWER_BUTTON_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-stop-worker.img", programs, TEST_PROFILE)?;
+    let scratch = gpu_probe::Scratch::new()?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-display", "none", "-serial", "stdio", "-monitor"]);
+    cmd.arg(format!(
+        "unix:{},server=on,wait=off",
+        scratch.socket().display()
+    ));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        let mut monitor = monitor::Monitor::connect(&scratch.socket(), Duration::from_secs(20))?;
+        run.expect_line(NO_FIRING_OVER_WORKER, |l| l.contains(NOT_FED), WITHIN)?;
+        monitor.command("system_powerdown", Duration::from_secs(10))?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.exit_within(WITHIN);
+    quiet_of_the_watchdog(&outcome.lines)?;
+    qemu::expect_system_off(&outcome)?;
+    driven?;
+    if !outcome.lines.iter().any(|l| l.contains(STOPS_WITHOUT)) {
+        return Err("the stop ended without the line over the stuck worker".into());
+    }
+    println!("watchdog: a stop with a stuck worker powers off as asked");
     Ok(())
 }
 
@@ -515,6 +558,7 @@ pub fn probes() -> Result<(), String> {
     hung_worker(&["wdog-hang-worker"])?;
     worker_goes_on(&["wdog-slow-worker"])?;
     worker_goes_on(&["wdog-starve-worker"])?;
+    stop_over_hung_worker(&["wdog-hang-worker"])?;
     feed_stops(&["wdog-no-feed", "wdog-short"], false)?;
     feed_stops(&["wdog-no-feed", "wdog-short"], true)?;
     refused_table(&["watchdog"])?;
@@ -580,6 +624,11 @@ pub fn init_breaks() -> Result<(), String> {
         "break-wdog-hung-worker",
         &[NO_FIRING_OVER_WORKER],
         hung_worker(&["break-wdog-hung-worker"]),
+    )?;
+    caught_by(
+        "break-wdog-stop-withhold",
+        &[FIRED_OVER_HEALTHY],
+        stop_over_hung_worker(&["break-wdog-stop-withhold"]),
     )?;
     caught_by(
         "break-wdog-arm-first",
