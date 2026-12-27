@@ -221,12 +221,7 @@ fn gate_paths(c: &super::Caller, h: Handle, lpi: u32) -> Result<[u64; 3], &'stat
     sched::gate_restart(LPI_BATCH - 1, timer::now() + timer::frequency());
     raise();
     let close = timed(lpi)?;
-    // A window that ends 1 ms from now.
-    let since = timer::now() + timer::frequency() / 1_000 - sched::lpi_window();
-    sched::gate_restart(LPI_BATCH - 1, since);
-    raise();
-    take_line(lpi)?;
-    let until = sched::gate_closed_until().ok_or("the gate did not close")?;
+    let until = close_for_a_moment(lpi)?;
     timer::arm(until);
     let open = timed(timer::INTID)?;
     check(
@@ -234,4 +229,23 @@ fn gate_paths(c: &super::Caller, h: Handle, lpi: u32) -> Result<[u64; 3], &'stat
         "the timer did not open the gate",
     )?;
     Ok([post, close, open])
+}
+
+/// Closes the gate by a batch whose window ends 1 ms from now, and returns
+/// that end. A machine that stands still past it lets the gate roll its window
+/// and stay open, as it should: the counter shows that the window is over, and
+/// the step is done again, at most CLOSE_TRIES times.
+fn close_for_a_moment(lpi: u32) -> Result<u64, &'static str> {
+    const CLOSE_TRIES: u32 = 5;
+    for _ in 0..CLOSE_TRIES {
+        let end = timer::now() + timer::frequency() / 1_000;
+        sched::gate_restart(LPI_BATCH - 1, end - sched::lpi_window());
+        raise();
+        take_line(lpi)?;
+        if let Some(until) = sched::gate_closed_until() {
+            return Ok(until);
+        }
+        check(timer::now() >= end, "the gate did not close")?;
+    }
+    Err("the window of the gate was over at every try")
 }
