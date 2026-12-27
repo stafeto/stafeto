@@ -92,6 +92,8 @@ struct datafs {
     struct lfs_attr file_attr[DATAFS_FILES];
     uint8_t file_attr_data[DATAFS_FILES][64];
     uint32_t erases;
+    // The calls of the device's flush that failed, from every commit of littlefs.
+    uint32_t flush_failures;
     // The host tests only: the program call (counted from the call that set it, 1 is the next) that
     // answers with a bad block (LFS_ERR_CORRUPT), once; 0 is none.
     uint32_t bad_prog;
@@ -369,8 +371,14 @@ static int dev_erase(const struct lfs_config *c, lfs_block_t block)
 static int dev_sync(const struct lfs_config *c)
 {
     struct datafs *d = c->context;
-    return datafs_rs_sync(d->ctx);
+    int e = datafs_rs_sync(d->ctx);
+    if (e) {
+        d->flush_failures++;
+    }
+    return e;
 }
+
+uint32_t datafs_flush_failures(const struct datafs *d) { return d->flush_failures; }
 
 // Sets the volume up over a device of `blocks` blocks of 4 KiB. Nothing is read.
 void datafs_setup(struct datafs *d, uint32_t blocks)

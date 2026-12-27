@@ -163,6 +163,8 @@ struct Description {
     append: bool,
     /// Every write is durable before its reply.
     sync: bool,
+    /// The `lost` of the node that this description has answered for.
+    seen: u32,
     pos: u32,
     /// The sessions that hold it and the passes that name it.
     refs: u8,
@@ -179,6 +181,7 @@ impl Description {
         write: false,
         append: false,
         sync: false,
+        seen: 0,
         pos: 0,
         refs: 0,
     };
@@ -202,6 +205,11 @@ struct Node {
     /// truncation, so that a call that fails half way counts, and cleared by a sync that succeeded.
     /// A walk beside the changes syncs these files first; without that their blocks look free.
     unsynced: bool,
+    /// The count of failed flushes of the volume when `unsynced` was last set.
+    since: u32,
+    /// That count when a failed flush last may have lost data of the file: each description
+    /// answers IO once for it (stafeto#1712).
+    lost: u32,
     /// Written since the attribute was last written: the time of the last write (`mtime` and
     /// `ctime`) and the clearing of the set-ID bits wait for the sync or the last close.
     wrote: bool,
@@ -233,6 +241,8 @@ impl Node {
         broken: false,
         at: None,
         unsynced: false,
+        since: 0,
+        lost: 0,
         wrote: false,
         wrote_at: 0,
         tail: tail::Tail::None,
@@ -1032,7 +1042,14 @@ impl Server {
                 if !cfg!(feature = "break-generation-close") {
                     self.invalidate(usize::from(d.object));
                 }
-                self.node_unref(fs, usize::from(d.object))
+                let closed = self.node_unref(fs, usize::from(d.object));
+                // The last close of the description is where its writes are answered for.
+                let lost = self.nodes[usize::from(d.object)].lost;
+                if cfg!(feature = "break-datafs-flush-mark") || d.seen == lost {
+                    closed
+                } else {
+                    closed.and(Err(Error::Io))
+                }
             }
             // A directory opened for search holds no place of the volume.
             Kind::Directory if d.searched => Ok(()),
@@ -1079,7 +1096,12 @@ impl Server {
             } else {
                 Ok(())
             };
-            synced.and(fs.close(File(n.slot)))
+            let closed = synced.and(fs.close(File(n.slot)));
+            // The node is free, its slot of `nodes` still holds what `deref` asks about.
+            if n.unsynced && !n.orphan && fs.flush_failures() != n.since {
+                self.nodes[ni].lost = fs.flush_failures();
+            }
+            closed
         };
         // A step of the copy of the tail failed and the rewrite is lost: the close says so.
         let closed = match n.tail_err {
@@ -1130,7 +1152,9 @@ impl Server {
             return Err(p::code(p::IO));
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
-        volume(fs.sync(File(node.slot)))?;
+        let done = fs.sync(File(node.slot));
+        self.note_flushes(fs, ni);
+        volume(done)?;
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         // The attribute follows the name: the time of the writes goes in before the move.
@@ -1516,7 +1540,10 @@ impl Server {
                 r.finish()?;
                 let d = self.descriptions[di];
                 match d.kind {
-                    Kind::File => self.sync_node(fs, usize::from(d.object)),
+                    Kind::File => {
+                        let done = self.sync_node(fs, usize::from(d.object));
+                        self.answer_lost(di, done)
+                    }
                     // Every change of a directory is durable when it returns.
                     Kind::Directory => Ok(()),
                 }
@@ -1567,7 +1594,7 @@ impl Server {
                 )) {
                     self.invalidate(ni);
                 }
-                self.nodes[ni].unsynced = true;
+                self.mark_unsynced(fs, ni);
                 volume(fs.truncate(file, size as u32))?;
                 #[cfg(feature = "break-generation-truncate-error")]
                 self.invalidate(ni);
@@ -2294,7 +2321,8 @@ impl Server {
                 self.descriptions[di].pos = at + n as u32;
             }
             if more && n < count && n > 0 && sync && !last {
-                self.sync_node(fs, usize::from(d.object))?;
+                let done = self.sync_node(fs, usize::from(d.object));
+                self.answer_lost(di, done)?;
             }
             let ends = !more || n < count;
             let lease = if ends { 0 } else { number_of(self, held) };
@@ -2622,7 +2650,7 @@ impl Server {
         )) {
             self.invalidate(ni);
         }
-        self.nodes[ni].unsynced = true;
+        self.mark_unsynced(fs, ni);
         let n = volume(fs.write(file, &data[..allowed]))?;
         #[cfg(feature = "break-generation-write-error")]
         self.invalidate(ni);
@@ -2634,10 +2662,45 @@ impl Server {
             // A description with `SYNC` makes the write durable before the reply; the parts of one
             // call (`last` false) leave it to the part that ends the call.
             if sync {
-                self.sync_node(fs, ni)?;
+                let done = self.sync_node(fs, ni);
+                self.answer_lost(di, done)?;
             }
         }
         Ok((pos, n))
+    }
+
+    /// The file of node `ni` is about to change: what it holds past its last sync is at risk from
+    /// here on.
+    fn mark_unsynced<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
+        self.note_flushes(fs, ni);
+        let n = &mut self.nodes[ni];
+        if !n.unsynced {
+            n.unsynced = true;
+            n.since = fs.flush_failures();
+        }
+    }
+
+    /// Called after a sync of the file, whether it succeeded or not, and before `unsynced` is
+    /// cleared. A flush that failed since the file became unsynced, whoever asked for it, may have
+    /// dropped its data from the cache of the disk.
+    fn note_flushes<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
+        let count = fs.flush_failures();
+        let n = &mut self.nodes[ni];
+        if n.unsynced && n.since != count {
+            n.lost = count;
+        }
+    }
+
+    /// The result of a call that makes the writes of description `di` durable: IO once when a
+    /// failed flush may have lost data of its file, though the sync of this call succeeded. A call
+    /// that failed by itself has told it.
+    fn answer_lost<T>(&mut self, di: usize, done: Res<T>) -> Res<T> {
+        let lost = self.nodes[usize::from(self.descriptions[di].object)].lost;
+        if cfg!(feature = "break-datafs-flush-mark") || self.descriptions[di].seen == lost {
+            return done;
+        }
+        self.descriptions[di].seen = lost;
+        done.and(Err(p::code(p::IO)))
     }
 
     /// The file is synced and its attribute written (the time of the writes, the set-ID bits
@@ -2650,7 +2713,10 @@ impl Server {
         if let Some(e) = n.tail_err.take() {
             return Err(status_of(e));
         }
-        volume(fs.sync(File(n.slot)))?;
+        let slot = n.slot;
+        let done = fs.sync(File(slot));
+        self.note_flushes(fs, ni);
+        volume(done)?;
         self.nodes[ni].unsynced = false;
         self.tail_done(ni);
         self.write_times(fs, ni)
@@ -2896,7 +2962,7 @@ impl Server {
                     let file = File(self.nodes[ni].slot);
                     if volume(fs.file_inline(file))? {
                         volume(fs.seek(file, 0, Whence::End))?;
-                        self.nodes[ni].unsynced = true;
+                        self.mark_unsynced(fs, ni);
                         volume(fs.write(file, &[]))?;
                     }
                 }
@@ -2909,7 +2975,7 @@ impl Server {
                     )) {
                         self.invalidate(ni);
                     }
-                    self.nodes[ni].unsynced = true;
+                    self.mark_unsynced(fs, ni);
                     if let Err(e) = fs.truncate(file, 0) {
                         if fresh {
                             self.nodes[ni].refs = 1;
@@ -2925,6 +2991,9 @@ impl Server {
                 }
                 self.nodes[ni].refs += 1;
                 description.object = ni as u8;
+                // A description answers for what is lost from its opening on.
+                self.note_flushes(fs, ni);
+                description.seen = self.nodes[ni].lost;
             }
         }
         self.generation = self.generation.wrapping_add(1).max(1);

@@ -19,6 +19,9 @@ bench = false
 break-datafs-walk-unsynced = []
 # `break-datafs-close-unsynced`: the last close of a file whose sync failed does not sync it again.
 break-datafs-close-unsynced = []
+# `break-datafs-flush-mark`: a failed flush is told only to the call that asked for it;
+# `tests_flush` catches it.
+break-datafs-flush-mark = []
 break-generation-write = []
 break-generation-truncate = []
 break-generation-open = []

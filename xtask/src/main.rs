@@ -21273,6 +21273,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-whole-tree",
     "datafsd/break-datafs-walk-unsynced",
     "datafsd/break-datafs-close-unsynced",
+    "datafsd/break-datafs-flush-mark",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",
