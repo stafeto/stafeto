@@ -2298,10 +2298,12 @@ impl Init {
                     second: again,
                     beat: Beat {
                         level: thread.map_or(0, |t| t.base),
-                        cpu_level: r.place.level,
                         due,
-                        waits: thread.is_some_and(|t| t.state == ThreadState::Receiving)
-                            && channel.is_some_and(|c| c.queued == 0),
+                        waits: thread
+                            .zip(channel)
+                            .map(|(t, c)| t.state == ThreadState::Receiving && c.queued == 0),
+                        refused,
+                        min_age: time::ns_to_ticks(STUCK_GAP_US * 1000),
                     },
                     to_us: |ticks| time::ticks_to_ns(ticks) / 1000,
                 })

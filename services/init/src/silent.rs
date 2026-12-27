@@ -174,30 +174,38 @@ pub struct TimersReading {
 pub struct Beat {
     /// The level of the heartbeat's timer: the service's base level.
     pub level: u8,
-    /// The level of the last thread the service's CPU let go to EL0.
-    pub cpu_level: u64,
     /// The time by which the next heartbeat's timer expires, in ticks: a period after the
     /// last heartbeat, or after REGISTER with none. None when init knows neither.
     pub due: Option<u64>,
     /// The service's thread waits in receive with nothing queued in its channel: no expiry
-    /// has reached it.
-    pub waits: bool,
+    /// has reached it. None when init could not read the thread or the channel.
+    pub waits: Option<bool>,
+    /// The HEARTBEATs init refused. A refused beat leaves `due` behind the service's own
+    /// timer, so it says nothing of an entry.
+    pub refused: u32,
+    /// How long ago a deadline must have passed to count as not armed, in ticks: a younger
+    /// one may be in the middle of its expiry.
+    pub min_age: u64,
 }
 
 /// What the timers of the CPU say of the service's heartbeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Firing {
-    /// The expiry is known to the kernel and waits: the service's level is pending, or a
-    /// deadline passed while the CPU works above that level.
+    /// The expiry is known to the kernel and waits: the service's level is pending. Another
+    /// timer of the same level in transit reads the same way, mostly on init's own CPU while
+    /// init runs at 63; the numbers beside the verdict let a reader judge.
     Waits,
-    /// A deadline passed and the CPU's timer is off or armed for a later time.
+    /// The same deadline, passed `Beat::min_age` ago or more, in both readings, and the CPU's
+    /// timer off or armed for a later time.
     NotArmed,
     /// The heartbeat is due, none reached the service, and no timer of the CPU stands at or
-    /// before the time it was due.
+    /// before the time it was due. A send or an arming that failed inside the service looks
+    /// the same; the service's own line for the nudge (send_errors, last_arm) tells them apart.
     NoEntry,
     /// The timers show nothing amiss.
     InOrder,
-    /// The two readings disagree, or a deadline is just passing.
+    /// The two readings disagree, a deadline is just passing, or init lacks what it needs to
+    /// judge the beat.
     Unclear,
 }
 
@@ -207,26 +215,34 @@ fn firing_of(r: &TimersReading, beat: &Beat) -> Firing {
         return Firing::Waits;
     }
     if t.nearest != 0 && t.nearest <= r.at {
-        return if beat.cpu_level > u64::from(beat.level) {
-            Firing::Waits
-        } else if t.armed == 0 || t.armed > t.nearest {
+        return if t.armed == 0 || t.armed > t.nearest {
             Firing::NotArmed
         } else {
             Firing::Unclear
         };
     }
-    match beat.due {
-        Some(due) if beat.waits && due <= r.at && (t.nearest == 0 || t.nearest > due) => {
-            Firing::NoEntry
+    match (beat.due, beat.waits) {
+        (Some(due), Some(waits)) if beat.refused == 0 => {
+            if waits && due <= r.at && (t.nearest == 0 || t.nearest > due) {
+                Firing::NoEntry
+            } else {
+                Firing::InOrder
+            }
         }
-        _ => Firing::InOrder,
+        _ => Firing::Unclear,
     }
 }
 
 /// The verdict of two readings taken one after the other: what both say, else `Unclear`.
 pub fn firing(first: &TimersReading, second: &TimersReading, beat: &Beat) -> Firing {
     let (a, b) = (firing_of(first, beat), firing_of(second, beat));
-    if a == b { a } else { Firing::Unclear }
+    let old = |r: &TimersReading| r.at.saturating_sub(r.timers.nearest) >= beat.min_age;
+    let lasted = first.timers.nearest == second.timers.nearest && old(first) && old(second);
+    if a != b || (a == Firing::NotArmed && !lasted) {
+        Firing::Unclear
+    } else {
+        a
+    }
 }
 
 impl fmt::Display for Firing {
@@ -1197,9 +1213,10 @@ mod tests {
 
     const BEAT: Beat = Beat {
         level: 48,
-        cpu_level: 48,
         due: Some(1_000),
-        waits: true,
+        waits: Some(true),
+        refused: 0,
+        min_age: 100,
     };
 
     fn verdict(r: TimersReading, beat: Beat) -> Firing {
@@ -1207,16 +1224,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_level_and_a_passed_deadline_under_a_busy_cpu_are_a_firing_that_waits() {
+    fn a_pending_level_is_a_firing_that_waits() {
         assert_eq!(
             verdict(timers_at(2_000, 1 << 48, 0, 0), BEAT),
             Firing::Waits
         );
-        let busy = Beat {
-            cpu_level: 63,
-            ..BEAT
-        };
-        assert_eq!(verdict(timers_at(2_000, 0, 900, 900), busy), Firing::Waits);
     }
 
     #[test]
@@ -1241,13 +1253,38 @@ mod tests {
         );
         // An expiry that reached the service, or a beat not yet due, is no lost entry.
         let reached = Beat {
-            waits: false,
+            waits: Some(false),
             ..BEAT
         };
         assert_eq!(verdict(timers_at(2_000, 0, 0, 0), reached), Firing::InOrder);
         assert_eq!(verdict(timers_at(500, 0, 900, 900), BEAT), Firing::InOrder);
-        let unknown = Beat { due: None, ..BEAT };
-        assert_eq!(verdict(timers_at(2_000, 0, 0, 0), unknown), Firing::InOrder);
+    }
+
+    #[test]
+    fn a_beat_init_cannot_judge_is_unclear() {
+        let blind = [
+            Beat { due: None, ..BEAT },
+            Beat {
+                waits: None,
+                ..BEAT
+            },
+            Beat { refused: 1, ..BEAT },
+        ];
+        for beat in blind {
+            assert_eq!(verdict(timers_at(2_000, 0, 0, 0), beat), Firing::Unclear);
+            assert_eq!(verdict(timers_at(500, 0, 900, 900), beat), Firing::Unclear);
+        }
+    }
+
+    #[test]
+    fn a_young_or_a_changing_passed_deadline_is_not_called_lost() {
+        assert_eq!(
+            verdict(timers_at(2_000, 0, 1_950, 0), BEAT),
+            Firing::Unclear
+        );
+        let first = timers_at(2_000, 0, 900, 0);
+        let second = timers_at(2_001, 0, 1_000, 0);
+        assert_eq!(firing(&first, &second, &BEAT), Firing::Unclear);
     }
 
     #[test]

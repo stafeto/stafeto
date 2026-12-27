@@ -953,6 +953,37 @@ pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), 
             got.armed == sched::view().armed.unwrap_or(0),
             "the armed deadline is not the scheduler's",
         )?;
+        // A deadline that passed and was taken by the interrupt's path waits in
+        // the cleanup queue: its level is pending and its deadline left the
+        // nearest one, until the firing runs.
+        const LEVEL: u8 = 12;
+        let t = timers::create(c.process, ch, 1, LEVEL).map_err(|_| "no second timer")?;
+        let passing = timer::now() + 1_000;
+        let armed = timers::set(t, passing, CAUSE);
+        let h = process::insert_handle(c.process, Object::Timer(t), OWNER_RIGHTS);
+        // SAFETY: as above.
+        unsafe { timers::release(t, CAUSE) };
+        armed.map_err(|_| "the second timer was not armed")?;
+        h.map_err(|_| "the second handle did not go in")?;
+        while timer::now() <= passing {}
+        crate::timer::expire(timer::now());
+        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 1 << LEVEL
+                && got.cleanup_top == u64::from(LEVEL)
+                && got.cleanup_len == 1,
+            "the firing that waits is not in the words",
+        )?;
+        check(got.nearest == at, "a pending level's deadline counts")?;
+        cleanup::drain();
+        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 0 && got.cleanup_top == 0 && got.cleanup_len == 0,
+            "the firing that ran stays in the words",
+        )?;
         let cpus = crate::smp::cpus() as u64;
         c.fails(n, &[0, abi::INFO_CPU_TIMERS, cpus], Error::InvalidArgs)?;
         c.fails(n, &[0, abi::INFO_CPU_TIMERS, u64::MAX], Error::InvalidArgs)?;

@@ -1406,7 +1406,10 @@ pub const INFO_DEBUG_MAPPING: u64 = 27;
 /// service. x0 zero and x2 the number of a CPU that is up (INVALID_ARGS
 /// otherwise); no right is needed. Returns `CpuTimers` in x1-x5. The kernel
 /// takes no lock: each word is one load, so the words may come from
-/// different moments, and a reader that judges by them reads twice.
+/// different moments, and a reader that judges by them reads twice. The
+/// nearest deadline also covers the held end of a closed LPI gate. The CPU
+/// watchdog's deadline counts only for the armed one, so the timer may be
+/// armed earlier than the nearest deadline with nothing amiss.
 pub const INFO_CPU_TIMERS: u64 = 28;
 /// `debug_registers` x2: read the registers of a thread.
 pub const DEBUG_REGS_GET: u64 = 0;
