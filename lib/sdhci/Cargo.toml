@@ -18,6 +18,9 @@ model = []
 # A build that only reads the card: no call, variant or command that writes it
 # (`cargo test -p sdhci --features read-only`).
 read-only = ["sd-window/read-only"]
+# A start prints what its steps left and, when CMD13 fails after the fast clock, asks the card
+# again (stafeto#1616).
+diagnose = []
 # The deliberate breaks of the host tests (`cargo xtask crate-breaks sdhci`): each makes the
 # driver do one wrong thing that a named test of the model catches.
 # A cell is not written back before a write to the card.

@@ -273,6 +273,8 @@ struct State {
     now: u64,
     block: u32,
     argument: u32,
+    /// The last value written to COMMAND, which a diagnosing driver reads back.
+    last_command: u32,
     response: [u32; 4],
     host: u32,
     clock: u32,
@@ -361,6 +363,7 @@ impl Model {
                 now: 1_000_000,
                 block: 0,
                 argument: 0,
+                last_command: 0,
                 response: [0; 4],
                 host,
                 // The firmware left the clock running at 50 MHz.
@@ -1132,6 +1135,7 @@ impl State {
         match offset {
             BLOCK => self.block,
             ARGUMENT => self.argument,
+            COMMAND => self.last_command,
             0x10..=0x1C => self.response[((offset - RESPONSE) / 4) as usize],
             PRESENT => {
                 let mut v = 0;
@@ -1179,7 +1183,10 @@ impl State {
         match offset {
             BLOCK => self.block = value,
             ARGUMENT => self.argument = value,
-            COMMAND => self.command(value),
+            COMMAND => {
+                self.last_command = value;
+                self.command(value)
+            }
             HOST => {
                 self.host = value;
                 if !self.present {

@@ -165,7 +165,12 @@ fn sd_programs(
 /// The programs of the board's image.
 pub fn sd_read_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| sd_programs(&["table-pi5", "pi5-sd-read"], &["read-only", "crash"]))
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-sd-read"],
+            &["read-only", "crash", "diagnose"],
+        )
+    })
 }
 
 /// The programs of the image for QEMU.
@@ -174,7 +179,7 @@ pub fn sd_read_qemu_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         sd_programs(
             &["table-pi5", "pi5-qemu", "pi5-sd-read"],
-            &["read-only", "crash"],
+            &["read-only", "crash", "diagnose"],
         )
     })
 }
