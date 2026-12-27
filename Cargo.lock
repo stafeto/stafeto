@@ -2322,6 +2322,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-read"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-blk",
+ "proto-wire",
+ "rt",
+ "sha2",
+]
+
+[[package]]
 name = "sd-window"
 version = "0.1.0"
 dependencies = [
