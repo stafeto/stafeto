@@ -550,8 +550,13 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
         crate::window::boost_left_alone(t);
         return false;
     }
-    crate::cmd::ask_boost(t, level, ceiling);
-    crate::cmd::post(t, crate::cmd::BOOST);
+    // A command raises only: one that asks for no more than one before it for
+    // the same request would change nothing and would interrupt the CPU of
+    // the thread again.
+    if crate::cmd::raises_asked(t, level.min(ceiling)) {
+        crate::cmd::ask_boost(t, level, ceiling);
+        crate::cmd::post(t, crate::cmd::BOOST);
+    }
     false
 }
 
@@ -696,8 +701,19 @@ pub static REPLENISH_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// CPU, fired (budget::fire): the thread goes back to its own level, and the
 /// slot of one that waits follows it in its queue, as after a change of its
 /// priority. Under OBJ.
+// Out of line in the test kernels, whose loops tools/wcet/bounds.toml names
+// with this call in them: no test calls it by hand any more.
+#[cfg_attr(feature = "ktest", inline(never))]
 pub fn replenish(t: NonNull<Thread>) {
     crate::obj::assert_held();
+    // The server counts no event once it replenishes: an entry still in its
+    // heap would stay there when the budget is freed. The kernels whose loops
+    // are counted (icount) stay as they are.
+    #[cfg(all(feature = "ktest", not(feature = "icount")))]
+    assert!(
+        !crate::budget::event_in_heap(t),
+        "a replenishment with its event still in the heap"
+    );
     let now = timer::now();
     #[cfg(feature = "ktest")]
     let now = match REPLENISH_AT.load(core::sync::atomic::Ordering::Relaxed) {
@@ -781,12 +797,15 @@ pub fn serve_level(t: NonNull<Thread>) {
             // later, and a thread that replied since works for nobody the
             // ask was made for: it is dropped. One that took its next
             // request meanwhile gets the larger level for that request.
-            if boost != 0
-                && (t.as_ref().boost_token != 0
-                    || matches!(thread::long(t), Some(thread::Long::Receive(_))))
-            {
-                let (level, ceiling) = kcore::sched::unpack_boost(boost);
-                k.s.boost(t, level, ceiling, true);
+            if boost != 0 {
+                if t.as_ref().boost_token != 0
+                    || matches!(thread::long(t), Some(thread::Long::Receive(_)))
+                {
+                    let (level, ceiling) = kcore::sched::unpack_boost(boost);
+                    k.s.boost(t, level, ceiling, true);
+                } else {
+                    crate::cmd::forget_boost(t);
+                }
             }
             channel::requeue_after_command(t, k, t.as_ref().priority() > before)
         }

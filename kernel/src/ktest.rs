@@ -805,6 +805,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_local_level_cancels_an_older_ask,
     ),
     (
+        "a_boost_of_another_cpu_is_asked_once_for_each_rise",
+        calls::a_boost_of_another_cpu_is_asked_once_for_each_rise,
+    ),
+    (
         "process_create_polls_between_its_portions",
         calls::process_create_polls_between_its_portions,
     ),
