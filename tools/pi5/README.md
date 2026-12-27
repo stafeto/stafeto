@@ -77,7 +77,6 @@ UART connector) is root and asks for no password.
 - The data live in memory and are lost at a restart. Nothing is written to the card. `df` shows 12.0 MB free on the memory file system, about 11 MB of which your files can take, and one file is at most 8 MiB.
 - There is no USB, screen or Wi-Fi.
 - Keep the USB ports empty while stafeto runs: the firmware leaves the USB controllers running, and no driver owns them yet.
-- Keep the USB ports empty while stafeto runs: the firmware leaves the USB controllers running, and no driver owns them yet.
 - Five ends of the console shell within a minute with a status other than 0 (`exit 1`, or `exit` after a command that failed) leave the console without a shell until a restart. SSH goes on.
 - The clock starts at 2026-01-01.
 
