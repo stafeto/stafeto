@@ -53,6 +53,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "right: None(InMemory)",
     ),
     (
+        "init/break-fb-reserved",
+        "framebuffer::tests::a_range_the_firmware_keeps_is_refused",
+        "right: None(Reserved)",
+    ),
+    (
         "init/break-fb-stride",
         "framebuffer::tests::a_node_that_passes_gives_its_buffer",
         "stride: 3840, format: R5g6b5",

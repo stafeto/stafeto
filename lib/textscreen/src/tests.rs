@@ -934,7 +934,7 @@ fn what_init_tells_of_a_buffer_reads_back() {
         assert_eq!(Handoff::from_bytes(&told.to_bytes()), Some(told));
     }
     let mut bytes = Handoff::None(Refusal::Tree).to_bytes();
-    bytes[21] = 11;
+    bytes[21] = 12;
     assert_eq!(Handoff::from_bytes(&bytes), None);
     assert_eq!(Handoff::from_bytes(&[0; 24]), None);
     assert_eq!(Handoff::from_bytes(&[0; 23]), None);

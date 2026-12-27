@@ -27,16 +27,19 @@ pub enum Refusal {
     Shape,
     /// `reg` is missing, or shorter than the picture.
     Size,
-    /// The start is no whole page, or the range wraps.
+    /// The start is no whole page, or the range ends above 4 GiB.
     Address,
     /// The range meets the memory of the tree.
     InMemory,
     /// The range meets a device another window of init's table holds.
     InDevice,
+    /// The range meets memory the tree reserves (`memreserve`, `/reserved-memory`), or the
+    /// reservations do not parse.
+    Reserved,
 }
 
 /// The causes in the order of their codes, from 1.
-const REFUSALS: [Refusal; 10] = [
+const REFUSALS: [Refusal; 11] = [
     Refusal::Tree,
     Refusal::Absent,
     Refusal::Disabled,
@@ -47,6 +50,7 @@ const REFUSALS: [Refusal; 10] = [
     Refusal::Address,
     Refusal::InMemory,
     Refusal::InDevice,
+    Refusal::Reserved,
 ];
 
 impl fmt::Display for Refusal {
@@ -62,6 +66,7 @@ impl fmt::Display for Refusal {
             Refusal::Address => "the address does not fit a window",
             Refusal::InMemory => "the range lies in memory",
             Refusal::InDevice => "the range lies in a device",
+            Refusal::Reserved => "the range lies in reserved memory",
         })
     }
 }

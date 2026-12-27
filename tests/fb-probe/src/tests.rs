@@ -3,7 +3,7 @@
 
 use textscreen::{Cell, Format, Layout};
 
-use super::{BARS, CELLS, clear, paint};
+use super::{BARS, CELLS, clear, paint, samples};
 
 extern crate std;
 use std::vec;
@@ -61,4 +61,21 @@ fn a_buffer_shorter_than_the_picture_is_left_alone() {
     let mut cells = vec![Cell::BLANK; CELLS];
     assert!(!paint(&layout, &mut buf, &mut cells));
     assert!(buf.iter().all(|&b| b == 0));
+}
+
+#[test]
+fn the_samples_are_points_of_the_picture() {
+    for (width, height, stride, format) in [
+        (1920, 1080, 7680, Format::A8r8g8b8),
+        (1920, 1080, 3968, Format::R5g6b5),
+        (640, 480, 2560, Format::X8b8g8r8),
+    ] {
+        let layout = Layout::new(width, height, stride, format).unwrap();
+        let mut buf = vec![0; layout.size()];
+        let mut cells = vec![Cell::BLANK; CELLS];
+        assert!(paint(&layout, &mut buf, &mut cells));
+        for (x, y, rgb) in samples(&layout) {
+            assert_eq!(pixel(&layout, &buf, x, y), format.pixel(rgb), "{x},{y}");
+        }
+    }
 }

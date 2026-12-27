@@ -326,3 +326,107 @@ fn a_string_of_the_tree_is_printed_safely() {
     assert!(all[1].contains("format a?[2J??b status "), "{}", all[1]);
     assert!(all[1].len() < 200);
 }
+
+/// A tree of the node `good` with `entries` in `/reserved-memory`, each of its own cells 1 and 1.
+fn with_reserved(entries: &[(u32, u32)]) -> Vec<u8> {
+    let mut b = Builder::new()
+        .begin("")
+        .cells("#address-cells", &[2])
+        .cells("#size-cells", &[1])
+        .begin("memory@0")
+        .cells("reg", &[0, 0, BASE as u32])
+        .end()
+        .begin("reserved-memory")
+        .cells("#address-cells", &[1])
+        .cells("#size-cells", &[1])
+        .begin("cma")
+        .cells("size", &[0x400_0000])
+        .end();
+    for (i, &(base, len)) in entries.iter().enumerate() {
+        b = b
+            .begin(&format!("nvram@{i}"))
+            .cells("reg", &[base, len])
+            .end();
+    }
+    b.end()
+        .begin("chosen")
+        .begin("framebuffer@0")
+        .cells("reg", &[0, BASE as u32, PICTURE as u32])
+        .cells("width", &[1920])
+        .cells("height", &[1080])
+        .cells("stride", &[7680])
+        .prop("format", b"a8r8g8b8\0")
+        .end()
+        .end()
+        .end()
+        .finish()
+}
+
+/// `tree` with `entries` in its block of reservations.
+fn memreserve(tree: &[u8], entries: &[(u64, u64)]) -> Vec<u8> {
+    let at = u32::from_be_bytes(tree[16..20].try_into().unwrap()) as usize;
+    let mut block = Vec::new();
+    for &(base, len) in entries {
+        block.extend(base.to_be_bytes());
+        block.extend(len.to_be_bytes());
+    }
+    let mut out = tree.to_vec();
+    out.splice(at..at, block.iter().copied());
+    // The blocks behind move: the offsets of the structure and the strings, and the size.
+    for field in [4, 8, 12] {
+        let value = u32::from_be_bytes(out[field..field + 4].try_into().unwrap());
+        out[field..field + 4].copy_from_slice(&(value + block.len() as u32).to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn a_range_the_firmware_keeps_is_refused() {
+    let kept = Handoff::None(Refusal::Reserved);
+    let clear = found(good());
+    let end = BASE as u32 + 0x7e_9000;
+    let reserved = |entries: &[(u32, u32)]| find(&with_reserved(entries), DEVICES.into_iter());
+    assert_eq!(reserved(&[]), clear);
+    assert_eq!(
+        reserved(&[(end, 0x1000), (BASE as u32 - 0x1000, 0x1000)]),
+        clear
+    );
+    for entry in [(BASE as u32, 4), (end - 4, 4), (BASE as u32 - 0x10, 0x20)] {
+        assert_eq!(reserved(&[(0, 0x1000), entry]), kept, "{entry:x?}");
+    }
+    // More entries than the walk keeps: nothing lies clear of them.
+    assert_eq!(reserved(&[(0x100_0000, 4); 17]), kept);
+    let block =
+        |entries: &[(u64, u64)]| find(&memreserve(&tree(&[good()]), entries), DEVICES.into_iter());
+    assert_eq!(
+        block(&[(u64::from(end), 0x1000), (0x3fc0_0000, 0x40_0000)]),
+        clear
+    );
+    assert_eq!(block(&[(0, 0x1000), (u64::from(end) - 0x1000, 1)]), kept);
+    let lines = lines(&memreserve(
+        &with_reserved(&[(0x3fd1_9ac0, 0x40)]),
+        &[(0x3fc0_0000, 0x40_0000)],
+    ));
+    assert!(lines.contains(&"fb-probe: memreserve 0x3fc00000 size 0x400000".into()));
+    assert!(
+        lines.contains(&"fb-probe: reserved nvram@0 0x3fd19ac0 size 0x40".into()),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_range_above_4_gib_is_refused() {
+    refused(
+        {
+            let mut node = good();
+            node.reg = reg(0x10_7d20_0000, PICTURE);
+            node
+        },
+        Refusal::Address,
+    );
+    let mut node = good();
+    node.reg = reg((1 << 32) - 0x7e_9000, PICTURE);
+    assert!(matches!(found(node.clone()), Handoff::Buffer { .. }));
+    node.reg = reg((1 << 32) - 0x7e_8000, PICTURE);
+    refused(node, Refusal::Address);
+}

@@ -10,7 +10,7 @@
 //! - `fb-probe: none (reason)`.
 //!
 //! With the feature `paint` it then times a fill and a read, draws the picture of the library
-//! and reads back 64 words of it. It writes pixels alone and reads no register of the display.
+//! and reads 64 points of it back, twice. It writes pixels alone and reads no register of the display.
 //! A line stands on the console before each access that may stop the machine.
 
 #![no_std]
@@ -98,7 +98,7 @@ mod paint {
     use super::*;
     use abi::Access;
     use core::cell::UnsafeCell;
-    use fb_probe::{CELLS, clear, paint};
+    use fb_probe::{CELLS, SAMPLES, clear, paint, samples};
     use textscreen::{Cell, Screen};
 
     /// Where the program maps the buffer.
@@ -106,8 +106,8 @@ mod paint {
     /// The bytes of the timed read.
     const READ: usize = 64 * 1024;
     const PAGE: u64 = 4096;
-    /// The words of the control read.
-    const WORDS: usize = 64;
+    /// The time between the two control reads.
+    const AGAIN_MS: u64 = 3000;
 
     struct Cells(UnsafeCell<[Cell; CELLS]>);
     // SAFETY: the program has one thread.
@@ -168,26 +168,51 @@ mod paint {
             rt::println!("fb-probe: the picture was not drawn");
             return;
         }
-        // Words spread over the picture, read as written and compared with their second read.
-        let step = (layout.size() / WORDS) & !3;
-        let word = |i: usize| {
-            // SAFETY: four bytes within the mapping, at a multiple of 4.
-            unsafe { core::ptr::read_volatile((AT + i * step) as *const u32) }
-        };
-        let mut first = [0; WORDS];
-        for (i, out) in first.iter_mut().enumerate() {
-            *out = word(i);
-        }
+        rt::println!("fb-probe: reading {SAMPLES} points back");
         pause(SETTLE_MS);
-        let same = (0..WORDS).filter(|&i| word(i) == first[i]).count();
-        rt::println!("fb-probe: control read {same} of {WORDS} words the same");
+        control(layout, "right after");
+        pause(AGAIN_MS);
+        control(layout, "3 s later");
         rt::println!("fb-probe: painted");
     }
 
-    /// The time of one line of text drawn glyph by glyph over the whole width.
+    /// Reads the points of `samples` and prints how many hold what was written: the second
+    /// look shows whether the firmware draws over the picture. In 32 bits the top byte is the
+    /// firmware's to keep, so the colours are compared and the byte of the first point is told.
+    fn control(layout: &Layout, when: &str) {
+        let bytes = layout.format().bytes() as usize;
+        let read = |x: u32, y: u32| {
+            let at = AT + y as usize * layout.stride() as usize + x as usize * bytes;
+            // SAFETY: a pixel of the picture within the mapping, aligned to its size.
+            unsafe {
+                if bytes == 2 {
+                    u32::from(core::ptr::read_volatile(at as *const u16))
+                } else {
+                    core::ptr::read_volatile(at as *const u32)
+                }
+            }
+        };
+        let mask = if bytes == 2 { 0xffff } else { 0x00ff_ffff };
+        let mut same = 0;
+        let mut top = 0;
+        for (i, (x, y, rgb)) in samples(layout).into_iter().enumerate() {
+            let seen = read(x, y);
+            same += usize::from(seen & mask == layout.format().pixel(rgb) & mask);
+            if i == 0 {
+                top = seen >> 24;
+            }
+        }
+        rt::println!(
+            "fb-probe: control read {when}: {same} of {SAMPLES} points as written, top byte {top:#04x}"
+        );
+    }
+
+    /// The time of one line of text drawn glyph by glyph over the whole width. The first draw of
+    /// a new screen paints the margins too, so it stays outside the time: the second text
+    /// differs in every cell.
     fn glyph_line(layout: &Layout, buf: &mut [u8], cells: &mut [Cell]) -> u64 {
         let height = layout.font().height as u32;
-        let cols = (layout.width() as usize / layout.font().width).min(80);
+        let cols = (layout.width() as usize / layout.font().width).min(CELLS / 3);
         let (Some(inner), Some(mut screen)) = (
             Layout::new(
                 layout.width(),
@@ -199,8 +224,15 @@ mod paint {
         ) else {
             return 0;
         };
-        let bytes = [b'W'; 80];
-        screen.feed(&bytes[..cols], usize::MAX, &mut |_| {});
+        let text = |screen: &mut Screen, byte| {
+            for _ in 0..cols {
+                screen.feed(&[byte], usize::MAX, &mut |_| {});
+            }
+        };
+        text(&mut screen, b'M');
+        screen.draw(&inner, buf, usize::MAX);
+        screen.feed(b"\r", usize::MAX, &mut |_| {});
+        text(&mut screen, b'W');
         let start = time::now();
         screen.draw(&inner, buf, usize::MAX);
         micros(start)

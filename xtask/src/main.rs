@@ -21162,6 +21162,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-status-write",
     "init/break-fb-stride",
     "init/break-fb-in-ram",
+    "init/break-fb-reserved",
     "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",

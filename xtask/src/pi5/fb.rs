@@ -125,6 +125,11 @@ pub(super) fn board(args: &[String]) -> Result<(), String> {
             _ => return Err(USAGE.into()),
         }
     }
+    if depth == 16 && !with_overlay {
+        return Err(
+            "pi5: --fb-depth16 goes with the overlay, which --fb-no-overlay leaves out".into(),
+        );
+    }
     let (name, image, programs) = if paint {
         ("pi5-fb-paint", "boot-pi5-fb-paint.img", board_paint())
     } else {
@@ -300,7 +305,7 @@ fn boot(
         }
         run.expect("fb-probe: found 0x10000000 ", BOOT_TIMEOUT)?;
         run.expect(
-            "fb-probe: control read 64 of 64 words the same",
+            "fb-probe: control read 3 s later: 64 of 64 points as written",
             BOOT_TIMEOUT,
         )?;
         run.expect("fb-probe: painted", BOOT_TIMEOUT)?;

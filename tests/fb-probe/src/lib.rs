@@ -116,6 +116,36 @@ pub fn paint(layout: &Layout, buf: &mut [u8], cells: &mut [Cell]) -> bool {
     true
 }
 
+/// The points `samples` gives.
+pub const SAMPLES: usize = 64;
+
+/// Points of the picture whose colour is known, each as (column, line, `0x00RRGGBB`): six in
+/// each bar, above and below the band of text, and sixteen on the frame. The program reads them
+/// back on the board.
+pub fn samples(layout: &Layout) -> [(u32, u32, u32); SAMPLES] {
+    let (width, height) = (layout.width(), layout.height());
+    let mut out = [(0, 0, WHITE); SAMPLES];
+    let mut at = 0;
+    let mut put = |point| {
+        out[at] = point;
+        at += 1;
+    };
+    for (i, &rgb) in BARS.iter().enumerate() {
+        let x = width * i as u32 / 8 + width / 16;
+        for sixteenth in [1, 2, 3, 13, 14, 15] {
+            put((x, height * sixteenth / 16, rgb));
+        }
+    }
+    for k in 1..5 {
+        let (x, y) = (width * k / 5, height * k / 5);
+        put((x, 0, WHITE));
+        put((x, height - 1, WHITE));
+        put((0, y, WHITE));
+        put((width - 1, y, WHITE));
+    }
+    out
+}
+
 /// The stream of a screen as `Write`.
 struct Text<'a, 's> {
     screen: &'a mut Screen<'s>,

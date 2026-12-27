@@ -20,6 +20,11 @@ const PAGE: u64 = 4096;
 /// The nodes of the two kinds a walk keeps.
 const NODES: usize = 4;
 const BANKS: usize = 16;
+/// The children of `/reserved-memory` with a `reg` a walk keeps.
+const RESERVED: usize = 16;
+/// The firmware of the board puts its buffer below 1 GiB, and the peripherals start at
+/// 0x10_0000_0000: a range that ends above 4 GiB is no buffer.
+const LIMIT: u64 = 1 << 32;
 /// The bytes of a string of the tree a line prints.
 const SHOWN: usize = 48;
 
@@ -47,6 +52,12 @@ struct Facts<'a> {
     banks: usize,
     /// There were more `/memory` nodes than fit: nothing lies clear of memory.
     more_banks: bool,
+    /// The name and `reg` of each child of `/reserved-memory` that has one.
+    reserved: [(&'a str, &'a [u8]); RESERVED],
+    reserved_count: usize,
+    /// There were more of them than fit: nothing lies clear of them.
+    more_reserved: bool,
+    reserved_cells: (Option<u32>, Option<u32>),
     fb_status: Option<&'a [u8]>,
     fb_compatible: Option<&'a [u8]>,
     fb_node: bool,
@@ -63,6 +74,8 @@ enum Place {
     Aliases,
     Soc,
     Fb,
+    Reserved,
+    ReservedChild,
 }
 
 fn cell(value: &[u8]) -> Option<u32> {
@@ -74,6 +87,7 @@ fn walk<'a>(fdt: &Fdt<'a>) -> Option<Facts<'a>> {
     // What each open node is, the root at 1.
     let mut places = [Place::Other; kboot::fdt::MAX_DEPTH + 1];
     let mut depth = 0;
+    let mut open = "";
     fdt.walk(|event| match event {
         Event::BeginNode { name, depth: at } => {
             depth = at;
@@ -84,6 +98,11 @@ fn walk<'a>(fdt: &Fdt<'a>) -> Option<Facts<'a>> {
                 (2, _) if name == "soc" || name.starts_with("soc@") => Place::Soc,
                 (3, Place::Chosen) if name.starts_with("framebuffer") => Place::Framebuffer,
                 (3, Place::Soc) if name == "fb" || name.starts_with("fb@") => Place::Fb,
+                (2, _) if name == "reserved-memory" => Place::Reserved,
+                (3, Place::Reserved) => {
+                    open = name;
+                    Place::ReservedChild
+                }
                 _ => Place::Other,
             };
             places[at] = place;
@@ -122,6 +141,16 @@ fn walk<'a>(fdt: &Fdt<'a>) -> Option<Facts<'a>> {
                     facts.more_banks = true;
                 }
             }
+            Place::Reserved if name == "#address-cells" => facts.reserved_cells.0 = cell(value),
+            Place::Reserved if name == "#size-cells" => facts.reserved_cells.1 = cell(value),
+            Place::ReservedChild if name == "reg" => {
+                if facts.reserved_count < RESERVED {
+                    facts.reserved[facts.reserved_count] = (open, value);
+                    facts.reserved_count += 1;
+                } else {
+                    facts.more_reserved = true;
+                }
+            }
             Place::Aliases => {
                 facts.alias_display0 |= name == "display0";
                 facts.alias_fb |= name == "fb";
@@ -133,6 +162,12 @@ fn walk<'a>(fdt: &Fdt<'a>) -> Option<Facts<'a>> {
     })
     .ok()?;
     Some(facts)
+}
+
+fn parse(tree: &[u8]) -> Option<(Fdt<'_>, Facts<'_>)> {
+    let fdt = Fdt::new(tree).ok()?;
+    let facts = walk(&fdt)?;
+    Some((fdt, facts))
 }
 
 /// The ranges of a `reg` of `address` and `size` cells; None for a value of another shape or
@@ -161,6 +196,15 @@ impl Facts<'_> {
         )
     }
 
+    /// The cells of a `reg` under `/reserved-memory`: its own, or the root's.
+    fn reserved_cells(&self) -> (u32, u32) {
+        let root = self.root_cells();
+        (
+            self.reserved_cells.0.unwrap_or(root.0),
+            self.reserved_cells.1.unwrap_or(root.1),
+        )
+    }
+
     /// The cells of a `reg` under `/chosen`: its own, or the root's.
     fn chosen_cells(&self) -> (u32, u32) {
         let root = self.root_cells();
@@ -176,9 +220,44 @@ fn meet(a: &Range<u64>, base: u64, len: u64) -> bool {
     len > 0 && a.start < base.saturating_add(len) && base < a.end
 }
 
+/// Whether `range` meets the whole pages of `len` bytes at `base`.
+fn meet_pages(range: &Range<u64>, base: u64, len: u64) -> bool {
+    meet(
+        range,
+        base & !(PAGE - 1),
+        if len == 0 {
+            0
+        } else {
+            len.saturating_add(base % PAGE).next_multiple_of(PAGE)
+        },
+    )
+}
+
+/// Refuses a range that meets what the firmware keeps for itself, outside `/memory` or in it.
+fn reserved(range: &Range<u64>, fdt: &Fdt, facts: &Facts) -> Result<(), Refusal> {
+    if cfg!(feature = "break-fb-reserved") {
+        return Ok(());
+    }
+    if facts.more_reserved
+        || fdt
+            .reservations()
+            .any(|(base, len)| meet_pages(range, base, len))
+    {
+        return Err(Refusal::Reserved);
+    }
+    for (_, reg) in &facts.reserved[..facts.reserved_count] {
+        let mut kept = ranges(reg, facts.reserved_cells()).ok_or(Refusal::Reserved)?;
+        if kept.any(|(base, len)| meet_pages(range, base, len)) {
+            return Err(Refusal::Reserved);
+        }
+    }
+    Ok(())
+}
+
 /// One node through every check of the design (6.1).
 fn check(
     node: &Node,
+    fdt: &Fdt,
     facts: &Facts,
     mut devices: impl Iterator<Item = (u64, u64)>,
 ) -> Result<(u64, Layout), Refusal> {
@@ -209,7 +288,7 @@ fn check(
     }
     let len = picture.next_multiple_of(PAGE);
     let end = base.checked_add(len).ok_or(Refusal::Address)?;
-    if !base.is_multiple_of(PAGE) {
+    if !base.is_multiple_of(PAGE) || end > LIMIT {
         return Err(Refusal::Address);
     }
     let range = base..end;
@@ -227,6 +306,7 @@ fn check(
             }
         }
     }
+    reserved(&range, fdt, facts)?;
     if devices.any(|(at, len)| meet(&range, at, len)) {
         return Err(Refusal::InDevice);
     }
@@ -245,12 +325,12 @@ pub fn find<D>(tree: &[u8], devices: D) -> Handoff
 where
     D: Iterator<Item = (u64, u64)> + Clone,
 {
-    let Some(facts) = Fdt::new(tree).ok().and_then(|fdt| walk(&fdt)) else {
+    let Some((fdt, facts)) = parse(tree) else {
         return Handoff::None(Refusal::Tree);
     };
     let mut why = None;
     for node in &facts.nodes[..facts.count.min(NODES)] {
-        match check(node, &facts, devices.clone()) {
+        match check(node, &fdt, &facts, devices.clone()) {
             Ok((base, layout)) => return Handoff::Buffer { base, layout },
             Err(refusal) => why = why.or(Some(refusal)),
         }
@@ -292,12 +372,9 @@ impl core::fmt::Display for Cell<'_> {
 }
 
 /// The lines of the report (design 4.1): the framebuffer nodes, the node `fb` of the SoC, the
-/// two aliases, the memory and its reservations. Each call of `line` is one line.
+/// two aliases, the memory, its reservations and the children of `/reserved-memory`. Each call of `line` is one line.
 pub fn report(tree: &[u8], line: &mut dyn FnMut(core::fmt::Arguments)) {
-    let Some((fdt, facts)) = Fdt::new(tree)
-        .ok()
-        .and_then(|fdt| walk(&fdt).map(|facts| (fdt, facts)))
-    else {
+    let Some((fdt, facts)) = parse(tree) else {
         return line(format_args!("fb-probe: tree: does not parse"));
     };
     line(format_args!("fb-probe: framebuffer nodes: {}", facts.count));
@@ -343,6 +420,19 @@ pub fn report(tree: &[u8], line: &mut dyn FnMut(core::fmt::Arguments)) {
             "fb-probe: memreserve {:#x} size {:#x}",
             reservation.0, reservation.1
         ));
+    }
+    for &(name, reg) in &facts.reserved[..facts.reserved_count] {
+        let name = Text(Some(name.as_bytes()));
+        match ranges(reg, facts.reserved_cells()) {
+            Some(ranges) => {
+                for (base, size) in ranges.take(2) {
+                    line(format_args!(
+                        "fb-probe: reserved {name} {base:#x} size {size:#x}"
+                    ));
+                }
+            }
+            None => line(format_args!("fb-probe: reserved {name} -")),
+        }
     }
 }
 
