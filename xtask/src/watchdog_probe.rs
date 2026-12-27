@@ -291,6 +291,7 @@ fn hung_worker(features: &[&'static str]) -> Result<(), String> {
     let programs = with_init(&BOOT_PROGRAMS, features);
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
@@ -313,6 +314,7 @@ fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
     let programs = with_init(&BOOT_PROGRAMS, features);
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(["-smp", "1"]);
     cmd.args(qemu::HEADLESS);
@@ -751,7 +753,12 @@ mod tests {
         assert_eq!(
             found,
             [
-                // The probes of the feed: their own thread, and the hang they plant.
+                // The probes of the worker's watch, on the worker's thread: the job's sleep and
+                // its wait for ever.
+                "feed_probe.rs: sys::receive(&channel).expect(\"the probe's channel\");",
+                "feed_probe.rs: let _ = sys::receive(&channel);",
+                // The probes of the feed: their own threads, and the hang they plant.
+                "feed_probe.rs: let _ = sys::receive(&channel);",
                 "feed_probe.rs: let _ = sys::receive(&channel);",
                 "main.rs: let _ = sys::receive(&channel);",
                 "serve.rs: let _ = sys::receive(&hole);",

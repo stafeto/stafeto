@@ -143,6 +143,9 @@ const STACK_SIZE: usize = 32 * 1024;
 
 static STACK: Stack<STACK_SIZE> = Stack::new();
 
+/// The jobs given to the worker so far, which number them for the watch of the main loop.
+static JOBS_GIVEN: AtomicU64 = AtomicU64::new(0);
+
 /// A job the main thread gives the worker.
 enum Order {
     /// Load an instance of the record at `place` of the table from
