@@ -5325,6 +5325,17 @@ fn release_ended(slot: &mut Option<NonNull<Thread>>) {
     }
 }
 
+/// The event of the server's budget fires as the kernel fires it, so that its
+/// entry leaves the heap first, with the replenishment not yet due.
+fn fire_before_due(h: &Holder) -> Result<(), &'static str> {
+    let b = h.server_budget.ok_or("no budget")?;
+    let at = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    sched::REPLENISH_AT.store(at - 1, core::sync::atomic::Ordering::Relaxed);
+    timers::fire_at(level_of_entry(b), at);
+    sched::REPLENISH_AT.store(0, core::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 /// The server, which waits, runs, spends its budget and waits again.
 fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
     // SAFETY: the scheduler's threads are alive.
@@ -5371,15 +5382,12 @@ pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<()
             queue_from_another_cpu(h, t4, 41)? == (true, 41),
             "a higher request asked for no boost",
         )?;
-        // Every client goes, and a replenishment takes the level.
+        // Every client goes, and the event of the budget takes the level.
         for t in [t3, t4, h.t] {
             // SAFETY: the test holds the thread.
             unsafe { sched::exit(t, CAUSE) };
         }
-        {
-            let _section = obj::lock();
-            sched::replenish(h.r);
-        }
+        fire_before_due(h)?;
         check(
             level_of(h.r) < 40,
             "a replenishment left the level of clients that are gone",

@@ -346,6 +346,18 @@ pub unsafe fn unbound(server: NonNull<Server>, cause: u8) {
     }
 }
 
+/// Whether the event of the budget of `t` stands in a heap. Under OBJ, on
+/// the CPU of `t`.
+#[cfg(all(feature = "ktest", not(feature = "icount")))]
+pub fn event_in_heap(t: NonNull<Thread>) -> bool {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the thread; its budget lives while it has it.
+    unsafe {
+        let server = (*t.as_ptr()).sched.server();
+        server.is_some_and(|s| (*of_server(s).as_ptr()).entry.is_linked())
+    }
+}
+
 /// The replenishment event of the budget of `t` is wanted at `at`, or off
 /// (Schedulable::budget_event): the entry moves in the heap of the thread's
 /// level on this CPU, the base priority now.

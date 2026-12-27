@@ -693,8 +693,19 @@ pub static REPLENISH_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// CPU, fired (budget::fire): the thread goes back to its own level, and the
 /// slot of one that waits follows it in its queue, as after a change of its
 /// priority. Under OBJ.
+// Out of line in the test kernels, whose loops tools/wcet/bounds.toml names
+// with this call in them: no test calls it by hand any more.
+#[cfg_attr(feature = "ktest", inline(never))]
 pub fn replenish(t: NonNull<Thread>) {
     crate::obj::assert_held();
+    // The server counts no event once it replenishes: an entry still in its
+    // heap would stay there when the budget is freed. The kernels whose loops
+    // are counted (icount) stay as they are.
+    #[cfg(all(feature = "ktest", not(feature = "icount")))]
+    assert!(
+        !crate::budget::event_in_heap(t),
+        "a replenishment with its event still in the heap"
+    );
     let now = timer::now();
     #[cfg(feature = "ktest")]
     let now = match REPLENISH_AT.load(core::sync::atomic::Ordering::Relaxed) {
