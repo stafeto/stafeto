@@ -280,7 +280,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # sem_post on a named semaphore takes no lock (#1217); tagged pin-c11ff7b1.
 # No thread in the section of the table of threads waits for a lock of a thread outside one (#1421);
 # tagged pin-8a250db1.
-COMMIT = "8a250db192cdae373f2dd54594bfddb3951a757b"
+# A refused notice thread of a SIGEV_THREAD timer leaves its expiries to the next notice (#1623);
+# tagged pin-a779fdc7.
+COMMIT = "a779fdc7e2937db2aa66d65c26205d68b24d407a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

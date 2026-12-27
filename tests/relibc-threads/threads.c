@@ -1888,20 +1888,53 @@ static void ordered_notice(union sigval value) {
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
 static timer_t notice_timer;
+/* When the last notice began, and when the one before it ended: the last
+ * notice's overrun counts the expiries up to a time between the two. */
+static long long notice_last_begin, notice_end_before_last, notice_last_end;
 static void overrun_notice(union sigval value) {
     (void)value;
+    long long begun = now_ns();
     int over = timer_getoverrun(notice_timer);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     if (notice_running) notice_overlaps++;
     notice_running = 1;
     notice_count++;
     notice_overrun_sum += over;
+    notice_last_begin = begun;
+    notice_end_before_last = notice_last_end;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     sleep_ms(10);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_last_end = now_ns();
     notice_running = 0;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
+/* A notice whose thread is refused leaves its expiries to the next one. The
+ * timer fires every 100 ms and the start of the first notice's thread is
+ * refused: the first notice that runs counts the refused expiry as overrun. */
+static volatile int after_refusal = -1;
+static timer_t refused_timer;
+static void after_refusal_notice(union sigval value) {
+    (void)value;
+    if (after_refusal < 0) after_refusal = timer_getoverrun(refused_timer);
+}
+static void refused_notice_is_counted(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 100000000}, {0, 100000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = after_refusal_notice;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &refused_timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    CHECK(timer_settime(refused_timer, 0, &every, NULL) == 0);
+    for (int i = 0; i < 1000 && after_refusal < 0; i++) sleep_ms(10);
+    CHECK(timer_delete(refused_timer) == 0);
+    if (after_refusal < 1)
+        FAIL("the notice after a refused one counts %d overruns: the refused expiry is lost", after_refusal);
+    printf("relibc-threads: the expiry of a refused notice thread is counted by the next notice ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -1910,6 +1943,7 @@ static void one_notice_at_a_time(void) {
     /* A function that sleeps 10 ms under a period of 1 ms. */
     event.sigev_notify_function = overrun_notice;
     notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
+    notice_last_begin = notice_end_before_last = notice_last_end = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
     long long begin = now_ns();
     CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
@@ -1924,17 +1958,20 @@ static void one_notice_at_a_time(void) {
         sleep_ms(10);
     }
     CHECK(timer_delete(notice_timer) == 0);
-    long long elapsed_ms = (now_ns() - begin) / 1000000;
     sleep_ms(30);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     int count = notice_count, over = notice_overrun_sum, overlaps = notice_overlaps;
+    /* The sum holds the expiries up to the last notice: those still pending at
+     * the deletion are discarded. */
+    long long elapsed_ms = (notice_last_begin - begin) / 1000000;
+    long long least_ms = (notice_end_before_last - begin) / 1000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     long long total = count + over;
     printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms, %d overlaps\n", count, over, elapsed_ms, overlaps);
     if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
     if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
-    if (total > elapsed_ms + 5 || total < elapsed_ms - elapsed_ms / 5 - 12)
-        FAIL("%d notices and %d overruns do not add up to the %lld expiries", count, over, elapsed_ms);
+    if (total > elapsed_ms + 5 || total < least_ms - least_ms / 5 - 12)
+        FAIL("%d notices and %d overruns do not add up to the expiries, between %lld and %lld", count, over, least_ms, elapsed_ms);
     /* A notice that ends with pthread_exit, many times the limit of one. */
     event.sigev_notify_function = ordered_notice;
     notice_mode = 1;
@@ -1989,6 +2026,7 @@ static void creation_has_no_inversion(void) {
     refused_start();
     many_threads_and_timers();
     one_notice_at_a_time();
+    refused_notice_is_counted();
 }
 
 
