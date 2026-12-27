@@ -1127,6 +1127,7 @@ def program_inputs() -> dict:
         "openssl": [ROOT / "target" / "openssl" / "openssl.o"],
         "curl": [ROOT / "target" / "curl" / "curl.o"],
         "dropbear": [ROOT / "target" / "dropbear" / "dropbear.o"],
+        "sftp-server": [ROOT / "target" / "sftp-server" / "sftp-server.o"],
         "doas": [ROOT / "target" / "doas" / "doas.o"],
         "nginx": [ROOT / "target" / "nginx" / "nginx.o"],
     }

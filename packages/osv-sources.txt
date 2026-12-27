@@ -25,6 +25,7 @@ nginx-fast GIT https://github.com/nginx/nginx 1.20.0
 openssl GIT https://github.com/openssl/openssl 3.0.0
 pcre2 GIT https://github.com/PCRE2Project/pcre2 10.45
 pixman GIT https://gitlab.freedesktop.org/pixman/pixman 0.9.5
+sftp-server Alpine:v3.23 openssh 7.0
 util-linux GIT https://github.com/util-linux/util-linux 2.30
 wayland GIT https://gitlab.freedesktop.org/wayland/wayland 1.4.0
 xkbcommon GIT https://github.com/xkbcommon/libxkbcommon 0.8.0
