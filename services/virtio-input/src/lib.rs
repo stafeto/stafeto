@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! What the input service decides (spec 3, 3.6), apart from the device and
-//! the calls it makes: who holds the focus (`focus`), the ring of the
-//! focus's events (`ring`), and where its DMA object holds the queue and
-//! the event buffers (`dma`). Everything here builds for the host too,
-//! where `cargo test -p virtio-input` exercises it.
+//! What the driver of the Virtio input device decides apart from the device
+//! and the calls it makes: where its DMA object holds the queue and the
+//! event buffers (`dma`) and how its configuration is read (`config`). Who
+//! holds the focus and the ring of its events are in `input-focus`.
+//! Everything here builds for the host too, where `cargo test -p
+//! virtio-input` exercises it.
 
 #![cfg_attr(not(test), no_std)]
-
-pub mod focus;
-pub mod ring;
 
 /// The service's DMA object (`dma`, 4 pages, contiguous and uncached): the
 /// event queue takes the first QUEUE_PAGES, and the 64 buffers of 8 bytes

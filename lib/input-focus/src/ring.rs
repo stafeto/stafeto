@@ -3,10 +3,12 @@
 
 //! The events of the focus (spec 3, 3.6): a ring of RING events. When it
 //! is full the oldest goes and the ring remembers that something was lost,
-//! which the next read reports once. Apart from the device and the calls,
-//! tested on the host.
+//! which the next read reports once. Movements (`EV_REL`) that follow one
+//! another add up on their axes, and a movement never takes the place of
+//! another event, so a pointer in motion keeps the keys. Apart from the
+//! device and the calls, tested on the host.
 
-use proto_input::{Event, RING};
+use proto_input::{EV_REL, Event, RING};
 
 /// The ring: the events from `head`, `len` of them, and whether any went.
 #[derive(Debug)]
@@ -50,8 +52,47 @@ impl Ring {
         self.lost
     }
 
-    /// Appends `event`; a full ring drops its oldest first and sets LOST.
+    /// The places still free.
+    pub const fn room(&self) -> usize {
+        RING - self.len
+    }
+
+    /// Says that something was lost before it reached the ring.
+    pub fn mark_lost(&mut self) {
+        self.lost = true;
+    }
+
+    /// Adds a movement to the one of its axis among the movements at the end.
+    fn merge(&mut self, event: Event) -> bool {
+        if cfg!(feature = "break-rel-unmerged") {
+            return false;
+        }
+        for back in 1..=self.len {
+            let held = &mut self.events[(self.head + self.len - back) % RING];
+            if held.kind != EV_REL {
+                break;
+            }
+            if held.code == event.code {
+                held.value = held.value.saturating_add(event.value);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Appends `event`; a full ring drops its oldest first and sets LOST. A
+    /// movement adds to the movements at the end, and a full ring drops it
+    /// and keeps the older events.
     pub fn push(&mut self, event: Event) {
+        if event.kind == EV_REL {
+            if self.merge(event) {
+                return;
+            }
+            if self.len == RING && !cfg!(feature = "break-rel-evicts") {
+                self.lost = true;
+                return;
+            }
+        }
         if self.len == RING {
             self.head = (self.head + 1) % RING;
             self.len -= 1;
@@ -176,6 +217,50 @@ mod tests {
         ring.push(press(9));
         assert_eq!(ring.take(&mut out), (1, false));
         assert_eq!(out[0].code, 9);
+    }
+
+    fn moved(code: u16, value: i32) -> Event {
+        Event {
+            kind: EV_REL,
+            code,
+            value,
+        }
+    }
+
+    #[test]
+    fn movements_that_follow_one_another_add_up() {
+        let mut ring = Ring::new();
+        ring.push(press(30));
+        for _ in 0..200 {
+            ring.push(moved(0, 3));
+            ring.push(moved(1, -2));
+        }
+        let mut out = [Event::default(); 8];
+        assert_eq!(
+            ring.take(&mut out),
+            (3, false),
+            "movements take one place an axis"
+        );
+        assert_eq!(out[..3], [press(30), moved(0, 600), moved(1, -400)]);
+        // A key between two movements keeps them apart.
+        ring.push(moved(0, 1));
+        ring.push(press(31));
+        ring.push(moved(0, i32::MAX));
+        ring.push(moved(0, i32::MAX));
+        assert_eq!(ring.take(&mut out), (3, false));
+        assert_eq!(out[2], moved(0, i32::MAX));
+    }
+
+    #[test]
+    fn a_movement_never_takes_the_place_of_a_key() {
+        let mut ring = Ring::new();
+        for c in 0..RING as u16 {
+            ring.push(press(c));
+        }
+        ring.push(moved(0, 5));
+        let mut out = [Event::default(); RING];
+        assert_eq!(ring.take(&mut out), (RING, true));
+        assert_eq!(out[0], press(0), "a movement pushed a key out");
     }
 
     #[test]

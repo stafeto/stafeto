@@ -860,6 +860,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "input-focus"
+version = "0.1.0"
+dependencies = [
+ "proto-input",
+]
+
+[[package]]
 name = "input-probe"
 version = "0.1.0"
 dependencies = [
@@ -2775,6 +2782,7 @@ name = "virtio-input"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "input-focus",
  "proto-init",
  "proto-input",
  "proto-wire",

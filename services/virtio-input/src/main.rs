@@ -31,6 +31,7 @@ use abi::{Access, Rights, Source};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::ManuallyDrop;
 use core::slice;
+use input_focus::focus::{self, Focus, Refusal};
 use proto_init::ServiceArgs;
 use proto_input::{
     EVENT_LEN, Event, INVALID, MAX_READ, Method, NOT_ALLOWED, REVOKED, VERSION, code, read_max,
@@ -45,7 +46,6 @@ use virtio_drivers::transport::Transport;
 use virtio_drivers::transport::mmio::MmioTransport;
 use virtio_input::config;
 use virtio_input::dma::{BUFFER_PAGE, PAGE, PAGES, QUEUE_PAGES, QUEUE_SIZE, buffer_at};
-use virtio_input::focus::{self, Focus, Refusal};
 use virtio_mmio::{DmaHal, Isr, OpenError, StartError};
 
 rt::entry!(main);

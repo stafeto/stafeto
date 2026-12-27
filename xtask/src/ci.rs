@@ -189,11 +189,12 @@ const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-pro
 /// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
 /// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
 /// of the groups) stay there.
-const NIGHTLY_BREAKS: [&str; 7] = [
+const NIGHTLY_BREAKS: [&str; 8] = [
     "ena-breaks",
     "nvme-breaks",
     "usb-breaks",
     "xhci-breaks",
+    "input-focus-breaks",
     "uart-breaks",
     "layer-load breaks",
     "net-try restart breaks",
@@ -262,6 +263,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
             super::nvme_breaks()?;
             super::usb_breaks()?;
             super::xhci_breaks()?;
+            super::input_focus_breaks()?;
             super::uart_breaks()?;
             super::crate_breaks::run(&[])
         }
@@ -2296,6 +2298,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         "xhci-breaks",
         &[],
         super::xhci_breaks,
+    ));
+    steps.push(step(
+        "nightly-breaks",
+        "input-focus-breaks",
+        &[],
+        super::input_focus_breaks,
     ));
     for part in 0..NIGHTLY_DATAFS_PARTS {
         let group = format!("nightly-datafs-{}", part + 1);

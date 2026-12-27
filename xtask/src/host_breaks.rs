@@ -2,10 +2,63 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks`,
-//! `xhci-breaks` and
+//! `xhci-breaks`, `input-focus-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
+
+/// The breaks of the shared focus of the input services and of the
+/// compositor's side of it (package, feature, test, words of its failure).
+pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
+    (
+        "input-focus",
+        "break-rel-unmerged",
+        "ring::tests::movements_that_follow_one_another_add_up",
+        "movements take one place an axis",
+    ),
+    (
+        "input-focus",
+        "break-rel-evicts",
+        "ring::tests::a_movement_never_takes_the_place_of_a_key",
+        "a movement pushed a key out",
+    ),
+    (
+        "input-focus",
+        "break-told-forgotten",
+        "focus::tests::a_full_ring_keeps_the_changes_of_a_source_for_later",
+        "the full ring took a change",
+    ),
+    (
+        "input-focus",
+        "break-reader-kept",
+        "focus::tests::a_new_holder_is_told_nothing_of_the_keys_already_down",
+        "a key from before the holder",
+    ),
+    (
+        "input-focus",
+        "break-new-source-muted",
+        "focus::tests::a_source_plugged_in_under_a_holder_tells_its_first_key",
+        "the first key of a new device",
+    ),
+    (
+        "input-focus",
+        "break-drained-early",
+        "focus::tests::a_source_pulled_out_over_a_full_ring_is_drained_after_a_read",
+        "the release is owed and the source was let go",
+    ),
+    (
+        "input-focus",
+        "break-loss-unsaid",
+        "focus::tests::a_loss_of_a_source_reaches_the_holder_once",
+        "the loss of the source went unsaid",
+    ),
+    (
+        "compositor",
+        "break-lost-keeps-keys",
+        "tests::the_keys_and_buttons_of_a_lost_service_are_released",
+        "the keys of the lost service",
+    ),
+];
 
 /// The kernel image of `variant` and the boot image of the normal build,
 /// each built once in a run of xtask, whatever number of checks takes
@@ -437,6 +490,20 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 70] = [
         "assertion `left == right` failed",
     ),
 ];
+
+pub(crate) fn input_focus_breaks() -> Result<(), String> {
+    for package in ["input-focus", "compositor"] {
+        let mut ok = cargo();
+        ok.args(["test", "--package", package, "--lib"]);
+        run_cmd(&mut ok)?;
+    }
+    for (package, feature, test, words) in INPUT_FOCUS_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("input-focus-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
 
 pub(crate) fn ena_breaks() -> Result<(), String> {
     for package in [
