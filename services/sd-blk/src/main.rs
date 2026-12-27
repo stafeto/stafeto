@@ -45,7 +45,7 @@ use rt::service::{
     Answer, Config, Heartbeat, LongOps, LongSession, Notice, Request, Service, Session,
 };
 use rt::{Handle, sys, time};
-use sd_blk::{Kind as Ask, PLACES, Pending, Queue};
+use sd_blk::{Kind as Ask, PLACES, Pending, Queue, Sent};
 use sd_window::Extent;
 use sdhci::mmio::Window;
 use sdhci::{Completion as DriverDone, Event, Failure, Platform, Region, Sd, Wake};
@@ -444,33 +444,15 @@ impl Disk<'_> {
             if !self.sd.is_free() {
                 return;
             }
+            let Some(window) = &self.window else { return };
             self.queue.pop();
-            if self.send(next) {
-                self.current = Some(next.place);
-            } else {
-                self.complete(next.place, Outcome::Io);
+            match sd_blk::send(&mut self.sd, window, next) {
+                Sent::Taken => self.current = Some(next.place),
+                Sent::Answered(ok) => {
+                    let outcome = if ok { Outcome::Ok } else { Outcome::Io };
+                    self.complete(next.place, outcome);
+                }
             }
-        }
-    }
-
-    fn send(&mut self, request: Pending) -> bool {
-        let Some(window) = &self.window else {
-            return false;
-        };
-        let cell = request.place as u8;
-        let sector = request.sector;
-        match request.kind {
-            Ask::Read => window
-                .place_read(sector, request.count)
-                .is_some_and(|b| self.sd.read(cell, b).is_ok()),
-            Ask::Write => {
-                let shift = u64::from(cfg!(feature = "break-sd-blk-write-offset"));
-                let sector = sector.saturating_sub(shift);
-                window
-                    .place_write(sector, request.count)
-                    .is_some_and(|b| self.sd.write(cell, b).is_ok())
-            }
-            Ask::Flush => self.sd.flush().is_ok(),
         }
     }
 

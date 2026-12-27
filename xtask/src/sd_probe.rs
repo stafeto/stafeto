@@ -391,7 +391,7 @@ fn without_card(guest: &Guest) -> Result<(), String> {
         (
             "a machine with no controller",
             guest.bare(),
-            "broken",
+            "init: blk did not load: BadState; broken: 5 failures in 60 s",
             "blk-probe: failed: connect to blk",
         ),
     ] {

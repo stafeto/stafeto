@@ -56,6 +56,10 @@ pub struct Setup {
     pub cache_on: bool,
     /// The time a card programs what a write gave it.
     pub program_ns: u64,
+    /// A card that keeps what it programmed in volatile memory until it is asked for its status
+    /// a second time since the last write: a write asks once, so the second time is a FLUSH.
+    /// A cut of the power keeps what `survivors` says of the rest.
+    pub holds_writes: bool,
 }
 
 impl Default for Setup {
@@ -77,6 +81,7 @@ impl Default for Setup {
             extension: true,
             cache_on: false,
             program_ns: 300_000,
+            holds_writes: false,
         }
     }
 }
@@ -157,6 +162,11 @@ struct Card {
     errors: u32,
     ready_at: Option<u64>,
     busy_until: u64,
+    /// What a card that holds writes has for good, and the writes since, in their order.
+    durable: BTreeMap<u32, [u8; SECTOR]>,
+    journal: Vec<(u32, [u8; SECTOR])>,
+    /// The status was asked since the last write.
+    asked: bool,
 }
 
 impl Card {
@@ -174,7 +184,30 @@ impl Card {
             errors: 0,
             ready_at: None,
             busy_until: 0,
+            durable: BTreeMap::new(),
+            journal: Vec::new(),
+            asked: false,
         }
+    }
+
+    fn put(&mut self, block: u32, data: [u8; SECTOR], held: bool) {
+        self.blocks.insert(block, data);
+        if held {
+            self.journal.push((block, data));
+            self.asked = false;
+        } else {
+            self.durable.insert(block, data);
+        }
+    }
+
+    /// The status of the card was asked while it is in no transfer and programs nothing.
+    fn asked(&mut self) {
+        if self.asked {
+            for (block, data) in self.journal.drain(..) {
+                self.durable.insert(block, data);
+            }
+        }
+        self.asked = true;
     }
 
     fn reset(&mut self) {
@@ -267,6 +300,11 @@ struct State {
     window: Option<(u32, u32)>,
     log: Vec<String>,
     full_resets: u32,
+    /// The commands taken and the sectors programmed so far: the points a cut of the power can
+    /// fall on, and the point it falls on.
+    points: u64,
+    cut_at: Option<u64>,
+    cut: bool,
 }
 
 #[repr(C, align(4096))]
@@ -276,6 +314,18 @@ fn pages(bytes: usize) -> Box<[Page]> {
     (0..bytes.div_ceil(4096))
         .map(|_| Page(UnsafeCell::new([0; 4096])))
         .collect()
+}
+
+/// What a cut of the power lets through of the writes a card held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Survive {
+    None,
+    All,
+    /// All but the last this many: the card loses its last writes.
+    AllButLast(usize),
+    /// Each with the chance of half, from this seed: later writes live where earlier ones are
+    /// lost.
+    Random(u64),
 }
 
 pub struct Model {
@@ -328,6 +378,9 @@ impl Model {
                 window: None,
                 log: Vec::new(),
                 full_resets: 0,
+                points: 0,
+                cut_at: None,
+                cut: false,
             }),
             table: pages(TABLE_BYTES),
             cells: pages(CELLS_BYTES),
@@ -388,7 +441,62 @@ impl Model {
     }
 
     pub fn put_block(&self, block: u32, data: [u8; SECTOR]) {
-        self.state.borrow_mut().card.blocks.insert(block, data);
+        self.state.borrow_mut().card.put(block, data, false);
+    }
+
+    /// The power of the machine goes at the `n`th point from now (0: the next one). A command at
+    /// that point is not taken; a sector at it is torn in half. Nothing lands after it.
+    pub fn cut_at(&self, n: u64) {
+        let mut s = self.state.borrow_mut();
+        s.cut_at = Some(s.points + n);
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.state.borrow().cut
+    }
+
+    /// The points passed so far (`cut_at`).
+    pub fn points(&self) -> u64 {
+        self.state.borrow().points
+    }
+
+    /// The blocks of the card as a new start finds them: all of a card that holds no writes,
+    /// otherwise what it has for good and, of the writes since, what `survive` lets through.
+    pub fn survivors(&self, survive: Survive) -> BTreeMap<u32, [u8; SECTOR]> {
+        let s = self.state.borrow();
+        if !s.setup.holds_writes {
+            return s.card.blocks.clone();
+        }
+        let mut blocks = s.card.durable.clone();
+        let mut state = match survive {
+            Survive::Random(seed) => seed,
+            _ => 0,
+        };
+        for (i, (block, data)) in s.card.journal.iter().enumerate() {
+            let keep = match survive {
+                Survive::None => false,
+                Survive::All => true,
+                Survive::AllButLast(n) => i + n < s.card.journal.len(),
+                Survive::Random(_) => {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    state >> 33 & 1 == 1
+                }
+            };
+            if keep {
+                blocks.insert(*block, *data);
+            }
+        }
+        blocks
+    }
+
+    /// Every block of the card, for good.
+    pub fn load(&self, blocks: &BTreeMap<u32, [u8; SECTOR]>) {
+        let mut s = self.state.borrow_mut();
+        s.card.blocks = blocks.clone();
+        s.card.durable = blocks.clone();
+        s.card.journal.clear();
     }
 
     /// The blocks the driver may write: any other write panics.
@@ -453,7 +561,9 @@ impl Model {
                     let n = if i < kept { SECTOR } else { SECTOR / 2 };
                     if let Some(new) = t.bytes.get(i * SECTOR..i * SECTOR + n) {
                         data[..n].copy_from_slice(new);
-                        s.card.blocks.insert(block + i as u32, *data);
+                        let data = *data;
+                        let held = s.setup.holds_writes;
+                        s.card.put(block + i as u32, data, held);
                     }
                 }
             }
@@ -512,6 +622,13 @@ impl State {
             let t = self.transfer.take().expect("just seen");
             self.complete(t);
         }
+    }
+
+    /// A point of the run has come; true when the power is gone at it or before.
+    fn point(&mut self) -> bool {
+        self.cut |= self.cut_at.is_some_and(|at| self.points >= at);
+        self.points += 1;
+        self.cut
     }
 
     fn raise(&mut self, bits: u32) {
@@ -611,9 +728,20 @@ impl State {
                 let lost = count_down(&mut self.faults.program_fails);
                 for i in 0..count {
                     let at = i as usize * SECTOR;
-                    let data = bytes[at..at + SECTOR].try_into().expect("a sector");
-                    if !lost {
-                        self.card.blocks.insert(block + i, data);
+                    let mut data: [u8; SECTOR] =
+                        bytes[at..at + SECTOR].try_into().expect("a sector");
+                    let gone = self.cut;
+                    let torn = !gone && self.point();
+                    if torn {
+                        let old = self.card.blocks.get(&(block + i)).copied();
+                        data[SECTOR / 2..]
+                            .copy_from_slice(&old.unwrap_or([0; SECTOR])[SECTOR / 2..]);
+                    }
+                    if !lost && !gone {
+                        self.card.put(block + i, data, self.setup.holds_writes);
+                    }
+                    if torn || gone {
+                        return;
                     }
                 }
                 if lost {
@@ -715,6 +843,9 @@ impl State {
         }
         let done = self.now + 1_000;
         let fail = |s: &mut State, bits| s.command = Some((done, bits));
+        if self.point() {
+            return fail(self, ERR_CMD_TIMEOUT);
+        }
         // What never reaches the card.
         if !self.present
             || self.frequency() == 0
@@ -856,6 +987,9 @@ impl State {
             }
             (13, false) if addressed && state >= STBY => {
                 let error = core::mem::take(&mut self.faults.late_error);
+                if state == TRAN {
+                    self.card.asked();
+                }
                 [self.card.status() | error, 0, 0, 0]
             }
             (12, false) if state == DATA => {
