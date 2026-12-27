@@ -13,15 +13,13 @@
 //! - `mip`, `msix`: the MIP and the first page of BAR0 (the MSI-X table), for the interrupt's
 //!   path (`rp1::irq`).
 //!
-//! The pause after each printed line keeps the kernel's log from dropping records (a program
-//! prints faster than the port sends), and the wait at the start lets the services that come up
-//! with the program say what they have to say.
+//! The pause after each printed line keeps the kernel's log from dropping records: a program
+//! writes them faster than the console's driver takes them.
 
 #![no_std]
 #![no_main]
 
 use abi::{Access, Rights, Source};
-use core::fmt::Write;
 use proto_wire::Status;
 use rp1::Hw;
 use rp1::irq::Area;
@@ -41,8 +39,7 @@ const CFG_BASE: usize = 0x8000;
 const MIP_AT: usize = 0x13_0000_0000;
 const TABLE_AT: usize = 0x14_0000_0000;
 const PAGE_LEN: u64 = 0x1000;
-const LINE_MS: u64 = 25;
-const START_MS: u64 = 1500;
+const LINE_MS: u64 = 5;
 const SETTLE_MS: u64 = 100;
 const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
@@ -62,16 +59,11 @@ const BEAT_NS: u64 = 2_000_000_000;
 const LOOK_NS: u64 = 10_000_000;
 const CYCLE_NS: u64 = 7_000_000_000;
 
-struct Console;
-
-impl Write for Console {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        for line in text.split_inclusive('\n') {
-            rt::print!("{line}");
-            pause_us(LINE_MS * 1000);
-        }
-        Ok(())
-    }
+/// A line of the run, printed. The console's driver takes 12 records of the kernel's log every
+/// 2.5 ms, and every 20 ms while idle: a line each `LINE_MS` stays far below that.
+fn say(line: &str) {
+    rt::print!("{line}");
+    pause_us(LINE_MS * 1000);
 }
 
 /// A wait of `us` microseconds of the counter; it yields to the threads of its own level.
@@ -172,12 +164,8 @@ fn main(_: u64) -> u64 {
     {
         return NOT_MAPPED;
     }
-    // A restart does not wait: the services that come up with the system have long said theirs.
-    if !rp1::in_use(&Board) {
-        pause_us(START_MS * 1000);
-    }
     rt::println!("rp1: service starts");
-    let outcome = rp1::run(&mut Board, &mut Console);
+    let outcome = rp1::run(&mut Board, &mut rp1::Lines::new(say));
     rt::println!("rp1: done, {outcome:?}");
     // The probe of the beat (`probe-stay`, QEMU): the link of the stand is down, and the
     // service stays all the same.
