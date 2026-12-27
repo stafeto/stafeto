@@ -21074,6 +21074,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "virtio-blk/crash",
     "virtio-blk/steps",
     "sd-blk/crash",
+    "sd-blk/break-sd-blk-flush-unasked",
+    "sd-blk/break-sd-blk-flush-first",
     "sd-blk/break-sd-blk-range",
     "sd-blk/break-sd-blk-write-lost",
     "sd-blk/break-sd-blk-error-ok",

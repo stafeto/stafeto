@@ -40,7 +40,7 @@ sdhci = { path = "../../lib/sdhci" }
 gpt = { path = "../../lib/gpt" }
 
 [dev-dependencies]
-datafs = { path = "../../lib/datafs" }
+datafs = { path = "../../lib/datafs", features = ["model"] }
 sdhci = { path = "../../lib/sdhci", features = ["model"] }
 
 # The program alone runs on stafeto: the host tests of the library build without rt.

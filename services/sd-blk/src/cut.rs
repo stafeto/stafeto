@@ -5,8 +5,8 @@
 //! (`sdhci::model`), the driver, and the service's queue and requests (`sd_blk`) between. The
 //! power of the machine is cut at every point of a series of writes and flushes: at every command
 //! the card takes and at every sector it programs. The card holds what it programmed until a
-//! FLUSH, and at the cut it keeps none of that, all of it, its first part, or a part in any
-//! order. A new start mounts the volume, and the tree is the one before the call the cut fell in
+//! FLUSH, and at the cut it keeps none of that, all of it, all but its last writes, or a part in
+//! any order. A new start mounts the volume, and the tree is the one before the call the cut fell in
 //! or the one after it: nothing a call had answered is lost.
 //!
 //! A FLUSH goes to the queue right behind the writes, without waiting for their answers: the
@@ -26,9 +26,9 @@ const FIRST: u32 = 8192;
 const SECTORS: u32 = 4096;
 const CELL_SECTORS: usize = CELL / SECTOR;
 /// The files of the series.
-const FILES: u32 = 4;
-/// A file: more than one block and more than one cell.
-const BYTES: usize = 9000;
+const FILES: u32 = 8;
+/// A file: more than one cell, so that several writes wait at a time.
+const BYTES: usize = 40_000;
 
 type Blocks = BTreeMap<u32, [u8; SECTOR]>;
 
@@ -308,7 +308,7 @@ fn made() -> Blocks {
     let mut fs = Fs::new(Disk::new(&model), &mut state).expect("a volume");
     fs.format().expect("formatted");
     fs.device().flush().expect("flushed");
-    drop(fs);
+    fs.into_device();
     model.survivors(Survive::All)
 }
 
@@ -349,7 +349,7 @@ fn cut(card: &Blocks, point: u64, survive: Survive) -> Result<(), String> {
     model.cut_at(point);
     let (before, next) = run(&mut fs);
     assert!(model.is_cut(), "the cut at {point} never came");
-    drop(fs);
+    fs.into_device();
     let left = model.survivors(survive);
     let again = fresh(&left, false);
     let mut state = Storage::boxed();
@@ -409,7 +409,7 @@ fn a_cut_at_any_point_with_every_held_write_kept_keeps_what_was_flushed() {
 
 #[test]
 fn a_cut_at_any_point_with_the_last_writes_lost_keeps_what_was_flushed() {
-    sweep(|point| Survive::Prefix(point as usize % 7));
+    sweep(|point| Survive::AllButLast(1 + point as usize % 7));
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn a_card_that_loses_flushed_writes_stops_nothing_with_a_panic() {
         fs.mount().expect("the volume made");
         model.cut_at(point);
         run(&mut fs);
-        drop(fs);
+        fs.into_device();
         // Of everything written since the volume was made, a part.
         let held = model.survivors(Survive::All);
         let mut left = card.clone();

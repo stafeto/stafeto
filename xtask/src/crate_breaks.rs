@@ -376,6 +376,17 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::two_partitions_of_the_type_are_refused",
         "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
     ),
+    // sd-blk
+    (
+        "sd-blk/break-sd-blk-flush-first",
+        "cut::a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed",
+        "what was flushed is not there",
+    ),
+    (
+        "sd-blk/break-sd-blk-flush-unasked",
+        "cut::a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed",
+        "what was flushed is not there",
+    ),
     // sdhci
     (
         "sdhci/break-cache-on",

@@ -321,8 +321,8 @@ fn pages(bytes: usize) -> Box<[Page]> {
 pub enum Survive {
     None,
     All,
-    /// The first this many: the card loses its last writes.
-    Prefix(usize),
+    /// All but the last this many: the card loses its last writes.
+    AllButLast(usize),
     /// Each with the chance of half, from this seed: later writes live where earlier ones are
     /// lost.
     Random(u64),
@@ -476,7 +476,7 @@ impl Model {
             let keep = match survive {
                 Survive::None => false,
                 Survive::All => true,
-                Survive::Prefix(n) => i < n,
+                Survive::AllButLast(n) => i + n < s.card.journal.len(),
                 Survive::Random(_) => {
                     state = state
                         .wrapping_mul(6_364_136_223_846_793_005)
