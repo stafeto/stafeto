@@ -79,6 +79,9 @@ break-rejoin-leak = []
 break-rejoin-keep-count = []
 break-rejoin-refund-refused = []
 break-rejoin-always-bump = []
+# Deliberate breakage of the times of List (host tests of services/process/src/listing.rs): every
+# caller reads every time in ticks.
+break-list-full-ticks = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }

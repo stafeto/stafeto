@@ -440,3 +440,43 @@ fn grace_period() {
         assert!(grace.passed(epoch, 2));
     });
 }
+
+/// An entry and a second request race (kcore/src/upcall.rs), the first
+/// request standing. Whichever comes first, the entry reads what the second
+/// requester wrote, or that requester raised `pending` again and owes the
+/// interrupt of the next entry.
+#[test]
+fn request_beside_an_entry() {
+    loom::model(|| {
+        let pending = Arc::new(AtomicBool::new(false));
+        let signals = Arc::new(AtomicU8::new(1));
+        assert!(raise_pending(&pending));
+        let (flag, sent) = (pending.clone(), signals.clone());
+        let requester = thread::spawn(move || {
+            sent.fetch_or(2, Ordering::Release);
+            raise_pending(&flag)
+        });
+        settle_pending(&pending);
+        let read = signals.load(Ordering::Relaxed);
+        let first = requester.join().unwrap();
+        assert!(first || read & 2 != 0, "control: request_beside_an_entry");
+    });
+}
+
+/// A request that is up after the entry came after it, and it owes the
+/// interrupt: no request stands with nothing on the way.
+#[test]
+fn request_leaves_its_interrupt_owed() {
+    loom::model(|| {
+        let pending = Arc::new(AtomicBool::new(false));
+        assert!(raise_pending(&pending));
+        let flag = pending.clone();
+        let requester = thread::spawn(move || raise_pending(&flag));
+        settle_pending(&pending);
+        let first = requester.join().unwrap();
+        assert!(
+            first || !pending.load(Ordering::Relaxed),
+            "control: request_leaves_its_interrupt_owed"
+        );
+    });
+}

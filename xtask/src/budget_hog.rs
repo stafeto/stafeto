@@ -711,6 +711,21 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a continuation queued without the top level of its parked threads",
         ),
         (
+            Variant::RingEveryRequestTest,
+            "upcall_requests_ring_the_cpu_of_their_target_once",
+            "a thousand requests did not ring the CPU of their target once",
+        ),
+        (
+            Variant::RingEqualLevelTest,
+            "a_repeated_end_of_a_child_rings_no_cpu",
+            "a repeated end of a child rang the CPU of its teardown",
+        ),
+        (
+            Variant::RaiseBaresLevelTest,
+            "a_repeated_end_of_a_child_rings_no_cpu",
+            "a repeated end of a child left the level of its teardown empty for a moment",
+        ),
+        (
             Variant::LevelAskStandsTest,
             "a_local_level_cancels_an_older_ask",
             "a level asked by another CPU left to land over a newer one",
@@ -796,8 +811,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
     .take(take)
     {
         let a = build(variant)?;
-        // The cycle of the lift needs a second CPU.
-        let cpus = if variant == Variant::LiftNoRiseTest {
+        // The cycle of the lift and the interrupts of another CPU need a second CPU.
+        let cpus = if matches!(
+            variant,
+            Variant::LiftNoRiseTest | Variant::RingEveryRequestTest
+        ) {
             2
         } else {
             qemu::cpus()

@@ -954,24 +954,28 @@ pub unsafe fn interrupt(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
 /// request that enables an entry ends a send or receive as `interrupt`
 /// does; otherwise, and for a thread that waits for a reply, it stays
 /// pending, and the entry comes on the thread's next way to EL0, after the
-/// reply.
+/// reply. A thread of another CPU gets an interrupt from the request that
+/// raises its `pending`.
 ///
 /// # Safety
 /// As for `interrupt`.
 pub unsafe fn request_upcall(t: NonNull<Thread>, cause: u8) -> Result<(), Error> {
+    let mut first = false;
     // SAFETY: as the caller promises.
     unsafe {
         interrupt_if(t, cause, |thread| {
             if !thread.is_held() {
                 return Err(Error::BadState);
             }
-            Ok(thread.upcall.request()?
-                && matches!(thread.waits, Some(Wait::Receive(_) | Wait::Send(_))))
+            let asked = thread.upcall.request()?;
+            first = asked.first;
+            Ok(asked.open && matches!(thread.waits, Some(Wait::Receive(_) | Wait::Send(_))))
         })
     }?;
-    if !is_local(t) {
+    if (first || cfg!(feature = "break-ring-every-request")) && !is_local(t) {
         // The thread may be at EL0 on its CPU: that CPU enters the kernel
-        // and the way back to EL0 finds the request (thread::run).
+        // and the way back to EL0 finds the request (thread::run). The
+        // request that raised `pending` sends the one interrupt.
         crate::cmd::kick(thread::cpu_of(t));
     }
     Ok(())
@@ -1217,6 +1221,19 @@ pub fn timer_fired() {
         }
     }
     crate::timer::expire(now);
+}
+
+/// This CPU's timer interrupts it `ticks` from now at the latest: the deadline
+/// the decision armed stays where it is nearer. Any interrupt brings the
+/// thread that runs back into the kernel, and the next decision arms the timer
+/// anew.
+#[cold]
+#[inline(never)]
+pub fn interrupt_within(ticks: u64) {
+    let at = timer::now() + ticks;
+    let mut g = local().sched.lock();
+    let at = g.armed.get().map_or(at, |armed| armed.min(at));
+    g.armed.set(&mut VirtualTimer, Some(at));
 }
 
 /// The way out of the kernel (spec 8.1, 7.7): `exit_loop` on the empty

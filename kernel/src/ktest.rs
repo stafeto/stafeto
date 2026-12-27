@@ -387,6 +387,10 @@ const TESTS: &[(&str, TestFn)] = &[
     ),
     ("hasten_reaches_the_children", hasten_reaches_the_children),
     (
+        "a_repeated_end_of_a_child_rings_no_cpu",
+        a_repeated_end_of_a_child_rings_no_cpu,
+    ),
+    (
         "stop_cursor_skips_a_child_that_left",
         stop_cursor_skips_a_child_that_left,
     ),
@@ -726,6 +730,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "upcall_request_waits_for_the_reply",
         calls::upcall_request_waits_for_the_reply,
+    ),
+    (
+        "upcall_requests_ring_the_cpu_of_their_target_once",
+        calls::upcall_requests_ring_the_cpu_of_their_target_once,
     ),
     (
         "reply_to_a_client_that_ended",
@@ -4198,6 +4206,59 @@ fn check_waves(
         cleanup::portion();
     }
     Err(STUCK)
+}
+
+/// process_kill of a child that ended, its teardown queued on another CPU,
+/// interrupts that CPU when the level of the teardown rises, and at that
+/// level never (spec 7.7, 8.1). The other CPU is one the machine has not:
+/// nothing takes the item off its queue while the test counts.
+fn a_repeated_end_of_a_child_rings_no_cpu(_: &Boot) -> Result<(), &'static str> {
+    let other = MAX_CPUS - 1;
+    if crate::smp::cpus() > other {
+        return Ok(());
+    }
+    cleanup::drain();
+    let processes = process::in_use();
+    let here = crate::arch::cpu::this().index();
+    let rung = || crate::idle::RUNG[other].load(core::sync::atomic::Ordering::Relaxed);
+    let root = process::create_root(QUOTA, 16, 63).map_err(|_| "no process")?;
+    let result = child_with(root, CHILD_QUOTA, 16, 10).and_then(|(child, _)| {
+        // SAFETY: a handle in the root's table holds the child.
+        unsafe { process::end(child, ProcessState::Killed, 2) };
+        // SAFETY: as above; the item is queued, and no portion of it runs.
+        unsafe { process::displace_cleanup(child, other) };
+        let before = rung();
+        let bared = || cleanup::BARED.load(core::sync::atomic::Ordering::Relaxed);
+        let bared_before = bared();
+        for _ in 0..1000 {
+            // SAFETY: as above.
+            unsafe { process::hasten(child, 2) };
+        }
+        let repeated = rung().wrapping_sub(before);
+        let bare = bared().wrapping_sub(bared_before);
+        // SAFETY: as above.
+        unsafe { process::hasten(child, 40) };
+        let raised = rung().wrapping_sub(before).wrapping_sub(repeated);
+        // SAFETY: as above.
+        unsafe { process::displace_cleanup(child, here) };
+        check(
+            bare == 0,
+            "a repeated end of a child left the level of its teardown empty for a moment",
+        )?;
+        check(
+            repeated == 0,
+            "a repeated end of a child rang the CPU of its teardown",
+        )?;
+        check(
+            raised == 1,
+            "a raise of a teardown rang its CPU another count",
+        )
+    });
+    // SAFETY: the test's reference goes, and nothing uses it afterwards.
+    unsafe { process::release(root, CAUSE) };
+    cleanup::drain();
+    result?;
+    check(process::in_use() == processes, "a process stayed")
 }
 
 /// process_kill of a process that ended hastens its descendants too
