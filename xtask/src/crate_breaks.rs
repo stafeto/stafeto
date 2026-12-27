@@ -494,7 +494,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     (
         "sdhci/break-wait-forever",
-        "tests::a_card_that_stays_busy_costs_ten_seconds_at_most",
+        "tests::a_card_that_stays_busy_costs_eight_seconds_at_most",
         "the driver never stops waiting",
     ),
     (

@@ -9,10 +9,10 @@
 //!
 //! - `blk`: the probe of the disk service (tests/blk-probe): the pattern written and flushed,
 //!   then, in a new run, read back, a CRASH and the restarted service.
-//! - `restart`: four writes in flight and a CRASH; what was answered is there.
+//! - `restart`: four writes not yet taken and a CRASH; what was answered is there.
 //! - `gone`: the host takes the medium away (`eject` on QEMU's monitor); every operation is IO.
-//! - `refused`: a card with no partition of this system, and one whose first table is damaged
-//!   (served read only): neither card changes.
+//! - `refused`: no controller, no card, a card with no partition of this system, and one whose
+//!   first table is damaged (served read only): neither card changes.
 //! - `data`: the data volume on the card (the data probe's two boots), then the machine killed
 //!   in the middle of the series (`data-crash` at one point).
 
@@ -37,6 +37,7 @@ const CARD_LINE: &str = "sd-blk: card of 8388608 sectors, ";
 const PARTITION_LINE: &str = "sd-blk: the partition: 131072 sectors at 16384";
 const POLLING: &str = "sd-blk: no interrupt, polling";
 const WAITING: &str = "blk-probe: waiting for the card to go";
+const STOPPED: &str = "init: blk device stopped and confirmed";
 const CHANGED: &str = "the card changed outside the partition";
 
 struct File512(std::fs::File);
@@ -193,9 +194,16 @@ impl Guest {
         })
     }
 
-    fn command(&self, card: &Card) -> Command {
+    /// The machine with no SD host controller.
+    fn bare(&self) -> Command {
         let mut cmd = qemu::command(&qemu::VIRT, &self.kernel.image, Some(&self.image));
-        cmd.args(qemu::HEADLESS).args(qemu::sd_card(&card.0));
+        cmd.args(qemu::HEADLESS);
+        cmd
+    }
+
+    fn command(&self, card: &Card) -> Command {
+        let mut cmd = self.bare();
+        cmd.args(qemu::sd_card(&card.0));
         cmd
     }
 
@@ -238,6 +246,15 @@ fn verdict(lines: &[String], starts: usize, wanted: &[&str]) -> Result<(), Strin
     Ok(())
 }
 
+/// The service was restarted, and init stopped the controller of the old instance first.
+fn stopped(lines: &[String]) -> Result<(), String> {
+    if lines.iter().any(|l| l == STOPPED) {
+        Ok(())
+    } else {
+        Err(format!("no line {STOPPED:?}"))
+    }
+}
+
 /// The pattern written, read back after a new start, and a restart of the service.
 fn blk(programs: &'static [ImageProgram], name: &'static str) -> Result<(), String> {
     let guest = Guest::new(name, programs)?;
@@ -249,6 +266,7 @@ fn blk(programs: &'static [ImageProgram], name: &'static str) -> Result<(), Stri
     let lines = guest.run(&card)?;
     outside_unchanged(&card.0, PROBE_BYTES)?;
     verdict(&lines, 2, &blk_probe::CHECK_LINES)?;
+    stopped(&lines)?;
     println!(
         "sd-probe blk: refusals, a pattern of 4 MiB and the partition's tail written and flushed, the same read after a new start of QEMU and a restart of the service, nothing outside the partition changed: ok"
     );
@@ -262,15 +280,19 @@ fn restart(programs: &'static [ImageProgram], name: &'static str) -> Result<(), 
     make_card(&card.0, PROBE_BYTES)?;
     card.mark(b"STAFRST1")?;
     let lines = guest.run(&card)?;
+    outside_unchanged(&card.0, PROBE_BYTES)?;
+    stopped(&lines)?;
     verdict(
         &lines,
         2,
         &[
-            "blk-probe: crashed blk with four writes in flight",
+            "blk-probe: crashed blk with four writes not yet taken",
             "blk-probe: restart under writes: answered sectors kept, writes go on",
         ],
     )?;
-    println!("sd-probe restart: writes in flight, a crash, the answered writes kept: ok");
+    println!(
+        "sd-probe restart: writes not yet taken, a crash, init's stop confirmed, the answered writes kept: ok"
+    );
     Ok(())
 }
 
@@ -298,6 +320,7 @@ fn gone(programs: &'static [ImageProgram], name: &'static str) -> Result<(), Str
     let outcome = run.stop();
     let _ = std::fs::remove_file(&socket);
     driven?;
+    outside_unchanged(&card.0, PROBE_BYTES)?;
     verdict(
         &outcome.lines,
         1,
@@ -311,16 +334,19 @@ fn gone(programs: &'static [ImageProgram], name: &'static str) -> Result<(), Str
 fn refused() -> Result<(), String> {
     read_only_data()?;
     let guest = Guest::new("boot-sd-refused.img", &PROGRAMS)?;
-    for (what, ours, line) in [
+    without_card(&guest)?;
+    for (what, ours, line, probe) in [
         (
             "with no partition of this system",
             false,
             "sd-blk: no partition to serve: NoPartition",
+            "blk-probe: failed: a READ before BUFFER was not refused",
         ),
         (
             "with a damaged first table",
             true,
             "sd-blk: the partition: 131072 sectors at 16384, read only: the start table is damaged",
+            "blk-probe: sector 0 reads and a WRITE is READ_ONLY",
         ),
     ] {
         let card = Card::new("refused");
@@ -338,11 +364,43 @@ fn refused() -> Result<(), String> {
             .iter()
             .filter(|l| l.starts_with("sd-blk: ") || l.starts_with("blk-probe: "))
             .collect();
-        if !lines.iter().any(|l| l == line) || lines.iter().any(|l| l == ENDED) {
+        // The read only disk ends the probe well; a disk that is refused fails it.
+        if !lines.iter().any(|l| l == line)
+            || !lines.iter().any(|l| l == probe)
+            || lines.iter().any(|l| l == ENDED) != ours
+        {
             return Err(format!("a card {what}: {said:?}"));
         }
         same(&card.0, &before.0, &[(0, CARD_BYTES)])?;
         println!("sd-probe refused: a card {what} is left as it is: ok");
+    }
+    Ok(())
+}
+
+/// An empty slot, and a machine with no controller: the client gets no disk.
+fn without_card(guest: &Guest) -> Result<(), String> {
+    let mut empty = guest.bare();
+    empty.args(["-device", "sdhci-pci,bus=pcie.0,addr=0x3"]);
+    for (what, cmd, line, probe) in [
+        (
+            "an empty slot",
+            empty,
+            "sd: down: NoCard",
+            "blk-probe: failed: a READ before BUFFER was not refused",
+        ),
+        (
+            "a machine with no controller",
+            guest.bare(),
+            "broken",
+            "blk-probe: failed: connect to blk",
+        ),
+    ] {
+        let output = run_until(cmd, BOOT_TIMEOUT * 4, Some(ENDS), &guest.kernel.elf)?;
+        let lines = output.lines;
+        if !lines.iter().any(|l| l.contains(line)) || !lines.iter().any(|l| l == probe) {
+            return Err(format!("{what}: {lines:?}"));
+        }
+        println!("sd-probe refused: {what} gives no disk: ok");
     }
     Ok(())
 }

@@ -493,6 +493,9 @@ pub const SD_BLK: Record = Record {
     release: &NVME_RELEASE,
     budgets: NVME_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
+    // The exit of a controller that cannot reset or of a card that keeps asking for new starts:
+    // two in a row, each instance having lived under two minutes, mark the service broken.
+    broken_after: Some((8, 2, 2 * crate::restart::WINDOW_NS)),
     ..BLK
 };
 
@@ -1283,6 +1286,61 @@ mod tests {
         // The command word: 0 after, memory decoding and bus mastering before.
         assert_eq!(NVME_QEMU_BLK.release[0].value, 0);
         assert_eq!(NVME_QEMU_BLK.start[0].value, 0x0406);
+    }
+
+    /// A controller whose reset of the data lines may never clear.
+    struct SdRegs {
+        stuck: u32,
+        said: Vec<(&'static str, u64, u32)>,
+    }
+
+    impl crate::device::Regs for SdRegs {
+        fn write(&mut self, _: &Record, q: &Write) -> bool {
+            self.said.push((q.window, q.offset, q.value));
+            true
+        }
+
+        fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+            c.mask != self.stuck
+        }
+
+        fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn the_sd_controller_is_stopped_by_the_reset_of_its_command_and_data_lines() {
+        let [cmd, dat] = SD_BLK.quiesce else {
+            panic!("two writes expected");
+        };
+        for (q, bit) in [(cmd, 1u32 << 25), (dat, 1 << 26)] {
+            assert_eq!((q.window, q.offset, q.value), ("bar", 0x2c, bit));
+            let c = q.confirm.expect("confirmed");
+            assert_eq!((c.offset, c.mask, c.value), (0x2c, bit, 0));
+        }
+        assert_eq!(SD_BLK.release[0].value, 0);
+        let mut good = SdRegs {
+            stuck: 0,
+            said: Vec::new(),
+        };
+        assert!(crate::device::stop(&SD_BLK, &mut good));
+        assert_eq!(
+            good.said,
+            [
+                ("bar", 0x2c, 1 << 25),
+                ("bar", 0x2c, 1 << 26),
+                ("ecam", 4, 0)
+            ]
+        );
+        // The data lines never come out of their reset: the stop fails and the command word
+        // still goes to zero.
+        let mut stuck = SdRegs {
+            stuck: 1 << 26,
+            said: Vec::new(),
+        };
+        assert!(!crate::device::stop(&SD_BLK, &mut stuck));
+        assert_eq!(stuck.said.last(), Some(&("ecam", 4, 0)));
     }
 
     #[test]

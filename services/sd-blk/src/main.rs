@@ -20,6 +20,9 @@
 //! client's cell into the cell of the DMA object before it is queued, and the data of a read
 //! from there into the client's cell in the step of TAKE.
 //!
+//! A request ends, well or with IO, within the 10 s a client waits for it; with several
+//! requests in the queue the bound holds for one at a time.
+//!
 //! A card that is missing or unusable, a disk without the partition, and a driver that goes
 //! down leave the service registered and refusing every operation with IO, so no client reads
 //! or formats what is not there. A controller that cannot reset, or that asks for a third start
@@ -204,10 +207,25 @@ fn bring_up(sd: &mut Sd<Hw<'_>>, parent: &Handle<Channel>, sleeper: &Sleeper) ->
         }
         match sd.poll() {
             Event::Up => return true,
-            Event::Failed(_) => return false,
+            Event::Failed(_) => {
+                exit_if_stuck(sd);
+                return false;
+            }
             Event::Idle => sleeper.sleep_until(sd.wake().at.min(now + START_TICK_NS)),
             _ => {}
         }
+    }
+}
+
+/// Ends the service when the controller cannot reset or asks for too many starts. A DMA may
+/// still run after a reset that did not end, so this comes before anything is answered: no
+/// client gets its cell back, and init's confirmed stop decides what happens to the memory.
+fn exit_if_stuck(sd: &Sd<Hw<'_>>) {
+    if matches!(
+        sd.failure(),
+        Some(Failure::ResetStuck | Failure::TooManyStarts)
+    ) {
+        sys::process_exit(FAILED)
     }
 }
 
@@ -312,6 +330,7 @@ fn main(_: u64) -> u64 {
             if info.address_64 { "64-bit" } else { "32-bit" }
         );
         window = find_window(&mut sd, &sd_blk::wanted(own));
+        exit_if_stuck(&sd);
     }
     let mut sectors = window.as_ref().map_or(0, Extent::sectors);
     if cfg!(feature = "break-sd-blk-range") {
@@ -483,15 +502,14 @@ impl Disk<'_> {
         let mut idle = false;
         for _ in 0..STEPS {
             self.issue();
-            match self.sd.poll() {
+            let event = self.sd.poll();
+            exit_if_stuck(&self.sd);
+            match event {
                 Event::Idle => {
                     idle = true;
                     break;
                 }
                 Event::Done(done) => self.done(done),
-                Event::Failed(Failure::ResetStuck | Failure::TooManyStarts) => {
-                    sys::process_exit(FAILED)
-                }
                 // Down for good: the driver has said why, and what waits ends with IO.
                 Event::Failed(_) => {
                     if let Some(place) = self.current.take() {

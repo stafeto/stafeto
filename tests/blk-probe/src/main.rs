@@ -20,8 +20,10 @@
 //!   and READY for the second try. The host also holds each write after the
 //!   first for a second, so a FLUSH sent right after a write meets a
 //!   write that is with the device and is refused BUSY.
+//! - A disk that INFO says is read only, whatever its mark: sector 0 reads
+//!   and a WRITE is READ_ONLY.
 //! - `STAFRST1`, a restart under writes: writes that were answered, then four
-//!   writes in flight and CRASH; the restarted service gives back every
+//!   writes not yet taken and CRASH; the restarted service gives back every
 //!   answered sector, each sector of the others whole, old or new.
 //! - `STAFGONE`, a card that goes: after `blk-probe: waiting for the card to
 //!   go` the host takes the medium away; reads end in IO from then on, and so
@@ -428,6 +430,9 @@ impl Probe<'_> {
 
     fn run(&mut self) -> Result<(), Fail> {
         self.open(true)?;
+        if self.info()?.read_only() {
+            return self.read_only_mode();
+        }
         let mark = &cell(0, 1)[..8];
         if mark == [0; 8] {
             self.write_mode()
@@ -671,7 +676,7 @@ impl Probe<'_> {
             sys::send(self.service()?, &Method::Crash.header().bytes()).is_err(),
             "CRASH answered",
         )?;
-        rt::println!("blk-probe: crashed blk with four writes in flight");
+        rt::println!("blk-probe: crashed blk with four writes not yet taken");
         self.service = None;
         self.pause();
         self.open(false)?;
@@ -734,6 +739,15 @@ impl Probe<'_> {
             "a FLUSH of a card that is gone",
         )?;
         rt::println!("blk-probe: a card that is gone is IO");
+        Ok(())
+    }
+
+    fn read_only_mode(&mut self) -> Result<(), Fail> {
+        check(
+            self.start(Method::Write, 0, 1, 0) == Err(code(proto_blk::READ_ONLY)),
+            "a WRITE of a disk to be read only was not READ_ONLY",
+        )?;
+        rt::println!("blk-probe: sector 0 reads and a WRITE is READ_ONLY");
         Ok(())
     }
 
