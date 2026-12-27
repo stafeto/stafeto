@@ -667,6 +667,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init-wait", 51),
     ("late-connect", 15),
     ("late-connect breaks", 51),
+    ("watch-slow", 20),
+    ("watch-slow breaks", 40),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),

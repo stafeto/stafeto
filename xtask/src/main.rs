@@ -246,6 +246,7 @@ mod vpn_writes;
 mod vz;
 mod wake_latency;
 mod wake_rows;
+mod watch_slow;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -4280,6 +4281,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
@@ -4518,6 +4520,10 @@ fn main() {
             None => never_policy::run(&args[1..]),
             Some("breaks") => never_policy::breaks(),
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
+        },
+        Some("watch-slow") => match args.get(1).map(String::as_str) {
+            Some("breaks") => watch_slow::breaks(),
+            _ => watch_slow::run(&args[1..]),
         },
         Some("late-connect") => match args.get(1).map(String::as_str) {
             None => late_connect::run(&args[1..]),
@@ -16398,6 +16404,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the two fixes undone fails the probe.
         job("late-connect", || late_connect::run(&[])),
         job("late-connect breaks", late_connect::breaks),
+        // On a very slow machine init's watch finds no healthy service silent and still a
+        // spinning one, and its breaks are caught.
+        job("watch-slow", || watch_slow::run(&[])),
+        job("watch-slow breaks", watch_slow::breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),

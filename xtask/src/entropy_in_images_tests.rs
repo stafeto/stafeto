@@ -487,6 +487,7 @@ fn is_probe_feature_of_init(feature: &str) -> bool {
     feature == "never-policy-probe"
         || feature == "table-never-policy"
         || feature == "table-late-connect"
+        || feature == "table-watch-slow"
         || feature.starts_with("break-")
 }
 

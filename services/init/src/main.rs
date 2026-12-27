@@ -187,6 +187,7 @@ fn main(_: u64) -> u64 {
     .expect("init starts its worker thread");
     let mut service = serve::Init::new(
         init.process,
+        init.thread,
         &channel,
         init.resource,
         worker,
