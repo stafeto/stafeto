@@ -93,6 +93,7 @@ const PROGRAM_NS: u64 = SEC;
 const STATUS_PAUSE_NS: u64 = 100 * US;
 /// The pause between the register reads of a wait that no interrupt ends.
 const SPIN_NS: u64 = 10 * US;
+const BUSY_PAUSE_NS: u64 = 100 * US;
 /// Supply ramp and the 74 clocks before CMD0.
 const POWER_NS: u64 = 2 * MS;
 /// Two starts of the card inside this time, and no third.
@@ -196,7 +197,7 @@ pub enum Event {
     Idle,
     /// A step of work was done; call again.
     Working,
-    /// The card is started; requests are taken.
+    /// The card is started for the first time; requests are taken.
     Up,
     Done(Completion),
     Failed(Failure),
@@ -219,6 +220,8 @@ pub enum Reject {
 enum Fault {
     /// The clock of the platform ran out.
     Timeout,
+    /// The card left the slot.
+    Removed,
     /// Error bits of the interrupt status.
     Host(u32),
     /// Error bits of a card status.
@@ -549,6 +552,8 @@ impl<P: Platform> Sd<P> {
                 deadline,
                 ..
             }) if self.config.irq => at(deadline, true),
+            // The busy of a card is long.
+            Op::Dat0 { .. } => at(now + BUSY_PAUSE_NS, false),
             _ => at(now + SPIN_NS, false),
         }
     }
@@ -570,13 +575,13 @@ impl<P: Platform> Sd<P> {
             Mode::Starting | Mode::Running => match self.advance() {
                 None => Event::Idle,
                 Some(result) => {
-                    let was = self.mode;
+                    let first = self.info.is_none();
                     self.resume(result);
                     if let Some(answer) = self.answer.take() {
                         Event::Done(answer)
                     } else if let Some(failure) = self.ending.take() {
                         Event::Failed(failure)
-                    } else if was == Mode::Starting && self.mode == Mode::Running {
+                    } else if first && self.mode == Mode::Running {
                         Event::Up
                     } else {
                         Event::Working
@@ -661,8 +666,10 @@ impl<P: Platform> Sd<P> {
         let clear = H2_PRESET | H2_VERSION4 | H2_ADDRESS_64 | H2_ADMA2_26 | H2_TUNING | H2_UHS;
         self.p.write32(HOST2, self.p.read32(HOST2) & !clear);
         if self.config.irq {
-            self.p
-                .write32(SIGNAL_ENABLE, INT_COMMAND | INT_TRANSFER | ERRORS);
+            self.p.write32(
+                SIGNAL_ENABLE,
+                INT_COMMAND | INT_TRANSFER | INT_REMOVAL | ERRORS,
+            );
         }
     }
 
@@ -691,6 +698,14 @@ impl<P: Platform> Sd<P> {
         });
         cmd.timeout = timeout;
         self.send(cmd);
+    }
+
+    /// A wait for the end of the card's busy, inside the time of the request in work.
+    fn busy_wait(&self) -> Op {
+        let deadline = self.p.now_ns() + PROGRAM_NS;
+        Op::Dat0 {
+            deadline: self.request.map_or(deadline, |r| deadline.min(r.deadline)),
+        }
     }
 
     fn rca_arg(&self) -> u32 {
@@ -784,7 +799,9 @@ impl<P: Platform> Sd<P> {
             Step::Lines => {
                 // A removal latched before this driver ran is not news.
                 self.take_status();
-                self.removed = false;
+                if self.info.is_none() {
+                    self.removed = false;
+                }
                 self.host_defaults();
                 self.step = Step::SlowClock;
                 self.set_clock(SLOW_HZ);
@@ -811,9 +828,7 @@ impl<P: Platform> Sd<P> {
             }
             Step::Power => {
                 self.step = Step::Settle;
-                self.op = Op::Dat0 {
-                    deadline: self.p.now_ns() + PROGRAM_NS,
-                };
+                self.op = self.busy_wait();
             }
             Step::Settle => {
                 self.step = Step::GoIdle;
@@ -978,8 +993,13 @@ impl<P: Platform> Sd<P> {
             }
         }
         self.info = Some(info);
-        if self.request.is_some() {
-            self.attempt();
+        match self.request {
+            Some(r) if r.kind == Kind::Flush && self.flush_owed => {
+                self.flush_owed = false;
+                self.finish(Outcome::Io);
+            }
+            Some(_) => self.attempt(),
+            None => {}
         }
     }
 
@@ -1106,6 +1126,9 @@ impl<P: Platform> Sd<P> {
         if self.removed || self.p.read32(PRESENT) & PS_INSERTED == 0 {
             return self.fail(Failure::CardGone);
         }
+        if cfg!(feature = "break-no-stop") {
+            return self.card_status(Step::CardState);
+        }
         let mut stop = Cmd::new(12, 0, Response::R1b);
         stop.abort = true;
         stop.ignore = u32::MAX;
@@ -1125,18 +1148,15 @@ impl<P: Platform> Sd<P> {
     fn restart(&mut self) {
         let now = self.p.now_ns();
         let recent = |t: Option<u64>| t.is_some_and(|t| now - t < WINDOW_NS);
-        if recent(self.starts[0]) && recent(self.starts[1]) {
+        if recent(self.starts[0])
+            && recent(self.starts[1])
+            && !cfg!(feature = "break-start-forever")
+        {
             return self.fail(Failure::TooManyStarts);
         }
         self.starts = [self.starts[1], Some(now)];
-        let forgets = cfg!(feature = "break-flush-forgets");
-        // A flush in work is the first one after the start: it fails now. Otherwise the next
-        // one does.
-        if self.request.is_some_and(|r| r.kind == Kind::Flush) && !forgets {
-            self.finish(Outcome::Io);
-        } else {
-            self.flush_owed = !forgets;
-        }
+        // The next flush, or the one in work, answers `Io`.
+        self.flush_owed = !cfg!(feature = "break-flush-forgets");
         self.mode = Mode::Starting;
         self.start();
     }
@@ -1182,9 +1202,7 @@ impl<P: Platform> Sd<P> {
             }
             (Step::AbortPause, _) => {
                 self.step = Step::AbortDat0;
-                self.op = Op::Dat0 {
-                    deadline: now + PROGRAM_NS,
-                };
+                self.op = self.busy_wait();
             }
             (Step::AbortDat0, _) => self.card_status(Step::CardState),
             (Step::CardState, Err(Fault::ResetStuck)) => self.fail(Failure::ResetStuck),
@@ -1272,7 +1290,7 @@ impl<P: Platform> Sd<P> {
         if status != 0 {
             self.p.write32(STATUS, status);
         }
-        self.removed |= status & INT_REMOVAL != 0;
+        self.removed |= status & INT_REMOVAL != 0 && !cfg!(feature = "break-removal-ignored");
         status
     }
 
@@ -1428,7 +1446,9 @@ impl<P: Platform> Sd<P> {
             } => {
                 seen |= self.take_status();
                 let mut fault = None;
-                if seen & ERRORS != 0 {
+                if self.removed {
+                    fault = Some(Fault::Removed);
+                } else if seen & ERRORS != 0 {
                     fault = Some(Fault::Host(seen & ERRORS));
                 } else if seen & INT_COMMAND != 0 && !checked {
                     checked = true;

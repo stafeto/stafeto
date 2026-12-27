@@ -39,8 +39,14 @@ break-cache-on = []
 break-flush-forgets = []
 # Data CRC errors never lower the clock.
 break-crc-kept-fast = []
-# The recoveries of one request are not counted.
+# The tries of one request are not counted.
 break-retry-forever = []
+# A removal the controller saw is forgotten.
+break-removal-ignored = []
+# The recovery does not stop the transfer with CMD12.
+break-no-stop = []
+# The card is started again any number of times.
+break-start-forever = []
 
 [dependencies]
 sd-window = { path = "../sd-window" }

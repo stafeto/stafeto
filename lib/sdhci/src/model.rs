@@ -215,7 +215,6 @@ struct Transfer {
     at: u64,
     payload: Option<Payload>,
     mode: u32,
-    block: u32,
     command: u8,
 }
 
@@ -408,6 +407,8 @@ impl Model {
         s.present = false;
         s.host &= !HC_POWER;
         s.clock &= !CLK_SD;
+        s.command = None;
+        s.transfer = None;
         let removal = s.status_enable & INT_REMOVAL;
         s.status |= removal;
         s.card.reset();
@@ -695,25 +696,19 @@ impl State {
                 count > 1,
                 "the stop of CMD{index}"
             );
-            let block = match answer.payload {
-                Some(Payload::Write(b)) => {
-                    self.writes.push((b, count));
-                    if let Some((first, last)) = self.window {
-                        assert!(
-                            b >= first && b + count - 1 <= last,
-                            "a write outside the window: {b} {count}"
-                        );
-                    }
-                    b
+            if let Some(Payload::Write(b)) = answer.payload {
+                self.writes.push((b, count));
+                if let Some((first, last)) = self.window {
+                    assert!(
+                        b >= first && b + count - 1 <= last,
+                        "a write outside the window: {b} {count}"
+                    );
                 }
-                Some(Payload::Read(b)) => b,
-                _ => 0,
-            };
+            }
             self.transfer = Some(Transfer {
                 at: done + 20_000 * u64::from(count),
                 payload: answer.payload,
                 mode,
-                block,
                 command: index,
             });
         } else if busy_kind {
@@ -721,7 +716,6 @@ impl State {
                 at: done + answer.busy,
                 payload: None,
                 mode,
-                block: 0,
                 command: index,
             });
         }

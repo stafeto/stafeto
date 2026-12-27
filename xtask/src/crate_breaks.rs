@@ -376,6 +376,82 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::two_partitions_of_the_type_are_refused",
         "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
     ),
+    // sdhci
+    (
+        "sdhci/break-cache-on",
+        "tests::a_card_with_its_cache_on_is_refused",
+        "the start was not refused: Up",
+    ),
+    (
+        "sdhci/break-crc-kept-fast",
+        "tests::data_errors_in_three_requests_lower_the_clock",
+        "assertion `left == right` failed: the clock was not lowered",
+    ),
+    (
+        "sdhci/break-flush-early",
+        "tests::a_flush_asks_the_card_for_its_state",
+        "assertion `left == right` failed: flush did not ask the card",
+    ),
+    (
+        "sdhci/break-flush-forgets",
+        "tests::a_card_that_lost_its_power_is_started_again_and_the_next_flush_fails_once",
+        "assertion `left == right` failed: a flush after a new start",
+    ),
+    (
+        "sdhci/break-no-barrier",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "assertion `left == right` failed: the start did not finish",
+    ),
+    (
+        "sdhci/break-no-clean",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "the card does not hold what was written",
+    ),
+    (
+        "sdhci/break-no-invalidate",
+        "tests::what_the_card_returns_is_what_the_cell_holds",
+        "the cell does not hold what the card sent",
+    ),
+    (
+        "sdhci/break-no-stop",
+        "tests::an_error_in_a_write_of_many_blocks_stops_it_and_writes_it_again",
+        "assertion `left == right` failed: the transfer was not stopped",
+    ),
+    (
+        "sdhci/break-other-card",
+        "tests::another_card_in_the_slot_takes_no_request",
+        "assertion `left == right` failed: another card answered a request",
+    ),
+    (
+        "sdhci/break-removal-ignored",
+        "tests::a_card_pulled_out_takes_no_more_requests",
+        "assertion `left == right` failed: a removal was forgotten",
+    ),
+    (
+        "sdhci/break-reset-all",
+        "tests::an_error_of_the_line_is_retried_without_a_reset_of_the_controller",
+        "assertion `left == right` failed: the controller was reset whole",
+    ),
+    (
+        "sdhci/break-retry-forever",
+        "tests::a_request_is_tried_three_times",
+        "assertion `left == right` failed: a request was tried more than three times",
+    ),
+    (
+        "sdhci/break-start-forever",
+        "tests::a_third_start_within_a_minute_puts_the_driver_down",
+        "assertion `left == right` failed: a third start was made",
+    ),
+    (
+        "sdhci/break-wait-forever",
+        "tests::a_card_that_stays_busy_costs_ten_seconds_at_most",
+        "the driver never stops waiting",
+    ),
+    (
+        "sdhci/break-write-unchecked",
+        "tests::a_write_whose_programming_failed_is_written_again",
+        "an answered write is not on the card",
+    ),
     // tpm-wire
     (
         "tpm-wire/break-identity-label",
