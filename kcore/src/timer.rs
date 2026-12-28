@@ -413,7 +413,9 @@ pub struct Levels<T> {
     /// and follows no root. The entry of an empty level is not read.
     tops: [u64; LEVELS],
     nonempty: u64,
-    pending: u64,
+    /// Written with the owner's lock held, and read through
+    /// `pending_unlocked` by another CPU (object_info CPU_TIMERS).
+    pending: AtomicU64,
     /// The nearest deadline, or `NO_DEADLINE`. Stored with the owner's lock
     /// held and read through `nearest_unlocked` by the scheduler's decision
     /// without it: one relaxed load or store, never torn. A stale value
@@ -448,7 +450,7 @@ impl<T: HeapNode> Levels<T> {
             heaps: [const { Heap::new() }; LEVELS],
             tops: [0; LEVELS],
             nonempty: 0,
-            pending: 0,
+            pending: AtomicU64::new(0),
             nearest: AtomicU64::new(NO_DEADLINE),
             held: NO_DEADLINE,
             window: NO_DEADLINE,
@@ -502,6 +504,20 @@ impl<T: HeapNode> Levels<T> {
         &mut self.heaps[usize::from(level) - 1]
     }
 
+    fn pending(&self) -> u64 {
+        self.pending.load(Ordering::Relaxed)
+    }
+
+    /// The mask of pending levels for a reader that does not hold the lock of
+    /// the levels, as `word_unlocked`.
+    ///
+    /// # Safety
+    /// `this` points to levels that are alive.
+    pub unsafe fn pending_unlocked(this: *const Self) -> u64 {
+        // SAFETY: the caller's promise; no reference to the other fields.
+        unsafe { (*this).pending.load(Ordering::Relaxed) }
+    }
+
     /// The nearest deadline of the levels that are not pending, in O(1):
     /// what the kernel's timer needs (spec 8, 10).
     pub fn nearest(&self) -> Option<u64> {
@@ -536,7 +552,7 @@ impl<T: HeapNode> Levels<T> {
     /// `settle`.
     #[cfg(test)]
     pub fn is_pending(&self, level: u8) -> bool {
-        self.pending & bit(level) != 0
+        self.pending() & bit(level) != 0
     }
 
     /// Timers armed at `level`.
@@ -560,7 +576,7 @@ impl<T: HeapNode> Levels<T> {
     /// Walks the levels that have timers and are not pending for the
     /// nearest deadline: up to 63 comparisons.
     fn renew(&mut self) {
-        let mut levels = self.nonempty & !self.pending;
+        let mut levels = self.nonempty & !self.pending();
         let any = levels != 0;
         let mut nearest = u64::MAX;
         while levels != 0 {
@@ -581,7 +597,7 @@ impl<T: HeapNode> Levels<T> {
         unsafe { self.heap(level).insert(t, deadline) };
         self.keep_top(level);
         self.nonempty |= bit(level);
-        if self.pending & bit(level) == 0 {
+        if self.pending() & bit(level) == 0 {
             let near = self.nearest().map_or(deadline, |n| n.min(deadline));
             self.set_nearest(Some(near));
         }
@@ -608,7 +624,7 @@ impl<T: HeapNode> Levels<T> {
         if self.heap(level).is_empty() {
             self.nonempty &= !bit(level);
         }
-        if moved && self.pending & bit(level) == 0 {
+        if moved && self.pending() & bit(level) == 0 {
             self.renew();
         }
     }
@@ -619,7 +635,7 @@ impl<T: HeapNode> Levels<T> {
     /// same walk, and a held deadline that came as well. Nothing leaves a
     /// heap. Up to 63 levels.
     pub fn expired(&mut self, now: u64) -> u64 {
-        let mut levels = self.nonempty & !self.pending;
+        let mut levels = self.nonempty & !self.pending();
         let mut due = 0;
         let mut nearest: Option<u64> = None;
         while levels != 0 {
@@ -641,7 +657,7 @@ impl<T: HeapNode> Levels<T> {
             self.window = NO_DEADLINE;
         }
         if due != 0 || held || window {
-            self.pending |= due;
+            self.pending.store(self.pending() | due, Ordering::Relaxed);
             self.set_nearest(nearest);
         }
         due
@@ -673,7 +689,8 @@ impl<T: HeapNode> Levels<T> {
     /// The firing of `level` is over: the level is not pending any more,
     /// and its top counts toward the nearest deadline again.
     pub fn settle(&mut self, level: u8) {
-        self.pending &= !bit(level);
+        self.pending
+            .store(self.pending() & !bit(level), Ordering::Relaxed);
         self.renew();
     }
 }

@@ -563,6 +563,15 @@ pub fn cpu_info(index: u64) -> Result<CpuInfo, Error> {
     })
 }
 
+/// object_info(CPU_TIMERS) of CPU `index`: no handle and no right needed.
+/// INVALID_ARGS for a CPU that is not up. A diagnostic: the words may come
+/// from different moments.
+pub fn cpu_timers(index: u64) -> Result<abi::CpuTimers, Error> {
+    let args = [0, abi::INFO_CPU_TIMERS, index];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(abi::CpuTimers::from_words([x[1], x[2], x[3], x[4], x[5]]))
+}
+
 /// Wake a thread from its current send or receive with Error::Interrupted.
 /// Requires MANAGE. Returns BadState if it waits in neither, as when it
 /// waits for the reply to an accepted request, which comes once; no
