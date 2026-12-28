@@ -51,13 +51,15 @@ static void sleep_ms(long ms) {
 
 /* A watchdog: ends the process if a stage hangs. */
 static volatile int stage;
+/* The place inside a stage of many rounds, each bounded by itself. */
+static volatile int stage_round;
 /* The watchdog starts with SIGUSR1 blocked; open_watchdog() lets it take the signals of the
  * process, so that every one cuts its sleep short. */
 static pthread_t dog;
 static volatile int dog_is_to_open, dog_open;
 static void *watchdog(void *arg) {
     (void)arg;
-    int last = -1;
+    int last = -1, last_round = 0;
     for (;;) {
         struct timespec t = {20, 0};
         while (nanosleep(&t, &t) != 0 && errno == EINTR) {
@@ -69,11 +71,12 @@ static void *watchdog(void *arg) {
                 dog_open = 1;
             }
         }
-        if (stage == last) {
-            printf("relibc-threads: watchdog: stage %d hangs\n", stage);
+        if (stage == last && stage_round == last_round) {
+            printf("relibc-threads: watchdog: stage %d hangs at round %d\n", stage, stage_round);
             exit(9);
         }
         last = stage;
+        last_round = stage_round;
     }
     return NULL;
 }
@@ -449,7 +452,11 @@ static pthread_t main_thread;
  * does not queue: one sent while another is pending is lost, which a main thread that a busy
  * host holds off the CPU for a few milliseconds makes happen. So when there are several, the
  * sender waits until the handler of the one before has run. */
+/* Set by the main thread once pthread_create has stored the identifier of the thread that
+ * sends: its signal makes the main thread jump, and the jump must not come before the store. */
+static volatile int sender_stored;
 static void *sends(void *arg) {
+    while (!sender_stored) sleep_ms(1);
     for (long i = 0; i < (long)arg; i++) {
         sleep_ms(2);
         int before = handled;
@@ -491,7 +498,9 @@ static void long_jump(void) {
     /* Static: an automatic variable changed after sigsetjmp is lost. */
     static pthread_t thread;
     if (sigsetjmp(back, 1) == 0) {
+        sender_stored = 0;
         CHECK(pthread_create(&thread, &small, sends, (void *)1L) == 0);
+        sender_stored = 1;
         for (;;) sleep_ms(1000);
     }
     CHECK(pthread_join(thread, NULL) == 0);
@@ -518,6 +527,7 @@ static void long_jump(void) {
 static volatile int usr1_seen;
 static void see_usr1(int signal) { (void)signal; usr1_seen++; }
 static void *kills(void *arg) {
+    while (!sender_stored) sleep_ms(1);
     sleep_ms(5);
     CHECK(pthread_kill(main_thread, (int)(long)arg) == 0);
     return NULL;
@@ -536,7 +546,9 @@ static void leave_sigwait(void) {
     static pthread_t thread;
     if (sigsetjmp(back, 1) == 0) {
         CHECK(pthread_sigmask(SIG_BLOCK, &set, NULL) == 0);
+        sender_stored = 0;
         CHECK(pthread_create(&thread, &small, kills, (void *)(long)SIGUSR2) == 0);
+        sender_stored = 1;
         int signal;
         sigwait(&set, &signal);
         FAIL("sigwait returned %d", signal);
@@ -1876,20 +1888,180 @@ static void ordered_notice(union sigval value) {
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
 static timer_t notice_timer;
+/* The sum of notices and overruns at one notice counts the expiries up to the
+ * moment the timer's helper took its count. That moment is before the notice
+ * began, and after the second notice before it ended: the helper reads the
+ * clock in a pass later than the one that made the notice between them, which
+ * found the second one ended. The row keeps one such reading: the last whose two
+ * bounds are within 50 ms, or else the narrowest. */
+static long long notice_ends[2], notice_floor, notice_ceiling, notice_begin;
+static int notice_sum, notice_disarmed;
 static void overrun_notice(union sigval value) {
     (void)value;
+    long long begun = now_ns();
     int over = timer_getoverrun(notice_timer);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     if (notice_running) notice_overlaps++;
     notice_running = 1;
     notice_count++;
     notice_overrun_sum += over;
+    long long floor = notice_ends[0], width = begun - floor;
+    int narrow = width <= 50000000;
+    int narrower = notice_ceiling - notice_floor > 50000000 && width < notice_ceiling - notice_floor;
+    if (notice_count >= 15 && (narrow || notice_sum == 0 || narrower)) {
+        notice_sum = notice_count + notice_overrun_sum;
+        notice_floor = floor;
+        notice_ceiling = begun;
+    }
+    int stop = notice_count >= 15 && begun - notice_begin >= 400000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     sleep_ms(10);
+    if (stop) {
+        /* No other notice is alive: every one that was given has read its
+         * overrun. */
+        struct itimerspec off;
+        memset(&off, 0, sizeof off);
+        CHECK(timer_settime(notice_timer, 0, &off, NULL) == 0);
+    }
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+    notice_disarmed |= stop;
+    notice_ends[0] = notice_ends[1];
+    notice_ends[1] = now_ns();
     notice_running = 0;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
+/* A notice whose thread is refused leaves its expiries to the next one. The
+ * timer fires every 100 ms and the start of the first notice's thread is
+ * refused: the first notice that runs counts the refused expiry as overrun. */
+static volatile int after_refusal = -1;
+static timer_t refused_timer;
+static void after_refusal_notice(union sigval value) {
+    (void)value;
+    if (after_refusal < 0) after_refusal = timer_getoverrun(refused_timer);
+}
+static void refused_notice_is_counted(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 100000000}, {0, 100000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = after_refusal_notice;
+    /* No thread of an earlier step is still being started: it would take the
+     * refusal. */
+    settled_places();
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &refused_timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    CHECK(timer_settime(refused_timer, 0, &every, NULL) == 0);
+    for (int i = 0; i < 1000 && after_refusal < 0; i++) sleep_ms(10);
+    CHECK(timer_delete(refused_timer) == 0);
+    if (after_refusal < 1)
+        FAIL("the notice after a refused one counts %d overruns: the refused expiry is lost", after_refusal);
+    printf("relibc-threads: the expiry of a refused notice thread is counted by the next notice ok\n");
+}
+
+static timer_t rearm_timer;
+static volatile int rearm_calls;
+
+static void rearm_notice(union sigval value) {
+    (void)value;
+    struct itimerspec once = {{0, 0}, {0, 1000000}};
+    if (++rearm_calls < 10) CHECK(timer_settime(rearm_timer, 0, &once, NULL) == 0);
+    /* The new expiry comes while this notice is alive. */
+    sleep_ms(10);
+}
+
+/* A one-shot timer whose function arms it again: the expiry that comes while
+ * the notice is alive gets its own notice after it. */
+static void a_one_shot_armed_from_its_notice_fires(void) {
+    struct sigevent event;
+    struct itimerspec once = {{0, 0}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = rearm_notice;
+    rearm_calls = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &rearm_timer) == 0);
+    CHECK(timer_settime(rearm_timer, 0, &once, NULL) == 0);
+    for (int i = 0; i < 6000 && rearm_calls < 10; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    if (rearm_calls != 10) FAIL("a one-shot timer armed from its notice called it %d times of 10", rearm_calls);
+    CHECK(timer_delete(rearm_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a one-shot timer armed from its notice fires each time ok\n");
+}
+
+/* The thread of a one-shot timer's only notice is refused: the timer asks
+ * again and the function is called. */
+static volatile int single_calls;
+static long long single_called;
+static void single_notice(union sigval value) {
+    (void)value;
+    single_called = now_ns();
+    single_calls++;
+}
+static void a_refused_one_shot_notice_is_given_later(void) {
+    struct sigevent event;
+    struct itimerspec once = {{0, 0}, {0, 20000000}};
+    timer_t timer;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = single_notice;
+    single_calls = 0;
+    settled_places();
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    long long begin = now_ns();
+    CHECK(timer_settime(timer, 0, &once, NULL) == 0);
+    for (int i = 0; i < 6000 && single_calls < 1; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    sleep_ms(50);
+    if (single_calls != 1) FAIL("a one-shot timer whose notice thread was refused called it %d times of 1", single_calls);
+    /* Refused at 20 ms or later and asked again 10 ms after that. */
+    if (single_called - begin < 30000000)
+        FAIL("a refused notice was asked for again after %lld us", (single_called - begin) / 1000 - 20000);
+    CHECK(timer_delete(timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a refused one-shot notice is given later ok\n");
+}
+
+/* Expiries that wait for the running notice end with the disarming. */
+static timer_t disarmed_timer;
+static volatile int disarmed_calls, disarmed_done;
+static void disarming_notice(union sigval value) {
+    (void)value;
+    struct itimerspec off;
+    memset(&off, 0, sizeof off);
+    if (++disarmed_calls > 1) return;
+    /* Expiries come and wait meanwhile. */
+    sleep_ms(30);
+    CHECK(timer_settime(disarmed_timer, 0, &off, NULL) == 0);
+    disarmed_done = 1;
+}
+static void a_disarmed_timer_gives_no_waiting_notice(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 1000000}, {0, 1000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = disarming_notice;
+    disarmed_calls = disarmed_done = 0;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &disarmed_timer) == 0);
+    CHECK(timer_settime(disarmed_timer, 0, &every, NULL) == 0);
+    for (int i = 0; i < 6000 && !disarmed_done; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    CHECK(disarmed_done);
+    sleep_ms(200);
+    if (disarmed_calls != 1) FAIL("a timer disarmed by its notice called it %d times of 1", disarmed_calls);
+    CHECK(timer_delete(disarmed_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a disarmed timer gives no waiting notice ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -1898,31 +2070,40 @@ static void one_notice_at_a_time(void) {
     /* A function that sleeps 10 ms under a period of 1 ms. */
     event.sigev_notify_function = overrun_notice;
     notice_running = notice_overlaps = notice_count = notice_overrun_sum = 0;
+    notice_ends[0] = notice_ends[1] = notice_floor = notice_ceiling = 0;
+    notice_sum = notice_disarmed = 0;
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
+    /* The timer is armed at some time between the two readings. */
     long long begin = now_ns();
+    notice_begin = begin;
     CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
-    /* 400 ms, and longer on a host that gives the guest little time: the count of notices is
-     * reached on every sound system, and the sum below holds for any length. */
-    sleep_ms(400);
-    for (int i = 0; i < 460; i++) {
+    long long armed = now_ns();
+    /* The notice that is the 15th or later, 400 ms or more after the arming,
+     * disarms the timer: the count is reached on every sound system, and the
+     * sum below holds for any length. */
+    for (int i = 0; i < 6000; i++) {
         CHECK(pthread_mutex_lock(&notice_mutex) == 0);
-        int enough = notice_count >= 15;
+        int done = notice_disarmed;
         CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
-        if (enough) break;
+        if (done) break;
+        stage_round++;
         sleep_ms(10);
     }
+    CHECK(notice_disarmed);
     CHECK(timer_delete(notice_timer) == 0);
-    long long elapsed_ms = (now_ns() - begin) / 1000000;
     sleep_ms(30);
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     int count = notice_count, over = notice_overrun_sum, overlaps = notice_overlaps;
+    int total = notice_sum;
+    long long most_ms = (notice_ceiling - begin) / 1000000;
+    long long least_ms = (notice_floor - armed) / 1000000;
+    long long arming_ms = (armed - begin) / 1000000;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
-    long long total = count + over;
-    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns for %lld ms, %d overlaps\n", count, over, elapsed_ms, overlaps);
+    printf("relibc-threads: a timer of 1 ms with a function of 10 ms: %d notices, %d overruns, %d overlaps; a sum of %d for %lld to %lld ms (armed within %lld ms)\n", count, over, overlaps, total, least_ms, most_ms, arming_ms);
     if (overlaps) FAIL("the function of a timer ran beside itself %d times", overlaps);
-    if (count < 15) FAIL("only %d notices in %lld ms", count, elapsed_ms);
-    if (total > elapsed_ms + 5 || total < elapsed_ms - elapsed_ms / 5 - 12)
-        FAIL("%d notices and %d overruns do not add up to the %lld expiries", count, over, elapsed_ms);
+    if (count < 15) FAIL("only %d notices", count);
+    if (total > most_ms + 2 || total < least_ms - 2)
+        FAIL("a sum of %d notices and overruns for %lld to %lld expiries", total, least_ms, most_ms);
     /* A notice that ends with pthread_exit, many times the limit of one. */
     event.sigev_notify_function = ordered_notice;
     notice_mode = 1;
@@ -1977,6 +2158,10 @@ static void creation_has_no_inversion(void) {
     refused_start();
     many_threads_and_timers();
     one_notice_at_a_time();
+    refused_notice_is_counted();
+    a_one_shot_armed_from_its_notice_fires();
+    a_refused_one_shot_notice_is_given_later();
+    a_disarmed_timer_gives_no_waiting_notice();
 }
 
 
@@ -2274,6 +2459,329 @@ static void lazy_accounting(void) {
     printf("relibc-threads: RLIMIT_DATA counts five stacks of 8 MiB by their pages with frames (%lu KiB with four, %lu with five) ok\n", (unsigned long)four / 1024, (unsigned long)five / 1024);
 }
 
+/* A stream of signals that keeps itself going: the handler of SIGUSR1 sends SIGUSR1 to its own
+ * thread, which is pending until the handler returns, until `stream_end` handlers ran. */
+static volatile int stream_seen, stream_end, stream_moved;
+static volatile unsigned long stream_steps, stream_steps_seen;
+/* Not 0: the handler that brings it to 0 sends STREAM_LOWER to its own thread. */
+static volatile int stream_sends_lower;
+#define STREAM_LOWER (SIGRTMIN + 1)
+#define STREAM_RAISED (SIGRTMIN + 2)
+/* A stream that a test stops itself, long before this end. */
+#define LONG_STREAM 40000
+static void stream_next(int signal) {
+    (void)signal;
+    if (stream_steps != stream_steps_seen) {
+        stream_steps_seen = stream_steps;
+        stream_moved++;
+    }
+    if (stream_sends_lower && --stream_sends_lower == 0) pthread_kill(pthread_self(), STREAM_LOWER);
+    if (++stream_seen < stream_end) pthread_kill(pthread_self(), SIGUSR1);
+}
+static void stream_next_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    stream_next(signal);
+}
+static volatile int raised_seen;
+static void note_raised(int signal) {
+    (void)signal;
+    raised_seen++;
+}
+static void note_raised_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    note_raised(signal);
+}
+/* The queued signal of delivery_limits. Every thread of the program blocks it but the one that
+ * takes it, so that a signal of the process has one target. */
+#define QUEUED_SIGNAL (SIGRTMIN + 9)
+static volatile int order_seen[4], order_count;
+static void note_order(int signal) {
+    if (order_count < 4) order_seen[order_count] = signal;
+    order_count++;
+}
+static void note_order_info(int signal, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    note_order(signal);
+}
+static volatile int queued_seen, queued_wrong;
+static void note_queued(int signal, siginfo_t *info, void *context) {
+    (void)signal;
+    (void)context;
+    if (info->si_value.sival_int != queued_seen) queued_wrong++;
+    queued_seen++;
+}
+static long long monotonic_ms(void) {
+    struct timespec t;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+/* Starts a stream of `end` signals: the call that unblocks it takes its share and returns. */
+static void stream_start(int end) {
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, SIGUSR1) == 0);
+    stream_seen = 0;
+    stream_end = end;
+    CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
+    CHECK(raise(SIGUSR1) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+}
+/* Computes, with no call that would take a signal, until the stream ends or a time passes. */
+static void stream_wait(long long ms) {
+    long long begin = monotonic_ms();
+    while (stream_seen < stream_end && monotonic_ms() - begin < ms) stream_steps++;
+}
+/* Twenty signals of different numbers, pending together in a delivery that an entry brought. */
+static const int many[] = {SIGHUP,  SIGINT,  SIGQUIT, SIGILL,  SIGTRAP, SIGABRT, SIGBUS,
+                           SIGFPE,  SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM, SIGCHLD,
+                           SIGVTALRM, SIGPROF, SIGSYS, SIGURG,  SIGXCPU, SIGXFSZ};
+enum { MANY = sizeof many / sizeof many[0] };
+static volatile int many_runs[64], many_count, many_wrong, many_last, many_jump_at;
+static sigjmp_buf many_back;
+static void note_many(int signal) {
+    if (signal < many_last) many_wrong++;
+    many_last = signal;
+    many_runs[signal]++;
+    if (++many_count == many_jump_at) siglongjmp(many_back, 1);
+}
+/* Blocked while the handler of SIGUSR1 runs: its raises are pending together at its return. */
+static void raise_many(int signal) {
+    (void)signal;
+    for (int i = 0; i < MANY; i++) raise(many[i]);
+}
+static void *sends_usr1(void *arg) {
+    while (!sender_stored) sleep_ms(1);
+    sleep_ms(2);
+    CHECK(pthread_kill((pthread_t)arg, SIGUSR1) == 0);
+    return NULL;
+}
+static void many_signals(int jump_at) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = note_many;
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    for (int i = 0; i < MANY; i++) CHECK(sigaddset(&action.sa_mask, many[i]) == 0);
+    for (int i = 0; i < MANY; i++) CHECK(sigaction(many[i], &action, NULL) == 0);
+    action.sa_handler = raise_many;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    for (int again = 0; again < 20; again++) {
+        memset((void *)many_runs, 0, sizeof many_runs);
+        many_count = many_wrong = many_last = 0;
+        many_jump_at = jump_at;
+        static pthread_t sender;
+        if (sigsetjmp(many_back, 1) == 0) {
+            sender_stored = 0;
+            CHECK(pthread_create(&sender, &small, sends_usr1, (void *)pthread_self()) == 0);
+            sender_stored = 1;
+        }
+        /* No call of the program: what the entry leaves comes by itself. */
+        long long begin = monotonic_ms();
+        while (many_count < MANY && monotonic_ms() - begin < 2000) {}
+        CHECK(many_count == MANY);
+        for (int i = 0; i < MANY; i++) CHECK(many_runs[many[i]] == 1);
+        /* The lowest number goes first, and a delivery that stops changes nothing of it. */
+        if (!jump_at) CHECK(many_wrong == 0);
+        CHECK(pthread_join(sender, NULL) == 0);
+    }
+    action.sa_handler = SIG_DFL;
+    for (int i = 0; i < MANY; i++) CHECK(sigaction(many[i], &action, NULL) == 0);
+}
+static void suspends_in_a_stream(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    CHECK(sigemptyset(&action.sa_mask) == 0 && sigaddset(&action.sa_mask, SIGHUP) == 0);
+    action.sa_handler = stream_next;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_handler = note_raised;
+    CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+    sigset_t hup, open, now;
+    CHECK(sigemptyset(&hup) == 0 && sigaddset(&hup, SIGHUP) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &hup, &open) == 0);
+    CHECK(sigdelset(&open, SIGHUP) == 0);
+    for (int i = 0; i < 100; i++) {
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGHUP) == 0 && raised_seen == 0);
+        CHECK(sigsuspend(&open) == -1 && errno == EINTR);
+        CHECK(raised_seen == 1);
+        CHECK(pthread_sigmask(SIG_SETMASK, NULL, &now) == 0 && sigismember(&now, SIGHUP));
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &hup, NULL) == 0);
+    action.sa_handler = SIG_DFL;
+    CHECK(sigaction(SIGHUP, &action, NULL) == 0);
+}
+static void *computes_in_a_stream(void *arg) {
+    CHECK(pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL) == 0);
+    stream_start(1 << 30);
+    for (;;) stream_steps++;
+    return arg;
+}
+static void cancels_in_a_stream(void) {
+    for (int i = 0; i < 20; i++) {
+        pthread_t thread;
+        void *value;
+        stream_seen = 0;
+        CHECK(pthread_create(&thread, &small, computes_in_a_stream, NULL) == 0);
+        while (stream_seen < 200) sleep_ms(1);
+        CHECK(pthread_cancel(thread) == 0);
+        CHECK(pthread_join(thread, &value) == 0 && value == PTHREAD_CANCELED);
+    }
+}
+
+/* A delivery takes a bounded number of signals, and the code an entry interrupted runs before the
+ * next one. Each part is a stage of the watchdog. */
+static void delivery_limits(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = stream_next;
+    /* The handler's own send delivers what it leaves open: SIGTERM waits for it to return. */
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_handler = note_raised;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+
+    /* Under SCHED_FIFO no quantum brings the thread into the kernel. */
+    int policy;
+    struct sched_param old, fifo;
+    CHECK(pthread_getschedparam(pthread_self(), &policy, &old) == 0);
+    fifo = old;
+    fifo.sched_priority = 10;
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &fifo) == 0);
+    stream_start(400);
+    /* Some forty entries: a few milliseconds on an idle machine, far more on a busy one. That
+     * a deadline brings each one is judged under -icount by the test init (upcall window). */
+    stream_wait(2000);
+    CHECK(stream_seen == 400);
+    printf("relibc-threads: a stream longer than a delivery takes ends with no further send ok\n");
+    CHECK(pthread_setschedparam(pthread_self(), policy, &old) == 0);
+
+    /* How much the interrupted code does between two entries is the machine's: the stream
+     * is long enough for a slow one, and stops once the code has gone on. The length of the
+     * code's time is bounded under -icount by the test init (upcall window). */
+    stream_moved = 0;
+    stream_start(LONG_STREAM);
+    CHECK(stream_seen < LONG_STREAM);
+    for (long long begin = monotonic_ms(); stream_moved == 0 && stream_seen < LONG_STREAM && monotonic_ms() - begin < 2000;)
+        stream_steps++;
+    stream_end = 0;
+    CHECK(stream_moved > 0);
+    printf("relibc-threads: the code a stream of signals interrupts goes on between the entries ok\n");
+
+    stream_start(2000);
+    CHECK(raise(SIGTERM) == 0);
+    CHECK(raised_seen == 1);
+    stream_wait(2000);
+    CHECK(stream_seen == 2000);
+    stage = 17;
+    /* With SA_SIGINFO the call hands its delivery to the thread's own entry. Repeated, so that
+     * the code runs warm. */
+    enum { AGAIN = 100 };
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    action.sa_flags = SA_SIGINFO;
+    action.sa_sigaction = stream_next_info;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    action.sa_sigaction = note_raised_info;
+    CHECK(sigaction(SIGTERM, &action, NULL) == 0);
+    for (int i = 0; i < AGAIN; i++) {
+        stage_round = i;
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGTERM) == 0);
+        CHECK(raised_seen == 1);
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    action.sa_flags = 0;
+    stage = 18;
+    /* SA_SIGINFO on the raised signal alone: the call runs the stream itself and hands over at
+     * the raised signal, past its limit. */
+    CHECK(sigaddset(&action.sa_mask, SIGTERM) == 0);
+    action.sa_handler = stream_next;
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(sigemptyset(&action.sa_mask) == 0);
+    for (int i = 0; i < AGAIN; i++) {
+        stage_round = i;
+        stream_start(400);
+        raised_seen = 0;
+        CHECK(raise(SIGTERM) == 0);
+        CHECK(raised_seen == 1);
+        stream_wait(2000);
+        CHECK(stream_seen == 400);
+    }
+    stage = 19;
+    /* A lower real-time number that comes while the call raises a higher one goes first. */
+    for (int info = 0; info < 2; info++) {
+        action.sa_flags = 0;
+        action.sa_handler = stream_next;
+        CHECK(sigaddset(&action.sa_mask, STREAM_LOWER) == 0);
+        CHECK(sigaddset(&action.sa_mask, STREAM_RAISED) == 0);
+        CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+        CHECK(sigemptyset(&action.sa_mask) == 0);
+        if (info) {
+            action.sa_flags = SA_SIGINFO;
+            action.sa_sigaction = note_order_info;
+        } else {
+            action.sa_handler = note_order;
+        }
+        CHECK(sigaction(STREAM_LOWER, &action, NULL) == 0);
+        CHECK(sigaction(STREAM_RAISED, &action, NULL) == 0);
+        for (int i = 0; i < AGAIN; i++) {
+            /* The stream still runs when raise is called, on a fast machine or a slow one. */
+            stream_start(LONG_STREAM);
+            order_count = 0;
+            stream_sends_lower = 10;
+            CHECK(raise(STREAM_RAISED) == 0);
+            stream_end = 0;
+            if (order_count != 2)
+                printf("relibc-threads: order_count %d, %d handlers of the stream, %d left until the lower signal\n", order_count, stream_seen, stream_sends_lower);
+            CHECK(order_count == 2);
+            CHECK(order_seen[0] == STREAM_LOWER && order_seen[1] == STREAM_RAISED);
+        }
+    }
+    action.sa_flags = 0;
+    printf("relibc-threads: raise returns after its handler while lower signals keep coming ok\n");
+
+    stage = 20;
+    many_signals(0);
+    printf("relibc-threads: twenty signals pending in an entry are all handled, lowest first ok\n");
+    /* The eighth handler of the delivery is the seventh of the twenty. */
+    stage = 21;
+    many_signals(7);
+    printf("relibc-threads: after siglongjmp out of the eighth handler the rest come ok\n");
+    stage = 22;
+    suspends_in_a_stream();
+    printf("relibc-threads: sigsuspend in a stream of signals handles its signal and returns ok\n");
+    stage = 23;
+    cancels_in_a_stream();
+    printf("relibc-threads: asynchronous cancellation ends a thread in a stream of signals ok\n");
+
+    stage = 24;
+    enum { QUEUED = 32 };
+    action.sa_sigaction = note_queued;
+    action.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(QUEUED_SIGNAL, &action, NULL) == 0);
+    sigset_t one;
+    CHECK(sigemptyset(&one) == 0 && sigaddset(&one, QUEUED_SIGNAL) == 0);
+    for (int again = 0; again < 100; again++) {
+        queued_seen = 0;
+        CHECK(pthread_sigmask(SIG_BLOCK, &one, NULL) == 0);
+        for (int i = 0; i < QUEUED; i++) {
+            union sigval value = {.sival_int = i};
+            CHECK(sigqueue(getpid(), QUEUED_SIGNAL, value) == 0);
+        }
+        CHECK(pthread_sigmask(SIG_UNBLOCK, &one, NULL) == 0);
+        CHECK(queued_seen == QUEUED && queued_wrong == 0);
+    }
+    printf("relibc-threads: 32 queued signals are handled before pthread_sigmask returns, in order ok\n");
+}
+
 static void *returns_at_once(void *arg) { return arg; }
 
 /* The stack of a joined thread is mapped until a later thread ends or is made.
@@ -2372,6 +2880,10 @@ static void mmap_after_join(void) {
 }
 
 int main(void) {
+    /* Before the first thread, which inherits the mask. */
+    sigset_t queued;
+    CHECK(sigemptyset(&queued) == 0 && sigaddset(&queued, QUEUED_SIGNAL) == 0);
+    CHECK(pthread_sigmask(SIG_BLOCK, &queued, NULL) == 0);
     main_thread_at_its_base();
     stack_address();
     CHECK(pthread_attr_init(&small) == 0);
@@ -2406,6 +2918,8 @@ int main(void) {
     timer_follows_the_level();
     handler_keeps_the_deadline();
     creation_has_no_inversion();
+    stage = 16;
+    delivery_limits();
     stage = 14;
     lazy_stacks();
     lock_after_join();

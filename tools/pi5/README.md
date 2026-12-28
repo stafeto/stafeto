@@ -42,6 +42,13 @@ computer has to give an address by DHCP (internet sharing): no address is assign
 
 Then `ssh user@ADDRESS`. `doas` gives root without a password, so your key opens the whole machine.
 
+## Copy a file
+
+`scp` and `sftp` do not work yet: the image holds no SFTP server (#1639). Copy a file to the
+board through `ssh`:
+
+    ssh user@ADDRESS 'cat > file' < file
+
 ## The key of the server
 
 The server makes a new key at every boot, so its fingerprint changes at every boot. When your
@@ -62,13 +69,14 @@ UART connector) is root and asks for no password.
 
 ## Back to Raspberry Pi OS
 
-`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS.
+`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS. There is no `poweroff`, `reboot`, `halt` or `shutdown` command.
 
 ## Limits
 
 - Tried on a board with 1 GB of memory. The processes of the shell come from one pool that takes about 850 MB, so less memory is not enough.
-- The data live in memory and are lost at a restart. Nothing is written to the card. The memory file system has room for about 6 MB of your files, and one file is at most 8 MiB.
+- The data live in memory and are lost at a restart. Nothing is written to the card. `df` shows 12.0 MB free on the memory file system, about 11 MB of which your files can take, and one file is at most 8 MiB.
 - There is no USB, screen or Wi-Fi.
+- Keep the USB ports empty while stafeto runs: the firmware leaves the USB controllers running, and no driver owns them yet.
 - Five ends of the console shell within a minute with a status other than 0 (`exit 1`, or `exit` after a command that failed) leave the console without a shell until a restart. SSH goes on.
 - The clock starts at 2026-01-01.
 

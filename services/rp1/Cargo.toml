@@ -22,6 +22,16 @@ break-ready-always = []
 # A planted fault: a restart resets the PHY under a running driver. The host test
 # `a_restart_beside_a_running_driver_leaves_the_phy_and_the_path_alone` catches it.
 break-rp1-live = []
+# The probe of the beat (`cargo xtask pi5-rp1 beat`, QEMU): the service stays after a run that
+# found the link down.
+probe-stay = []
+# A planted fault: the timer of the beat at priority 1. `pi5-rp1 beat break` catches it.
+break-low-beat = []
+# Planted faults of the firmware's inbound window (`cargo xtask rp1-window-breaks`): it is left
+# open, a window over memory in use is taken for a kept one, or the read back goes unlooked at.
+break-usb-window-left-open = []
+break-usb-window-unchecked = []
+break-usb-readback-unchecked = []
 # Probes of restarts (`--gem-cycle`): the service ends 7 s after its run, or when it sees the
 # driver's controller go from at work to stopped.
 probe-rp1-cycle = []
@@ -38,5 +48,6 @@ bench = false
 [dependencies]
 abi = { path = "../../lib/abi" }
 gem = { path = "../../lib/gem" }
+kboot = { path = "../../kboot" }
 proto-init = { path = "../../proto/init" }
 rt = { path = "../../lib/rt" }

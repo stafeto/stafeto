@@ -480,6 +480,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("steps-budget") if args.len() == 1 => steps_budget(machine),
         Some("atomic-break") if args.len() == 2 => atomic_break(&args[1], machine),
         Some("absent-break") if args.len() == 1 => absent_break(machine),
+        Some("walk") if args.len() == 1 => walk(false, machine),
+        Some("walk") if args.len() == 2 && args[1] == "breaks" => walk(true, machine),
         Some("crash") => crash(&args[1..], machine),
         Some(other) => Err(format!(
             "data-posix [write|cap|full]: unknown argument {other}"
@@ -1460,6 +1462,23 @@ fn crash_boot(
     marks: &[(&str, &str)],
     marker: &str,
 ) -> Result<Vec<String>, String> {
+    crash_boot_found(kernel, machine, disk, name, programs, marks, marker, |_| {
+        false
+    })
+}
+
+/// `crash_boot` that also ends at the first line `found` accepts.
+#[allow(clippy::too_many_arguments)]
+fn crash_boot_found(
+    kernel: &crate::Artifacts,
+    machine: &qemu::Machine,
+    disk: &std::path::Path,
+    name: &str,
+    programs: &[ImageProgram],
+    marks: &[(&str, &str)],
+    marker: &str,
+    found: fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     // One build for every boot: what differs is written into the image (`write_mark`).
     let image = write_boot_image_files(name, programs, BOOT_PROFILE, &[], Vec::new())?;
     for (mark, value) in marks {
@@ -1467,12 +1486,9 @@ fn crash_boot(
     }
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::store(disk, None));
-    let output = run_until(
-        cmd,
-        std::time::Duration::from_secs(10 * 60),
-        Some(marker),
-        &kernel.elf,
-    )?;
+    let limit = std::time::Duration::from_secs(10 * 60);
+    let output = qemu::run_until_found(cmd, limit, marker, found)?;
+    crate::symbolize::backtrace(&output.lines, &kernel.elf);
     Ok(output.lines)
 }
 
@@ -1609,6 +1625,88 @@ fn crash_point(
     println!(
         "data-posix crash {point}: cut after sector {point} ({synced} files synced, {renamed} renames seen), the next boot found every synced file whole and the renamed file one whole generation: ok"
     );
+    Ok(())
+}
+
+/// `cargo xtask data-posix walk`, and `walk breaks`: on a volume that is mostly full the walk of the
+/// allocator runs beside a program that writes files and changes their mode before it closes them;
+/// the next boot reads every file. With `break` the service is built to leave such a file out of the
+/// walk (`break-datafs-walk-unsynced`), and a file that is not whole or a walk that fails on the
+/// overwritten volume has to show.
+pub fn walk(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    crate::relibc()?;
+    let breaks: &[&'static str] = if brk {
+        &["break-datafs-walk-unsynced"]
+    } else {
+        &[]
+    };
+    let programs: &'static [ImageProgram] = Box::leak(programs_of(Mode::Read, breaks).into());
+    let kernel = probe_kernel(&PROGRAMS)?;
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-data-posix-{}-walk.img",
+        crate::unique_id()
+    )));
+    crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
+    // A walk that hands out the blocks of an open file overwrites data and metadata alike: the
+    // walks that follow fail on it, and the writes are told to wait for ever.
+    const WALKED: &str = "datafs: a walk beside the changes ended";
+    let failed = "datafs: a walk beside the changes failed";
+    let damaged = |l: &&String| l.contains(failed) || l.contains("posix-data: check failed");
+    let mut lines = Vec::new();
+    for (name, role) in [
+        ("boot-data-posix-walk.img", "walk-run"),
+        ("boot-data-posix-walk-verify.img", "walk-verify"),
+    ] {
+        // The damage of the break shows as a failed walk or as a failed check, and either ends the
+        // boot at once.
+        let found: fn(&str) -> bool = if brk {
+            |l| l.contains("posix-data: check failed")
+        } else {
+            |_| false
+        };
+        lines = crash_boot_found(
+            &kernel,
+            machine,
+            &disk.0,
+            name,
+            programs,
+            &[(ROLE_MARK, role)],
+            if brk { failed } else { ENDS },
+            found,
+        )?;
+        if lines.iter().any(|l| damaged(&l)) {
+            break;
+        }
+        if !lines.iter().any(|l| l.contains(ENDED)) {
+            return Err(format!("data-posix walk, {role}: {:?}", tail(&lines)));
+        }
+        // A run in which no walk ran has tested nothing.
+        if !brk && role == "walk-run" && !lines.iter().any(|l| l.contains(WALKED)) {
+            return Err("data-posix walk: no walk beside the changes ended in the run".into());
+        }
+    }
+    match (brk, lines.iter().find(damaged)) {
+        (false, None) => println!("data-posix walk: every file is whole after the walks: ok"),
+        (false, Some(line)) => return Err(format!("data-posix walk: {line}")),
+        (true, Some(line)) => println!("data-posix walk breaks: caught: {line}"),
+        (true, None) => {
+            return Err("data-posix walk breaks: break-datafs-walk-unsynced is not caught".into());
+        }
+    }
+    if brk {
+        crate::caught::host_break(
+            &[
+                "-p",
+                "datafs",
+                "--features",
+                "break-datafs-close-unsynced",
+                "--lib",
+            ],
+            "tests_unsynced::a_close_after_a_sync_that_failed_in_a_walk_keeps_the_file",
+            "the file is short after its close",
+        )?;
+        println!("data-posix walk breaks: break-datafs-close-unsynced fails the host tests");
+    }
     Ok(())
 }
 

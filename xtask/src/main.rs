@@ -2305,7 +2305,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 286;
+const INIT_TESTS: u32 = 287;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2881,10 +2881,25 @@ enum Variant {
     /// A level asked by another CPU that stands over the thread's own newer
     /// one (`break-level-ask-stands`): the test of the two must catch it.
     LevelAskStandsTest,
+    /// Every request for an entry interrupts the CPU of its target
+    /// (`break-ring-every-request`).
+    RingEveryRequestTest,
+    /// A raise of a queued object to its own level interrupts the CPU of its
+    /// queue (`break-ring-equal-level`).
+    RingEqualLevelTest,
+    /// A raise of a queued object to its own level takes the only item of
+    /// that level out and puts it back (`break-raise-bares-level`).
+    RaiseBaresLevelTest,
+    /// The probe kernel that enters again at the return of an entry (`break-entry-no-skip`).
+    EntryNoSkip,
+    /// The probe kernel that skips that entry and arms no deadline (`break-entry-no-deadline`).
+    EntryNoDeadline,
+    /// The kernel whose window of the interrupted code is 0 long (`break-entry-no-window`).
+    EntryNoWindow,
 }
 
 impl Variant {
-    const ALL: [Variant; 236] = [
+    const ALL: [Variant; 242] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3121,6 +3136,12 @@ impl Variant {
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
+        Variant::RingEveryRequestTest,
+        Variant::RingEqualLevelTest,
+        Variant::RaiseBaresLevelTest,
+        Variant::EntryNoSkip,
+        Variant::EntryNoDeadline,
+        Variant::EntryNoWindow,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3190,8 +3211,8 @@ impl Variant {
             Variant::IdleNoDrain => Some("break-idle-drain"),
             Variant::IdleNoIrq => Some("break-idle-irq"),
             Variant::EarlyMarks => Some("early-marks"),
-            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset"),
-            Variant::Pi5 => Some("stop-reset"),
+            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
+            Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -3339,6 +3360,12 @@ impl Variant {
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
+            Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
+            Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
+            Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
+            Variant::EntryNoSkip => Some("keep-pieces,break-entry-no-skip"),
+            Variant::EntryNoDeadline => Some("keep-pieces,break-entry-no-deadline"),
+            Variant::EntryNoWindow => Some("keep-pieces,break-entry-no-window"),
         }
     }
 
@@ -3570,6 +3597,12 @@ impl Variant {
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
+            Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
+            Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
+            Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",
+            Variant::EntryNoSkip => "stafeto-entry-no-skip",
+            Variant::EntryNoDeadline => "stafeto-entry-no-deadline",
+            Variant::EntryNoWindow => "stafeto-entry-no-window",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -3991,7 +4024,7 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
-  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 1 % of its frames. break: a ring of 64, which must refuse more
+  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 3 % of its frames. break: a ring of 64, which must refuse more
   wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
                       the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -4134,6 +4167,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
+  net-try beside [break]: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s; `break` builds the layer service that lends nothing for the orders it posts and wants a late login
   net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
@@ -4256,6 +4290,7 @@ commands:
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
+  rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
   uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
@@ -4364,6 +4399,7 @@ fn main() {
         Some("data-image") => data_image::run(&args[1..]),
         Some("nvme-persist") => store_probe::nvme_persist(&args[1..]),
         Some("uart-breaks") => uart_breaks(),
+        Some("rp1-window-breaks") => rp1_window_breaks(),
         Some("its-int") => its_int(),
         Some("its-drop") => its_drop(),
         Some("its-lpis") => its_lpis(),
@@ -5554,6 +5590,67 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
+}
+
+/// `cargo xtask rp1-window-breaks`: the host tests of the RAM kept from the RP1's USB
+/// controllers and of the shutting of the firmware's window (stafeto#1731) pass, and each planted
+/// fault is caught by its test.
+fn rp1_window_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args([
+        "test",
+        "--package",
+        "kboot",
+        "--package",
+        "rp1",
+        "--package",
+        "gem",
+        "--features",
+        "gem/usb-window-check",
+        "--lib",
+    ]);
+    run_cmd(&mut ok)?;
+    let breaks = [
+        (
+            "kboot",
+            "break-board-range-handed-out",
+            "memmap::tests::the_range_of_the_usb_firmware_is_left_out_of_ram_around_it",
+            "the range was handed out",
+        ),
+        (
+            "rp1",
+            "break-usb-window-left-open",
+            "tests::the_firmwares_window_is_shut_before_anything_else_is_written",
+            "the firmware's window stayed open",
+        ),
+        (
+            "rp1",
+            "break-usb-window-unchecked",
+            "tests::a_window_outside_the_kept_range_is_shut_with_a_warning",
+            "memory in use was taken for kept",
+        ),
+        (
+            "rp1",
+            "break-usb-readback-unchecked",
+            "tests::a_window_that_still_reads_open_is_said",
+            "the read back was not looked at",
+        ),
+        (
+            "gem",
+            "break-usb-window-unseen",
+            "inbound::usb_window_tests::the_firmwares_window_is_seen_while_it_is_open",
+            "the open window was not seen",
+        ),
+    ];
+    for (package, feature, test, words) in breaks {
+        caught::host_break(
+            &["-p", package, "--lib", "--features", feature],
+            test,
+            words,
+        )?;
+        println!("rp1-window-breaks: {feature} is caught by {test}");
+    }
     Ok(())
 }
 
@@ -13896,44 +13993,96 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    // The kernel's rule for the time of the interrupted code, on the host.
+    caught::host_break(
+        &[
+            "-p",
+            "kcore",
+            "--lib",
+            "--features",
+            "break-entry-skip-once",
+        ],
+        "upcall::tests::the_interrupted_code_has_its_own_time_before_the_next_entry",
+        "preempted before its time: the entry came",
+    )?;
+    println!("relibc-threads breaks: break-entry-skip-once is caught");
+    upcall_window_breaks()?;
     relibc()?;
-    for (feature, before, row) in [
+    const STREAM: &str =
+        "relibc-threads: a stream longer than a delivery takes ends with no further send ok";
+    const GOES_ON: &str =
+        "relibc-threads: the code a stream of signals interrupts goes on between the entries ok";
+    const LIMITS_BEFORE: &str =
+        "relibc-threads: a thread above its creator does not wait for the creator ok";
+    // A break of the layer is a feature of the probe's program, a break of the kernel is its
+    // variant.
+    for (feature, kernel_break, before, row) in [
         (
             "break-stack-top-cold",
+            None,
             "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
             "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
         ),
         (
             "break-stack-no-bus",
+            None,
             "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
             "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
         ),
         (
             "break-realtime-lazy",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
         ),
         (
             "break-lock-ended-stack",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: mlockall(MCL_CURRENT) takes no frames for the stack of a joined thread ok",
         ),
         (
             "break-mmap-ended-stack",
+            None,
             "relibc-threads: under mlockall(MCL_FUTURE) pthread_create reclaims the stack of an ended thread ok",
             "relibc-threads: mmap takes the frames of joined threads' stacks at the limit ok",
         ),
         (
             "break-async-cancel",
+            None,
             "relibc-threads: a spin lock held below its waiter is waited for",
             "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
+        ),
+        ("break-limit-no-entry", None, LIMITS_BEFORE, STREAM),
+        (
+            "break-raise-not-owed",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
+            "break-entry-forgets-note",
+            None,
+            GOES_ON,
+            "relibc-threads: raise returns after its handler while lower signals keep coming ok",
+        ),
+        (
+            "break-entry-no-skip",
+            Some(Variant::EntryNoSkip),
+            STREAM,
+            GOES_ON,
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
         let mut programs = RELIBC_THREADS_PROGRAMS;
-        programs[4].3 = features;
+        if kernel_break.is_none() {
+            programs[4].3 = features;
+        }
         let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
-        let kernel = probe_kernel(programs)?;
+        let kernel = match kernel_break {
+            Some(variant) => build(variant)?,
+            None => probe_kernel(programs)?,
+        };
         let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
@@ -16371,6 +16520,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             let all = data_posix::BREAKS.map(|b| b.0).join(",");
             data_posix::atomic_break(&all, &qemu::VIRT)
         }),
+        job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
+        job("data-posix walk breaks", || {
+            data_posix::walk(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -16773,7 +16926,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
         // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
         // A burst of 48 frames through the tunnel under -icount: the sending ring of `wgd`
-        // refuses at most 1 % of them. Its break gives the ring 64 places.
+        // refuses at most 3 % of them. Its break gives the ring 64 places.
         job("wgd-burst", || net_probe::wgd_burst(&[])),
         job("wgd-burst break", || {
             net_probe::wgd_burst(&["break".to_owned()])
@@ -16793,6 +16946,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The same image over a data volume that is walked after a stop that was not clean and
         // has no home of `user`: the home is made after the walk and the key lets `user` in.
         job("net-try walk", || net_try::command(&["walk".to_owned()])),
+        // Logins beside a busy loop on one CPU: the layer service lends its threads the level of
+        // the orders it posts (stafeto#1754).
+        job("net-try beside", || {
+            net_try::command(&["beside".to_owned()])
+        }),
+        job("net-try beside break", || {
+            net_try::command(&["beside".to_owned(), "break".to_owned()])
+        }),
         // The stamps of a start of that image through the EFI loader, to the first command over
         // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
         job("net-boot-timeline", || boot_timeline_run::command(&[])),
@@ -19133,6 +19294,60 @@ fn check_its_segment(machine: &str, lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The turns of the two-instruction loop between two entries under -icount
+/// (`upcall window:`, tests/init/src/runtime.rs): the window of 5 us is 312
+/// instructions, 156 turns. At least half of it, since the kernel drops a
+/// rest under an eighth, and at most twice.
+const WINDOW_TURNS: core::ops::RangeInclusive<u64> = 78..=312;
+
+/// The window line of a run of the test init under -icount.
+fn check_upcall_window(machine: &str, lines: &[String]) -> Result<(), String> {
+    let line = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("upcall window: "))
+        .ok_or("the test init printed no upcall window line")?;
+    let row = |name: &str| {
+        line.split_whitespace()
+            .find_map(|f| f.strip_prefix(name))
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or_else(|| format!("the upcall window line {line:?} has no {name}"))
+    };
+    let (gaps, least, most) = (row("gaps=")?, row("least=")?, row("greatest=")?);
+    println!("upcall window on {machine}: {line}, bounds {WINDOW_TURNS:?}");
+    if gaps < 20 || !WINDOW_TURNS.contains(&least) || !WINDOW_TURNS.contains(&most) {
+        return Err(format!(
+            "upcall window: {line:?} is out of bounds: 20 gaps of {WINDOW_TURNS:?} turns"
+        ));
+    }
+    Ok(())
+}
+
+/// Each kernel that does not give the interrupted code its window fails the
+/// test of it, or its bounds, under -icount.
+fn upcall_window_breaks() -> Result<(), String> {
+    for (variant, what) in [
+        (Variant::EntryNoWindow, "a window of no length"),
+        (Variant::EntryNoDeadline, "no deadline for the window"),
+        (Variant::EntryNoSkip, "no window at all"),
+    ] {
+        let a = build(variant)?;
+        let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        cmd.args(qemu::ICOUNT);
+        let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+        let r = qemu::parse_report(&o.lines);
+        let test = "code_an_entry_interrupted_has_its_time_before_the_next";
+        let failed = r.failed.iter().any(|(n, _)| n == test);
+        let measured = o.lines.iter().any(|l| l.starts_with("upcall window: "));
+        if !failed && !(measured && check_upcall_window(qemu::VIRT.name, &o.lines).is_err()) {
+            return Err(format!("the kernel with {what} did not fail {test}"));
+        }
+        println!("upcall window break: with {what}, {test} fails, as it must");
+    }
+    Ok(())
+}
+
 /// The test init (tests/init) as init of the normal build, the kernel that
 /// ships, on machine `m`, under qemu::ICOUNT when `icount`, with its child
 /// program (tests/child) as the second file of the boot image: each of its
@@ -20072,6 +20287,9 @@ fn init_tests_in(
     } else {
         qemu::counted_verdict(&o, &r, Some(0))?;
     }
+    if icount && !hvf {
+        check_upcall_window(m.name, &o.lines)?;
+    }
     if r.total != Some(INIT_TESTS) {
         return Err(format!(
             "the test init has {:?} tests, {INIT_TESTS} expected",
@@ -20985,6 +21203,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/no-cycle",
     "rp1/break-ready-always",
     "rp1/break-rp1-live",
+    "rp1/break-usb-window-left-open",
+    "rp1/break-usb-window-unchecked",
+    "rp1/break-usb-readback-unchecked",
+    "rp1/probe-stay",
+    "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
     "posix-clock-service/publish-delay",
@@ -20996,6 +21219,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-early-enable",
     "gem/break-window-early",
     "gem/break-link-unchecked",
+    "gem/break-usb-window-unseen",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
     "netd/break-idle-no-fence",
@@ -21150,6 +21374,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",
     "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-walk-unsynced",
+    "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",
@@ -21170,6 +21396,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
+    "layerd/break-layerd-posted-unlent",
     "layerd/break-layerd-jobs-unreserved",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
@@ -21651,7 +21878,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-threads",
         "--features",
-        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy,break-lock-ended-stack,break-mmap-ended-stack,break-limit-no-entry,break-raise-not-owed,break-entry-forgets-note",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -21790,7 +22017,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks,break-serial-no-barrier",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-fixed-resend,break-serial-no-acks,break-serial-no-barrier",
         "--",
         "-D",
         "warnings",

@@ -41,6 +41,8 @@ pub struct MemDevice {
     /// The flush that fails, counted by `flushes` (one failure: the cache stays as it is, and the
     /// sectors in it are read as written).
     fail_flush_at: Option<u64>,
+    /// Every write call fails while set.
+    fail_writes: bool,
 }
 
 /// Which sectors of the cache a power cut lets through to the medium.
@@ -70,6 +72,7 @@ impl MemDevice {
             fail_read_at: None,
             fail_write_at: None,
             fail_flush_at: None,
+            fail_writes: false,
         }
     }
 
@@ -89,6 +92,11 @@ impl MemDevice {
     /// writes nothing. The device is alive after it.
     pub fn fail_write_after(&mut self, n: Option<u64>) {
         self.fail_write_at = n.map(|n| self.programs + n);
+    }
+
+    /// Every write call fails and writes nothing while `fail` is set.
+    pub fn fail_writes(&mut self, fail: bool) {
+        self.fail_writes = fail;
     }
 
     /// The flush call number `n` from now on (0 is the next one) fails with an error, once.
@@ -146,6 +154,7 @@ impl MemDevice {
             fail_read_at: None,
             fail_write_at: None,
             fail_flush_at: None,
+            fail_writes: false,
         }
     }
 }
@@ -187,6 +196,9 @@ impl Device for MemDevice {
         }
         let count = (data.len() / SECTOR) as u64;
         if sector + count > self.sectors() {
+            return Err(DeviceError);
+        }
+        if self.fail_writes {
             return Err(DeviceError);
         }
         if self.fail_write_at == Some(self.programs) {

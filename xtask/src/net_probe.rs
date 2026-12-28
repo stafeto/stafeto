@@ -262,9 +262,14 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
 
 /// `cargo xtask wgd-burst [break]`: the peer of `wgd-flood` sends 3 000 echoes of 1 420 bytes in
 /// each second of the guest's clock, 48 back to back, for 8 s under -icount on one CPU, and the
-/// sending ring of `wgd` may refuse at most 1 % of the frames it is given. The verdict counts
-/// frames, so the speed of the host does not enter. `break` gives the ring 64 places
-/// (`break-wgd-tx-ring-64`), and the run must refuse more.
+/// sending ring of `wgd` may refuse at most 3 % of the frames it is given. `break` gives the ring
+/// 64 places (`break-wgd-tx-ring-64`), and the run must refuse more.
+///
+/// The host enters the count: the peer paces its echoes by the markers of the guest, and a harness
+/// that falls behind sends several bursts back to back. The limit lies between the two groups of
+/// values. A ring of 256 refused from 0.00 to 0.69 % in 14 runs of ci, 1.06 % in one run on a host
+/// that paused and 1.17 % on a loaded Mac. A ring of 64 refused from 15 to 19 %, and the loop
+/// before its repair (#1605) from 10.3 to 22.8 %.
 pub fn wgd_burst(args: &[String]) -> Result<(), String> {
     const RUN: [&str; 14] = [
         "--phases",
@@ -276,7 +281,7 @@ pub fn wgd_burst(args: &[String]) -> Result<(), String> {
         "--burst",
         "48",
         "--ring-loss",
-        "1",
+        "3",
         "--limit",
         "900",
         "--shift",
@@ -291,7 +296,7 @@ pub fn wgd_burst(args: &[String]) -> Result<(), String> {
                     let log =
                         std::fs::read_to_string(crate::target_dir().join("wgd-burst.verdict"))
                             .unwrap_or_default();
-                    if log.contains("the sending ring refused") && log.contains("more than 1") {
+                    if log.contains("the sending ring refused") && log.contains("more than 3") {
                         println!("wgd-burst break: caught: {}", log.trim());
                         Ok(())
                     } else {

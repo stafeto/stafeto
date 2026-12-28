@@ -70,6 +70,12 @@ break-mlock-no-commit = []
 # real time keeps the pages of its stack lazy, at its creation and when it goes to a real-time policy.
 break-stack-top-cold = []
 break-stack-no-bus = []
+# A delivery that stops at its limit asks for no entry.
+break-limit-no-entry = []
+# A signal a thread sent to itself has no part in the limit of the call.
+break-raise-not-owed = []
+# The entry a call asked for delivers with the limit of an entry and owes nothing.
+break-entry-forgets-note = []
 break-realtime-lazy = []
 # `mlockall` takes frames for the stack of a thread that was joined, and
 # `pthread_create` does not collect first (`cargo xtask relibc-threads breaks`).

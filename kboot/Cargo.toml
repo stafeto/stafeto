@@ -19,6 +19,8 @@ builder = []
 break-fdt-value-bounds = []
 # The window of the redistributors stays at the 2 MiB of 8 CPUs.
 break-redist-window = []
+# The range a board's kernel keeps back is handed out all the same (`cargo xtask rp1-window-breaks`).
+break-board-range-handed-out = []
 # The identity seed of the VPN image (`BootInfo::identity`, `BootInfo::identity_failed`): the
 # kernel reads it, the loader of the VPN image checks the tree with it, and the other loaders
 # leave the parser as it was.

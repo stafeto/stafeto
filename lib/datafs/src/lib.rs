@@ -68,6 +68,8 @@ mod tests_storage;
 #[cfg(test)]
 mod tests_tail;
 #[cfg(test)]
+mod tests_unsynced;
+#[cfg(test)]
 mod tests_walk;
 #[cfg(test)]
 mod tests_window;

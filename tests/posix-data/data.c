@@ -1793,6 +1793,74 @@ static int verify_run(void) {
     return 0;
 }
 
+/* ---- the roles of the walk beside the requests (`data-posix walk`) ----
+ *
+ * On a volume that is mostly full a walk of the allocator starts again and again beside the writes
+ * of this program. A file that was written and not synced, and whose mode then changed, has to keep
+ * its blocks through such a walk: each round writes a file, changes its mode and its times, and
+ * churns the free blocks before it closes it. The next boot reads every file. */
+#define WALK_BALLAST 22
+#define WALK_ROUNDS 24
+#define WALK_KEPT 4
+#define WALK_BYTES (512UL * 1024UL)
+#define WALK_CHURN (2UL * 1024UL * 1024UL)
+
+static int walk_file_is(const char *path, unsigned long bytes, unsigned salt) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    unsigned long at = 0;
+    while (at < bytes) {
+        unsigned long n = bytes - at < sizeof big_buf ? bytes - at : sizeof big_buf;
+        if (read_up_to(fd, big_buf, n) != (long)n || !pattern_is(big_buf, at, n, salt)) break;
+        at += n;
+    }
+    close(fd);
+    return at == bytes;
+}
+
+static int walk_files_are_whole(void) {
+    char path[48];
+    for (int i = 0; i < WALK_BALLAST; i++) {
+        snprintf(path, sizeof path, "/data/b%d", i);
+        DATA_CHECK(walk_file_is(path, 1024UL * 1024UL, 1u + (unsigned)i));
+    }
+    for (int i = WALK_ROUNDS - WALK_KEPT; i < WALK_ROUNDS; i++) {
+        snprintf(path, sizeof path, "/data/w%d", i % WALK_KEPT);
+        DATA_CHECK(walk_file_is(path, WALK_BYTES, 100u + (unsigned)i));
+    }
+    return 0;
+}
+
+static int walk_run(void) {
+    char path[48];
+    for (int i = 0; i < WALK_BALLAST; i++) {
+        snprintf(path, sizeof path, "/data/b%d", i);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        DATA_CHECK(fd >= 0 && write_pattern(fd, 1024UL * 1024UL, 1u + (unsigned)i) == 0);
+        DATA_CHECK(fsync(fd) == 0 && close(fd) == 0);
+    }
+    for (int i = 0; i < WALK_ROUNDS; i++) {
+        snprintf(path, sizeof path, "/data/w%d", i % WALK_KEPT);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        DATA_CHECK(fd >= 0 && write_pattern(fd, WALK_BYTES, 100u + (unsigned)i) == 0);
+        DATA_CHECK(fchmod(fd, i % 2 == 0 ? 0600 : 0640) == 0 && futimens(fd, NULL) == 0);
+        for (int k = 0; k < 2; k++) {
+            int churn = open("/data/churn", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            DATA_CHECK(churn >= 0 && write_pattern(churn, WALK_CHURN, 7) == 0);
+            DATA_CHECK(close(churn) == 0 && unlink("/data/churn") == 0);
+        }
+        DATA_CHECK(close(fd) == 0);
+    }
+    DATA_CHECK(walk_files_are_whole() == 0);
+    printf("posix-data: walk run finished\n");
+    return 0;
+}
+
+static int walk_verify(void) {
+    DATA_CHECK(walk_files_are_whole() == 0);
+    printf("posix-data: walk verify passed\n");
+    return 0;
+}
 
 /* ---- the restart role: the service ends in the middle and init starts it again ---- */
 
@@ -3178,8 +3246,11 @@ static void on_usr1(int sig) {
 }
 
 /* Sends the signal to `*arg` every 12 ms until the handler has acted. */
+/* Held while a creator that jumps out of its signal has not stored the identifier yet. */
+static volatile int kick_held;
 static void *kicker(void *arg) {
     pthread_t target = *(pthread_t *)arg;
+    while (kick_held) pause_ms(1);
     while (!h_fired && !h_stop) {
         pause_ms(12);
         if (!h_fired && !h_stop) pthread_kill(target, SIGUSR1);
@@ -3210,7 +3281,9 @@ static void *jump_thread(void *arg) {
     h_mode = 1;
     h_live = 0;
     if (sigsetjmp(h_jump, 1) == 0) {
+        kick_held = 1;
         if (pthread_create(&jump_kick, NULL, kicker, &me) != 0) return (void *)7;
+        kick_held = 0;
         for (int i = 0; i < 4000; i++)
             if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return (void *)2;
         return (void *)8; /* the signal never came */
@@ -4020,6 +4093,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "crash-run") == 0) return crash_run();
     if (argc > 1 && strcmp(argv[1], "verify-run") == 0) return verify_run();
     if (argc > 1 && strcmp(argv[1], "full-run") == 0) return full_run();
+    if (argc > 1 && strcmp(argv[1], "walk-run") == 0) return walk_run();
+    if (argc > 1 && strcmp(argv[1], "walk-verify") == 0) return walk_verify();
     if (argc > 4 && strcmp(argv[1], "child-read") == 0) return child_read(argv);
     if (argc > 2 && strcmp(argv[1], "child-closed") == 0) return child_closed(argv);
     if (argc > 1 && strcmp(argv[1], "run") == 0) return first();

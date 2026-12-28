@@ -97,6 +97,8 @@ pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
 pub const RP1_PHY_IMAGE: &str = "boot-pi5-rp1-phy.img";
 pub const RP1_PHY_RO_IMAGE: &str = "boot-pi5-rp1-phy-ro.img";
 pub const RP1_PHY_QEMU_IMAGE: &str = "boot-pi5-rp1-phy-qemu.img";
+pub const RP1_BEAT_IMAGE: &str = "boot-pi5-rp1-beat.img";
+pub const RP1_BEAT_BREAK_IMAGE: &str = "boot-pi5-rp1-beat-break.img";
 /// The probe of step 3 (`cargo xtask pi5 --gem-probe`): the RP1 service up to the link, then the
 /// program of tests/gem-probe that brings the Ethernet controller up and shows its frames.
 pub const GEM_PROBE_IMAGE: &str = "boot-pi5-gem-probe.img";
@@ -106,7 +108,7 @@ pub fn gem_probe_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem"], &["no-cycle"]);
-        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, &[]));
+        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, PI5_NETD));
         programs
     })
 }
@@ -119,12 +121,16 @@ pub const GEM_IMAGE: &str = "boot-pi5-gem-net.img";
 /// the host, whose end is the host's alias 10.77.5.1.
 pub const GEM_NETD_CONF: &[u8] = b"address 10.77.5.2/24\n";
 
+/// The features of `netd` in an image for the board: it stays off an RP1 while the firmware's
+/// window for the USB controllers is open (stafeto#1731).
+const PI5_NETD: &[&str] = &["pi5-usb-window-check"];
+
 /// The programs of that image.
 pub fn gem_net_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem-net"], &["no-cycle"]);
-        programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, PI5_NETD));
         programs
     })
 }
@@ -154,7 +160,7 @@ pub fn shell_net_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         let mut list =
             rp1_service_programs(&["table-pi5", "pi5-shell-net"], &["no-cycle"]).to_vec();
-        list.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        list.push(("netd", "netd", crate::net::NETD_STACK_SIZE, PI5_NETD));
         list.extend(net_package_programs());
         list
     })
@@ -353,15 +359,35 @@ pub fn gem_variant_programs(variant: GemVariant) -> &'static [ImageProgram] {
         &'static [&'static str],
         &'static [&'static str],
     ) = match variant {
-        GemVariant::Die => (WATCHED, &["probe-gem-die"], &["no-cycle"]),
-        GemVariant::Poll => (PLAIN, &["probe-gem-poll"], &["no-cycle"]),
-        GemVariant::NoIack => (PLAIN, &["probe-gem-no-iack"], &["no-cycle"]),
-        GemVariant::Faults => (WATCHED, &["probe-gem-faults"], &["no-cycle"]),
-        GemVariant::Cycle => (CYCLED, &["probe-gem-cycle"], &["no-cycle"]),
-        GemVariant::CycleRp1 => (CYCLED, &[], &["no-cycle", "probe-rp1-cycle"]),
+        GemVariant::Die => (
+            WATCHED,
+            &["pi5-usb-window-check", "probe-gem-die"],
+            &["no-cycle"],
+        ),
+        GemVariant::Poll => (
+            PLAIN,
+            &["pi5-usb-window-check", "probe-gem-poll"],
+            &["no-cycle"],
+        ),
+        GemVariant::NoIack => (
+            PLAIN,
+            &["pi5-usb-window-check", "probe-gem-no-iack"],
+            &["no-cycle"],
+        ),
+        GemVariant::Faults => (
+            WATCHED,
+            &["pi5-usb-window-check", "probe-gem-faults"],
+            &["no-cycle"],
+        ),
+        GemVariant::Cycle => (
+            CYCLED,
+            &["pi5-usb-window-check", "probe-gem-cycle"],
+            &["no-cycle"],
+        ),
+        GemVariant::CycleRp1 => (CYCLED, PI5_NETD, &["no-cycle", "probe-rp1-cycle"]),
         GemVariant::CycleBoth => (
             CYCLED,
-            &["probe-gem-cycle"],
+            &["pi5-usb-window-check", "probe-gem-cycle"],
             &["no-cycle", "probe-rp1-follow"],
         ),
     };
@@ -410,6 +436,79 @@ pub fn rp1_phy_programs(read_only: bool) -> &'static [ImageProgram] {
 pub fn rp1_phy_qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| rp1_service_programs(&["table-pi5", "pi5-qemu", "pi5-rp1-phy"], &[]))
+}
+
+/// The programs of the probe of the beat: the service's, staying after its run, with the planted
+/// fault or without it.
+fn rp1_beat_programs(planted: bool) -> &'static [ImageProgram] {
+    static GOOD: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static PLANTED: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let init: &[&str] = &["table-pi5", "pi5-qemu", "pi5-rp1-phy"];
+    if planted {
+        PLANTED.get_or_init(|| rp1_service_programs(init, &["probe-stay", "break-low-beat"]))
+    } else {
+        GOOD.get_or_init(|| rp1_service_programs(init, &["probe-stay"]))
+    }
+}
+
+/// How long the probe of the beat keeps a program busy: the first miss of a silent `rp1` comes
+/// 36 s after its last beat (its deadline and one period).
+const BEAT_WAIT: std::time::Duration = std::time::Duration::from_secs(50);
+
+/// `cargo xtask pi5-rp1 beat [break]`: the service beats while a program of the shell keeps the
+/// only CPU busy. With `break` the timer of the beat stands at priority 1, and init must miss it.
+fn rp1_beat(planted: bool) -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(RP1_LIMIT))
+        .map_err(|_| "pi5-rp1: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let programs = rp1_beat_programs(planted);
+    let name = if planted {
+        RP1_BEAT_BREAK_IMAGE
+    } else {
+        RP1_BEAT_IMAGE
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let zeros = target_dir().join("pi5-rp1-flash.img");
+    std::fs::File::create(&zeros)
+        .and_then(|f| f.set_len(64 << 20))
+        .map_err(|e| format!("{}: {e}", zeros.display()))?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args([
+        "-drive",
+        &format!("if=pflash,format=raw,unit=1,file={}", zeros.display()),
+    ]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let driven = (|| {
+        run.expect("rp1: done, LinkDown", BOOT_TIMEOUT)?;
+        run.expect("# ", BOOT_TIMEOUT)?;
+        run.send("while :; do :; done &")
+    })();
+    let missed = driven.map(|()| {
+        run.expect("init: rp1 missed its heartbeat", BEAT_WAIT)
+            .is_ok()
+    });
+    let outcome = run.stop();
+    let missed = missed?;
+    if outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("rp1: READY was refused"))
+    {
+        return Err("pi5-rp1 beat: the service did not come up".into());
+    }
+    match (planted, missed) {
+        (false, false) => println!("pi5-rp1 beat: init hears the service under a busy program"),
+        (true, true) => println!("pi5-rp1 beat break: the late beat is caught"),
+        (false, true) => return Err("pi5-rp1 beat: init missed the heartbeat of rp1".into()),
+        (true, false) => return Err("pi5-rp1 beat break: the planted fault went unseen".into()),
+    }
+    Ok(())
 }
 
 /// The programs of the image of the probe with the planted fault.
@@ -734,8 +833,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// `break-ignore-link`, which must be caught.
 pub fn rp1_qemu(args: &[String]) -> Result<(), String> {
     let mode = args.first().map(String::as_str).unwrap_or("");
-    if !["", "break", "phy"].contains(&mode) {
-        return Err("pi5-rp1: usage: cargo xtask pi5-rp1 [break | phy]".into());
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["beat"] => return rp1_beat(false),
+        ["beat", "break"] => return rp1_beat(true),
+        [] | ["break"] | ["phy"] => {}
+        _ => return Err("pi5-rp1: usage: cargo xtask pi5-rp1 [break | phy | beat [break]]".into()),
     }
     LIMIT_FILE
         .set(limit_bytes(RP1_LIMIT))
@@ -854,14 +956,17 @@ pub fn dialog() -> Result<(), String> {
         // A busy program on the only CPU, above the thread that looks for the request: the look
         // comes late, the step lends the thread the service's level after 5 s, and the request
         // is answered within the bound of the page (6.5 s) and a margin for the emulator.
+        // The first loan passes before the request: the thread is back at its own level under the
+        // busy program, and the step must lend it the level again.
         run.send("while :; do :; done &")?;
-        run.send("touch /run/reboot")?;
-        let asked = std::time::Instant::now();
         run.expect(
             "power: the look was overdue and ran at the service's level",
             std::time::Duration::from_secs(20),
         )?;
-        run.expect("power: reboot", DIALOG_STEP)?;
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        run.send("touch /run/reboot")?;
+        let asked = std::time::Instant::now();
+        run.expect("power: reboot", std::time::Duration::from_secs(30))?;
         println!(
             "pi5-dialog: the request under a busy loop took {:?}",
             asked.elapsed()

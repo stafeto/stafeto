@@ -1046,6 +1046,8 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_PHY_IMAGE
         || name == crate::pi5::RP1_PHY_RO_IMAGE
         || name == crate::pi5::RP1_PHY_QEMU_IMAGE
+        || name == crate::pi5::RP1_BEAT_IMAGE
+        || name == crate::pi5::RP1_BEAT_BREAK_IMAGE
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
@@ -3541,6 +3543,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-data-posix-cap.img"
         | "boot-data-posix-full.img"
         | "boot-data-posix-crash.img"
+        | "boot-data-posix-walk.img"
+        | "boot-data-posix-walk-verify.img"
         | "boot-data-posix-verify.img"
         | "boot-data-posix-restart.img"
         | "boot-data-posix-throughput.img"

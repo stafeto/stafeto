@@ -25,9 +25,11 @@ runs:
         # distribution's clang 18 lacks the __INT64_C family relibc's headers use.
         # nghttp2-client brings h2load, which step 4e of nginx-probe runs.
         sudo install -d -m 0755 /etc/apt/keyrings
-        # A connection that a runner cannot make (run 43993748769: curl exit 7 to apt.llvm.org
-        # after 195 ms) is tried again: five tries, three seconds apart, of 20 seconds each.
-        retry="--retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20"
+        # A runner can fail to reach apt.llvm.org for longer than a few seconds (run 1744 of
+        # share-70: six refusals in 18 s, while the other runners got through). With no
+        # --retry-delay curl doubles the pause (1, 2, 4, ... seconds), and no try starts after
+        # --retry-max-time: against a closed port, 8 tries in 127 s (curl 8.5.0).
+        retry="--retry 10 --retry-all-errors --retry-max-time 120 --connect-timeout 20"
         curl -fsSL $retry -o "$RUNNER_TEMP/llvm.gpg.key" https://apt.llvm.org/llvm-snapshot.gpg.key
         sudo install -m 0644 "$RUNNER_TEMP/llvm.gpg.key" /etc/apt/keyrings/apt.llvm.org.asc
         echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_VERSION main" | sudo tee /etc/apt/sources.list.d/llvm.list
@@ -42,8 +44,11 @@ runs:
         fi
         # A mirror that stops answering has to fail this step within minutes.
         # Left alone, apt retries until the time limit of the job and writes
-        # gigabytes of warnings into the log.
-        bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+        # gigabytes of warnings into the log. apt pauses before each retry (1, 2,
+        # 4, 8, 16, then 30 s): 7 retries hold out for 91 s against a closed port,
+        # where 3 gave up after 7 s (apt 2.8.4). The `timeout 300` of each command
+        # bounds the whole.
+        bounded="-o Acquire::Retries=7 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
         # The image holds the package lists of Ubuntu, so only the list of apt.llvm.org is
         # fetched (the lists of Ubuntu took most of 13 s on every runner). An install that the
         # lists of the image cannot serve fetches them all and runs again; a package that is

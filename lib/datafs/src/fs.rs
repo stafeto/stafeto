@@ -1127,6 +1127,14 @@ impl<'a, D: Device> Fs<'a, D> {
         unsafe { datafs_walk_begin_live(self.state.0.as_mut_ptr().cast()) };
     }
 
+    /// Counts in the walk that is under way the blocks `file` holds that no entry of the tree
+    /// names, with no commit.
+    pub fn walk_file(&mut self, file: File) -> Res<()> {
+        // SAFETY: the state is the one `Fs::new` set up; the walk has begun.
+        check(self.call(|d, ctx| unsafe { datafs_walk_file(d, ctx, c_int::from(file.0)) }))
+            .map(drop)
+    }
+
     /// Ends a walk that is under way with no window made.
     pub fn walk_cancel(&mut self) {
         self.live_prep = false;
@@ -1816,6 +1824,7 @@ unsafe extern "C" {
         truncated: *mut u32,
     ) -> c_int;
     fn datafs_window_import(d: *mut c_void, runs: *const u32, count: u32) -> c_int;
+    fn datafs_walk_file(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> c_int;
     fn datafs_walk_begin(d: *mut c_void);
     fn datafs_walk_begin_live(d: *mut c_void);
     fn datafs_walk_cancel(d: *mut c_void);

@@ -270,11 +270,13 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 8] = [
+pub(crate) const OWN_STEPS: [&[&str]; 10] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
     &["pi5-rp1", "break"],
+    &["pi5-rp1", "beat"],
+    &["pi5-rp1", "beat", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
     &["posix-so", "tls-break"],
@@ -743,6 +745,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy race", 49),
     ("data-posix atomic-break", 80),
     ("data-posix crash", 300),
+    ("data-posix walk", 60),
+    ("data-posix walk breaks", 60),
     ("layer-posix copyfull", 60),
     ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),
@@ -821,6 +825,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-try", 382),
     ("net-try restart", 68),
     ("net-try walk", 180),
+    ("net-try beside", 150),
+    ("net-try beside break", 90),
     ("net-boot-timeline", 120),
     ("net-probe", 303),
     ("fstack-device", 235),
@@ -2131,6 +2137,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::window_gate::check(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    steps.push(step(
+        "host",
+        "rp1-window-breaks",
+        &[],
+        super::rp1_window_breaks,
+    ));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
@@ -3306,6 +3318,8 @@ mod tests {
                 "net-try",
                 "net-try restart",
                 "net-try walk",
+                "net-try beside",
+                "net-try beside break",
                 "net-boot-timeline",
                 "net-tls",
                 "posix-net",
