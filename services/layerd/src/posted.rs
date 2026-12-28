@@ -97,6 +97,12 @@ impl<'a, V: Volume> Posted<'a, V> {
         core::mem::take(&mut self.posted_level)
     }
 
+    /// Whether an order with a level was posted since the last `take_posted_levels`: the lend for
+    /// it is still to be made.
+    pub fn posted_waits(&self) -> bool {
+        self.posted_level != [0; 2]
+    }
+
     /// The levels the data thread and the change thread hold from a beat on: for each, the
     /// highest level of the orders of its table that are not free (`Orders::highest_level`). An
     /// order posted before the beat and still open keeps lending, so the thread stays at the level
@@ -284,9 +290,13 @@ impl<'a, V: Volume> Posted<'a, V> {
         self.dropped += 1;
         if let Some(handle) = close
             && let Ok((bytes, len)) = request(|w| p::handle_call(Method::Close, handle, w))
-            && orders.post(place, 0, true, &bytes[..len]) == Post::Posted
+            && orders.post(place, levels::LAYERD.level, true, &bytes[..len]) == Post::Posted
         {
+            // The service's own work, at the level of its loop, noted for the table it went to.
             self.posted += 1;
+            let changes = self.changes.is_some_and(|(c, _)| core::ptr::eq(c, orders));
+            let noted = &mut self.posted_level[usize::from(changes)];
+            *noted = (*noted).max(levels::LAYERD.level);
             kick();
         }
     }
@@ -422,6 +432,7 @@ impl<V: Volume> Volume for Posted<'_, V> {
         match orders.post(place, self.level, true, &bytes[..len]) {
             Post::Posted => {
                 self.posted += 1;
+                self.note_level();
                 kick();
                 Ok(())
             }
@@ -680,6 +691,67 @@ mod tests {
             nlink: 1,
         };
         stat.to_bytes().to_vec()
+    }
+
+    #[test]
+    fn every_posting_path_leaves_a_posted_level_for_the_lend() {
+        let (data, changes) = (Orders::new(), Orders::new());
+        let mut v = Posted::new(FakeVolume::default(), &data, kick).with_changes(&changes, kick);
+        assert!(!v.posted_waits());
+        // A change of a job or of the commit job, and one of the reaper in its own place.
+        for (level, place) in [(30, 3), (levels::LAYERD.level, crate::orders::REAPER)] {
+            v.level = level;
+            v.post_begin_changes(place);
+            assert_eq!(v.mkdir(b"/a", 0o755), Err(wait()));
+            v.post_end();
+            assert!(v.posted_waits(), "a change at {level}");
+            assert_eq!(v.take_posted_levels(), [0, level]);
+            assert!(!v.posted_waits());
+        }
+        // A read of a job (the step that goes on to wait).
+        v.level = 31;
+        v.post_begin(4);
+        assert_eq!(v.stat(b"/a/b"), Err(wait()));
+        v.post_end();
+        assert!(v.posted_waits(), "a read");
+        assert_eq!(v.take_posted_levels(), [31, 0]);
+        // A close with no reply.
+        v.post_begin(5);
+        v.close(7).unwrap();
+        v.post_end();
+        assert!(v.posted_waits(), "a close");
+        assert_eq!(v.take_posted_levels(), [31, 0]);
+    }
+
+    #[test]
+    fn the_close_of_a_dropped_open_is_posted_at_the_level_of_the_service() {
+        for in_changes in [false, true] {
+            let (data, changes) = (Orders::new(), Orders::new());
+            let mut v =
+                Posted::new(FakeVolume::default(), &data, kick).with_changes(&changes, kick);
+            let table = if in_changes { &changes } else { &data };
+            v.new_owner(3);
+            v.level = 30;
+            if in_changes {
+                v.post_begin_changes(3);
+            } else {
+                v.post_begin(3);
+            }
+            assert_eq!(v.open(b"/etc/f", p::READ, 0), Err(wait()));
+            v.post_end();
+            v.take_posted_levels();
+            serve(table, &42u32.to_le_bytes(), 0);
+            // Nobody owns the place any more.
+            v.sweep(|place| place != 3);
+            let want = if in_changes {
+                [0, levels::LAYERD.level]
+            } else {
+                [levels::LAYERD.level, 0]
+            };
+            assert_eq!(table.highest_level(), levels::LAYERD.level);
+            assert!(v.posted_waits(), "the close of the dropped answer");
+            assert_eq!(v.take_posted_levels(), want);
+        }
     }
 
     #[test]
