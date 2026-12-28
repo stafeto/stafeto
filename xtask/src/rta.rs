@@ -29,6 +29,70 @@ const C_LPI_NS: u64 = 2_000;
 /// C_LPI_NS is to be.
 const C_GATE_NS: u64 = 1_000;
 
+/// The CPUs of the model. An image of one CPU gets no command from another, so
+/// for it the term of the commands only adds to the bound.
+const CPUS: u64 = 2;
+/// The longest hold of `OBJ`.
+const HOLD_NS: u64 = crate::OBJ_HOLD_MAX * TICK_NS;
+/// The interrupt of a command, from the entry of the kernel to the way out with
+/// nothing to serve. An estimate.
+const CMD_SGI_NS: u64 = 8_000;
+/// The wait of a section for the copies of the messages of the threads it
+/// wakes, up to 8 of 960 bytes. An estimate.
+const CMD_COPY_NS: u64 = 8_000;
+/// One wake from another CPU: its interrupt and its command. An estimate; a
+/// wake that arms the event of a budget is not measured.
+const C_WAKE_NS: u64 = 16_000;
+/// One section of the ordinary commands, which a server at the services' levels
+/// takes once in a window (`kcore::cmdgate`): its entry, the copies and its
+/// hold of `OBJ`. The waits of the commands for `OBJ` behind the other CPU are
+/// left out, as those of the LPIs are, so with commands the figures bound no
+/// time on two CPUs.
+const C_SECTION_NS: u64 = CMD_SGI_NS + CMD_COPY_NS + HOLD_NS;
+
+/// What the wake of a job of `i` from another CPU costs it.
+fn own_wake(i: &Task) -> u64 {
+    if !i.remote || cfg!(feature = "break-rta-no-commands") {
+        return 0;
+    }
+    C_WAKE_NS
+}
+
+/// The time the commands of the other CPUs take from `i` in a window of `w` ns,
+/// its own wakes aside. The wakes of every urgent server of the CPU are served
+/// on arrival, at any level, late by B at most. At the services' levels the
+/// ordinary commands take a section in each window of the kernel, and each
+/// other CPU one interrupt each time the mark of this CPU comes down.
+fn command_interference(i: &Task, tasks: &[Task], w: u64) -> Option<u64> {
+    if !i.remote || cfg!(feature = "break-rta-no-commands") {
+        return Some(0);
+    }
+    let mut total = 0u64;
+    for k in tasks {
+        if k.cpu != i.cpu || k.name == i.name || !k.urgent {
+            continue;
+        }
+        // The break: the servers below are taken to wake without cost.
+        if cfg!(feature = "break-rta-commands-above") && k.level < i.level {
+            continue;
+        }
+        let wakes = w
+            .checked_add(k.release)?
+            .checked_add(BLOCK_NS)?
+            .div_ceil(k.period);
+        total = total.checked_add(wakes.checked_mul(C_WAKE_NS)?)?;
+    }
+    if i.level >= kcore::cmdgate::URGENT_CEILING {
+        let windows = w / kcore::cmdgate::WINDOW_NS;
+        let sections = windows.checked_add(1)?.checked_mul(C_SECTION_NS)?;
+        let interrupts = windows
+            .checked_add(2)?
+            .checked_mul((CPUS - 1) * CMD_SGI_NS)?;
+        total = total.checked_add(sections)?.checked_add(interrupts)?;
+    }
+    Some(total)
+}
+
 /// The time the LPIs of one CPU take in a window of `w` ns at the limit of the
 /// kernel: (ceil(w / W) + 1) * (N * C_lpi + C_gate).
 fn lpi_interference(w: u64) -> Option<u64> {
@@ -62,6 +126,11 @@ struct Task {
     limit: u8,
     /// The timers without a budget that stand at the level of the server.
     timers: u64,
+    /// The commands of other CPUs count against the server.
+    remote: bool,
+    /// The ceiling of its process is at the services' levels or above, so its
+    /// commands are served on arrival (`init`'s record, as `cmd::flush`).
+    urgent: bool,
 }
 
 /// What stands behind the burst of a contract.
@@ -159,6 +228,8 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         burst,
         evidence,
         limit: QUEUE_LIMIT,
+        remote: true,
+        urgent: false,
     })
 }
 
@@ -252,7 +323,8 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64, lpi: bool) -> Result<u
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     let mut w = start;
     for _ in 0..10_000 {
-        let mut next = base;
+        let commands = command_interference(&i, tasks, w).ok_or_else(overflow)?;
+        let mut next = base.checked_add(commands).ok_or_else(overflow)?;
         if lpi {
             let taken = lpi_interference(w).ok_or_else(overflow)?;
             next = next.checked_add(taken).ok_or_else(overflow)?;
@@ -348,7 +420,9 @@ fn reported(
     blocking: u64,
     lpi: bool,
 ) -> Result<Option<u64>, String> {
-    if !i.evidence.has_burst() {
+    // A burst is several activations, and no contract counts their wakes from
+    // another CPU.
+    if !i.evidence.has_burst() || (i.remote && i.burst > 0) {
         Ok(None)
     } else if i.burst > 0 && supply(i.budget, i.burst, i.limit).exhausts {
         burst_bound(i, tasks, blocking, lpi)
@@ -361,7 +435,8 @@ fn reported(
 // release falls outside the busy period. Charge blocking once per busy period.
 fn response(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
-    let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
+    let job = i.cost.checked_add(own_wake(&i)).ok_or_else(overflow)?;
+    let mut base = blocking.checked_add(job).ok_or_else(overflow)?;
     let mut offset = 0u64;
     let mut worst = 0;
     let mut w = base;
@@ -375,7 +450,7 @@ fn response(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<u64, St
             return Ok(worst);
         }
         offset = offset.checked_add(i.period).ok_or_else(overflow)?;
-        base = base.checked_add(i.cost).ok_or_else(overflow)?;
+        base = base.checked_add(job).ok_or_else(overflow)?;
         w = base;
     }
     Err(format!("{}: no fixed point in 10000 iterations", i.name))
@@ -402,6 +477,10 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
     Err("server jitter did not converge".into())
 }
 
+/// A response past this is taken as no bound: jitters that feed each other can
+/// grow for thousands of rounds before they are seen to have no fixed point.
+const RESPONSE_LIMIT_NS: u64 = 10_000_000_000;
+
 /// The responses with the LPIs of each CPU at the limit of the kernel, None
 /// where there is no fixed point: a server without one leaves every server it
 /// delays without one too.
@@ -411,7 +490,10 @@ fn solve_lpi(mut tasks: Vec<Task>, blocking: u64, rounds: u32) -> Vec<Option<u64
     for _ in 0..rounds {
         let times: Vec<_> = tasks
             .iter()
-            .map(|&i| response(i, &tasks, blocking, true).ok())
+            .map(|&i| {
+                let r = response(i, &tasks, blocking, true).ok();
+                r.filter(|&r| r <= RESPONSE_LIMIT_NS)
+            })
             .collect();
         let mut stable = true;
         for (n, &r) in times.iter().enumerate() {
@@ -514,8 +596,8 @@ fn verdict(deadline: Option<u64>, r: Option<u64>) -> (String, String, String, &'
 
 // Service records name budgets locally. In particular, layerd's "work"
 // belongs to its hasher, and the NVMe service also runs under the name blk.
-fn service_set(records: &[Record]) -> Result<Vec<&'static str>, String> {
-    let mut names = BTreeSet::new();
+fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> {
+    let mut names = BTreeMap::new();
     for r in records {
         for b in r.budgets {
             let budget = Budget {
@@ -551,7 +633,9 @@ fn service_set(records: &[Record]) -> Result<Vec<&'static str>, String> {
                 }
                 _ => return Err(format!("unknown budget {}/{}", r.name, b.name)),
             };
-            if levels::find(role).and_then(|row| row.budget) != Some(budget) || !names.insert(role)
+            let urgent = r.ceiling >= kcore::cmdgate::URGENT_CEILING;
+            if levels::find(role).and_then(|row| row.budget) != Some(budget)
+                || names.insert(role, urgent).is_some()
             {
                 return Err(format!("{}: duplicate or inconsistent budget {b:?}", role));
             }
@@ -579,19 +663,27 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R leaves every interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R adds the wakes and the commands of the other CPU (C_wake = {C_WAKE_NS} ns a wake, C_section = {C_SECTION_NS} ns a window, estimates) without their waits for OBJ, and leaves every other interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
     );
     // The largest over the image sets; None once one set has no bound.
     let mut worst = BTreeMap::<_, Option<u64>>::new();
     // None: no bound in some image set.
     let mut worst_lpi = BTreeMap::<&str, Option<u64>>::new();
+    // For each server, those whose one wake in a period its figure assumes.
+    let mut assumed = BTreeMap::<&str, BTreeSet<&str>>::new();
     for (names, images) in sets {
         writeln!(out, "\nImages: {}", images.join(", ")).unwrap();
         if names.is_empty() {
             out.push_str("No contracted servers.\n");
             continue;
         }
-        let mut tasks: Vec<_> = names.iter().map(|n| contracts[n]).collect();
+        let mut tasks: Vec<_> = names
+            .iter()
+            .map(|&(n, urgent)| Task {
+                urgent,
+                ..contracts[n]
+            })
+            .collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
         let flooded = solve_lpi(tasks.clone(), BLOCK_NS, 10_000);
         let times = solve(&mut tasks, BLOCK_NS)?;
@@ -609,6 +701,16 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .unwrap();
         }
         out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result, then R with LPIs at the limit (ns)\n");
+        // The servers whose demand, and so whose wakes, no contract counts.
+        for i in &tasks {
+            let others = tasks.iter().filter(|k| {
+                k.cpu == i.cpu && k.name != i.name && (!k.evidence.has_burst() || k.burst > 0)
+            });
+            assumed
+                .entry(i.name)
+                .or_default()
+                .extend(others.map(|k| k.name));
+        }
         for ((i, r), lpi) in tasks.iter().zip(times).zip(flooded) {
             let r = reported(*i, &tasks, r, BLOCK_NS, false)?;
             worst_lpi
@@ -674,6 +776,17 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;
         let (r_cell, d, slack, result) = verdict(task.deadline, *r);
+        let mut result = result.to_owned();
+        if r.is_some() {
+            if let Some(others) = assumed.get(name).filter(|o| !o.is_empty()) {
+                let names: Vec<_> = others.iter().map(|n| format!("`{n}`")).collect();
+                let verb = if names.len() == 1 { "wakes" } else { "wake" };
+                write!(result, "; if {} {verb} once a period", names.join(", ")).unwrap();
+            }
+            if task.level < kcore::cmdgate::URGENT_CEILING {
+                result.push_str("; if programs are quiet");
+            }
+        }
         let (bursts, foreground, burst) = burst_result(task, *r);
         writeln!(
             out,
@@ -734,6 +847,8 @@ mod tests {
             evidence: Evidence::Declared,
             limit: QUEUE_LIMIT,
             timers: 0,
+            remote: false,
+            urgent: false,
         }
     }
 
@@ -828,7 +943,8 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("| `netd-switch` |"))
             .unwrap();
-        assert!(row.ends_with("| 1988560 miss |"), "{row}");
+        // A burst has no bound beside commands: no contract counts its wakes.
+        assert!(row.ends_with("| unbounded |"), "{row}");
 
         let switch = contracts(text).unwrap()[levels::NETD_SWITCH.name];
         // L(C) with nothing above the switch on its CPU, up to just past T.
@@ -848,6 +964,95 @@ mod tests {
         assert_eq!(needs(2_500), 995_560);
         assert_eq!(needs(2_555), 999_960);
         assert!(needs(2_556) > switch.period);
+    }
+
+    /// A server of a CPU that gets commands from the other one.
+    fn remote(name: &'static str, level: u8, period: u64, urgent: bool) -> Task {
+        Task {
+            remote: true,
+            urgent,
+            ..task(name, level, 10_000, period)
+        }
+    }
+
+    #[test]
+    fn commands_of_other_cpus_by_hand() {
+        const MS: u64 = 1_000_000;
+        assert_eq!(
+            (C_WAKE_NS, C_SECTION_NS, CMD_SGI_NS),
+            (16_000, 80_000, 8_000)
+        );
+        let i = remote("i", 48, 100 * MS, true);
+        // Alone: one section and two interrupts in the first window, and the
+        // wake of its own job.
+        assert_eq!(command_interference(&i, &[i], 1), Some(80_000 + 2 * 8_000));
+        assert_eq!(response(i, &[i], 0, false), Ok(10_000 + 16_000 + 96_000));
+        // A server below the services' levels takes no section.
+        let low = remote("i", 31, 100 * MS, false);
+        assert_eq!(command_interference(&low, &[low], 1), Some(0));
+    }
+
+    #[test]
+    fn each_window_adds_a_section_and_an_interrupt() {
+        let w = kcore::cmdgate::WINDOW_NS;
+        let i = remote("i", 48, 100_000_000, true);
+        let at = |t| command_interference(&i, &[i], t).unwrap();
+        assert_eq!(at(w - 1), 80_000 + 2 * 8_000);
+        assert_eq!(at(w), 2 * 80_000 + 3 * 8_000);
+        assert_eq!(at(2 * w), 3 * 80_000 + 4 * 8_000);
+    }
+
+    /// The urgent queue is served on arrival: the wakes of a server below take
+    /// time from the ones above, those of a server of a program's ceiling not.
+    #[test]
+    fn a_server_below_takes_time_with_its_wakes() {
+        const MS: u64 = 1_000_000;
+        let i = remote("i", 48, 100 * MS, true);
+        let below = remote("k", 33, MS, true);
+        let quiet = remote("k", 2, MS, false);
+        let alone = response(i, &[i], 0, false).unwrap();
+        // ceil((w + B) / 1 ms) wakes of 16 us.
+        assert_eq!(response(i, &[i, below], 0, false), Ok(alone + 16_000));
+        assert_eq!(response(i, &[i, quiet], 0, false), Ok(alone));
+    }
+
+    #[test]
+    fn a_low_server_with_no_bound_leaves_the_ones_above_bounded() {
+        const MS: u64 = 1_000_000;
+        let high = remote("high", 48, 100 * MS, true);
+        let low = Task {
+            cost: 300 * MS,
+            budget: 300 * MS,
+            ..remote("low", 33, 320 * MS, true)
+        };
+        let filler = Task {
+            cost: 30 * MS,
+            budget: 30 * MS,
+            ..remote("filler", 40, 100 * MS, true)
+        };
+        let times = solve_lpi(vec![high, filler, low], 0, 100);
+        assert!(times[0].is_some() && times[2].is_none(), "{times:?}");
+    }
+
+    /// A row says whose one wake a period its figure assumes.
+    #[test]
+    fn a_row_beside_an_uncounted_demand_says_what_it_assumes() {
+        let out = report(include_str!("../../docs/contracts.toml")).unwrap();
+        let row = |name: &str| {
+            let start = format!("| `{name}` |");
+            out.lines().find(|l| l.starts_with(&start)).unwrap()
+        };
+        assert!(
+            row("uart").contains("; if `netd-switch`, "),
+            "{}",
+            row("uart")
+        );
+        assert!(
+            !row("netd-stack1").contains("; if "),
+            "{}",
+            row("netd-stack1")
+        );
+        assert!(row("traced").contains("; if programs are quiet"));
     }
 
     #[test]
