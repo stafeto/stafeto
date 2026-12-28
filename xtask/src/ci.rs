@@ -277,7 +277,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 0] = [
+pub(crate) const OWN_STEPS: [&[&str]; 18] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
