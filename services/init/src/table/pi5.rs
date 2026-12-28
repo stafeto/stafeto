@@ -52,6 +52,8 @@ const FEED_PROBE_CEILING: u8 = 47;
 
 /// The page of the watchdog of the power manager (`watchdog@7d200000`).
 pub const POWER_PA: u64 = 0x10_7d20_0000;
+/// The page of the AVS monitor with the SoC's temperature sensor (`avs-monitor@7d542000`).
+pub const SENSOR_PA: u64 = 0x10_7d54_2000;
 
 /// QEMU's virt machine has the PL011 of the normal table and no power manager.
 #[cfg(feature = "pi5-qemu")]
@@ -59,7 +61,7 @@ pub const CONSOLE: Record = super::normal::TABLE[0];
 
 /// The power service (services/wdog): it feeds the watchdog the firmware armed, keeps the time
 /// limit of `/etc/wdog-limit`, and asks init to reset the system when the shell makes `/run/reboot`.
-/// The record has the name init answers SHUTDOWN for. A window over the power manager's page, a
+/// The record has a name init answers SHUTDOWN for. A window over the power manager's page, a
 /// session with the file service, no console log. Level 45 on CPU 0, above every program of the
 /// shell (they end at 31) and below the core services: a program cannot starve it, and a hung init
 /// stops the feed through the blocking heartbeat.
@@ -80,14 +82,17 @@ pub const POWER: Record = Record {
     },
     log: false,
     #[cfg(not(feature = "pi5-qemu"))]
-    windows: &[Window {
-        name: "regs",
-        base: POWER_PA,
-        len: PAGE_BYTES,
-        duplicate: false,
-        write_combine: false,
-        at: super::At::Fixed,
-    }],
+    windows: &[
+        Window {
+            name: "regs",
+            base: POWER_PA,
+            len: PAGE_BYTES,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window::fixed("sensor", SENSOR_PA, PAGE_BYTES, false),
+    ],
     #[cfg(feature = "pi5-qemu")]
     windows: &[],
     bindings: &[],
@@ -295,6 +300,7 @@ pub const RP1_SERVICE: Record = Record {
     restart: Restart::Always,
     // A run that stopped early is final: the records that wait for READY start at once.
     broken_after: Some((RP1_NOT_READY, 1, crate::restart::WINDOW_NS)),
+    safe: crate::table::Safety::No,
     follows_exit: if cfg!(feature = "pi5-gem-cycle") {
         Some(RP1_PROBE_END)
     } else {

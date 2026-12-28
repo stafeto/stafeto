@@ -908,6 +908,29 @@ impl Server {
             .any(|l| l.used && usize::from(l.node) == node && (l.write || w.write))
     }
 
+    /// Whether the job touches a file that another job grows (`grow.rs`).
+    fn held_by_growth(&self, w: &Wants, job: usize, request: &[u8]) -> bool {
+        if cfg!(feature = "break-grow-unheld") {
+            return false;
+        }
+        // STAT and FSTAT answer the old size and run: the layer service sends those of every
+        // program from one thread, which one held call would stop.
+        let method = Header::read(&mut Reader::new(request))
+            .ok()
+            .and_then(|h| Method::from_number(h.method));
+        if matches!(method, Some(Method::Stat | Method::Fstat))
+            && !cfg!(feature = "break-grow-stat-held")
+        {
+            return false;
+        }
+        let leased = w.holder.map(|slot| usize::from(self.leases[slot].node));
+        [w.node, leased]
+            .into_iter()
+            .chain([w.flushes.map(|(ni, _)| ni), w.flushes_too])
+            .flatten()
+            .any(|ni| self.nodes[ni].grow.is_some_and(|g| g.job != job))
+    }
+
     /// The job to run next among the queued ones, and which of them wait. The job is the oldest one
     /// that nothing holds back, by its place in the queue: a part of a holder takes the place of the
     /// oldest job that waits for the same file (and after such a part the oldest job outside its lease
@@ -923,7 +946,8 @@ impl Server {
         let mut parked = 0u32;
         for i in 0..n {
             wants[i] = self.wants(jobs[i].owner, jobs[i].request);
-            held[i] = self.held_back(&wants[i]);
+            held[i] = self.held_back(&wants[i])
+                || self.held_by_growth(&wants[i], jobs[i].id, jobs[i].request);
             // A job with a deep path waits while another owns the chains of the walks in steps.
             if !held[i]
                 && self.deep_owner().is_some_and(|j| j != jobs[i].id)

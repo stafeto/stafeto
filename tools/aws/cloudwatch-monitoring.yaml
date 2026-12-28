@@ -145,8 +145,10 @@ Resources:
           Value: !Ref InstanceId
       Statistic: Maximum
       Period: 60
-      EvaluationPeriods: 3
-      DatapointsToAlarm: 3
+      # Five minutes: longer than the pause of the loader before a start in a row
+      # (docs/debugging.md), which a reboot in the middle of it would undo.
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 5
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: missing

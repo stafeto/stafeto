@@ -12,6 +12,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bootdata;
+pub mod budgets;
 #[cfg(feature = "cost")]
 pub mod cost;
 pub mod device;
@@ -24,6 +25,7 @@ pub mod overrun;
 pub mod quota;
 pub mod resolve;
 pub mod restart;
+pub mod safe;
 pub mod shutdown;
 pub mod silent;
 pub mod ssh_key;

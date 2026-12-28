@@ -1315,11 +1315,13 @@ static int steps_pipes(void) {
     sigaction(SIGUSR1, &action, NULL);
     char full_again[4096] = {0};
     if (write(ends_of_steps[3][1], full_again, sizeof full_again) != (ssize_t)sizeof full_again) return 80;
+    /* To the PID taken before the fork: root's signal to PID 1 stops the machine. */
+    pid_t me = getpid();
     for (int k = 0; k < 2; k++) {
         pid_t poker = fork();
         if (poker == 0) {
             pause_ms(50);
-            kill(getppid(), SIGUSR1);
+            kill(me, SIGUSR1);
             _exit(0);
         }
         char byte = 0;

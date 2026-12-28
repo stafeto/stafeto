@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 266,264 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 270,360 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -136,7 +136,15 @@ process, a handler runs on the target's router thread, and `SIGKILL`
 works on a child that blocks every signal; `SIGCHLD` carries the child's
 PID and status to `sigwaitinfo`. Process groups and sessions follow
 `setpgid`, `setsid`, `getpgid` and `getsid`; orphans go to PID 1, which
-the service itself plays. The clock service asks the process service for
+the service itself plays. A `SIGTERM`, `SIGUSR1` or `SIGUSR2` that root
+sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
+the whole system: `SIGTERM` restarts the machine and the other two power it
+off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
+released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
+root therefore restarts the machine. `reboot -f` and `poweroff -f` go
+the same way, so they do not help when the process service hangs: then the
+power button or a stop from outside remains. Any other user gets `EPERM`, and
+`kill(-1)` leaves PID 1 alone. The clock service asks the process service for
 the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
 `posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->
@@ -243,10 +251,15 @@ images that you build yourself and in no released image (`docs/debugging.md`;
 the serial line has not been tried on a Raspberry Pi 5). A signal that ends a
 program leaves an ELF core file once the superuser raises `RLIMIT_CORE`
 (`docs/crash-core.md`). In the images that ship, the kernel resets the machine
-30 s after `init` stops feeding its watchdog, and after a panic; a hang of the
-worker thread of `init` and some hangs of the kernel are outside it
+30 s after `init` stops feeding its watchdog, and after a panic. `init` stops
+feeding it when its worker thread waits in one job for 30 s without running; a
+worker that spins and some hangs of the kernel are outside it
 (`docs/debugging.md`, #1537). An EC2 instance that fails this way starts again
-and goes on billing, and nothing limits a loop of restarts. BusyBox `ntpd` can
+and goes on billing. Its loader counts the starts that did not last 10 minutes:
+from the fourth in a row on it waits before some of the starts, and from the
+sixth on it asks for the safe mode or the console alone (the VPN image has the
+waits only). A machine that boots the kernel directly, such as the
+Raspberry Pi 5, has no such count. BusyBox `ntpd` can
 keep the calendar; it is off until `/etc/ntp.conf` exists (`docs/time.md`).
 
 **Stacks that take memory on touch and the build kit.** The stack of a thread
@@ -448,8 +461,8 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   levels below the budgets is not promised in the series 0.11. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
-  Its Ethernet driver does not notice a receiver that stopped without an
-  error; the network stays silent until `netd` restarts (#1236).
+  Its Ethernet driver starts a receiver again that stopped without an error
+  (#1236, `docs/pi5-boot.md`).
 - The network sends no IP fragments: a UDP datagram of more than 1,472 bytes
   is `EMSGSIZE` (#1235).
 - `/data` holds files and directories: `symlink` and `mkfifo` are refused

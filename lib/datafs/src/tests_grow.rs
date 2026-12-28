@@ -1,0 +1,715 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The growth of a file by a gap in steps (stafeto#1671), with the jobs served as the worker serves
+//! them: `pick`, then `grow_step`, then the request.
+
+use crate::fs::{Fs, Storage};
+use crate::mem::{MemDevice, Survive};
+use crate::server::{Candidate, GROW_SLICE, Growth};
+use crate::tests_perm::{OTHER, OWNER, Rig};
+use crate::{BLOCK, Device};
+use proto_data as p;
+use proto_wire::{Status, Writer};
+use std::boxed::Box;
+use std::vec::Vec;
+
+const MIB: u64 = 1 << 20;
+
+struct Job {
+    id: usize,
+    ticket: u64,
+    who: u64,
+    request: Vec<u8>,
+}
+
+struct Queue {
+    jobs: Vec<Job>,
+    next: u64,
+}
+
+/// What a run of a job did: its id, the answer (None after a step of a growth) and the sectors
+/// written.
+struct Ran {
+    id: usize,
+    answer: Option<Result<Vec<u8>, Status>>,
+    written: u64,
+}
+
+impl Queue {
+    fn new() -> Queue {
+        Queue {
+            jobs: Vec::new(),
+            next: 1,
+        }
+    }
+
+    fn add(&mut self, id: usize, who: u64, build: impl FnOnce(&mut Writer) -> Result<(), Status>) {
+        let mut w = Writer::new();
+        build(&mut w).unwrap();
+        let ticket = self.next;
+        self.next += 1;
+        self.jobs.push(Job {
+            id,
+            ticket,
+            who,
+            request: w.as_bytes().to_vec(),
+        });
+    }
+
+    /// One run of the job the server picks.
+    fn run(&mut self, rig: &mut Rig, stopping: bool) -> Ran {
+        let pick = {
+            let cands: Vec<Candidate<'_>> = self
+                .jobs
+                .iter()
+                .map(|j| Candidate {
+                    id: j.id,
+                    ticket: j.ticket,
+                    owner: j.who,
+                    queued_at: 0,
+                    request: &j.request,
+                })
+                .collect();
+            rig.server.pick(&cands).run
+        };
+        let id = pick.expect("a job can run");
+        let at = self.jobs.iter().position(|j| j.id == id).unwrap();
+        let before = rig.fs.device().written;
+        let step = rig.server.grow_step(
+            &mut rig.fs,
+            self.jobs[at].who,
+            &self.jobs[at].request,
+            id,
+            stopping,
+        );
+        let reply = match step {
+            Growth::More => {
+                self.jobs[at].ticket = self.next;
+                self.next += 1;
+                None
+            }
+            Growth::Refused(status) => {
+                let mut w = Writer::new();
+                w.u32(status.code()).unwrap();
+                Some(w)
+            }
+            Growth::Run => {
+                let job = &self.jobs[at];
+                let reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
+                rig.server
+                    .grow_end(&mut rig.fs, job.who, id, reply.as_bytes());
+                Some(reply)
+            }
+        };
+        let answer = reply.map(|reply| {
+            self.jobs.remove(at);
+            p::reply(reply.as_bytes()).map(|mut r| r.bytes(r.left()).unwrap().to_vec())
+        });
+        Ran {
+            id,
+            answer,
+            written: rig.fs.device().written - before,
+        }
+    }
+
+    fn drain(&mut self, rig: &mut Rig) -> Vec<Ran> {
+        let mut log = Vec::new();
+        while !self.jobs.is_empty() {
+            log.push(self.run(rig, false));
+        }
+        log
+    }
+}
+
+fn rig() -> Rig {
+    let mut rig = Rig::on(MemDevice::new(32_768));
+    rig.mkdir(crate::tests_perm::ROOT, b"/d", 0o777).unwrap();
+    rig
+}
+
+fn open(rig: &mut Rig, who: u64, path: &[u8]) -> u32 {
+    let h = rig
+        .open(who, path, p::READ | p::WRITE | p::CREATE, 0o666)
+        .unwrap();
+    rig.ok(who, |w| p::handle_call(p::Method::Fsync, h, w));
+    h
+}
+
+fn size(rig: &mut Rig, path: &[u8]) -> u64 {
+    rig.stat(OWNER, path).unwrap().size
+}
+
+/// The sectors one step may write: its slice and some commits and pointers around it.
+const STEP_SECTORS: u64 = 2 * (GROW_SLICE as u64 / 512);
+
+#[test]
+fn a_long_truncate_runs_in_steps_and_the_jobs_of_other_files_run_between() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let other = open(&mut rig, OTHER, b"/d/g");
+    let second = open(&mut rig, OTHER, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    q.add(2, OTHER, |w| p::pwrite(other, 0, b"x", w));
+    q.add(3, OTHER, |w| p::pwrite(second, 0, b"y", w));
+    let log = q.drain(&mut rig);
+    let at = |id: usize| {
+        log.iter()
+            .position(|r| r.id == id && r.answer.is_some())
+            .unwrap()
+    };
+    assert!(
+        at(2) < at(1),
+        "the write of another file waited for the growth"
+    );
+    assert!(
+        at(1) < at(3),
+        "a second writer of the file wrote while it grew"
+    );
+    let steps = log.iter().filter(|r| r.answer.is_none()).count() as u64;
+    assert!(steps >= 4 * MIB / u64::from(GROW_SLICE), "{steps} steps");
+    for r in log.iter().filter(|r| r.id == 1) {
+        assert!(
+            r.written <= STEP_SECTORS,
+            "a run wrote {} sectors",
+            r.written
+        );
+    }
+    assert_eq!(size(&mut rig, b"/d/f"), 4 * MIB);
+    let tail = rig.ok(OWNER, |w| p::pread(f, 100, 4 * MIB - 100, w));
+    assert_eq!(&tail[tail.len() - 100..], &[0u8; 100]);
+}
+
+#[test]
+fn a_write_past_the_end_grows_in_steps_and_then_writes() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite(f, 2 * MIB, b"Z", w));
+    let log = q.drain(&mut rig);
+    assert!(log.len() > 10);
+    assert!(log.iter().all(|r| r.written <= STEP_SECTORS));
+    assert_eq!(size(&mut rig, b"/d/f"), 2 * MIB + 1);
+    let got = rig.ok(OWNER, |w| p::pread(f, 4, 0, w));
+    assert_eq!(&got[got.len() - 4..], b"abc\0");
+    // After a seek, a write goes the same way.
+    rig.ok(OWNER, |w| p::seek(f, 3 * MIB as i64, p::SEEK_SET, w));
+    let mut q = Queue::new();
+    q.add(2, OWNER, |w| p::write(f, b"Y", w));
+    assert!(q.drain(&mut rig).len() > 10);
+    assert_eq!(size(&mut rig, b"/d/f"), 3 * MIB + 1);
+}
+
+#[test]
+fn a_volume_that_fills_half_way_gives_no_space_and_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let g = open(&mut rig, OTHER, b"/d/g");
+    let room = BLOCK as u64 * rig.fs.free_blocks().unwrap();
+    let want = room * 3 / 4;
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, want, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    let chunk = [7u8; 900];
+    let mut at = 0;
+    while at < room / 2 {
+        rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).unwrap();
+        at += chunk.len() as u64;
+    }
+    let log = q.drain(&mut rig);
+    // No room, or a walk could find the blocks the rewrites of the other file gave back: the
+    // caller is told to ask again.
+    let answer = log.last().unwrap().answer.clone().unwrap();
+    assert!(
+        answer == Err(p::code(p::NO_SPACE)) || answer == Err(p::code(p::WALKING)),
+        "{answer:?}"
+    );
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+#[test]
+fn a_growth_whose_session_goes_or_that_meets_the_stop_leaves_the_old_size() {
+    for stop in [false, true] {
+        let mut rig = rig();
+        let f = open(&mut rig, OWNER, b"/d/f");
+        rig.write(OWNER, f, b"abc").unwrap();
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+        for _ in 0..5 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        if stop {
+            let answer = q.run(&mut rig, true).answer.unwrap();
+            assert_eq!(answer, Err(Status::Kernel(abi::Error::BadState)));
+        } else {
+            rig.server.gone(&mut rig.fs, OWNER);
+        }
+        assert_eq!(rig.stat(OTHER, b"/d/f").unwrap().size, 3);
+    }
+}
+
+#[test]
+fn a_cut_of_the_power_in_a_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    for _ in 0..20 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    // Other jobs commit between the steps.
+    let g = open(&mut rig, OTHER, b"/d/g");
+    rig.write(OTHER, g, b"y").unwrap();
+    rig.ok(OTHER, |w| p::handle_call(p::Method::Fsync, g, w));
+    let Rig { fs, .. } = rig;
+    let mut device = fs.into_device();
+    device.power_cycle(Survive::All);
+    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let mut fs = Fs::new(device, state).unwrap();
+    fs.mount().unwrap();
+    let file = fs.open(b"/d/f", crate::fs::Open::READ).unwrap();
+    assert_eq!(fs.size(file).unwrap(), 3);
+    let _ = fs.device().flush();
+}
+
+#[test]
+fn a_stat_of_a_growing_file_answers_its_old_size_at_once() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let other = open(&mut rig, OTHER, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    assert!(q.run(&mut rig, false).answer.is_none());
+    q.add(2, OTHER, |w| p::path_call(p::Method::Stat, b"/d/f", w));
+    q.add(3, OTHER, |w| p::handle_call(p::Method::Fstat, other, w));
+    for _ in 0..4 {
+        q.run(&mut rig, false);
+    }
+    assert_eq!(q.jobs.len(), 1, "a STAT waited for the growth");
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// An unlink of the growing name and the last close of the file wait for the end of the growth.
+#[test]
+fn an_unlink_and_the_last_close_of_a_growing_file_wait() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    assert!(q.run(&mut rig, false).answer.is_none());
+    q.add(2, OTHER, |w| p::path_call(p::Method::Unlink, b"/d/f", w));
+    q.add(3, OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    let log = q.drain(&mut rig);
+    let at = |id: usize| {
+        log.iter()
+            .position(|r| r.id == id && r.answer.is_some())
+            .unwrap()
+    };
+    assert!(at(1) < at(2) && at(1) < at(3), "they ran while it grew");
+    assert!(log.iter().all(|r| !matches!(r.answer, Some(Err(_)))));
+}
+
+/// Walks beside the changes in the middle of a growth, one of them after a change of the mode: the
+/// growing file keeps its blocks, and nothing of the growth reaches the volume.
+#[test]
+fn walks_in_a_growth_keep_its_blocks() {
+    for dirty in [false, true] {
+        let mut rig = rig();
+        let f = open(&mut rig, OWNER, b"/d/f");
+        let g = open(&mut rig, OTHER, b"/d/g");
+        rig.write(OWNER, f, b"abc").unwrap();
+        if !dirty {
+            rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        }
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+        for _ in 0..80 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        assert!(rig.server.begin_live_walk(&mut rig.fs));
+        rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+        for _ in 0..80 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        rig.ok(OWNER, |w| p::fchmod(f, 0o600, w));
+        assert!(rig.server.begin_live_walk(&mut rig.fs));
+        rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+        let chunk = [7u8; 900];
+        let mut at = 0u64;
+        while at < 11 * MIB {
+            if rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_err() {
+                break;
+            }
+            at += 900;
+        }
+        rig.ok(OTHER, |w| p::handle_call(p::Method::Fsync, g, w));
+        let log = q.drain(&mut rig);
+        assert!(log.last().unwrap().answer.clone().unwrap().is_ok());
+        for (handle, who, len, byte) in [(f, OWNER, 4 * MIB, 0u8), (g, OTHER, at, 7)] {
+            let mut o = if byte == 0 { 3 } else { 0 };
+            while o < len {
+                let got = rig
+                    .call(who, |w| p::pread(handle, 512, o, w))
+                    .unwrap_or_else(|e| panic!("dirty {dirty}: the read at {o}: {e:?}"));
+                assert!(
+                    got[4..].iter().all(|&x| x == byte),
+                    "dirty {dirty}: bytes of another file at {o}"
+                );
+                o += 512;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_of_the_power_after_a_walk_in_a_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.write(OWNER, f, b"def").unwrap();
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    for _ in 0..20 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();
+    let Rig { fs, .. } = rig;
+    let mut device = fs.into_device();
+    device.power_cycle(Survive::All);
+    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let mut fs = Fs::new(device, state).unwrap();
+    fs.mount().unwrap();
+    let file = fs.open(b"/d/f", crate::fs::Open::READ).unwrap();
+    assert_eq!(fs.size(file).unwrap(), 3, "the walk committed the growth");
+}
+
+/// A write past the end that does not find the room for its own first block leaves the file as it
+/// was, whatever the room left for the gap.
+#[test]
+fn a_write_past_the_end_that_has_no_room_for_itself_leaves_the_old_size() {
+    for back in [0u64, 1, 2, 4, 8, 16, 32] {
+        let mut rig = rig();
+        let f = open(&mut rig, OWNER, b"/d/f");
+        rig.write(OWNER, f, b"abc").unwrap();
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        let room = BLOCK as u64 * (rig.fs.free_blocks().unwrap() - crate::attr::RESERVE_BLOCKS);
+        let to = 3 + room - back * BLOCK as u64;
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::pwrite(f, to, b"Z", w));
+        let log = q.drain(&mut rig);
+        let answer = log.last().unwrap().answer.clone().unwrap();
+        let got = size(&mut rig, b"/d/f");
+        assert!(
+            (answer.is_ok() && got == to + 1) || (answer.is_err() && got == 3),
+            "back {back}: {answer:?}, size {got} of {to}"
+        );
+    }
+}
+
+/// The growth is done, and before the write runs another file takes the room it had: the write
+/// is refused and the file has its old size (stafeto#1766).
+#[test]
+fn a_write_after_a_growth_that_lost_its_room_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let g = open(&mut rig, OTHER, b"/d/g");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let to = 4 * u64::from(GROW_SLICE);
+    let chunk = [7u8; 900];
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite(f, to, &chunk, w));
+    let steps = (to - 3).div_ceil(u64::from(GROW_SLICE));
+    for _ in 0..steps {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    let mut at = 0;
+    while rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_ok() {
+        at += chunk.len() as u64;
+    }
+    let log = q.drain(&mut rig);
+    let answer = log.last().unwrap().answer.clone().unwrap();
+    assert!(
+        answer == Err(p::code(p::NO_SPACE)) || answer == Err(p::code(p::WALKING)),
+        "{answer:?}"
+    );
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// The growth is done and the device refuses the write it was for: the file has its old size and
+/// the bytes it had.
+#[test]
+fn a_write_the_device_refuses_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let to = 4 * u64::from(GROW_SLICE);
+    let steps = (to - 3).div_ceil(u64::from(GROW_SLICE));
+    let mut q = Queue::new();
+    // With SYNC the write reaches the device in its own job.
+    let s = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    q.add(1, OWNER, |w| p::pwrite(s, to, &[7u8; 900], w));
+    for _ in 0..steps {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_write_after(Some(0));
+    assert_eq!(q.run(&mut rig, false).answer, Some(Err(p::code(p::IO))));
+    assert_eq!(
+        size(&mut rig, b"/d/f"),
+        3,
+        "the refused write kept the growth"
+    );
+    let got = rig.call(OWNER, |w| p::pread(f, 8, 0, w)).unwrap();
+    assert_eq!(&got[4..], b"abc");
+}
+
+/// The worker answers some requests itself after their growth (a cell it cannot map): an answer
+/// that is an error gives the old size back.
+#[test]
+fn a_request_answered_with_an_error_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let mut w = Writer::new();
+    p::truncate(f, 2 * u64::from(GROW_SLICE), &mut w).unwrap();
+    let step = |rig: &mut Rig| {
+        rig.server
+            .grow_step(&mut rig.fs, OWNER, w.as_bytes(), 1, false)
+    };
+    assert!(matches!(step(&mut rig), Growth::More));
+    assert!(matches!(step(&mut rig), Growth::More));
+    assert!(matches!(step(&mut rig), Growth::Run));
+    let code = p::code(p::IO).code().to_le_bytes();
+    rig.server.grow_end(&mut rig.fs, OWNER, 1, &code);
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// A file closed with no commit has no file of littlefs any more, and the next file opened gets
+/// its slot: an open of the old name reaches the old file.
+#[test]
+fn an_open_after_a_discard_leaves_other_files_alone() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    let h = open(&mut rig, OTHER, b"/d/h");
+    rig.write(OTHER, h, b"other").unwrap();
+    let again = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::TRUNCATE, 0)
+        .unwrap();
+    assert_eq!(
+        size(&mut rig, b"/d/h"),
+        5,
+        "the open truncated another file"
+    );
+    rig.write(OWNER, again, b"new").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, again, w));
+    let got = rig.call(OTHER, |w| p::pread(h, 8, 0, w)).unwrap();
+    assert_eq!(&got[4..], b"other");
+    // The description from before the loss goes on answering IO.
+    let read = rig.call(OWNER, |w| p::pread(f, 8, 0, w));
+    assert_eq!(read, Err(p::code(p::IO)));
+}
+
+/// The device refuses the write after a growth and the cut back too: the file that is given up
+/// holds no walk of the volume back while its description stays open.
+#[test]
+fn a_discard_after_the_last_step_leaves_the_walk_free() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let s = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    let to = 4 * u64::from(GROW_SLICE);
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite(s, to, &[7u8; 900], w));
+    for _ in 0..(to - 3).div_ceil(u64::from(GROW_SLICE)) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    assert_eq!(q.run(&mut rig, false).answer, Some(Err(p::code(p::IO))));
+    rig.fs.device().fail_writes(false);
+    let read = rig.call(OWNER, |w| p::pread(f, 8, 0, w));
+    assert_eq!(read, Err(p::code(p::IO)), "the cut back failed too");
+    assert!(
+        rig.server.begin_live_walk(&mut rig.fs),
+        "the file given up holds the walk back"
+    );
+}
+
+/// A description of a file that was given up changes nothing by its name, which may be another
+/// file's by now, and its directory can go.
+#[test]
+fn a_description_of_a_file_given_up_reaches_no_other_file() {
+    let mut rig = rig();
+    rig.mkdir(OWNER, b"/d/s", 0o777).unwrap();
+    let f = open(&mut rig, OWNER, b"/d/s/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    rig.ok(OWNER, |w| p::path_call(p::Method::Unlink, b"/d/s/f", w));
+    let new = open(&mut rig, OWNER, b"/d/s/f");
+    let mode = rig.stat(OWNER, b"/d/s/f").unwrap().mode;
+    let changed = rig.call(OWNER, |w| p::fchmod(f, 0o600, w));
+    assert_eq!(changed.map(|_| ()), Err(p::code(p::IO)));
+    assert_eq!(rig.stat(OWNER, b"/d/s/f").unwrap().mode, mode);
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, new, w));
+    rig.ok(OWNER, |w| p::path_call(p::Method::Unlink, b"/d/s/f", w));
+    rig.ok(OWNER, |w| p::path_call(p::Method::Rmdir, b"/d/s", w));
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+}
+
+/// A growth that cannot be cut back discards what was written before it and not synced: the
+/// close of each description says so (stafeto#1767).
+#[test]
+fn a_growth_that_cannot_be_cut_back_tells_each_close_of_the_loss() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let f2 = rig.open(OTHER, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+    rig.write(OWNER, f, b"abc").unwrap();
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    for (who, fd) in [(OWNER, f), (OTHER, f2)] {
+        let closed = rig.call(who, |w| p::handle_call(p::Method::Close, fd, w));
+        assert_eq!(
+            closed.map(|_| ()),
+            Err(p::code(p::IO)),
+            "{who}: the close told nothing of the loss"
+        );
+    }
+}
+
+/// A walk in the middle of a long growth counts the growing file in steps: no step reads more than
+/// the ceiling, and the file keeps its blocks.
+#[test]
+fn a_walk_in_a_long_growth_counts_the_file_in_steps() {
+    let mut rig = Rig::on(MemDevice::new(65_536));
+    rig.mkdir(crate::tests_perm::ROOT, b"/d", 0o777).unwrap();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let g = open(&mut rig, OTHER, b"/d/g");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 13 * MIB, w));
+    for _ in 0..12 * MIB / u64::from(GROW_SLICE) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let ceiling = u64::from(crate::reads::VOLUME_WALK_STEP_READS);
+    let mut steps = 0;
+    while rig.fs.walk_is_live() {
+        let before = rig.fs.device().reads;
+        let step = rig
+            .server
+            .live_step(&mut rig.fs, crate::reads::VOLUME_WALK_STEP_READS);
+        assert!(!matches!(step, crate::fs::WalkStep::Failed(_)));
+        let read = rig.fs.device().reads - before;
+        assert!(read <= ceiling + 16, "a step of the walk read {read}");
+        steps += 1;
+        // The growth goes on between the steps of the walk.
+        if !q.jobs.is_empty() {
+            q.run(&mut rig, false);
+        }
+    }
+    assert!(steps > 4, "{steps} steps");
+    let chunk = [7u8; 900];
+    let mut at = 0u64;
+    while at < 16 * MIB {
+        if rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_err() {
+            break;
+        }
+        at += 900;
+    }
+    q.drain(&mut rig);
+    let mut o = 0;
+    while o < 13 * MIB {
+        let got = rig.ok(OWNER, |w| p::pread(f, 512, o, w));
+        assert!(
+            got[4..].iter().all(|&x| x == 0),
+            "bytes of another file at {o}"
+        );
+        o += 4096;
+    }
+}
+
+/// A growth that cannot be cut back is closed with no commit, and littlefs's file goes back: more
+/// of them than there are files at once.
+#[test]
+fn a_growth_that_cannot_be_cut_back_gives_its_file_back() {
+    let mut rig = rig();
+    for i in 0..100u32 {
+        let f = open(&mut rig, OWNER, b"/d/f");
+        let mut q = Queue::new();
+        q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+        for _ in 0..3 {
+            assert!(q.run(&mut rig, false).answer.is_none());
+        }
+        rig.fs.device().fail_writes(true);
+        rig.server.grows_abort(&mut rig.fs);
+        rig.fs.device().fail_writes(false);
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+        let size = rig.stat(OTHER, b"/d/f").unwrap().size;
+        assert_eq!(size, 0, "round {i}");
+    }
+}
+
+/// Four files that grow at once are counted one in a step each: their lists together pass the
+/// ceiling of a step.
+#[test]
+fn a_walk_counts_one_growing_file_in_a_step() {
+    let mut rig = Rig::on(MemDevice::new(65_536));
+    rig.mkdir(crate::tests_perm::ROOT, b"/d", 0o777).unwrap();
+    let mut q = Queue::new();
+    let names: [&[u8]; 4] = [b"/d/a", b"/d/b", b"/d/c", b"/d/e"];
+    for (job, name) in names.into_iter().enumerate() {
+        let f = open(&mut rig, OWNER, name);
+        q.add(job + 1, OWNER, |w| p::truncate(f, 2 * MIB, w));
+    }
+    for _ in 0..4 * 7 * MIB / 4 / u64::from(GROW_SLICE) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    assert!(rig.server.begin_live_walk(&mut rig.fs));
+    let ceiling = u64::from(crate::reads::VOLUME_WALK_STEP_READS);
+    while rig.fs.walk_is_live() {
+        let before = rig.fs.device().reads;
+        let step = rig
+            .server
+            .live_step(&mut rig.fs, crate::reads::VOLUME_WALK_STEP_READS);
+        assert!(!matches!(step, crate::fs::WalkStep::Failed(_)));
+        let read = rig.fs.device().reads - before;
+        assert!(read <= ceiling + 16, "a step of the walk read {read}");
+    }
+}

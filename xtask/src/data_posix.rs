@@ -1705,6 +1705,19 @@ pub fn walk(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
             "tests_unsynced::a_close_after_a_sync_that_failed_in_a_walk_keeps_the_file",
             "the file is short after its close",
         )?;
+        crate::caught::host_break(
+            &[
+                "-p",
+                "datafs",
+                "--features",
+                "break-datafs-flush-mark",
+                "--lib",
+            ],
+            "tests_flush::a_flush_of_a_walk_that_fails_is_told_to_every_holder",
+            "the loss is not told",
+        )?;
+        println!("data-posix walk breaks: break-datafs-flush-mark fails the host tests");
+        crate::data_probe::owed_flush_break()?;
         println!("data-posix walk breaks: break-datafs-close-unsynced fails the host tests");
     }
     Ok(())

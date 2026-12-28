@@ -57,6 +57,7 @@ fn main() {
     // The probes of the races, of the full volume and of the cut (`cargo xtask layer-posix copy
     // race|full`, `cargo xtask layer-cut copy`).
     for (feature, name) in [
+        ("CARGO_FEATURE_PHASE_GROWTH", "growth"),
         ("CARGO_FEATURE_PHASE_SCRIPT", "script"),
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
         ("CARGO_FEATURE_PHASE_RESTART", "restart"),
@@ -106,7 +107,9 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", lib.join("libc.a").display());
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    let small = env::var_os("CARGO_FEATURE_GROWTH_SMALL").is_some();
     run(Command::new(tools.join("clang"))
+        .args(small.then_some("-DGROWTH_BYTES=(64UL*1024UL*1024UL)"))
         .args([
             // The Linux C ABI relibc's headers describe.
             "--target=aarch64-linux-gnu",

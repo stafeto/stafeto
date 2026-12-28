@@ -20,7 +20,7 @@ use crate::regs;
 use core::fmt;
 
 /// What the device and the platform give the driver: the 32-bit registers
-/// of BAR 0 (each a single `ldr` or `str`, no writeback [G34]), a clock,
+/// of BAR 0 (each a single `ldar` or `str`, no writeback [G34]), a clock,
 /// the barriers that order stores to the rings against a register write and
 /// a register read against loads from the rings, and the console line.
 pub trait Platform {

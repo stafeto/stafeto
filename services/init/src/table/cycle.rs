@@ -42,6 +42,7 @@ const fn service(name: &'static str, connects: &'static [&'static str]) -> Recor
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,

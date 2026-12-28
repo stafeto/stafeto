@@ -22,7 +22,7 @@ use super::{
 };
 use crate::arch::cache;
 use crate::memory;
-use abi::{Access, Call};
+use abi::{Access, Call, Rights};
 use core::mem::{align_of, size_of};
 use kcore::maps::{Mapping, Maps};
 use kcore::must::Must;
@@ -993,15 +993,50 @@ pub fn map_placed(
 /// Mappings of one object `map_placed` shows a page in at most.
 const PLACED_MAPPINGS: usize = 4;
 
+/// A device window among the mappings of a process.
+#[derive(Clone, Copy)]
+pub struct Window {
+    pub va: u64,
+    pub pa: u64,
+    pub len: u64,
+    /// The rights of the handle it was mapped through.
+    pub rights: Rights,
+}
+
 /// The device windows among the mappings of `process`, which the caller
 /// holds (spec 7.9): the report of an SError names them. Up to
-/// abi::MAX_MAPPINGS entries, each O(1).
-pub fn device_windows(process: NonNull<Process>) -> usize {
+/// abi::MAX_MAPPINGS entries, each O(1). Takes no lock.
+pub fn windows(process: NonNull<Process>) -> impl Iterator<Item = Window> {
     // SAFETY: the caller holds a reference to the process; only the table
     // is read.
-    unsafe { table(process) }.map_or(0, |t| {
-        t.iter().filter(|m| memory::is_window(m.object)).count()
-    })
+    let table = unsafe { table(process) };
+    table
+        .into_iter()
+        .flat_map(|t| t.iter())
+        .filter(|m| memory::is_window(m.object))
+        .map(|m| Window {
+            va: m.start,
+            pa: memory::frame(m.object, m.offset as usize),
+            len: u64::from(m.pages) * PAGE_SIZE,
+            rights: m.rights,
+        })
+}
+
+/// Whether `process`, which the caller holds, has a device window mapped:
+/// the question of a system call, which reads no frame of the windows. Up to
+/// abi::MAX_MAPPINGS entries, each O(1). Inline: the walk stays in the
+/// section of its caller, where `wcet bound` sees the lock it holds.
+#[inline(always)]
+pub fn has_device_window(process: NonNull<Process>) -> bool {
+    // SAFETY: the caller holds a reference to the process; only the table
+    // is read.
+    let table = unsafe { table(process) };
+    table.is_some_and(|t| t.iter().any(|m| memory::is_window(m.object)))
+}
+
+/// How many device windows `process`, which the caller holds, has mapped.
+pub fn device_windows(process: NonNull<Process>) -> usize {
+    windows(process).count()
 }
 
 /// The entries of the table of mappings a portion of the stage Mappings

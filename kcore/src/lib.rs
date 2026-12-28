@@ -17,6 +17,7 @@ pub mod args;
 pub mod asid;
 pub mod backtrace;
 pub mod budget;
+pub mod cmdgate;
 pub mod console;
 pub mod cpus;
 pub mod debug;

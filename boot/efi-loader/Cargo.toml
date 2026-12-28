@@ -14,6 +14,7 @@ test = false
 bench = false
 
 [dependencies]
+boot-ladder = { path = "../../lib/boot-ladder" }
 firmware-tree = { path = "../firmware-tree" }
 kboot = { path = "../../kboot" }
 posix-random = { path = "../../lib/posix-random" }
@@ -60,4 +61,10 @@ break-no-seed = ["firmware-tree/break-no-seed"]
 # vpn-writes break`): the loader reads sector 0 of its volume and writes the same bytes back, one
 # WRITE request that the host's count of the disk's requests must show.
 break-writes-sector = []
+# The ladder of the starts in a row with a window and pauses short enough for `cargo xtask
+# efi-ladder`, and its deliberate break: the count is never written.
+short-ladder = ["boot-ladder/short"]
+break-count-not-written = ["boot-ladder/break-not-written"]
+# The probe of a full store of variables: the loader fills it before it counts.
+probe-fill-store = []
 break-seed-in-heap = ["firmware-tree/break-seed-in-heap"]

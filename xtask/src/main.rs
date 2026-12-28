@@ -8,6 +8,8 @@ mod low_lpi;
 mod out;
 mod pi5;
 mod pi5_ssh;
+mod ramfs_room;
+mod reboot;
 mod step_line;
 
 mod caught;
@@ -104,6 +106,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_ladder;
 mod efi_tpm;
 mod efi_vpn;
 mod entropy;
@@ -129,6 +132,7 @@ mod htop_dialog;
 mod image;
 mod image_listing;
 mod image_variants;
+mod init_lines;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -179,6 +183,7 @@ mod net_ec2_key;
 mod net_ntp;
 mod net_probe;
 mod net_restart;
+mod net_sftp;
 mod net_ssh;
 mod net_tls;
 mod net_trace;
@@ -213,6 +218,7 @@ mod posix_window;
 mod probe_ca;
 #[cfg(test)]
 mod probe_kernel_rule;
+mod proc_budgets;
 mod qemu;
 mod release;
 mod release_docs;
@@ -224,8 +230,10 @@ mod rta;
 mod rtbench;
 mod rtbench2;
 mod rtbench_check;
+mod safe_mode;
 mod scan_replay;
 mod script_exec;
+mod sd_probe;
 mod service_budget;
 mod smp_check;
 mod smp_speedup;
@@ -246,6 +254,7 @@ mod vpn_writes;
 mod vz;
 mod wake_latency;
 mod wake_rows;
+mod watch_slow;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -386,6 +395,18 @@ const fn service_budget_unbound(at: usize) -> [ImageProgram; 6] {
     programs
 }
 const SERVICE_BUDGET_RAMFS_UNBOUND: [ImageProgram; 6] = service_budget_unbound(1);
+/// The image with init's replies to HEARTBEATs slowed (`service-budget breaks`).
+const SERVICE_BUDGET_BEAT_SPIN: [ImageProgram; 6] = {
+    let mut programs = SERVICE_BUDGET_PROGRAMS;
+    programs[0].3 = &["table-service-budget", "break-beat-spin"];
+    programs
+};
+/// The image with a thread above the victim that no counter covers (`service-budget breaks`).
+const SERVICE_BUDGET_UNCOUNTED: [ImageProgram; 6] = {
+    let mut programs = SERVICE_BUDGET_PROGRAMS;
+    programs[5].3 = &["break-uncounted"];
+    programs
+};
 const SERVICE_BUDGET_PIPE_UNBOUND: [ImageProgram; 6] = service_budget_unbound(2);
 const SERVICE_BUDGET_TTY_UNBOUND: [ImageProgram; 6] = service_budget_unbound(3);
 /// rtbench 2 (rtbench2.rs): the POSIX benchmark with the RAM files, the
@@ -1394,7 +1415,7 @@ const SHELL_SERVICES_LAST: [ImageProgram; 4] = [
 /// programs of stack 0 go into the image as their ELF files alone, which the
 /// process service starts from the RAM files; init starts the launcher
 /// (`ash-launcher`), which spawns BusyBox from its file.
-const PACKAGE_PROGRAMS: [ImageProgram; 14] = [
+const PACKAGE_PROGRAMS: [ImageProgram; 15] = [
     (
         "busybox-probe",
         "busybox-probe",
@@ -1409,6 +1430,7 @@ const PACKAGE_PROGRAMS: [ImageProgram; 14] = [
     ("openssl", "openssl", 0, &["dynamic"]),
     ("curl", "curl", 0, &["dynamic"]),
     ("dropbear", "dropbear", 0, &["dynamic"]),
+    ("sftp-server", "sftp-server", 0, &["dynamic"]),
     // The set-user-ID programs: `su` and `passwd` (a BusyBox of its own) and OpenDoas.
     ("busybox-suid", "busybox-suid", 0, &["dynamic"]),
     ("doas", "doas", 0, &["dynamic"]),
@@ -2255,11 +2277,11 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// the port (spec 7.9): the child with no code of
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
-/// that faults, of a load through a device window on a hole and the two of
+/// that faults, the two loads through a device window on a hole (`ldr`, `ldar`) and the two of
 /// `unaligned_load_in_a_device_window_faults`. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 15;
+const CHILD_FAULTS: usize = 16;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -2272,7 +2294,7 @@ fn test_init_faults(hvf: bool, cpus: usize) -> usize {
     } else {
         0
     };
-    CHILD_FAULTS - usize::from(hvf) + smp
+    CHILD_FAULTS - 2 * usize::from(hvf) + smp
 }
 /// The panic of a child (tests/child, Role::Panic): rt prints where it
 /// panicked, then this message on a line of its own (spec 13.2).
@@ -2838,6 +2860,9 @@ enum Variant {
     /// The post made in the call that claimed the arming (`break-log-post-in-call`): the
     /// kernel test of the takes of `OBJ` must catch it.
     LogPostInCallBreakTest,
+    /// The turn of the SGI of the log's wake that posts nothing (`break-log-post`): the check
+    /// of the console's driver must fail the run (`log-wake-break`).
+    LogPostBreak,
     /// `LogWakeBreakTest` with the tests at EL0, where the writer on another CPU races the
     /// arming.
     LogWakeBreakEl0,
@@ -2880,6 +2905,19 @@ enum Variant {
     /// A level asked by another CPU that stands over the thread's own newer
     /// one (`break-level-ask-stands`): the test of the two must catch it.
     LevelAskStandsTest,
+    /// A command BOOST posted again for a level already asked (`break-boost-repeat`): the test
+    /// of the record must catch it.
+    BoostRepeatTest,
+    /// The ordinary commands of other CPUs served whatever runs
+    /// (`break-cmd-no-defer`), a CPU that stays marked as deferring them
+    /// (`break-cmd-stays-parked`) and deferred commands with no deadline
+    /// (`break-cmd-no-due`): the test of the two queues must catch each.
+    CmdNoDeferTest,
+    CmdStaysParkedTest,
+    CmdNoDueTest,
+    /// A review of the level keeps the record of the boost asked
+    /// (`break-boost-keep-review`): the test of the record must catch it.
+    BoostKeepReviewTest,
     /// Every request for an entry interrupts the CPU of its target
     /// (`break-ring-every-request`).
     RingEveryRequestTest,
@@ -2898,7 +2936,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 242] = [
+    const ALL: [Variant; 248] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3121,6 +3159,7 @@ impl Variant {
         Variant::LogSeenBreak,
         Variant::LogWakeBreakTest,
         Variant::LogPostInCallBreakTest,
+        Variant::LogPostBreak,
         Variant::LogWakeBreakEl0,
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
@@ -3135,6 +3174,11 @@ impl Variant {
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
+        Variant::BoostRepeatTest,
+        Variant::CmdNoDeferTest,
+        Variant::CmdStaysParkedTest,
+        Variant::CmdNoDueTest,
+        Variant::BoostKeepReviewTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
         Variant::RaiseBaresLevelTest,
@@ -3346,6 +3390,7 @@ impl Variant {
             Variant::LogSeenBreak => Some("break-log-seen"),
             Variant::LogWakeBreakTest => Some("ktest,break-log-wake"),
             Variant::LogPostInCallBreakTest => Some("ktest,break-log-post-in-call"),
+            Variant::LogPostBreak => Some("break-log-post"),
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
@@ -3359,6 +3404,11 @@ impl Variant {
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
+            Variant::BoostRepeatTest => Some("ktest,break-boost-repeat"),
+            Variant::CmdNoDeferTest => Some("ktest,break-cmd-no-defer"),
+            Variant::CmdStaysParkedTest => Some("ktest,break-cmd-stays-parked"),
+            Variant::CmdNoDueTest => Some("ktest,break-cmd-no-due"),
+            Variant::BoostKeepReviewTest => Some("ktest,break-boost-keep-review"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
             Variant::RaiseBaresLevelTest => Some("ktest,break-raise-bares-level"),
@@ -3584,6 +3634,7 @@ impl Variant {
             Variant::LogSeenBreak => "stafeto-log-seen-break",
             Variant::LogWakeBreakTest => "stafeto-ktest-log-wake-break",
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
+            Variant::LogPostBreak => "stafeto-log-post-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
             Variant::GoneAtOnceTest => "stafeto-ktest-gone-at-once",
@@ -3596,6 +3647,11 @@ impl Variant {
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
+            Variant::BoostRepeatTest => "stafeto-ktest-boost-repeat",
+            Variant::CmdNoDeferTest => "stafeto-ktest-cmd-no-defer",
+            Variant::CmdStaysParkedTest => "stafeto-ktest-cmd-stays-parked",
+            Variant::CmdNoDueTest => "stafeto-ktest-cmd-no-due",
+            Variant::BoostKeepReviewTest => "stafeto-ktest-boost-keep-review",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
             Variant::RaiseBaresLevelTest => "stafeto-ktest-raise-bares-level",
@@ -3743,6 +3799,8 @@ commands:
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
   core-probe [breaks]  crash C programs and open their cores on the host
+  sched-load [build|1|2]
+            a control loop and an SSH echo while a package is installed, on HVF (#1569)
   sched-recipe a control loop at SCHED_FIFO 32 beside busy ordinary threads and programs, under load
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
@@ -3815,6 +3873,8 @@ commands:
             file of a release (of an update)
   release-pack [--packages-only (--tag TAG | --trial)]  the archives of a release (the files of an update)
             in target/dist from target/stafeto-release after it is signed
+  ramfs-room [break]
+                  write a file of most of the free room, remove it and write the next at once
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
   libc-test [audit|--ramfs|--layered|--data]  run upstream libc-test executables against guest relibc
@@ -3866,6 +3926,7 @@ commands:
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
   script-exec [breaks]  start scripts on RAM and layered roots from ash and bash (#1131, #1147); with breaks: ignore the RAM interpreter line and check a script that faults
+  proc-budgets [breaks]  read /proc/budgets in an ash dialog in QEMU while a budget overruns for 80 s; with breaks: init writes no total, the process service may write the page
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -3946,7 +4007,8 @@ commands:
             under HVF, with --plain on QEMU's emulation without -icount
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
+  sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
@@ -4199,8 +4261,14 @@ commands:
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
   vpn-writes [break] the VPN image (`aws image --kind vpn`) on its twin under edk2 with swtpm and the root disk on NVMe, with no snapshot mode: over a boot, two handshakes with 2 MiB through the tunnel after each, a restart of wgd and the orderly stop of the system the root disk gets no command but reads and flushes, and none after the host saw the first line of the kernel (QEMU's block statistics and the trace of the controller, counted by the host), and the file is the same. break: the loader reads sector 0 and writes it back, and the count must catch it
   efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
+  reboot [break]  reboot and poweroff of BusyBox: nobody is refused, root's reboot restarts the machine
+             and poweroff stops it; break: a service that lets any user stop is caught
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
+  safe-mode [console|break]  the safe mode and the console alone on the try-out image: the ladder under edk2 and
+                        SSH; /run/stay-safe and the restart that ends the mode
+  efi-ladder [break]  a system that resets at once climbs the ladder of the starts under edk2: the pauses, the modes,
+             the count from one after a long enough break; break: the loader that writes no count is caught
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
   posix-random run the C probe of getentropy, getrandom, fork and the set-ID sessions in QEMU
   posix-random-steps the same probe under -icount with the pipe service's steps counted: VerifySession against term B
@@ -4281,10 +4349,11 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
-  log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming
+  log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming; break-log-post (no post at all) must fail console-flood
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
@@ -4389,6 +4458,8 @@ fn main() {
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
+        Some("efi-ladder") => efi_ladder::run(&args[1..]),
+        Some("safe-mode") => safe_mode::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
@@ -4521,6 +4592,10 @@ fn main() {
             None => never_policy::run(&args[1..]),
             Some("breaks") => never_policy::breaks(),
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
+        },
+        Some("watch-slow") => match args.get(1).map(String::as_str) {
+            Some("breaks") => watch_slow::breaks(),
+            _ => watch_slow::run(&args[1..]),
         },
         Some("late-connect") => match args.get(1).map(String::as_str) {
             None => late_connect::run(&args[1..]),
@@ -4759,6 +4834,7 @@ fn main() {
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("sched-recipe") => sched_recipe(),
+        Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
             None => core_probe(),
@@ -4808,6 +4884,7 @@ fn main() {
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
         Some("ash-shell-exit") => ash_shell_exit(),
+        Some("ramfs-room") => ramfs_room::ramfs_room(args.get(1).is_some_and(|a| a == "break")),
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
@@ -4840,6 +4917,10 @@ fn main() {
             .and_then(cpus_dialog::cpus_dialog),
         Some("script-exec") => script_exec::script_exec(args.get(1).is_some_and(|a| a == "breaks")),
         Some("ncdu-dialog") => ncdu_dialog::ncdu_dialog(),
+        Some("proc-budgets") if args.get(1).is_some_and(|a| a == "breaks") => {
+            proc_budgets::breaks()
+        }
+        Some("proc-budgets") => proc_budgets::proc_budgets(),
         Some("doom-headless") => qemu::machine(args.get(1)).and_then(doom::doom_headless),
         Some("doom-probe") => qemu::machine(args.get(1)).and_then(doom::doom_probe),
         Some("doom-measure") => qemu::machine(args.get(1)).and_then(doom::doom_measure),
@@ -4875,6 +4956,8 @@ fn main() {
         Some("pci-walk") => pci_walk::command_qemu(&args[1..]),
         Some("pci-walk-vz") => pci_walk::command(&args[1..]),
         Some("blk-probe") => blk_probe::command(&args[1..]),
+        Some("sd-probe") => sd_probe::probe(),
+        Some("sd-breaks") => sd_probe::breaks(),
         Some("data-probe") => data_probe::command(&args[1..]),
         Some("data-crash") => data_probe::crash(&args[1..]),
         Some("store-probe") => store_probe::command(&args[1..]),
@@ -4939,6 +5022,7 @@ fn main() {
         Some("debug-serial") => debug_serial::command(),
         Some("debug") => debug_command::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
+        Some("reboot") => reboot::run(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
         Some("net-bench") => net_bench::command(&args[1..]),
@@ -5169,6 +5253,8 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
             "pkg_small",
             "dynlink_elf",
             "fdt_tree",
+            "sd_window",
+            "sd_card",
         ],
     ),
     ("vpn", &["vpn_userdata"]),
@@ -5188,6 +5274,8 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "pkg_verify" | "pkg_small" => 1024,
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
+        "sd_window" => 4 << 10,
+        "sd_card" => 1024,
         "vpn_userdata" => 17 << 10,
         "gdb_session" => 16 << 10,
         _ => return None,
@@ -5206,6 +5294,8 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
     ("break-gdb-page", "gdb_session"),
+    ("break-sd-window", "sd_window"),
+    ("break-sd-card-pointer", "sd_card"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
@@ -8973,6 +9063,7 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
         ("openssl", _) => "openssl",
         ("curl", _) => "curl",
         ("dropbear", _) => "dropbear",
+        ("sftp-server", _) => "sftp-server",
         ("busybox-suid", _) => "busybox-suid",
         ("doas", _) => "doas",
         ("nginx", _) => "nginx",
@@ -11787,6 +11878,9 @@ const THREADS_ROWS: [(&str, u64); 3] = [
     ("threads_budget", 2_422),
     ("threads_event", 3_170),
 ];
+/// The two queues of commands (#936, step 2) took S5 from 3,038 to 3,050 on the development machine,
+/// 2 more than their decision allowed, accepted once in review: ci measures about 6 more, so about 7
+/// are left. The next growth of this path gives instructions back.
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
 /// thread on another CPU, with the target waiting in WFI and with a lower thread on its CPU, in
@@ -14269,6 +14363,10 @@ fn ash_probe() -> Result<(), String> {
     let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;
     expect_ash_names(&output.lines)?;
+    // An ordinary set of commands is no long spell of overruns.
+    if let Some(line) = output.lines.iter().find(|l| init_lines::spell_line(l)) {
+        return Err(format!("init told of a spell of overruns: {line:?}"));
+    }
     println!("BusyBox ash builtin guest probe passed");
     Ok(())
 }
@@ -14302,7 +14400,7 @@ fn expect_ash_names(lines: &[String]) -> Result<(), String> {
                 &lines[lines.len().saturating_sub(8)..]
             )
         })?;
-    let got = &lines[at + 1..];
+    let got = init_lines::without(&lines[at + 1..]);
     if got.len() >= ASH_NAMES_OUTPUT.len()
         && got
             .iter()
@@ -16117,8 +16215,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("script-exec", || script_exec::script_exec(false)),
         job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
+        job("proc-budgets", proc_budgets::proc_budgets),
+        job("proc-budgets breaks", proc_budgets::breaks),
         job("doom-headless", || doom::doom_headless(&qemu::VIRT)),
         job("ash-shell-exit", ash_shell_exit),
+        job("ramfs-room", || ramfs_room::ramfs_room(false)),
+        job("ramfs-room break", || ramfs_room::ramfs_room(true)),
         job("bash-shell-exit", bash_dialog::bash_shell_exit),
         job("bash-dialog", bash_dialog::bash_dialog),
         job("ls", ls_probe),
@@ -16142,6 +16244,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi EFI_EL2", || efi::run(&["EFI_EL2".to_string()])),
         job("efi breaks", efi::breaks),
         job("efi time", efi::time),
+        job("efi ladder", || efi_ladder::run(&[])),
+        job("efi ladder break", || {
+            efi_ladder::run(&["break".to_string()])
+        }),
+        job("safe mode", || safe_mode::run(&[])),
+        job("safe mode console", || {
+            safe_mode::run(&["console".to_string()])
+        }),
+        job("safe mode break", || safe_mode::run(&["break".to_string()])),
         // The server key of the VPN image from the TPM to a completed handshake: the loader of
         // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
         // VPN image on the same route with the fake of the metadata service and the user-space
@@ -16447,10 +16558,17 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The data file service: files made, synced, renamed and removed on littlefs, the same tree
         // after a new start of QEMU.
         job("data-probe", data_probe::probe),
+        // The disk service over a partition of the SD card, and the data volume on it.
+        job("sd-probe", sd_probe::probe),
+        job("sd-breaks", sd_probe::breaks),
         // A hostile call beside an honest one on a file (issue 1134), and the break it catches.
         job("data-probe lease", data_probe::lease),
         job("data-probe lease break", data_probe::lease_break),
         job("data-probe lease turns break", data_probe::turns_break),
+        // The disk service crashed while the probe writes, and the breaks of following its new
+        // instance (stafeto#1683).
+        job("data-probe reconnect", data_probe::reconnect),
+        job("data-probe reconnect breaks", data_probe::reconnect_breaks),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -16462,6 +16580,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the two fixes undone fails the probe.
         job("late-connect", || late_connect::run(&[])),
         job("late-connect breaks", late_connect::breaks),
+        // On a very slow machine init's watch finds no healthy service silent and still a
+        // spinning one, and its breaks are caught.
+        job("watch-slow", || watch_slow::run(&[])),
+        job("watch-slow breaks", watch_slow::breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -16682,6 +16804,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix boot", || layer_posix::boot_check(&qemu::VIRT)),
         job("layer-posix boot breaks", || {
             layer_posix::boot_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix growth", || layer_posix::growth(&qemu::VIRT)),
+        job("layer-posix growth breaks", || {
+            layer_posix::growth_breaks(&qemu::VIRT)
         }),
         // No layer service in the image: the process service says ABSENT, and the program does not
         // wait for a root that never comes.
@@ -16948,6 +17074,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
         job("users", || users::probe(&qemu::VIRT)),
+        // `reboot` and `poweroff` of BusyBox, and the planted service that lets any user stop.
+        job("reboot", || reboot::run(&[])),
+        job("reboot break", || reboot::run(&["break".to_string()])),
         // TLS: curl and `openssl s_client` of the guest against two
         // `openssl s_server` of the host, the certificate checked both ways.
         job("net-tls", || {
@@ -17247,6 +17376,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "boot-ladder",
+        "--package",
         "levels",
         "--package",
         "posix-credentials",
@@ -17306,6 +17437,14 @@ fn host_tests() -> Result<(), String> {
         "ena",
         "--package",
         "nvme",
+        "--package",
+        "gpt",
+        "--package",
+        "sd-window",
+        "--package",
+        "sdhci",
+        "--package",
+        "sd-blk",
         "--package",
         "proto-entropy",
         "--package",
@@ -20118,6 +20257,11 @@ impl AsidProof {
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID",
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL the child did not ask for its start data",
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a child of the ASID probe ended some other way",
+                // The test of an ended process runs later and meets the same numbers; a run
+                // may show the break there alone (without `aside1is` on HVF).
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a process read the page of one that ended with its ASID active on another CPU",
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a child of the ASID probe ended some other way",
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL the child did not ask for its start data",
             ],
             test: Some("smp_processes_keep_their_pages_across_asid_generations"),
         }
@@ -20139,7 +20283,13 @@ impl AsidProof {
             let line = format!("TEST {test} ");
             !lines.iter().any(|l| l.starts_with(&line))
         });
-        if !reached || silent {
+        // A kernel whose break lets two processes share an ASID may fault init on a stale
+        // translation before anything says the words (3 of 40 runs on HVF without the reserved
+        // ASID). Such a run says nothing either way.
+        let init_fell = lines
+            .iter()
+            .any(|l| l.contains("init terminated by a fault"));
+        if !reached || silent || init_fell {
             AsidRun::Again
         } else {
             AsidRun::Missed
@@ -20152,8 +20302,8 @@ impl AsidProof {
 /// without them after it could have said them. A run that stops earlier says
 /// nothing and is repeated: before the probes began (the flake of the stage 4
 /// test of a boost under HVF, which stops the kernel in about one run in ten,
-/// also without the stage 5 change), or before the verdict of the test of
-/// `proof`.
+/// also without the stage 5 change), before the verdict of the test of
+/// `proof`, or with a fault of init.
 fn smp_asid_break(
     variant: Variant,
     m: &qemu::Machine,
@@ -21096,6 +21246,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "posix-signal-queue",
     "entries",
     "rtc",
+    "boot-ladder",
     "levels",
     "posix-abi",
     "posix-crt",
@@ -21157,6 +21308,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pci-walk",
     "virtio-blk",
     "nvme-blk",
+    "sd-blk",
     "datafsd",
     "datakey",
     "data-probe",
@@ -21213,6 +21365,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-gem-send-ends",
     "netd/break-gem-send-unlimited",
     "netd/break-gem-busy-ends",
+    "netd/break-gem-rx-no-ask",
+    "netd/break-gem-rx-unlimited",
+    "netd/break-gem-rx-room",
+    "netd/break-gem-rx-fault",
     "netd/probe-gem-die",
     "netd/probe-gem-faults",
     "netd/probe-gem-cycle",
@@ -21274,11 +21430,22 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/demand-record",
     "netd/break-switch-below-stack",
     "virtio-blk/crash",
+    "virtio-blk/probe-blk-owes-flush",
     "virtio-blk/steps",
+    "sd-blk/crash",
+    "sd-blk/break-sd-blk-flush-unasked",
+    "sd-blk/break-sd-blk-flush-first",
+    "sd-blk/break-sd-blk-range",
+    "sd-blk/break-sd-blk-write-lost",
+    "sd-blk/break-sd-blk-error-ok",
+    "sd-blk/break-sd-blk-write-offset",
     "nvme-blk/steps",
     "nvme-blk/crash",
     "nvme-blk/break-nvme-identity",
     "nvme-blk/break-nvme-write-offset",
+    "nvme-blk/probe-controller-down",
+    "nvme-blk/break-nvme-exit-with-cache",
+    "datafsd/probe-disk-crash-stop",
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
@@ -21338,6 +21505,12 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
+    "datafsd/probe-disk-crash",
+    "datafsd/probe-disk-crash-every",
+    "datafsd/break-follow-none",
+    "datafsd/break-follow-no-repeat",
+    "datafsd/break-follow-any-disk",
+    "datafsd/break-follow-unbounded",
     "datafsd/break-datafs-stats-writes",
     "datafsd/break-iostats-walk",
     "datafsd/probe-disk-delay",
@@ -21349,6 +21522,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-whole-tree",
     "datafsd/break-datafs-walk-unsynced",
     "datafsd/break-datafs-close-unsynced",
+    "datafsd/break-datafs-flush-mark",
+    "datafsd/break-datafs-open-flush",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",
@@ -21360,6 +21535,15 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
+    "datafsd/break-grow-whole",
+    "datafsd/break-grow-unheld",
+    "datafsd/break-grow-stat-held",
+    "datafsd/break-grow-walk-blind",
+    "datafsd/break-grow-walk-syncs",
+    "datafsd/break-grow-kept",
+    "datafsd/break-grow-discard-silent",
+    "datafsd/break-datafs-broken-open",
+    "datafsd/break-datafs-walk-file-whole",
     "datafsd/break-datafs-files-24",
     "layer/break-layer-check-exit",
     "layerd/break-layerd-data-in-loop",
@@ -21388,6 +21572,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pipe/break-memfd-zero-floor",
     "pipe/pipe-counters",
     "ramfs/break-ramfs-pass-leak",
+    "ramfs/break-ramfs-reclaim-wake",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",
@@ -21468,6 +21653,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "rtc",
         "--package",
+        "boot-ladder",
+        "--package",
         "levels",
         "--package",
         "posix-credentials",
@@ -21505,6 +21692,12 @@ fn ci_lints() -> Result<(), String> {
         "ena",
         "--package",
         "nvme",
+        "--package",
+        "gpt",
+        "--package",
+        "sd-window",
+        "--package",
+        "sdhci",
         "--package",
         "datafs",
         "--package",
@@ -21586,6 +21779,8 @@ fn ci_lints() -> Result<(), String> {
         "pkgd",
         "--package",
         "layerd",
+        "--package",
+        "sd-blk",
         "--package",
         "netd",
         "--package",
@@ -21717,6 +21912,10 @@ fn ci_lints() -> Result<(), String> {
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",
+        "break-wdog-stop-withhold,table-power-button",
+        "wdog-slow-worker",
+        "wdog-starve-worker",
+        "break-wdog-hung-worker",
         "break-wdog-arm-first,table-cycle",
         "break-wdog-no-retry,watchdog",
     ] {
@@ -22217,11 +22416,11 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 15);
+        assert_eq!(test_init_faults(false, 1), 16);
         assert_eq!(test_init_faults(true, 1), 14);
-        assert_eq!(test_init_faults(false, 2), 20);
-        assert_eq!(test_init_faults(false, 4), 22);
-        assert_eq!(test_init_faults(false, 8), 26);
+        assert_eq!(test_init_faults(false, 2), 21);
+        assert_eq!(test_init_faults(false, 4), 23);
+        assert_eq!(test_init_faults(false, 8), 27);
     }
 }
 #[cfg(test)]
@@ -22282,6 +22481,14 @@ mod asid_proof_tests {
         }
         let init = "init terminated by a fault: ESR=0x82000007 FAR=0x278b70 ELR=0x278b70";
         assert_eq!(pages.judge(&run(&[BEGAN, init])), AsidRun::Again);
+        let later = "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a child of the ASID probe ended some other way";
+        let passed = "TEST smp_processes_keep_their_pages_across_asid_generations ok";
+        assert_eq!(
+            pages.judge(&run(&[BEGAN, passed, later])),
+            AsidRun::Caught(later.into())
+        );
+        let free = AsidProof::stop(&["released while free"]);
+        assert_eq!(free.judge(&run(&[HOLE, BEGAN, init])), AsidRun::Again);
         assert_eq!(
             AsidProof::stop(&["released while free"]).judge(&run(&["KERNEL PANIC: x"])),
             AsidRun::Again

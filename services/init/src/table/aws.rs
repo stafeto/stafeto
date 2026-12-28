@@ -306,6 +306,7 @@ pub const CONSOLE: Record = Record {
     budgets: super::ramfs::CONSOLE_BUDGETS,
     free: super::ramfs::SERVICE_FREE,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -491,8 +492,8 @@ pub const DATADISK: Record = Record {
 /// line (`fixtures/graviton-t4g/DSDT.aml`, bytes 3870 to 4060). QEMU `virt` has the block there
 /// only when no firmware with ACPI is loaded (with edk2 and ACPI the machine has the GED device
 /// and nothing at this address, so a register read ends in an external abort): `QEMU_TABLE`,
-/// which also boots under edk2, leaves `power` out, and the record is in this table and in the
-/// table of the probe of the button (direct boot) alone. Init cannot see the DSDT where it
+/// which also boots under edk2, holds `power` without the block (`POWER_QEMU`), and the record
+/// with it is in this table and in the table of the probe of the button (direct boot) alone. Init cannot see the DSDT where it
 /// resolves places, and the walk of the PCI functions that leaves `datadisk` out has no
 /// counterpart for a device that is not on a bus.
 pub const GPIO_BASE: u64 = 0x0903_0000;
@@ -503,8 +504,10 @@ const GPIO_IE: u64 = 0x410;
 
 /// The service of the power button (services/power): the window over the GPIO page and the
 /// binding of its line. A press before the service has set the pin up is lost (on EC2 a stop
-/// request that came during the boot ends in EC2's forced stop). It is the one record init answers SHUTDOWN for (`POWER_SERVICE`), so
-/// it is a native service that connects to nothing. A stop of its instance masks the block's
+/// request that came during the boot ends in EC2's forced stop). Init answers its SHUTDOWN by its
+/// name (`POWER_SERVICE`). It is a native service that connects to nothing in the normal mode; in
+/// the modes below it init gives it a session with the file service and the time after which it
+/// restarts the machine (`crate::safe`). A stop of its instance masks the block's
 /// interrupts.
 pub const POWER: Record = Record {
     name: super::POWER_SERVICE,
@@ -548,6 +551,15 @@ pub const POWER: Record = Record {
     budgets: &[],
     free: 0,
     ..CONSOLE
+};
+
+/// The power service on QEMU: the exit from the safe mode (`crate::safe`) without the button.
+/// The image boots under edk2 with ACPI too, where the address of the PL061 holds nothing.
+const POWER_QEMU: Record = Record {
+    windows: &[],
+    bindings: &[],
+    quiesce: &[],
+    ..POWER
 };
 
 /// The launcher of the table with the layer service: the shell's programs reach every path of the
@@ -736,27 +748,44 @@ const fn with_traced<const N: usize>(table: &[Record]) -> [Record; N] {
     test
 ))]
 const TABLE_PLAIN: &[Record] = &[
-    CONSOLE,
-    named(DIALOG, "ramfs"),
+    every_mode(CONSOLE),
+    every_mode(named(DIALOG, "ramfs")),
     // The process service with the pool of the shell's image and the quotas of a command of
     // the try-out (nginx, nginx-fast, the SSH server and its sessions).
-    PROCESS_SERVICE,
+    every_mode(PROCESS_SERVICE),
     // No PL031 on EC2: the clock starts at the time of the firmware, which the EFI loader writes
     // into the file `boot-time` of the image (UEFI GetTime); without it, at 2026-01-01.
-    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
-    named(DIALOG, "pipe"),
-    ENTROPY,
-    LAUNCHER,
-    named(DIALOG, "tty"),
-    NET,
+    every_mode(named(super::ramfs::POSIX_ABI_TABLE, "clock")),
+    every_mode(named(DIALOG, "pipe")),
+    every_mode(ENTROPY),
+    every_mode(LAUNCHER),
+    every_mode(named(DIALOG, "tty")),
+    safe_mode(NET),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     DATADISK,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
-    POWER,
+    every_mode(POWER),
     super::net::CWRELAY_DATA,
 ];
+
+/// `r` as a record that starts in every mode of the system, the console alone among them
+/// (`crate::safe`).
+const fn every_mode(r: Record) -> Record {
+    Record {
+        safe: super::Safety::Console,
+        ..r
+    }
+}
+
+/// `r` as a record that starts in the safe mode as well: the network.
+const fn safe_mode(r: Record) -> Record {
+    Record {
+        safe: super::Safety::Network,
+        ..r
+    }
+}
 
 const DATAKEY_LAYERED: Record = Record {
     args: b"layered-root",
@@ -765,26 +794,26 @@ const DATAKEY_LAYERED: Record = Record {
 
 /// The table of the shell on EC2 with the layer service after the data file service.
 pub const TABLE_LAYERED: &[Record] = &[
-    CONSOLE,
-    named(DIALOG, "ramfs"),
+    every_mode(CONSOLE),
+    every_mode(named(DIALOG, "ramfs")),
     // The process service with the pool of the shell's image and the quotas of a command of
     // the try-out (nginx, nginx-fast, the SSH server and its sessions).
-    PROCESS_SERVICE_LAYERED,
+    every_mode(PROCESS_SERVICE_LAYERED),
     // No PL031 on EC2: the clock starts at the time of the firmware, which the EFI loader writes
     // into the file `boot-time` of the image (UEFI GetTime); without it, at 2026-01-01.
-    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
-    named(DIALOG, "pipe"),
-    ENTROPY,
-    LAUNCHER_LAYERED,
-    named(DIALOG, "tty"),
-    NET,
+    every_mode(named(super::ramfs::POSIX_ABI_TABLE, "clock")),
+    every_mode(named(DIALOG, "pipe")),
+    every_mode(ENTROPY),
+    every_mode(LAUNCHER_LAYERED),
+    every_mode(named(DIALOG, "tty")),
+    safe_mode(NET),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     DATADISK,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
-    POWER,
+    every_mode(POWER),
     super::net::CWRELAY_DATA,
 ];
 
@@ -817,42 +846,44 @@ pub const QEMU_TABLE: &[Record] = if cfg!(feature = "layered-root") {
 };
 
 const QEMU_TABLE_PLAIN: &[Record] = &[
-    super::net::NET_TABLE[0],
-    super::net::NET_TABLE[1],
-    PROCESS_SERVICE,
-    super::net::NET_TABLE[3],
-    super::net::NET_TABLE[4],
-    LAUNCHER,
-    super::net::NET_TABLE[6],
-    super::net::NET_TABLE[7],
-    super::net::NET_TABLE[8],
-    super::net::NETD_SWITCH,
+    every_mode(super::net::NET_TABLE[0]),
+    every_mode(super::net::NET_TABLE[1]),
+    every_mode(PROCESS_SERVICE),
+    every_mode(super::net::NET_TABLE[3]),
+    every_mode(super::net::NET_TABLE[4]),
+    every_mode(LAUNCHER),
+    every_mode(super::net::NET_TABLE[6]),
+    every_mode(super::net::NET_TABLE[7]),
+    every_mode(super::net::NET_TABLE[8]),
+    safe_mode(super::net::NETD_SWITCH),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
+    every_mode(POWER_QEMU),
     super::net::CWRELAY_DATA,
 ];
 
 /// The table above with the layer service after the data file service.
 pub const QEMU_TABLE_LAYERED: &[Record] = &[
-    super::net::NET_TABLE[0],
-    super::net::NET_TABLE[1],
-    PROCESS_SERVICE_LAYERED,
-    super::net::NET_TABLE[3],
-    super::net::NET_TABLE[4],
-    LAUNCHER_LAYERED,
-    super::net::NET_TABLE[6],
-    super::net::NET_TABLE[7],
-    super::net::NET_TABLE[8],
-    super::net::NETD_SWITCH,
+    every_mode(super::net::NET_TABLE[0]),
+    every_mode(super::net::NET_TABLE[1]),
+    every_mode(PROCESS_SERVICE_LAYERED),
+    every_mode(super::net::NET_TABLE[3]),
+    every_mode(super::net::NET_TABLE[4]),
+    every_mode(LAUNCHER_LAYERED),
+    every_mode(super::net::NET_TABLE[6]),
+    every_mode(super::net::NET_TABLE[7]),
+    every_mode(super::net::NET_TABLE[8]),
+    safe_mode(super::net::NETD_SWITCH),
     super::pkg::MEMBLK,
     super::pkg::PKGD,
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
+    every_mode(POWER_QEMU),
     super::net::CWRELAY_DATA,
 ];
 
@@ -1071,6 +1102,15 @@ mod tests {
         }
     }
 
+    /// The tables that ship leave the place that the QEMU stand adds to `MAX_RECORDS` in a test
+    /// build free: one record more in them would pass the checks here and fail at the start.
+    #[test]
+    fn the_shipped_tables_fit_without_the_place_of_the_stand() {
+        for table in [TABLE_PLAIN, TABLE_LAYERED, VPN_TABLE] {
+            assert!(table.len() <= 17, "{}", table.len());
+        }
+    }
+
     /// The image of the counters of `OBJ`: the table with the layer service holds the checks of a
     /// table with the program in the place of the power button's service, on CPU 0 above the
     /// network service.
@@ -1203,9 +1243,12 @@ mod tests {
         let e03 = find(b"_E03", aei);
         assert!(dsdt[e03..e03 + 16].windows(4).any(|w| w == b"PWRB"));
         // The record has that window and that line, level, as a native service.
-        // Only the table of EC2 has it: QEMU_TABLE boots under edk2 with ACPI too, where the
-        // address holds no PL061.
-        assert!(QEMU_TABLE_PLAIN.iter().all(|r| r.name != "power"));
+        // Only the table of EC2 has the button: QEMU_TABLE boots under edk2 with ACPI too, where
+        // the address holds no PL061.
+        for table in [QEMU_TABLE_PLAIN, QEMU_TABLE_LAYERED] {
+            let record = table.iter().find(|r| r.name == "power").unwrap();
+            assert!(record.windows.is_empty() && record.bindings.is_empty());
+        }
         {
             let table = TABLE;
             let record = table.iter().find(|r| r.name == "power").unwrap();
@@ -1511,6 +1554,7 @@ mod tests {
                 "datadisk",
                 "datafs",
                 "datakey",
+                "power",
                 "cwrelay"
             ]
         );

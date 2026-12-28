@@ -12,6 +12,13 @@ pub const fn timer_wanted(inflight: u32, up: bool) -> bool {
     inflight > 0 || !up
 }
 
+/// Whether the service ends when the controller is down for good, for init to start it again. With
+/// a volatile write cache it stays and answers IO: writes it had answered may be gone with the
+/// controller, and a new instance would answer a FLUSH with success over that loss.
+pub const fn exits_on_failure(vwc: bool) -> bool {
+    !vwc || cfg!(feature = "break-nvme-exit-with-cache")
+}
+
 /// Where the physical addresses of the DMA objects end in the own arguments (two words); the
 /// record's own bytes, which hold the identity wanted, follow.
 pub const ADDRESS_BYTES: usize = 16;
@@ -257,5 +264,14 @@ mod tests {
     fn after_a_reset_the_timer_runs_with_no_command_out() {
         // The reset ends every command in work, so none is out while the bring-up goes on.
         assert!(timer_wanted(0, false));
+    }
+}
+
+#[cfg(test)]
+mod exit_rule {
+    #[test]
+    fn a_service_with_a_volatile_cache_stays_when_its_controller_fails() {
+        assert!(super::exits_on_failure(false));
+        assert!(!super::exits_on_failure(true));
     }
 }

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The registers of BAR 0 as one `ldr` or `str` of 32 bits with the address
+//! The registers of BAR 0 as one `ldar` or `str` of 32 bits with the address
 //! in a register, no writeback and no pair [G34]: a hypervisor emulates a
 //! device's register from the syndrome of the fault, and `read_volatile` does
-//! not promise the form. The host's tests build the volatile accesses of core
-//! in their place.
+//! not promise the form. The read has acquire semantics, so that a register
+//! where nothing answers may end this program alone (rt::mmio, stafeto#1627).
+//! The host's tests build the volatile accesses of core in their place.
 
 /// A window over BAR 0 mapped at `va`.
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +34,7 @@ impl Bar {
             // assert).
             unsafe {
                 core::arch::asm!(
-                    "ldr {v:w}, [{a}]",
+                    "ldar {v:w}, [{a}]",
                     a = in(reg) addr,
                     v = out(reg) value,
                     options(nostack, preserves_flags)

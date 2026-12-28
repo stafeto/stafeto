@@ -37,9 +37,49 @@ stamp begin
 )
 stamp accounts
 
+# The start as the boot loader counted it (stafeto#1536): /etc/boot-mode holds the mode (0 the
+# normal one, 1 safe, 2 the console alone) and the number of the start in a row, after eight
+# bytes of signature. From the fourth start in a row on, and in a mode below the normal one, the
+# console says so, and a login shell shows it after the login (/etc/profile).
+mode=0
+count=0
+if [ -r /etc/boot-mode ]; then
+    # The words are the bytes in hexadecimal after the offset (`od -An -j` prints nothing
+    # here). The subshell keeps the arguments of this file.
+    read -r mode count <<EOF
+$(set -- $(od -tx1 /etc/boot-mode) && echo "$((0x${10})) $((0x${17}${16}${15}${14}))")
+EOF
+fi
+case $mode in
+    1)
+        why="Safe mode: no data volume and no packages."
+        ;;
+    2)
+        why="The console alone: no network, no data volume and no packages."
+        ;;
+    *)
+        why=""
+        ;;
+esac
+if [ "$mode" != 0 ] || [ "$count" -ge 4 ]; then
+    text="Start $count in a row: the starts before it were less than 10 minutes apart. $why"
+    case $mode in
+        0) text="$text A restart after more than 10 minutes of running gives a normal start." ;;
+        1) text="$text The machine restarts by itself after an hour; touch /run/stay-safe to cancel, and restart it from outside later." ;;
+        *) text="$text The machine restarts by itself after 11 minutes; touch /run/stay-safe to cancel, and then there is no network until you restart it from outside." ;;
+    esac
+    echo "$text" >/run/boot-banner
+    echo "rc: $text"
+fi
+
 # The arguments of this file (the public key of the command line, where init took one) go
 # to each of them.
 for name in ec2-key boot-key ntpd dropbear landing web fast layer-time layer-cli; do
+    # The safe mode runs the scripts of SSH alone, and the console alone runs none.
+    case $mode:$name in
+        1:ec2-key | 1:boot-key | 1:dropbear) ;;
+        1:* | 2:*) continue ;;
+    esac
     if [ -f "/etc/rc.d/$name" ]; then
         ash "/etc/rc.d/$name" "$@"
         stamp "$name"

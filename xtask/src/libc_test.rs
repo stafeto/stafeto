@@ -12,6 +12,11 @@ use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, net, qemu
 type File = (&'static str, &'static str, &'static [u8]);
 static FILES: OnceLock<Vec<File>> = OnceLock::new();
 
+/// The guest kills a case after this many seconds. functional/wordexp starts
+/// a shell for every expansion: 4.4 s on a Mac, and a GitHub runner is about
+/// 2.6 times slower. The host waits 20 s more for the reply.
+const CASE_SECONDS: u64 = 40;
+
 fn differences(root: &str, portable: bool) -> Result<BTreeMap<&'static str, &'static str>, String> {
     let list = if portable {
         include_str!("../../tests/posix-procs/root-differences.txt")
@@ -141,14 +146,18 @@ pub fn run_suite(args: &[String], portable: bool) -> Result<(), String> {
             // The descriptor checks require terminal stdout (ftruncate,
             // fstatvfs). Redirect only upstream programs with long output.
             let command = if portable {
-                format!("timeout -s KILL 10 {path}")
+                format!("timeout -s KILL {CASE_SECONDS} {path}")
             } else {
                 format!(
-                    "timeout -s KILL 10 {path} > /tmp/lcout 2>&1; r=$?; head -c 400 /tmp/lcout; echo; (exit $r)"
+                    "timeout -s KILL {CASE_SECONDS} {path} > /tmp/lcout 2>&1; r=$?; head -c 400 /tmp/lcout; echo; (exit $r)"
                 )
             };
-            let (code, lines) =
-                crate::net_tls::coded(&mut run, &command, &tag, Duration::from_secs(30))?;
+            let (code, lines) = crate::net_tls::coded(
+                &mut run,
+                &command,
+                &tag,
+                Duration::from_secs(CASE_SECONDS + 20),
+            )?;
             println!("libc-test {area} {name} {code} {lines:?}");
             if portable
                 && !lines

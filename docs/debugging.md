@@ -66,17 +66,26 @@
    (`abi::INIT_END_OFF` and `abi::INIT_END_RESET`). On either, the kernel
    takes the console back, shows the unshown records of its log, prints one
    line, `stafeto: system off` or `stafeto: system reset`, and calls PSCI
-   `SYSTEM_OFF` or `SYSTEM_RESET`. No `KERNEL PANIC` line and no backtrace
+   `SYSTEM_OFF` or `SYSTEM_RESET`. A kernel that resets where another would
+   power off (the Raspberry Pi 5, or `stafeto.panic=reset`) prints
+   `stafeto: power off asked, this kernel resets the machine` where the first
+   would stand and calls `SYSTEM_RESET`. No `KERNEL PANIC` line and no backtrace
    come with it. QEMU is not run with `-no-reboot`, so on `INIT_END_RESET` it
    reboots the guest: a second `stafeto <version> booting` follows the
    line. Every other exit code, a fault and a kill of `init` end in
    the panics above, as before.
 
    An SError or FIQ taken at EL0 stops the machine. The report starts with
-   the line `system error at EL0, thread 0x...`, followed by the
-   program's registers and a panic naming the entry point: this is a
-   system error (for example, an external error while the kernel writes
-   to a device), and the program is not at fault. In a build with kernel
+   the line `device windows mapped in the running process N: M; ...`, where
+   N is the number of the process in the order of creation, and up to 16
+   lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of
+   the handle each was mapped through (`handle r` or `handle rw`; a window may be mapped for less
+   than its handle allows).
+   The line `system error at EL0, thread 0x...` follows, with the
+   program's registers and a panic naming the entry point. The error is
+   asynchronous: it is a system error (for example, an external error while
+   the kernel writes to a device) or an access of this or an earlier program
+   to a register where nothing answers, so the windows are a hint. In a build with kernel
    tests, a fault that the running test does not expect likewise stops
    the machine, with a report starting with the line
    `program fault at EL0, thread 0x...`: an error in the test program is
@@ -135,9 +144,9 @@ Out of its reach: a hang before the first call; every CPU stuck with interrupts 
 
 ### Who arms it
 
-Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. Init's worker thread, which loads, kills and tears down the services, is not covered: with a worker that hangs the main loop goes on feeding, and the machine stays up with no service started or ended (stafeto#1537). The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
+Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. Init's worker thread, which loads, kills and tears down the services, is watched by the main loop: at each feed it reads the worker's state and run time, and when the worker has waited (`Sending`, `AwaitingReply` or `Receiving`) in one job without running for five feeds in a row, init prints `init: the worker has not run in its job (...) for 5 feeds, ...: the watchdog is not fed` and withholds the feed, so the machine starts again about a minute after the worker stopped. A long teardown runs and a starved worker is ready to run, so neither is taken for a hung one, and no bound is put on the age of a job. A worker that spins is not seen. From the hang to the reset is 55 to 62 s: five feeds of 6 s and the period of the watchdog with its quarter. On the VPN image a network service that does not answer the request for the boot data can lead here as well. A stop of the system ends the way it was asked: init goes on feeding while it stops, and with a worker still stuck once the 30 s of the whole stop are over it prints `the stop ends without it` and powers off or resets as asked. The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
 
-An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
+An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing (stafeto#998); the loader counts such starts and slows the loop down (Starts in a row, below). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
 
 `stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing. The commands that build or stage an image others may run (`release-build`, `dist`, `pi5 --release-image`, the staging of the EC2 disks and `aws image --kind vpn`) refuse it. `aws image` of the other kinds takes it: init of such an image carries the mark `stafeto-debug-no-watchdog`, the AMI is named `stafeto-no-watchdog-S`, and `aws release` refuses a disk with the mark (docs/release.md, step 10, for the disk attached by hand).
 
@@ -145,15 +154,38 @@ A debugger that stops init stops the feed, and the machine starts again. The sam
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
 
+### Starts in a row
+
+The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.
+
+| Start in a row | What happens |
+|---|---|
+| 1 to 3 | a normal start |
+| 4 | a normal start after 30 s |
+| 5 | a normal start after 60 s |
+| 6 to 8 | the loader asks for the safe mode |
+| 9, 11, ... | after 120 s, the loader asks for the console alone |
+| 10, 12, ... | after 120 s, the loader asks for the safe mode |
+
+The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. In the safe mode init starts the console, the RAM files, the process, terminal, pipe, clock and entropy services, the shell, the network and the power button; with the console alone, those without the network. No data volume, no packages, no layers and no reports start, and the SSH host key is new (its fingerprint is on the console). The power service restarts the machine by itself after an hour in the safe mode and after 11 minutes with the console alone, and says so a minute before; `touch /run/stay-safe` within 55 s of that line cancels it, and the machine is then restarted from outside (EC2, or the power button). A file service that does not answer does not cancel it. `/etc/boot-mode` shows the mode to programs; `/etc/rc` prints the number of the start from the fourth on, and a login shell over SSH shows it after the login. The VPN image gets the count and the pauses alone: from the sixth start in a row on, its tunnel comes up 120 s later. It writes nothing to its disk; the count is the one thing its loader writes, and it lies in the store of the firmware.
+
+To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: the start after a ninth or later safe one asks for the console alone, which has no network. With the console alone, the system restarts by itself after 11 minutes, so that the next start is a normal one.
+
+A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
+
 ## A service is reported silent
 
-Init keeps a watchdog for each service: the service sends HEARTBEAT every period of its record, and init finds it silent when two expiries in a row (one period apart) pass with no heartbeat. The watchdog counts from the start of the service until its REGISTER, and from the REGISTER on. The line `init: NAME silent service at T ms, ...` says what init knew at that moment. Its fields:
+Init keeps a watchdog for each service: the service sends HEARTBEAT every period of its record, and init finds it silent when two expiries in a row (one window apart) pass with no heartbeat. The watchdog counts from the start of the service until its REGISTER, and from the REGISTER on. The line `init: NAME silent service at T ms, ...` says what init knew at that moment. Its fields:
 
 - `registered at T ms` and `held connect answered at T ms` (or `never`): the instant of the service's REGISTER and of the last answer to a CONNECT that init held back because the target had not registered yet. A service that waits for that answer cannot send a heartbeat, so init pauses its watchdog while it holds such a CONNECT (and the thread that sends the heartbeats waits for the answer) and gives the service a full deadline from the answer. The pause looks again every period and lasts four deadlines of the record at most, counted from the first CONNECT held: a target that never registers does not leave the service unwatched for good. A service found silent after the bound has `connect held N ms` in its line. When the loop of a service starts, it sends one heartbeat at once, before the first receive.
 - `heartbeats refused R, last accepted at T ms|never`: the HEARTBEATs answered BAD_STATE since the REGISTER, and the instant of the last one accepted.
 - the thread's state, its levels and budgets, the queue of its channel, and what each CPU did while the service was silent.
 
-Busy rule: a second expiry whose confirmation period gave the service less spare time than a quarter of it (the sleep of the CPUs the record may run on plus the run time of all threads of the service) counts as a miss of a busy machine: the service gets the period again, up to deadline/period times in a row, and init prints `init: NAME missed its heartbeat while others held its CPUs: one period more (N in a row)`. Work at any level counts as taking the CPUs, including work below the service's own, so it triggers the excuse too; the bound keeps it finite. A service that spins uses the time itself and is judged as before. The worst case from the first missing heartbeat to the silent line is: deadline + (1 + LATE_MAX) periods + init's lateness + one deadline (LATE_MAX is 3 in `services/init/src/watch.rs`).
+The window after an expiry: init arms it from the end of its own handling. Its width is the period of the record, or four times the watched services times what that handling took where this is more, and 10 s at most. At normal speed it is the period. On a machine where the calls of one expiry take milliseconds, the watch takes about a quarter of init's CPU and leaves the rest to the services (`watch-slow`, stafeto#1632). The second expiry is on time when it comes within a quarter of the window; a late one gives the window again, up to 3 times in a row.
+
+Busy rule: a second expiry whose window gave the service less spare time than a quarter of it (the sleep of the CPU where the beating thread stands plus the run time of that thread) counts as a miss of a busy machine: the service gets the window again, up to deadline/period times in a row, and init prints `init: NAME missed its heartbeat while others held its CPUs: one period more (N in a row)`. Work at any level counts as taking the CPU, including work below the service's own and other threads of the service, so it triggers the excuse too; the bound keeps it finite. A service whose beating thread spins uses the time itself and is judged as before. A window in which init itself ran on that CPU for three quarters or more is given again and counts nothing, and init prints `init: NAME is not judged: init itself held its CPU` at the first such window; after 30 s of such windows since the last heartbeat the service is judged whatever init did.
+
+A hung service is found silent 1.25 s after its last heartbeat (a period of 250 ms, a deadline of 1000 ms) when its CPU is otherwise free, and in up to 2.25 s when other work holds that CPU. The worst case from the first missing heartbeat to the silent line is: deadline + (1 + LATE_MAX + deadline/period) windows + init's lateness, plus 30 s and one window for the windows that init itself held (LATE_MAX is 3 in `services/init/src/watch.rs`). With every window at its cap of 10 s a record of 250 ms and 1000 ms takes 81 s, besides the windows init held; a record with a period of 1 s and a deadline of 30 s has 30 busy windows. On the AWS image the 30 s of silence before the reset are looked at once a window, so the reset can come up to a window later. A service that went silent before the windows init held added up to 30 s is not looked at in those that follow until they do, so there the reset can come up to the rest of those 30 s and one window later. A first miss snapshots the machine for the silence line only while no other service is suspect; the line of the others says `place at the nudge: unknown`.
 
 A silent service whose record is restarted is killed and started again on every image. A record that is never restarted is killed on the test images, which the probes of init rely on (`mute`, `quiet`, `layerd`). On the images that ship, init prints the line once, marks the service silent and goes on waiting: the next heartbeat ends the mark, with the line `init: NAME recovered after N ms`. On the AWS image and its QEMU stand, 30 s of silence in a row end with the line `init: NAME silent for N ms and never restarted: resetting the system` and an orderly stop of the system with a reset.
 
@@ -267,8 +299,8 @@ What differs from QEMU's own emulation:
 - QEMU emulates a device register from the syndrome of the access. An
   access that has none, a load or store pair or one with writeback,
   stops QEMU with `Assertion failed: (isv)` and status 134. Device
-  registers are reached through `arch::mmio` and `rt::mmio`, one `ldr` or
-  `str` each.
+  registers are reached through `arch::mmio` (`ldr` or `str`) and
+  `rt::mmio` (`ldar` or `str`), one instruction each.
 - `ID_AA64PFR0_EL1.GIC` reads 0 though the GICv3 system registers work;
   the kernel takes the GIC's version from the device tree.
 - The processor has no AArch32 at EL0 and holds `SCTLR_EL1.ITD` and

@@ -35,6 +35,10 @@ break-ramfs-bounce-early = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): an unspent pass is never given up when its last
 # handle goes, so the description it holds (and the flock on it) stays for good.
 break-ramfs-pass-leak = []
+# Deliberate break (`cargo xtask ramfs-room break`): the pages that wait for reclamation do not
+# wake the service and its maintenance does not take them, so they come back only to a write that
+# finds too little room.
+break-ramfs-reclaim-wake = []
 # Read-only retained-session observation for the owner-death regression.
 auth-probe = []
 # A bounded receive pause for genuine queued-request signal cancellation.

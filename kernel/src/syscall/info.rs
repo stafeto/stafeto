@@ -392,7 +392,7 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         // Only the console, a process with a device window, moves the
         // ring's `seen` cursor: any other holder of KSTATS looks.
         let advance =
-            a[2] & abi::LOG_PEEK_SEEN != 0 && crate::process::device_windows(caller(thread)) > 0;
+            a[2] & abi::LOG_PEEK_SEEN != 0 && crate::process::has_device_window(caller(thread));
         let (batch, next) = usize::try_from(k)
             .ok()
             .and_then(|k| crate::log::peek_other(thread, k, cursor - 1, advance))

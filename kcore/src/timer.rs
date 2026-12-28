@@ -426,6 +426,9 @@ pub struct Levels<T> {
     /// (the end of a closed gate of LPIs). `nearest` takes it in, so that
     /// the reader that arms the timer pays nothing for it.
     held: u64,
+    /// The end of a window of deferred commands (`set_window`), inverted
+    /// as `nearest` is.
+    window: u64,
 }
 
 /// The value of `Levels::nearest` when no level has a deadline to wait for;
@@ -448,6 +451,7 @@ impl<T: HeapNode> Levels<T> {
             pending: 0,
             nearest: AtomicU64::new(NO_DEADLINE),
             held: NO_DEADLINE,
+            window: NO_DEADLINE,
         }
     }
 
@@ -456,6 +460,7 @@ impl<T: HeapNode> Levels<T> {
         // The greater word is the nearer deadline.
         #[cfg(not(feature = "break-levels-drop-held"))]
         let word = word.max(self.held);
+        let word = word.max(self.window);
         self.nearest.store(word, Ordering::Relaxed);
     }
 
@@ -477,6 +482,19 @@ impl<T: HeapNode> Levels<T> {
     pub fn release(&mut self) {
         self.held = NO_DEADLINE;
         self.renew();
+    }
+
+    /// Holds `end` in the nearest deadline beside the levels' and the held
+    /// one until `expired` finds that it came, or lets it go with `None`: a
+    /// walk of up to 63 levels.
+    pub fn set_window(&mut self, end: Option<u64>) {
+        self.window = end.map_or(NO_DEADLINE, |d| !d);
+        self.renew();
+    }
+
+    /// The end of the window that is held.
+    pub fn window(&self) -> Option<u64> {
+        deadline_of(self.window)
     }
 
     fn heap(&mut self, level: u8) -> &mut Heap<T> {
@@ -618,7 +636,11 @@ impl<T: HeapNode> Levels<T> {
         if held && cfg!(not(feature = "break-levels-keep-held")) {
             self.held = NO_DEADLINE;
         }
-        if due != 0 || held {
+        let window = deadline_of(self.window).is_some_and(|d| d <= now);
+        if window {
+            self.window = NO_DEADLINE;
+        }
+        if due != 0 || held || window {
             self.pending |= due;
             self.set_nearest(nearest);
         }
@@ -1072,6 +1094,17 @@ mod tests {
         l.hold(700);
         l.release();
         assert_eq!(l.nearest(), None);
+        // A window of deferred commands stays beside them in the same way.
+        l.set_window(Some(800));
+        l.hold(900);
+        assert_eq!(l.nearest(), Some(800));
+        assert_eq!(l.expired(799), 0);
+        assert_eq!(l.window(), Some(800));
+        assert_eq!(l.expired(800), 0);
+        assert_eq!((l.window(), l.nearest()), (None, Some(900)));
+        l.set_window(Some(850));
+        l.set_window(None);
+        assert_eq!(l.nearest(), Some(900));
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! `quiet` works 100 us of each 10 ms and its budget never runs out. The
 //! ticker prints a line each second of the clock with what the kernel counts
 //! for each budget (`object_info`), which the probe sets against init's lines.
+//! With the feature `burner-spell` the hog stops at second 80 and the ticker
+//! counts to 170: one long spell of overruns that begins and ends.
 
 use abi::Policy;
 use core::hint::black_box;
@@ -30,7 +32,11 @@ const HOG_BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 const QUIET_BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 const TICK_BUFFER: usize = abi::INIT_MSGBUF as usize + 3 * 4096;
 /// The seconds the first thread counts.
-const SECONDS: u64 = 30;
+const SECONDS: u64 = if cfg!(feature = "burner-spell") {
+    170
+} else {
+    30
+};
 /// The code of a role that could not do its part.
 const FAILED: u64 = 1;
 
@@ -40,7 +46,11 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static HOG_BUDGET: AtomicU64 = AtomicU64::new(0);
 static QUIET_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// The second at which the hog stops.
-const STOP_AT: u64 = 13;
+const STOP_AT: u64 = if cfg!(feature = "burner-spell") {
+    80
+} else {
+    13
+};
 
 pub fn run(mut s: Startup) -> u64 {
     if let Ok(console) = s.take::<rt::handle::Resource>("console") {

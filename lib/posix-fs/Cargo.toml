@@ -40,9 +40,12 @@ abi = { path = "../abi" }
 rt = { path = "../rt" }
 proto-net = { path = "../../proto/net" }
 proto-pipe = { path = "../../proto/pipe" }
+proto-process = { path = "../../proto/process" }
 proto-tty = { path = "../../proto/tty" }
 
 [dev-dependencies]
 rt = { path = "../rt", features = ["host-tests"] }
 # The code of STARTING that `layer.rs` keeps is the service's.
 proto-layer = { path = "../../proto/layer" }
+# The cells of the page of the budgets, the most rows `/proc/budgets` has (`budgets.rs`).
+proto-init = { path = "../../proto/init" }

@@ -1813,7 +1813,9 @@ static void many_threads_and_timers(void) {
     memset(&event, 0, sizeof event);
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = notice_function;
+    /* Each pass of both loops is a step the watchdog sees. */
     for (int i = 0; i < 300; i++) {
+        stage_round = i + 1;
         pthread_t thread;
         int status;
         while ((status = pthread_create(&thread, i % 2 ? &detached : &small, detached_body, NULL)) == EAGAIN)
@@ -1836,6 +1838,7 @@ static void many_threads_and_timers(void) {
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &fast) == 0);
     CHECK(timer_settime(fast, 0, &rapid, NULL) == 0);
     for (int i = 0; i < 100; i++) {
+        stage_round = 300 + i + 1;
         sleep_ms(1);
         int places = relibc_threads_places();
         if (places > peak) peak = places;

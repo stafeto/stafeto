@@ -119,7 +119,7 @@ pub const GEM_IMAGE: &str = "boot-pi5-gem-net.img";
 
 /// The address of the board in `/etc/netd.conf` of that image: a private network of the cable to
 /// the host, whose end is the host's alias 10.77.5.1.
-pub const GEM_NETD_CONF: &[u8] = b"address 10.77.5.2/24\n";
+pub const GEM_NETD_CONF: &[u8] = b"address 10.77.5.2/24\ngateway 10.77.5.1\n";
 
 /// The features of `netd` in an image for the board: it stays off an RP1 while the firmware's
 /// window for the USB controllers is open (stafeto#1731).

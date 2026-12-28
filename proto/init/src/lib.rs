@@ -178,7 +178,8 @@
 //!
 //! SHUTDOWN (number 14, a method added to version 2: an old client never
 //! calls it, and a new client gets UNKNOWN_METHOD from an old init): the
-//! record named `power` asks init to stop the system (`ShutdownAsk`).
+//! record named `power` or the process service asks init to stop the system
+//! (`ShutdownAsk`).
 
 #![cfg_attr(not(test), no_std)]
 
@@ -443,8 +444,8 @@ pub const fn wants_probe(bits: u64) -> bool {
 }
 
 /// The body of SHUTDOWN, 8 bytes: `kind` (SHUTDOWN_OFF or SHUTDOWN_RESET)
-/// and `flags`, zero. Only the record named `power` may ask: any other gets
-/// BAD_STATE; INVALID_ARGS for a `kind` past SHUTDOWN_RESET or a `flags`
+/// and `flags`, zero. Only the record named `power` and the process service
+/// (`posix`, for root's signal to PID 1) may ask: any other gets BAD_STATE; INVALID_ARGS for a `kind` past SHUTDOWN_RESET or a `flags`
 /// that is not zero, BAD_SIZE for a body of another size. Init answers at
 /// once and stops its services in waves, the reverse of their connections
 /// (init::shutdown), then exits with abi::INIT_END_OFF or INIT_END_RESET;

@@ -328,6 +328,14 @@ pub const IDLE_NS: u64 = 20_000_000;
 /// missed. An idle system wakes the driver once a second.
 pub const SAFETY_NS: u64 = 1_000_000_000;
 
+/// How long the notification of a record the safety tick found may still be
+/// on its way, in nanoseconds. The kernel puts the record into the ring first
+/// and posts in a turn of its own on the writer's CPU (kernel/src/log.rs), so
+/// a tick on another CPU can take the record before the post, for as long as
+/// that CPU is late: a virtual CPU that its host stalls is late by tens of
+/// milliseconds and more.
+pub const GRACE_NS: u64 = 2_000_000_000;
+
 /// The period of the reads of the log with the binding of the log's line:
 /// DRAIN_NS while the driver is not `drained`, since it holds text, the
 /// rings hold records, a line waits for its empty batches (console_line::QUIET)
@@ -386,24 +394,59 @@ impl Pace {
     }
 }
 
-/// A tick of the safety timer that found records: the kernel's notification
-/// was missed unless the binding is masked (the kernel posted it, and it is
-/// on its way). The driver says it once and counts the cases.
+/// The check of the kernel's notification. A tick of the safety timer that
+/// finds records while the binding is open is a suspicion. It counts as a
+/// missed notification when GRACE_NS passed, none came and the binding is
+/// still open. The driver says the first case and counts them all.
+///
+/// A post lost after its claim is always found: the arming is gone, so no
+/// later record posts. A writer that did not see the arming stays unseen when
+/// another record posts within GRACE_NS, which this check cannot tell from a
+/// late post; the kernel tests of the log's wake cover the arming. A loss in
+/// the last GRACE_NS and one safety period of a run, or while the driver
+/// stops, is not reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Missed {
     cases: u64,
+    /// The records of the suspicion and the time it is judged at.
+    suspect: Option<(usize, u64)>,
 }
 
 impl Missed {
     pub const fn new() -> Missed {
-        Missed { cases: 0 }
+        Missed {
+            cases: 0,
+            suspect: None,
+        }
     }
 
-    /// A safety tick took `records` records while the binding was `masked`
-    /// (or not: `masked` is None when it could not be read). Gives the
-    /// number to say at the first miss.
-    pub fn tick(&mut self, records: usize, masked: Option<bool>) -> Option<usize> {
-        if records == 0 || masked == Some(true) {
+    /// A safety tick at `now` took `records` records while the binding was
+    /// `masked` (None when it could not be read). A masked binding was posted
+    /// by the kernel. A suspicion that waits keeps its time.
+    pub fn found(&mut self, records: usize, masked: Option<bool>, now: u64) {
+        if records > 0 && masked != Some(true) && self.suspect.is_none() {
+            self.suspect = Some((records, now.saturating_add(GRACE_NS)));
+        }
+    }
+
+    /// The kernel's notification came.
+    pub fn notified(&mut self) {
+        self.suspect = None;
+    }
+
+    /// Whether a suspicion waits whose grace time is over at `now`.
+    pub fn due(&self, now: u64) -> bool {
+        matches!(self.suspect, Some((_, at)) if now >= at)
+    }
+
+    /// Judges a suspicion that is due at `now`, the binding being `masked`.
+    /// Gives the number of records to say at the first miss.
+    pub fn judge(&mut self, masked: Option<bool>, now: u64) -> Option<usize> {
+        if !self.due(now) {
+            return None;
+        }
+        let (records, _) = self.suspect.take()?;
+        if masked == Some(true) {
             return None;
         }
         self.cases += 1;
@@ -972,15 +1015,32 @@ mod tests {
     }
 
     #[test]
-    fn a_safety_tick_that_finds_records_is_said_once_and_counted() {
+    fn a_record_without_a_notification_is_said_once_after_the_grace_time() {
         let mut missed = Missed::new();
-        assert_eq!(missed.tick(0, Some(false)), None);
+        missed.found(0, Some(false), 0);
         // The kernel posted: the notification is on its way.
-        assert_eq!(missed.tick(3, Some(true)), None);
-        assert_eq!(missed.cases(), 0);
-        assert_eq!(missed.tick(3, Some(false)), Some(3));
-        assert_eq!(missed.tick(5, None), None, "said once");
+        missed.found(3, Some(true), 0);
+        assert!(!missed.due(u64::MAX));
+        missed.found(3, Some(false), 10);
+        // A later tick keeps the first suspicion.
+        missed.found(7, Some(false), 20);
+        assert_eq!(missed.judge(Some(false), 10 + GRACE_NS - 1), None);
+        assert_eq!(missed.judge(Some(false), 10 + GRACE_NS), Some(3));
+        missed.found(5, None, 30);
+        assert_eq!(missed.judge(None, 30 + GRACE_NS), None, "said once");
         assert_eq!(missed.cases(), 2);
+    }
+
+    #[test]
+    fn a_notification_that_comes_late_clears_the_suspicion() {
+        let mut missed = Missed::new();
+        missed.found(1, Some(false), 0);
+        missed.notified();
+        assert!(!missed.due(u64::MAX));
+        // Posted and not yet received: the binding is masked.
+        missed.found(1, Some(false), 0);
+        assert_eq!(missed.judge(Some(true), GRACE_NS), None);
+        assert_eq!(missed.cases(), 0);
     }
 
     #[test]

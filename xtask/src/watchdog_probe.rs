@@ -149,7 +149,7 @@ fn off_powers_off(variant: Option<Variant>) -> Result<(), String> {
     // ends the run.
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let again = run
-        .expect_times(qemu::SYSTEM_OFF_LINE, 2, BOOT_TIMEOUT)
+        .expect_times(qemu::OFF_RESETS_LINE, 2, BOOT_TIMEOUT)
         .is_ok();
     let o = if again {
         run.stop()
@@ -276,6 +276,112 @@ fn under_load(features: &[&'static str]) -> Result<(), String> {
     quiet_of_the_watchdog(&outcome.lines)?;
     driven?;
     println!("watchdog: the feed comes under a thread that takes the CPU for 15 s");
+    Ok(())
+}
+
+/// The line of init when it withholds the feed over a stuck worker (services/init/src/serve.rs).
+const NOT_FED: &str = "the watchdog is not fed";
+/// The failure of a worker blocked for ever with no reset.
+const NO_FIRING_OVER_WORKER: &str = "the line of the watch over the worker";
+/// The end of the probe's job (services/init/src/feed_probe.rs): 30 s after its start.
+const JOB_ENDS: &str = "init: the probe's job ends";
+
+/// A worker blocked in a call for ever: init withholds the feed, and the machine starts again.
+fn hung_worker(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line("the first banner", qemu::is_banner, WITHIN)?;
+        run.expect_line(NO_FIRING_OVER_WORKER, |l| l.contains(NOT_FED), WITHIN)?;
+        run.expect_line("a firing", |l| l.contains(FIRED), WITHIN)?;
+        run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    run.stop();
+    driven?;
+    println!("watchdog: a worker blocked for ever ends in a reset");
+    Ok(())
+}
+
+/// The controls of the watch over the worker: a long job that waits and runs, and a worker kept
+/// off the CPU, on one CPU. The feed goes on and the job ends.
+fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-worker.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-smp", "1"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        // A starved control that starved nobody would pass as well.
+        if features.contains(&"wdog-starve-worker") {
+            run.expect_line(
+                "the load over the worker",
+                |l| l.contains("init: the load over the worker begins"),
+                WITHIN,
+            )?;
+        }
+        run.expect_line("the end of the job", |l| l.contains(JOB_ENDS), WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    quiet_of_the_watchdog(&outcome.lines)?;
+    driven?;
+    println!("watchdog: no reset over a worker that goes on ({features:?})");
+    Ok(())
+}
+
+/// The line of init when it ends a stop without its stuck worker.
+const STOPS_WITHOUT: &str = "the stop ends without it";
+
+/// The stop ends here with the console driver alive: the kernel takes the port back while the driver
+/// may be in the middle of a line, and its last line then stands behind the cut one.
+fn part_the_last_line(lines: &mut Vec<String>) {
+    if let Some(last) = lines.last_mut()
+        && last != qemu::SYSTEM_OFF_LINE
+        && let Some(cut) = last.strip_suffix(qemu::SYSTEM_OFF_LINE)
+    {
+        *last = cut.to_owned();
+        lines.push(qemu::SYSTEM_OFF_LINE.to_owned());
+    }
+}
+
+/// A stop of the system with a worker blocked for ever: init feeds while it stops, and after the
+/// time of the whole stop it powers off as it was asked.
+fn stop_over_hung_worker(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&POWER_BUTTON_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-stop-worker.img", programs, TEST_PROFILE)?;
+    let scratch = gpu_probe::Scratch::new()?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-display", "none", "-serial", "stdio", "-monitor"]);
+    cmd.arg(format!(
+        "unix:{},server=on,wait=off",
+        scratch.socket().display()
+    ));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        let mut monitor = monitor::Monitor::connect(&scratch.socket(), Duration::from_secs(20))?;
+        run.expect_line(NO_FIRING_OVER_WORKER, |l| l.contains(NOT_FED), WITHIN)?;
+        monitor.command("system_powerdown", Duration::from_secs(10))?;
+        Ok::<(), String>(())
+    })();
+    let mut outcome = run.exit_within(WITHIN);
+    quiet_of_the_watchdog(&outcome.lines)?;
+    part_the_last_line(&mut outcome.lines);
+    qemu::expect_system_off(&outcome)?;
+    driven?;
+    if !outcome.lines.iter().any(|l| l.contains(STOPS_WITHOUT)) {
+        return Err("the stop ended without the line over the stuck worker".into());
+    }
+    println!("watchdog: a stop with a stuck worker powers off as asked");
     Ok(())
 }
 
@@ -462,6 +568,10 @@ pub fn probes() -> Result<(), String> {
     under_load(&["wdog-load"])?;
     long_stop(&["wdog-hold-stop", "watchdog"])?;
     hung_loop(&["wdog-hang-loop"])?;
+    hung_worker(&["wdog-hang-worker"])?;
+    worker_goes_on(&["wdog-slow-worker"])?;
+    worker_goes_on(&["wdog-starve-worker"])?;
+    stop_over_hung_worker(&["wdog-hang-worker"])?;
     feed_stops(&["wdog-no-feed", "wdog-short"], false)?;
     feed_stops(&["wdog-no-feed", "wdog-short"], true)?;
     refused_table(&["watchdog"])?;
@@ -524,6 +634,16 @@ pub fn init_breaks() -> Result<(), String> {
         hung_loop(&["wdog-hang-loop", "break-wdog-feed-thread"]),
     )?;
     caught_by(
+        "break-wdog-hung-worker",
+        &[NO_FIRING_OVER_WORKER],
+        hung_worker(&["break-wdog-hung-worker"]),
+    )?;
+    caught_by(
+        "break-wdog-stop-withhold",
+        &[FIRED_OVER_HEALTHY],
+        stop_over_hung_worker(&["break-wdog-stop-withhold"]),
+    )?;
+    caught_by(
         "break-wdog-arm-first",
         &["a refused table boots again"],
         refused_table(&["break-wdog-arm-first"]),
@@ -546,8 +666,11 @@ pub fn init_breaks() -> Result<(), String> {
             "break-wdog-no-retry",
             "a_call_that_stored_nothing_is_made_again",
         ),
+        ("break-wdog-worker-ran", "a_worker_that_runs_is_not_stuck"),
+        ("break-wdog-worker-state", "a_starved_worker_is_not_stuck"),
+        ("break-wdog-worker-count", "two_jobs_are_not_taken_for_one"),
     ] {
-        let (package, filter) = if feature == "break-wdog-no-retry" {
+        let (package, filter) = if feature.starts_with("break-wdog-") {
             ("init", "feed")
         } else {
             ("kcore", "watchdog")
@@ -624,6 +747,23 @@ pub fn kernel_breaks() -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_line_the_end_cut_is_parted_from_the_last_line() {
+        let off = qemu::SYSTEM_OFF_LINE;
+        let parted = |last: &str| {
+            let mut lines = vec!["init: stopped".to_owned(), last.to_owned()];
+            part_the_last_line(&mut lines);
+            lines
+        };
+        let cut = format!("init: uart did not stop within t{off}");
+        assert_eq!(
+            parted(&cut),
+            ["init: stopped", "init: uart did not stop within t", off]
+        );
+        assert_eq!(parted(off), ["init: stopped", off]);
+        assert_eq!(parted("init: more"), ["init: stopped", "init: more"]);
+    }
+
     /// The sources of init, each with its name, in the order of their names.
     fn init_sources() -> Vec<(String, String)> {
         let root = workspace_root().expect("the workspace");
@@ -692,7 +832,12 @@ mod tests {
         assert_eq!(
             found,
             [
-                // The probes of the feed: their own thread, and the hang they plant.
+                // The probes of the worker's watch, on the worker's thread: the job's sleep and
+                // its wait for ever.
+                "feed_probe.rs: sys::receive(&channel).expect(\"the probe's channel\");",
+                "feed_probe.rs: let _ = sys::receive(&channel);",
+                // The probes of the feed: their own threads, and the hang they plant.
+                "feed_probe.rs: let _ = sys::receive(&channel);",
                 "feed_probe.rs: let _ = sys::receive(&channel);",
                 "main.rs: let _ = sys::receive(&channel);",
                 "serve.rs: let _ = sys::receive(&hole);",

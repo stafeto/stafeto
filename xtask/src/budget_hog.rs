@@ -731,6 +731,31 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a level asked by another CPU left to land over a newer one",
         ),
         (
+            Variant::BoostRepeatTest,
+            "a_boost_of_another_cpu_is_asked_once_for_each_rise",
+            "a boost posted again for a level already asked",
+        ),
+        (
+            Variant::CmdNoDeferTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "an ordinary command served under a thread at the services levels",
+        ),
+        (
+            Variant::CmdStaysParkedTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "a CPU that stays marked as deferring its commands",
+        ),
+        (
+            Variant::CmdNoDueTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "deferred commands with no deadline",
+        ),
+        (
+            Variant::BoostKeepReviewTest,
+            "a_boost_of_another_cpu_is_asked_once_for_each_rise",
+            "a level a replenishment took and no boost asked again",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
@@ -814,7 +839,10 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
         // The cycle of the lift and the interrupts of another CPU need a second CPU.
         let cpus = if matches!(
             variant,
-            Variant::LiftNoRiseTest | Variant::RingEveryRequestTest
+            Variant::LiftNoRiseTest
+                | Variant::RingEveryRequestTest
+                | Variant::BoostRepeatTest
+                | Variant::BoostKeepReviewTest
         ) {
             2
         } else {

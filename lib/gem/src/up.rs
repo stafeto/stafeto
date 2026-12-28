@@ -347,9 +347,17 @@ impl Up {
         Ok(())
     }
 
+    /// Turns receiving off behind the driver's back, until the next restart: the probe of a
+    /// receiver that stopped (`probe-gem-faults` of netd).
+    pub fn stop_receiving(&mut self, bus: &mut impl Bus) {
+        self.netctl &= !NETCTL_RXEN;
+        bus.write(NETCTL, self.netctl);
+    }
+
     /// The causes of the interrupt, cleared by writing them back. The read comes first in the
     /// handling: its answer does not pass the descriptor writes the controller posted before
-    /// (the ordering of PCIe). 0 is a spurious interrupt.
+    /// (the ordering of PCIe). `Bus::read` is a load with acquire semantics, which also keeps the
+    /// later reads of the rings behind this one. 0 is a spurious interrupt.
     pub fn take_interrupts(&self, bus: &mut impl Bus) -> u32 {
         let causes = bus.read(ISR);
         if causes != 0 {

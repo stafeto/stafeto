@@ -48,10 +48,13 @@ takes about 4096 pages per thread, which the quota of a command does not
 cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
 Linux startup objects.
 
-Programs for a Cortex-A53 need care: the prebuilt Rust `std` holds instruction
-pairs of the erratum 835769, which can give a wrong 64-bit multiply-accumulate
-on that core. The C programs above hold none. The machines stafeto runs on
-(Graviton, Raspberry Pi 5, Apple silicon) have other cores.
+Rust programs for a Cortex-A53 need care. The prebuilt Rust `std` holds
+instruction pairs of the erratum 835769, which can give a wrong 64-bit
+multiply-accumulate on that core, and the kit asks no fix of them for your own
+crates either: stable Rust has no supported flag for it
+(rust-lang/rust#162235). The C programs above hold none. The link of every
+program, Rust included, applies the fix of the erratum 843419. The machines
+stafeto runs on (Graviton, Raspberry Pi 5, Apple silicon) have other cores.
 
 For a guest with SSH enabled, set `GUEST` to its login and address. The files go
 to `/tmp`: on the AWS image a program does not run from the home directory or

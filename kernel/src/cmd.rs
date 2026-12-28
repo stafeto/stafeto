@@ -6,8 +6,9 @@
 //! only that CPU changes it. Another CPU that needs a change posts a command
 //! for the thread: a flag in the thread (`WAKE`, `START`, `UNPARK`, `LEVEL`,
 //! `BOOST`, `EXIT`), the arguments in the thread's own words, and the thread
-//! in the queue of commands to the CPU of the thread, then an SGI. Each CPU
-//! has one queue: every other CPU writes it and only its owner reads it. A
+//! in a queue of commands to the CPU of the thread, then an SGI. Each CPU
+//! has two, urgent and ordinary, by the ceiling of the thread's process
+//! (kcore::cmdgate): every other CPU writes them, their owner reads them. A
 //! writer takes a place and fills it, the reader takes the places in the
 //! order they were taken and stops at a place not yet filled, so no sender
 //! comes before another by its number. No writer and no reader waits: a
@@ -23,8 +24,9 @@
 //! of the loop of the way out of the kernel (`flush`), after the copy of a
 //! message that a woken thread reads (thread::flush_copy), and after the
 //! section under OBJ ended: the thread goes into the queue and the SGI is no
-//! part of its hold. The owner takes the commands where it handles the SGI
-//! (`drain`), on an empty kernel stack, and serves each thread's flags in a
+//! part of its hold. The owner takes the urgent commands where it handles the
+//! SGI (`drain`) and the ordinary ones on the way out before it chooses a
+//! thread (`ordinary_turn`), on an empty kernel stack, and serves each thread's flags in a
 //! fixed order, as many of them in one section as the units of DRAIN_BATCH hold; a thread that
 //! ended meanwhile is skipped, and a woken thread waits for the copy of its
 //! message first (`drain`).
@@ -35,7 +37,8 @@ use crate::channel::Wait;
 use crate::local::local;
 use crate::thread::{self, THREADS, Thread};
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use kcore::cmdgate::URGENT_CEILING;
 use kcore::gic::SGI_CMD;
 use kcore::sched::{pack_boost, pack_exit, unpack_boost, unpack_exit};
 
@@ -62,6 +65,13 @@ static ASKED: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
 const LEVEL_SHIFT: u32 = 0;
 const BOOST_SHIFT: u32 = 16;
 const EXIT_SHIFT: u32 = 32;
+/// The highest level a command BOOST has asked for the thread, which counts
+/// while the thread is marked (`thread::is_boosted`). The level written here
+/// is either the thread's already or stands in a command not yet served, so
+/// every place that takes a level a boost gave calls `forget_boost`:
+/// `unboost` in `receive` and in `reply_on`, the review of `review_level` and
+/// the ask `serve_level` drops.
+const RAISED_SHIFT: u32 = 48;
 const WORD: u64 = 0xffff;
 
 fn asked<'a>(t: NonNull<Thread>) -> &'a AtomicU64 {
@@ -98,6 +108,36 @@ pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
     };
     if old == 0 || stands < level.min(ceiling) {
         put(t, BOOST_SHIFT, ask);
+    }
+}
+
+/// Whether a boost of `t`, a thread of another CPU, to `level` raises what
+/// its CPU was asked for and still holds or will serve, which it then
+/// records.
+pub fn raises_asked(t: NonNull<Thread>, level: u8) -> bool {
+    // The breaks: every ask is posted, however many came before it. A lift
+    // that goes on with no rise (`break-lift-no-rise`) goes round a cycle of
+    // two CPUs only when this record does not stop it either.
+    let every = cfg!(any(
+        feature = "break-boost-repeat",
+        feature = "break-lift-no-rise"
+    ));
+    if thread::is_boosted(t) && u16::from(level) <= peek(t, RAISED_SHIFT) && !every {
+        return false;
+    }
+    put(t, RAISED_SHIFT, level.into());
+    thread::set_boosted(t, true);
+    true
+}
+
+/// The next boost of `t` is posted whatever its level (`RAISED_SHIFT`), under
+/// OBJ. One load for a thread with nothing recorded, on the way of `receive`
+/// and of a reply.
+#[inline(always)]
+pub fn forget_boost(t: NonNull<Thread>) {
+    crate::obj::assert_held();
+    if thread::is_boosted(t) {
+        thread::set_boosted(t, false);
     }
 }
 
@@ -252,8 +292,22 @@ impl Queue {
     }
 }
 
+/// The two queues to a CPU, by the ceiling of the process of the thread,
+/// which never changes, so that a thread stands in one of them for life and
+/// its commands keep their order: the urgent queue is served where the SGI is
+/// handled, the ordinary one as work below the services' levels
+/// (`ordinary_turn`).
+pub const URGENT: usize = 0;
+const ORDINARY: usize = 1;
+
 /// The queues of commands, by the CPU that reads them.
-static QUEUES: [Queue; MAX_CPUS] = [const { Queue::new() }; MAX_CPUS];
+static QUEUES: [[Queue; 2]; MAX_CPUS] = [const { [const { Queue::new() }; 2] }; MAX_CPUS];
+
+/// Set by a CPU from the ring that brought ordinary work (`drain`) until a
+/// turn of its way out finds none left (`ordinary_turn`): a sender of such
+/// commands only sends no SGI meanwhile, so each CPU sends one at most for
+/// each time the mark comes down.
+static PARKED: [Line; MAX_CPUS] = [const { Line(AtomicU32::new(0)) }; MAX_CPUS];
 
 /// Commands a section posts, until `flush`: the most that one call, one
 /// portion of cleanup or one interrupt makes (the stage Threads takes up to
@@ -273,6 +327,10 @@ impl Outbox {
         }
     }
 }
+
+/// The outbox item of a CPU that a dying timer waits for, which is ordinary
+/// work.
+const REAP: u8 = 64;
 
 /// The outbox item of a thread that goes into the queue to its CPU, with the
 /// flag that found it in none.
@@ -307,11 +365,17 @@ pub fn post(t: NonNull<Thread>, flag: u8) {
 }
 
 /// Asks CPU `to` to enter the kernel, with no command: a thread of it at
-/// EL0 is to see what changed in its state (`pending` of an upcall), or a
-/// dying timer waits for it (timer::reap).
+/// EL0 is to see what changed in its state (`pending` of an upcall).
 pub fn kick(to: usize) {
     debug_assert!(to != cpu::this().index());
     add(to, 0);
+}
+
+/// `kick` for a dying timer (timer::reap): no SGI while the CPU is marked as
+/// deferring its ordinary work.
+pub fn kick_reap(to: usize) {
+    debug_assert!(to != cpu::this().index());
+    add(to, REAP);
 }
 
 /// Puts an item in the outbox: a thread with its flags, or a CPU with 0.
@@ -345,12 +409,18 @@ pub fn flush() {
         .deferred
         .fetch_and(!crate::local::OUTBOX, Ordering::Relaxed);
     let mut mask = 0u32;
+    // The CPUs that only ordinary work was posted to.
+    let mut ordinary = 0u32;
     {
         let mut o = local().outbox.lock();
         for i in 0..o.n {
             let (what, flag) = o.items[i];
             if flag == 0 {
                 mask |= 1 << what;
+                continue;
+            }
+            if flag == REAP {
+                ordinary |= 1 << what;
                 continue;
             }
             debug_assert!(flag & PUSH != 0);
@@ -361,14 +431,60 @@ pub fn flush() {
             #[cfg(feature = "window-probe")]
             crate::window::open(t, flag & !PUSH);
             let to = thread::cpu_of(t);
-            QUEUES[to].push(t.as_ptr() as usize);
-            mask |= 1 << to;
+            // SAFETY: the same reference keeps the thread.
+            let process = unsafe { t.as_ref() }.process();
+            // SAFETY: a thread holds its process, whose ceiling never changes.
+            let ceiling = unsafe { process.as_ref() }.ceiling();
+            if ceiling >= URGENT_CEILING {
+                QUEUES[to][URGENT].push(t.as_ptr() as usize);
+                mask |= 1 << to;
+            } else {
+                QUEUES[to][ORDINARY].push(t.as_ptr() as usize);
+                ordinary |= 1 << to;
+            }
         }
         o.n = 0;
+    }
+    ordinary &= !mask;
+    if ordinary != 0 {
+        // Pairs with the fence of `ordinary_turn`: either the owner that stops
+        // deferring sees the command, or this CPU sees that it stopped.
+        fence(Ordering::SeqCst);
+        for to in kcore::cpus::bits(ordinary) {
+            let parked = PARKED[to].0.load(Ordering::Relaxed) != 0;
+            if !parked {
+                mask |= 1 << to;
+            }
+        }
     }
     for to in kcore::cpus::bits(mask) {
         crate::idle::ring(to);
     }
+}
+
+/// Sets or takes down the mark of CPU `to` (kernel tests of the senders).
+#[cfg(feature = "ktest")]
+pub fn pretend_parked(to: usize, parked: bool) {
+    PARKED[to].0.store(u32::from(parked), Ordering::Relaxed);
+}
+
+/// Takes the commands out of the queues to CPU `to`, serving none (kernel
+/// tests: a CPU the machine has not).
+#[cfg(feature = "ktest")]
+pub fn take_queued(to: usize) {
+    for queue in &QUEUES[to] {
+        while let Some(value) = queue.pop() {
+            // SAFETY: the test holds the threads it posted to.
+            let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+            thread_cmds(t).store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Whether this CPU is marked as deferring its ordinary commands.
+#[cfg(feature = "ktest")]
+pub fn is_parked() -> bool {
+    PARKED[cpu::this().index()].0.load(Ordering::Relaxed) != 0
 }
 
 /// The command flags of `t` (object_info THREAD_PLACE), read in the section that reads its state.
@@ -381,7 +497,10 @@ pub fn flags_of(t: NonNull<Thread>) -> u8 {
 /// the writers' tail and the reader's head, each read once (object_info
 /// THREAD_PLACE).
 pub fn queued_to(to: usize) -> u64 {
-    let q = &QUEUES[to];
+    QUEUES[to].iter().map(queued).sum()
+}
+
+fn queued(q: &Queue) -> u64 {
     // A count of the moment. Acquire on `head`: the tail read after it is at
     // least the head, so the difference never goes below zero. Relaxed on
     // `tail`: nothing else is read after it.
@@ -396,7 +515,7 @@ pub fn queued_to(to: usize) -> u64 {
 #[cfg(feature = "ktest")]
 pub fn reader_order() -> Result<(), &'static str> {
     let me = cpu::this().index();
-    let queue = &QUEUES[me];
+    let queue = &QUEUES[me][URGENT];
     // Values that stand for threads: nothing but this function reads them.
     let first = queue.claim();
     queue.push(2);
@@ -506,20 +625,83 @@ unsafe fn units(t: NonNull<Thread>, flags: u8) -> usize {
     (wake + level).clamp(1, DRAIN_BATCH)
 }
 
-/// The owner's, where it handles the SGI: serves the queue to this CPU,
-/// oldest first, for one section (`serve_section`), after the copies of the
-/// messages of the woken threads at its head. What is left waits for the SGI
-/// this CPU sends itself, which the next poll for an interrupt takes. On the
+/// The owner's, where it handles the SGI: serves the urgent queue to this
+/// CPU, oldest first, for one section (`serve_section`), after the copies of
+/// the messages of the woken threads at its head. What is left waits for the
+/// SGI this CPU sends itself, which the next poll for an interrupt takes. The
+/// ordinary queue waits for the turn of the way out (`ordinary_turn`). On the
 /// empty kernel stack, no lock held.
 pub fn drain() {
     local().place.drains(crate::arch::timer::now_unordered());
     let me = cpu::this().index();
-    let queue = &QUEUES[me];
-    if queue.is_empty() && !crate::timer::reaps_waiting() {
+    if !QUEUES[me][ORDINARY].is_empty() || crate::timer::reaps_waiting() {
+        // The turn of this way out looks at the work (`ordinary_turn`), so
+        // the senders need send nothing more until it is done.
+        local().ordinary.store(true, Ordering::Relaxed);
+        PARKED[me].0.store(1, Ordering::Relaxed);
+    }
+    if QUEUES[me][URGENT].is_empty() {
         return;
     }
-    // A woken thread reads its message: the copy of the CPU that woke it
-    // comes after the flag, takes the time of 960 bytes and needs no OBJ.
+    wait_copies(&QUEUES[me][URGENT]);
+    if serve_section(URGENT) {
+        gic::send_sgi(me, SGI_CMD);
+    }
+}
+
+/// The turn of the ordinary commands and the dying timers before the way out
+/// chooses a thread (sched::exit_loop): one section of them when
+/// sched::command_turn says so, true then. Otherwise they wait for the next
+/// turn, and the CPU stays marked, so that their senders spare the SGI: the
+/// gate's deadline brings this CPU back. The mark comes down when a turn
+/// finds nothing left.
+#[inline(never)]
+pub fn ordinary_turn() -> bool {
+    let me = cpu::this().index();
+    let queue = &QUEUES[me][ORDINARY];
+    let pending = || !queue.is_empty() || crate::timer::reaps_waiting();
+    let waits = pending();
+    let parked = PARKED[me].0.load(Ordering::Relaxed) != 0;
+    if !waits && !parked {
+        // New work comes with a ring, which `drain` sees.
+        local().ordinary.store(false, Ordering::Relaxed);
+        return false;
+    }
+    if crate::sched::command_turn(waits, crate::cleanup::top_for_decide()) {
+        wait_copies(queue);
+        serve_section(ORDINARY);
+        return true;
+    }
+    if waits {
+        PARKED[me].0.store(1, Ordering::Relaxed);
+        return false;
+    }
+    unpark(me);
+    // A command posted while the mark stood: serve it at the next turn.
+    pending()
+}
+
+/// Whether `ordinary_turn` has anything to look at: ordinary work that a
+/// ring brought, or a mark to take down. The owner's word alone, so that a
+/// turn of the way out with neither costs a load.
+#[inline(always)]
+pub fn ordinary_hinted() -> bool {
+    local().ordinary.load(Ordering::Relaxed)
+}
+
+fn unpark(me: usize) {
+    if cfg!(feature = "break-cmd-stays-parked") {
+        return;
+    }
+    PARKED[me].0.store(0, Ordering::Relaxed);
+    // Pairs with the fence of `flush`.
+    fence(Ordering::SeqCst);
+}
+
+/// A woken thread reads its message: the copy of the CPU that woke it comes
+/// after the flag, takes the time of 960 bytes and needs no OBJ.
+#[inline(always)]
+fn wait_copies(queue: &Queue) {
     for i in 0..DRAIN_BATCH {
         let Some(value) = queue.peek(i) else { break };
         // SAFETY: a thread of the queue is alive: the kernel's reference
@@ -532,19 +714,17 @@ pub fn drain() {
         #[cfg(feature = "window-probe")]
         crate::window::taken(t, flags);
     }
-    if serve_section() {
-        gic::send_sgi(me, SGI_CMD);
-    }
 }
 
-/// The section of `drain`: takes threads from the head of the queue to this
+/// The section of a drain: takes threads from the head of a queue to this
 /// CPU while their weights fit DRAIN_BATCH units (the first whatever it
-/// weighs), serves the flags of each, and reaps timers with the units left. A
-/// woken thread whose message is not yet copied ends the section and stays at
-/// the head. True when threads or timers are left and the CPU rings itself.
+/// weighs), serves the flags of each, and, on the ordinary queue, reaps
+/// timers with the units left. A woken thread whose message is not yet copied
+/// ends the section and stays at the head. True when threads or timers are
+/// left.
 #[inline(never)]
-pub fn serve_section() -> bool {
-    let queue = &QUEUES[cpu::this().index()];
+pub fn serve_section(class: usize) -> bool {
+    let queue = &QUEUES[cpu::this().index()][class];
     let timers_left = {
         crate::obj::serving(crate::obj::ENTRY_DRAIN);
         let _section = crate::obj::lock();
@@ -571,7 +751,7 @@ pub fn serve_section() -> bool {
             let flags = thread_cmds(t).swap(0, Ordering::AcqRel);
             serve(t, flags);
         }
-        crate::timer::reap(left)
+        class == ORDINARY && crate::timer::reap(left)
     };
     // The break: the CPU rings itself only for timers, and the threads left
     // wait for the next ring of another CPU. A position that is taken and not

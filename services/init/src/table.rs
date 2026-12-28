@@ -21,7 +21,8 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 17 + cfg!(feature = "aws-otel") as usize;
+pub const MAX_RECORDS: usize =
+    17 + cfg!(feature = "aws-otel") as usize + cfg!(any(test, feature = "table-aws-qemu")) as usize;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -712,6 +713,17 @@ pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// they may use).
 pub const ALL_CPUS: u64 = u64::MAX;
 
+/// The least mode of the system a record starts in (`safe.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Safety {
+    /// The normal mode alone.
+    No,
+    /// The safe mode as well.
+    Network,
+    /// Every mode, the console alone among them.
+    Console,
+}
+
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -818,6 +830,8 @@ pub struct Record {
     /// formed one (`ssh_key`): init appends `ssh-ed25519 AAAA...` and a zero byte to the
     /// arguments of each instance, one more argument of a POSIX program.
     pub ssh_key: bool,
+    /// The modes of the system the record starts in (`safe.rs`).
+    pub safe: Safety,
 }
 
 impl Record {
@@ -918,6 +932,7 @@ impl Record {
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
@@ -1495,12 +1510,17 @@ fn check_free(table: &[Record]) -> Result<(), TableError<'static>> {
     Ok(())
 }
 
-/// The record named POWER_SERVICE, if the table has one, is a service that does not connect
-/// to the process service.
+/// The records that may stop the system, those named POWER_SERVICE and PROCESS_SERVICE, are
+/// services that do not connect to the process service.
 fn check_power(table: &[Record]) -> Result<(), TableError<'static>> {
-    match table.iter().find(|r| r.name == POWER_SERVICE) {
-        Some(r) if r.is_client() || r.is_posix() => Err(TableError::Power { record: r.name }),
-        _ => Ok(()),
+    let stops = |r: &&Record| [POWER_SERVICE, PROCESS_SERVICE].contains(&r.name);
+    match table
+        .iter()
+        .filter(stops)
+        .find(|r| r.is_client() || r.is_posix())
+    {
+        Some(r) => Err(TableError::Power { record: r.name }),
+        None => Ok(()),
     }
 }
 
@@ -1907,7 +1927,7 @@ pub mod fstack;
 pub mod gles;
 pub mod gpu;
 pub mod input;
-#[cfg(any(feature = "table-budget-journal", test))]
+#[cfg(any(feature = "table-budget-journal", feature = "budgets-burner", test))]
 pub mod journal;
 pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
@@ -1924,6 +1944,7 @@ pub mod ramfs;
 pub mod shutdown;
 pub mod test;
 pub mod vz;
+pub mod watch_slow;
 pub mod wayland;
 pub mod wfc;
 pub mod wfd;
@@ -1933,6 +1954,7 @@ pub mod window;
 const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
+    + cfg!(feature = "table-watch-slow") as usize
     + cfg!(feature = "table-cycle") as usize
     + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
@@ -2095,6 +2117,7 @@ const _: () = assert!(
     feature = "table-test",
     feature = "table-never-policy",
     feature = "table-late-connect",
+    feature = "table-watch-slow",
     feature = "table-cycle",
     feature = "table-ceiling",
     feature = "table-budget-journal",
@@ -2331,8 +2354,14 @@ pub const TABLE: &[Record] = &{
     }
     table
 };
-#[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]
+#[cfg(all(
+    feature = "table-busybox-dialog",
+    not(feature = "busybox-tests"),
+    not(feature = "budgets-burner")
+))]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_TABLE;
+#[cfg(all(feature = "table-busybox-dialog", feature = "budgets-burner"))]
+pub const TABLE: &[Record] = ramfs::BUDGETS_PROC_TABLE;
 #[cfg(feature = "table-busybox-dialog-data")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_DATA_TABLE;
 #[cfg(feature = "table-doom")]
@@ -2396,6 +2425,8 @@ pub const TABLE: &[Record] = vz::RTBENCH_POSIX_TABLE;
 pub const TABLE: &[Record] = test::TABLE;
 #[cfg(feature = "table-late-connect")]
 pub const TABLE: &[Record] = late::TABLE;
+#[cfg(feature = "table-watch-slow")]
+pub const TABLE: &[Record] = watch_slow::TABLE;
 #[cfg(feature = "table-never-policy")]
 pub const TABLE: &[Record] = never::TABLE;
 #[cfg(feature = "table-cycle")]
@@ -2478,12 +2509,16 @@ pub const TABLE: &[Record] = net::NET_TWO_TABLE;
 pub const TABLE: &[Record] = vz::PCI_WALK_TABLE;
 #[cfg(feature = "table-pci-walk-qemu")]
 pub const TABLE: &[Record] = pkg::PCI_WALK_QEMU_TABLE;
-#[cfg(feature = "table-blk-probe")]
+#[cfg(all(feature = "table-blk-probe", not(feature = "sd-disk")))]
 pub const TABLE: &[Record] = pkg::BLK_PROBE_TABLE;
+#[cfg(all(feature = "table-blk-probe", feature = "sd-disk"))]
+pub const TABLE: &[Record] = pkg::BLK_PROBE_SD_TABLE;
 #[cfg(feature = "table-blk-probe-nvme")]
 pub const TABLE: &[Record] = pkg::BLK_PROBE_NVME_TABLE;
-#[cfg(feature = "table-data-probe")]
+#[cfg(all(feature = "table-data-probe", not(feature = "sd-disk")))]
 pub const TABLE: &[Record] = pkg::DATA_PROBE_TABLE;
+#[cfg(all(feature = "table-data-probe", feature = "sd-disk"))]
+pub const TABLE: &[Record] = pkg::DATA_PROBE_SD_TABLE;
 #[cfg(feature = "table-datakey-probe")]
 pub const TABLE: &[Record] = pkg::DATAKEY_PROBE_TABLE;
 #[cfg(feature = "table-store-probe")]
@@ -2646,6 +2681,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     vz::PCI_WALK_TABLE,
     pkg::PCI_WALK_QEMU_TABLE,
     pkg::BLK_PROBE_TABLE,
+    pkg::BLK_PROBE_SD_TABLE,
     vz::POSIX_ABI_TABLE,
     vz::POSIX_NATIVE_TABLE,
     vz::BUSYBOX_DIALOG_TABLE,
@@ -2657,6 +2693,8 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::TABLE,
     ramfs::BUSYBOX_TABLE,
     ramfs::BUSYBOX_DIALOG_TABLE,
+    #[cfg(any(feature = "budgets-burner", test))]
+    ramfs::BUDGETS_PROC_TABLE,
     ramfs::POSIX_TTY_TABLE,
     ramfs::POSIX_DIALOG_TABLE,
     ramfs::POSIX_FILES_TABLE,
@@ -3105,6 +3143,7 @@ mod tests {
             budgets: &[],
             free: 0,
             broken_after: None,
+            safe: crate::table::Safety::No,
             follows_exit: None,
             calls_at: 0,
             mac_alias: None,
@@ -3144,6 +3183,35 @@ mod tests {
     };
 
     /// The layer session goes to one named client that connects to the RAM service.
+    /// The two records that may stop the system are services of their own: one that connects
+    /// to the process service would be a process under either name.
+    #[test]
+    fn a_record_that_may_stop_the_system_is_no_posix_process() {
+        const POSIX: &[&str] = &[PROCESS_SERVICE];
+        let power = Record {
+            connects: POSIX,
+            ..service(POWER_SERVICE, 30, 30)
+        };
+        assert!(matches!(
+            check_power(&[power]),
+            Err(TableError::Power {
+                record: POWER_SERVICE
+            })
+        ));
+        let process = client(PROCESS_SERVICE, 30, 30, &[]);
+        assert!(matches!(
+            check_power(&[process]),
+            Err(TableError::Power {
+                record: PROCESS_SERVICE
+            })
+        ));
+        let fine = [
+            service(POWER_SERVICE, 30, 30),
+            service(PROCESS_SERVICE, 30, 30),
+        ];
+        assert!(check_power(&fine).is_ok());
+    }
+
     #[test]
     fn layer_clients_are_one_non_posix_client_of_the_ram_service() {
         let ram = service("ramfs", 40, 40);
@@ -3562,11 +3630,14 @@ mod tests {
         assert!(check(&[service("sixteen-bytes!!!", 40, 40)]).is_ok());
         let names = [
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
-            "r",
+            "r", "s", "t",
         ];
         let many = names.map(|n| service(n, 40, 40));
         assert!(check(&many[..MAX_RECORDS]).is_ok());
-        assert_eq!(refused(&many), "18 records, at most 17");
+        assert_eq!(
+            refused(&many[..=MAX_RECORDS]),
+            format!("{} records, at most {MAX_RECORDS}", MAX_RECORDS + 1)
+        );
     }
 
     #[test]

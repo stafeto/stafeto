@@ -43,6 +43,7 @@ fn main() {
         ("libpwdgrp/lib.a", "busybox_libpwdgrp"),
         ("console-tools/lib.a", "busybox_console_tools"),
         ("loginutils/lib.a", "busybox_loginutils"),
+        ("init/lib.a", "busybox_init"),
     ] {
         let path = root.join(archive);
         assert!(

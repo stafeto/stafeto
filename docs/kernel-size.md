@@ -56,6 +56,8 @@ Each other CPU that starts takes 128 KiB of frames for its stack, 3,968 KiB with
 
 The limit of 32 CPUs (#1284, 2026-12-25) took `.bss` of the shipping kernel from 233,568 B to 743,008 B, which every machine pays, one CPU included; `stafeto.img` stayed at 258,072 B.
 
+The second queue of commands for each CPU (#936, 2026-12-28) doubled the queues to 540,672 B and took `.bss` from 743,008 B to 1,021,520 B on every machine. The image is 270,360 B, 4 KiB more than before.
+
 ## Statics that are not all zero
 
 `objcopy -O binary` stores `.data` in the flat image and leaves `.bss` out. A static whose initializer has one non-zero word moves from `.bss` to `.data` and adds its whole size to the image of every boot and AWS image. In 057beb0a the per-CPU array `CPUS` (94,208 bytes) did so through the idle mark `u64::MAX` of `Scheduler::gap`, and the image grew by 94 KB (#629). The scheduler now keeps the gap complemented, so a fresh `Scheduler` is all zero bytes (host test `a_fresh_scheduler_is_all_zero_bytes`), and `.data` of the kernel is 5 bytes. `cargo xtask build` fails on such a static by itself: `.data` over 4 KiB.

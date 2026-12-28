@@ -389,6 +389,27 @@ pub fn list(
     })?
 }
 
+/// The budget of the services that `cursor` names and the cursor to ask next
+/// (`Method::SystemBudgets`). ENOENT: the service has no page of the budgets.
+pub fn system_budget(
+    cursor: u32,
+) -> Result<(Option<u32>, Option<proto_process::SystemBudget>), i32> {
+    use crate::constants::{EINVAL, EIO, ENOENT};
+    let w = request(proto_process::Method::SystemBudgets, &[cursor])?;
+    answer(&w, |bytes| {
+        let next = bytes.u32().map_err(|_| EIO)?;
+        let row = match bytes.u32().map_err(|_| EIO)? {
+            0 => None,
+            _ => Some(proto_process::SystemBudget::read(bytes).map_err(|_| EIO)?),
+        };
+        Ok(((next != proto_process::LIST_END).then_some(next), row))
+    })
+    .map_err(|e| match e {
+        EINVAL => ENOENT,
+        e => e,
+    })?
+}
+
 /// getsid of `pid`: the caller's own session from its page with no call.
 pub fn getsid(pid: i32) -> Result<i32, i32> {
     let pid = u32::try_from(pid).map_err(|_| crate::constants::EINVAL)?;

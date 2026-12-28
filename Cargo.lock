@@ -94,6 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot-ladder"
+version = "0.1.0"
+dependencies = [
+ "bootimg",
+]
+
+[[package]]
 name = "bootimg"
 version = "0.1.0"
 dependencies = [
@@ -358,6 +365,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "cc",
+ "gpt",
  "littlefs",
  "posix-perm",
  "proto-data",
@@ -534,6 +542,7 @@ checksum = "1454db4f2edb7f0e8fe0c5b375b0c978fc63244cc9f010d160e417eb10139aa8"
 name = "efi-loader"
 version = "0.1.0"
 dependencies = [
+ "boot-ladder",
  "firmware-tree",
  "kboot",
  "posix-random",
@@ -767,6 +776,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpt"
+version = "0.1.0"
+
+[[package]]
 name = "gpu-probe"
 version = "0.1.0"
 dependencies = [
@@ -825,6 +838,7 @@ name = "init"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "boot-ladder",
  "bootimg",
  "console-line",
  "kboot",
@@ -1535,9 +1549,11 @@ dependencies = [
  "posix-path",
  "proto-data",
  "proto-fs",
+ "proto-init",
  "proto-layer",
  "proto-net",
  "proto-pipe",
+ "proto-process",
  "proto-tty",
  "proto-wire",
  "rt",
@@ -1855,6 +1871,8 @@ name = "power"
 version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "levels",
+ "proto-fs",
  "proto-init",
  "proto-wire",
  "rt",
@@ -2193,6 +2211,7 @@ dependencies = [
  "gem",
  "kboot",
  "proto-init",
+ "proto-wire",
  "rt",
 ]
 
@@ -2300,6 +2319,38 @@ name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
+name = "sd-blk"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "datafs",
+ "gpt",
+ "proto-blk",
+ "proto-init",
+ "proto-wire",
+ "rt",
+ "sd-window",
+ "sdhci",
+ "virtio-blk",
+]
+
+[[package]]
+name = "sd-window"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+]
+
+[[package]]
+name = "sdhci"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+ "rt",
+ "sd-window",
+]
 
 [[package]]
 name = "semver"
@@ -2999,6 +3050,7 @@ name = "xtask"
 version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "boot-ladder",
  "bootimg",
  "compositor",
  "console-line",
@@ -3039,6 +3091,7 @@ dependencies = [
  "quote",
  "rawframe",
  "rtc",
+ "sd-window",
  "sha2",
  "syn 2.0.119",
  "trace",

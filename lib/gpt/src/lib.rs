@@ -11,7 +11,72 @@
 //! has a valid table: the copy at the end of the volume and its entries come first, the copy at the
 //! start next and the protective MBR last, and the reader takes either copy.
 
-use crate::{Device, DeviceError, SECTOR};
+#![cfg_attr(not(test), no_std)]
+
+use core::fmt;
+
+/// The bytes of a sector.
+pub const SECTOR: usize = 512;
+
+/// The device failed or lost power.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceError;
+
+impl fmt::Display for DeviceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the device failed")
+    }
+}
+
+/// The sectors of a volume, as the disk service gives them: reads and writes of whole sectors,
+/// and a flush that makes every write that returned reach the medium.
+pub trait Device {
+    /// The sectors of the volume.
+    fn sectors(&self) -> u64;
+    /// Reads `out.len() / 512` sectors from `sector`.
+    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError>;
+    /// Writes `data.len() / 512` sectors from `sector`. A write that fails may have written a prefix.
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError>;
+    /// Makes the writes that returned durable.
+    fn flush(&mut self) -> Result<(), DeviceError>;
+    /// Told around a walk of the whole tree (`Fs::walk`): `true` before it, `false` after it, whether
+    /// it ended well or not. A device that serves a worker may end the reads of a walk at a stop
+    /// notice; the default does nothing.
+    fn walk_marks(&mut self, _on: bool) {}
+    /// Asked by the glue when a read of a walk is answered from the cache of metadata blocks, so
+    /// that a hit meets the same stop and yield points as a read of the device does
+    /// (`services/datafs` `Disk::read`): an error ends the walk with that read. The default
+    /// allows everything.
+    fn checkpoint(&mut self) -> Result<(), DeviceError> {
+        Ok(())
+    }
+}
+
+impl<D: Device + ?Sized> Device for &mut D {
+    fn sectors(&self) -> u64 {
+        (**self).sectors()
+    }
+
+    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError> {
+        (**self).read(sector, out)
+    }
+
+    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
+        (**self).write(sector, data)
+    }
+
+    fn flush(&mut self) -> Result<(), DeviceError> {
+        (**self).flush()
+    }
+
+    fn walk_marks(&mut self, on: bool) {
+        (**self).walk_marks(on)
+    }
+
+    fn checkpoint(&mut self) -> Result<(), DeviceError> {
+        (**self).checkpoint()
+    }
+}
 
 /// A GUID as it lies on the disk (the first three fields little endian).
 pub type Guid = [u8; 16];
@@ -116,6 +181,35 @@ pub struct Table {
 }
 
 impl Table {
+    /// Reads the entries of the copy `read` took again and passes every used one to `see`, the
+    /// ones past the first `KEPT` as well. `NoTable` when the entries no longer have the checksum
+    /// that was checked: what `see` was given is then worth nothing.
+    pub fn entries<D: Device>(
+        &self,
+        dev: &mut D,
+        mut see: impl FnMut(Partition),
+    ) -> Result<(), Error> {
+        let crc = walk_entries(dev, self.entries_lba, |index, entry| {
+            if let Some(partition) = partition(index, entry) {
+                see(partition);
+            }
+        })?;
+        if crc != self.entries_crc {
+            return Err(Error::NoTable);
+        }
+        Ok(())
+    }
+
+    /// Whether the backup copy the primary one names reads as valid and holds other entries than
+    /// the primary. False for a table that was read from a backup.
+    pub fn backup_differs<D: Device>(&self, dev: &mut D) -> Result<bool, Error> {
+        if self.from_backup {
+            return Ok(false);
+        }
+        let backup = read_copy(dev, self.alternate, self.last)?;
+        Ok(backup.is_some_and(|b| b.entries_crc != self.entries_crc))
+    }
+
     /// The first partition of the type, if any.
     pub fn find(&self, kind: &Guid) -> Option<Partition> {
         self.parts
@@ -200,6 +294,26 @@ fn walk_entries<D: Device>(
     Ok(crc)
 }
 
+/// The partition of the 128 bytes of an entry, or None for an empty one (a type of zeros).
+fn partition(index: u32, entry: &[u8]) -> Option<Partition> {
+    if entry[..16].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut name = [0u16; 36];
+    for (i, unit) in name.iter_mut().enumerate() {
+        *unit = u16::from_le_bytes([entry[56 + 2 * i], entry[57 + 2 * i]]);
+    }
+    Some(Partition {
+        kind: entry[..16].try_into().expect("sixteen bytes"),
+        unique: entry[16..32].try_into().expect("sixteen bytes"),
+        first: le64(entry, 32),
+        last: le64(entry, 40),
+        attributes: le64(entry, 48),
+        name,
+        index,
+    })
+}
+
 /// Reads the header at `lba` and the entries it names; None when anything is wrong with them.
 fn read_copy<D: Device>(dev: &mut D, lba: u64, last: u64) -> Result<Option<Table>, Error> {
     let mut sector = [0u8; SECTOR];
@@ -253,36 +367,28 @@ fn read_copy<D: Device>(dev: &mut D, lba: u64, last: u64) -> Result<Option<Table
     disk.copy_from_slice(&sector[56..72]);
     let mut parts = [None; KEPT];
     let (mut kept, mut total) = (0, 0);
+    // A partition that does not lie inside the usable sectors makes the table unusable.
+    let mut outside = false;
     let crc = walk_entries(dev, entries_lba, |index, entry| {
-        if entry[..16].iter().all(|&b| b == 0) {
+        let Some(partition) = partition(index, entry) else {
             return;
-        }
+        };
         total += 1;
+        if kept < KEPT || !cfg!(feature = "break-gpt-kept-only") {
+            outside |= partition.first > partition.last
+                || partition.first < first_usable
+                || partition.last > last_usable;
+        }
         if kept < KEPT {
-            let mut name = [0u16; 36];
-            for (i, unit) in name.iter_mut().enumerate() {
-                *unit = u16::from_le_bytes([entry[56 + 2 * i], entry[57 + 2 * i]]);
-            }
-            parts[kept] = Some(Partition {
-                kind: entry[..16].try_into().expect("sixteen bytes"),
-                unique: entry[16..32].try_into().expect("sixteen bytes"),
-                first: le64(entry, 32),
-                last: le64(entry, 40),
-                attributes: le64(entry, 48),
-                name,
-                index,
-            });
+            parts[kept] = Some(partition);
             kept += 1;
         }
     })?;
     if crc != le32(&sector, 88) {
         return Ok(None);
     }
-    // A partition that does not lie inside the usable sectors makes the table unusable.
-    for p in parts.iter().flatten() {
-        if p.first > p.last || p.first < first_usable || p.last > last_usable {
-            return Ok(None);
-        }
+    if outside {
+        return Ok(None);
     }
     Ok(Some(Table {
         disk,

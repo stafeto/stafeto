@@ -358,6 +358,7 @@ fn main(_: u64) -> u64 {
         cells: Cells::new(capacity, flags(features)),
         ops: LongOps::new(),
         id_token: None,
+        id: [0; proto_blk::ID_LEN],
         info: Info {
             sectors: capacity,
             block,
@@ -399,6 +400,8 @@ struct Driver {
     ops: LongOps<OPERATIONS>,
     /// The token of the GET_ID the start asked for, until it is answered.
     id_token: Option<u16>,
+    /// The device's answer to GET_ID, zero until it came and for a device that gives none.
+    id: [u8; proto_blk::ID_LEN],
     info: Info,
     /// The label of the session whose buffer is mapped at BUFFER_AT.
     buffer: Option<u64>,
@@ -526,6 +529,8 @@ impl Driver {
         let end = id.iter().position(|&b| b == 0).unwrap_or(id.len());
         let name = core::str::from_utf8(&id[..end]).unwrap_or("?");
         if popped.is_ok() {
+            let n = self.id.len().min(end);
+            self.id[..n].copy_from_slice(&id[..n]);
             rt::println!(
                 "virtio-blk: id {name}, {}",
                 virtio_blk::describe(self.info.flags)
@@ -597,6 +602,13 @@ impl Driver {
     fn flush(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
+        }
+        #[cfg(feature = "probe-blk-owes-flush")]
+        {
+            static OWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+            if OWED.swap(false, core::sync::atomic::Ordering::Relaxed) {
+                return Answer::Status(code(proto_blk::IO));
+            }
         }
         match self.cells.admit_flush() {
             Ok(place) => self.start(s, r, place, Kind::Flush, 0, 0),
@@ -727,6 +739,23 @@ impl Driver {
         long_answer(r, long::Reply::Cancelled)
     }
 
+    fn id(&self, r: &mut Request<'_>) -> Answer {
+        if r.body().finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        if self.id_token.is_some() {
+            return Answer::Status(code(proto_blk::BUSY));
+        }
+        let w = r.reply();
+        if w.u32(Status::Ok.code())
+            .and_then(|()| w.bytes(&self.id))
+            .is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
     fn info(&self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
@@ -752,6 +781,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
     Method::Crash.number(),
 ];
 #[cfg(not(feature = "crash"))]
@@ -763,6 +793,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
 ];
 
 impl Service<0> for Driver {
@@ -773,6 +804,7 @@ impl Service<0> for Driver {
     fn request(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
         match Method::from_number(r.method()) {
             Some(Method::Info) => self.info(r),
+            Some(Method::Id) => self.id(r),
             Some(Method::Read) => self.io(s, r, Kind::Read),
             Some(Method::Write) => self.io(s, r, Kind::Write),
             Some(Method::Flush) => self.flush(s, r),
