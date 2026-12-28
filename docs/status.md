@@ -136,7 +136,15 @@ process, a handler runs on the target's router thread, and `SIGKILL`
 works on a child that blocks every signal; `SIGCHLD` carries the child's
 PID and status to `sigwaitinfo`. Process groups and sessions follow
 `setpgid`, `setsid`, `getpgid` and `getsid`; orphans go to PID 1, which
-the service itself plays. The clock service asks the process service for
+the service itself plays. A `SIGTERM`, `SIGUSR1` or `SIGUSR2` that root
+sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
+the whole system: `SIGTERM` restarts the machine and the other two power it
+off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
+released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
+root therefore restarts the machine. `reboot -f` and `poweroff -f` go
+the same way, so they do not help when the process service hangs: then the
+power button or a stop from outside remains. Any other user gets `EPERM`, and
+`kill(-1)` leaves PID 1 alone. The clock service asks the process service for
 the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
 `posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->

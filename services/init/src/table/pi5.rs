@@ -61,7 +61,7 @@ pub const CONSOLE: Record = super::normal::TABLE[0];
 
 /// The power service (services/wdog): it feeds the watchdog the firmware armed, keeps the time
 /// limit of `/etc/wdog-limit`, and asks init to reset the system when the shell makes `/run/reboot`.
-/// The record has the name init answers SHUTDOWN for. A window over the power manager's page, a
+/// The record has a name init answers SHUTDOWN for. A window over the power manager's page, a
 /// session with the file service, no console log. Level 45 on CPU 0, above every program of the
 /// shell (they end at 31) and below the core services: a program cannot starve it, and a hung init
 /// stops the feed through the blocking heartbeat.

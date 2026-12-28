@@ -2232,6 +2232,8 @@ pub fn expect_init_exit(o: &Outcome, after: &str, code: u64) -> Result<(), Strin
 /// The line the kernel prints before it powers the machine off at init's
 /// exit with abi::INIT_END_OFF (spec 7.9).
 pub const SYSTEM_OFF_LINE: &str = "stafeto: system off";
+/// In its place from a kernel that resets where another would power off.
+pub const OFF_RESETS_LINE: &str = "stafeto: power off asked, this kernel resets the machine";
 /// The same before PSCI SYSTEM_RESET, at abi::INIT_END_RESET.
 pub const SYSTEM_RESET_LINE: &str = "stafeto: system reset";
 

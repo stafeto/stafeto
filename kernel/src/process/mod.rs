@@ -1179,7 +1179,12 @@ fn init_ended(state: ProcessState) -> ! {
     match kcore::process::init_end(state) {
         kcore::process::InitEnd::Off => {
             crate::panicking::take_console();
-            kprintln!("stafeto: system off");
+            // The last line names what follows: no off is promised where a reset comes.
+            if crate::psci::stop_resets() {
+                kprintln!("stafeto: power off asked, this kernel resets the machine");
+            } else {
+                kprintln!("stafeto: system off");
+            }
             crate::psci::stop_end()
         }
         kcore::process::InitEnd::Reset => {

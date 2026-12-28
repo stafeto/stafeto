@@ -1083,7 +1083,7 @@ def build_probes() -> list:
 BUSYBOX_DIRECTORIES = ("libbb", "coreutils", "coreutils/libcoreutils", "shell", "procps",
                        "networking", "archival", "archival/libarchive", "editors", "findutils",
                        "miscutils", "util-linux", "sysklogd", "libpwdgrp", "console-tools",
-                       "loginutils")
+                       "loginutils", "init")
 BUSYBOX_MAIN = ROOT / "tools" / "busybox" / "dynamic-main.c"
 # The main of the set-user-ID program (`su` and `passwd`): no console branch.
 BUSYBOX_SUID_MAIN = ROOT / "tools" / "busybox" / "suid-main.c"

@@ -36,6 +36,12 @@ pub fn ask_panic_reset(asked: bool) {
     }
 }
 
+/// Whether `stop_end` resets the machine: a board whose kernel does this cannot be switched
+/// off by the system.
+pub fn stop_resets() -> bool {
+    PANIC_RESET.load(Ordering::Relaxed)
+}
+
 /// The end of a panic or of a request to power off: SYSTEM_RESET when the command line asked
 /// for it (`stafeto.panic=reset`), SYSTEM_OFF otherwise.
 pub fn stop_end() -> ! {

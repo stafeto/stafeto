@@ -503,8 +503,8 @@ const GPIO_IE: u64 = 0x410;
 
 /// The service of the power button (services/power): the window over the GPIO page and the
 /// binding of its line. A press before the service has set the pin up is lost (on EC2 a stop
-/// request that came during the boot ends in EC2's forced stop). It is the one record init answers SHUTDOWN for (`POWER_SERVICE`), so
-/// it is a native service that connects to nothing. A stop of its instance masks the block's
+/// request that came during the boot ends in EC2's forced stop). Init answers its SHUTDOWN by its name (`POWER_SERVICE`), so it is a
+/// native service that connects to nothing. A stop of its instance masks the block's
 /// interrupts.
 pub const POWER: Record = Record {
     name: super::POWER_SERVICE,

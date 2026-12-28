@@ -15,7 +15,8 @@
 //! section 3.1): init holds the request and never sends one to a service
 //! (spec 6.7); HEARTBEAT
 //! answers a registered service and moves its watchdog deadline; SHUTDOWN
-//! from the record named `power` (table::POWER_SERVICE) stops the system:
+//! from the record named `power` (table::POWER_SERVICE) or from the process
+//! service (table::PROCESS_SERVICE) stops the system:
 //! init restarts and loads nothing from then on, gives each service of a wave
 //! (init::shutdown) a stop notice through a copy of its registered channel
 //! with the label proto_init::STOP_NOTICE, kills what has not ended at its
@@ -1112,7 +1113,8 @@ impl Init {
         }
     }
 
-    /// SHUTDOWN from the record named `power` (proto_init): the system stops.
+    /// SHUTDOWN from the record named `power` or from the process service
+    /// (proto_init): the system stops.
     /// BAD_STATE for any other caller, BAD_SIZE for a body out of its layout,
     /// INVALID_ARGS for a `kind` or `flags` off the rules. Init answers at
     /// once and stops its records in waves (`begin_stop`, `advance`); a

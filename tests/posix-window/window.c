@@ -160,7 +160,7 @@ static void on_usr1(int sig) {
 }
 
 /* A forked child: no window, whatever the parent has. */
-static int child_without_window(void) {
+static int child_without_window(pid_t parent) {
     struct stafeto_window_event e[2];
     uint32_t bits = 0;
     errno = 0;
@@ -179,11 +179,12 @@ static int child_without_window(void) {
     }
     /* The parent's signal comes while it waits: sent again every 200 ms
      * (the parent kills this child once a wait ended with EINTR), at most 150
-     * times. */
+     * times. To the PID taken before the fork: once the parent is gone,
+     * getppid() is 1, and root's signal there stops the machine. */
     for (int i = 0; i < 150; i++) {
         struct timespec later = {0, 200000000};
         nanosleep(&later, NULL);
-        if (kill(getppid(), SIGUSR1) != 0) return 45;
+        if (kill(parent, SIGUSR1) != 0) return 45;
     }
     return 0;
 }
@@ -371,9 +372,10 @@ static int run_role(void) {
         act.sa_flags = SA_RESTART;
         sigemptyset(&act.sa_mask);
         CHECK(sigaction(SIGUSR1, &act, NULL) == 0);
+        const pid_t parent = getpid();
         pid = fork();
         CHECK(pid >= 0);
-        if (pid == 0) _exit(child_without_window());
+        if (pid == 0) _exit(child_without_window(parent));
         /* At most 10 waits of 3 s: a child that failed its checks exits at once
          * and sends nothing, and the loop ends. */
         for (int i = 0; i < 10 && !ended; i++) {

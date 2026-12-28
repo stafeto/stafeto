@@ -59,11 +59,12 @@ pub fn stop_ns(record: &Record) -> u64 {
 }
 
 /// Whether the record that sent SHUTDOWN may stop the system: the one named
-/// POWER_SERVICE (the caller is the record of the label of the request, which
-/// init gave the instance and nobody can forge; `table::check` makes that
-/// record a native service).
+/// POWER_SERVICE, or the process service, which asks when the superuser
+/// signals PID 1 (`proto_process::stop_of_signal`). The caller is the record of
+/// the label of the request, which init gave the instance and nobody can forge;
+/// `table::check` makes the record `power` a native service.
 pub fn may_ask(caller: &Record) -> bool {
-    caller.name == POWER_SERVICE
+    caller.name == POWER_SERVICE || caller.name == PROCESS_SERVICE
 }
 
 /// The records of `table` of which `pred` holds, as a mask.
@@ -213,7 +214,7 @@ impl Stop {
 /// already or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
-    /// BAD_STATE: the caller is no `power`.
+    /// BAD_STATE: the caller is neither `power` nor the process service.
     Refuse,
     /// Status 0 and nothing changes: the stop is on.
     Already,
@@ -415,7 +416,8 @@ mod tests {
     #[test]
     fn a_shutdown_from_another_record_is_refused_stopping_or_not() {
         for table in [aws::TABLE, base::BASE_TABLE, test::TABLE] {
-            for r in table.iter().filter(|r| r.name != POWER_SERVICE) {
+            let others = |r: &&Record| r.name != POWER_SERVICE && r.name != PROCESS_SERVICE;
+            for r in table.iter().filter(others) {
                 assert_eq!(decide(r, false), Decision::Refuse, "{}", r.name);
                 assert_eq!(decide(r, true), Decision::Refuse, "{}", r.name);
             }
@@ -496,10 +498,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_record_named_power_may_ask() {
+    fn only_power_and_the_process_service_may_ask() {
         let tables: [&[Record]; 4] = [aws::TABLE, aws::QEMU_TABLE, base::BASE_TABLE, test::TABLE];
         for table in tables {
-            for r in table.iter().filter(|r| r.name != POWER_SERVICE) {
+            let others = |r: &&Record| r.name != POWER_SERVICE && r.name != PROCESS_SERVICE;
+            for r in table.iter().filter(others) {
                 assert!(!may_ask(r), "{} may stop the system", r.name);
             }
         }
@@ -508,9 +511,13 @@ mod tests {
             ..test::TABLE[0]
         };
         assert!(may_ask(&power));
-        // The process service, which holds the start channels of the POSIX
-        // records, and a POSIX record are no callers.
-        for name in [PROCESS_SERVICE, "datafs", "powerx", "Power", ""] {
+        // The process service asks for the superuser's signal to PID 1.
+        assert!(may_ask(&Record {
+            name: PROCESS_SERVICE,
+            ..power
+        }));
+        // A POSIX record and any other service are no callers.
+        for name in ["datafs", "powerx", "Power", "posix2", ""] {
             assert!(!may_ask(&Record { name, ..power }), "{name}");
         }
     }

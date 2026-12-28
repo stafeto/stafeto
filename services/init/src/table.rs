@@ -1495,12 +1495,17 @@ fn check_free(table: &[Record]) -> Result<(), TableError<'static>> {
     Ok(())
 }
 
-/// The record named POWER_SERVICE, if the table has one, is a service that does not connect
-/// to the process service.
+/// The records that may stop the system, those named POWER_SERVICE and PROCESS_SERVICE, are
+/// services that do not connect to the process service.
 fn check_power(table: &[Record]) -> Result<(), TableError<'static>> {
-    match table.iter().find(|r| r.name == POWER_SERVICE) {
-        Some(r) if r.is_client() || r.is_posix() => Err(TableError::Power { record: r.name }),
-        _ => Ok(()),
+    let stops = |r: &&Record| [POWER_SERVICE, PROCESS_SERVICE].contains(&r.name);
+    match table
+        .iter()
+        .filter(stops)
+        .find(|r| r.is_client() || r.is_posix())
+    {
+        Some(r) => Err(TableError::Power { record: r.name }),
+        None => Ok(()),
     }
 }
 
@@ -3162,6 +3167,35 @@ mod tests {
     };
 
     /// The layer session goes to one named client that connects to the RAM service.
+    /// The two records that may stop the system are services of their own: one that connects
+    /// to the process service would be a process under either name.
+    #[test]
+    fn a_record_that_may_stop_the_system_is_no_posix_process() {
+        const POSIX: &[&str] = &[PROCESS_SERVICE];
+        let power = Record {
+            connects: POSIX,
+            ..service(POWER_SERVICE, 30, 30)
+        };
+        assert!(matches!(
+            check_power(&[power]),
+            Err(TableError::Power {
+                record: POWER_SERVICE
+            })
+        ));
+        let process = client(PROCESS_SERVICE, 30, 30, &[]);
+        assert!(matches!(
+            check_power(&[process]),
+            Err(TableError::Power {
+                record: PROCESS_SERVICE
+            })
+        ));
+        let fine = [
+            service(POWER_SERVICE, 30, 30),
+            service(PROCESS_SERVICE, 30, 30),
+        ];
+        assert!(check_power(&fine).is_ok());
+    }
+
     #[test]
     fn layer_clients_are_one_non_posix_client_of_the_ram_service() {
         let ram = service("ramfs", 40, 40);

@@ -652,6 +652,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("nvme-persist steps", 30),
     ("nvme-persist key", 92),
     ("users", 62),
+    ("reboot", 120),
+    ("reboot break", 120),
     ("nvme-persist key nodisk", 23),
     ("nvme-persist key wrongdisk", 14),
     ("nvme-persist key wrongdisk breaks", 25),

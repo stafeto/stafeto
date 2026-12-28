@@ -71,7 +71,7 @@ UART connector) is root and asks for no password.
 
 ## Back to Raspberry Pi OS
 
-`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS. There is no `poweroff`, `reboot`, `halt` or `shutdown` command.
+`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS. `reboot` and `poweroff` do the same from the root shell (`doas reboot` over SSH): the services stop in order and the board starts Raspberry Pi OS. `poweroff` cannot leave this board off: a halted board would be woken by its power button alone, so it restarts as `reboot` does. There is no `halt` or `shutdown` command.
 
 ## Limits
 
