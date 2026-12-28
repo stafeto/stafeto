@@ -186,6 +186,9 @@ pi5-rp1 = ["table-pi5"]
 # The Raspberry Pi 5 image whose SD card driver only reads, with its probe (tests/sd-read,
 # `cargo xtask pi5 --sd-read`). With `pi5-qemu` the driver drives QEMU's SD host controller.
 pi5-sd-read = ["table-pi5"]
+# The reading image for the experiment of the stuck controller (stafeto#1747): the driver may make
+# threads on every CPU up to level 44, and the kernel's watchdog has its short period.
+pi5-sd-starts = ["pi5-sd-read", "wdog-short"]
 # The Raspberry Pi 5 image with the RP1 service of step 2 (services/rp1, `cargo xtask pi5 --rp1-phy`).
 pi5-rp1-phy = ["table-pi5"]
 # The same with the program of step 3 (tests/gem-probe, `cargo xtask pi5 --gem-probe`): the RP1 service,

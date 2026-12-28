@@ -288,6 +288,49 @@ pub fn breaks() -> Result<(), String> {
     }
 }
 
+/// The board has four CPUs, and the witness of the experiment stands on the third.
+fn four_cpus(mut devices: Vec<String>) -> Vec<String> {
+    devices.extend(["-smp".to_owned(), "4".to_owned()]);
+    devices
+}
+
+/// The witness of the experiment on QEMU (stafeto#1747): with a register access planted to never
+/// end, and with a thread planted to take CPU 0 whole, it names the last access and the CPU.
+pub fn witness() -> Result<(), String> {
+    let stuck: &'static [&'static str] = &["crash", "plant-stuck-access"];
+    let hog: &'static [&'static str] = &["crash", "plant-cpu-hog"];
+    for (image, faults, wanted) in [
+        (
+            pi5::SD_STUCK_IMAGE,
+            stuck,
+            [" begun; driver on CPU ", "(ticks of 50 ms) CPU0 0 "],
+        ),
+        (
+            pi5::SD_HOG_IMAGE,
+            hog,
+            [" done; driver on CPU ", "(ticks of 50 ms) CPU0 1"],
+        ),
+    ] {
+        let guest = guest(image, pi5::sd_planted_programs(faults))?;
+        let card = Card::new("witness", true)?;
+        let lines = guest.run_until_line(
+            four_cpus(qemu::sd_card(&card.0)),
+            "sd-witness: still for ",
+            BOOT_TIMEOUT * 3,
+        )?;
+        for wanted in wanted {
+            if !lines.iter().any(|l| l.contains(wanted)) {
+                return Err(format!("no line with {wanted:?}: {:?}", said(&lines)));
+            }
+        }
+        for l in lines.iter().filter(|l| l.starts_with("sd-witness:")) {
+            println!("{l}");
+        }
+    }
+    println!("sd-witness-probe: the witness names a stuck access and a stopped CPU: ok");
+    Ok(())
+}
+
 /// The experiment of stafeto#1616 on QEMU: every start of every variant succeeds there, the reads
 /// are abandoned, and the card is as it was.
 pub fn starts() -> Result<(), String> {
@@ -295,7 +338,7 @@ pub fn starts() -> Result<(), String> {
     let card = Card::new("starts", true)?;
     let before = card.whole()?;
     let lines = guest.run_until_line(
-        qemu::sd_card(&card.0),
+        four_cpus(qemu::sd_card(&card.0)),
         "sd-diag: starts done: end",
         BOOT_TIMEOUT * 20,
     )?;

@@ -188,17 +188,32 @@ pub const SD_STARTS_QEMU_IMAGE: &str = "boot-pi5-sd-starts-qemu.img";
 
 pub fn sd_starts_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| sd_programs(&["table-pi5", "pi5-sd-read"], &["crash", "starts"]))
+    LIST.get_or_init(|| sd_programs(&["table-pi5", "pi5-sd-starts"], &["crash", "starts"]))
 }
 
 pub fn sd_starts_qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         sd_programs(
-            &["table-pi5", "pi5-qemu", "pi5-sd-read"],
+            &["table-pi5", "pi5-qemu", "pi5-sd-starts"],
             &["crash", "starts-short"],
         )
     })
+}
+
+/// The images for QEMU with a fault planted for the witness of the experiment (stafeto#1747).
+pub const SD_STUCK_IMAGE: &str = "boot-pi5-sd-stuck-access.img";
+pub const SD_HOG_IMAGE: &str = "boot-pi5-sd-cpu-hog.img";
+
+pub fn sd_planted_programs(fault: &'static [&'static str]) -> &'static [ImageProgram] {
+    static STUCK: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static HOG: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let list = if fault.contains(&"plant-stuck-access") {
+        &STUCK
+    } else {
+        &HOG
+    };
+    list.get_or_init(|| sd_programs(&["table-pi5", "pi5-qemu", "pi5-sd-starts"], fault))
 }
 
 /// `aa:bb:cc:dd:ee:ff`, the form the build of init takes in `STAFETO_PI5_MAC`.

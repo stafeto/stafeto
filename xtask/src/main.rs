@@ -3918,6 +3918,9 @@ commands:
   sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
   sd-read-probe the image of the first run of the SD card driver on a Raspberry Pi 5 (`pi5 --sd-read`) on QEMU: the driver cannot write, the card is read and compared with the host, the shell comes up with no card and no controller; `sd-read-breaks` its deliberate break
   sd-starts-probe the experiment on the stuck controller (`pi5 --sd-starts`, stafeto#1747) on QEMU: 40 starts after two kinds of stop
+  sd-witness-probe
+                  the witness of that experiment on QEMU: a planted stuck register access and a
+                  planted stopped CPU 0 (stafeto#1747)
   data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
@@ -4848,6 +4851,7 @@ fn main() {
         Some("sd-breaks") => sd_probe::breaks(),
         Some("sd-read-probe") => sd_read::probe(),
         Some("sd-starts-probe") => sd_read::starts(),
+        Some("sd-witness-probe") => sd_read::witness(),
         Some("sd-read-breaks") => sd_read::breaks(),
         Some("data-probe") => data_probe::command(&args[1..]),
         Some("data-crash") => data_probe::crash(&args[1..]),

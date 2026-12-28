@@ -31,6 +31,10 @@ diagnose = ["sdhci/diagnose"]
 starts = ["diagnose", "read-only"]
 # A few starts of each variant, for QEMU.
 starts-short = ["starts"]
+# Faults planted on QEMU for the witness of the experiment (stafeto#1747): a register access that
+# never ends, and a thread that takes CPU 0 whole.
+plant-stuck-access = ["starts-short"]
+plant-cpu-hog = ["starts-short"]
 # A read is placed one sector past where it was asked.
 break-sd-blk-read-shift = []
 # A range past the partition is placed on the card (with the window's own check off).

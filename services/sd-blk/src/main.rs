@@ -56,6 +56,9 @@ use sdhci::mmio::Window;
 use sdhci::{Completion as DriverDone, Event, Failure, Platform, Region, Sd, Wake};
 use virtio_blk::{Cells, Completion as Told, Kind, Outcome, Refusal, Taken, dma::FLUSH_PLACE};
 
+#[cfg(feature = "starts")]
+mod witness;
+
 rt::entry!(main);
 
 /// The library of the driver's decisions links the Virtio crate, which may ask for a heap this
@@ -163,10 +166,16 @@ impl Hw<'_> {
 
 impl Platform for Hw<'_> {
     fn read32(&self, offset: u32) -> u32 {
+        #[cfg(feature = "starts")]
+        return witness::access(offset, false, || self.window.read32(offset));
+        #[cfg(not(feature = "starts"))]
         self.window.read32(offset)
     }
 
     fn write32(&self, offset: u32, value: u32) {
+        #[cfg(feature = "starts")]
+        witness::access(offset, true, || self.window.write32(offset, value));
+        #[cfg(not(feature = "starts"))]
         self.window.write32(offset, value);
     }
 
@@ -329,7 +338,9 @@ fn main(_: u64) -> u64 {
         len: len as usize,
     };
     #[cfg(feature = "starts")]
-    starts::run(&s.parent, &sleeper, || {
+    witness::start(&s.process, &s.thread, &sleeper);
+    #[cfg(feature = "starts")]
+    starts::run(&s.parent, &sleeper, &s.process, || {
         Sd::new(
             Hw {
                 // SAFETY: as above; one driver at a time uses the window.
@@ -343,6 +354,8 @@ fn main(_: u64) -> u64 {
             region(CELLS_AT, cells_pa, cells_len),
         )
     });
+    #[cfg(feature = "starts")]
+    witness::end(&s.thread, level);
     let mut sd = Sd::new(
         hw,
         config,
@@ -1027,7 +1040,7 @@ mod starts {
     const REPORT: u32 = if cfg!(feature = "starts-short") {
         5
     } else {
-        500
+        50
     };
     const NAMES: [&str; 2] = ["Z", "K"];
     /// From the command of the abandoned read to the stop.
@@ -1081,12 +1094,19 @@ mod starts {
         }
     }
 
-    pub fn run<'a>(parent: &Handle<Channel>, sleeper: &Sleeper, new: impl Fn() -> Sd<Hw<'a>>) {
+    pub fn run<'a>(
+        parent: &Handle<Channel>,
+        sleeper: &Sleeper,
+        process: &Handle<Process>,
+        new: impl Fn() -> Sd<Hw<'a>>,
+    ) {
         let began = now_ns();
         let mut counts = [Counts::NONE; 2];
         let mut last: Option<Sd<Hw<'a>>> = None;
         // A start beats only inside itself when it is long: the loop beats between them.
         let mut beat = began;
+        let _ = process;
+        witness::active(true);
         'all: for cycle in 0..CYCLES {
             let delay = DELAYS_US[cycle as usize % DELAYS_US.len()];
             // A quarter of the cycles leaves the card without its clock for 100 ms.
@@ -1098,6 +1118,11 @@ mod starts {
                 beat_when_due(parent, &mut beat);
                 // The stop of this turn ends the read of the driver that started before it.
                 let mut stopped = None;
+                witness::turn(cycle, kind, witness::ABANDON, delay);
+                #[cfg(any(feature = "plant-stuck-access", feature = "plant-cpu-hog"))]
+                if cycle == 3 && kind == 0 {
+                    witness::plant(process);
+                }
                 if let Some(mut before) = last.take() {
                     let sectors = before.info().map_or(0, |i| i.sectors);
                     stopped = Extent::whole_for_reading(sectors)
@@ -1107,6 +1132,7 @@ mod starts {
                 if stopped.is_some() && paused {
                     wait(parent, sleeper, &mut beat, RESTART_NS);
                 }
+                witness::turn(cycle, kind, witness::START, delay);
                 let mut sd = new();
                 sd.set_experiment(false);
                 let up = start_to_up(&mut sd, parent, sleeper, false);
@@ -1136,7 +1162,9 @@ mod starts {
                 }
                 for step in 0..STEPS {
                     beat_when_due(parent, &mut beat);
+                    witness::turn(cycle, kind, witness::UNSTICK + u64::from(step) * 16, delay);
                     let clear = sd.unstick(step);
+                    witness::turn(cycle, kind, witness::TRIAL, delay);
                     let mut trial = new();
                     trial.set_experiment(false);
                     let up = start_to_up(&mut trial, parent, sleeper, false);

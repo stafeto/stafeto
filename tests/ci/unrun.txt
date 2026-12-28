@@ -65,6 +65,7 @@ command rta
 command rtbench
 command rtbench-check
 command sd-starts-probe
+command sd-witness-probe
 command smp-measure
 command sporadic-probe
 command switch-response aligned-gate
