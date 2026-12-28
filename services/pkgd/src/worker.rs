@@ -144,6 +144,52 @@ enum Got {
     Armed,
 }
 
+/// The TAKE of one request, asked again until its answer is there (`proto_blk::answered`).
+struct Taking<'a> {
+    disk: &'a Disk,
+    request: &'a [u8],
+    /// The label of the notice of its cell.
+    label: u64,
+    /// Goes with the first ask.
+    notify: Option<Handle<Any>>,
+}
+
+impl proto_blk::Asked for Taking<'_> {
+    type Error = Status;
+
+    fn now_ns(&self) -> u64 {
+        rt::time::ticks_to_ns(rt::time::now())
+    }
+
+    fn ask(&mut self) -> Result<bool, Status> {
+        match self.disk.call(self.request, self.notify.take())? {
+            Got::Ready => Ok(true),
+            Got::Armed => Ok(false),
+            Got::Wait(_) => Err(Status::BadSize),
+        }
+    }
+
+    fn sleep(&mut self, until: u64) -> Result<(), Status> {
+        sys::timer_set(&self.disk.timer, until)?;
+        loop {
+            match sys::receive(&self.disk.own)? {
+                Received::Notification {
+                    source: Source::Session,
+                    label,
+                    bits,
+                    ..
+                } if label == self.label && bits & 1 != 0 => return Ok(()),
+                // An expiry before the deadline is a stale one of an earlier wait.
+                Received::Notification {
+                    source: Source::Timer,
+                    ..
+                } if rt::time::reached(until) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Disk {
     fn call(&self, request: &[u8], handle: Option<Handle<Any>>) -> Result<Got, Status> {
         if self.dead.load(Acquire) {
@@ -183,46 +229,26 @@ impl Disk {
     fn finish(&self, key: u64, cell: usize) -> Result<(), Status> {
         let mut w = Writer::new();
         BlkKey { key }.write(Blk::Take, &mut w)?;
-        let mut notify = Some(
+        let notify = Some(
             sys::handle_duplicate(&self.notify[cell], Rights::NOTIFY | Rights::TRANSFER)?.erase(),
         );
-        let until = rt::time::ticks_to_ns(rt::time::now()) + DISK_WAIT_NS;
-        let mut armed = false;
-        let done = (|| loop {
-            match self.call(w.as_bytes(), notify.take())? {
-                Got::Ready => return Ok(()),
-                Got::Armed => {}
-                Got::Wait(_) => return Err(Status::BadSize),
+        let mut take = Taking {
+            disk: self,
+            request: w.as_bytes(),
+            label: cell as u64 + 1,
+            notify,
+        };
+        let done = match proto_blk::answered(&mut take, DISK_WAIT_NS, DISK_WAIT_NS) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.dead.store(true, Release);
+                NO_STORE.store(true, Release);
+                rt::println!("pkgd: the disk service did not answer in time");
+                Err(Status::Kernel(abi::Error::WouldBlock))
             }
-            if !armed {
-                sys::timer_set(&self.timer, until)?;
-                armed = true;
-            }
-            loop {
-                match sys::receive(&self.own)? {
-                    Received::Notification {
-                        source: Source::Session,
-                        label,
-                        bits,
-                        ..
-                    } if label == cell as u64 + 1 && bits & 1 != 0 => break,
-                    // An expiry before the deadline is a stale one of an earlier wait.
-                    Received::Notification {
-                        source: Source::Timer,
-                        ..
-                    } if rt::time::reached(until) => {
-                        self.dead.store(true, Release);
-                        NO_STORE.store(true, Release);
-                        rt::println!("pkgd: the disk service did not answer in time");
-                        return Err(Status::Kernel(abi::Error::WouldBlock));
-                    }
-                    _ => {}
-                }
-            }
-        })();
-        if armed {
-            let _ = sys::timer_cancel(&self.timer);
-        }
+            Err(status) => Err(status),
+        };
+        let _ = sys::timer_cancel(&self.timer);
         done
     }
 

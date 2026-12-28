@@ -384,6 +384,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "rejoin::tests::a_request_the_root_refused_keeps_its_count_and_its_turn",
         "assertion `left == right` failed\n  left: 0",
     ),
+    // proto-blk
+    (
+        "proto-blk/break-blk-starved-lost",
+        "tests::an_answer_that_waits_for_a_starved_thread_is_taken",
+        "a starved thread lost the disk",
+    ),
     // proto-entropy
     (
         "proto-entropy/break-once-waits",
