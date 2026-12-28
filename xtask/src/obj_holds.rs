@@ -7,7 +7,9 @@
 //! `-icount`, so a tick is an instruction and no host delays a hold. The
 //! kernel with planted holds of 100 us in handle_close and in the receive
 //! half of reply_receive must show them under those names; the kernel without
-//! them must show none so long.
+//! them must show none so long. A run on two CPUs then has CPU 1 close
+//! handles while CPU 0 sleeps and prints the counters of the poll, and every
+//! close must be counted; times mean little there, so none is judged.
 
 use crate::{
     CHILD_STACK_SIZE, INIT_STACK_SIZE, ImageProgram, TEST_PROFILE, TEST_TIMEOUT, Variant, build,
@@ -117,6 +119,28 @@ fn judge(lines: &[String], planted: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The line that begins the run on two CPUs of the probe.
+const TWO_CPUS: &str = "obj holds probe: cpu 1 made ";
+
+/// What the run on two CPUs must show: each close of CPU 1 and each copy it
+/// closed counted once.
+fn judge_two(lines: &[String]) -> Result<(), String> {
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(TWO_CPUS))
+        .ok_or("no run on two CPUs")?;
+    let lines = &lines[at..];
+    whole(lines)?;
+    let made = number(&lines[0], TWO_CPUS).unwrap_or(0);
+    for name in [" HandleClose", " HandleDuplicate"] {
+        let counted = found(lines, name).count;
+        if made == 0 || counted != made {
+            return Err(format!("CPU 1 made {made} closes, {name} counts {counted}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<(), String> {
     let image = build_boot_image("boot-obj-holds.img", &PROBE, TEST_PROFILE)?;
     for (variant, planted) in [(Variant::SmpMeasure, false), (Variant::ObjHoldPlant, true)] {
@@ -131,6 +155,17 @@ pub fn run() -> Result<(), String> {
         judge(&o.lines, planted)?;
         println!("obj-holds: planted {planted}: as expected");
     }
+    let a = build(Variant::SmpMeasure)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+    cmd.args(qemu::ICOUNT);
+    cmd.args(["-smp", "2"]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    for l in &o.lines {
+        println!("{l}");
+    }
+    judge_two(&o.lines)?;
+    println!("obj-holds: two CPUs: every take counted");
     Ok(())
 }
 
@@ -160,6 +195,23 @@ mod tests {
         assert!(judge(&report(90, 90, 900), false).is_ok());
         assert!(judge(&report(6300, 90, 900), false).is_err());
         assert!(judge(&report(90, 90, 49000), false).is_err());
+    }
+
+    #[test]
+    fn a_take_left_out_on_two_cpus_is_seen() {
+        let run = |made: u64| {
+            let mut lines = vec![format!("{TWO_CPUS}{made} closes")];
+            lines.extend(report(90, 90, 900));
+            lines.insert(
+                3,
+                "smp-measure holds kind 2 HandleDuplicate: count 200, longest 9 ticks, by kind 9"
+                    .to_owned(),
+            );
+            lines[5] = "smp-measure holds part 0 end: 4 lines".to_owned();
+            lines
+        };
+        assert!(judge_two(&run(200)).is_ok(), "{:?}", judge_two(&run(200)));
+        assert!(judge_two(&run(201)).is_err());
     }
 
     #[test]

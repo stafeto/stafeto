@@ -238,19 +238,23 @@ fn release() {
         let held = end_of_hold().wrapping_sub(SINCE.load(Relaxed));
         let named = &crate::local::local().measure.named;
         let kind = (named.load(Relaxed) as usize).min(KINDS - 1);
-        if held > BY_KIND[kind].load(Relaxed) {
+        #[cfg(feature = "smp-measure")]
+        let counts = crate::smpm::counting();
+        #[cfg(not(feature = "smp-measure"))]
+        let counts = true;
+        if counts && held > BY_KIND[kind].load(Relaxed) {
             BY_KIND[kind].store(held, Relaxed);
         }
         #[cfg(feature = "smp-measure")]
         {
-            counted = (kind, held);
+            counted = (kind, held, counts);
         }
         named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
     #[cfg(feature = "smp-measure")]
-    crate::smpm::held(counted.0, counted.1);
+    crate::smpm::held(counted.0, counted.1, counted.2);
     #[cfg(feature = "break-detail-obj-inside")]
     if early {
         send_owed();
@@ -719,5 +723,8 @@ fn end_of_hold() -> u64 {
 /// section that printed the counters counts for next to nothing.
 #[cfg(feature = "smp-measure")]
 pub fn restart_hold() {
+    // SINCE is the holder's: a CPU outside a section would cut the hold of
+    // another.
+    assert!(held(), "the counters are quieted outside OBJ");
     SINCE.store(crate::arch::timer::now_unordered(), Relaxed);
 }

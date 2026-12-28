@@ -17,6 +17,7 @@
 
 use crate::arch::cpu;
 use crate::obj::{self, KINDS};
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// CPUs the table has rows for.
@@ -161,6 +162,9 @@ impl Row {
             after.store(0, Relaxed);
         }
         for window in &self.windows {
+            window.number.store(0, Relaxed);
+            window.sum.store(0, Relaxed);
+            window.long.store(0, Relaxed);
             window.most_sum.store(0, Relaxed);
             window.most_long.store(0, Relaxed);
         }
@@ -184,6 +188,15 @@ impl Row {
     }
 }
 
+/// Set by `smp-measure stop` until the next reset: nothing is counted, so
+/// that the parts of a report describe one window.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// The counter at the last stop.
+static STOPPED_AT: AtomicU64 = AtomicU64::new(0);
+/// The counter at the end of the last reset. The reset holds `OBJ` for long,
+/// and a wait that began before this counts as no wait.
+static RESET_DONE: AtomicU64 = AtomicU64::new(0);
+
 static ROWS: [Row; CPUS] = [const { Row::new() }; CPUS];
 
 fn row() -> &'static Row {
@@ -201,7 +214,7 @@ pub fn entered(now: u64) {
 pub fn resumed(now: u64) {
     let row = row();
     let since = row.entered.swap(0, Relaxed);
-    if since != 0 {
+    if since != 0 && !STOPPED.load(Relaxed) {
         let took = now.wrapping_sub(since);
         row.entries.fetch_add(1, Relaxed);
         row.kernel.fetch_add(took, Relaxed);
@@ -214,15 +227,29 @@ pub fn resumed(now: u64) {
 /// A CPU waited `ticks` for `OBJ` (`obj::acquire`), which it now holds: the
 /// number is kept and counted when the section is over (`held`).
 pub fn waited(ticks: u64) {
+    let began = crate::arch::timer::now_unordered().wrapping_sub(ticks);
+    let ticks = if began < RESET_DONE.load(Relaxed) {
+        0
+    } else {
+        ticks
+    };
     row().waiting.store(ticks, Relaxed);
 }
 
-/// A section of the kind `kind` ended after `held` ticks (`obj::release`).
-/// Called with `OBJ` free, so that the count makes no other CPU wait.
-pub fn held(kind: usize, held: u64) {
+/// Whether the section of this CPU that is ending counts: asked once, under
+/// `OBJ`, so that a stop or a reset of another CPU falls wholly before it or
+/// after it.
+pub fn counting() -> bool {
+    row().quiet.swap(0, Relaxed) == 0 && !STOPPED.load(Relaxed)
+}
+
+/// A section of the kind `kind` ended after `held` ticks (`obj::release`),
+/// and `counts` as `counting` said. Called with `OBJ` free, so that the count
+/// makes no other CPU wait.
+pub fn held(kind: usize, held: u64, counts: bool) {
     let row = row();
     let waited = row.waiting.swap(0, Relaxed);
-    if row.quiet.swap(0, Relaxed) != 0 {
+    if !counts {
         return;
     }
     record(row, kind, held);
@@ -304,9 +331,9 @@ fn plant() {
     }
 }
 
-/// The section of this CPU counts in no counter of the holds: it reads or
-/// resets them, and prints for a time no other section takes.
-fn quiet() {
+/// The section of this CPU counts in no counter: it reads or resets them,
+/// and prints for a time no other section takes. Called inside that section.
+pub fn quiet() {
     let row = row();
     row.quiet.store(1, Relaxed);
     crate::obj::restart_hold();
@@ -437,7 +464,6 @@ pub fn report_holds(part: usize) {
         }
     }
     kprintln!("smp-measure holds part {part} end: {lines} lines");
-    quiet();
 }
 
 /// The buckets that are not empty, as `n:count`.
@@ -499,6 +525,13 @@ pub fn rang(sgi: bool) {
 /// The counter at the last reset.
 static SINCE_RESET: AtomicU64 = AtomicU64::new(0);
 
+/// Stops the count until the next reset.
+pub fn stop() {
+    if !STOPPED.swap(true, Relaxed) {
+        STOPPED_AT.store(crate::arch::timer::now_unordered(), Relaxed);
+    }
+}
+
 /// Starts a new count.
 pub fn reset() {
     SINCE_RESET.store(crate::arch::timer::now_unordered(), Relaxed);
@@ -507,7 +540,8 @@ pub fn reset() {
     }
     crate::obj::reset_holds();
     crate::obj::reset_stretches();
-    quiet();
+    STOPPED.store(false, Relaxed);
+    RESET_DONE.store(crate::arch::timer::now(), Relaxed);
 }
 
 /// Prints the counters of the idle poll, a line for each CPU that polled or
@@ -528,7 +562,6 @@ pub fn report_poll() {
             );
         }
     }
-    quiet();
 }
 
 /// Prints the count, a line for each CPU that entered the kernel.
@@ -549,9 +582,14 @@ pub fn report() {
             row.longest_wait.load(Relaxed),
         );
     }
+    let end = if STOPPED.load(Relaxed) {
+        STOPPED_AT.load(Relaxed)
+    } else {
+        crate::arch::timer::now_unordered()
+    };
     kprintln!(
         "smp-measure window {} ticks",
-        crate::arch::timer::now_unordered().wrapping_sub(SINCE_RESET.load(Relaxed))
+        end.wrapping_sub(SINCE_RESET.load(Relaxed))
     );
     for kind in 0..KINDS {
         let sum = |word: fn(&Sections) -> &AtomicU64| -> u64 {
@@ -579,5 +617,4 @@ pub fn report() {
         "smp-measure OBJ takes in a stretch {most}={}",
         stretches[most].0
     );
-    quiet();
 }

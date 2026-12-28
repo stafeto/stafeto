@@ -555,8 +555,17 @@ pub(super) fn debug_write(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
     lookup(thread, a[0], Rights::DEBUG, Object::resource)?;
     let words: &[u64; 8] = a[2..].try_into().expect("x2-x9");
     let text = &abi::inline_bytes(words)[..len];
+    // A request to the counters counts in none of them.
+    #[cfg(feature = "smp-measure")]
+    if text.starts_with(b"smp-measure ") {
+        crate::smpm::quiet();
+    }
     #[cfg(feature = "smp-measure")]
     match text {
+        b"smp-measure stop" => {
+            crate::smpm::stop();
+            return Ok(Values::new(&[a[1]]));
+        }
         b"smp-measure reset" => {
             crate::smpm::reset();
             return Ok(Values::new(&[a[1]]));

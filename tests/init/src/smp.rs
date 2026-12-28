@@ -3416,5 +3416,64 @@ pub(crate) fn obj_holds_probe() -> Outcome {
     let _ = sys::send(&c, &[0]);
     check(done, "a round or a report failed")?;
     close_ended(server)?;
+    close(c)?;
+    if cpus()? > 1 {
+        every_take_counts()?;
+    }
+    Ok(())
+}
+
+/// How long CPU 0 sleeps in the run on two CPUs: past the 5 s after which its
+/// idle loop prints the counters of the poll.
+#[cfg(feature = "obj-holds-probe")]
+const HOLD_IDLE_NS: u64 = 6_000_000_000;
+
+/// Makes and closes a handle until told to stop, and counts the closes.
+#[cfg(feature = "obj-holds-probe")]
+extern "C" fn closer(_: u64) -> ! {
+    let c = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Relaxed)));
+    let mut closes = 0u64;
+    while MARKS[1].load(Acquire) == 0 {
+        if let Ok(copy) = sys::handle_duplicate(&*c, Rights::NONE)
+            && close(copy).is_ok()
+        {
+            closes += 1;
+        }
+    }
+    MARKS[2].store(closes, Release);
+    sys::thread_exit()
+}
+
+/// CPU 1 closes handles while CPU 0 sleeps: the kernel must count each.
+#[cfg(feature = "obj-holds-probe")]
+fn every_take_counts() -> Outcome {
+    reset_marks();
+    let c = channel(QUIET)?;
+    CHANNEL.store(c.raw().0, Relaxed);
+    let wake = wait_channel(TEST_PRIORITY)?;
+    let timer = sys::timer_create(&wake, TEST_PRIORITY).map_err(|_| "no timer")?;
+    let request = |text: &[u8]| sys::debug_write(&resource(), text).is_ok();
+    let mut done = request(b"smp-measure reset");
+    let worker = spawn_on(1, 1, closer, 0, TEST_PRIORITY)?;
+    done &= sys::timer_set(&timer, time::ticks_to_ns(time::now()) + HOLD_IDLE_NS).is_ok();
+    done &= sys::receive(&wake).is_ok();
+    MARKS[1].store(1, Release);
+    check(
+        wait_for(|| sys::thread_info(&worker).is_ok_and(|i| i.state == abi::ThreadState::Ended)),
+        "the thread of CPU 1 did not end",
+    )?;
+    // Stopped before the close of its thread, a close of this CPU.
+    done &= request(b"smp-measure stop");
+    println!("obj holds probe: cpu 1 made {} closes", mark(2));
+    done &= request(b"smp-measure report");
+    for &part in b"0123" {
+        let mut text = *b"smp-measure holds 0";
+        text[18] = part;
+        done &= request(&text);
+    }
+    check(done, "a request of the run on two CPUs failed")?;
+    close_ended(worker)?;
+    close(timer)?;
+    close(wake)?;
     close(c)
 }
