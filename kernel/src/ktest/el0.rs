@@ -5381,7 +5381,7 @@ fn start_exit_heard(f: &mut Fixture) -> Result<(), &'static str> {
 /// Ends at once on a machine with one CPU.
 fn start_exit_remote(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     sched_process(f)?;
     let p = f.processes[0].expect("the test's process");
@@ -5444,7 +5444,7 @@ unsafe fn owed_reclaim(_: NonNull<crate::qsbr::Deferred>) {
 
 fn start_owed(f: &mut Fixture, form: u64) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     OWED_REACHED.store(false, Relaxed);
     sched_process(f)?;
@@ -5529,7 +5529,7 @@ fn done_owed_ring(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// when that CPU was rung. Ends at once on a machine with one CPU.
 fn start_wait_highest(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     sched_process(f)?;
     let spinner = sched_thread(f, 0, &raw const el0_count_then_exit, PRIORITY, FIFO)?;
@@ -5705,7 +5705,7 @@ fn none(_: usize) -> bool {
 fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
     use super::calls;
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     // A thread of the test before, on the other CPU, may still be ending: its end and the calls
     // that make the objects of this test take the same data, and the calls of the test
@@ -6170,7 +6170,7 @@ race_test!(start_race_exit_3, done_race_exit_3, RACE_EXIT_3);
 /// (`takes_alone`): the difference is 1. Ends at once on a machine with one CPU.
 fn start_takes_alone(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     TAKES_ALONE.store(0, Relaxed);
     TAKEN.store(0, Relaxed);
@@ -6223,7 +6223,7 @@ fn takes_alone() {
 /// out (`portion_pause`). Ends at once on a machine with one CPU.
 fn start_exit_command(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     sched_process(f)?;
     let p = f.processes[0].expect("the test's process");
@@ -6298,7 +6298,7 @@ fn done_exit_command(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// once on a machine with one CPU.
 fn start_log_race(f: &mut Fixture) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     LOG_RACE.store(0, Relaxed);
     sched_process(f)?;
@@ -6849,7 +6849,7 @@ fn start_lpi_path(f: &mut Fixture) -> Result<(), &'static str> {
 
 fn done_lpi_path(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     if f.slot(t) == 1 {
         return check(t.regs.x[0] == 0, "svc #SVC_PEND failed");

@@ -2014,6 +2014,16 @@ const TEST_TIMER_LOW_PROGRAMS: [ImageProgram; 2] = [
     ("init", "test-init", INIT_STACK_SIZE, &["break-timer-low"]),
     ("child", "test-child", CHILD_STACK_SIZE, &[]),
 ];
+/// The test child whose guarded static stack keeps its guard page open (`smp_test_breaks`).
+const TEST_STACK_OPEN_PROGRAMS: [ImageProgram; 2] = [
+    ("init", "test-init", INIT_STACK_SIZE, &[]),
+    (
+        "child",
+        "test-child",
+        CHILD_STACK_SIZE,
+        &["break-stack-open"],
+    ),
+];
 const SVC_PROGRAMS: [ImageProgram; 2] = [
     ("init", "init", INIT_STACK_SIZE, &["table-test"]),
     ("svc", "test-svc", SVC_STACK_SIZE, &[]),
@@ -2290,11 +2300,12 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// the port (spec 7.9): the child with no code of
 /// `child_fault_reason_reaches_the_parent` and the children with code of
 /// the tests of faults, of `wfi` with the fault before it, of an orphan
-/// that faults, the two loads through a device window on a hole (`ldr`, `ldar`) and the two of
-/// `unaligned_load_in_a_device_window_faults`. The child
+/// that faults, the two loads through a device window on a hole (`ldr`, `ldar`), the two of
+/// `unaligned_load_in_a_device_window_faults` and the two children whose threads
+/// overflow their guarded stacks. The child
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
-const CHILD_FAULTS: usize = 16;
+const CHILD_FAULTS: usize = 18;
 /// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
 /// past the first): the rounds of the probe of the ASIDs of ended processes
 /// (tests/init/src/smp.rs).
@@ -2339,7 +2350,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 287;
+const INIT_TESTS: u32 = 288;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2821,6 +2832,10 @@ enum Variant {
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
     StintVisitBreak,
+    /// A yield whose time in the kernel counts as the program's own
+    /// (`break-yield-split`): the test init's test of the split of the CPU
+    /// time must catch it (`budget-breaks`).
+    YieldSplitBreak,
     /// An unbind that leaves the thread at the level its budget gave it
     /// (`break-budget-unbind-keeps`): the kernel tests of the unbind must
     /// catch it.
@@ -2949,7 +2964,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 248] = [
+    const ALL: [Variant; 249] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3156,6 +3171,7 @@ impl Variant {
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
+        Variant::YieldSplitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
         Variant::ReplyReceiveCopyTest,
@@ -3384,6 +3400,7 @@ impl Variant {
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
+            Variant::YieldSplitBreak => Some("break-yield-split"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
             Variant::ReplyReceiveCopyTest => Some("ktest,break-reply-receive-copy"),
@@ -3630,6 +3647,7 @@ impl Variant {
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
+            Variant::YieldSplitBreak => "stafeto-yield-split-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",
             Variant::ReplyReceiveCopyTest => "stafeto-ktest-reply-receive-copy",
@@ -3807,7 +3825,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4094,6 +4112,9 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
+  net-census [break|counted-early]
+                      netd walks its TCP connections when STATS is asked and not while idle. break:
+                      netd walks them unasked. counted-early: a reply before any walk says counted
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
@@ -4552,7 +4573,7 @@ fn main() {
             } else {
                 Variant::Test
             };
-            qemu::machine(args.get(1)).and_then(|m| kernel_tests(m, variant).map(|_| ()))
+            qemu::machine(args.get(1)).and_then(|m| kernel_tests_of_every_cpu_count(m, variant))
         }
         Some("init-test") => {
             let icount = args.get(2).is_some_and(|a| a == "icount");
@@ -4596,9 +4617,9 @@ fn main() {
         Some("service-budget") => service_budget::run(&args[1..]),
         Some("budget-breaks") => budget_hog::breaks(),
         Some("lent-breaks") => budget_hog::lent_breaks(),
-        Some("stint-visit-break") => {
-            budget_hog::stint_visit_host_break().and_then(|()| budget_hog::stint_visit_break())
-        }
+        Some("stint-visit-break") => budget_hog::stint_visit_host_break()
+            .and_then(|()| budget_hog::stint_visit_break())
+            .and_then(|()| budget_hog::yield_split_break()),
         Some("budget-break-unbound") => budget_hog::unbound_break(),
         Some("budget-journal") => budget_journal::run(&args[1..]),
         Some("never-policy") => match args.get(1).map(String::as_str) {
@@ -4843,7 +4864,10 @@ fn main() {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
             Some("breaks") => relibc_threads_lazy_breaks(),
-            Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
+            Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
+            Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section]"
+                .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("sched-recipe") => match &args[1..] {
@@ -5030,6 +5054,7 @@ fn main() {
         Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
         Some("wgd-burst") => net_probe::wgd_burst(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
+        Some("net-census") => net_probe::net_census(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
@@ -10932,6 +10957,7 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: pathnames of 4000 bytes ok",
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
         "posix-resources: main stack of 1 MiB ok",
+        "posix-resources: room of the RAM file system ok",
         "posix-resources: ABI boundaries ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
@@ -10965,60 +10991,85 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
             "posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails"
         );
     }
+    // The places of the programs in `POSIX_RESOURCES_PROGRAMS`.
+    const RAMFS: usize = 1;
+    const PROCESS: usize = 3;
+    const PROBE: usize = 5;
     let breaks = [
         (
+            PROBE,
             "break-setgroups-16",
             "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
             LIMITS_OK,
         ),
         (
+            PROBE,
             "break-arg-max-64k",
             "posix-resources: 120 KiB of arguments through posix_spawn failed",
             LIMITS_OK,
         ),
         (
+            PROBE,
             "break-long-walk",
             "posix-resources: open with O_CREAT of a 4000-byte pathname failed",
             PATHS_OK,
         ),
         (
+            PROBE,
             "break-long-dotdot",
             "posix-resources: a path spelled with many .. goes through a missing directory failed",
             PATHS_OK,
         ),
         (
+            PROBE,
             "break-long-real",
             "posix-resources: access of a long pathname checks the directories with the real IDs failed",
             MORE_OK,
         ),
         (
+            PROBE,
             "break-stack-hot",
             "posix-resources: main stack: SCHED_FIFO set, no touch after it failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-data-all-lazy",
             "posix-resources: main stack: RLIMIT_DATA counts none of its pages failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-mlock-no-commit",
             "posix-resources: main stack: mlock takes the frames of the range, EAGAIN with the quota spent failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-start-ignores-commit",
             "posix-resources: main stack: a start in SCHED_FIFO without frames for the stack fails failed",
             STACK_OK,
+        ),
+        (
+            PROCESS,
+            "break-fsize-finite",
+            "posix-resources: FSIZE is unlimited at start failed",
+            "posix-resources: FSIZE writes append and SIGXFSZ ok",
+        ),
+        (
+            RAMFS,
+            "break-ramfs-capacity-signal",
+            "posix-resources: a write past the room of a RAM file is EFBIG with no SIGXFSZ failed",
+            "posix-resources: room of the RAM file system ok",
         ),
     ];
     let of_part = breaks
         .iter()
         .enumerate()
         .filter(|(at, _)| at % POSIX_RESOURCES_BREAK_PARTS == part);
-    for (_, &(feature, row, ok)) in of_part {
+    for (_, &(program, feature, row, ok)) in of_part {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-        let outcome = posix_resources_run(image, features, true)?;
+        let outcome = posix_resources_run_with(image, program, features, true)?;
         let caught = outcome.lines.iter().any(|l| l.contains(row));
         let finished = outcome.lines.iter().any(|l| l.contains(ok));
         if !caught || finished {
@@ -11038,6 +11089,12 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         "assertion `left == right` failed",
     )?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
+    caught::host_break(
+        &["-p", "proto-process", "--features", "break-core-unbounded"],
+        "limits::tests::an_unlimited_core_takes_the_bound_of_cores",
+        "assertion `left == right` failed",
+    )?;
+    println!("posix-resources breaks: break-core-unbounded fails the host tests of proto-process");
     Ok(())
 }
 
@@ -11056,6 +11113,16 @@ fn posix_resources_run(
     extra: &'static [&'static str],
     broken: bool,
 ) -> Result<qemu::Outcome, String> {
+    posix_resources_run_with(image_name, 5, extra, broken)
+}
+
+/// `posix_resources_run` with the features of the program at `program` of the image.
+fn posix_resources_run_with(
+    image_name: &'static str,
+    program: usize,
+    extra: &'static [&'static str],
+    broken: bool,
+) -> Result<qemu::Outcome, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
@@ -11064,7 +11131,7 @@ fn posix_resources_run(
         &POSIX_RESOURCES_PROGRAMS
     } else {
         let mut programs = POSIX_RESOURCES_PROGRAMS;
-        programs[5].3 = extra;
+        programs[program].3 = extra;
         Box::leak(Box::new(programs))
     };
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
@@ -13070,8 +13137,9 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
-/// in a process with no dumps on.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
+/// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
+/// takes one page of its own data, 281.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 281;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -14128,6 +14196,40 @@ fn relibc_threads_break_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// The deliberate breaks of relibc (a local clone) under the rows of the thread
+/// timers, each with the line its row then says. `break-timer-gone`: a call
+/// answers for a timer deleted between its two holds of the lock.
+const TIMER_GONE_BREAK: (&str, &str) = (
+    "break-timer-gone",
+    "relibc-threads: a call on a timer deleted under it returned 0",
+);
+/// `break-timer-section`: the lock is taken with no section, so a signal is
+/// delivered inside it.
+const TIMER_SECTION_BREAK: (&str, &str) = (
+    "break-timer-section",
+    "relibc-threads: a handler that calls a timer function while its thread holds the timers' lock did not return",
+);
+
+/// `cargo xtask relibc-threads break-timer-gone` and `break-timer-section`: one
+/// break in a run of xtask, since a run builds the probe once.
+fn relibc_threads_timer_break((feature, said): (&str, &str)) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err(format!(
+            "relibc-threads {feature} needs STAFETO_RELIBC_LOCAL"
+        ));
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_PROBE_BREAK", feature) };
+    let booted = relibc_threads_boot_on(&qemu::VIRT);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_PROBE_BREAK") };
+    if !booted?.lines.iter().any(|line| line.contains(said)) {
+        return Err(format!("{feature} was not caught"));
+    }
+    println!("relibc-threads {feature}: caught: {said}");
+    Ok(())
+}
+
 /// `cargo xtask relibc-threads breaks`: the rules of the lazy stacks, each with a break of the layer
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
@@ -14257,7 +14359,8 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
     Ok(())
 }
 
-fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
+/// The boot of relibc-threads, to its end.
+fn relibc_threads_boot_on(machine: &qemu::Machine) -> Result<qemu::Outcome, String> {
     relibc()?;
     let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
     let image = build_boot_image(
@@ -14268,14 +14371,34 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     // Stops on any end, so that a failure shows at once.
-    const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
-    let output = run_until(
+    run_until(
         cmd,
         RELIBC_THREADS_TIMEOUT,
         Some("init: relibc-threads ended"),
         &kernel.elf,
-    )?;
+    )
+}
+
+fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
+    const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
+    let output = relibc_threads_boot_on(machine)?;
     qemu::expect_marker(&output, ENDED)?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a refused periodic notice is given soon ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a handler calls timer functions while its thread is in one ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a held caller reads at most one interval ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a call on a timer deleted under it is refused ok",
+    )?;
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
@@ -16489,7 +16612,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // and the others schedule and pass their quiescent points.
         job("kernel tests smp 4", || {
             qemu::on_cpus(SMP_CPUS, || {
-                kernel_tests(&qemu::VIRT_2G, Variant::Test).map(drop)
+                kernel_tests_of_every_cpu_count(&qemu::VIRT_2G, Variant::Test)
             })
         }),
         job("kernel tests EL2", || {
@@ -17088,6 +17211,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay metrics", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[6])
+        }),
+        // The network service walks its connections when STATS is asked and at no other time;
+        // `break` walks them unasked and `counted-early` counts before the first walk. All three
+        // also in the group `net`.
+        job("net-census", || net_probe::net_census(&[])),
+        job("net-census break", || {
+            net_probe::net_census(&["break".to_owned()])
+        }),
+        job("net-census counted-early", || {
+            net_probe::net_census(&["counted-early".to_owned()])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -18787,7 +18920,28 @@ fn stack_overflow_report() -> Result<(), String> {
 /// of tests that passed. The boot report names `m`'s PSCI conduit, as
 /// the kernel took it from the device tree (on VIRT_EL2 SMC).
 fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
-    measured_tests(m, variant, &mut [0; 64], &mut DetailBaseline::default())
+    measured_tests(
+        m,
+        variant,
+        &mut [0; 64],
+        &mut DetailBaseline::default(),
+        false,
+    )
+}
+
+/// `kernel_tests` of a run that is to run every test its CPUs allow: on several
+/// CPUs a test skipped for the lack of CPUs fails it (`cargo xtask
+/// kernel-test`, and the job on four CPUs). The breaks take `kernel_tests`,
+/// since they run on two CPUs for one test.
+fn kernel_tests_of_every_cpu_count(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
+    measured_tests(
+        m,
+        variant,
+        &mut [0; 64],
+        &mut DetailBaseline::default(),
+        true,
+    )
+    .map(drop)
 }
 
 #[derive(Default)]
@@ -18838,8 +18992,14 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut base = [0; 64];
     let mut detail = [0; 64];
     let mut baseline = DetailBaseline::default();
-    measured_tests(m, Variant::TestIcountStamps, &mut base, &mut baseline)?;
-    let result = measured_tests(m, Variant::TestDetail, &mut detail, &mut baseline);
+    measured_tests(
+        m,
+        Variant::TestIcountStamps,
+        &mut base,
+        &mut baseline,
+        false,
+    )?;
+    let result = measured_tests(m, Variant::TestDetail, &mut detail, &mut baseline, false);
     if detail.iter().all(|&v| v == 0) {
         return result.map(drop);
     }
@@ -18876,6 +19036,7 @@ fn measured_tests(
     variant: Variant,
     holds: &mut [u64; 64],
     baseline: &mut DetailBaseline,
+    all_cpu_tests: bool,
 ) -> Result<usize, String> {
     let icount = matches!(
         variant,
@@ -18891,7 +19052,7 @@ fn measured_tests(
     // tests of the calls, the second the EL0 tests (Variant::el0_half).
     // Each is judged by its own count; the lines and the passes join.
     let mut lines = Vec::new();
-    let mut passed = Vec::new();
+    let (mut passed, mut without_its) = (Vec::new(), Vec::new());
     for half in std::iter::once(variant).chain(variant.el0_half()) {
         let a = build(half)?;
         let mut cmd = qemu::command(m, &a.image, Some(&a.boot_image));
@@ -18915,12 +19076,33 @@ fn measured_tests(
         wcet::note_run(&a.elf, &o.lines);
         lines.extend(o.lines);
         passed.extend(r.passed);
+        // The machine of the run under -icount has no ITS: the build is known by the test's line.
+        let its = r
+            .skipped
+            .into_iter()
+            .filter(|(_, why)| why == "needs an ITS");
+        without_its.extend(its.map(|(name, _)| name));
+    }
+    let skipped = qemu::skipped_for_cpus(&lines);
+    if all_cpu_tests && qemu::cpus() > 1 && !skipped.is_empty() {
+        return Err(format!(
+            "on {} CPUs tests were skipped for the lack of CPUs: {}",
+            qemu::cpus(),
+            skipped.join(", ")
+        ));
+    }
+    if m.msi() && !without_its.is_empty() {
+        return Err(format!(
+            "{} has an ITS and tests were skipped for the lack of one: {}",
+            m.name,
+            without_its.join(", ")
+        ));
     }
     for name in ICOUNT_TESTS {
         if name == "ipc_round_trip_is_measured" {
             continue;
         }
-        if passed.iter().any(|p| p == name) != icount {
+        if passed.iter().chain(&without_its).any(|p| p == name) != icount {
             return Err(format!(
                 "{name} must pass in the icount build and only there"
             ));
@@ -19658,6 +19840,12 @@ fn smp_test_breaks() -> Result<(), String> {
             &TEST_TIMER_LOW_PROGRAMS,
             "wait_channel_timer_fires_at_its_level",
             "the timer of a wait channel at the level of its receiver",
+        ),
+        (
+            "boot-test-stack-open.img",
+            &TEST_STACK_OPEN_PROGRAMS,
+            "child_thread_stack_has_a_guard_page",
+            "the guard page of a static stack left open",
         ),
     ] {
         let a = probe_kernel(programs)?;
@@ -21499,6 +21687,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-delivery-send-defers",
@@ -21690,6 +21879,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "ramfs/break-ramfs-pass-leak",
     "ramfs/break-ramfs-unmap-level",
     "ramfs/break-ramfs-reclaim-wake",
+    "ramfs/break-ramfs-capacity-signal",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",
@@ -21699,6 +21889,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-epoch-unconfirmed",
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
+    "netd/break-census-unasked",
+    "netd/break-census-counted-early",
+    "netd/census-count",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
     "layerd/break-layerd-copy-full-starting",
@@ -22359,6 +22552,12 @@ fn ci_kernel_lints() -> Result<(), String> {
         "-D",
         "clippy::undocumented_unsafe_blocks",
     ]));
+    // The loops that `wcet bound` has a row for. A change of the kernel
+    // shows here when a row no longer matches its loop, before the batch
+    // that runs the analysis.
+    let started = std::time::Instant::now();
+    failed.step("wcet keys", wcet::check_keys());
+    println!("wcet keys: {} s", started.elapsed().as_secs());
     failed.finish()
 }
 
@@ -22538,11 +22737,11 @@ mod test_init_faults_tests {
     /// count made for two CPUs refuses a run on four.
     #[test]
     fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
-        assert_eq!(test_init_faults(false, 1), 16);
-        assert_eq!(test_init_faults(true, 1), 14);
-        assert_eq!(test_init_faults(false, 2), 21);
-        assert_eq!(test_init_faults(false, 4), 23);
-        assert_eq!(test_init_faults(false, 8), 27);
+        assert_eq!(test_init_faults(false, 1), 18);
+        assert_eq!(test_init_faults(true, 1), 16);
+        assert_eq!(test_init_faults(false, 2), 23);
+        assert_eq!(test_init_faults(false, 4), 25);
+        assert_eq!(test_init_faults(false, 8), 29);
     }
 }
 #[cfg(test)]

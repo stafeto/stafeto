@@ -165,7 +165,7 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
 /// that had passed a decision since the arming finds the deadline.
 pub fn watchdog_of_a_stuck_cpu_is_caught_by_another(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_TWO_CPUS);
     }
     watchdog::test::disarm();
     expect_no_firing_yet(true);

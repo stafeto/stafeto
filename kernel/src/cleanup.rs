@@ -25,6 +25,7 @@ use crate::local::local;
 use crate::object::Object;
 use crate::{channel, process, session, thread};
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kcore::its::Step;
 use kcore::must::Must;
 use kcore::sched::{Link, Linked, ReadyQueue};
@@ -127,7 +128,7 @@ pub unsafe fn displace(item: NonNull<Item>, to: usize) {
     let level = unsafe { (*item.as_ptr()).link.level() };
     // SAFETY: as above.
     unsafe { q.items.remove(item) };
-    q.len -= 1;
+    q.len.store(q.len.load(Relaxed) - 1, Relaxed);
     drop(q);
     let mut q = lock_queue(cpu::block(to));
     // SAFETY: as above; the item is in no queue.
@@ -137,7 +138,7 @@ pub unsafe fn displace(item: NonNull<Item>, to: usize) {
         i.link.set_level(level);
         q.items.push_head(item);
     }
-    q.len += 1;
+    q.len.store(q.len.load(Relaxed) + 1, Relaxed);
 }
 
 /// The queue of the CPU that runs this.
@@ -165,8 +166,9 @@ unsafe impl Linked for Item {
 
 pub(crate) struct Queue {
     items: ReadyQueue<Item>,
-    /// Items queued now.
-    len: u64,
+    /// Items queued now. Changed under the queue's rule (`QueueGuard`), and
+    /// read by another CPU with no lock (object_info CPU_TIMERS).
+    len: AtomicU64,
     /// The longest portion so far, of cleanup or of a long call
     /// (`count_portion`), in counter ticks.
     longest: u64,
@@ -184,7 +186,7 @@ impl Queue {
     pub(crate) const fn new() -> Queue {
         Queue {
             items: ReadyQueue::new(),
-            len: 0,
+            len: AtomicU64::new(0),
             longest: 0,
             #[cfg(feature = "ktest")]
             late: false,
@@ -245,7 +247,7 @@ pub unsafe fn remove(item: NonNull<Item>) -> bool {
         q.items.remove(item);
         (*item.as_ptr()).work = None;
     }
-    q.len -= 1;
+    q.len.store(q.len.load(Relaxed) - 1, Relaxed);
     true
 }
 
@@ -347,7 +349,7 @@ unsafe fn push(item: NonNull<Item>, work: Work, level: u8, head: bool) {
         } else {
             q.items.push_tail(item);
         }
-        q.len += 1;
+        q.len.store(q.len.load(Relaxed) + 1, Relaxed);
     }
     if spin {
         this.local.queue_spin.unlock_held();
@@ -407,7 +409,7 @@ pub fn portion() {
             q.items.remove(item);
             (*item.as_ptr()).work.take()
         };
-        q.len -= 1;
+        q.len.store(q.len.load(Relaxed) - 1, Relaxed);
         (work.must("queued work"), level)
     };
     crate::testpoint::portion_taken();
@@ -518,7 +520,18 @@ pub fn portion() {
 
 /// Items queued now, for KSTATS (spec 16).
 pub fn len() -> u64 {
-    lock_own_queue().len
+    lock_own_queue().len.load(Relaxed)
+}
+
+/// The top level (0 when empty) and the length of the queue of the CPU whose
+/// data `local` is, each one load with no lock (object_info CPU_TIMERS).
+pub fn unlocked(local: &crate::local::Local) -> (u64, u64) {
+    // SAFETY: the queue is a static; only atomic fields are read.
+    unsafe {
+        let q = local.queue.as_ptr();
+        let top = ReadyQueue::top_unlocked(&raw const (*q).items);
+        (top.map_or(0, u64::from), (*q).len.load(Relaxed))
+    }
 }
 
 /// A portion of a long call (spec 7.7) that began at `start`, in counter

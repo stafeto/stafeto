@@ -273,7 +273,7 @@ fn main(_: u64) -> u64 {
 /// stays silent for about a second). The step of the main thread cannot run then, and the feed
 /// stops.
 #[cfg(feature = "probe-above")]
-static ABOVE_STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static ABOVE_STACK: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 
 #[cfg(feature = "probe-above")]
 fn start_above(s: &rt::startup::Startup) {
@@ -282,7 +282,9 @@ fn start_above(s: &rt::startup::Startup) {
         sys::thread_create(
             &s.process,
             above,
-            ABOVE_STACK.top(),
+            ABOVE_STACK
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             0,
             47,
             abi::Policy::Fifo,
@@ -327,7 +329,8 @@ const LOAD_FROM_NS: u64 = 6_000_000_000;
 #[cfg(feature = "probe-load")]
 const LOAD_FOR_NS: u64 = 20_000_000_000;
 #[cfg(feature = "probe-load")]
-static LOAD_STACKS: [rt::Stack<{ 16 * 1024 }>; LOAD_CPUS] = [const { rt::Stack::new() }; LOAD_CPUS];
+static LOAD_STACKS: [rt::GuardedStack<{ 16 * 1024 }>; LOAD_CPUS] =
+    [const { rt::GuardedStack::new() }; LOAD_CPUS];
 #[cfg(feature = "probe-load")]
 static LOAD_THREADS: [AtomicU64; LOAD_CPUS] = [const { AtomicU64::new(0) }; LOAD_CPUS];
 
@@ -339,7 +342,9 @@ fn start_load(s: &rt::startup::Startup) {
             sys::thread_create_on(
                 &s.process,
                 load,
-                LOAD_STACKS[c].top(),
+                LOAD_STACKS[c]
+                    .guard(&s.process)
+                    .expect("the guard of a thread\'s stack"),
                 c as u64,
                 31,
                 abi::Policy::Fifo,
@@ -391,7 +396,7 @@ const POLL_NS: u64 = 1_000_000_000;
 /// The stack of the thread: the file service's calls are of the depth of a few frames (the deepest
 /// use measured on QEMU is in `docs/pi5-boot.md`).
 const POLL_STACK_BYTES: usize = 16 * 1024;
-static POLL_STACK: rt::Stack<POLL_STACK_BYTES> = rt::Stack::new();
+static POLL_STACK: rt::GuardedStack<POLL_STACK_BYTES> = rt::GuardedStack::new();
 /// The time of the end of the last look (ns from the boot), and whether the step lent the thread
 /// its higher level, and the thread's handle.
 static LAST_LOOK: AtomicU64 = AtomicU64::new(0);
@@ -417,7 +422,9 @@ fn start_poller(s: &rt::startup::Startup) -> bool {
         sys::thread_create(
             &s.process,
             poller,
-            POLL_STACK.top(),
+            POLL_STACK
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             s.parent.raw().0,
             POLL_LEVEL,
             abi::Policy::Fifo,

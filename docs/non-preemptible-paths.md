@@ -897,7 +897,7 @@ row says whether the longest step was a read through an object. The checks of th
 
 ### The data service's parts of a large call
 
-A call of more than one message on `/data` runs in parts of up to 64 KiB through a cell of the session's window (`docs/data.md`). The service's request loop only copies the header and queues the job for each part, as it does for READ and WRITE; the bytes move in the worker thread (level 30, budget `work`), which maps one cell of 16 pages for the job and unmaps it at the end. Three bounds are judged by `cargo xtask data-steps` (`xtask/src/data_posix.rs`, `xtask/src/data_probe.rs`):
+A call of more than one message on `/data` runs in parts of up to 64 KiB through a cell of the session's window (`docs/data.md`). The service's request loop only copies the header and queues the job for each part, as it does for READ and WRITE; the bytes move in the worker thread (level 33 under the budget `work`, otherwise the level of the request it serves), which maps one cell of 16 pages for the job and unmaps it at the end. Three bounds are judged by `cargo xtask data-steps` (`xtask/src/data_posix.rs`, `xtask/src/data_probe.rs`):
 
 | What | Bound | Where it comes from |
 |---|---|---|

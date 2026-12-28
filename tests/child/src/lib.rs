@@ -379,10 +379,18 @@ pub enum Role {
     /// the process with 0. The handler of the entry adds 1 to mark HELPER and
     /// steps over the instruction.
     Debuggee = 42,
+    /// A thread on a static stack with a guard page (rt::GuardedStack) recurses
+    /// past its stack; handle 0 is the child's own process, with MANAGE. The
+    /// child ends by the fault of the guard page, or with OVERFLOW_WRITTEN
+    /// when the recursion wrote into the statics below the stack.
+    ThreadOverflow = 43,
 }
 
+/// The code of Role::ThreadOverflow that found its statics overwritten.
+pub const OVERFLOW_WRITTEN: u64 = 0x0F10;
+
 impl Role {
-    pub const ALL: [Role; 42] = [
+    pub const ALL: [Role; 43] = [
         Role::Exit,
         Role::Echo,
         Role::Recurse,
@@ -425,6 +433,7 @@ impl Role {
         Role::SmpSpawners,
         Role::Greedy,
         Role::Debuggee,
+        Role::ThreadOverflow,
     ];
 
     /// The role whose code is `code`.

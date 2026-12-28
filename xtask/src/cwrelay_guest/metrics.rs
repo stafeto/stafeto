@@ -223,7 +223,9 @@ fn with_space(fake: &Fake, run: &mut qemu::Run) -> Result<Report, String> {
     loop {
         let report = settled(fake, run)?;
         left -= 1;
-        if report.series.contains_key(&space("used")) || left == 0 {
+        // The first report of a start has no connection series: nothing is counted yet.
+        let counted = report.series.contains_key(&connections("listen"));
+        if (report.series.contains_key(&space("used")) && counted) || left == 0 {
             return Ok(report);
         }
     }

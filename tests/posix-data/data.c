@@ -1340,6 +1340,22 @@ static int fsize_efbig_and_sigxfsz(void) {
     return 0;
 }
 
+/* A process starts with no limit on the size of a file: the room of the volume is the bound. */
+static int file_past_8_mib(void) {
+    const size_t piece = 65536; /* of `big_buf`: one more static buffer is past the quota of the lend rows */
+    struct rlimit limit;
+    DATA_CHECK(getrlimit(RLIMIT_FSIZE, &limit) == 0);
+    DATA_CHECK(limit.rlim_cur == RLIM_INFINITY && limit.rlim_max == RLIM_INFINITY);
+    int fd = open("/data/w-large", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    for (int i = 0; i < 9 * 16; i++) DATA_CHECK(write(fd, big_buf, piece) == (ssize_t)piece);
+    struct stat st;
+    DATA_CHECK(fstat(fd, &st) == 0 && st.st_size == 9 * 1024 * 1024);
+    DATA_CHECK(close(fd) == 0);
+    DATA_CHECK(unlink("/data/w-large") == 0);
+    return 0;
+}
+
 static int refused_forms(void) {
     int fd = open("/data/w-links", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
@@ -1670,6 +1686,7 @@ static int write_run(void) {
     run_check("setuid then write", setuid_then_write);
     run_check("set-ID program writes through the descriptor", setid_program_writes_through_a_descriptor);
     run_check("fsize EFBIG and SIGXFSZ", fsize_efbig_and_sigxfsz);
+    run_check("a file of 9 MiB under the default limit", file_past_8_mib);
     run_check("link symlink lock and exec refused", refused_forms);
     run_check("scm_rights passes a data descriptor", scm_rights_of_a_data_descriptor);
     run_check("access W_OK utimensat and O_EXCL", access_w_utimensat_and_o_excl);
@@ -2143,7 +2160,7 @@ static unsigned long long cpu_us(void) {
     return (unsigned long long)t.tv_sec * 1000000ULL + (unsigned long long)t.tv_nsec / 1000ULL;
 }
 
-/* The limit on the size of a file is 8 MiB by default; the superuser lifts it. */
+/* No limit on the size of a file, whatever the parent of the program set. */
 static int raise_fsize(void) {
     struct rlimit infinite = {RLIM_INFINITY, RLIM_INFINITY};
     return setrlimit(RLIMIT_FSIZE, &infinite) == 0;

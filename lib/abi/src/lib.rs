@@ -1403,6 +1403,17 @@ pub const INFO_DEBUG_THREAD: u64 = 26;
 /// DEBUG_LAZY, and kinds that come later, which a reader must take); x5 and
 /// x6 are reserved and 0.
 pub const INFO_DEBUG_MAPPING: u64 = 27;
+/// `object_info` kind: the timers of a CPU, for the line about a silent
+/// service. x0 the system resource with KSTATS, since the deadlines tell when
+/// other programs wake, and x2 the number of a CPU that is up (INVALID_ARGS
+/// otherwise). Returns `CpuTimers` in x1-x5. The kernel
+/// takes no lock: each word is one load, so the words may come from
+/// different moments, and a reader that judges by them reads twice. The
+/// nearest deadline also covers the held end of a closed LPI gate and the
+/// end of the window of deferred commands. The CPU
+/// watchdog's deadline counts only for the armed one, so the timer may be
+/// armed earlier than the nearest deadline with nothing amiss.
+pub const INFO_CPU_TIMERS: u64 = 28;
 /// `debug_registers` x2: read the registers of a thread.
 pub const DEBUG_REGS_GET: u64 = 0;
 /// `debug_registers` x2: write the registers of a thread.
@@ -2205,6 +2216,48 @@ impl PlaceState {
             6 => Some(PlaceState::Parked),
             7 => Some(PlaceState::Ended),
             _ => None,
+        }
+    }
+}
+
+/// What `INFO_CPU_TIMERS` returns in x1-x5. Deadlines are values of the
+/// counter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CpuTimers {
+    /// The levels whose firing stands in the CPU's cleanup queue, a bit for
+    /// each.
+    pub pending: u64,
+    /// The nearest deadline of the timers of the levels that are not
+    /// pending, 0 for none.
+    pub nearest: u64,
+    /// The deadline the CPU's timer is armed for, 0 while it is off.
+    pub armed: u64,
+    /// The top level of the CPU's cleanup queue, 0 when it is empty.
+    pub cleanup_top: u64,
+    /// The items in that queue.
+    pub cleanup_len: u64,
+}
+
+impl CpuTimers {
+    /// The words `object_info` returns in x1-x5.
+    pub const fn to_words(self) -> [u64; 5] {
+        [
+            self.pending,
+            self.nearest,
+            self.armed,
+            self.cleanup_top,
+            self.cleanup_len,
+        ]
+    }
+
+    /// The timers from x1-x5 of `object_info`.
+    pub const fn from_words(words: [u64; 5]) -> CpuTimers {
+        CpuTimers {
+            pending: words[0],
+            nearest: words[1],
+            armed: words[2],
+            cleanup_top: words[3],
+            cleanup_len: words[4],
         }
     }
 }

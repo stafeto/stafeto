@@ -675,17 +675,17 @@ pub const LAYERD_BUDGETS: &[Budget] = &[
     // each 10 ms on CPU 1, and once spent it works at the level 1 with the rest.
     Budget::of("work", levels::LAYERD_HASHER.budget()),
     // The worker thread of the copies up and of the writes of COMPOSITION: 0.5 ms of each 10 ms on
-    // CPU 1 (5 %), and once spent it works at the level 30 (round robin with the busiest program,
-    // as the pressed worker stood before) until the budget fills. A write of COMPOSITION holds the
+    // CPU 1 (5 %), and once spent it works at `levels::ORDINARY` (round robin with the
+    // ordinary programs) until the budget fills. A write of COMPOSITION holds the
     // lock of the changes for its data calls, so a thread that spends its budget in the middle of
     // one holds the lock for the rest of the period, 9.5 ms at most.
     Budget::of("copy", levels::LAYERD_WORKER.budget()),
     // The data thread (the reads of the build and of the jobs that open and stat, as orders of the
     // loop): 25 us of each 10 ms on CPU 1 (0.25 %), half of what the hasher gave; once spent it works
-    // at the level 30 round robin with the programs.
+    // at `levels::ORDINARY` round robin with the ordinary programs.
     Budget::of("data", levels::LAYERD_DATA.budget()),
     // The change thread (the changes of the name jobs, the commit and the reaper, as orders of the
-    // loop, on a session of its own): the other 25 us; once spent it works at the level 30.
+    // loop, on a session of its own): the other 25 us; once spent it works at `levels::ORDINARY`.
     Budget::of("changes", levels::LAYERD_CHANGES.budget()),
 ];
 

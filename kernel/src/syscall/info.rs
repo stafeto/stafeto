@@ -44,7 +44,8 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// abi::BudgetInfo in x1-x8 (any right, none needed).
 ///
 /// CPU takes x0 zero and in x2 a CPU that is up, and returns the counts of
-/// that CPU (abi::INFO_CPU). PROCESS_SHARES takes a process and returns the
+/// that CPU (abi::INFO_CPU). CPU_TIMERS takes the system resource with KSTATS
+/// and in x2 such a CPU, and returns its timers (abi::INFO_CPU_TIMERS). PROCESS_SHARES takes a process and returns the
 /// shares of thread numbers and timer places in x1-x7 (spec 7.5). STAMPS
 /// (the feature `stamps`) takes the system resource with KSTATS and returns
 /// records of the time stamp ring of one CPU (abi::INFO_STAMPS); any other
@@ -96,6 +97,7 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_DEBUG_EVENT => debug_event(thread, a),
         abi::INFO_DEBUG_THREAD => debug_thread(thread, a),
         abi::INFO_DEBUG_MAPPING => debug_mapping(thread, a),
+        abi::INFO_CPU_TIMERS => cpu_timers(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
         #[cfg(feature = "stamps")]
@@ -515,6 +517,14 @@ fn cpu_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         crate::arch::cpu::this().index() as u64,
         process::cpus(super::caller(thread)),
     ]))
+}
+
+/// CPU_TIMERS: x0 the system resource with KSTATS, x2 a CPU that is up; `abi::CpuTimers`.
+fn cpu_timers(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    lookup(thread, a[0], Rights::KSTATS, Object::resource)?;
+    let index = usize::try_from(a[2]).map_err(|_| Error::InvalidArgs)?;
+    let timers = sched::cpu_timers(index).ok_or(Error::InvalidArgs)?;
+    Ok(Values::new(&timers.to_words()))
 }
 
 /// PROCESS_SHARES: x2 reserved; the shares of thread numbers and timer

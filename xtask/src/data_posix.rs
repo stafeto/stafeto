@@ -267,7 +267,7 @@ pub const READ_CHECKS: [&str; 33] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 24] = [
+pub const WRITE_CHECKS: [&str; 25] = [
     "create with umask 027",
     "create owner is the effective uid",
     "write pwrite and read back",
@@ -288,6 +288,7 @@ pub const WRITE_CHECKS: [&str; 24] = [
     "setuid then write",
     "set-ID program writes through the descriptor",
     "fsize EFBIG and SIGXFSZ",
+    "a file of 9 MiB under the default limit",
     "link symlink lock and exec refused",
     "scm_rights passes a data descriptor",
     "access W_OK utimensat and O_EXCL",

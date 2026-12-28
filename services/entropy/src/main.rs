@@ -63,7 +63,7 @@ use rt::service::{
     Answer, Config, Heartbeat, LongOps, LongSession, Notice, Request, Service, Session,
 };
 use rt::wait::{Waited, Waiter};
-use rt::{Handle, Stack, sys, time};
+use rt::{GuardedStack, Handle, sys, time};
 
 rt::entry!(main);
 
@@ -139,11 +139,11 @@ static NOTIFY: AtomicU64 = AtomicU64::new(0);
 static LEVEL: AtomicU64 = AtomicU64::new(1);
 
 const FEEDER_STACK: usize = 8 * 1024;
-static STACK: Stack<FEEDER_STACK> = Stack::new();
+static STACK: GuardedStack<FEEDER_STACK> = GuardedStack::new();
 /// The registrar's stack and message buffer (the page after the feeder's),
 /// and the loop's channel it takes the root from.
 const REGISTRAR_STACK: usize = 16 * 1024;
-static REGISTRAR: Stack<REGISTRAR_STACK> = Stack::new();
+static REGISTRAR: GuardedStack<REGISTRAR_STACK> = GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
 static CHANNEL: AtomicU64 = AtomicU64::new(0);
 /// The feeder's message buffer, the page after the main thread's.
@@ -199,7 +199,9 @@ fn main(_: u64) -> u64 {
         sys::thread_create(
             &s.process,
             feed,
-            STACK.top(),
+            STACK
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             0,
             level,
             abi::Policy::Fifo,
@@ -218,7 +220,9 @@ fn main(_: u64) -> u64 {
         sys::thread_create(
             &s.process,
             register_root,
-            REGISTRAR.top(),
+            REGISTRAR
+                .guard(&s.process)
+                .expect("the guard of a thread\'s stack"),
             0,
             level,
             abi::Policy::Fifo,

@@ -8,7 +8,7 @@
 
 use crate::ports::{Binding, PortMap, Proto};
 use crate::spsc::Spsc;
-use crate::switchlogic::tables::{MAX_CONSUMERS, MAX_GROUPS};
+use crate::switchlogic::tables::{MAX_CONSUMERS, MAX_GROUPS, MAX_INSTANCES};
 use proto_net::switch as sw;
 
 /// The methods the session of the tunnel service uses: it attaches to the switch, holds its
@@ -191,14 +191,19 @@ impl Chunks {
 }
 
 /// The mappings of the network service that its shared buffers and the rings of its consumers
-/// draw on, one budget for both. The kernel gives a process 128 (`abi::MAX_MAPPINGS`); the service
-/// itself keeps fewer than 20 (the device, the tables, its stacks), so the other 108 are shared:
+/// draw on, one budget for both. The kernel gives a process 128 (`abi::MAX_MAPPINGS`); what the
+/// service keeps for itself is `OWN_MAPPINGS`, and the rest is shared:
 /// a buffer of a session takes one, a ring one for each chunk of `MAP_CHUNK` pages (11 for
-/// `Layout::DEFAULT`, so eight rings take 88 and leave 20 buffers). A request that does not fit
+/// `Layout::DEFAULT`, so eight rings take 88 and leave 14 buffers). A request that does not fit
 /// is refused up front (BUFFER with its table full, ATTACH with `LimitReached`), and no
 /// `mem_map` fails later for a caller that was told OK.
-pub const NETD_MAPPINGS: u32 = 108;
-const _: () = assert!(NETD_MAPPINGS + 20 <= abi::MAX_MAPPINGS);
+pub const NETD_MAPPINGS: u32 = abi::MAX_MAPPINGS - OWN_MAPPINGS;
+
+/// The mappings of the service itself: its segments, stacks, device windows, rings and tables,
+/// at most `WINDOW_MAPPINGS` in any configuration, and the guarded stacks of its threads (the
+/// switch, the roots and one for each instance), each of which splits its segment in two more.
+pub const OWN_MAPPINGS: u32 = WINDOW_MAPPINGS + 2 * (2 + MAX_INSTANCES as u32);
+const WINDOW_MAPPINGS: u32 = 14;
 
 /// What every instance's `Mappings::shared` draws on: the service has one process and one
 /// budget, whatever the number of its instances.
@@ -899,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn eight_default_rings_take_88_of_the_108_and_the_tenth_is_refused() {
+    fn eight_default_rings_take_88_of_102_and_the_tenth_is_refused() {
         use proto_net::switch::{Layout, PAGE};
         let n = Mappings::for_ring(Layout::DEFAULT.total() as u64, PAGE as u64, 64);
         assert_eq!(n, 11);

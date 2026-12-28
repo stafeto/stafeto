@@ -295,11 +295,11 @@ version = "0.1.0"
 
 [[package]]
 name = "gem"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 
 [[package]]
 name = "gem-hw"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "gem",
  "rt",

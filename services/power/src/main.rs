@@ -53,7 +53,7 @@ const EXIT_LABEL: u64 = 1;
 /// The time between two requests that init refused.
 const RETRY_NS: u64 = 10_000_000_000;
 const NS_PER_S: u64 = 1_000_000_000;
-static EXIT_STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static EXIT_STACK: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 /// The start of the mode's time, ns of the monotonic clock, and the seconds it lasts: written
 /// before the thread starts.
 static EXIT_START: AtomicU64 = AtomicU64::new(0);
@@ -307,17 +307,17 @@ impl Exit {
 fn start_look(s: &rt::startup::Startup) -> bool {
     // SAFETY: the stack and the message buffer are the thread's own, and the thread never ends
     // but with the process.
-    let made = unsafe {
+    let made = EXIT_STACK.guard(&s.process).and_then(|top| unsafe {
         sys::thread_create(
             &s.process,
             look_thread,
-            EXIT_STACK.top(),
+            top,
             s.parent.raw().0,
             EXIT_LEVEL,
             abi::Policy::Fifo,
             abi::INIT_MSGBUF as usize + PAGE,
         )
-    };
+    });
     let started = made.and_then(|thread| {
         let started = sys::thread_start(&thread);
         core::mem::forget(thread);

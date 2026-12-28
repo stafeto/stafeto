@@ -397,6 +397,15 @@ impl Lints {
         }
     }
 
+    /// A step of the lint that is no command of its own.
+    pub fn step(&mut self, label: &str, result: Result<(), String>) {
+        self.total += 1;
+        if let Err(e) = result {
+            println!("== FAILED lint: {label}: {e}");
+            self.failed.push(label.to_owned());
+        }
+    }
+
     pub fn finish(self) -> Result<(), String> {
         if self.failed.is_empty() {
             return Ok(());
@@ -910,6 +919,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-cwrelay traced", 220),
     ("net-cwrelay first", 120),
     ("net-cwrelay metrics", 150),
+    ("net-census", 25),
+    ("net-census break", 25),
+    ("net-census counted-early", 25),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -3344,6 +3356,9 @@ mod tests {
                 "net-cwrelay traced",
                 "net-cwrelay first",
                 "net-cwrelay metrics",
+                "net-census",
+                "net-census break",
+                "net-census counted-early",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",

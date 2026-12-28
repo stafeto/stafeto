@@ -955,6 +955,10 @@ struct Watch {
     connected: Option<Instant>,
     connects: u32,
     count: &'static AtomicU32,
+    /// QEMU's trace of the generic timer, kept when the run slept or ended silent, and whether a
+    /// connect has woken it.
+    trace: Option<PathBuf>,
+    woke: bool,
 }
 
 impl Watch {
@@ -966,7 +970,20 @@ impl Watch {
             connected: None,
             connects: 0,
             count,
+            trace: None,
+            woke: false,
         }
+    }
+
+    /// Has QEMU write its events of the generic timer to `file`: the last writes of the timer
+    /// before a silence tell a timer that QEMU missed from one that the guest never set. A command
+    /// with a log file of its own keeps that one and gets no trace.
+    fn traced(mut self, cmd: &mut Command, file: PathBuf) -> Watch {
+        if cmd.get_args().all(|a| a != "-D") {
+            cmd.args(["-trace", "enable=arm_gt_*", "-D"]).arg(&file);
+            self.trace = Some(file);
+        }
+        self
     }
 
     /// Whether the machine of `cmd` has an SD card.
@@ -1006,6 +1023,7 @@ impl Watch {
         };
         let late = self.heard - connected;
         if late <= self.after {
+            self.woke = true;
             self.count.fetch_add(1, Ordering::Relaxed);
             println!(
                 "qemu: the main loop slept past a timer, woken: output {} ms after the connect",
@@ -1018,6 +1036,14 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.socket);
+        let Some(trace) = &self.trace else {
+            return;
+        };
+        if self.woke || self.connected.is_some() {
+            println!("qemu: the trace of the timer is at {}", trace.display());
+        } else {
+            let _ = std::fs::remove_file(trace);
+        }
     }
 }
 
@@ -1307,11 +1333,12 @@ impl Run {
     ) -> Result<Run, String> {
         let qemu = cmd.get_program().to_string_lossy().contains("qemu-system");
         let watch = (qemu && Watch::wanted(&cmd)).then(|| {
-            let socket =
-                std::env::temp_dir().join(format!("stafeto-wake-{}.mon", crate::unique_id()));
+            let id = crate::unique_id();
+            let socket = std::env::temp_dir().join(format!("stafeto-wake-{id}.mon"));
             cmd.arg("-monitor")
                 .arg(format!("unix:{},server=on,wait=off", socket.display()));
-            Watch::new(socket, WAKE_AFTER, &WOKEN)
+            let trace = crate::target_dir().join(format!("qemu-timer-{id}.log"));
+            Watch::new(socket, WAKE_AFTER, &WOKEN).traced(&mut cmd, trace)
         });
         Run::spawn(cmd, input, echo, watch)
     }
@@ -2166,6 +2193,8 @@ pub fn expect_powered_off(o: &Outcome) -> Result<(), String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestReport {
+    /// The tests that said why they did not run, `TEST <name> skipped: <why>`.
+    pub skipped: Vec<(String, String)>,
     pub passed: Vec<String>,
     pub failed: Vec<(String, String)>,
     /// Failures the run counted itself (`failed=<n>`).
@@ -2174,10 +2203,11 @@ pub struct TestReport {
     pub total: Option<u32>,
 }
 
-/// Reads `TEST <name> ok`, `TEST <name> FAIL <why>` and
+/// Reads `TEST <name> ok`, `TEST <name> FAIL <why>`, `TEST <name> skipped: <why>` and
 /// `TESTS DONE [total=<n>] failed=<n>` lines.
 pub fn parse_report(lines: &[String]) -> TestReport {
     let mut r = TestReport {
+        skipped: Vec::new(),
         passed: Vec::new(),
         failed: Vec::new(),
         done: None,
@@ -2189,6 +2219,9 @@ pub fn parse_report(lines: &[String]) -> TestReport {
             let name = parts.next().unwrap_or_default().to_string();
             match parts.next() {
                 Some("ok") => r.passed.push(name),
+                Some("skipped:") => r
+                    .skipped
+                    .push((name, parts.next().unwrap_or_default().to_string())),
                 Some("FAIL") => r
                     .failed
                     .push((name, parts.next().unwrap_or_default().to_string())),
@@ -2405,22 +2438,37 @@ pub fn verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), Str
     }
 }
 
+/// The tests of the report that did not run for the lack of CPUs.
+pub fn skipped_for_cpus(lines: &[String]) -> Vec<String> {
+    parse_report(lines)
+        .skipped
+        .into_iter()
+        .filter(|(_, why)| {
+            why.strip_prefix("needs ")
+                .and_then(|w| w.strip_suffix(" CPUs"))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .map(|(name, why)| format!("{name} ({why})"))
+        .collect()
+}
+
 /// As `verdict`, for a run that counts its tests: it prints
-/// `TESTS DONE total=<n> ...`, and each of the n passed once. A test line
+/// `TESTS DONE total=<n> ...`, and each of the n passed or said why it was skipped, once. A test line
 /// that went missing in the output fails the run.
 pub fn counted_verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), String> {
     verdict(o, r, exit)?;
     let total = r.total.ok_or("the run never said how many tests it has")?;
     let mut names = r.passed.clone();
+    names.extend(r.skipped.iter().map(|(name, _)| name.clone()));
+    let reported = names.len();
     names.sort();
     names.dedup();
-    if names.len() != r.passed.len() {
-        return Err(format!("a test passed twice: {:?}", r.passed));
+    if names.len() != reported {
+        return Err(format!("a test reported twice: {:?}", r.passed));
     }
-    if r.passed.len() != total as usize {
+    if reported != total as usize {
         return Err(format!(
-            "{} of {total} tests reported: {:?}",
-            r.passed.len(),
+            "{reported} of {total} tests reported: {:?}",
             r.passed
         ));
     }
@@ -3501,6 +3549,26 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
     }
 
     #[test]
+    fn a_skipped_test_counts_and_says_why() {
+        let r = parse_report(&lines(&[
+            "TEST a ok",
+            "TEST b skipped: needs 2 CPUs",
+            "TEST c skipped: needs an ITS",
+            "TESTS DONE total=3 failed=0",
+        ]));
+        assert_eq!(r.passed, ["a"]);
+        assert_eq!(r.skipped.len(), 2);
+        assert_eq!(r.done, Some(0));
+        assert_eq!(
+            skipped_for_cpus(&lines(&[
+                "TEST b skipped: needs 2 CPUs",
+                "TEST c skipped: needs an ITS"
+            ])),
+            ["b (needs 2 CPUs)"]
+        );
+    }
+
+    #[test]
     fn verdict_accepts_a_clean_run() {
         let o = Outcome {
             lines: lines(&["TEST a ok", "TESTS DONE failed=0"]),
@@ -4395,6 +4463,27 @@ mod wake_tests {
         assert_eq!(connects.load(Ordering::SeqCst), 1);
         assert_eq!(COUNT.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(flag);
+    }
+
+    /// The trace of the timer stays for a run that a connect woke or that ended silent.
+    #[test]
+    fn the_timer_trace_stays_only_for_a_run_that_slept() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir();
+        let id = crate::unique_id();
+        for (slept, silent) in [(false, false), (true, false), (false, true)] {
+            let file = dir.join(format!("stafeto-trace-{id}-{slept}-{silent}.log"));
+            std::fs::write(&file, "arm_gt_ctl_write").expect("the file");
+            let mut cmd = Command::new("true");
+            let socket = dir.join(format!("stafeto-trace-{id}.mon"));
+            let mut watch = Watch::new(socket, WAKE_AFTER, &COUNT).traced(&mut cmd, file.clone());
+            assert!(cmd.get_args().any(|a| a == "enable=arm_gt_*"));
+            watch.woke = slept;
+            watch.connected = silent.then(Instant::now);
+            drop(watch);
+            assert_eq!(file.exists(), slept || silent, "{slept} {silent}");
+            let _ = std::fs::remove_file(file);
+        }
     }
 
     /// A child that falls silent twice and goes on at each connect.

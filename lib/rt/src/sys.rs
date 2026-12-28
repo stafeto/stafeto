@@ -563,6 +563,15 @@ pub fn cpu_info(index: u64) -> Result<CpuInfo, Error> {
     })
 }
 
+/// object_info(CPU_TIMERS) of CPU `index` through the system resource with KSTATS.
+/// INVALID_ARGS for a CPU that is not up. A diagnostic: the words may come
+/// from different moments.
+pub fn cpu_timers(resource: &Handle<Resource>, index: u64) -> Result<abi::CpuTimers, Error> {
+    let args = [resource.raw().0, abi::INFO_CPU_TIMERS, index];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(abi::CpuTimers::from_words([x[1], x[2], x[3], x[4], x[5]]))
+}
+
 /// Wake a thread from its current send or receive with Error::Interrupted.
 /// Requires MANAGE. Returns BadState if it waits in neither, as when it
 /// waits for the reply to an accepted request, which comes once; no
@@ -2293,6 +2302,9 @@ pub fn timer_create(channel: &Handle<Channel>, priority: u8) -> Result<Handle<Ti
 /// `clock_now`, never before: bit 0 goes into its slot, and `receive`
 /// reports it as a notification of a timer. A deadline that passed fires
 /// in the call itself; a timer that was armed moves to the new deadline.
+/// A notification the timer posted before stays pending when it moves, so
+/// a caller that has to tell an expiry of the earlier deadline from one of
+/// the new looks at the clock (`rt::time::reached`).
 /// PEER_CLOSED once the channel closed.
 pub fn timer_set(timer: &Handle<Timer>, deadline: u64) -> Result<(), Error> {
     call::<{ Call::TimerSet.number() }>(&[timer.raw().0, deadline]).map(drop)

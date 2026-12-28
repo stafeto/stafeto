@@ -327,7 +327,7 @@ fn child_rights(c: &Caller) -> Result<(), &'static str> {
 /// interrupt, no wait and no mark (spec 7.7).
 pub fn debug_stop_waits_for_the_mask_alone(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 3 {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_THREE_CPUS);
     }
     with_caller(|c| {
         let ch = c.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
@@ -1071,8 +1071,11 @@ pub fn debug_a_stop_that_waits_too_long_ends_in_an_error(_: &Boot) -> Result<(),
     // The last CPU the kernel could have: a CPU that did not start passes no
     // epoch, and one that sleeps passes every one.
     let absent = arch::cpu::MAX_CPUS - 1;
-    if crate::smp::cpus() < 2 || crate::smp::cpus() > absent {
-        return Ok(());
+    if crate::smp::cpus() < 2 {
+        return Err(crate::ktest::NEEDS_TWO_CPUS);
+    }
+    if crate::smp::cpus() > absent {
+        return Err(crate::ktest::NEEDS_A_CPU_NUMBER);
     }
     with_fixture(|f| {
         f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);

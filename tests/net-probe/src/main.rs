@@ -124,6 +124,7 @@ fn main(_: u64) -> u64 {
             b'w' => probe.wakes(&mut session),
             b'i' => probe.idle(&mut session),
             b'l' => probe.listeners(&mut session),
+            b'n' => probe.census(&mut session),
             b'r' => probe.timers(&mut session),
             b'u' => probe.wire(&mut session),
             b'W' => probe.wire_echo(&mut session),
@@ -1543,6 +1544,50 @@ impl Probe<'_> {
         self.sleep(150_000_000_000);
         self.config_ready(&root)?;
         rt::println!("net-probe: idle ok");
+        *keep = Some(root);
+        Ok(())
+    }
+
+    /// The listening sockets that a STATS counts, None while nothing is counted.
+    fn listening(&self, net: &Handle<Channel>) -> Result<Option<u32>, &'static str> {
+        let mut buffer = [0; MESSAGE_MAX];
+        let request = Method::Stats.header().bytes();
+        let bytes = call(net, &request, &mut buffer).map_err(|_| "STATS failed")?;
+        let stats = proto_net::Stats::read(bytes).map_err(|_| "STATS refused")?;
+        Ok(stats.counted.then_some(stats.connections.listen))
+    }
+
+    /// Role `n` (`cargo xtask net-census`): a listener, then 10 s with no STATS asked, in which
+    /// the service is to walk its connections not at all; a STATS then asks for a walk, and
+    /// the STATS after it counts the listener.
+    fn census(&self, keep: &mut Option<Handle<Channel>>) -> Result<(), &'static str> {
+        let root = match keep.take() {
+            Some(session) => session,
+            None => self.connect()?,
+        };
+        self.config_ready(&root)?;
+        let listener = self.new_blocking(&root, sockets::STREAM)?;
+        self.bind(&root, listener, [127, 0, 0, 1], 9310)
+            .map_err(|_| "BIND failed")?;
+        self.plain(
+            &root,
+            Request::Listen {
+                description: listener,
+                backlog: 1,
+            },
+        )
+        .map_err(|_| "LISTEN failed")?;
+        rt::println!("net-probe: census idle");
+        self.sleep(10_000_000_000);
+        rt::println!("net-probe: census asks");
+        if self.listening(&root)?.is_some() {
+            return Err("the first STATS counts before any walk");
+        }
+        self.sleep(2_000_000_000);
+        if self.listening(&root)?.unwrap_or(0) == 0 {
+            return Err("the listener is not counted after a STATS");
+        }
+        rt::println!("net-probe: census ok");
         *keep = Some(root);
         Ok(())
     }

@@ -382,7 +382,7 @@ fn script(each: &mut dyn FnMut(LazyOp)) {
 
 fn start(f: &mut Fixture, pair: &Pair) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_TWO_CPUS);
     }
     // As `race_start`: a thread of the test before may still be ending.
     PREPARING.store(true, Relaxed);

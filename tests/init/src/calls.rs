@@ -1245,10 +1245,11 @@ fn until_elapsed(ticks: u64, batch: u32, mut step: impl FnMut()) -> u64 {
 }
 
 /// One round of `cpu_time_splits_user_and_kernel`: the loop at EL0 with no
-/// call, three times, then the loop of calls; whether the kernel time of the
-/// loop of calls is above 1/16 of its ticks and 50 times the share of the
-/// loop with no call.
-fn loops_split_the_time() -> Result<bool, &'static str> {
+/// call, three times, then the loop of calls and the loop of yields; whether
+/// the kernel time of the loop of calls is above 1/16 of its ticks and 50
+/// times the share of the loop with no call, and whether the share of the
+/// loop of yields is above 10 times that share.
+fn loops_split_the_time() -> Result<(bool, bool), &'static str> {
     let four_ms = rt::time::frequency() / 250;
     // The loop with no call runs three times and the round with the least
     // kernel time per tick counts, for its share of the kernel time and for
@@ -1301,44 +1302,44 @@ fn loops_split_the_time() -> Result<bool, &'static str> {
     // The loops are compared by the kernel time per tick of the counter
     // they ran (a loop of calls overshoots its 4 ms by up to a batch, more
     // on a slow host): the share of the loop of calls that stay on the CPU
-    // is above 1/16, and 50 times the share of the loop with no call. The
-    // switch of a yield is the system's (the loop of yields grew 9 to 15 per
-    // cent of its ticks in the runs of ci and under -icount), and the loop
-    // with no call takes the timer's interrupts, which are a few tenths of a
-    // per cent of its ticks on a host that is slow: the share of the loop of
-    // yields is above 1/32 and 10 times the share of the loop with no call.
+    // is above 1/16, and 50 times the share of the loop with no call. Most
+    // of a yield is its switch, which is the system's, and the cost of a
+    // switch beside the cost of an entry is the host's: the loop of yields
+    // grew 2 to 15 per cent of its ticks on the runners of ci. Its share is
+    // therefore compared with the share of the loop with no call alone,
+    // which holds what a kernel that drops the yields would leave: the
+    // timer's interrupts and the one call that reads the times.
     let (spin_share, call_share) = (spin_kernel * call_elapsed, call_kernel * spin_elapsed);
     let yield_share = yield_kernel * spin_elapsed;
     let spin_share_y = spin_kernel * yield_elapsed;
     let calls_grew = call_kernel * 16 > call_elapsed && call_share > 50 * spin_share;
-    let yields_grew = yield_kernel * 32 > yield_elapsed && yield_share > 10 * spin_share_y;
-    let grew = calls_grew && yields_grew;
-    if !grew {
+    let yields_grew = yield_share > 10 * spin_share_y;
+    if !(calls_grew && yields_grew) {
         println!(
             "cpu_time: the loop at EL0 grew user {spin_user} and kernel {spin_kernel} in {spin_elapsed} ticks, the loop of {call_count} calls kernel {call_kernel} in {call_elapsed} ticks ({calls_grew}), the loop of {yield_count} yields kernel {yield_kernel} in {yield_elapsed} ticks ({yields_grew}) (4 ms are {four_ms} ticks)"
         );
     }
-    Ok(grew)
+    Ok((calls_grew, yields_grew))
 }
 
 /// The CPU time splits (spec 8): a loop at EL0 with no call grows the user
-/// time and next to nothing of the kernel time; a loop of calls grows the
-/// kernel time; the kernel time is part of the whole, and the process's sum
-/// has both. Each loop runs 4 ms of the counter, so that the numbers do not
-/// depend on the speed of the host. The comparison of the two loops goes
+/// time and next to nothing of the kernel time; a loop of calls and a loop of
+/// yields grow the kernel time; the kernel time is part of the whole, and the process's sum
+/// has both. Each loop runs 4 ms of the counter. The comparison of the two loops goes
 /// again, up to three times, when a round of it falls short (#435): the
 /// interrupts that the loop with no call takes are slow now and then on a
-/// busy host with 4 CPUs, while a kernel that left the calls out of the
-/// kernel time falls short every time.
+/// busy host with 4 CPUs, while a kernel that left the calls or the yields
+/// out of the kernel time falls short every time.
 fn cpu_time_splits_user_and_kernel() -> Outcome {
-    let mut grew = false;
+    let (mut calls, mut yields) = (false, false);
     for _ in 0..3 {
-        grew = loops_split_the_time()?;
-        if grew {
+        (calls, yields) = loops_split_the_time()?;
+        if calls && yields {
             break;
         }
     }
-    check(grew, "a loop of calls grew little of the kernel time")?;
+    check(calls, "a loop of calls grew little of the kernel time")?;
+    check(yields, "a loop of yields grew little of the kernel time")?;
     let (ran, kernel) = sys::thread_times(&me()).map_err(|_| "THREAD_STATE x5 and x6 failed")?;
     check(kernel <= ran, "the kernel time is above the whole")?;
     let (sum, sum_kernel) =

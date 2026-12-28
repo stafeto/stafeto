@@ -32,6 +32,10 @@ break-rta-no-merge = []
 break-rta-exhaust-bound = []
 # The burst bound takes the replenishment event as served the moment it is due.
 break-rta-late-event = []
+# The response times leave the commands of the other CPU out (rta.rs).
+break-rta-no-commands = []
+# The wakes of the servers below the one analysed cost it nothing (rta.rs).
+break-rta-commands-above = []
 
 [dependencies]
 # The device trees of `device-tree` (device_tree.rs).

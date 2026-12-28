@@ -215,6 +215,9 @@ pub fn is_under(path: &[u8]) -> bool {
 pub struct Absolute {
     bytes: [u8; crate::names::MAX_PATH + 1],
     length: usize,
+    /// Whether the text began under `/proc` before it was simplified: `/proc` is then where a `..`
+    /// of a process's directory leads. Any other text that ends there has parts the services walk.
+    from_proc: bool,
 }
 
 impl Absolute {
@@ -231,6 +234,11 @@ impl Absolute {
     pub fn is_proc(&self) -> bool {
         matches!(self.bytes(), b"/proc" | b"/proc/")
     }
+
+    /// Whether the path leads from a directory under `/proc` back to `/proc`.
+    pub fn is_back_at_proc(&self) -> bool {
+        self.from_proc && self.is_proc()
+    }
 }
 
 /// The absolute form of `path`, if it can be made (an empty path, a path
@@ -241,6 +249,7 @@ pub fn absolute(path: &[u8]) -> Option<Absolute> {
     let mut out = Absolute {
         bytes: [0; crate::names::MAX_PATH + 1],
         length: 0,
+        from_proc: is_under(resolved.as_bytes()),
     };
     out.length = posix_path::simplify(resolved.as_bytes(), &mut out.bytes);
     Some(out)

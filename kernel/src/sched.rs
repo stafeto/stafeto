@@ -234,7 +234,7 @@ pub fn decide_now() {
 pub fn forget_deadline() {
     let mut g = local().sched.lock();
     VirtualTimer.disarm();
-    g.armed = Armed::new();
+    g.armed.forget();
     // A timer's interrupt a boot test handled, which no decision followed.
     g.fired = (0, false);
     drop(g);
@@ -417,6 +417,26 @@ pub fn cpu_place(index: usize) -> (u8, u64, u64, u64) {
     };
     let bits = idle | crate::idle::place_bits(index);
     (level, drained, stint, bits)
+}
+
+/// The timers of CPU `index` (object_info CPU_TIMERS), None for a CPU that
+/// is not up. Takes no lock: each word is one load of an atomic of the owner.
+pub fn cpu_timers(index: usize) -> Option<abi::CpuTimers> {
+    if index >= crate::smp::cpus() {
+        return None;
+    }
+    let local = &arch::cpu::block(index).local;
+    let (pending, nearest) = crate::timer::unlocked(local);
+    let (cleanup_top, cleanup_len) = cleanup::unlocked(local);
+    // SAFETY: the scheduler's data is a static; only the atomic word is read.
+    let armed = unsafe { Armed::word_unlocked(&raw const (*local.sched.as_ptr()).armed) };
+    Some(abi::CpuTimers {
+        pending,
+        nearest,
+        armed,
+        cleanup_top,
+        cleanup_len,
+    })
 }
 
 /// A stopped thread becomes ready: the tail of its level with a new
@@ -1243,7 +1263,7 @@ pub fn timer_fired() {
         // The line must drop before the EOI whatever `armed` remembers: the
         // hardware said the timer is on.
         VirtualTimer.disarm();
-        g.armed = Armed::new();
+        g.armed.forget();
         // SAFETY: the scheduler's threads are alive.
         unsafe { g.s.tick(now) };
         if g.gate.due(now) {

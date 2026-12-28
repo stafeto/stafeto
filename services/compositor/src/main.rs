@@ -362,7 +362,7 @@ struct ImagePool(UnsafeCell<[u8; prep::POOL_BYTES]>);
 unsafe impl Sync for ImagePool {}
 
 static IMAGES: ImagePool = ImagePool(UnsafeCell::new([0; prep::POOL_BYTES]));
-static WORKER_STACK: rt::Stack<{ 64 * 1024 }> = rt::Stack::new();
+static WORKER_STACK: rt::GuardedStack<{ 64 * 1024 }> = rt::GuardedStack::new();
 /// The page after the main thread's message buffer is the worker's.
 const WORKER_BUFFER: usize = rt::abi::INIT_MSGBUF as usize + 4096;
 /// The mapper thread's message buffer, the page after the worker's.
@@ -2894,7 +2894,9 @@ impl Compositor {
             sys::thread_create(
                 &self.process,
                 worker_main,
-                WORKER_STACK.top(),
+                WORKER_STACK
+                    .guard(&self.process)
+                    .expect("the guard of a thread\'s stack"),
                 0,
                 1,
                 rt::abi::Policy::Fifo,

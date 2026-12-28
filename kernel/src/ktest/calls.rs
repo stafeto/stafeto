@@ -922,6 +922,98 @@ pub fn object_info_cpu_reads_the_time_of_a_cpu(_: &Boot) -> Result<(), &'static 
     })
 }
 
+/// object_info CPU_TIMERS (abi::INFO_CPU_TIMERS) needs the resource with KSTATS: it gives the
+/// nearest deadline of the CPU's timers, the deadline its timer is armed for,
+/// the pending levels and the cleanup queue; a CPU past those up is
+/// INVALID_ARGS, a resource without the right ACCESS_DENIED.
+pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::ObjectInfo.number();
+        let stats = c.insert(Object::Resource, Rights::KSTATS)?.0;
+        let here = arch::cpu::this().index() as u64;
+        let ch = owned_channel(c.process)?;
+        let t = timers::create(c.process, ch, 0, 10).map_err(|_| "no timer")?;
+        let at = timer::now() + 1_000_000_000;
+        let armed = timers::set(t, at, CAUSE);
+        let h = process::insert_handle(c.process, Object::Timer(t), OWNER_RIGHTS);
+        // SAFETY: the reference `create` handed out goes; the handle, if it
+        // went in, holds the timer.
+        unsafe { timers::release(t, CAUSE) };
+        armed.map_err(|_| "a timer was not armed")?;
+        h.map_err(|_| "a handle did not go in")?;
+        cleanup::drain();
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
+        check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 0 && got.cleanup_top == 0 && got.cleanup_len == 0,
+            "a queue that was drained is not empty",
+        )?;
+        check(got.nearest == at, "the nearest deadline is not the timer's")?;
+        check(
+            got.armed == sched::view().armed.unwrap_or(0),
+            "the armed deadline is not the scheduler's",
+        )?;
+        // A deadline that passed and was taken by the interrupt's path waits in
+        // the cleanup queue: its level is pending and its deadline left the
+        // nearest one, until the firing runs.
+        const LEVEL: u8 = 12;
+        let t = timers::create(c.process, ch, 1, LEVEL).map_err(|_| "no second timer")?;
+        // A deadline that is over by the time it is set fires in the call: a host that stood still
+        // for that long gets a later one.
+        let mut passing = 0;
+        let mut armed = Ok(());
+        for ms in [1, 10, 100] {
+            passing = timer::now() + timer::clock().ns_to_ticks(ms * 1_000_000);
+            armed = timers::set(t, passing, CAUSE);
+            if armed.is_err() || timer::now() < passing {
+                break;
+            }
+            cleanup::drain();
+        }
+        let h = process::insert_handle(c.process, Object::Timer(t), OWNER_RIGHTS);
+        // SAFETY: as above.
+        unsafe { timers::release(t, CAUSE) };
+        armed.map_err(|_| "the second timer was not armed")?;
+        h.map_err(|_| "the second handle did not go in")?;
+        while timer::now() <= passing {}
+        crate::timer::expire(timer::now());
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
+        check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 1 << LEVEL
+                && got.cleanup_top == u64::from(LEVEL)
+                && got.cleanup_len == 1,
+            "the firing that waits is not in the words",
+        )?;
+        check(got.nearest == at, "a pending level's deadline counts")?;
+        cleanup::drain();
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
+        let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
+        check(
+            got.pending == 0 && got.cleanup_top == 0 && got.cleanup_len == 0,
+            "the firing that ran stays in the words",
+        )?;
+        let cpus = crate::smp::cpus() as u64;
+        c.fails(n, &[stats, abi::INFO_CPU_TIMERS, cpus], Error::InvalidArgs)?;
+        c.fails(
+            n,
+            &[stats, abi::INFO_CPU_TIMERS, u64::MAX],
+            Error::InvalidArgs,
+        )?;
+        c.fails(n, &[0, abi::INFO_CPU_TIMERS, here], Error::BadHandle)?;
+        let bare = c.insert(Object::Resource, Rights::NONE)?;
+        c.fails(
+            n,
+            &[bare.0, abi::INFO_CPU_TIMERS, here],
+            Error::AccessDenied,
+        )?;
+        c.close(bare)?;
+        c.close(Handle(stats))
+    })
+}
+
 /// object_info STAMPS (abi::INFO_STAMPS) belongs to the build with the
 /// feature `stamps`: any other kernel does not know the kind and answers
 /// INVALID_ARGS whatever the handle is. The stamps build answers a handle
@@ -3898,7 +3990,7 @@ pub fn upcall_request_waits_for_the_reply(_: &Boot) -> Result<(), &'static str> 
 /// the next (spec 8.1, 11). Ends at once on a machine with one CPU.
 pub fn upcall_requests_ring_the_cpu_of_their_target_once(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_reply_wait(true, |w| {
         let here = crate::arch::cpu::this().index();
@@ -5484,7 +5576,7 @@ fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
 /// is asked again (cmd::BOOST).
 pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder(true, |h, others| {
         run_out_and_wait(h)?;
@@ -7643,7 +7735,7 @@ pub fn log_wake_ack_posts_at_once_for_a_record_of_another_cpu(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_log_binding(|c, h, b| {
         // CPU 1 sleeps and writes nothing meanwhile: the test stands in for
@@ -7938,25 +8030,15 @@ fn quiesce_every_cpu() -> Result<(), &'static str> {
     }
 }
 
-/// The tests that look at the order of a portion and a quiescent point of
-/// the one CPU skip when there are several: the stages of a process wait
-/// for the other CPUs, so the portions of the test would wait for
-/// themselves.
-fn only_one_cpu(name: &str) -> bool {
-    let several = crate::smp::cpus() > 1;
-    if several {
-        kprintln!("skipped on several CPUs: {name}");
-    }
-    several
-}
-
 /// A binding keeps the shell of the process that pays for it until its
 /// place goes back (spec 7.7): with the process gone to its last stage while
 /// the quiescent period of its binding runs, the reclaim gives the last
 /// reference to the shell, queues it, and the cleanup frees it.
 pub fn last_shell_reference_comes_with_the_binding_reclaim(_: &Boot) -> Result<(), &'static str> {
-    if only_one_cpu("last_shell_reference_comes_with_the_binding_reclaim") {
-        return Ok(());
+    // The portions wait for a quiescent period of the other CPUs, which
+    // the test would wait for itself.
+    if crate::smp::cpus() > 1 {
+        return Err(super::NEEDS_ONE_CPU);
     }
     let processes = process::in_use();
     let bindings = irq::in_use();
@@ -12447,7 +12529,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
         cleanup::drain();
         check(same, "a child with x8 = 0 is not on its creator's CPUs")?;
         if up < 4 {
-            return Ok(());
+            return Err(super::NEEDS_FOUR_CPUS);
         }
         let k = masked_child(c, 0b0011)?;
         let result = (|| {
@@ -12482,7 +12564,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
 /// the mask. Needs four CPUs.
 pub fn thread_create_keeps_to_the_cpu_mask_of_the_target(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 4 {
-        return Ok(());
+        return Err(super::NEEDS_FOUR_CPUS);
     }
     with_caller(|c| {
         let low = masked_child(c, 0b0011)?;
@@ -12641,7 +12723,7 @@ pub fn msi_create_checks_in_order(_: &Boot) -> Result<(), &'static str> {
 /// the CPU with that address and data.
 pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     let n = Call::IrqBind.number();
     with_caller(|c| {
@@ -12711,7 +12793,7 @@ pub fn irq_bind_event_checks_and_reports(_: &Boot) -> Result<(), &'static str> {
 /// without an ITS.
 pub fn a_pinned_object_outlives_its_last_handle_and_mapping(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
@@ -12761,7 +12843,7 @@ pub fn a_pinned_object_outlives_its_last_handle_and_mapping(_: &Boot) -> Result<
 /// at once; the objects go with the last reference.
 pub fn closing_the_device_lets_its_pins_go(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         let objects = memory::in_use();
@@ -12802,7 +12884,7 @@ pub fn dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
@@ -12876,7 +12958,7 @@ pub fn dma_pin_refuses_a_window_the_boot_image_a_second_pin_and_a_full_table(
 /// gives follow the block's address by 4 KiB.
 pub fn dma_pages_of_a_contiguous_object_follow_its_block(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
@@ -12908,7 +12990,7 @@ pub fn dma_pages_of_a_contiguous_object_follow_its_block(_: &Boot) -> Result<(),
 /// in flight finds no binding and delivers nothing (spec 9).
 pub fn lpi_is_delivered_and_a_late_one_is_ended(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;
@@ -12963,7 +13045,7 @@ pub fn lpi_is_delivered_and_a_late_one_is_ended(_: &Boot) -> Result<(), &'static
 /// passed, the numbers, the devices and their ITTs are free again.
 pub fn lpis_run_out_and_come_back(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     let devices = crate::msi::in_use();
     let bindings = irq::in_use();
@@ -13038,7 +13120,7 @@ pub fn lpis_run_out_and_come_back(_: &Boot) -> Result<(), &'static str> {
 /// through (spec 8.1).
 pub fn a_full_its_queue_fails_the_calls_that_need_it(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     let sync = [kcore::its::Command::sync(arch::its::rdbase(0))];
     with_caller(|c| {
@@ -13104,7 +13186,7 @@ pub fn waits_for_the_its_are_one_segment_and_portions_do_not_wait(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     cleanup::drain();
     with_caller(|c| {
@@ -13179,7 +13261,7 @@ pub fn waits_for_the_its_are_one_segment_and_portions_do_not_wait(
 /// have run the commands; after the first success the same holds.
 pub fn irq_ack_of_a_mapped_event_reads_no_register(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     cleanup::drain();
     with_caller(|c| {
@@ -13269,8 +13351,11 @@ pub fn irq_bind_takes_the_cpu_of_a_line(_: &Boot) -> Result<(), &'static str> {
 /// LPI the ITS raises is pending at that CPU's redistributor and not at the
 /// caller's, and IRQ reports CPU 1. Runs where a second CPU is up.
 pub fn lpi_goes_to_the_cpu_of_its_binding(_: &Boot) -> Result<(), &'static str> {
-    if !arch::its::present() || !arch::cpu::is_up(1) {
-        return Ok(());
+    if !arch::its::present() {
+        return Err(super::NEEDS_ITS);
+    }
+    if !arch::cpu::is_up(1) {
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;
@@ -13307,7 +13392,7 @@ pub fn lpi_goes_to_the_cpu_of_its_binding(_: &Boot) -> Result<(), &'static str> 
 /// it to that LPI and the interrupt would land in the new binding.
 pub fn a_discarded_event_raises_nothing(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(super::NEEDS_ITS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;
@@ -14076,7 +14161,7 @@ pub fn a_request_that_queues_lifts_a_demoted_server_of_another_cpu(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder(true, |h, others| {
         h.demote()?;
@@ -14831,7 +14916,7 @@ pub fn a_replenished_client_lifts_a_chain_of_three(_: &Boot) -> Result<(), &'sta
 /// there as the command BOOST.
 pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder(false, |h, _| {
         server_waits(h)?;
@@ -15047,7 +15132,7 @@ pub fn a_lift_over_a_cycle_on_one_cpu_ends(_: &Boot) -> Result<(), &'static str>
 /// as the command BOOST, and stops at the thread it does not raise.
 pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_cycle(false, |a, b, _, _| {
         thread::pretend_cpu(b, crate::smp::cpus() - 1);
@@ -16311,7 +16396,7 @@ pub fn a_request_that_queues_lifts_a_notification_holder_of_another_cpu(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder(true, |h, others| {
         h.demote()?;
@@ -16535,7 +16620,7 @@ pub fn a_sender_of_another_cpu_under_a_notification_leaves_its_level(
     _: &Boot,
 ) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder_at(true, WHOLE_C, 48, |h, others| {
         let (t2, b2) = paying_sender(h, 40)?;
@@ -16982,7 +17067,7 @@ pub fn a_queued_sender_leaves_the_server_of_the_holder_named(_: &Boot) -> Result
 /// after a replenishment it pays, and once it is gone the level goes.
 pub fn a_sender_pays_for_a_holder_of_another_cpu(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder_at(true, WHOLE_C, 20, |h, others| {
         holds_a_notification(h)?;

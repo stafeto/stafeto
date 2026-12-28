@@ -234,7 +234,9 @@ feature kcore/break-kani-retire
 feature kcore/break-kani-reuse
 feature kcore/break-kani-transfer
 feature wdog/break-hang
+feature xtask/break-rta-commands-above
 feature xtask/break-rta-late-event
+feature xtask/break-rta-no-commands
 feature xtask/break-rta-no-merge
 
 [unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
@@ -257,6 +259,8 @@ command loader-info
 command posix-files ARGS
 command ramfs-gc
 command relibc-threads break-create-waits-child
+command relibc-threads break-timer-gone
+command relibc-threads break-timer-section
 command rust-overflow
 command smp-check
 command smp-speedup-efi

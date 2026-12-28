@@ -897,8 +897,8 @@ fn process_memory_requires_measured_ten_percent_reserve() {
     };
     let with = |line| check_process_memory_reserve(&[workload(90, 100), line]);
     assert!(with(worker(0, 594)).is_ok());
-    assert!(with(worker(1, 280)).is_ok());
-    assert!(with(worker(1, 281)).is_err());
+    assert!(with(worker(1, 281)).is_ok());
+    assert!(with(worker(1, 282)).is_err());
     // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
     assert!(check_process_memory_reserve(&[workload(194, 200)]).is_ok());
     assert!(check_process_memory_reserve(&[workload(195, 200)]).is_err());
@@ -3110,6 +3110,65 @@ fn a_cargo_build_has_a_line_with_its_words_its_variables_and_its_seconds() {
     let mut other = Command::new("python3");
     other.arg("build");
     assert_eq!(cargo_build_line(&other, took), None);
+}
+
+/// A kernel test that has nothing to run on this machine says so (`NEEDS_*` of ktest.rs): one that
+/// returns `Ok` reads as passed.
+#[test]
+fn a_kernel_test_with_nothing_to_run_says_why() {
+    let silent = |text: &str| {
+        let lines: Vec<_> = text.lines().map(str::trim).collect();
+        lines.windows(2).any(|w| {
+            (w[0].contains("smp::cpus() < ") || w[0].contains("its::present()"))
+                && w[0].starts_with("if ")
+                && w[1] == "return Ok(());"
+        })
+    };
+    let dir = root().join("kernel/src");
+    let (mut files, mut dirs) = (vec![dir.join("ktest.rs")], vec![dir.join("ktest")]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 5);
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!silent(&text), "{}", path.display());
+    }
+    assert!(silent("if crate::smp::cpus() < 2 {\n    return Ok(());"));
+}
+
+/// The threads of the services stand on stacks with a guard page (`rt::GuardedStack`).
+#[test]
+fn no_service_has_a_stack_without_a_guard() {
+    let mut dirs = vec![root().join("services")];
+    let mut seen = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                seen += text.matches("GuardedStack::new()").count();
+                let open = text.lines().find(|l| {
+                    l.contains(" Stack::new()")
+                        || l.contains("rt::Stack::new()")
+                        || (l.contains("use ") || l.contains("rt::")) && l.contains(" Stack as ")
+                        || l.contains("{Stack as ")
+                        || l.contains("rt::Stack as ")
+                });
+                assert_eq!(open, None, "{}", path.display());
+            }
+        }
+    }
+    assert!(seen > 20, "{seen}");
 }
 
 /// The names of the channels in `text`, a service's source, that have a timer at the ceiling of a

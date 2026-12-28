@@ -10,6 +10,11 @@
 //!
 //! `vi` writes a file in place (`open` with `O_WRONLY | O_CREAT`, `write`, `ftruncate`, `close`),
 //! so it needs of the volume what the write checks of `data-posix` already cover.
+//!
+//! `vi` takes the size of its terminal (stafeto#1707): the serial console tells none, so `vi`
+//! asks it for the cursor's place, waits a tenth of a second for an answer that does not come
+//! and draws 24 rows; after `stty` it draws the rows set, and follows a change made while it
+//! runs.
 
 use super::*;
 use std::time::Duration;
@@ -58,6 +63,28 @@ const LINES: [&str; 5] = [
 fn open(run: &mut qemu::Run, reads: &str) -> Result<(), String> {
     run.send(&format!("vi {FILE}"))?;
     run.expect(reads, DIALOG_STEP)
+}
+
+/// The status line of a `vi` of `rows` rows starts where the cursor goes to the last of them.
+fn status_row(rows: u32) -> String {
+    format!("\x1b[{rows};1H")
+}
+
+/// The size of the terminal of `vi`: none told, then 30 rows, then 40 while it runs.
+fn size(run: &mut qemu::Run) -> Result<(), String> {
+    run.send(&format!("vi {FILE}"))?;
+    // The question, and with no answer the 24 rows of the default.
+    run.expect("\x1b[999;999H\x1b[6n", DIALOG_STEP)?;
+    run.expect(&status_row(24), DIALOG_STEP)?;
+    save_and_quit(run)?;
+    run.send("stty rows 30 cols 100")?;
+    run.expect("# ", DIALOG_STEP)?;
+    run.send("(trap '' TTOU; sleep 4; stty rows 40 cols 120 </dev/tty) &")?;
+    run.expect("# ", DIALOG_STEP)?;
+    run.send(&format!("vi {FILE}"))?;
+    run.expect(&status_row(30), DIALOG_STEP)?;
+    run.expect(&status_row(40), DIALOG_STEP)?;
+    save_and_quit(run)
 }
 
 /// Escape, `:wq` and Enter; the prompt of ash comes back.
@@ -136,7 +163,8 @@ pub fn vi_dialog() -> Result<(), String> {
             run.type_raw(b"\r")?;
             run.type_raw(CYRILLIC.as_bytes())?;
             save_and_quit(run)?;
-            cat(run, &LINES)
+            cat(run, &LINES)?;
+            size(run)
         })?;
         // The second boot of the same disk: the volume is mounted and the file is there.
         let lines = boot(&kernel, &image, &disk, |run| cat(run, &LINES))?;

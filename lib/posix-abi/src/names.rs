@@ -323,11 +323,13 @@ pub(crate) fn shorten_from(
 
 /// The canonical path of a directory of /proc for the walk of a long pathname: the directories are
 /// made by the layer and have no links, so the simplified path is the canonical one. None for a
-/// path that is no part of /proc.
+/// path that is no part of /proc. `walked` says that the parts before the last are canonical, so
+/// that /proc itself counts; else it does for a path that came from below it alone.
 #[cfg(feature = "procfs")]
 fn proc_directory(
     dirfd: c_int,
     path: &[u8],
+    walked: bool,
     out: &mut [u8; MAX_PATH + 1],
 ) -> Option<Result<usize, c_int>> {
     let absolute = if path.first() == Some(&b'/') || dirfd == AT_FDCWD {
@@ -335,7 +337,7 @@ fn proc_directory(
     } else {
         crate::procfs::relative(dirfd, path)
     };
-    let abs = absolute.filter(|a| a.is_under() || a.is_proc())?;
+    let abs = absolute.filter(|a| a.is_under() || a.is_back_at_proc() || walked && a.is_proc())?;
     if abs.is_under() {
         match crate::procfs::stat(abs.bytes()) {
             Ok(info) if info.kind == 1 => {}
@@ -368,7 +370,7 @@ fn directory_piece(
         dirfd
     };
     #[cfg(feature = "procfs")]
-    if let Some(found) = proc_directory(at, text, out) {
+    if let Some(found) = proc_directory(at, text, true, out) {
         return found;
     }
     let length = follow_short(at, text, true, |at, text| {
@@ -1227,6 +1229,12 @@ fn directory_path_once_at(
     path: &[u8],
     out: &mut [u8; MAX_PATH + 1],
 ) -> Result<usize, c_int> {
+    // The directories of /proc are made by the layer: no file service has them (`chdir`,
+    // `fchdir`'s path and the file actions of a spawn come here).
+    #[cfg(feature = "procfs")]
+    if let Some(answer) = proc_directory(dirfd, path, false, out) {
+        return answer;
+    }
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::directory(&vol, out);
     }

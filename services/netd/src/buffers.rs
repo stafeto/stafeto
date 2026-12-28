@@ -250,11 +250,11 @@ mod tests {
             rings += 1;
         }
         assert_eq!(rings, (NETD_MAPPINGS - 40) / RING);
-        assert_eq!(rings, 6);
+        assert_eq!(rings, 5);
     }
 
     #[test]
-    fn eight_rings_leave_twenty_buffers_and_the_next_is_refused_up_front() {
+    fn eight_rings_leave_fourteen_buffers_and_the_next_is_refused_up_front() {
         let mut b = Buffers::new(64);
         for _ in 0..8 {
             assert!(b.mappings().reserve(RING));
@@ -264,7 +264,7 @@ mod tests {
             given += 1;
         }
         assert_eq!(given, u64::from(NETD_MAPPINGS - 8 * RING));
-        assert_eq!(given, 20);
+        assert_eq!(given, 14);
         // A buffer given back is a mapping a ring can take, and the other way round.
         b.free(0);
         assert!(!b.mappings().reserve(RING));

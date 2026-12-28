@@ -11,9 +11,9 @@
 //!
 //! The thread has no work of its own: for an order one `sys::send` and a copy of the answer (at
 //! most a message). It stands at the floor of the services (33) on CPU 1 under a budget of 25 us of
-//! each 10 ms, and once the budget is spent at the level 30, round robin with the programs. The
+//! each 10 ms, and once the budget is spent at `levels::ORDINARY`, round robin with the ordinary programs. The
 //! level it works at is lent by the loop (`rt::lend`, the level of the request each order is for;
-//! the commit and the reaper lend 33). With no budget (a table with no CPU 1) the base is 29.
+//! the commit and the reaper lend 33). With no budget (a table with no CPU 1) the base is `levels::ORDINARY`.
 
 use abi::Rights;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
@@ -36,7 +36,7 @@ const MSGBUF: usize = abi::INIT_MSGBUF as usize + 5 * 4096;
 /// The label of the kick the loop gives the thread.
 const LABEL_KICK: u64 = 1;
 
-static STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+static STACK: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 
 static DATA_THREAD: AtomicU64 = AtomicU64::new(0);
 static BASE: AtomicU8 = AtomicU8::new(LEVEL_UNBUDGETED);
@@ -125,7 +125,7 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
         sys::thread_create_on(
             start.process,
             run,
-            STACK.top(),
+            STACK.guard(start.process)?,
             0,
             LEVEL_UNBUDGETED,
             abi::Policy::RoundRobin,

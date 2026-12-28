@@ -182,7 +182,7 @@ mod tests {
         );
         assert_eq!(&v.groups[..v.group_count], &[7, 8]);
         // The default limit of a process on file size (the process service's initial table).
-        assert_eq!(v.fsize_limit, 8 * 1024 * 1024);
+        assert_eq!(v.fsize_limit, u64::MAX);
         assert_eq!(v.root, (5 << 32) | 6);
     }
 
