@@ -866,6 +866,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["walk"] {
         return home_walk();
     }
+    if args == ["beside"] {
+        return beside(None).map(|_| ());
+    }
+    if args == ["beside", "break"] {
+        return beside_break();
+    }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
         _ => (false, args),
@@ -882,6 +888,169 @@ pub fn command(args: &[String]) -> Result<(), String> {
         return persist_probe(machine);
     }
     probe(machine)
+}
+
+/// The logins of `net-try beside`, and the time each may take. A login beside the loop takes
+/// some 3 to 5 s on one CPU where a quiet one takes about 1 s under TCG (stafeto#1746); a starved
+/// one waits for minutes, until dropbear's limit for a login ends it.
+const BESIDE_LOGINS: u32 = 10;
+const BESIDE_QUIET: Duration = Duration::from_secs(5);
+const BESIDE_WITHIN: Duration = Duration::from_secs(20);
+/// How long the busy loop runs before it ends by itself: more than the logins take.
+const BESIDE_LOOP_SECS: u64 = 360;
+/// The row runs on one CPU: with two the threads of the layer service have budgets and stand above
+/// ordinary programs. `efi::command` asks for two, and the last `-smp` wins.
+static ONE_CPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The fault of the break of the row, and the words of a late login, which catch it.
+const BESIDE_BREAK: &str = "break-layerd-posted-unlent";
+const BESIDE_LATE: &str = "beside a busy loop did not come through within";
+
+/// `cargo xtask net-try beside`: the layered image of the try-out on one CPU. A shell loop of the
+/// ordinary policy computes without a pause; after each quiet time a new login lists `/proc` and
+/// `/etc/passwd` (stafeto#1754: the threads of the layer service stand below ordinary programs
+/// there and run beside a busy one only while the level of a request is lent to them). The row
+/// stops at the first late login: a login that hangs keeps its connection, and `dropbear` then
+/// refuses the ones after it at once, so they would say nothing more.
+fn beside(fault: Option<&'static str>) -> Result<(), String> {
+    println!("net-try: host client {}", host_ssh()?);
+    let tag = fault.unwrap_or("sound");
+    let dir = crate::target_dir().join(format!("net-try-beside-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let good = crate::net_ssh::run_key()?;
+    probe_ca::ensure(false)?;
+    keys::dev_keys(&crate::root())?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let mut programs = crate::aws_qemu_program_list(true, false);
+    if let Some(feature) = fault {
+        for p in programs.iter_mut().filter(|p| p.1 == "layerd") {
+            let mut features = p.3.to_vec();
+            features.push(feature);
+            p.3 = Box::leak(features.into_boxed_slice());
+        }
+    }
+    let kernel = probe_kernel(&programs)?;
+    let image = image_with_programs(&programs)?;
+    let esp = crate::target_dir().join(format!("efi-disk-net-try-beside-{tag}.raw"));
+    let artifacts = Artifacts {
+        boot_image: image,
+        ..kernel.clone()
+    };
+    efi::make_disk(&efi::build_loader(&[])?, &artifacts, &esp)?;
+    let rig = Rig {
+        firmware: efi::firmware()?,
+        esp,
+        elf: &kernel.elf,
+        good: &good,
+        dir: &dir,
+    };
+    let volume = dir.join("volume.raw");
+    qemu::store_file(&volume, VOLUME_BYTES, true)?;
+    ONE_CPU.store(true, std::sync::atomic::Ordering::SeqCst);
+    boot_with_volume(
+        &rig,
+        &Volume::Serial(DATA_SERIAL, &volume),
+        "beside",
+        &[],
+        &|client, key| logins_beside_a_loop(client, key).map(|()| String::new()),
+    )?;
+    println!(
+        "net-try beside: {BESIDE_LOGINS} logins with a listing of /proc and /etc/passwd beside a busy loop, each within {} s",
+        BESIDE_WITHIN.as_secs()
+    );
+    Ok(())
+}
+
+/// Says whether the listing of a login holds the file and at least one process of `/proc`.
+fn lists_both(listed: &str) -> bool {
+    listed.lines().any(|l| l == "/etc/passwd") && listed.lines().any(|l| l.parse::<u32>().is_ok())
+}
+
+fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
+    // The command writes no file: a new name would start a write of COMPOSITION, and a layer
+    // service that waits for that write looks at its reasons in every step.
+    let loop_number = guest_ok(
+        client,
+        key,
+        &format!(
+            "nproc; sh -c 'while :; do :; done' </dev/null >/dev/null 2>&1 & p=$!; (sleep {BESIDE_LOOP_SECS}; kill $p) </dev/null >/dev/null 2>&1 & echo $p"
+        ),
+        SSH_WITHIN,
+    )?;
+    let Some(loop_number) = loop_number.trim().strip_prefix("1\n") else {
+        return Err(format!(
+            "net-try beside: the guest has to have one CPU: {loop_number:?}"
+        ));
+    };
+    for i in 1..=BESIDE_LOGINS {
+        std::thread::sleep(BESIDE_QUIET);
+        let began = Instant::now();
+        let mut ssh = client.command("user", Some(key), true);
+        // `ls` ends with an error when a process ends between the reading of `/proc` and the look
+        // at its name, so the row judges what was listed and leaves the status of `ls` out.
+        ssh.arg("ls /proc /etc/passwd 2>/dev/null; true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = ssh.spawn().map_err(|e| format!("ssh: {e}"))?;
+        let mut ended = None;
+        while ended.is_none() && began.elapsed() < BESIDE_WITHIN {
+            std::thread::sleep(Duration::from_millis(20));
+            ended = child.try_wait().map_err(|e| format!("ssh: {e}"))?;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        // The listing is some hundreds of bytes, which the pipe holds until the client ends.
+        let mut listed = String::new();
+        if let (Some(_), Some(mut out)) = (ended, child.stdout.take()) {
+            std::io::Read::read_to_string(&mut out, &mut listed)
+                .map_err(|e| format!("ssh: {e}"))?;
+        }
+        match ended {
+            Some(code) if code.success() && !lists_both(&listed) => {
+                return Err(format!(
+                    "net-try beside: login {i} did not list /etc/passwd and the processes: {listed:?}"
+                ));
+            }
+            Some(code) if code.success() => println!(
+                "net-try beside: login {i} came through in {} ms",
+                began.elapsed().as_millis()
+            ),
+            Some(code) => return Err(format!("net-try beside: login {i} ended with {code}")),
+            None => {
+                return Err(format!(
+                    "net-try beside: login {i} of {BESIDE_LOGINS} {BESIDE_LATE} {} s",
+                    BESIDE_WITHIN.as_secs()
+                ));
+            }
+        }
+    }
+    // The loop ran through every login: without it the logins say nothing.
+    // `ps` names the loop `busybox` like the shells, so its number is asked.
+    guest_ok(client, key, &format!("kill -0 {loop_number}"), SSH_WITHIN).map_err(|e| {
+        format!("net-try beside: the busy loop was gone before the logins ended: {e}")
+    })?;
+    Ok(())
+}
+
+/// `cargo xtask net-try beside break`: the layer service that lends nothing for the orders it
+/// posted must make a login late.
+fn beside_break() -> Result<(), String> {
+    match beside(Some(BESIDE_BREAK)) {
+        Err(e) if e.contains(BESIDE_LATE) => {
+            println!("net-try beside break: {BESIDE_BREAK} fails the row: {e}");
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "net-try beside break: {BESIDE_BREAK} failed the row at the wrong place: {e}"
+        )),
+        Ok(()) => Err(format!(
+            "net-try beside break: {BESIDE_BREAK} did not fail the row"
+        )),
+    }
 }
 
 /// The CPUs of the boots of `net-try cores`; 0 for every other run.
@@ -1763,6 +1932,9 @@ fn boot_forwarded(
     if cores != 0 {
         // `net-try cores`: the places of the grant for eight workers need more than 2 GiB.
         cmd.args(["-smp", &cores.to_string(), "-m", "4G"]);
+    }
+    if ONE_CPU.load(std::sync::atomic::Ordering::SeqCst) {
+        cmd.args(["-smp", "1"]);
     }
     cmd.args(qemu::net(&forwards));
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;

@@ -122,8 +122,8 @@ def summarize(args, reports, events):
 
 
 def ring_verdict(args, reports):
-    """The share of its frames the sending ring of wgd refused, over the whole run. A count of
-    frames, paced by the guest's clock: the speed of the host does not enter."""
+    """The share of its frames the sending ring of wgd refused, over the whole run. The limit and
+    the measured values it lies between are beside `wgd_burst` in xtask/src/net_probe.rs."""
     taken, refused, most = reports[-1]["tx"]
     offered = taken + refused
     share = 100 * refused / max(1, offered)
