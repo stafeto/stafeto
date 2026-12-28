@@ -4062,7 +4062,7 @@ static int first(void) {
 /* 1,280 steps of the service: with one step in each raise, every 5 s, the growth outlasts the busy
  * thread; a raise that went on would end it in a second. */
 #define GROW_LEND_BYTES (20L * 1024L * 1024L)
-#define GROW_LEND_GAP_MS 500
+#define GROW_LEND_GAP_MS 150
 
 static long monotonic_ms(void) {
     struct timespec t;
@@ -4207,9 +4207,9 @@ static void *grow_lend_body(void *unused) {
     LEND_CHECK(take_fifo(20) == 0);
     printf("posix-data: grow-lend: the busy thread was held back for %ld ms at most\n", longest_gap);
     struct stat st;
+    LEND_CHECK(longest_gap < GROW_LEND_GAP_MS);
     /* The old size: the growth is still under way. */
     LEND_CHECK(fstat(fd, &st) == 0 && st.st_size == 0);
-    LEND_CHECK(longest_gap < GROW_LEND_GAP_MS);
     void *bad = NULL;
     LEND_CHECK(pthread_join(grower, &bad) == 0 && bad == NULL);
     LEND_CHECK(fstat(fd, &st) == 0 && st.st_size == GROW_LEND_BYTES && close(fd) == 0);

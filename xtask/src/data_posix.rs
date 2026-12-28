@@ -546,7 +546,7 @@ const GROW_LEND: Lend = Lend {
     features: &[],
     brk: "break-datafs-raise-kept",
     passed: "posix-data: grow-lend passed",
-    caught: "st.st_size == 0",
+    caught: "longest_gap < GROW_LEND_GAP_MS",
 };
 
 /// `STUCK_LEND` with the disk service crashed at the first read of the reader beside the busy thread.

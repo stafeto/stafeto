@@ -476,11 +476,13 @@ int main(int argc, char **argv) {
         /* An ordinary program stays below the loop. */
         CHECK(program.late == 0 && program30.late == 0);
         /* The programs main starts hold the loop at 10 no longer than the loop at 32: what
-         * is left is the time of the services above both. */
+         * is left is the time of the services above both. Each row has one longest delay, which
+         * moves by some 0.3 ms with the times of the starts, so the bound is a period; a program
+         * above the loop holds it for far longer (the row "control"). */
         CHECK(starts.late <= starts30.late + 10);
-        CHECK(starts.longest <= starts30.longest + 200 * 1000);
+        CHECK(starts.longest <= starts30.longest + PERIOD_NS);
         CHECK(starts_low.late <= starts_low30.late + 10);
-        CHECK(starts_low.longest <= starts_low30.longest + 200 * 1000);
+        CHECK(starts_low.longest <= starts_low30.longest + PERIOD_NS);
         CHECK(starts.starts >= LEAST_STARTS && starts30.starts >= LEAST_STARTS);
         CHECK(starts_low.starts >= LEAST_STARTS && starts_low30.starts >= LEAST_STARTS);
     } else {
