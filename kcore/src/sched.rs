@@ -3543,28 +3543,29 @@ mod tests {
             let threads: Vec<_> = (0..n).map(|i| w.started(names[i], 30, RR)).collect();
             // One loop at least, so that the CPU is never idle.
             let caller: Vec<bool> = (0..n).map(|i| i > 0 && rng.below(4) > 0).collect();
-            let device = 1 + rng.below(3 * Q);
+            let longest = if rng.below(2) == 0 { 3 * Q } else { 50 * us };
+            let device = 1 + rng.below(longest);
             let work = 1 + rng.below(20) * us;
             let mut now = 0;
             // The time a thread became ready, None while it waits or runs.
             let mut since: Vec<Option<u64>> = vec![Some(0); n];
             let mut left: Vec<u64> = (0..n).map(|_| 1 + rng.below(50 * us)).collect();
             let mut replies: Vec<(u64, usize)> = Vec::new();
-            let mut served = 0;
             let mut who = w.pick(0);
-            // Each other thread has one quantum, and one call may go on past its end; the work of
-            // the service for calls that came meanwhile stretches what a preempted thread keeps.
-            let bound = (n as u64 - 1) * (Q + 2 * work);
-            let mut stretch = vec![0u64; n];
+            // Each other thread has one quantum by the clock, and the reply to one call of it may
+            // come after its end.
+            let bound = (n as u64 - 1) * (Q + work);
             while now < 60 * Q {
                 let i = names.iter().position(|&c| c == who).expect("one runs");
-                if let Some(at) = since[i].take() {
+                for (j, at) in since.iter().enumerate() {
+                    let waited = at.map_or(0, |at| now - at);
                     assert!(
-                        now - at <= bound + (served - stretch[i]),
-                        "{who} waited {} ticks, bound {bound}",
-                        now - at
+                        waited <= bound,
+                        "{} waited {waited} of {bound} ticks",
+                        names[j]
                     );
                 }
+                since[i] = None;
                 let end = w.s.deadline(None).expect("a quantum");
                 let due = replies.iter().map(|r| r.0).min().unwrap_or(u64::MAX);
                 let mut step = end.min(due).saturating_sub(now);
@@ -3586,19 +3587,16 @@ mod tests {
                     w.wake(server);
                     assert_eq!(w.pick(now), 's');
                     now += work;
-                    served += work;
                     // SAFETY: the caller waits, in no queue.
                     unsafe { w.s.wake_replied(threads[j], now) };
                     since[j] = Some(now);
-                    stretch[j] = served;
+                    // The thread that ran goes on once those before it have run.
                     since[i] = Some(now);
-                    stretch[i] = served;
                     w.now = now;
                     w.block();
                     who = w.pick(now);
                 } else {
                     since[i] = Some(now);
-                    stretch[i] = served;
                     who = w.tick(now);
                 }
             }

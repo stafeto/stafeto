@@ -48,7 +48,8 @@ break-model-settle = []
 # The reply rule (Scheduler::wake_replied): a replied thread goes to the tail; it
 # takes a new quantum at the head; the time of the call costs no quantum; the
 # rest of its quantum is taken at the reply; a change of its level or policy
-# keeps the old quantum; every end of a wait counts as a reply.
+# keeps the old quantum; every end of a wait counts as a reply; the caller goes
+# before a FIFO thread that heads the level.
 break-reply-tail = []
 break-reply-renew = []
 break-reply-own-time = []

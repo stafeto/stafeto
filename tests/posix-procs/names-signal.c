@@ -3,9 +3,8 @@
 /* A real signal in the middle of a long operation on names (spec 2, 3.3 and
  * table 2.4): a rename of a name at the end of a chain of 40
  * directories takes more than eighty steps of the service (a step for each
- * component of the two paths), and a thread that sleeps for a part of that time
- * sends SIGALRM to the thread that renames (the timers of POSIX are not in
- * the layer yet). The handler is installed without SA_RESTART. Three runs:
+ * component of the two paths), and a timer sends SIGALRM after a part of that
+ * time. The handler is installed without SA_RESTART. Three runs:
  *   a. the handler makes operations of its own (mkdir, rmdir): the rename
  *      still ends with 0, never with EINTR, and the handler ran in it;
  *   b. the handler leaves by siglongjmp out of the middle of the rename: the
