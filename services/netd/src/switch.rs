@@ -80,7 +80,7 @@ use netd::switchlogic::tables::{MAX_CONSUMERS, MAX_INSTANCES, Tables};
 use netd::switchlogic::tso::Send as TsoSend;
 use proto_net::switch::{CELL, TSO_HEAD_MAX, WAKE_RING};
 use rt::handle::{Budget, Channel, Interrupt, Process, Thread, Timer};
-use rt::{Handle, Stack, sys};
+use rt::{GuardedStack, Handle, sys};
 use virtio_drivers::transport::SomeTransport;
 use virtio_mmio::Isr;
 use virtio_net::barrier::ring;
@@ -2684,7 +2684,7 @@ unsafe impl Sync for Slot {}
 
 static SLOT: Slot = Slot(UnsafeCell::new(MaybeUninit::uninit()));
 const STACK_BYTES: usize = 16 * 1024;
-static STACK: Stack<STACK_BYTES> = Stack::new();
+static STACK: GuardedStack<STACK_BYTES> = GuardedStack::new();
 /// The message buffer of the thread: the page after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 
@@ -2693,8 +2693,7 @@ const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 pub fn tag() -> u32 {
     let here = 0u8;
     let sp = core::ptr::addr_of!(here) as usize;
-    let top = STACK.top();
-    u32::from(sp <= top && top - sp < STACK_BYTES)
+    u32::from(STACK.contains(sp))
 }
 
 /// Why the thread did not start.
@@ -2723,7 +2722,7 @@ pub fn start(
         sys::thread_create(
             process,
             run,
-            STACK.top(),
+            STACK.guard(process).map_err(|_| NotStarted)?,
             0,
             priority,
             abi::Policy::Fifo,

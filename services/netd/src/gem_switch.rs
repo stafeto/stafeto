@@ -41,7 +41,7 @@ use netd::gemwatch::{self, Action, Fault, Look, Missed, Recovery, Tx, TxStall};
 use netd::gemwire::GemWire;
 use netd::ring::{Stepper, drive};
 use rt::handle::{Budget, Channel, Interrupt, Process, Thread, Timer};
-use rt::{Handle, Stack, sys};
+use rt::{GuardedStack, Handle, sys};
 
 /// The label of the timer of the thread.
 const TIMER_LABEL: u64 = 3;
@@ -473,7 +473,7 @@ unsafe impl Sync for Slot {}
 
 static SLOT: Slot = Slot(UnsafeCell::new(MaybeUninit::uninit()));
 const STACK_BYTES: usize = 16 * 1024;
-static STACK: Stack<STACK_BYTES> = Stack::new();
+static STACK: GuardedStack<STACK_BYTES> = GuardedStack::new();
 /// The message buffer of the thread: the page after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 
@@ -498,7 +498,7 @@ pub fn start(
         sys::thread_create(
             process,
             run,
-            STACK.top(),
+            STACK.guard(process).map_err(|_| NotStarted)?,
             0,
             priority,
             abi::Policy::Fifo,

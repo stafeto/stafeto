@@ -18,6 +18,10 @@ name = "test-child"
 test = false
 bench = false
 
+[features]
+# Role::ThreadOverflow runs on a stack whose guard page stays (xtask smp-test-breaks).
+break-stack-open = ["rt/stack-guard-off"]
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 bootimg = { path = "../../lib/bootimg" }

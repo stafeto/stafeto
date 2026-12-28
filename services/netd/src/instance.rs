@@ -22,7 +22,7 @@ use crate::switch::Lane;
 use netd::switchlogic::tables::MAX_INSTANCES;
 use rt::handle::{Budget, Channel, Process};
 use rt::service::{Config, Session};
-use rt::{Handle, Stack as ThreadStack, sys};
+use rt::{GuardedStack as ThreadStack, Handle, sys};
 
 /// The pieces of one instance.
 pub struct Instance<'a> {
@@ -95,7 +95,7 @@ pub fn start<D>(
         sys::thread_create_on(
             process,
             thread_main::<D>,
-            STACKS[k].top(),
+            STACKS[k].guard(process).map_err(|_| NotStarted)?,
             arg,
             priority,
             abi::Policy::Fifo,

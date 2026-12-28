@@ -19,10 +19,10 @@ use proto_wire::Status;
 #[cfg(feature = "adoption-refusals")]
 use proto_wire::Writer;
 use rt::handle::{Channel, Handle, Process, Thread};
-use rt::{Stack, abi, sys};
+use rt::{GuardedStack, abi, sys};
 
 const STACK_SIZE: usize = 16 * 1024;
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 /// The thread's message buffer, the page after the main thread's.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 /// Where the thread maps the objects of a program it loads.
@@ -38,7 +38,7 @@ pub fn start(own: &Handle<Process>, level: u8) -> Result<(), abi::Error> {
         sys::thread_create(
             own,
             receiver,
-            STACK.top(),
+            STACK.guard(own)?,
             0,
             level,
             abi::Policy::Fifo,

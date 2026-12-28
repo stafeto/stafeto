@@ -17,7 +17,7 @@ use rt::handle::{Process, Resource};
     feature = "break-wdog-feed-thread",
     feature = "wdog-starve-worker"
 ))]
-use rt::{Handle, Stack};
+use rt::{GuardedStack, Handle};
 use rt::{println, sys, time};
 
 #[cfg(any(
@@ -40,7 +40,7 @@ const S: u64 = 1_000_000_000;
     feature = "break-wdog-feed-thread",
     feature = "wdog-starve-worker"
 ))]
-static STACK: Stack<STACK_SIZE> = Stack::new();
+static STACK: GuardedStack<STACK_SIZE> = GuardedStack::new();
 
 /// The job of the worker has begun: the load of `wdog-starve-worker` begins.
 #[cfg(feature = "wdog-starve-worker")]
@@ -96,7 +96,7 @@ pub fn start(own: &Handle<Process>, resource: &Handle<Resource>) {
         sys::thread_create(
             own,
             run,
-            STACK.top(),
+            STACK.guard(own).expect("the guard of the probe's stack"),
             resource.raw().0,
             level,
             abi::Policy::Fifo,

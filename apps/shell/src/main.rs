@@ -110,7 +110,7 @@ fn main(_: u64) -> u64 {
 #[cfg(feature = "mirror-load")]
 fn mirror_load(shell: &Shell, process: &Handle<rt::handle::Process>) -> Result<(), Status> {
     use core::sync::atomic::{AtomicBool, Ordering};
-    static STACK: rt::Stack<16384> = rt::Stack::new();
+    static STACK: rt::GuardedStack<16384> = rt::GuardedStack::new();
     static DONE: AtomicBool = AtomicBool::new(false);
     extern "C" fn flood(_: u64) -> ! {
         for _ in 0..4096 {
@@ -124,7 +124,7 @@ fn mirror_load(shell: &Shell, process: &Handle<rt::handle::Process>) -> Result<(
         sys::thread_create_on(
             process,
             flood,
-            STACK.top(),
+            STACK.guard(process).map_err(Status::Kernel)?,
             0,
             30,
             abi::Policy::Fifo,

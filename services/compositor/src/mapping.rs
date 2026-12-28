@@ -35,8 +35,10 @@ pub fn pool_chunk(mode: &proto_gpu::Mode, done: usize) -> usize {
 /// `CHUNK` pages (each at most the object of the largest mode, `BUFFER_BYTES`), the cursor's picture, the segments of the image and its stack, and a margin
 /// of 11 (the message buffers of the three threads take at most 3 of it).
 pub const OWN_MAPPINGS: usize =
-    2 * (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK) + 1 + (3 + 1) + MARGIN;
-const MARGIN: usize = 11;
+    2 * (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK) + 1 + (3 + 1) + GUARDS + MARGIN;
+/// The two guarded stacks of the service: each splits its segment in two more.
+const GUARDS: usize = 2 * 2;
+const MARGIN: usize = 7;
 
 // A window's buffers take one entry each: all the windows with all their buffers and the
 // service's own fit the kernel's table.
@@ -177,7 +179,7 @@ mod tests {
         // The frame buffer's 32 and the pool's 32 pieces of the largest mode (1000 pages of
         // the 1024 of an object; the default mode needs 8 and 8), the cursor, the image, the
         // margin: the table has no entry left over for a larger object.
-        assert_eq!(OWN_MAPPINGS, 32 + 32 + 1 + 4 + MARGIN);
+        assert_eq!(OWN_MAPPINGS, 32 + 32 + 1 + 4 + GUARDS + MARGIN);
         assert_eq!(
             MAX_WINDOWS * BUFFERS + OWN_MAPPINGS,
             abi::MAX_MAPPINGS as usize

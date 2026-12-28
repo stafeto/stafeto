@@ -15,7 +15,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use netd::switchlogic::tables::MAX_INSTANCES;
 use rt::handle::{Channel, Process};
-use rt::{Handle, Stack as ThreadStack, sys};
+use rt::{GuardedStack as ThreadStack, Handle, sys};
 
 const STACK_BYTES: usize = 16 * 1024;
 static STACK: ThreadStack<STACK_BYTES> = ThreadStack::new();
@@ -46,7 +46,9 @@ pub fn start(
         sys::thread_create(
             process,
             run,
-            STACK.top(),
+            STACK
+                .guard(process)
+                .expect("the guard of a thread\'s stack"),
             0,
             level,
             abi::Policy::Fifo,
