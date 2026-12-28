@@ -12,6 +12,11 @@ name = "gem-probe"
 test = false
 bench = false
 
+[features]
+# The probe stays off an RP1 while the firmware's window for the USB controllers is open
+# (stafeto#1731).
+pi5-usb-window-check = ["gem/usb-window-check"]
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 gem = { path = "../../lib/gem" }

@@ -14,7 +14,9 @@
 //! so text with one costs nothing. A packet that the line broke is asked for
 //! again with `-` once no good one has followed for [`RESEND_MS`]: asked at
 //! once, a broken piece of text would bring a second copy of the answer. No
-//! command is sent again, since it may have run.
+//! command is sent again, since it may have run. The waits before the repeats
+//! differ ([`RESEND_STEP_MS`]): a line that logs at a steady period would
+//! otherwise break every copy, each at the same point of the period.
 //!
 //! An answer that was only late comes twice after such a `-`. So before the
 //! command that follows a `-`, the filter sends a query of its own with a
@@ -28,6 +30,9 @@ use crate::packet::{Framer, Input};
 
 /// How long after a broken packet the filter asks for it again.
 pub const RESEND_MS: u64 = 1_000;
+/// What the wait grows by from one `-` to the next: [`RESEND_MS`], one step
+/// more, two steps more, and over again until a good packet comes.
+pub const RESEND_STEP_MS: u64 = 370;
 /// How long a command that the stub answers at once may stay without an
 /// answer.
 pub const ANSWER_MS: u64 = 30_000;
@@ -132,6 +137,8 @@ pub struct Filter {
     ack: bool,
     /// When the line's first broken packet since the last good one came.
     broken: Option<u64>,
+    /// The repeats asked for since the last good packet of the line.
+    repeats: u32,
     /// When the packet now on the line started.
     started: u64,
     /// A `-` went to the line since the last barrier.
@@ -156,6 +163,7 @@ impl Filter {
             due: Due::Nothing,
             ack: false,
             broken: None,
+            repeats: 0,
             started: 0,
             asked: false,
             held: [0; WIRE_MAX],
@@ -308,6 +316,12 @@ impl Filter {
             self.due = Due::Nothing;
             return Err(Lost::OtherVersion);
         }
+        // The deliberate break `break-serial-fixed-resend` waits the same each time.
+        let wait = if cfg!(feature = "break-serial-fixed-resend") {
+            RESEND_MS
+        } else {
+            RESEND_MS + RESEND_STEP_MS * u64::from(self.repeats % 3)
+        };
         // A packet that never ended.
         if self.device.len > 0 && now >= self.started.saturating_add(RESEND_MS) {
             self.broke(self.started);
@@ -321,7 +335,7 @@ impl Filter {
         }
         let due_again = self.broken.is_some_and(|since| {
             let at_once = cfg!(feature = "break-serial-resend-at-once");
-            at_once || now >= since.saturating_add(RESEND_MS)
+            at_once || now >= since.saturating_add(wait)
         });
         // A query of the barrier is sent again itself, never asked for.
         if let Due::Barrier(barrier) = self.due {
@@ -330,12 +344,14 @@ impl Filter {
                     self.due = Due::Nothing;
                     return Err(Lost::NoAnswer);
                 }
+                self.repeats = self.repeats.wrapping_add(u32::from(due_again));
                 self.query(barrier.first, barrier.tries + 1, now, out);
             }
         } else if due_again {
             self.broken = None;
             if !matches!(self.due, Due::Nothing) {
                 self.asked = true;
+                self.repeats = self.repeats.wrapping_add(1);
                 out(Out::Device(b"-"));
             }
         }
@@ -358,6 +374,7 @@ impl Filter {
 
     /// A packet with a good checksum came from the line.
     fn packet(&mut self, now: u64, out: &mut dyn FnMut(Out)) {
+        self.repeats = 0;
         let payload = self.device.framer.payload();
         // An answer to a query of a barrier is for the filter alone: the
         // current barrier's ends it, any other is late and dropped.
@@ -555,6 +572,35 @@ mod tests {
         l.line(b"noise $OK#00 line", 2);
         assert_eq!(l.got(), "");
         assert_eq!(l.said(), "noise $OK#00 line");
+    }
+
+    /// The device logs once a second, and a line of the log breaks each copy
+    /// of the answer that is sent within 50 ms of it.
+    #[test]
+    fn an_answer_among_a_line_each_second_arrives() {
+        let noisy = |at: u64| (at % 1_000).min(1_000 - at % 1_000) <= 50;
+        let copy = |now: u64| {
+            let mut copy = frame("0011");
+            if noisy(now) {
+                copy[1] = b'x';
+            }
+            copy
+        };
+        let mut l = Line::default();
+        l.ask("m0,4", 0);
+        l.got();
+        l.sent();
+        l.line(&copy(0), 0);
+        for now in (0..=ANSWER_MS).step_by(100) {
+            l.tick(now).unwrap();
+            if l.sent() == "-" {
+                l.line(&copy(now), now);
+            }
+            if l.got() == whole("0011") {
+                return;
+            }
+        }
+        panic!("no good copy of the answer");
     }
 
     #[test]

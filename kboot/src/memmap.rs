@@ -195,6 +195,30 @@ pub fn check_boot_image(
     Ok(())
 }
 
+/// The RAM a Raspberry Pi 5 booted with `pciex4_reset=0` must not hand out (stafeto#1731): the
+/// firmware leaves the RP1's USB controllers running with their structures in it, behind inbound
+/// window 1 of the PCIe bridge. Measured on one board; `services/rp1` checks the window against
+/// it and closes it.
+pub const RP1_USB_FIRMWARE: Region = Region {
+    base: 0x3b00_0000,
+    size: 0x80_0000,
+};
+
+/// The ranges [`usable`] takes out of RAM on such a board: those the device tree reserves and
+/// those the board's kernel keeps back.
+#[inline(always)]
+pub fn with_board_ranges<'a>(
+    reserved: &'a [Region],
+    board: &'a [Region],
+) -> impl Iterator<Item = Region> + 'a {
+    let board = if cfg!(feature = "break-board-range-handed-out") {
+        &[]
+    } else {
+        board
+    };
+    reserved.iter().chain(board).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +372,63 @@ mod tests {
         );
         assert_eq!(clip(r(0x4000_0000, MIB), r(0x8000_0000, MIB)), None);
         assert_eq!(clip(r(0x4000_0000, MIB), r(0x4010_0000, MIB)), None);
+    }
+
+    /// The usable pieces of `memory` with `reserved` and the range of the RP1's USB taken out.
+    fn pieces(memory: Region, reserved: &[Region]) -> std::vec::Vec<(u64, u64)> {
+        let mut taken: RegionList<8> = RegionList::new();
+        for r in with_board_ranges(reserved, &[RP1_USB_FIRMWARE]) {
+            taken.push(r).unwrap();
+        }
+        let out = usable::<8>(&[memory], taken.as_slice()).unwrap();
+        out.as_slice().iter().map(|r| (r.base, r.end())).collect()
+    }
+
+    const fn ram(end: u64) -> Region {
+        Region { base: 0, size: end }
+    }
+
+    #[test]
+    fn the_range_of_the_usb_firmware_is_left_out_of_ram_around_it() {
+        assert_eq!(
+            pieces(ram(0x3fc0_0000), &[]),
+            [(0, 0x3b00_0000), (0x3b80_0000, 0x3fc0_0000)],
+            "the range was handed out"
+        );
+    }
+
+    #[test]
+    fn a_range_that_runs_past_the_end_of_ram_takes_the_part_inside() {
+        assert_eq!(
+            pieces(ram(0x3b40_0000), &[]),
+            [(0, 0x3b00_0000)],
+            "the part inside RAM was handed out"
+        );
+    }
+
+    #[test]
+    fn a_board_with_less_ram_loses_nothing() {
+        assert_eq!(pieces(ram(0x2000_0000), &[]), [(0, 0x2000_0000)]);
+    }
+
+    #[test]
+    fn a_range_the_tree_already_reserves_is_left_out_once() {
+        let tree = Region {
+            base: 0x3a80_0000,
+            size: 0x200_0000,
+        };
+        assert_eq!(
+            pieces(ram(0x3fc0_0000), &[tree]),
+            [(0, 0x3a80_0000), (0x3c80_0000, 0x3fc0_0000)]
+        );
+        let inside = Region {
+            base: 0x3b10_0000,
+            size: 0x10_0000,
+        };
+        assert_eq!(
+            pieces(ram(0x3fc0_0000), &[inside]),
+            [(0, 0x3b00_0000), (0x3b80_0000, 0x3fc0_0000)],
+            "the range around a reservation was handed out"
+        );
     }
 }

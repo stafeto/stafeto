@@ -873,11 +873,11 @@ mod tests {
     use crate::table::{Confirm, Gate, Record, Write};
     use std::vec::Vec;
 
-    /// The frames the kernel of the Raspberry Pi 5 with 1 GiB has free at its start, as it
-    /// prints them (996 MiB: the firmware and the kernel have taken the rest), and the room for
-    /// the programs of the image, their stacks and init's own objects.
+    /// The frames the kernel of the Raspberry Pi 5 with 1 GiB has free at its start (996 MiB as
+    /// it printed them before the range of the USB firmware was kept back, stafeto#1731, so 988
+    /// now), and the room for the programs of the image, their stacks and init's own objects.
     #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
-    const BOARD_FRAMES: u64 = 996 << 20;
+    const BOARD_FRAMES: u64 = (996 << 20) - kboot::memmap::RP1_USB_FIRMWARE.size;
     #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
     const PROGRAMS_ROOM: u64 = 96 << 20;
 
