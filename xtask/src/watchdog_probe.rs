@@ -341,6 +341,18 @@ fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
 /// The line of init when it ends a stop without its stuck worker.
 const STOPS_WITHOUT: &str = "the stop ends without it";
 
+/// The stop ends here with the console driver alive: the kernel takes the port back while the driver
+/// may be in the middle of a line, and its last line then stands behind the cut one.
+fn part_the_last_line(lines: &mut Vec<String>) {
+    if let Some(last) = lines.last_mut()
+        && last != qemu::SYSTEM_OFF_LINE
+        && let Some(cut) = last.strip_suffix(qemu::SYSTEM_OFF_LINE)
+    {
+        *last = cut.to_owned();
+        lines.push(qemu::SYSTEM_OFF_LINE.to_owned());
+    }
+}
+
 /// A stop of the system with a worker blocked for ever: init feeds while it stops, and after the
 /// time of the whole stop it powers off as it was asked.
 fn stop_over_hung_worker(features: &[&'static str]) -> Result<(), String> {
@@ -361,8 +373,9 @@ fn stop_over_hung_worker(features: &[&'static str]) -> Result<(), String> {
         monitor.command("system_powerdown", Duration::from_secs(10))?;
         Ok::<(), String>(())
     })();
-    let outcome = run.exit_within(WITHIN);
+    let mut outcome = run.exit_within(WITHIN);
     quiet_of_the_watchdog(&outcome.lines)?;
+    part_the_last_line(&mut outcome.lines);
     qemu::expect_system_off(&outcome)?;
     driven?;
     if !outcome.lines.iter().any(|l| l.contains(STOPS_WITHOUT)) {
@@ -733,6 +746,23 @@ pub fn kernel_breaks() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_the_end_cut_is_parted_from_the_last_line() {
+        let off = qemu::SYSTEM_OFF_LINE;
+        let parted = |last: &str| {
+            let mut lines = vec!["init: stopped".to_owned(), last.to_owned()];
+            part_the_last_line(&mut lines);
+            lines
+        };
+        let cut = format!("init: uart did not stop within t{off}");
+        assert_eq!(
+            parted(&cut),
+            ["init: stopped", "init: uart did not stop within t", off]
+        );
+        assert_eq!(parted(off), ["init: stopped", off]);
+        assert_eq!(parted("init: more"), ["init: stopped", "init: more"]);
+    }
 
     /// The sources of init, each with its name, in the order of their names.
     fn init_sources() -> Vec<(String, String)> {

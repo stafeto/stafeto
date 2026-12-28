@@ -256,8 +256,9 @@ feeding it when its worker thread waits in one job for 30 s without running; a
 worker that spins and some hangs of the kernel are outside it
 (`docs/debugging.md`, #1537). An EC2 instance that fails this way starts again
 and goes on billing. Its loader counts the starts that did not last 10 minutes:
-from the fourth in a row on it waits before the start, and from the sixth on it
-asks for the safe mode. A machine that boots the kernel directly, such as the
+from the fourth in a row on it waits before some of the starts, and from the
+sixth on it asks for the safe mode or the console alone (the VPN image has the
+waits only). A machine that boots the kernel directly, such as the
 Raspberry Pi 5, has no such count. BusyBox `ntpd` can
 keep the calendar; it is off until `/etc/ntp.conf` exists (`docs/time.md`).
 
