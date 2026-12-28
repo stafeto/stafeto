@@ -40,6 +40,17 @@ probe-disk-delay = []
 # exit code 1 (init starts it again), so that a program can see the descriptors of the old instance
 # answer EIO and the new instance take new opens.
 probe-restart = []
+# The disk service is crashed by its method CRASH while the volume is open: at four points of a run,
+# or before every request of the disk (`xtask data-probe reconnect`, stafeto#1683).
+probe-disk-crash = []
+probe-disk-crash-every = []
+# The disk service is crashed at the first request of the disk after the stop notice.
+probe-disk-crash-stop = []
+# The breaks of following a disk service that init started again (lib/datafs/src/follow.rs).
+break-follow-none = ["datafs/break-follow-none"]
+break-follow-no-repeat = ["datafs/break-follow-no-repeat"]
+break-follow-any-disk = ["datafs/break-follow-any-disk"]
+break-follow-unbounded = ["datafs/break-follow-unbounded"]
 # Each step of the walk of the volume waits 15 ms more (`cargo xtask layer-posix walking`): the walk
 # of the probe's volume outlasts the build of the index of the layer service and the signal of the
 # probe lands in the middle of it.

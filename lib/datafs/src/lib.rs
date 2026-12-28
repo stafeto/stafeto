@@ -22,6 +22,7 @@ pub mod binding;
 pub mod chain;
 #[cfg(feature = "read-cost")]
 pub mod cost;
+pub mod follow;
 pub mod fs;
 pub mod idle;
 #[cfg(any(test, feature = "model"))]
@@ -47,6 +48,8 @@ mod tests_data_cache;
 mod tests_entry_attr;
 #[cfg(test)]
 mod tests_flush;
+#[cfg(test)]
+mod tests_follow;
 #[cfg(test)]
 mod tests_grow;
 #[cfg(test)]

@@ -342,6 +342,8 @@ lane 0: sd-breaks
 lane 0: data-probe lease
 lane 0: data-probe lease break
 lane 0: data-probe lease turns break
+lane 0: data-probe reconnect
+lane 0: data-probe reconnect breaks
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect

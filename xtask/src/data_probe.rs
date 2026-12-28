@@ -1448,6 +1448,287 @@ fn need_ready(lines: &[String], what: &str) -> Result<(), String> {
     }
 }
 
+/// The probe's programs with a disk service that has CRASH and a data service that sends it.
+const fn reconnect_programs(datafs: &'static [&'static str]) -> [ImageProgram; 5] {
+    let mut programs = lease_programs(datafs);
+    programs[2].3 = &["crash"];
+    programs
+}
+const PROGRAMS_RECONNECT: [ImageProgram; 5] =
+    reconnect_programs(&["steps", "probe-restart", "probe-disk-crash"]);
+const PROGRAMS_RECONNECT_EVERY: [ImageProgram; 5] =
+    reconnect_programs(&["steps", "probe-restart", "probe-disk-crash-every"]);
+const PROGRAMS_RECONNECT_BROKEN: [ImageProgram; 5] = reconnect_programs(&[
+    "steps",
+    "probe-restart",
+    "probe-disk-crash",
+    "break-follow-none",
+]);
+
+/// The programs of the same probe over the NVMe disk of QEMU's machine with edk2.
+const fn nvme_programs(
+    datafs: &'static [&'static str],
+    nvme: &'static [&'static str],
+) -> [ImageProgram; 5] {
+    let mut programs = lease_programs(datafs);
+    programs[0].3 = &["table-data-probe", "nvme-store"];
+    programs[2] = ("nvme-blk", "nvme-blk", blk_probe::BLK_STACK_SIZE, nvme);
+    programs
+}
+const PROGRAMS_RECONNECT_NVME: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart", "probe-disk-crash"], &["crash"]);
+const PROGRAMS_DOWN: [ImageProgram; 5] =
+    nvme_programs(&["steps", "probe-restart"], &["probe-controller-down"]);
+const PROGRAMS_DOWN_EXITS: [ImageProgram; 5] = nvme_programs(
+    &["steps", "probe-restart"],
+    &["probe-controller-down", "break-nvme-exit-with-cache"],
+);
+
+const STAYS: &str = "nvme: the write cache is volatile: the service stays and answers IO";
+
+/// The writing boot of the probe on the NVMe disk, to the end of the probe.
+fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>, String> {
+    let env = [
+        ("STAFETO_DATA_PROBE_MODE", "write"),
+        ("STAFETO_DATA_PROBE_MIN", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_V3", "1"),
+    ];
+    let name: &'static str = Box::leak(format!("boot-data-probe-{tag}.img").into_boxed_str());
+    let image = write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())?;
+    let kernel = probe_kernel(programs)?;
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = target_dir().join(format!("efi-disk-data-probe-{tag}.raw"));
+    let artifacts = Artifacts {
+        boot_image: image,
+        ..kernel.clone()
+    };
+    efi::make_disk(&loader, &artifacts, &esp)?;
+    let disk = Disk::new(tag);
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let mut cmd = efi::command(
+        &efi::EFI,
+        &firmware,
+        &esp,
+        true,
+        &format!("efi-disk-data-probe-{tag}"),
+    )?;
+    cmd.arg("-drive").arg(format!(
+        "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
+        disk.0.display()
+    ));
+    cmd.args([
+        "-device",
+        "nvme,serial=stafeto-data,bus=pcie.0,addr=0x4,drive=data",
+    ]);
+    let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ENDS), &kernel.elf)?;
+    Ok(output.lines)
+}
+
+/// Whether the failure of a controller with a volatile write cache left the volume in EIO: the
+/// service stayed, nothing connected again and the data service did not end.
+fn controller_down_holds(lines: &[String]) -> bool {
+    let has = |what: &str| lines.iter().any(|l| l.contains(what));
+    has(STAYS) && !has(CONNECTED_AGAIN) && !has("init: datafs ended") && !has(ENDED) && has(ENDS)
+}
+
+/// The rows of `data-probe reconnect` on NVMe.
+fn reconnect_nvme() -> Result<(), String> {
+    let lines = nvme_boot(&PROGRAMS_RECONNECT_NVME, "reconnect-nvme")?;
+    let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    need(&lines, &[ENDED.into()], "reconnect over NVMe")?;
+    let (crashed, again) = (count(CRASHED), count(CONNECTED_AGAIN));
+    if crashed != 4 || again != 4 || count(LOST) != 0 {
+        return Err(format!(
+            "data-probe reconnect over NVMe: {crashed} crashes and {again} connections, 4 of each are asked for, and no disk lost"
+        ));
+    }
+    println!("data-probe reconnect: four crashes of the NVMe disk service: ok");
+    let lines = nvme_boot(&PROGRAMS_DOWN, "controller-down")?;
+    if !controller_down_holds(&lines) {
+        return Err(format!(
+            "data-probe reconnect: a failed controller with a volatile write cache has to leave the service alive and the volume answering IO: {:?}",
+            lines.iter().rev().take(30).collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "data-probe reconnect: a failed NVMe controller with a volatile write cache leaves the service alive, the volume answers IO: ok"
+    );
+    Ok(())
+}
+
+const CONNECTED_AGAIN: &str = "datafs: connected to the disk service again";
+const CRASHED: &str = "datafs: probe: the disk service is crashed at ";
+const LOST: &str = "datafs: the disk is lost until the machine starts again: ";
+
+/// The writing boot of the probe with `programs`, to the end of the probe.
+fn reconnect_boot(
+    built: &Built,
+    programs: &[ImageProgram],
+    disk: &Path,
+    name: &str,
+) -> Result<Vec<String>, String> {
+    let env = [
+        ("STAFETO_DATA_PROBE_MODE", "write"),
+        ("STAFETO_DATA_PROBE_MIN", "0"),
+        ("STAFETO_DATA_PROBE_WAIT_S", "0"),
+        ("STAFETO_DATA_PROBE_V3", "1"),
+    ];
+    let image = write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())?;
+    let cmd = machine(built, &image, disk, false);
+    let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ENDS), &built.kernel.elf)?;
+    Ok(output.lines)
+}
+
+/// `data-probe reconnect` (stafeto#1683): the disk service is crashed four times while the probe
+/// writes its series (after a read, after a write, before a flush and after one); the data service
+/// follows the new instance, the probe ends well, and a new boot finds every step. With a service
+/// that is crashed before every request the volume is lost after two repeats, and the data service
+/// goes on answering.
+pub fn reconnect() -> Result<(), String> {
+    let built = Built {
+        kernel: probe_kernel(&PROGRAMS)?,
+    };
+    let disk = Disk::new("reconnect");
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let lines = reconnect_boot(
+        &built,
+        &PROGRAMS_RECONNECT,
+        &disk.0,
+        "boot-data-probe-reconnect.img",
+    )?;
+    let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    let mut wanted: Vec<String> = (1..=STEPS)
+        .map(|j| format!("data-probe: synced {j}"))
+        .collect();
+    wanted.push("data-probe: finished".into());
+    wanted.push(ENDED.into());
+    need(&lines, &wanted, "reconnect")?;
+    let (crashed, again) = (count(CRASHED), count(CONNECTED_AGAIN));
+    if crashed != 4 || again != 4 || count(LOST) != 0 {
+        return Err(format!(
+            "data-probe reconnect: {crashed} crashes and {again} connections, 4 of each are asked for, and no disk lost: {:?}",
+            lines
+                .iter()
+                .filter(|l| l.starts_with("datafs:"))
+                .collect::<Vec<_>>()
+        ));
+    }
+    let verifier = image(
+        "boot-data-probe-verify.img",
+        None,
+        "verify",
+        STEPS,
+        VERIFY_WAIT_S,
+    )?;
+    let lines = run_to_end(
+        &built,
+        machine(&built, &verifier, &disk.0, true),
+        "verifying",
+    )?;
+    need(
+        &lines,
+        &[format!(
+            "data-probe: verify ok progress={STEPS} files={FILES}"
+        )],
+        "verifying after the crashes of the disk service",
+    )?;
+    println!(
+        "data-probe reconnect: four crashes of the disk service in the series of {STEPS} steps, every call answered, the tree whole after a new boot: ok"
+    );
+    let disk = Disk::new("reconnect-every");
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let lines = reconnect_boot(
+        &built,
+        &PROGRAMS_RECONNECT_EVERY,
+        &disk.0,
+        "boot-data-probe-reconnect-every.img",
+    )?;
+    let why = format!("{LOST}its service ends at each try of one request");
+    if !lines.iter().any(|l| l.contains(&why))
+        || !lines.iter().any(|l| l.contains(ENDS))
+        || lines.iter().any(|l| l.contains("init: datafs ended"))
+    {
+        return Err(format!(
+            "data-probe reconnect: a service that ends at every request has to lose the volume and leave the data service answering: {:?}",
+            lines.iter().rev().take(30).collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "data-probe reconnect: a disk service that ends at every request loses the volume after two repeats, and the data service goes on answering: ok"
+    );
+    reconnect_nvme()?;
+    crate::store_probe::stop_with_the_disk_lost()?;
+    Ok(())
+}
+
+/// The host tests of `follow` that each break of it fails, and the words of the failure.
+const BREAK_TESTS: [(&str, &str, &str); 4] = [
+    (
+        "break-follow-none",
+        "tests_follow::a_request_whose_service_ended_is_sent_to_the_new_instance",
+        "Refused",
+    ),
+    (
+        "break-follow-no-repeat",
+        "tests_follow::a_request_whose_service_ended_is_sent_to_the_new_instance",
+        "Failed",
+    ),
+    (
+        "break-follow-any-disk",
+        "tests_follow::a_disk_with_another_name_table_or_size_gets_no_request",
+        "another disk was written",
+    ),
+    (
+        "break-follow-unbounded",
+        "tests_follow::a_service_that_keeps_ending_ends_in_a_lost_device",
+        "a request sent again without a bound",
+    ),
+];
+
+/// The breaks of `data-probe reconnect`: with no following the first crash loses the volume (the
+/// guest), and the host tests catch each of the four.
+pub fn reconnect_breaks() -> Result<(), String> {
+    let built = Built {
+        kernel: probe_kernel(&PROGRAMS)?,
+    };
+    let disk = Disk::new("reconnect-breaks");
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let lines = reconnect_boot(
+        &built,
+        &PROGRAMS_RECONNECT_BROKEN,
+        &disk.0,
+        "boot-data-probe-reconnect-broken.img",
+    )?;
+    if !lines.iter().any(|l| l.contains(LOST)) || lines.iter().any(|l| l.contains(ENDED)) {
+        return Err(format!(
+            "data-probe reconnect breaks: break-follow-none is not caught: {:?}",
+            lines.iter().rev().take(30).collect::<Vec<_>>()
+        ));
+    }
+    println!("data-probe reconnect breaks: break-follow-none is caught: the volume is lost");
+    let lines = nvme_boot(&PROGRAMS_DOWN_EXITS, "controller-down-break")?;
+    if controller_down_holds(&lines) || !lines.iter().any(|l| l.contains(CONNECTED_AGAIN)) {
+        return Err(format!(
+            "data-probe reconnect breaks: break-nvme-exit-with-cache is not caught: {:?}",
+            lines.iter().rev().take(30).collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "data-probe reconnect breaks: break-nvme-exit-with-cache is caught: the volume follows a new instance over a lost cache"
+    );
+    for (feature, test, words) in BREAK_TESTS {
+        crate::caught::host_break(
+            &["-p", "datafs", "--features", feature, "--lib"],
+            test,
+            words,
+        )?;
+        println!("data-probe reconnect breaks: {feature} fails the host tests of datafs");
+    }
+    Ok(())
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(),
@@ -1456,6 +1737,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("lease") if args.len() == 3 && args[1] == "turns" && args[2] == "break" => {
             turns_break()
         }
+        Some("reconnect") if args.len() == 1 => reconnect(),
+        Some("reconnect") if args.len() == 2 && args[1] == "breaks" => reconnect_breaks(),
         Some("fill") if args.len() == 1 => fill(),
         Some("fill") if args.len() == 2 && args[1] == "breaks" => fill_breaks(),
         Some(other) => Err(format!("data-probe: unknown argument {other}")),

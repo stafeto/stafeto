@@ -845,8 +845,17 @@ pub const DATA_PROBE: Record = Record {
 
 /// The image of the data probe: the PL011's driver, the disk service, the data file service and the
 /// probe.
-pub const DATA_PROBE_TABLE: &[Record] =
-    &[super::normal::TABLE[0], BLK_DATADISK, DATAFS, DATA_PROBE];
+/// With `nvme-store` the volume lies on the NVMe disk (`cargo xtask data-probe reconnect`).
+pub const DATA_PROBE_TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    if cfg!(feature = "nvme-store") {
+        NVME_QEMU_DATA
+    } else {
+        BLK_DATADISK
+    },
+    DATAFS,
+    DATA_PROBE,
+];
 
 /// The host key service (services/datakey): a client of `datafs` and of the file service that
 /// puts the SSH host key of the volume into `/etc/dropbear` and says READY, and keeps a new key on
