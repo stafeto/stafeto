@@ -335,7 +335,7 @@ fn proc_directory(
     } else {
         crate::procfs::relative(dirfd, path)
     };
-    let abs = absolute.filter(|a| a.is_under() || a.is_proc())?;
+    let abs = absolute.filter(|a| a.is_under() || a.is_back_at_proc())?;
     if abs.is_under() {
         match crate::procfs::stat(abs.bytes()) {
             Ok(info) if info.kind == 1 => {}

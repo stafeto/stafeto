@@ -2424,7 +2424,11 @@ pub fn skipped_for_cpus(lines: &[String]) -> Vec<String> {
     parse_report(lines)
         .skipped
         .into_iter()
-        .filter(|(_, why)| why == "needs 2 CPUs" || why == "needs 4 CPUs")
+        .filter(|(_, why)| {
+            why.strip_prefix("needs ")
+                .and_then(|w| w.strip_suffix(" CPUs"))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
         .map(|(name, why)| format!("{name} ({why})"))
         .collect()
 }

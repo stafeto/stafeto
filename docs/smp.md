@@ -496,9 +496,9 @@ The following have not run on EC2: any check on more than 8 CPUs (12, 16, 20 and
 
 ## Not on several CPUs
 
-- One kernel test, `last_shell_reference_comes_with_the_binding_reclaim`, looks
-  at a portion without a quiescent point of its own CPU and skips on several
-  CPUs, with a line: the stages of a process wait for the other CPUs. The measures under `-icount`
+- Two kernel tests, `last_shell_reference_comes_with_the_binding_reclaim` and
+  `a_section_reclaims_one_address_space`, look at a portion without a quiescent point of its own
+  CPU or with one CPU alone and skip on several CPUs, with a line: the stages of a process wait for the other CPUs. The measures under `-icount`
   are of one CPU.
 - The probes of the shell, `posix-sock`, `posix-ipc`, `posix-poll`, `posix-pty`
   steps and `posix-tty-control-steps`: with TCG on 4 CPUs the boot of `posix-sock` takes

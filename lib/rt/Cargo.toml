@@ -18,7 +18,7 @@ bench = false
 [features]
 # Host harnesses use std; bare-metal programs always retain their panic handler.
 host-tests = []
-# The planted fault of the guard of a static stack (xtask stack-guard --break): `GuardedStack::guard`
+# The planted fault of the guard of a static stack (xtask smp-test-breaks): `GuardedStack::guard`
 # leaves the page in place.
 stack-guard-off = []
 count-calls = []

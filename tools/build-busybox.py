@@ -378,8 +378,8 @@ UTILITIES = tuple(name.upper() for name in (
     # to init (services/process, `init_pid`).
     "poweroff reboot "
     # The screen editor: colon commands, yank and marks, search, the dot command, the read-only
-    # mode and the settings, the signals of the terminal. No terminal query (the reply of a
-    # terminal is waited for), no undo.
+    # mode and the settings, the signals of the terminal. No undo. The query for
+    # the size of a terminal is set below.
     "vi feature_vi_colon feature_vi_yankmark feature_vi_search feature_vi_dot_cmd "
     "feature_vi_readonly feature_vi_setopts feature_vi_set feature_vi_use_signals "
     # The accounts: the applets root runs (no password hash is ever made by libc's `crypt`:

@@ -33,7 +33,7 @@ pub fn pool_chunk(mode: &proto_gpu::Mode, done: usize) -> usize {
 
 /// The mapping entries the service itself holds: the frame buffer and the pool in pieces of
 /// `CHUNK` pages (each at most the object of the largest mode, `BUFFER_BYTES`), the cursor's picture, the segments of the image and its stack, and a margin
-/// of 11 (the message buffers of the three threads take at most 3 of it).
+/// of 7 (the message buffers of the three threads take at most 3 of it).
 pub const OWN_MAPPINGS: usize =
     2 * (BUFFER_BYTES as usize / PAGE).div_ceil(CHUNK) + 1 + (3 + 1) + GUARDS + MARGIN;
 /// The two guarded stacks of the service: each splits its segment in two more.

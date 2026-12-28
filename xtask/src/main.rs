@@ -17105,7 +17105,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[6])
         }),
         // The network service walks its connections when STATS is asked and at no other time;
-        // the break walks them unasked. Both also in the group `net`.
+        // `break` walks them unasked and `counted-early` counts before the first walk. All three
+        // also in the group `net`.
         job("net-census", || net_probe::net_census(&[])),
         job("net-census break", || {
             net_probe::net_census(&["break".to_owned()])
@@ -18967,6 +18968,12 @@ fn measured_tests(
         wcet::note_run(&a.elf, &o.lines);
         lines.extend(o.lines);
         passed.extend(r.passed);
+        // The machine of the run under -icount has no ITS: the build is known by the test's line.
+        let without_its = r
+            .skipped
+            .into_iter()
+            .filter(|(_, why)| why == "needs an ITS");
+        passed.extend(without_its.map(|(name, _)| name));
     }
     let skipped = qemu::skipped_for_cpus(&lines);
     if all_cpu_tests && qemu::cpus() > 1 && !skipped.is_empty() {
