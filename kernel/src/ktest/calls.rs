@@ -5190,6 +5190,63 @@ fn drain_queue() -> u32 {
     sections
 }
 
+/// A reply puts a round-robin caller at the head of its level, ahead of a
+/// thread that was ready there: by the scheduler of this CPU, and by the
+/// command of another one, whose flag cmd::REPLIED says so. The caller
+/// stands as a thread of CPU 1 while its wake is posted, and its command is
+/// served by the queue of this CPU.
+pub fn a_reply_puts_the_caller_at_the_head_of_its_level(_: &Boot) -> Result<(), &'static str> {
+    const LEVEL: u8 = 30;
+    for command in [false, true] {
+        let c = Caller::new()?;
+        let mut threads = [None; 3];
+        let result = (|| {
+            for slot in &mut threads {
+                let t = thread::create(c.process, USER_VA, USER_VA, 0, LEVEL, Policy::RoundRobin)
+                    .map_err(|_| "no thread")?;
+                *slot = Some(t);
+                sched::start(t).map_err(|_| "a thread did not start")?;
+            }
+            let [Some(caller), Some(first), Some(_)] = threads else {
+                return Err("three threads");
+            };
+            pick(caller)?;
+            // SAFETY: the scheduler's threads are alive; the caller runs.
+            sched::locked(|k| unsafe { k.s.block(timer::now()) });
+            pick(first)?;
+            if command {
+                let _section = obj::lock();
+                thread::pretend_cpu(caller, 1);
+                // SAFETY: the caller waits, in no queue.
+                sched::locked(|k| unsafe { sched::wake_replied(k, caller) });
+                thread::pretend_cpu(caller, 0);
+            } else {
+                // SAFETY: as above.
+                sched::locked(|k| unsafe { sched::wake_replied(k, caller) });
+            }
+            if command {
+                cmd::flush();
+                drain_queue();
+                take_command_sgi()?;
+            }
+            check(
+                sched::locked(|k| k.s.ready().first(LEVEL)) == Some(caller),
+                if command {
+                    "a reply of another CPU did not put the caller at the head"
+                } else {
+                    "a reply did not put the caller at the head"
+                },
+            )
+        })();
+        for t in threads.into_iter().flatten() {
+            end_sender(t);
+        }
+        c.release();
+        result?;
+    }
+    Ok(())
+}
+
 /// The service of the commands other CPUs posted, a full batch (spec 8.1,
 /// 10): cmd::DRAIN_BATCH threads that wait, each with its wake, a new level
 /// and its end asked, are served in one section by `drain`: an ended thread

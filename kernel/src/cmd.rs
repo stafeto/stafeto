@@ -51,6 +51,9 @@ pub const LEVEL: u8 = 8;
 pub const BOOST: u8 = 16;
 /// The thread ends (`ask_exit`).
 pub const EXIT: u8 = 32;
+/// Beside `WAKE`: the wait ended with the reply to the thread's own call
+/// (Scheduler::wake_replied).
+pub const REPLIED: u8 = 64;
 
 /// The arguments of the commands LEVEL, BOOST and EXIT, by thread number,
 /// three words of 16 bits in one: the last value of each stands. Every
@@ -590,7 +593,7 @@ fn serve(t: NonNull<Thread>, flags: u8) {
         sched::serve_unpark(t);
     }
     if flags & WAKE != 0 {
-        sched::serve_wake(t);
+        sched::serve_wake(t, flags & REPLIED != 0);
     }
     if flags & (LEVEL | BOOST) != 0 {
         sched::serve_level(t);

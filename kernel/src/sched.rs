@@ -469,6 +469,26 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
     }
 }
 
+/// `wake` by the reply to `t`'s own call: a round-robin thread goes to the
+/// head of its level with the rest of its quantum
+/// (Scheduler::wake_replied), on another CPU by a command with
+/// cmd::REPLIED.
+///
+/// # Safety
+/// As for `Scheduler::wake`.
+#[inline(always)]
+pub unsafe fn wake_replied(k: &mut Locked<'_>, t: NonNull<Thread>) {
+    crate::stamps::ready(t, abi::WAKE_REPLY);
+    if is_local(t) {
+        // SAFETY: the caller's promise.
+        unsafe { k.s.wake_replied(t, timer::now()) };
+    } else if cfg!(feature = "break-reply-flag") {
+        crate::cmd::post(t, crate::cmd::WAKE);
+    } else {
+        crate::cmd::post(t, crate::cmd::WAKE | crate::cmd::REPLIED);
+    }
+}
+
 /// `wake_units` of the sections of 32 units: the stage Replies and the
 /// continuation of a process.
 pub const CROWD_UNITS: [usize; 3] = [1, 2, 11];
@@ -734,8 +754,9 @@ pub fn serve_unpark(t: NonNull<Thread>) {
 }
 
 /// WAKE, served by the CPU of the thread, unless it ended since, once the
-/// copy of its message is made (cmd::drain waits for it).
-pub fn serve_wake(t: NonNull<Thread>) {
+/// copy of its message is made (cmd::drain waits for it); `replied` for
+/// cmd::REPLIED beside it.
+pub fn serve_wake(t: NonNull<Thread>, replied: bool) {
     crate::obj::assert_held();
     if !thread::is_held(t) {
         return;
@@ -743,7 +764,14 @@ pub fn serve_wake(t: NonNull<Thread>) {
     crate::stamps::ready(t, abi::WAKE_COMMAND);
     // SAFETY: as above; the section that asked took the thread out of its
     // queue.
-    unsafe { local().sched.lock().s.wake(t, timer::now()) };
+    unsafe {
+        let s = &mut local().sched.lock().s;
+        if replied {
+            s.wake_replied(t, timer::now());
+        } else {
+            s.wake(t, timer::now());
+        }
+    }
 }
 
 /// LEVEL and BOOST, served by the CPU of the thread, under OBJ: the new

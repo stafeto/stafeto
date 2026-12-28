@@ -277,6 +277,8 @@ break-close-transit-weight = []
 break-drain-lift-weight = []
 # A drain rings itself only for timers: the kernel test of the queue must find threads left without a ring (`cargo xtask budget-breaks`).
 break-drain-ring = []
+# The command of a reply to a thread of another CPU loses its flag REPLIED.
+break-reply-flag = []
 break-parked-top = []
 # The thread's own priority change leaves an older ask of another CPU to land after it: the kernel test of the two must find the old level (`cargo xtask budget-breaks`).
 break-level-ask-stands = []
