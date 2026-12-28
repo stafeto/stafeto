@@ -120,7 +120,7 @@ impl Fx {
     }
 
     /// The leases that lapse by `ns` end, with the jobs `queued` waiting.
-    fn sweep(&mut self, ns: u64, queued: &[Candidate<'_>]) {
+    pub(crate) fn sweep(&mut self, ns: u64, queued: &[Candidate<'_>]) {
         self.at(ns);
         self.rig.server.leases_sweep(&mut self.rig.fs, queued);
     }
@@ -162,7 +162,7 @@ fn pick(rig: &Rig, jobs: &[(u64, Vec<u8>)]) -> Option<usize> {
     rig.server.pick(&cands).run
 }
 
-fn read_job(h: u32) -> Vec<u8> {
+pub(crate) fn read_job(h: u32) -> Vec<u8> {
     req(|w| p::read(h, 10, w))
 }
 fn pread_job(h: u32) -> Vec<u8> {

@@ -432,6 +432,21 @@ impl Disk {
         }
     }
 
+    /// The first FLUSH of this service's connection, before the volume is opened. A disk service
+    /// that was started again may answer it IO, for writes of the client before; this service has
+    /// written nothing yet, so the debt ends here (stafeto#1712). A disk that fails for real says
+    /// so again at the next FLUSH.
+    fn settle_flush(&mut self) {
+        let done = match self.call(&Blk::Flush.header().bytes(), None) {
+            Ok(Got::Wait(key)) => self.finish(key),
+            Ok(_) => Err(Status::BadSize),
+            Err(status) => Err(status),
+        };
+        if done.is_err() {
+            rt::println!("datafs: the disk failed the FLUSH before the volume is opened");
+        }
+    }
+
     /// TAKE of `key` until it is READY, with a deadline for the wait.
     /// Waits for the disk call `key` and stamps the instant it completed, for the look of the request
     /// thread at the worker's progress.
@@ -701,7 +716,7 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     .map_err(|_| "no notification")?;
     let timer = sys::timer_create(&own, level()).map_err(|_| "no timer")?;
     let _ = CELLS;
-    Ok(Disk {
+    let mut disk = Disk {
         session,
         notify,
         own,
@@ -712,7 +727,11 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
         reads: 0,
         writes: 0,
         flushes: 0,
-    })
+    };
+    if disk.flush && !cfg!(feature = "break-datafs-open-flush") {
+        disk.settle_flush();
+    }
+    Ok(disk)
 }
 
 type Volume = datafs::Fs<'static, datafs::Window<Disk>>;

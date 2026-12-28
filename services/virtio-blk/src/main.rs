@@ -598,6 +598,13 @@ impl Driver {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
+        #[cfg(feature = "probe-blk-owes-flush")]
+        {
+            static OWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+            if OWED.swap(false, core::sync::atomic::Ordering::Relaxed) {
+                return Answer::Status(code(proto_blk::IO));
+            }
+        }
         match self.cells.admit_flush() {
             Ok(place) => self.start(s, r, place, Kind::Flush, 0, 0),
             Err(refusal) => self.refuse(refusal),
