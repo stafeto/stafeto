@@ -1227,6 +1227,12 @@ fn directory_path_once_at(
     path: &[u8],
     out: &mut [u8; MAX_PATH + 1],
 ) -> Result<usize, c_int> {
+    // The directories of /proc are made by the layer: no file service has them (`chdir`,
+    // `fchdir`'s path and the file actions of a spawn come here).
+    #[cfg(feature = "procfs")]
+    if let Some(answer) = proc_directory(dirfd, path, out) {
+        return answer;
+    }
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::directory(&vol, out);
     }
