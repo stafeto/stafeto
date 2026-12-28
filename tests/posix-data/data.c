@@ -1342,13 +1342,13 @@ static int fsize_efbig_and_sigxfsz(void) {
 
 /* A process starts with no limit on the size of a file: the room of the volume is the bound. */
 static int file_past_8_mib(void) {
-    static unsigned char block[65536];
+    const size_t piece = 65536; /* of `big_buf`: one more static buffer is past the quota of the lend rows */
     struct rlimit limit;
     DATA_CHECK(getrlimit(RLIMIT_FSIZE, &limit) == 0);
     DATA_CHECK(limit.rlim_cur == RLIM_INFINITY && limit.rlim_max == RLIM_INFINITY);
     int fd = open("/data/w-large", O_WRONLY | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
-    for (int i = 0; i < 9 * 16; i++) DATA_CHECK(write(fd, block, sizeof block) == sizeof block);
+    for (int i = 0; i < 9 * 16; i++) DATA_CHECK(write(fd, big_buf, piece) == (ssize_t)piece);
     struct stat st;
     DATA_CHECK(fstat(fd, &st) == 0 && st.st_size == 9 * 1024 * 1024);
     DATA_CHECK(close(fd) == 0);

@@ -13137,8 +13137,9 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 14;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
-/// in a process with no dumps on.
-const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
+/// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
+/// takes one page of its own data, 281.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 281;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
