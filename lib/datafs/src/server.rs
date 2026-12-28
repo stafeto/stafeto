@@ -214,6 +214,8 @@ struct Node {
     /// That count when a failed flush last may have lost data of the file: each description
     /// answers IO once for it (stafeto#1712).
     lost: u32,
+    /// Writes the file had not synced were given up with it: each close answers IO.
+    discarded: bool,
     /// Written since the attribute was last written: the time of the last write (`mtime` and
     /// `ctime`) and the clearing of the set-ID bits wait for the sync or the last close.
     wrote: bool,
@@ -250,6 +252,7 @@ impl Node {
         count: None,
         since: 0,
         lost: 0,
+        discarded: false,
         wrote: false,
         wrote_at: 0,
         tail: tail::Tail::None,
@@ -1058,8 +1061,10 @@ impl Server {
                 self.note_flushes(fs, usize::from(d.object));
                 let closed = self.node_unref(fs, usize::from(d.object));
                 // The close that ends the description is where its writes are answered for.
-                let lost = self.nodes[usize::from(d.object)].lost;
-                if cfg!(feature = "break-datafs-flush-mark") || d.seen == lost {
+                let node = &self.nodes[usize::from(d.object)];
+                let lost = node.lost;
+                if !node.discarded && (cfg!(feature = "break-datafs-flush-mark") || d.seen == lost)
+                {
                     closed
                 } else {
                     closed.and(Err(Error::Io))
