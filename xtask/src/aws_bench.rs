@@ -2577,8 +2577,9 @@ fn run_pair(
             // The console of the stafeto server keeps its last 64 KiB: a copy every five
             // minutes, so the counters of the whole run (init's report of the CPU time, the
             // network service's lines) are on disk.
-            // The windows of the counters of `OBJ` take more of the console: a copy a minute.
-            let every = if obj_watch { 4 } else { 20 };
+            // The windows of the counters of `OBJ` with their holds take some 60 KiB of the
+            // console a minute: a copy every 30 s.
+            let every = if obj_watch { 2 } else { 20 };
             if polls.is_multiple_of(every) && !no_stafeto {
                 let _ = std::fs::write(
                     out.join(format!("stafeto-console-{}.log", polls / every)),
