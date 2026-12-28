@@ -1700,7 +1700,7 @@ fn table_volume_warning(lines: &[String]) -> Option<String> {
 /// The first line of a run in which the console's driver says a record of the kernel log came with
 /// no notification (`uart: log wake missed N records`, services/uart), as the message that fails
 /// the run. The word is taken as far as `log wake mis`, since another line may cut the text.
-fn missed_log_wake(lines: &[String]) -> Option<String> {
+pub(crate) fn missed_log_wake(lines: &[String]) -> Option<String> {
     lines
         .iter()
         .find(|l| l.contains("log wake mis"))

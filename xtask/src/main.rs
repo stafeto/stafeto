@@ -2857,6 +2857,9 @@ enum Variant {
     /// The post made in the call that claimed the arming (`break-log-post-in-call`): the
     /// kernel test of the takes of `OBJ` must catch it.
     LogPostInCallBreakTest,
+    /// The turn of the SGI of the log's wake that posts nothing (`break-log-post`): the check
+    /// of the console's driver must fail the run (`log-wake-break`).
+    LogPostBreak,
     /// `LogWakeBreakTest` with the tests at EL0, where the writer on another CPU races the
     /// arming.
     LogWakeBreakEl0,
@@ -2930,7 +2933,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 247] = [
+    const ALL: [Variant; 248] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3153,6 +3156,7 @@ impl Variant {
         Variant::LogSeenBreak,
         Variant::LogWakeBreakTest,
         Variant::LogPostInCallBreakTest,
+        Variant::LogPostBreak,
         Variant::LogWakeBreakEl0,
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
@@ -3383,6 +3387,7 @@ impl Variant {
             Variant::LogSeenBreak => Some("break-log-seen"),
             Variant::LogWakeBreakTest => Some("ktest,break-log-wake"),
             Variant::LogPostInCallBreakTest => Some("ktest,break-log-post-in-call"),
+            Variant::LogPostBreak => Some("break-log-post"),
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
@@ -3626,6 +3631,7 @@ impl Variant {
             Variant::LogSeenBreak => "stafeto-log-seen-break",
             Variant::LogWakeBreakTest => "stafeto-ktest-log-wake-break",
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
+            Variant::LogPostBreak => "stafeto-log-post-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
             Variant::GoneAtOnceTest => "stafeto-ktest-gone-at-once",
@@ -4338,7 +4344,7 @@ commands:
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
-  log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming
+  log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming; break-log-post (no post at all) must fail console-flood
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests

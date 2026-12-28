@@ -242,6 +242,9 @@ break-log-wake = []
 # The post of the log's wake is made in the call that claimed the arming, as the first
 # build had it, and the turn of the SGI makes none: the kernel test of the takes of `OBJ` must catch it.
 break-log-post-in-call = []
+# The turn of the SGI of the log's wake takes the claim and posts nothing (kernel/src/smp.rs): the
+# check of the console's driver must say `log wake missed` and fail the run (`log-wake-break`).
+break-log-post = []
 break-notice-payer-none = []
 break-relift-notice = []
 break-relift-reply = []
