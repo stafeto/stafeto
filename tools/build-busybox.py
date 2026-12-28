@@ -757,6 +757,11 @@ def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
                     'CONFIG_FEATURE_DEFAULT_PASSWD_ALGO="sha512"')
         if "VI" in names:
             replace(config, "CONFIG_FEATURE_VI_MAX_LEN=0", "CONFIG_FEATURE_VI_MAX_LEN=4096")
+            # vi draws for the size of its terminal and follows a change of it. A
+            # terminal that tells none (the serial console) is asked for the
+            # cursor's place; with no answer in 100 ms vi takes 24 by 80.
+            for name in ("FEATURE_VI_WIN_RESIZE", "FEATURE_VI_ASK_TERMINAL"):
+                replace(config, f"# CONFIG_{name} is not set", f"CONFIG_{name}=y")
         if "HTTPD" in names:
             # httpd serves plain files: the allnoconfig leaves every feature of it
             # off, and its default port 0 is out of the range the build asks

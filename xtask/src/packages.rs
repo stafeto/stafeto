@@ -1410,6 +1410,10 @@ files = [
         assert!(get("f-stack").notices.iter().any(|n| n.0 == "NOTICES"));
         assert_eq!(get("doomgeneric").provides, ["doom"]);
         assert_eq!(get("f-stack").notices.len(), 3);
-        assert!(packages.iter().all(|p| p.release == "1"));
+        // A second build of a version: BusyBox with a `vi` of the terminal's size (#1707).
+        for p in &packages {
+            let release = if p.name == "busybox" { "2" } else { "1" };
+            assert_eq!(p.release, release, "{}", p.name);
+        }
     }
 }
