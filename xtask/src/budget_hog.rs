@@ -491,7 +491,7 @@ pub const PARTS: [(&str, Part); 12] = [
     ("budget-breaks kernels 3", kernel_breaks_third),
     (HOST_PARTS[0], host_breaks_kcore),
     (HOST_PARTS[1], host_breaks_rest),
-    ("budget-breaks stint", stint_visit_break),
+    ("budget-breaks stint", stint_breaks),
     ("budget-breaks log-wake", crate::log_quiet::breaks),
     ("budget-breaks lent", lent_breaks),
     ("budget-breaks journal", crate::budget_journal::breaks),
@@ -1295,6 +1295,30 @@ const STINT_VISIT_HOST_TESTS: [&str; 2] = [
     "a_stint_runs_from_the_return_to_el0_and_skips_the_visits",
     "a_budget_that_ends_in_a_visit_counts_a_preemption_and_no_time",
 ];
+
+/// The two breaks of the accounting of the CPU time under the test init.
+fn stint_breaks() -> Result<(), String> {
+    stint_visit_break()?;
+    yield_split_break()
+}
+
+/// The kernel that counts the time of a yield as the program's own
+/// (`break-yield-split`) fails the test of the split of the CPU time.
+pub fn yield_split_break() -> Result<(), String> {
+    match crate::init_tests_in(Variant::YieldSplitBreak, &qemu::VIRT, true, 1) {
+        Ok(_) => Err("the test init passed with break-yield-split".into()),
+        Err(e)
+            if e.contains("cpu_time_splits_user_and_kernel")
+                && e.contains("a loop of yields grew little of the kernel time") =>
+        {
+            println!("budget-breaks: break-yield-split fails the split of the CPU time");
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "the test init with break-yield-split failed in another way: {e}"
+        )),
+    }
+}
 
 /// The kernel whose stints run through the entries for interrupts
 /// (`break-stint-visit`) fails the overrun test of the test init under

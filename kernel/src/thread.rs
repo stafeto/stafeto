@@ -1370,6 +1370,18 @@ pub fn user_ran(thread: NonNull<Thread>, now: u64) {
     );
 }
 
+/// The break `break-yield-split`: `ticks` that `thread` spent in the kernel
+/// count as its own. The caller is the CPU the thread entered on.
+#[cfg(feature = "break-yield-split")]
+pub fn count_as_user(thread: NonNull<Thread>, ticks: u64) {
+    // SAFETY: the thread is alive; it has not returned to EL0 since its entry.
+    let word = &unsafe { &*thread.as_ptr() }.user_ticks;
+    word.store(
+        word.load(Ordering::Relaxed).wrapping_add(ticks),
+        Ordering::Relaxed,
+    );
+}
+
 /// The ticks `thread` has spent at EL0 at `now`, the stretch it is in
 /// included: any CPU may ask.
 pub fn user_ticks(thread: &Thread, now: u64) -> u64 {
