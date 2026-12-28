@@ -190,6 +190,8 @@ impl Server {
             // answers IO.
             let _ = fs.discard(File(self.nodes[ni].slot));
             self.nodes[ni].broken = true;
+            // It has no handle that could hold a tail, for which a walk would wait.
+            self.tail_done(ni);
             // What its windows show of the writes since the last sync is gone with them.
             self.invalidate(ni);
             // The writes before the growth go with the file's uncommitted state.

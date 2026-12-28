@@ -1152,7 +1152,7 @@ impl Server {
         }
         self.nodes
             .iter()
-            .any(|n| n.used && !n.orphan && within(n.path.get(), path))
+            .any(|n| n.used && !n.orphan && !n.broken && within(n.path.get(), path))
             || self.descriptions.iter().enumerate().any(|(di, d)| {
                 d.used && d.kind == Kind::Directory && within(self.dir_path(di).get(), path)
             })
@@ -2070,10 +2070,12 @@ impl Server {
         }
     }
 
-    /// The path a description is at: its file's current path, or its directory's.
+    /// The path a description is at: its file's current path, or its directory's. The name of a
+    /// broken file may be another file's by now.
     fn path_of(&self, di: usize) -> Res<PathBuf> {
         let d = self.descriptions[di];
         Ok(match d.kind {
+            Kind::File if self.nodes[usize::from(d.object)].broken => return Err(p::code(p::IO)),
             Kind::File => self.nodes[usize::from(d.object)].path,
             Kind::Directory => self.dir_path(di),
         })

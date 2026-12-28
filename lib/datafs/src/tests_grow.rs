@@ -533,6 +533,61 @@ fn an_open_after_a_discard_leaves_other_files_alone() {
     assert_eq!(read, Err(p::code(p::IO)));
 }
 
+/// The device refuses the write after a growth and the cut back too: the file that is given up
+/// holds no walk of the volume back while its description stays open.
+#[test]
+fn a_discard_after_the_last_step_leaves_the_walk_free() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let s = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    let to = 4 * u64::from(GROW_SLICE);
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite(s, to, &[7u8; 900], w));
+    for _ in 0..(to - 3).div_ceil(u64::from(GROW_SLICE)) {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    assert_eq!(q.run(&mut rig, false).answer, Some(Err(p::code(p::IO))));
+    rig.fs.device().fail_writes(false);
+    let read = rig.call(OWNER, |w| p::pread(f, 8, 0, w));
+    assert_eq!(read, Err(p::code(p::IO)), "the cut back failed too");
+    assert!(
+        rig.server.begin_live_walk(&mut rig.fs),
+        "the file given up holds the walk back"
+    );
+}
+
+/// A description of a file that was given up changes nothing by its name, which may be another
+/// file's by now, and its directory can go.
+#[test]
+fn a_description_of_a_file_given_up_reaches_no_other_file() {
+    let mut rig = rig();
+    rig.mkdir(OWNER, b"/d/s", 0o777).unwrap();
+    let f = open(&mut rig, OWNER, b"/d/s/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    rig.ok(OWNER, |w| p::path_call(p::Method::Unlink, b"/d/s/f", w));
+    let new = open(&mut rig, OWNER, b"/d/s/f");
+    let mode = rig.stat(OWNER, b"/d/s/f").unwrap().mode;
+    let changed = rig.call(OWNER, |w| p::fchmod(f, 0o600, w));
+    assert_eq!(changed.map(|_| ()), Err(p::code(p::IO)));
+    assert_eq!(rig.stat(OWNER, b"/d/s/f").unwrap().mode, mode);
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, new, w));
+    rig.ok(OWNER, |w| p::path_call(p::Method::Unlink, b"/d/s/f", w));
+    rig.ok(OWNER, |w| p::path_call(p::Method::Rmdir, b"/d/s", w));
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+}
+
 /// A growth that cannot be cut back discards what was written before it and not synced: the
 /// close of each description says so (stafeto#1767).
 #[test]
