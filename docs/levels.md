@@ -172,9 +172,11 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `nvme` | 0 | 11262560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44052560 |
 | `pipe` | 0 | 9926560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34854560 |
 | `ramfs` | 0 | 7800560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23945560 |
+| `screen` | 1 | 1502560 | - | - | no deadline | 0 | - | - | 1799560 |
 | `traced` | 0 | 11914560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51921560 |
 | `tty` | 0 | 2151560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3045560 |
 | `uart` | 0 | 2076560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2937560 |
+| `usb-input` | 0 | 602560 | - | - | no deadline | 0 | - | - | 734560 |
 | `wgd-data` | 0 | 2174560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3122560 |
 | `wgd-shake` | 0 | 21098560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35080560 |
 

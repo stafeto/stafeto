@@ -615,12 +615,6 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::a_write_whose_programming_failed_is_written_again",
         "an answered write is not on the card",
     ),
-    // keymap
-    (
-        "keymap/break-keymap-ctrl",
-        "tests::ctrl_gives_the_control_characters_and_alt_an_escape",
-        "left: [99]\n right: [3]",
-    ),
     // tty
     (
         "tty/break-tty-master-any",

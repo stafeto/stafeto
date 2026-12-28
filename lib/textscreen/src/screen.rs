@@ -49,6 +49,7 @@ pub struct Screen<'a> {
     pub(crate) top: usize,
     pub(crate) bottom: usize,
     pub(crate) autowrap: bool,
+    pub(crate) application_cursor: bool,
     pub(crate) cursor_shown: bool,
     /// Rows whose pixels may differ from their cells.
     pub(crate) dirty: [bool; MAX_ROWS],
@@ -90,6 +91,7 @@ impl<'a> Screen<'a> {
             top: 0,
             bottom: rows - 1,
             autowrap: true,
+            application_cursor: false,
             cursor_shown: true,
             dirty: [false; MAX_ROWS],
             cursor_drawn: 0,
@@ -330,6 +332,12 @@ impl<'a> Screen<'a> {
         self.go(saved.row, saved.col);
     }
 
+    /// Whether the program asked for the application cursor keys (`CSI ? 1 h`): the arrows it
+    /// reads begin with `ESC O` then.
+    pub fn application_cursor(&self) -> bool {
+        self.application_cursor
+    }
+
     /// `CSI ? 1049`: the first screen and its cursor are kept while the second one is in front.
     pub(crate) fn second_screen(&mut self, on: bool) {
         if on == self.alternate {
@@ -364,6 +372,7 @@ impl<'a> Screen<'a> {
         self.saved = [Saved::default(); 2];
         (self.top, self.bottom) = (0, self.rows - 1);
         self.autowrap = true;
+        self.application_cursor = false;
         self.cursor_shown = true;
         self.dirty[..self.rows].fill(true);
         self.go(0, 0);

@@ -235,6 +235,7 @@ impl Screen<'_> {
                 let count = (self.parser.at + 1).min(PARAMS);
                 for &mode in &params[..count] {
                     match mode {
+                        1 => self.application_cursor = on,
                         7 => self.autowrap = on,
                         25 => self.cursor_shown = on,
                         1049 => self.second_screen(on),

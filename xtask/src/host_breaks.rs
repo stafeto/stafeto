@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks`,
-//! `xhci-breaks`, `input-focus-breaks` and
+//! `xhci-breaks`, `input-focus-breaks`, `keymap-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
@@ -861,6 +861,49 @@ pub(crate) fn usb_breaks() -> Result<(), String> {
         let args = ["-p", "usb", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
         println!("usb-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
+
+/// The deliberate breaks of the keyboard layouts (`cargo xtask keymap-breaks`): each is a
+/// feature of `lib/keymap` that writes something wrong for a key, and its host tests pass
+/// without it and fail with it.
+pub(crate) const KEYMAP_BREAKS: [HostBreak; 5] = [
+    (
+        "break-cursor-mode",
+        "tests::the_cursor_keys_follow_the_mode_of_the_terminal",
+        "assertion `left == right` failed: application cursor keys",
+    ),
+    (
+        "break-ctrl-map",
+        "tests::ctrl_gives_control_characters_in_either_layout",
+        "assertion `left == right` failed: Ctrl with key 30",
+    ),
+    (
+        "break-repeat-after-release",
+        "tests::a_released_key_repeats_no_more",
+        "assertion `left == right` failed: a repeat after the release",
+    ),
+    (
+        "break-toggle-after-key",
+        "tests::alt_and_shift_alone_change_the_layout",
+        "assertion `left == right` failed: Alt, Shift and a letter",
+    ),
+    (
+        "break-caps-on-digits",
+        "tests::caps_lock_raises_letters_alone",
+        "assertion `left == right` failed: caps lock",
+    ),
+];
+
+pub(crate) fn keymap_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "keymap", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in KEYMAP_BREAKS {
+        let args = ["-p", "keymap", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("keymap-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }

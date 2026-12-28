@@ -183,7 +183,7 @@ impl Picture {
         {
             shell.start(&self.channel, now());
             if label != shell::TTY_LABEL {
-                shell.read_keys(began);
+                shell.read_keys(began, self.screen.application_cursor());
             }
             shell.write_typed();
             if takes {

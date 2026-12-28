@@ -16,7 +16,7 @@
 //! - `CSI` `A` `B` `C` `D` `G` `d` `H` `f` (the cursor), `J` `K` (erase), `L` `M` (lines), `P`
 //!   `@` `X` (characters), `r` (scroll region), `s` `u` (cursor), `6n` (where is the cursor),
 //!   `m` (bold, underline, inverse; 16, 256 and 24-bit colours).
-//! - `CSI ? 25 h/l` (cursor), `? 7` (autowrap), `? 1049` (the second screen).
+//! - `CSI ? 1 h/l` (application cursor keys, for the writer of the keys), `? 25` (cursor), `? 7` (autowrap), `? 1049` (the second screen).
 //! - UTF-8. An invalid form gives U+FFFD.
 //!
 //! Every other sequence is consumed whole and does nothing. A character the font has no glyph of

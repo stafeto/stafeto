@@ -944,6 +944,9 @@ dependencies = [
 [[package]]
 name = "keymap"
 version = "0.1.0"
+dependencies = [
+ "proto-input",
+]
 
 [[package]]
 name = "layer"

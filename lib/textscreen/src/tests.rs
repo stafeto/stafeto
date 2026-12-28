@@ -962,3 +962,15 @@ fn what_init_tells_of_a_buffer_reads_back() {
     assert_eq!(Handoff::from_bytes(&[0; 24]), None);
     assert_eq!(Handoff::from_bytes(&[0; 23]), None);
 }
+
+#[test]
+fn a_program_sets_and_ends_the_application_cursor_keys() {
+    let mut s = screen(8, 4);
+    assert!(!s.application_cursor());
+    put(&mut s, "\x1b[?1;25h");
+    assert!(s.application_cursor(), "set");
+    put(&mut s, "\x1b[?1l");
+    assert!(!s.application_cursor(), "ended");
+    put(&mut s, "\x1b[?1h\x1bc");
+    assert!(!s.application_cursor(), "a reset ends it");
+}

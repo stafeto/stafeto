@@ -14,7 +14,7 @@
 use abi::{MESSAGE_MAX, Rights};
 use core::mem::ManuallyDrop;
 use keymap::Keymap;
-use proto_input::{EV_KEY, LOST, Method as Input, PRESS, read_events, write_read};
+use proto_input::{LOST, Method as Input, read_events, write_read};
 use proto_tty::{Cancel, Method, Open, Read, SetWinsize, Winsize, Write};
 use proto_wire::{Status, Writer, long};
 use rt::handle::{Any, Channel};
@@ -24,6 +24,9 @@ use screen::Pending;
 /// The labels of the handles of the service's channel the two services tell by.
 pub const TTY_LABEL: u64 = 2;
 const INPUT_LABEL: u64 = 3;
+
+/// The keymap counts in milliseconds.
+const NS_IN_MS: u64 = 1_000_000;
 
 /// The bytes typed and not yet taken by the terminal.
 const TYPED: usize = 256;
@@ -114,7 +117,7 @@ impl Shell {
             master: None,
             input: None,
             focus: None,
-            keys: Keymap::new(),
+            keys: Keymap::default(),
             typed: [0; TYPED],
             held: 0,
             answers: [0; ANSWERS],
@@ -204,7 +207,10 @@ impl Shell {
     }
 
     /// The keys pressed since the last step, and the repeat of a held one.
-    pub fn read_keys(&mut self, now: u64) {
+    /// `application`: the program on the terminal asked for the application cursor keys.
+    pub fn read_keys(&mut self, now: u64, application: bool) {
+        let now = now / NS_IN_MS;
+        self.keys.set_application_cursor(application);
         let mut lost = false;
         if let Some(focus) = &self.focus {
             let mut w = Writer::new();
@@ -217,14 +223,10 @@ impl Shell {
             if let Some(Ok(reply)) = sent {
                 let (keys, typed, held) = (&mut self.keys, &mut self.typed, &mut self.held);
                 let flags = read_events(reply.bytes(&mut buffer), |event| {
-                    if event.kind == EV_KEY
-                        && let Some(bytes) = keys.key(event.code, event.value == PRESS, now)
-                    {
-                        push(typed, held, bytes.as_slice());
-                    }
+                    push(typed, held, keys.event(event, now).as_slice());
                 });
                 if flags.is_ok_and(|flags| flags & LOST != 0) {
-                    keys.forget();
+                    keys.release_all();
                 }
                 // A focus that ended (the input service started again) is asked for anew.
                 lost = flags.is_err();
@@ -233,11 +235,10 @@ impl Shell {
         if lost {
             self.focus = None;
             self.input = None;
-            self.keys.forget();
+            self.keys.release_all();
         }
-        if let Some(bytes) = self.keys.repeat(now) {
-            push(&mut self.typed, &mut self.held, bytes.as_slice());
-        }
+        let bytes = self.keys.repeat(now);
+        push(&mut self.typed, &mut self.held, bytes.as_slice());
     }
 
     /// An answer of the terminal to a question the program on it asked: it goes to the
@@ -256,7 +257,7 @@ impl Shell {
 
     /// The time of the next repeat of a held key.
     pub fn next_repeat(&self) -> Option<u64> {
-        self.keys.next_repeat()
+        self.keys.deadline().map(|at| at.saturating_mul(NS_IN_MS))
     }
 
     /// Gives the terminal the keys typed, then the answers. What it takes none of is dropped:
