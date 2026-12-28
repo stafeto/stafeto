@@ -487,6 +487,8 @@ lane 0: net-try
 lane 0: net-try restart
 lane 0: net-try walk
 lane 0: net-try beside
+lane 0: net-try rt-lend
+lane 0: net-try rt-lend break
 lane 0: net-boot-timeline
 lane 0: users
 lane 0: net-tls
