@@ -242,8 +242,20 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). `struct sched_param` is 48 bytes. The C layouts of `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 takes the layouts and constants of musl 1.2.5
+and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 and later take the layouts and constants of musl 1.2.5
 for aarch64 (`pthread_attr_t` 56 bytes, `posix_spawnattr_t` 336) and `cargo xtask abi` compares the headers with musl's.
+
+**Debugger, core files, watchdog and time.** `gdbstub` debugs a running program
+of the superuser with gdb or lldb over SSH or a serial line. It is in debug
+images that you build yourself and in no released image (`docs/debugging.md`;
+the serial line has not been tried on a Raspberry Pi 5). A signal that ends a
+program leaves an ELF core file once the superuser raises `RLIMIT_CORE`
+(`docs/crash-core.md`). In the images that ship, the kernel resets the machine
+30 s after `init` stops feeding its watchdog, and after a panic; a hang of the
+worker thread of `init` and some hangs of the kernel are outside it
+(`docs/debugging.md`, #1537). An EC2 instance that fails this way starts again
+and goes on billing, and nothing limits a loop of restarts. BusyBox `ntpd` can
+keep the calendar; it is off until `/etc/ntp.conf` exists (`docs/time.md`).
 
 **Stacks that take memory on touch and the build kit.** The stack of a thread
 is a lazy memory object: the address space is reserved at once, the top 64 KiB
@@ -258,7 +270,7 @@ One touch took a median of 208 ns on HVF and at most 15.8 us (one run on the dev
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
-layouts and limits of musl 1.2.5 that series 0.10 takes. The kit links Rust
+layouts and limits of musl 1.2.5 that series 0.10 and later take. The kit links Rust
 programs statically. A dynamic program may have thread-local variables of its own:
 the guest probe `posix-so` runs Rust std linked dynamically with `thread_local!`
 (`so-tls-rs`, alignment 64) and C programs with templates aligned to 64 and to 4096
@@ -328,7 +340,7 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are in no release up to 0.10.0: they wait for a second volume format (#777 to #779).
+are in no release up to 0.11.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
@@ -383,9 +395,9 @@ These figures describe that workload and give no general ranking. Both systems r
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2 and 0.10.0 (a t4g.small, a second
+`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2, 0.10.0 and 0.11.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9 and 0.10 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 and 0.10 are published there the same way. A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9, 0.10 and 0.11 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9, 0.10 and 0.11 are published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
@@ -441,7 +453,7 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.10. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.11. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
   Its Ethernet driver does not notice a receiver that stopped without an
