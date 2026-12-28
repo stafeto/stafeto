@@ -20218,6 +20218,11 @@ impl AsidProof {
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a process read the page of another one under its ASID",
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL the child did not ask for its start data",
                 "TEST smp_processes_keep_their_pages_across_asid_generations FAIL a child of the ASID probe ended some other way",
+                // The test of an ended process runs later and meets the same numbers; a run
+                // may show the break there alone (without `aside1is` on HVF).
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a process read the page of one that ended with its ASID active on another CPU",
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a child of the ASID probe ended some other way",
+                "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL the child did not ask for its start data",
             ],
             test: Some("smp_processes_keep_their_pages_across_asid_generations"),
         }
@@ -20239,7 +20244,13 @@ impl AsidProof {
             let line = format!("TEST {test} ");
             !lines.iter().any(|l| l.starts_with(&line))
         });
-        if !reached || silent {
+        // A kernel whose break lets two processes share an ASID may fault init on a stale
+        // translation before anything says the words (3 of 40 runs on HVF without the reserved
+        // ASID). Such a run says nothing either way.
+        let init_fell = lines
+            .iter()
+            .any(|l| l.contains("init terminated by a fault"));
+        if !reached || silent || init_fell {
             AsidRun::Again
         } else {
             AsidRun::Missed
@@ -20252,8 +20263,8 @@ impl AsidProof {
 /// without them after it could have said them. A run that stops earlier says
 /// nothing and is repeated: before the probes began (the flake of the stage 4
 /// test of a boost under HVF, which stops the kernel in about one run in ten,
-/// also without the stage 5 change), or before the verdict of the test of
-/// `proof`.
+/// also without the stage 5 change), before the verdict of the test of
+/// `proof`, or with a fault of init.
 fn smp_asid_break(
     variant: Variant,
     m: &qemu::Machine,
@@ -22413,6 +22424,14 @@ mod asid_proof_tests {
         }
         let init = "init terminated by a fault: ESR=0x82000007 FAR=0x278b70 ELR=0x278b70";
         assert_eq!(pages.judge(&run(&[BEGAN, init])), AsidRun::Again);
+        let later = "TEST smp_asid_of_a_process_that_ended_is_clean_on_every_cpu FAIL a child of the ASID probe ended some other way";
+        let passed = "TEST smp_processes_keep_their_pages_across_asid_generations ok";
+        assert_eq!(
+            pages.judge(&run(&[BEGAN, passed, later])),
+            AsidRun::Caught(later.into())
+        );
+        let free = AsidProof::stop(&["released while free"]);
+        assert_eq!(free.judge(&run(&[HOLE, BEGAN, init])), AsidRun::Again);
         assert_eq!(
             AsidProof::stop(&["released while free"]).judge(&run(&["KERNEL PANIC: x"])),
             AsidRun::Again
