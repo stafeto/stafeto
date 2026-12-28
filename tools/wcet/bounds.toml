@@ -345,7 +345,7 @@ why = "the walk of the message buffers of the threads of a process (`check_buffe
 
 [[loop]]
 function = "kernel::syscall::mem::portions"
-key = "864a1f68466cd0f641751b86be56c2ce"
+key = "0c2f7114fddb3baadbd37038c7938799"
 review = "kernel/src/process/maps.rs:104 kernel/src/syscall/mem.rs:398 kernel/src/syscall/mod.rs:528 kernel/src/syscall/mem.rs:394 | add:0x1;add:0x10;add:0x10;add:0x10;add:0x20;add:0x20;add:0x8;add:0x8;add:0x8;add:0x9;add:2;call:karch::cache::sync_icache_frames;call:kernel::obj::acquire;call:kernel::process::maps::exec_frames;call:kernel::process::maps::step_change;call:kernel::qsbr::ring_owed;call:memcpy;call:memcpy;call:memcpy;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1f;cmp:0x20;cmp:0x3d;cmp:0x3d;cmp:0x8;cmp:0x9;sub:0x50;sub:0x50;subs:0x5;tbnz:0x0;tbnz:0x7;tbz:0x0;tst:0xfff0"
 basis = "reason"
 bound = 1
@@ -353,7 +353,7 @@ why = "the portion loop of a long call: it polls for a pending interrupt between
 
 [[loop]]
 function = "kernel::syscall::mem::make"
-key = "767a4f40b3c98b72f0e5780dda08773e"
+key = "a1dddc90e8741a104e14e00d15d97c06"
 review = "karch/src/cpu.rs:136 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:303 kernel/src/obj.rs:148 kernel/src/syscall/mem.rs:103 kernel/src/syscall/mod.rs:528 kernel/src/syscall/mem.rs:102 | add:0x8;add:2;call:kernel::memory::fill;cmp:0x1;cmp:0x1f;cmp:0x2;cmp:0x20;cmp:0x3;cmp:0x3d;tbnz:0x7;tst:0xfff0"
 basis = "reason"
 bound = 1
@@ -1814,7 +1814,7 @@ why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION 
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-key = "b60d732c7c794da6570f75ca36f04709"
+key = "c0547378fdb8bc8641bfd52d01fee4d7"
 review = "karch/src/cpu.rs:136 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:303 kernel/src/obj.rs:148 kernel/src/syscall/mem.rs:498 kernel/src/syscall/mod.rs:528 kernel/src/syscall/mem.rs:497 | add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x100;add:0x2;add:0x2;add:0x2;add:0x2;add:0x2;add:0x20;add:0x3;add:0x3;add:0x3;add:0x3;add:0x3;add:0x38;add:0x38;add:0x4;add:0x4;add:0x4;add:0x4;add:0x4;add:0x5;add:0x5;add:0x5;add:0x5;add:0x5;add:0x6;add:0x6;add:0x6;add:0x6;add:0x6;add:0x7;add:0x7;add:0x7;add:0x8;add:0x8;add:0x8;add:0x8;add:0x8;add:12;add:12;add:2;add:5;add:5;add:5;add:5;add:5;call:<kernel::mm::aspace::AddressSpace>::map;call:<kernel::mm::aspace::AddressSpace>::translate;call:<kernel::mm::aspace::AddressSpace>::translate;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::place;call:kernel::obj::acquire;call:kernel::qsbr::ring_owed;call:memcpy;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1f;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x20;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3d;cmp:0x3d;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0x5;cmp:0x5;cmp:12;guard:cmp:0xf;post:ldr:#0x20;post:ldr:#0x20;sub:0x1;sub:0x20;sub:0x20;tbnz:0x7;tst:0xfff0"
 basis = "reason"
 bound = 1
@@ -1918,7 +1918,7 @@ why = "ping_all visits the other CPUs: the range has at most MAX_CPUS = 32 entri
 
 [[loop]]
 function = "kernel::syscall::devices::irq_ack"
-key = "5a831337074d4b38b00691760973a496"
+key = "ca0a6987222f37b54bc5766350b3f3b7"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2897 kernel/src/log.rs:155 kernel/src/syscall/devices.rs:329 | guard:tbz:0x0;init:add:0x1;init:mov:0x21;sub:0x1;subs:0x1;tbnz:0x0"
 basis = "MAX_CPUS"
 bound = 32

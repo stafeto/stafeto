@@ -86,7 +86,7 @@ fn close(ahead: u64) -> u64 {
 /// and a thread in slot 1 that closes the gate and raises the event twice.
 fn start_gated(f: &mut Fixture, raiser: *const u8) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     sched_process(f)?;
     let driver = sched_thread(f, 0, &raw const el0_receive_then_count, DRIVER, FIFO)?;
@@ -154,7 +154,7 @@ pub(super) fn done_wakes(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// service sees the timer armed for the end of the window.
 pub(super) fn start_hand_off(f: &mut Fixture) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     let server = spawn(f, 0, &raw const el0_serve_snap, 0)?;
     let client = spawn(f, 1, &raw const el0_send, 0)?;
@@ -208,8 +208,11 @@ const LONGEST_SECONDS: u64 = 5;
 /// thread at level 1 on CPU 0 counts, and judges at the end. Both ends are
 /// finite (`start_flood`), so a broken gate fails by its count.
 fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
-    if !arch::its::present() || crate::smp::cpus() < 2 {
-        return Ok(());
+    if !arch::its::present() {
+        return Err(crate::ktest::NEEDS_ITS);
+    }
+    if crate::smp::cpus() < 2 {
+        return Err(crate::ktest::NEEDS_TWO_CPUS);
     }
     sched_process(f)?;
     BEFORE[0].store(irq::in_use() as u64, Relaxed);

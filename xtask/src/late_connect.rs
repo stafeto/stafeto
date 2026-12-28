@@ -91,6 +91,14 @@ pub fn verdict(lines: &[String]) -> Result<(), String> {
             "the line of hold's silence does not tell the time of the held CONNECT".to_owned(),
         );
     }
+    if !lines
+        .iter()
+        .any(|l| l.starts_with("init: hold silent service at") && l.contains("; timer verdict: "))
+    {
+        return Err(
+            "the line of hold's silence has no verdict on the timers of its CPU".to_owned(),
+        );
+    }
     let end = lines
         .iter()
         .position(|l| l == OVER)
@@ -206,7 +214,7 @@ mod tests {
     fn good() -> Vec<String> {
         [
             "init: services started",
-            "init: hold silent service at 5282.1 ms, expiry 0.1 ms late; connect held 5250.000 ms; heartbeats refused 0",
+            "init: hold silent service at 5282.1 ms, expiry 0.1 ms late; connect held 5250.000 ms; heartbeats refused 0; timer verdict: in order",
             "init: hold went silent, killed from level 41, not restarted",
             "late: registered",
             "early-connect: loop starts",
@@ -247,6 +255,9 @@ mod tests {
         let mut lines = good();
         lines[1] = "init: hold silent service at 5282.1 ms".to_owned();
         assert!(verdict(&lines).unwrap_err().contains("held CONNECT"));
+        let mut lines = good();
+        lines[1] = lines[1].replace("; timer verdict: in order", "");
+        assert!(verdict(&lines).unwrap_err().contains("no verdict"));
     }
 
     #[test]

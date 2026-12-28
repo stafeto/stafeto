@@ -6849,7 +6849,7 @@ fn start_lpi_path(f: &mut Fixture) -> Result<(), &'static str> {
 
 fn done_lpi_path(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     if f.slot(t) == 1 {
         return check(t.regs.x[0] == 0, "svc #SVC_PEND failed");

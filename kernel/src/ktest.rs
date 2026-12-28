@@ -1522,6 +1522,7 @@ pub fn run(boot: &Boot) -> ! {
 /// failure, and `cargo xtask kernel-test` on several CPUs fails a run that
 /// skips for the lack of CPUs.
 pub(crate) const NEEDS_TWO_CPUS: &str = "skipped: needs 2 CPUs";
+pub(crate) const NEEDS_THREE_CPUS: &str = "skipped: needs 3 CPUs";
 pub(crate) const NEEDS_FOUR_CPUS: &str = "skipped: needs 4 CPUs";
 pub(crate) const NEEDS_ONE_CPU: &str = "skipped: needs one CPU alone";
 pub(crate) const NEEDS_A_CPU_NUMBER: &str = "skipped: needs a CPU number with no CPU";

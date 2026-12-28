@@ -426,9 +426,9 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
 
 /// The timers of CPU `cpu` (`object_info` CPU_TIMERS) with init's counter, None when the call
 /// failed.
-fn read_timers(cpu: u64) -> Option<TimersReading> {
+fn read_timers(resource: &Handle<Resource>, cpu: u64) -> Option<TimersReading> {
     let at = time::now();
-    let timers = sys::cpu_timers(cpu).ok()?;
+    let timers = sys::cpu_timers(resource, cpu).ok()?;
     Some(TimersReading { cpu, at, timers })
 }
 
@@ -1403,7 +1403,7 @@ impl Init {
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
-        let timers = place_then.and_then(|r| read_timers(r.place.cpu));
+        let timers = place_then.and_then(|r| read_timers(&self.resource, r.place.cpu));
         *self.nudged = Some((
             place,
             Nudged {
@@ -2419,8 +2419,8 @@ impl Init {
             // The readings at the silence stand on their own: the note of the nudge is one
             // place for all records, and another service's first miss may have taken it.
             let timers = second.and_then(|r| {
-                let first = read_timers(r.place.cpu)?;
-                let again = read_timers(r.place.cpu)?;
+                let first = read_timers(&self.resource, r.place.cpu)?;
+                let again = read_timers(&self.resource, r.place.cpu)?;
                 let period = record.watch().map(|w| w.period_ns);
                 let due = last
                     .or_else(|| self.entries[place].watch.as_ref().and_then(|w| w.marks().0))

@@ -922,13 +922,14 @@ pub fn object_info_cpu_reads_the_time_of_a_cpu(_: &Boot) -> Result<(), &'static 
     })
 }
 
-/// object_info CPU_TIMERS (abi::INFO_CPU_TIMERS) needs no handle: it gives the
+/// object_info CPU_TIMERS (abi::INFO_CPU_TIMERS) needs the resource with KSTATS: it gives the
 /// nearest deadline of the CPU's timers, the deadline its timer is armed for,
-/// the pending levels and the cleanup queue; a CPU past those up and a handle
-/// in x0 are INVALID_ARGS.
+/// the pending levels and the cleanup queue; a CPU past those up is
+/// INVALID_ARGS, a resource without the right ACCESS_DENIED.
 pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), &'static str> {
     with_caller(|c| {
         let n = Call::ObjectInfo.number();
+        let stats = c.insert(Object::Resource, Rights::KSTATS)?.0;
         let here = arch::cpu::this().index() as u64;
         let ch = owned_channel(c.process)?;
         let t = timers::create(c.process, ch, 0, 10).map_err(|_| "no timer")?;
@@ -941,7 +942,7 @@ pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), 
         armed.map_err(|_| "a timer was not armed")?;
         h.map_err(|_| "a handle did not go in")?;
         cleanup::drain();
-        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
         check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
         let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
         check(
@@ -967,7 +968,7 @@ pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), 
         h.map_err(|_| "the second handle did not go in")?;
         while timer::now() <= passing {}
         crate::timer::expire(timer::now());
-        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
         check(words[0] == 0, "object_info CPU_TIMERS refused the CPU")?;
         let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
         check(
@@ -978,18 +979,28 @@ pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), 
         )?;
         check(got.nearest == at, "a pending level's deadline counts")?;
         cleanup::drain();
-        let words = c.call(n, &[0, abi::INFO_CPU_TIMERS, here]);
+        let words = c.call(n, &[stats, abi::INFO_CPU_TIMERS, here]);
         let got = abi::CpuTimers::from_words([words[1], words[2], words[3], words[4], words[5]]);
         check(
             got.pending == 0 && got.cleanup_top == 0 && got.cleanup_len == 0,
             "the firing that ran stays in the words",
         )?;
         let cpus = crate::smp::cpus() as u64;
-        c.fails(n, &[0, abi::INFO_CPU_TIMERS, cpus], Error::InvalidArgs)?;
-        c.fails(n, &[0, abi::INFO_CPU_TIMERS, u64::MAX], Error::InvalidArgs)?;
-        let own = c.created(n, &[0, abi::INFO_THREAD_SELF, 0])?;
-        c.fails(n, &[own.0, abi::INFO_CPU_TIMERS, here], Error::InvalidArgs)?;
-        c.close(own)
+        c.fails(n, &[stats, abi::INFO_CPU_TIMERS, cpus], Error::InvalidArgs)?;
+        c.fails(
+            n,
+            &[stats, abi::INFO_CPU_TIMERS, u64::MAX],
+            Error::InvalidArgs,
+        )?;
+        c.fails(n, &[0, abi::INFO_CPU_TIMERS, here], Error::BadHandle)?;
+        let bare = c.insert(Object::Resource, Rights::NONE)?;
+        c.fails(
+            n,
+            &[bare.0, abi::INFO_CPU_TIMERS, here],
+            Error::AccessDenied,
+        )?;
+        c.close(bare)?;
+        c.close(Handle(stats))
     })
 }
 
@@ -5555,7 +5566,7 @@ fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
 /// is asked again (cmd::BOOST).
 pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
-        return Ok(());
+        return Err(super::NEEDS_TWO_CPUS);
     }
     with_holder(true, |h, others| {
         run_out_and_wait(h)?;

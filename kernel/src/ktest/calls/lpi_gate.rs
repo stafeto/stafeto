@@ -33,7 +33,7 @@ fn with_event(
     body: impl FnOnce(&super::Caller, Handle, Handle, u32) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;
@@ -131,7 +131,7 @@ pub fn lpi_gate_counts_unbound(_: &Boot) -> Result<(), &'static str> {
 /// witness is event 1 of the device, at the witness's priority.
 pub fn lpi_gate_boot_check_takes_other_interrupts(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;
@@ -168,7 +168,7 @@ pub fn lpi_gate_boot_check_takes_other_interrupts(_: &Boot) -> Result<(), &'stat
 /// closes it, and the timer's interrupt that opens it.
 pub fn lpi_path_ticks_are_printed(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(crate::ktest::NEEDS_ITS);
     }
     with_caller(|c| {
         let (r, h, copy) = resource_and_channel(c)?;

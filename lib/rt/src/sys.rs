@@ -563,11 +563,11 @@ pub fn cpu_info(index: u64) -> Result<CpuInfo, Error> {
     })
 }
 
-/// object_info(CPU_TIMERS) of CPU `index`: no handle and no right needed.
+/// object_info(CPU_TIMERS) of CPU `index` through the system resource with KSTATS.
 /// INVALID_ARGS for a CPU that is not up. A diagnostic: the words may come
 /// from different moments.
-pub fn cpu_timers(index: u64) -> Result<abi::CpuTimers, Error> {
-    let args = [0, abi::INFO_CPU_TIMERS, index];
+pub fn cpu_timers(resource: &Handle<Resource>, index: u64) -> Result<abi::CpuTimers, Error> {
+    let args = [resource.raw().0, abi::INFO_CPU_TIMERS, index];
     let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
     Ok(abi::CpuTimers::from_words([x[1], x[2], x[3], x[4], x[5]]))
 }
