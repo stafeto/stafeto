@@ -544,6 +544,46 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
     }
 }
 
+/// A writer that gathers the pieces a line is formatted from and hands `send` whole lines. Every
+/// call of the console is a record of the kernel's log, whose ring holds 64: a line with several
+/// values takes one record in place of one for each piece, and the pause after it is one. A line
+/// longer than the buffer goes out in parts.
+pub struct Lines<F: FnMut(&str)> {
+    line: [u8; 160],
+    len: usize,
+    send: F,
+}
+
+impl<F: FnMut(&str)> Lines<F> {
+    pub fn new(send: F) -> Lines<F> {
+        Lines {
+            line: [0; 160],
+            len: 0,
+            send,
+        }
+    }
+
+    fn flush(&mut self) {
+        (self.send)(core::str::from_utf8(&self.line[..self.len]).unwrap_or("?\n"));
+        self.len = 0;
+    }
+}
+
+impl<F: FnMut(&str)> Write for Lines<F> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        for c in text.chars() {
+            if self.len + c.len_utf8() > self.line.len() {
+                self.flush();
+            }
+            self.len += c.encode_utf8(&mut self.line[self.len..]).len();
+            if c == '\n' {
+                self.flush();
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1061,5 +1101,20 @@ mod tests {
             assert!(board.areas.is_empty(), "{offset:#x}");
             assert!(!board.regs.contains_key(&0x10_8820));
         }
+    }
+
+    #[test]
+    fn the_pieces_of_a_line_go_out_as_one() {
+        let mut sent = std::vec::Vec::new();
+        let mut lines = Lines::new(|line: &str| sent.push(std::string::String::from(line)));
+        let _ = write!(lines, "rp1: write {:#04x} <- {:#010x}", 0x20, 7);
+        let _ = writeln!(lines, " done\nrp1: next");
+        let _ = writeln!(lines, "{:200}", "long");
+        assert_eq!(
+            sent[..2],
+            ["rp1: write 0x20 <- 0x00000007 done\n", "rp1: next\n"]
+        );
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[2..].concat(), std::format!("{:200}\n", "long"));
     }
 }

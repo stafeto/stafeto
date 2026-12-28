@@ -196,6 +196,16 @@ fn run(s: &Start) -> u64 {
                         a = in(reg) a[0],
                         options(nostack),
                     )
+                } else if a[1] == child::LOAD_ACQUIRE {
+                    core::arch::asm!(
+                        "adr {t}, 2f",
+                        "str {t}, [{at}]",
+                        "2: ldar {t:w}, [{a}]",
+                        t = out(reg) _,
+                        at = in(reg) at,
+                        a = in(reg) a[0],
+                        options(nostack),
+                    )
                 } else {
                     core::arch::asm!(
                         "adr {t}, 2f",

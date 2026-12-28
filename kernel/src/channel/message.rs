@@ -148,6 +148,7 @@ pub fn receive(t: NonNull<Thread>, c: NonNull<Channel>, wait: bool) -> Result<()
         unsafe {
             settle_loan(k, t);
             k.s.unboost(t);
+            crate::cmd::forget_boost(t);
             // The break: a thread that takes a notification and then receives
             // goes on holding it for the lift of the queue.
             #[cfg(not(feature = "break-notice-holder-keeps"))]
@@ -450,10 +451,9 @@ fn fast_send(
     mark: crate::obj::Mark,
 ) -> Option<Option<NonNull<Thread>>> {
     let c = via.channel();
-    // The hints are the CPU's own, read before the section.
+    // The hint is the CPU's own, read before the section.
     let cleanup = cleanup::top();
-    let next_timer = timer::first();
-    let r = sched::hand_off(next_timer, cleanup, |k, now| {
+    let r = sched::hand_off(cleanup, |k, now| {
         // SAFETY: the running thread and the channel, which its handle
         // holds, are alive; a thread that waits in receive is alive, and
         // its slot lies in it.
@@ -779,6 +779,9 @@ pub unsafe fn review_level(k: &mut Locked<'_>, t: NonNull<Thread>, now: u64) {
                 thread::set_payer(t, head);
             }
         }
+        // What the review takes from the level is asked again.
+        #[cfg(not(feature = "break-boost-keep-review"))]
+        crate::cmd::forget_boost(t);
         k.s.review(t, level, ceiling(t), now);
     }
 }
@@ -1034,6 +1037,7 @@ pub fn reply_on(
             if ended {
                 settle_loan(k, t);
                 k.s.unboost(t);
+                crate::cmd::forget_boost(t);
                 (*t.as_ptr()).boost_token = 0;
             }
             let checked = match k.tokens.check(token) {

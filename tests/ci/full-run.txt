@@ -188,6 +188,8 @@ lane 3: script-exec breaks
 lane 2: ncdu-dialog
 lane 0: doom-headless
 lane 0: ash-shell-exit
+lane 0: ramfs-room
+lane 0: ramfs-room break
 lane 0: bash-shell-exit
 lane 2: bash-dialog
 lane 0: ls
@@ -328,6 +330,8 @@ lane 0: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
+lane 0: sd-probe
+lane 0: sd-breaks
 lane 0: data-probe lease
 lane 0: data-probe lease break
 lane 0: data-probe lease turns break
@@ -335,6 +339,8 @@ lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect
 lane 0: late-connect breaks
+lane 0: watch-slow
+lane 0: watch-slow breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot
@@ -410,6 +416,8 @@ lane 0: layer-posix script
 lane 0: layer-posix script breaks
 lane 0: layer-posix boot
 lane 0: layer-posix boot breaks
+lane 0: layer-posix growth
+lane 0: layer-posix growth breaks
 lane 0: data-posix absent-break
 lane 2: vi-dialog
 lane 0: posix-window

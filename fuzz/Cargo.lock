@@ -327,6 +327,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpt"
+version = "0.1.0"
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -452,6 +456,7 @@ dependencies = [
  "blake2",
  "dynlink",
  "gdbproto",
+ "gpt",
  "kboot",
  "libfuzzer-sys",
  "netd",
@@ -460,6 +465,8 @@ dependencies = [
  "rand_chacha",
  "rawframe",
  "relibc-dns",
+ "sd-window",
+ "sdhci",
  "smoltcp 0.14.0",
  "tpm-wire",
  "virtio-net",
@@ -703,6 +710,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sd-window"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+]
+
+[[package]]
+name = "sdhci"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+ "rt",
+ "sd-window",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -909,8 +932,10 @@ dependencies = [
  "proto-wire",
  "rand_chacha",
  "rt",
+ "virtio-net",
  "vpn-userdata",
  "wg",
+ "zerocopy",
  "zeroize",
 ]
 

@@ -5,6 +5,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  CI_JOBS: "2"
+  LLVM_VERSION: "23"
+  QEMU_VERSION: "11.1.2"
 jobs:
   roots:
     runs-on: ubuntu-24.04-arm

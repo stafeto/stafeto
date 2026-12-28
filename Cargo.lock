@@ -358,6 +358,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "cc",
+ "gpt",
  "littlefs",
  "posix-perm",
  "proto-data",
@@ -765,6 +766,10 @@ version = "0.11.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
+
+[[package]]
+name = "gpt"
+version = "0.1.0"
 
 [[package]]
 name = "gpu-probe"
@@ -2193,6 +2198,7 @@ dependencies = [
  "gem",
  "kboot",
  "proto-init",
+ "proto-wire",
  "rt",
 ]
 
@@ -2300,6 +2306,38 @@ name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
+name = "sd-blk"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "datafs",
+ "gpt",
+ "proto-blk",
+ "proto-init",
+ "proto-wire",
+ "rt",
+ "sd-window",
+ "sdhci",
+ "virtio-blk",
+]
+
+[[package]]
+name = "sd-window"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+]
+
+[[package]]
+name = "sdhci"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+ "rt",
+ "sd-window",
+]
 
 [[package]]
 name = "semver"
@@ -3039,6 +3077,7 @@ dependencies = [
  "quote",
  "rawframe",
  "rtc",
+ "sd-window",
  "sha2",
  "syn 2.0.119",
  "trace",

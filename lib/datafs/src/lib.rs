@@ -23,7 +23,6 @@ pub mod chain;
 #[cfg(feature = "read-cost")]
 pub mod cost;
 pub mod fs;
-pub mod gpt;
 pub mod idle;
 #[cfg(any(test, feature = "model"))]
 pub mod mem;
@@ -46,6 +45,8 @@ mod tests_cut;
 mod tests_data_cache;
 #[cfg(test)]
 mod tests_entry_attr;
+#[cfg(test)]
+mod tests_grow;
 #[cfg(test)]
 mod tests_lease;
 #[cfg(test)]
@@ -82,11 +83,11 @@ pub mod walkwait;
 pub mod watch;
 
 pub use fs::{Dir, Entry, Error, File, Fs, Info, Kind, Open, PathEntry, Storage, Whence};
+/// The table of partitions and the device it is read from, a crate of their own.
+pub use gpt;
+pub use gpt::{Device, DeviceError, SECTOR};
 
-use core::fmt;
-
-/// The bytes of a sector and of a block of the volume (8 sectors).
-pub const SECTOR: usize = 512;
+/// The bytes of a block of the volume (8 sectors).
 pub const BLOCK: usize = 4096;
 /// The sectors of a block.
 pub const BLOCK_SECTORS: u64 = (BLOCK / SECTOR) as u64;
@@ -101,66 +102,6 @@ pub const DIRS: usize = 32;
 pub const NAME_MAX: usize = 255;
 /// The smallest volume that holds the file system: the superblock pair and room to write.
 pub const BLOCKS_MIN: u64 = 16;
-
-/// The device failed or lost power.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DeviceError;
-
-impl fmt::Display for DeviceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the device failed")
-    }
-}
-
-/// The sectors of a volume, as the disk service gives them: reads and writes of whole sectors,
-/// and a flush that makes every write that returned reach the medium.
-pub trait Device {
-    /// The sectors of the volume.
-    fn sectors(&self) -> u64;
-    /// Reads `out.len() / 512` sectors from `sector`.
-    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError>;
-    /// Writes `data.len() / 512` sectors from `sector`. A write that fails may have written a prefix.
-    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError>;
-    /// Makes the writes that returned durable.
-    fn flush(&mut self) -> Result<(), DeviceError>;
-    /// Told around a walk of the whole tree (`Fs::walk`): `true` before it, `false` after it, whether
-    /// it ended well or not. A device that serves a worker may end the reads of a walk at a stop
-    /// notice; the default does nothing.
-    fn walk_marks(&mut self, _on: bool) {}
-    /// Asked by the glue when a read of a walk is answered from the cache of metadata blocks, so
-    /// that a hit meets the same stop and yield points as a read of the device does
-    /// (`services/datafs` `Disk::read`): an error ends the walk with that read. The default
-    /// allows everything.
-    fn checkpoint(&mut self) -> Result<(), DeviceError> {
-        Ok(())
-    }
-}
-
-impl<D: Device + ?Sized> Device for &mut D {
-    fn sectors(&self) -> u64 {
-        (**self).sectors()
-    }
-
-    fn read(&mut self, sector: u64, out: &mut [u8]) -> Result<(), DeviceError> {
-        (**self).read(sector, out)
-    }
-
-    fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
-        (**self).write(sector, data)
-    }
-
-    fn flush(&mut self) -> Result<(), DeviceError> {
-        (**self).flush()
-    }
-
-    fn walk_marks(&mut self, on: bool) {
-        (**self).walk_marks(on)
-    }
-
-    fn checkpoint(&mut self) -> Result<(), DeviceError> {
-        (**self).checkpoint()
-    }
-}
 
 /// A device that is a window of another: the partition of a GPT.
 pub struct Window<D: Device> {

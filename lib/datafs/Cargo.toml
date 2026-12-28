@@ -47,8 +47,8 @@ break-datafs-stats-writes = []
 break-iostats-walk = []
 break-datafs-consistent = []
 break-datafs-busy = []
-break-datafs-gpt-order = []
-break-datafs-relocate-order = []
+break-datafs-gpt-order = ["gpt/break-datafs-gpt-order"]
+break-datafs-relocate-order = ["gpt/break-datafs-relocate-order"]
 break-datafs-ctz-hints = []
 break-datafs-trust-prog = []
 # `break-datafs-tail-whole`: the copy of the tail of a rewrite never begins in steps, so the job that flushes the
@@ -64,6 +64,17 @@ break-datafs-layers-visible = []
 # `break-datafs-short-pick`: the worker takes the oldest queued job at once even when a lease is held, a tail may
 # be left or a walk owns the chains (`Server::selection_trivial` says true always).
 break-datafs-short-pick = []
+# `break-grow-whole`: a growth by a gap runs whole in one job, while every other job waits
+# (stafeto#1671). `break-grow-unheld`: the jobs of a file that grows do not wait for it.
+break-grow-whole = []
+break-grow-unheld = []
+# `break-grow-stat-held`: STAT waits for a growth; `break-grow-walk-blind`: a walk beside the changes
+# does not know the blocks of a growing file; `break-grow-walk-syncs`: it commits them.
+break-grow-stat-held = []
+break-grow-walk-blind = []
+break-grow-walk-syncs = []
+# `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
+break-datafs-walk-file-whole = []
 # `break-datafs-copy-tail`: the copy of the target (`csrc/copy.c`) leaves the last bytes that do not fill a word.
 break-datafs-copy-tail = []
 # `break-datafs-work-skip`: the worker finds nothing to do after a job (the steps of a tail copy and of the walk
@@ -158,6 +169,7 @@ break-datafs-walking-unanswered = []
 break-datafs-window-ignored = []
 
 [dependencies]
+gpt = { path = "../gpt" }
 littlefs = { path = "../../third-party/littlefs" }
 proto-data = { path = "../../proto/data" }
 proto-wire = { path = "../../proto/wire" }

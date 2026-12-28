@@ -22,7 +22,7 @@
 //! objects runs at the worker's level, below init (spec 7.7).
 
 use crate::serve::Instance;
-use abi::{Access, Error, Policy, Rights};
+use abi::{Access, Error, Policy, Rights, ThreadState};
 use bootimg::Program;
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
@@ -142,6 +142,9 @@ const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 const STACK_SIZE: usize = 32 * 1024;
 
 static STACK: Stack<STACK_SIZE> = Stack::new();
+
+/// The jobs given to the worker so far, which number them for the watch of the main loop.
+static JOBS_GIVEN: AtomicU64 = AtomicU64::new(0);
 
 /// A job the main thread gives the worker.
 enum Order {
@@ -362,8 +365,26 @@ impl Worker {
             *CELL.gone.get() = gone;
         }
         BEGUN.store(false, Ordering::Relaxed);
+        JOBS_GIVEN.fetch_add(1, Ordering::Relaxed);
         CELL.state.store(GIVEN, Ordering::Release);
         sys::notify(&self.wake, 1)
+    }
+
+    /// The job given to the worker and not done, as the worker is now: what the watch of the
+    /// main loop reads at each feed (init::feed::WorkerWatch). A job the worker never took, its
+    /// wake lost, counts as well; a worker that was woken and is starved is ready to run.
+    pub fn look(&self) -> Option<(init::feed::Look, ThreadState)> {
+        if CELL.state.load(Ordering::Acquire) != GIVEN {
+            return None;
+        }
+        let state = sys::thread_info(&self.thread).ok()?.state;
+        let ran = sys::thread_ran(&self.thread).ok()?;
+        let waits = matches!(
+            state,
+            ThreadState::Sending | ThreadState::AwaitingReply | ThreadState::Receiving
+        );
+        let job = JOBS_GIVEN.load(Ordering::Relaxed);
+        Some((init::feed::Look { job, ran, waits }, state))
     }
 
     /// Whether the worker took the job it was given and does it.
@@ -423,7 +444,12 @@ extern "C" fn work(_: u64) -> ! {
                 None
             }
             Order::ShowLog => {
-                show_log();
+                // The probes of the worker's watch give their job under this order.
+                #[cfg(feature = "wdog-worker-job")]
+                crate::feed_probe::worker_job();
+                if !cfg!(feature = "wdog-worker-job") {
+                    show_log();
+                }
                 None
             }
             #[cfg(feature = "vpn-boot-data")]
@@ -1402,10 +1428,12 @@ pub fn posix_budgets(
 /// reads the ticks each service's `serve` budget has charged (`BudgetInfo::ran`), so init gives
 /// it a copy of each, with no right but TRANSFER (enough for `object_info`), under the names
 /// `ran-ramfs`, `ran-pipe` and `ran-tty`, and the same for the counting budget of the console
-/// driver's stub, `ran-uart`. The services start before the probe, in the order of the table.
+/// driver's stub, `ran-uart`. It gets init's own process as well, with TRANSFER alone, under the
+/// name `ran-init`: the probe reads the time init's threads ran (PROCESS_TIME, which needs no
+/// right). The services start before the probe, in the order of the table.
 #[cfg(feature = "table-service-budget")]
 mod observed {
-    use super::{AtomicU64, Budget, Giver, Handle, Ordering, Rights, sys};
+    use super::{AtomicU64, Budget, Giver, Handle, OWN, Ordering, Process, Rights, sys, view};
 
     const SERVICES: [&str; 4] = ["ramfs", "pipe", "tty", "uart"];
     const NAMES: [&str; 4] = ["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"];
@@ -1442,6 +1470,9 @@ mod observed {
             if let Ok(copy) = sys::handle_duplicate(&budget, Rights::TRANSFER) {
                 let _ = giver.give(name, copy.erase());
             }
+        }
+        if let Ok(copy) = sys::handle_duplicate(&*view::<Process>(OWN), Rights::TRANSFER) {
+            let _ = giver.give("ran-init", copy.erase());
         }
     }
 }

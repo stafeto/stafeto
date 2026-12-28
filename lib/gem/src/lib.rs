@@ -65,6 +65,8 @@ pub fn mdc_field(pclk_hz: u32) -> u32 {
 
 /// The controller's registers, 32 bits wide, by offset in its block, and a pause.
 pub trait Bus {
+    /// Reads with acquire semantics: no later access of the calling thread passes it
+    /// (`rt::mmio::read32`, a `ldar`).
     fn read(&self, offset: usize) -> u32;
     fn write(&mut self, offset: usize, value: u32);
     fn pause_us(&self, us: u32);

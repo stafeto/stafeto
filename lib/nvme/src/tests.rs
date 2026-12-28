@@ -553,6 +553,27 @@ fn a_write_then_a_read_returns_the_data_for_every_size_and_block_size() {
     }
 }
 
+/// A read of a register waits for the device (`ldar`, stafeto#1627): a transfer reads none, and
+/// only the watch of CSTS reads, once in 100 ms of the model's time.
+#[test]
+fn transfers_read_no_register_but_for_the_watch() {
+    let mut r = up(s());
+    let (reads, since) = (r.model.reg_reads(), r.model.now());
+    for n in 0..100u8 {
+        r.put(0, 8, 8, n);
+        r.read(1, 8, 8).unwrap();
+        r.done(1);
+    }
+    let watches = (r.model.now() - since) / (100 * MS) + 1;
+    let made = r.model.reg_reads() - reads;
+    assert!(made <= watches, "{made} reads in {watches} watch periods");
+    assert!(
+        watches < 100,
+        "the transfers took too long to tell them apart"
+    );
+    r.clean();
+}
+
 #[test]
 fn four_cells_in_flight_complete_in_the_order_the_controller_chooses() {
     let mut r = up(s());

@@ -52,6 +52,8 @@ const FEED_PROBE_CEILING: u8 = 47;
 
 /// The page of the watchdog of the power manager (`watchdog@7d200000`).
 pub const POWER_PA: u64 = 0x10_7d20_0000;
+/// The page of the AVS monitor with the SoC's temperature sensor (`avs-monitor@7d542000`).
+pub const SENSOR_PA: u64 = 0x10_7d54_2000;
 
 /// QEMU's virt machine has the PL011 of the normal table and no power manager.
 #[cfg(feature = "pi5-qemu")]
@@ -80,14 +82,17 @@ pub const POWER: Record = Record {
     },
     log: false,
     #[cfg(not(feature = "pi5-qemu"))]
-    windows: &[Window {
-        name: "regs",
-        base: POWER_PA,
-        len: PAGE_BYTES,
-        duplicate: false,
-        write_combine: false,
-        at: super::At::Fixed,
-    }],
+    windows: &[
+        Window {
+            name: "regs",
+            base: POWER_PA,
+            len: PAGE_BYTES,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window::fixed("sensor", SENSOR_PA, PAGE_BYTES, false),
+    ],
     #[cfg(feature = "pi5-qemu")]
     windows: &[],
     bindings: &[],

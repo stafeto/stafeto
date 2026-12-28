@@ -134,8 +134,8 @@ pin, runs the tests of the crate, then each of the four targets for 300 seconds 
 
 ## The package and boot formats (#774)
 
-Seven targets read what an untrusted package, repository, program or firmware hands over. They run on
-the host over the crates themselves (`lib/pkgfmt`, `lib/dynlink`, `kboot`), with the same profile as
+Nine targets read what an untrusted package, repository, program, firmware or card hands over. They run on
+the host over the crates themselves (`lib/pkgfmt`, `lib/dynlink`, `kboot`, `lib/sd-window`, `lib/sdhci`), with the same profile as
 above (overflow checks and debug assertions on). `cargo xtask fuzz formats [--seconds N]` runs the
 set, `cargo xtask fuzz breaks [--seconds N]` the deliberate breaks.
 
@@ -148,6 +148,8 @@ set, `cargo xtask fuzz breaks [--seconds N]` the deliberate breaks.
 | `pkg_small` | A byte that picks a reader, then its input | Public key lines, PEM private keys, blocks, certificates, times, base64, `meta` and the manifest read and written again give the input back |
 | `dynlink_elf` | A header (the bias of each module, the length of the first file) and two ELF files, the library and the program, up to 4 MiB together (`libc.so` is 3.5 MiB) | The memory is the pages of the loadable segments, as the process has them. Every write is one whole aligned word inside a read-write segment of a module, no read leaves the mapped pages, the reads of one run stay under 40 million (the work is bounded by the limits of the crate), counts stay under the limits, and a lookup is repeatable after a relocation or a refusal |
 | `fdt_tree` | A flattened device tree, up to 256 KiB | The walk keeps within `MAX_DEPTH`, every node ends, names and values lie inside the blob; the reservations end inside the blob; the seed region is in the blob; the usable memory lies inside the memory of the tree and clear of the ranges that are not mapped |
+| `sd_window` | The size of an SD card, a flag that damages the start header, the entries of its partition table and changes of single bytes after the checksums | `find` reads no block past the card; a window begins on a block of the data volume, stays between the two copies of the table and within 32 bits; every range it places lies inside it and a range past it has no blocks; a table read from the backup places no write; with unchanged blocks the window is the one entry of the type and no other entry shares a sector with it |
+| `sd_card` | The words of the size register of an SD card, its configuration register, the status block of the function switch and a page of its extension registers | A size is a whole number of 1024 blocks and fits 32 bits of block address; a function found on the page has a number under 16 and an address under 128 KiB |
 
 ### Seeds
 
@@ -177,6 +179,8 @@ into the target; the run must end in a crash:
 | `break-time-month-days` | every month has 31 days | `pkg_small` (the time does not read back) |
 | `break-relocate-readonly` | a relocation may write into a segment that is read-only | `dynlink_elf` |
 | `break-fdt-value-bounds` | the walk takes a property that ends past the block | `fdt_tree` |
+| `break-sd-window` | the window places a range that leaves the partition | `sd_window` |
+| `break-sd-card-pointer` | a pointer of the extension page is followed without a bound | `sd_card` |
 
 ## The debugger's protocol (#1286)
 

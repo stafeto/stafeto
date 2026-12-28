@@ -152,6 +152,14 @@ pub mod qemu {
     pub const DISK_FUNCTION: u64 = function(DISK_DEVICE);
     pub const DISK_LINE: u32 = intx(DISK_DEVICE, 1);
 
+    /// The SD host controller of the card (QEMU's `sdhci-pci`): device 3, its registers in
+    /// BAR 0, past the disk's and the network's BARs, INTA.
+    pub const SD_DEVICE: u64 = 3;
+    pub const SD_ID: u32 = 0x0007_1b36;
+    pub const SD_BAR: u64 = MMIO32 + 0x2_0000;
+    pub const SD_FUNCTION: u64 = function(SD_DEVICE);
+    pub const SD_LINE: u32 = intx(SD_DEVICE, 1);
+
     /// The network device of the machine with an ITS (xtask's `VIRT_ITS`):
     /// device 2, modern virtio-net-pci with MSI-X. BAR 4 of 16 KiB lies past
     /// the disk's, and BAR 1, the 4 KiB of the MSI-X table and its pending

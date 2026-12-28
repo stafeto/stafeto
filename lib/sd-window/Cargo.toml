@@ -1,0 +1,32 @@
+[package]
+name = "sd-window"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The one partition of an SD card the system may write: found by its type in the GPT of the card, and the only source of the block addresses of a command"
+
+# No call of the kernel: tested on the host against tables of its own in memory.
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`): each leaves out one check.
+# `break-sd-window`: `Extent` places a range that leaves the partition.
+break-sd-window = []
+# `break-sd-window-overlap`: a partition that shares sectors with another one is taken.
+break-sd-window-overlap = []
+# `break-sd-window-twice`: the first of two partitions of the type is taken.
+break-sd-window-twice = []
+# `break-sd-window-backup-writes`: a window from the backup table may be written.
+break-sd-window-backup-writes = []
+# `break-sd-window-kept-only`: `gpt` holds only the entries it keeps inside the usable sectors.
+break-sd-window-kept-only = ["gpt/break-gpt-kept-only"]
+# `break-sd-window-align`: a partition that does not begin on a block of the data volume is taken.
+break-sd-window-align = []
+# `break-sd-window-reach`: a partition past the blocks a command can name is taken.
+break-sd-window-reach = []
+
+[dependencies]
+gpt = { path = "../gpt" }

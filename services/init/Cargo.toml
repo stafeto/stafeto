@@ -36,6 +36,9 @@ break-msix-size = []
 # Deliberate break (`cargo xtask svc-break-start-watch`): the watchdog of a service arms at its REGISTER only;
 # a service that hangs before it is never found silent.
 break-no-start-watch = []
+# A planted fault of `cargo xtask service-budget breaks`: init spins 500 us in each reply to a
+# HEARTBEAT.
+break-beat-spin = []
 # `break-init-follow-counted`: the ends a record follows (`Record::follows_exit`) count toward the five
 # failures in a minute again (`cargo test -p init --lib --features break-init-follow-counted` fails
 # `the_ends_of_the_data_service_never_mark_the_layer_service_broken`).
@@ -71,6 +74,13 @@ break-watch-through-connect = []
 # (`cargo test -p init --lib --features break-watch-busy-silent` fails
 # `a_machine_with_no_time_to_spare_gives_the_period_again`).
 break-watch-busy-silent = []
+# Deliberate breaks of stafeto#1632 (`cargo xtask watch-slow breaks` and the host tests): the
+# confirmation window is armed from the start of the handling, a period long; the spare time
+# counts the sleep of every CPU of the record's mask; every window is taken for one that init held,
+# so that no service is ever silent.
+break-watch-old-arming = []
+break-watch-mask-spare = []
+break-watch-never-silent = []
 # The planted fault of the probe `late-connect`: a pause of the watchdog for a held CONNECT has no bound.
 break-no-pause-bound = []
 # The planted fault of the probe `never-policy`: a silent service that is never restarted is killed on every image.
@@ -86,6 +96,10 @@ break-master-left = []
 table-test = []
 # The probe of a service whose loop starts late because init holds back its CONNECT (xtask late-connect).
 table-late-connect = []
+# The probe of init on a very slow machine (xtask watch-slow): its table, with init spinning 80 ms
+# in each expiry of a service's watchdog and holding its loop once for 1.3 s. Never in an image
+# that ships.
+table-watch-slow = []
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []
@@ -118,6 +132,12 @@ wdog-short = ["watchdog"]
 wdog-load = ["wdog-short"]
 wdog-hold-stop = ["wdog-short"]
 wdog-hang-loop = ["wdog-short"]
+# The probes of the watch over the worker (stafeto#1537): the worker gets a job that waits for
+# ever, one that waits and runs in turn for 30 s, or one a thread above keeps off the CPU for 30 s.
+wdog-worker-job = ["wdog-short"]
+wdog-hang-worker = ["wdog-worker-job"]
+wdog-slow-worker = ["wdog-worker-job"]
+wdog-starve-worker = ["wdog-worker-job"]
 # init stays alive and feeds for the last time at four periods of uptime (xtask watchdog, and a
 # run on a board with the shipped period).
 wdog-no-feed = ["watchdog"]
@@ -125,6 +145,11 @@ break-wdog-no-retry = []
 break-wdog-low-slot = ["wdog-load"]
 break-wdog-stop-unfed = ["wdog-hold-stop"]
 break-wdog-feed-thread = ["wdog-hang-loop"]
+break-wdog-hung-worker = ["wdog-hang-worker"]
+break-wdog-stop-withhold = ["wdog-hang-worker"]
+break-wdog-worker-ran = []
+break-wdog-worker-state = []
+break-wdog-worker-count = []
 break-wdog-arm-first = ["watchdog"]
 end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in
@@ -419,6 +444,9 @@ table-pci-walk-vz = []
 table-pci-walk-qemu = []
 # The disk service and its probe (xtask blk-probe).
 table-blk-probe = []
+# With table-blk-probe or table-data-probe: the disk is a partition of the SD card
+# (services/sd-blk, `cargo xtask sd-probe`).
+sd-disk = []
 # The same probe over the NVMe disk of QEMU's machine with edk2 (xtask nvme-persist blk-probe); with nvme-store.
 table-blk-probe-nvme = []
 # The data file service and its probe (xtask data-probe, data-crash).

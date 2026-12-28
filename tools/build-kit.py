@@ -96,7 +96,7 @@ target = "{TARGET}"
 linker = "stafeto-cc"
 rustflags = [
     "-Clink-self-contained=no", "-Clinker-flavor=ld",
-    "-Ctarget-feature=-crt-static,+fix-cortex-a53-835769", "-Crelocation-model=pic",
+    "-Ctarget-feature=-crt-static", "-Crelocation-model=pic",
     "-Clink-arg=--stafeto-rust", "-Clink-arg=--stafeto-series={series}",
 ]
 """)

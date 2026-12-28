@@ -170,9 +170,51 @@ pub fn files_plan(files: bool, probe: bool) -> FilesPlan {
     }
 }
 
+/// The status register of the SoC's temperature sensor, in the page of the AVS monitor of the
+/// BCM2712 (`avs-monitor@7d542000`): bit 10 says that the code in bits 9:0 is valid, as the
+/// ISC-licensed driver of OpenBSD reads it (`bcm2711_tmon.c`).
+pub const TSENS_STATUS: usize = 0x200;
+const TSENS_VALID: u32 = 1 << 10;
+
+/// The temperature in thousandths of a degree Celsius that the status word gives, or None while
+/// the word holds no valid code. The two numbers are the `coefficients` of the `cpu-thermal`
+/// zone in the device tree of the Raspberry Pi 5.
+pub fn soc_millicelsius(status: u32) -> Option<i32> {
+    (status & TSENS_VALID != 0).then(|| 450_000 - 550 * (status & 0x3ff) as i32)
+}
+
+/// The change of temperature that earns a new line in the log. Readings a second apart differ by
+/// some 3 degrees on an idle Raspberry Pi 5, so a smaller step would log the noise.
+pub const TEMPERATURE_STEP: i32 = 5000;
+
+/// Whether `now` is told: the first reading, and each one a step away from the last told.
+pub fn temperature_told(last: Option<i32>, now: i32) -> bool {
+    last.is_none_or(|last| now.abs_diff(last) >= TEMPERATURE_STEP as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_word_gives_the_temperature_of_the_tree_s_coefficients() {
+        assert_eq!(soc_millicelsius(TSENS_VALID | 731), Some(47_950));
+        assert_eq!(
+            soc_millicelsius(0xffff_0000 | TSENS_VALID | 731),
+            Some(47_950)
+        );
+        assert_eq!(soc_millicelsius(TSENS_VALID | 0x3ff), Some(-112_650));
+        assert_eq!(soc_millicelsius(731), None);
+    }
+
+    #[test]
+    fn a_temperature_is_told_at_first_and_after_a_step() {
+        assert!(temperature_told(None, 47_950));
+        assert!(!temperature_told(Some(47_950), 52_400));
+        assert!(temperature_told(Some(47_950), 52_950));
+        assert!(!temperature_told(Some(47_950), 43_500));
+        assert!(temperature_told(Some(47_950), 42_950));
+    }
 
     #[test]
     fn a_count_of_seconds_with_white_space_after_it() {

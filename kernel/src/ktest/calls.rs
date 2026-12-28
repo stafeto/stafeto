@@ -5297,6 +5297,145 @@ pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> 
     result
 }
 
+/// Queues `t2` behind the server, which answers as a thread of another CPU:
+/// whether a command went out, and the level the server comes to.
+fn queue_from_another_cpu(
+    h: &Holder,
+    t2: NonNull<Thread>,
+    want: u8,
+) -> Result<(bool, u8), &'static str> {
+    thread::pretend_cpu(h.r, crate::smp::cpus() - 1);
+    let queued = h.queue(t2);
+    let posted = cmd::pending(h.r);
+    cmd::flush_posted();
+    let until = timer::now() + 2 * timer::frequency();
+    while posted && (cmd::pending(h.r) || level_of(h.r) != want) && timer::now() < until {
+        core::hint::spin_loop();
+    }
+    thread::pretend_cpu(h.r, 0);
+    queued.map(|()| (posted, level_of(h.r)))
+}
+
+/// The test's reference to a thread it ended goes, and with it the harness's
+/// end of the thread.
+fn release_ended(slot: &mut Option<NonNull<Thread>>) {
+    if let Some(t) = slot.take() {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+}
+
+/// The event of the server's budget fires as the kernel fires it, so that its
+/// entry leaves the heap first, with the replenishment not yet due.
+fn fire_before_due(h: &Holder) -> Result<(), &'static str> {
+    let b = h.server_budget.ok_or("no budget")?;
+    let at = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    sched::REPLENISH_AT.store(at - 1, core::sync::atomic::Ordering::Relaxed);
+    timers::fire_at(level_of_entry(b), at);
+    sched::REPLENISH_AT.store(0, core::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// The server, which waits, runs, spends its budget and waits again.
+fn run_out_and_wait(h: &Holder) -> Result<(), &'static str> {
+    // SAFETY: the scheduler's threads are alive.
+    sched::locked(|k| unsafe {
+        if h.r.as_ref().sched.state() == State::Waiting {
+            k.s.wake(h.r, timer::now());
+        }
+    });
+    pick(h.r)?;
+    h.run_out()?;
+    pick(h.r)?;
+    // SAFETY: the scheduler's threads are alive; `r` runs.
+    sched::locked(|k| unsafe { k.s.block(timer::now()) });
+    Ok(())
+}
+
+/// A boost of a thread of another CPU is asked once for each rise: a later
+/// request at the level already asked posts no command, a higher one does,
+/// and once a replenishment or a reply takes the level away, the same level
+/// is asked again (cmd::BOOST).
+pub fn a_boost_of_another_cpu_is_asked_once_for_each_rise(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder(true, |h, others| {
+        run_out_and_wait(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t2, 40)? == (true, 40),
+            "a request at 40 did not ask the other CPU for a boost",
+        )?;
+        // The sender goes and the level stays with the server, so the next
+        // request at it, now the head of the queue, has nothing to raise.
+        // SAFETY: the test holds the thread.
+        unsafe { sched::exit(t2, CAUSE) };
+        release_ended(&mut others[0]);
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t3, 40)? == (false, 40),
+            "a boost was asked again for a level already asked",
+        )?;
+        let t4 = *others[2].insert(running_at(h.client, 41)?);
+        check(
+            queue_from_another_cpu(h, t4, 41)? == (true, 41),
+            "a higher request asked for no boost",
+        )?;
+        // Every client goes, and the event of the budget takes the level.
+        for t in [t3, t4, h.t] {
+            // SAFETY: the test holds the thread.
+            unsafe { sched::exit(t, CAUSE) };
+        }
+        fire_before_due(h)?;
+        check(
+            level_of(h.r) < 40,
+            "a replenishment left the level of clients that are gone",
+        )?;
+        for slot in others.iter_mut() {
+            release_ended(slot);
+        }
+        run_out_and_wait(h)?;
+        let t5 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t5, 40)? == (true, 40),
+            "a boost was not asked again after a replenishment took it",
+        )
+    })?;
+    with_holder(true, |h, others| {
+        run_out_and_wait(h)?;
+        let t2 = *others[0].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t2, 40)? == (true, 40),
+            "a request at 40 did not ask the other CPU for a boost",
+        )?;
+        // SAFETY: the test holds the thread.
+        unsafe { sched::exit(t2, CAUSE) };
+        release_ended(&mut others[0]);
+        // SAFETY: the scheduler's threads are alive; `r` waits.
+        sched::locked(|k| unsafe { k.s.wake(h.r, timer::now()) });
+        pick(h.r)?;
+        h.reply()?;
+        channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
+        pick(h.t)?;
+        let sent = channel::send(
+            h.t,
+            Via::Channel(h.channel),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent == Ok(Some(h.r)), "the server did not take the request")?;
+        run_out_and_wait(h)?;
+        let t3 = *others[1].insert(running_at(h.client, 40)?);
+        check(
+            queue_from_another_cpu(h, t3, 40)? == (true, 40),
+            "a boost was not asked again after a reply took it",
+        )
+    })?;
+    // The rings of the commands stay at the other CPU.
+    take_command_sgi()
+}
+
 /// Pages of the objects of the tests of long changes of a mapping: four
 /// portions of process::PORTION.
 const LONG_PAGES: u64 = 128;
@@ -8168,10 +8307,11 @@ pub fn window_frames_never_go(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
-/// The report of an SError counts the device windows of the running process
-/// (spec 7.9, process::device_windows): none with a page of a memory
-/// object mapped, two with a window mapped twice besides, one after one
-/// of them went.
+/// The report of an SError names the device windows of the running process
+/// (spec 7.9, process::windows): none with a page of a memory object
+/// mapped, two with a window mapped twice besides, each with its address,
+/// its physical address, its length and its rights, one after one of them
+/// went.
 pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'static str> {
     with_caller(|c| {
         let (m, _) = make_memory(c, 1)?;
@@ -8183,6 +8323,15 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
             map_whole(c, th, w, 1, USER_VA + PAGE, Access::Read)?;
             map_whole(c, th, w, 1, USER_VA + 2 * PAGE, Access::ReadWrite)?;
             let two = process::device_windows(t);
+            let named = process::windows(t)
+                .filter(|w| {
+                    (w.va == (USER_VA + PAGE) as u64 || w.va == (USER_VA + 2 * PAGE) as u64)
+                        && w.pa == RTC
+                        && w.len == PAGE as u64
+                        && w.rights.contains(Rights::MAP_WRITE)
+                })
+                .count();
+            check(named == 2, "a window is not named as it is mapped")?;
             unmap_whole(c, th, 1, USER_VA + PAGE)?;
             Ok((none, two, process::device_windows(t)))
         })();
@@ -10573,7 +10722,61 @@ fn hold_rows() -> Result<(), &'static str> {
         done?;
         kprintln!("thread_create_full hold: {name}={held}");
     }
+    // The calls that walk every thread of a process in one section, at one
+    // thread, half of abi::MAX_THREADS and all of them.
+    for n in [1, abi::MAX_THREADS as usize / 2, abi::MAX_THREADS as usize] {
+        let info = Call::ObjectInfo.number().into();
+        let before = crate::obj::swap_hold(info, 0);
+        let done = with_caller(|c| thread_walks(c, n));
+        let held = crate::obj::swap_hold(info, before);
+        crate::obj::swap_hold(info, before.max(held));
+        let (time, next) = done?;
+        kprintln!("thread walk hold: threads={n} process_time={time} debug_thread={next}");
+    }
     with_caller(map_lazy_present)
+}
+
+/// The holds of OBJ of PROCESS_TIME and DEBUG_THREAD on a process of
+/// `n` threads, in ticks.
+#[cfg(feature = "icount")]
+fn thread_walks(c: &Caller, n: usize) -> Result<(u64, u64), &'static str> {
+    let info = Call::ObjectInfo.number();
+    let (t, th) = target_of(c)?;
+    let mut others = [None; abi::MAX_THREADS as usize];
+    let result = (|| {
+        for slot in others.iter_mut().take(n) {
+            let made = thread::create(t, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+            *slot = Some(made.map_err(|_| "thread_walks: no thread")?);
+        }
+        let p = c.insert(Object::Process(t), Rights::DEBUG)?;
+        let channel = c.created(Call::CreateChannel.number(), &[10, 0])?;
+        let attach = [p.0, channel.0, 10, 0, 0];
+        let session = c.created(Call::DebugAttach.number(), &attach)?;
+        let hold = |args: &[u64]| -> Result<u64, &'static str> {
+            crate::obj::swap_hold(info.into(), 0);
+            let got = c.call(info, args);
+            check(got[0] == 0, "thread_walks: object_info failed")?;
+            Ok(crate::obj::swap_hold(info.into(), 0))
+        };
+        let time = hold(&[th.0, abi::INFO_PROCESS_TIME, 0]);
+        let next = hold(&[session.0, abi::INFO_DEBUG_THREAD, 0]);
+        // The longest of the two goes back for the guard of the kind.
+        if let (Ok(a), Ok(b)) = (time, next) {
+            crate::obj::swap_hold(info.into(), a.max(b));
+        }
+        c.close(session)?;
+        c.close(channel)?;
+        c.close(p)?;
+        Ok((time?, next?))
+    })();
+    for t in others.into_iter().flatten() {
+        // SAFETY: the test owns the reference and never ran this thread.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.close(th)?;
+    release_target(t);
+    cleanup::drain();
+    result
 }
 
 /// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
@@ -14303,6 +14506,67 @@ fn with_spent_client(
     // SAFETY: the test's reference goes.
     unsafe { crate::budget::release(b, CAUSE) };
     result
+}
+
+/// Whether the timer of this CPU is armed for the event of `b` or before it,
+/// with `runs` the thread the scheduler runs.
+fn armed_for_the_event(
+    runs: NonNull<Thread>,
+    b: NonNull<crate::budget::Budget>,
+) -> Result<(), &'static str> {
+    let view = sched::view();
+    let armed = view.armed;
+    sched::forget_deadline();
+    let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    check(
+        view.running == Some(runs),
+        "the thread that was to run did not",
+    )?;
+    check(
+        armed.is_some_and(|at| at <= due),
+        "the timer was not armed for the replenishment",
+    )
+}
+
+/// A thread whose budget ran out is preempted by the decision itself, which
+/// puts its replenishment in the heap: the deadline the same decision arms
+/// includes it.
+pub fn a_replenishment_that_a_decision_arms_is_in_its_deadline(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, others| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |_, b| {
+            let above = thread::create(h.client, USER_VA, USER_VA, 0, 50, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            others[0] = Some(above);
+            thread::start(above).map_err(|_| "a thread did not start")?;
+            sched::decide_now();
+            armed_for_the_event(above, b)
+        })
+    })
+}
+
+/// The same on the fast path of send: the sender's wait ends its stint with
+/// the budget gone, and the deadline armed for the receiver includes the
+/// replenishment.
+pub fn a_replenishment_that_a_fast_send_arms_is_in_its_deadline(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            let sent = channel::send(
+                t,
+                Via::Channel(h.channel),
+                Desc::from_send(0).expect("a send"),
+                &[],
+            );
+            // Only the fast path names a receiver to run at once.
+            check(sent == Ok(Some(h.r)), "the send did not take the fast path")?;
+            armed_for_the_event(h.r, b)
+        })
+    })
 }
 
 /// Waits for the time of the replenishment of `b` and fires its event.

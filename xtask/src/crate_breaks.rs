@@ -256,6 +256,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: 256",
     ),
     (
+        "netd/break-gem-rx-fault",
+        "gemwatch::tests::a_receiver_dead_from_the_start_is_restarted_after_a_minute",
+        "assertion `left == right` failed\n  left: [11]",
+    ),
+    (
+        "netd/break-gem-rx-no-ask",
+        "gemwatch::tests::a_quiet_network_with_an_answering_gateway_is_never_restarted",
+        "assertion `left == right` failed\n  left: [61, 121",
+    ),
+    (
+        "netd/break-gem-rx-room",
+        "gemwatch::tests::a_stack_with_no_room_is_no_stuck_ring",
+        "assertion `left == right` failed\n  left: (15, 0)",
+    ),
+    (
+        "netd/break-gem-rx-unlimited",
+        "gemwatch::tests::a_receiver_dead_from_the_start_is_restarted_after_a_minute",
+        "assertion `left == right` failed\n  left: [61, 62]",
+    ),
+    (
         "netd/break-gem-send-ends",
         "gemwatch::tests::failed_sends_never_end_the_service_and_the_other_faults_keep_their_limit",
         "a failed send ended the service at 8",
@@ -344,6 +364,185 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "proto-entropy/break-once-waits",
         "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
         "assertion `left == right` failed\n  left: (151, 150)",
+    ),
+    // sd-window
+    (
+        "sd-window/break-sd-window",
+        "tests::a_range_that_leaves_the_partition_has_no_blocks",
+        "a range outside: 4096 1",
+    ),
+    (
+        "sd-window/break-sd-window-align",
+        "tests::a_partition_between_two_blocks_of_the_volume_is_refused",
+        "assertion `left == right` failed: 4097\n  left: Ok((4097, 4095))",
+    ),
+    (
+        "sd-window/break-sd-window-backup-writes",
+        "tests::the_old_backup_of_a_larger_card_never_takes_a_write",
+        "a write by the backup",
+    ),
+    (
+        "sd-window/break-sd-window-kept-only",
+        "tests::an_entry_outside_the_usable_sectors_refuses_the_table",
+        "assertion `left == right` failed: 16384 65503\n  left: Ok((16384, 49120))",
+    ),
+    (
+        "sd-window/break-sd-window-overlap",
+        "tests::a_partition_that_shares_a_sector_with_another_is_refused",
+        "assertion `left == right` failed: 2048 4096\n  left: Ok((4096, 4096))",
+    ),
+    (
+        "sd-window/break-sd-window-reach",
+        "tests::a_partition_past_the_reach_of_a_command_is_refused",
+        "assertion `left == right` failed: 4294967288 4294967296\n  left: Ok((4294967288, 9))",
+    ),
+    (
+        "sd-window/break-sd-window-twice",
+        "tests::two_partitions_of_the_type_are_refused",
+        "assertion `left == right` failed: 2\n  left: Ok((4096, 4096))",
+    ),
+    // sd-blk
+    (
+        "sd-blk/break-sd-blk-flush-first",
+        "cut::a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed",
+        "what was flushed is not there",
+    ),
+    (
+        "sd-blk/break-sd-blk-flush-unasked",
+        "cut::a_cut_at_any_point_with_every_held_write_lost_keeps_what_was_flushed",
+        "what was flushed is not there",
+    ),
+    // xtask
+    (
+        "xtask/break-wake-counts-connects",
+        "qemu::wake_tests::a_guest_that_stays_silent_fails",
+        "a silent guest was counted",
+    ),
+    // sdhci
+    (
+        "sdhci/break-cache-on",
+        "tests::a_card_with_its_cache_on_is_refused",
+        "the start was not refused: Up",
+    ),
+    (
+        "sdhci/break-cid-unmasked",
+        "tests::what_the_last_stop_left_in_the_response_is_no_part_of_the_card",
+        "assertion `left == right` failed: the same card was taken for another",
+    ),
+    (
+        "sdhci/break-crc-kept-fast",
+        "tests::data_errors_in_three_requests_lower_the_clock",
+        "assertion `left == right` failed: the clock was not lowered",
+    ),
+    (
+        "sdhci/break-error-forgotten",
+        "tests::an_error_the_card_tells_once_fails_a_flush",
+        "assertion `left == right` failed: an error was swallowed",
+    ),
+    (
+        "sdhci/break-flush-early",
+        "tests::a_flush_asks_the_card_for_its_state",
+        "assertion `left == right` failed: flush did not ask the card",
+    ),
+    (
+        "sdhci/break-flush-forgets",
+        "tests::a_card_that_lost_its_power_is_started_again_and_the_next_flush_fails_once",
+        "assertion `left == right` failed: a flush after a new start",
+    ),
+    (
+        "sdhci/break-late-barrier",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "assertion `left == right` failed: the start did not finish",
+    ),
+    (
+        "sdhci/break-late-clean",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "the card does not hold what was written",
+    ),
+    (
+        "sdhci/break-no-barrier",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "assertion `left == right` failed: the start did not finish",
+    ),
+    (
+        "sdhci/break-no-clean",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "the card does not hold what was written",
+    ),
+    (
+        "sdhci/break-no-dat-reset",
+        "tests::an_error_of_the_line_is_retried_without_a_reset_of_the_controller",
+        "a cell was given back while the DMA runs",
+    ),
+    (
+        "sdhci/break-no-invalidate",
+        "tests::what_the_card_returns_is_what_the_cell_holds",
+        "the cell does not hold what the card sent",
+    ),
+    (
+        "sdhci/break-no-read-barrier",
+        "tests::what_the_card_returns_is_what_the_cell_holds",
+        "a cell was dropped before the status was ordered",
+    ),
+    (
+        "sdhci/break-no-stop",
+        "tests::an_error_in_a_write_of_many_blocks_stops_it_and_writes_it_again",
+        "assertion `left == right` failed: the transfer was not stopped",
+    ),
+    (
+        "sdhci/break-other-card",
+        "tests::another_card_in_the_slot_takes_no_request",
+        "assertion `left == right` failed: another card answered a request",
+    ),
+    (
+        "sdhci/break-program-unwaited",
+        "tests::blocks_written_come_back_and_stay_inside_the_window",
+        "a write was answered while the card still programs",
+    ),
+    (
+        "sdhci/break-removal-ignored",
+        "tests::a_card_pulled_out_takes_no_more_requests",
+        "assertion `left == right` failed: a removal was forgotten",
+    ),
+    (
+        "sdhci/break-reset-all",
+        "tests::an_error_of_the_line_is_retried_without_a_reset_of_the_controller",
+        "assertion `left == right` failed: the controller was reset whole",
+    ),
+    (
+        "sdhci/break-retry-forever",
+        "tests::a_request_is_tried_three_times",
+        "assertion `left == right` failed: a request was tried more than three times",
+    ),
+    (
+        "sdhci/break-start-forever",
+        "tests::a_third_start_within_a_minute_puts_the_driver_down",
+        "assertion `left == right` failed: a third start was made",
+    ),
+    (
+        "sdhci/break-stop-unchecked",
+        "tests::an_error_in_the_answer_to_the_stop_writes_the_blocks_again",
+        "assertion `left == right` failed: the error of the stop was not seen",
+    ),
+    (
+        "sdhci/break-switch-at-once",
+        "tests::the_start_takes_the_card_to_fifty_megahertz",
+        "the clock stopped within 8 clocks of a switch",
+    ),
+    (
+        "sdhci/break-trusted-pointer",
+        "tests::an_extension_page_that_lies_names_no_function",
+        "index out of bounds: the len is 512 but the index is 1048",
+    ),
+    (
+        "sdhci/break-wait-forever",
+        "tests::a_card_that_stays_busy_costs_eight_seconds_at_most",
+        "the driver never stops waiting",
+    ),
+    (
+        "sdhci/break-write-unchecked",
+        "tests::a_write_whose_programming_failed_is_written_again",
+        "an answered write is not on the card",
     ),
     // tpm-wire
     (

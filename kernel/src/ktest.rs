@@ -805,6 +805,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_local_level_cancels_an_older_ask,
     ),
     (
+        "a_boost_of_another_cpu_is_asked_once_for_each_rise",
+        calls::a_boost_of_another_cpu_is_asked_once_for_each_rise,
+    ),
+    (
         "process_create_polls_between_its_portions",
         calls::process_create_polls_between_its_portions,
     ),
@@ -1065,6 +1069,14 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "a_parked_thread_is_replenished_and_stays_parked",
         calls::a_parked_thread_is_replenished_and_stays_parked,
+    ),
+    (
+        "a_replenishment_that_a_decision_arms_is_in_its_deadline",
+        calls::a_replenishment_that_a_decision_arms_is_in_its_deadline,
+    ),
+    (
+        "a_replenishment_that_a_fast_send_arms_is_in_its_deadline",
+        calls::a_replenishment_that_a_fast_send_arms_is_in_its_deadline,
     ),
     (
         "a_thread_at_63_runs_between_the_firings_of_budgets",

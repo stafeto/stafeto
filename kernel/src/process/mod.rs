@@ -81,9 +81,9 @@ pub use maps::EXEC_PORTION;
 pub use maps::PORTION;
 pub use maps::{
     Change, DebugPage, Frames, abandon_change, begin_protect, begin_unmap, check_buffers,
-    debug_page, device_windows, exec_frames, finish_change, frames_of, in_mapping, lazy_fault,
-    map_placed, map_whole, next_mapping, own_word_at, patchable, reserve_mapping, show_own_page,
-    show_page, step_change, threads,
+    debug_page, device_windows, exec_frames, finish_change, frames_of, has_device_window,
+    in_mapping, lazy_fault, map_placed, map_whole, next_mapping, own_word_at, patchable,
+    reserve_mapping, show_own_page, show_page, step_change, threads, windows,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;
@@ -270,9 +270,9 @@ pub struct Process {
     /// Its place in the cleanup queue: on its stages, and as a shell once
     /// its last reference goes.
     cleanup: Item,
-    /// The serial of the process, from 1 (the build with `stamps`): the low 16 bits go in the
+    /// The serial of the process, from 1 in the order of creation: the report of an SError
+    /// names the process by it, and in the build with `stamps` the low 16 bits go in the
     /// samples of the program counter.
-    #[cfg(feature = "stamps")]
     serial: u32,
 }
 
@@ -330,13 +330,11 @@ static ROOTS: Guarded<Pool<Process>> = Guarded::new(Pool::new());
 /// Processes whose shells have not gone.
 static LIVE: Live = Live::new();
 
-/// The serials of the processes (the build with `stamps`): the next one.
-#[cfg(feature = "stamps")]
+/// The serials of the processes: the next one.
 static SERIALS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 
 /// The serial of `p` (32 bits; the `process` of a sample of the program counter is its low 16
-/// bits), in the build with `stamps`.
-#[cfg(feature = "stamps")]
+/// bits).
 pub fn serial(p: NonNull<Process>) -> u32 {
     // SAFETY: the caller holds the process; only the field is read.
     unsafe { (*p.as_ptr()).serial }
@@ -499,7 +497,6 @@ fn create(
         accepted: ReadyQueue::new(),
         stage: Stage::Whole,
         cleanup: Item::new(),
-        #[cfg(feature = "stamps")]
         serial: SERIALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
     };
     let allocated = match payer {

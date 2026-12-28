@@ -152,6 +152,13 @@ const WAIT_TIMER_LABEL: u64 = 0x5741_4954;
 const WAIT_TIMER_PERIOD_NS: u64 = 250_000_000;
 const PACE_TIMER_LABEL: u64 = 0x5041_4345;
 const AUDIT_TIMER_LABEL: u64 = 0x4155_4454;
+const RECLAIM_TIMER_LABEL: u64 = 0x5245_434c;
+/// The reclamation of removed files gives back up to this many pages a turn, and works at most
+/// this budget of every window: the service stays above its clients when its own budget is spent,
+/// so it sleeps between the portions for them to run.
+const RECLAIM_PAGES: usize = 8;
+const RECLAIM_WINDOW_NS: u64 = 2_000_000;
+const RECLAIM_BUDGET_NS: u64 = 500_000;
 /// The label of the notification the pipe service sends when a job for the
 /// file of a segment is there that nobody asked it for.
 const IPC_JOBS_LABEL: u64 = 0x4950_434a;
@@ -413,6 +420,13 @@ fn main(_: u64) -> u64 {
     let Ok(pace_timer) = sys::timer_create(&pace_view, level) else {
         return 3;
     };
+    let Ok(reclaim_view) = sys::handle_label(&channel, Rights::RECEIVE, RECLAIM_TIMER_LABEL, level)
+    else {
+        return 3;
+    };
+    let Ok(reclaim_timer) = sys::timer_create(&reclaim_view, level) else {
+        return 3;
+    };
     let Ok(audit_view) = sys::handle_label(&channel, Rights::RECEIVE, AUDIT_TIMER_LABEL, level)
     else {
         return 3;
@@ -486,6 +500,10 @@ fn main(_: u64) -> u64 {
         wait_timer_armed: false,
         pace_timer,
         _pace_view: pace_view,
+        reclaim_timer,
+        _reclaim_view: reclaim_view,
+        reclaim_share: ramfs::maintenance::Share::new(RECLAIM_WINDOW_NS, RECLAIM_BUDGET_NS),
+        reclaim_paused: false,
         audit_timer,
         _audit_view: audit_view,
         audit_ready_ns: 0,
@@ -757,6 +775,10 @@ struct Fs {
     /// Ends the pause of lock maintenance at the end of its window.
     pace_timer: Handle<Timer>,
     _pace_view: Handle<Channel>,
+    reclaim_timer: Handle<Timer>,
+    _reclaim_view: Handle<Channel>,
+    reclaim_share: ramfs::maintenance::Share,
+    reclaim_paused: bool,
     /// Ends the wait of the audit between two of its steps.
     audit_timer: Handle<Timer>,
     _audit_view: Handle<Channel>,
@@ -4213,10 +4235,25 @@ impl Fs {
     }
 
     fn notify_maintenance(&self) {
-        if self.legacy_pending || self.lock_work_pending() || self.ram.storage.parked_backlog() != 0
+        if self.legacy_pending
+            || self.lock_work_pending()
+            || self.ram.storage.parked_backlog() != 0
+            || self.reclaim_pending()
         {
             let _ = sys::notify(&self.channel, 1);
         }
+    }
+    /// Whether the pages of removed files wait for turns of maintenance. A measurement that
+    /// holds the reclamation back (`steps`) asks for none: the service would wake itself and
+    /// find nothing to do.
+    fn reclaim_pending(&self) -> bool {
+        #[cfg(feature = "steps")]
+        if self.steps_reclaim_owner.is_some() {
+            return false;
+        }
+        !cfg!(feature = "break-ramfs-reclaim-wake")
+            && !self.reclaim_paused
+            && self.ram.storage.reclaim_waits()
     }
     /// A turn of maintenance for the work of locks alone.
     fn notify_lock_work(&self) {
@@ -4254,6 +4291,11 @@ impl Fs {
         }
         if notice.source == rt::abi::Source::Timer && notice.label == PACE_TIMER_LABEL {
             self.lock_paused = false;
+            self.notify_maintenance();
+            return;
+        }
+        if notice.source == rt::abi::Source::Timer && notice.label == RECLAIM_TIMER_LABEL {
+            self.reclaim_paused = false;
             self.notify_maintenance();
             return;
         }
@@ -4384,9 +4426,23 @@ impl Fs {
                 let retained = self.steps_reclaim_owner.is_some();
                 #[cfg(not(feature = "steps"))]
                 let retained = false;
-                if !retained {
+                // The break leaves the pages of removed files to the writes that need them.
+                if !retained && !self.reclaim_paused && !cfg!(feature = "break-ramfs-reclaim-wake")
+                {
                     rt::service::step_detail(own_step::RECLAIM);
-                    work = self.ram.storage.reclaim_step();
+                    let began = rt::time::ticks_to_ns(rt::time::now());
+                    for _ in 0..RECLAIM_PAGES {
+                        if !self.ram.storage.reclaim_step() {
+                            break;
+                        }
+                        work = true;
+                    }
+                    let ended = rt::time::ticks_to_ns(rt::time::now());
+                    if let Some(until) = self.reclaim_share.turn(began, ended, LOCK_GAP_NS, 0)
+                        && self.ram.storage.reclaim_waits()
+                    {
+                        self.reclaim_paused = sys::timer_set(&self.reclaim_timer, until).is_ok();
+                    }
                 }
             }
             // A turn of jobs that found no work and has no orphan to wait

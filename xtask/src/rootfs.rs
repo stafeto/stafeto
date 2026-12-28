@@ -1059,6 +1059,9 @@ pub fn twin(name: &str) -> &str {
     {
         return crate::pi5::IMAGE;
     }
+    if crate::ramfs_room::is_image(name) {
+        return "boot-ash-dialog.img";
+    }
     if name == crate::pi5::SHELL_NET_QEMU_IMAGE || name == crate::pi5::SHELL_NET_BREAK_IMAGE {
         return crate::pi5::SHELL_NET_IMAGE;
     }
@@ -2808,7 +2811,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-service-budget-1.img"
         | "boot-service-budget-ramfs-unbound.img"
         | "boot-service-budget-pipe-unbound.img"
-        | "boot-service-budget-tty-unbound.img" => service_budget(),
+        | "boot-service-budget-tty-unbound.img"
+        | "boot-service-budget-beat-spin.img"
+        | "boot-service-budget-uncounted.img" => service_budget(),
         "boot-ramfs-cleanup.img"
         | "boot-loader-abort.img"
         | "boot-loader-abort-steps.img"

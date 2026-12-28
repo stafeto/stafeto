@@ -1924,6 +1924,7 @@ pub mod ramfs;
 pub mod shutdown;
 pub mod test;
 pub mod vz;
+pub mod watch_slow;
 pub mod wayland;
 pub mod wfc;
 pub mod wfd;
@@ -1933,6 +1934,7 @@ pub mod window;
 const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
+    + cfg!(feature = "table-watch-slow") as usize
     + cfg!(feature = "table-cycle") as usize
     + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
@@ -2095,6 +2097,7 @@ const _: () = assert!(
     feature = "table-test",
     feature = "table-never-policy",
     feature = "table-late-connect",
+    feature = "table-watch-slow",
     feature = "table-cycle",
     feature = "table-ceiling",
     feature = "table-budget-journal",
@@ -2396,6 +2399,8 @@ pub const TABLE: &[Record] = vz::RTBENCH_POSIX_TABLE;
 pub const TABLE: &[Record] = test::TABLE;
 #[cfg(feature = "table-late-connect")]
 pub const TABLE: &[Record] = late::TABLE;
+#[cfg(feature = "table-watch-slow")]
+pub const TABLE: &[Record] = watch_slow::TABLE;
 #[cfg(feature = "table-never-policy")]
 pub const TABLE: &[Record] = never::TABLE;
 #[cfg(feature = "table-cycle")]
@@ -2478,12 +2483,16 @@ pub const TABLE: &[Record] = net::NET_TWO_TABLE;
 pub const TABLE: &[Record] = vz::PCI_WALK_TABLE;
 #[cfg(feature = "table-pci-walk-qemu")]
 pub const TABLE: &[Record] = pkg::PCI_WALK_QEMU_TABLE;
-#[cfg(feature = "table-blk-probe")]
+#[cfg(all(feature = "table-blk-probe", not(feature = "sd-disk")))]
 pub const TABLE: &[Record] = pkg::BLK_PROBE_TABLE;
+#[cfg(all(feature = "table-blk-probe", feature = "sd-disk"))]
+pub const TABLE: &[Record] = pkg::BLK_PROBE_SD_TABLE;
 #[cfg(feature = "table-blk-probe-nvme")]
 pub const TABLE: &[Record] = pkg::BLK_PROBE_NVME_TABLE;
-#[cfg(feature = "table-data-probe")]
+#[cfg(all(feature = "table-data-probe", not(feature = "sd-disk")))]
 pub const TABLE: &[Record] = pkg::DATA_PROBE_TABLE;
+#[cfg(all(feature = "table-data-probe", feature = "sd-disk"))]
+pub const TABLE: &[Record] = pkg::DATA_PROBE_SD_TABLE;
 #[cfg(feature = "table-datakey-probe")]
 pub const TABLE: &[Record] = pkg::DATAKEY_PROBE_TABLE;
 #[cfg(feature = "table-store-probe")]
@@ -2646,6 +2655,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     vz::PCI_WALK_TABLE,
     pkg::PCI_WALK_QEMU_TABLE,
     pkg::BLK_PROBE_TABLE,
+    pkg::BLK_PROBE_SD_TABLE,
     vz::POSIX_ABI_TABLE,
     vz::POSIX_NATIVE_TABLE,
     vz::BUSYBOX_DIALOG_TABLE,

@@ -51,6 +51,8 @@ use crate::{
     pkg_probe, probe_ca, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
+pub(crate) mod sched_load;
+
 /// The image of the run.
 pub const IMAGE: &str = "boot-aws-qemu.img";
 /// The image of EC2, which the image check covers as well.
@@ -1052,6 +1054,17 @@ fn beside_break() -> Result<(), String> {
         )),
     }
 }
+/// Whether the boots over a data volume run under HVF (`sched-load`, which measures time).
+static HVF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// EFI's machine under HVF.
+static EFI_HVF: qemu::Machine = qemu::Machine {
+    name: "EFI HVF",
+    machine: "virt,gic-version=3,acpi=on,highmem-ecam=off",
+    cpu: "host",
+    memory: "2G",
+    accel: "hvf,kernel-irqchip=on",
+};
 
 /// The CPUs of the boots of `net-try cores`; 0 for every other run.
 static CORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1924,7 +1937,12 @@ fn boot_forwarded(
         });
     }
     let vars = format!("net-try-{case}");
-    let mut cmd = efi::command(&efi::EFI_2G, firmware, esp, true, &vars)?;
+    let machine = if HVF.load(std::sync::atomic::Ordering::SeqCst) {
+        &EFI_HVF
+    } else {
+        &efi::EFI_2G
+    };
+    let mut cmd = efi::command(machine, firmware, esp, true, &vars)?;
     if let Volume::Serial(serial, file) = volume {
         data_drive(&mut cmd, serial, file);
     }

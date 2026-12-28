@@ -44,10 +44,12 @@ Then `ssh user@ADDRESS`. `doas` gives root without a password, so your key opens
 
 ## Copy a file
 
-`scp` and `sftp` do not work yet: the image holds no SFTP server (#1639). Copy a file to the
-board through `ssh`:
+`scp` and `sftp` copy files to the board and from it:
 
-    ssh user@ADDRESS 'cat > file' < file
+    scp file user@ADDRESS:
+    sftp user@ADDRESS
+
+The files land in the home of `user`, which is in memory.
 
 ## The key of the server
 

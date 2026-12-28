@@ -5,8 +5,9 @@
 //! abi::Rights::WATCHDOG arms it with the call `watchdog` and keeps feeding
 //! it; a machine that goes without a feed is reset through PSCI. The word
 //! of the deadline and its steps are `kcore::watchdog`. The deadline is
-//! part of `timer::first`, so both places that arm a CPU's timer take it,
-//! and each CPU looks at it in its timer interrupt before any lock
+//! part of the nearest deadline that `timer::first_for_decide` and
+//! `timer::first_for_hand_off` give, so both places that arm a CPU's timer
+//! take it, and each CPU looks at it in its timer interrupt before any lock
 //! (`sched::timer_fired`). A CPU takes the deadline at its next decision of
 //! the scheduler after the arming; a CPU that never ran one does not look.
 //!
