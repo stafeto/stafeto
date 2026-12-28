@@ -752,8 +752,14 @@ pub fn probe() -> Result<(), String> {
     println!(
         "data-probe: a table with store and data, littlefs formatted, 12 steps of files made, synced, renamed and removed, the same tree after a new start of QEMU: ok"
     );
-    owed_flush_boot(&["steps", "probe-restart"])?;
-    println!("data-probe: a disk service that fails its first FLUSH does not cost the volume: ok");
+    // The boot with the owed FLUSH is made of the Virtio driver on its disk; a run on the card
+    // (`sd-probe`) has no such disk.
+    if !card() {
+        owed_flush_boot(&["steps", "probe-restart"])?;
+        println!(
+            "data-probe: a disk service that fails its first FLUSH does not cost the volume: ok"
+        );
+    }
     Ok(())
 }
 
