@@ -6,7 +6,7 @@ A statically linked program built for the series 0.11 and copied by hand carries
 
 ## The levels
 
-An ordinary program has the top level 30. A greater level runs first; threads of one level share the CPU, 4 ms at a time.
+An ordinary program has the top level 30. A greater level runs first; threads of one level share the CPU, 4 ms at a time. The slice runs on while a thread waits for the answer of a service on its CPU, and the thread goes on with what is left of it. So a program of many short calls keeps its whole slice, and a thread of the same level that a signal, a timer or a notification wakes gets the CPU after the slices of the threads before it, up to 4 ms and one call each.
 
 | Policy and priority | Kernel level |
 |---|---|

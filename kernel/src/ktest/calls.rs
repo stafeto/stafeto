@@ -5398,14 +5398,15 @@ fn senders_heed_the_mark(
     )
 }
 
-/// A reply puts a round-robin caller at the head of its level, ahead of a
-/// thread that was ready there: by the scheduler of this CPU, and by the
-/// command of another one, whose flag cmd::REPLIED says so. The caller
-/// stands as a thread of CPU 1 while its wake is posted, and its command is
-/// served by the queue of this CPU.
+/// A reply puts a round-robin caller of this CPU at the head of its level,
+/// ahead of a thread that was ready there; one of another CPU goes to the
+/// tail by its command. The caller stands as a thread of CPU 1 while its
+/// wake is posted, and its command is served by the queue of this CPU. A
+/// round in which the host stood still for most of a quantum says nothing
+/// and is run again.
 pub fn a_reply_puts_the_caller_at_the_head_of_its_level(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 30;
-    for command in [false, true] {
+    let round = |command: bool| {
         let c = Caller::new()?;
         let mut threads = [None; 3];
         let result = (|| {
@@ -5415,9 +5416,10 @@ pub fn a_reply_puts_the_caller_at_the_head_of_its_level(_: &Boot) -> Result<(), 
                 *slot = Some(t);
                 sched::start(t).map_err(|_| "a thread did not start")?;
             }
-            let [Some(caller), Some(first), Some(_)] = threads else {
+            let [Some(caller), Some(first), Some(last)] = threads else {
                 return Err("three threads");
             };
+            let began = timer::now();
             pick(caller)?;
             // SAFETY: the scheduler's threads are alive; the caller runs.
             sched::locked(|k| unsafe { k.s.block(timer::now()) });
@@ -5437,20 +5439,35 @@ pub fn a_reply_puts_the_caller_at_the_head_of_its_level(_: &Boot) -> Result<(), 
                 drain_queue();
                 take_command_sgi()?;
             }
+            if timer::now() - began > timer::clock().ns_to_ticks(abi::RR_QUANTUM_NS / 2) {
+                return Ok(false);
+            }
             check(
-                sched::locked(|k| k.s.ready().first(LEVEL)) == Some(caller),
+                sched::locked(|k| k.s.ready().first(LEVEL))
+                    == Some(if command { last } else { caller }),
                 if command {
-                    "a reply of another CPU did not put the caller at the head"
+                    "a reply of another CPU did not put the caller at the tail"
                 } else {
                     "a reply did not put the caller at the head"
                 },
-            )
+            )?;
+            Ok(true)
         })();
         for t in threads.into_iter().flatten() {
             end_sender(t);
         }
         c.release();
-        result?;
+        result
+    };
+    for command in [false, true] {
+        let mut told = false;
+        for _ in 0..5 {
+            told = round(command)?;
+            if told {
+                break;
+            }
+        }
+        check(told, "the host stood still in every round")?;
     }
     Ok(())
 }

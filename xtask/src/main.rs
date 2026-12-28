@@ -2900,10 +2900,6 @@ enum Variant {
     /// (`cargo xtask lent-breaks`, and `budget-breaks`).
     LentLevelTest,
     LentNoticeTest,
-    /// A reply to a thread of another CPU whose command loses its flag
-    /// (`break-reply-flag`): the kernel test of the reply's place fails
-    /// (`cargo xtask lent-breaks`, and `budget-breaks`).
-    ReplyFlagTest,
     /// The last copy of a session that wakes a receiver with a budget in the
     /// section that lets it go (`break-gone-at-once`): the kernel test of the
     /// CLIENT_GONE that waits fails (`cargo xtask lent-breaks`, and
@@ -2968,7 +2964,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 250] = [
+    const ALL: [Variant; 249] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3197,7 +3193,6 @@ impl Variant {
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
         Variant::LentNoticeTest,
-        Variant::ReplyFlagTest,
         Variant::GoneAtOnceTest,
         Variant::CloseTransitWeightTest,
         Variant::ThreadsBudgetWeightTest,
@@ -3429,7 +3424,6 @@ impl Variant {
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
-            Variant::ReplyFlagTest => Some("ktest,break-reply-flag"),
             Variant::GoneAtOnceTest => Some("ktest,break-gone-at-once"),
             Variant::CloseTransitWeightTest => Some("icount,break-close-transit-weight"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
@@ -3674,7 +3668,6 @@ impl Variant {
             Variant::LogPostBreak => "stafeto-log-post-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
-            Variant::ReplyFlagTest => "stafeto-ktest-reply-flag",
             Variant::GoneAtOnceTest => "stafeto-ktest-gone-at-once",
             Variant::CloseTransitWeightTest => "stafeto-ktest-close-transit-weight",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
@@ -11970,8 +11963,8 @@ const THREADS_ROWS: [(&str, u64); 3] = [
     ("threads_event", 3_170),
 ];
 /// The two queues of commands (#936, step 2) took S5 from 3,038 to 3,050 on the development machine,
-/// 2 more than their decision allowed, accepted once in review: ci measures about 6 more, so about 7
-/// are left. The next growth of this path gives instructions back.
+/// 2 more than their decision allowed, accepted once in review; the head of the level for a reply (#1746) adds @N@. ci measures about 6
+/// more, so @L@ are left. The next growth of this path gives instructions back.
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
 /// thread on another CPU, with the target waiting in WFI and with a lower thread on its CPU, in

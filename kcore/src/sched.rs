@@ -30,7 +30,7 @@
 //! | preempted by a higher level | head of its level | keeps the rest; none left counts as the end |
 //! | its quantum ended (the timer's interrupt only) | tail of its level | new |
 //! | `yield` | tail of its level | new |
-//! | a reply to its own call, round robin, before the end of the quantum it called in | head of its level | keeps what is left of it |
+//! | a reply to its own call, round robin, before the end of the quantum it called in, no FIFO thread at the head | head of its level | keeps what is left of it |
 //! | became ready otherwise (`thread_start`, the end of a wait) | tail of its level | new |
 //! | effective priority raised (base or boost) | tail of the new level | new; a running thread keeps its rest |
 //! | priority unchanged | stays | kept; new when FIFO becomes round robin |
@@ -548,7 +548,11 @@ impl<T> Node<T> {
         if self.stamp & RUNNING != 0 {
             0
         } else {
-            self.stamp & !ENDS
+            // A quantum left over has no tag, and its low bits count.
+            match self.stamp & ENDS {
+                0 => self.stamp,
+                _ => self.stamp & !(ENDS | CALLED_LEVEL),
+            }
         }
     }
 }
@@ -1221,7 +1225,7 @@ impl<T: Schedulable> Scheduler<T> {
             let n = node(next);
             n.state = State::Running;
             self.slice_end = if n.stamp & ENDS != 0 {
-                n.stamp & !ENDS
+                n.stamp & !(ENDS | CALLED_LEVEL)
             } else {
                 now.saturating_add(n.stamp)
             };
@@ -1629,7 +1633,8 @@ impl<T: Schedulable> Scheduler<T> {
     /// thread whose quantum is not over at `now`, and whose level is the one
     /// it called with, goes to the head of its level with what is left, so
     /// that a chain of calls costs one quantum against the threads of its
-    /// level. Else as `wake`: the tail and a new quantum.
+    /// level. Else as `wake`: the tail and a new quantum. So too when a FIFO
+    /// thread heads the level: one that was preempted goes on before any other.
     ///
     /// # Safety
     /// As for `wake`.
@@ -1650,17 +1655,24 @@ impl<T: Schedulable> Scheduler<T> {
             let n = node(t);
             // The word of a waiting thread is 0 or `called`: one comparison
             // says both that it has an end of a quantum and that the end is
-            // ahead. The level in it is the one the thread began to wait at.
+            // ahead: the end is a multiple of 64, so it is above `now` when the
+            // word is above `now` with its low bits set. The level in it is the
+            // one the thread began to wait at.
             let ahead = if cfg!(feature = "break-reply-own-time") {
                 word & !(ENDS | CALLED_LEVEL) > 0
             } else {
-                word > now | ENDS
+                word > now | ENDS | CALLED_LEVEL
             };
             let keeps = !cfg!(feature = "break-reply-tail")
                 && ahead
                 && n.policy == Policy::RoundRobin
                 && (cfg!(feature = "break-reply-stale-level")
-                    || u64::from(n.link.level) == word & CALLED_LEVEL);
+                    || u64::from(n.link.level) == word & CALLED_LEVEL)
+                && (cfg!(feature = "break-reply-over-fifo")
+                    || self
+                        .ready
+                        .first(n.link.level)
+                        .is_none_or(|head| node(head).policy == Policy::RoundRobin));
             if !keeps {
                 self.ready.push_tail(t);
                 return;
@@ -3283,9 +3295,9 @@ mod tests {
     }
 
     /// The end `end` of a quantum as a thread of level 30 keeps it over a
-    /// call: rounded to 64 ticks, with the level (`called`).
+    /// call: rounded down to 64 ticks (`called`).
     fn kept(end: u64) -> u64 {
-        (end & !63) + 30
+        end & !63
     }
 
     #[test]
@@ -3343,6 +3355,29 @@ mod tests {
         w.started('m', 30, RR);
         assert_eq!(w.tick(Q + MS), 'm');
         assert_eq!(w.level(30), "c");
+        assert_eq!(node(c).slice_left(), Q);
+    }
+
+    /// A FIFO thread that a higher level preempted heads its level and goes on
+    /// first; the round-robin caller takes the tail.
+    #[test]
+    fn a_reply_puts_no_caller_before_a_preempted_fifo_thread() {
+        let mut w = World::new();
+        let server = w.started('s', 40, FIFO);
+        assert_eq!(w.pick(0), 's');
+        w.block();
+        let c = w.started('c', 30, RR);
+        w.started('m', 30, FIFO);
+        assert_eq!(w.pick(0), 'c');
+        w.block();
+        assert_eq!(w.pick(0), 'm');
+        w.now = MS;
+        w.wake(server);
+        assert_eq!(w.pick(MS), 's');
+        // SAFETY: the caller waits, in no queue.
+        unsafe { w.s.wake_replied(c, MS) };
+        w.block();
+        assert_eq!(w.pick(MS), 'm', "the caller overtook the FIFO thread");
         assert_eq!(node(c).slice_left(), Q);
     }
 
@@ -3487,6 +3522,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// As above with calls that overlap: the service waits for a device, the
+    /// other threads run meanwhile, and the reply comes at a random time, so
+    /// several callers hold the ends of their quanta at once.
+    #[test]
+    fn overlapping_calls_keep_the_round_of_quanta() {
+        let us = MS / 1000;
+        let mut seeds = Rng(0x1746_0002_1746_0002);
+        let mut together = 0;
+        for _ in 0..200 {
+            let mut rng = Rng(seeds.below(u64::MAX) | 1);
+            let mut w = World::new();
+            let server = w.started('s', 40, FIFO);
+            assert_eq!(w.pick(0), 's');
+            w.block();
+            let n = 2 + rng.below(4) as usize;
+            let names = ['a', 'b', 'c', 'd', 'e'];
+            let threads: Vec<_> = (0..n).map(|i| w.started(names[i], 30, RR)).collect();
+            // One loop at least, so that the CPU is never idle.
+            let caller: Vec<bool> = (0..n).map(|i| i > 0 && rng.below(4) > 0).collect();
+            let device = 1 + rng.below(3 * Q);
+            let work = 1 + rng.below(20) * us;
+            let mut now = 0;
+            // The time a thread became ready, None while it waits or runs.
+            let mut since: Vec<Option<u64>> = vec![Some(0); n];
+            let mut left: Vec<u64> = (0..n).map(|_| 1 + rng.below(50 * us)).collect();
+            let mut replies: Vec<(u64, usize)> = Vec::new();
+            let mut served = 0;
+            let mut who = w.pick(0);
+            // Each other thread has one quantum, and one call may go on past its end; the work of
+            // the service for calls that came meanwhile stretches what a preempted thread keeps.
+            let bound = (n as u64 - 1) * (Q + 2 * work);
+            let mut stretch = vec![0u64; n];
+            while now < 60 * Q {
+                let i = names.iter().position(|&c| c == who).expect("one runs");
+                if let Some(at) = since[i].take() {
+                    assert!(
+                        now - at <= bound + (served - stretch[i]),
+                        "{who} waited {} ticks, bound {bound}",
+                        now - at
+                    );
+                }
+                let end = w.s.deadline(None).expect("a quantum");
+                let due = replies.iter().map(|r| r.0).min().unwrap_or(u64::MAX);
+                let mut step = end.min(due).saturating_sub(now);
+                if caller[i] {
+                    step = step.min(left[i]);
+                    left[i] -= step;
+                }
+                now += step;
+                w.now = now;
+                if caller[i] && left[i] == 0 {
+                    w.block();
+                    left[i] = 1 + rng.below(50 * us);
+                    replies.push((now + rng.below(device), i));
+                    together += usize::from(replies.len() > 1);
+                    who = w.pick(now);
+                } else if due <= now {
+                    let at = replies.iter().position(|r| r.0 == due).expect("a reply");
+                    let (_, j) = replies.swap_remove(at);
+                    w.wake(server);
+                    assert_eq!(w.pick(now), 's');
+                    now += work;
+                    served += work;
+                    // SAFETY: the caller waits, in no queue.
+                    unsafe { w.s.wake_replied(threads[j], now) };
+                    since[j] = Some(now);
+                    stretch[j] = served;
+                    since[i] = Some(now);
+                    stretch[i] = served;
+                    w.now = now;
+                    w.block();
+                    who = w.pick(now);
+                } else {
+                    since[i] = Some(now);
+                    stretch[i] = served;
+                    who = w.tick(now);
+                }
+            }
+        }
+        assert!(together > 1000, "calls overlapped {together} times");
     }
 
     /// A world drawn from `seed` where the fast path of `send` applies

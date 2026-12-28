@@ -1081,6 +1081,11 @@ fn host_breaks_kcore() -> Result<(), String> {
             "sched::tests::only_a_reply_keeps_the_quantum",
             "assertion `left == right` failed",
         ),
+        (
+            "break-reply-over-fifo",
+            "sched::tests::a_reply_puts_no_caller_before_a_preempted_fifo_thread",
+            "the caller overtook the FIFO thread",
+        ),
     ])
 }
 
@@ -1286,11 +1291,6 @@ pub fn lent_breaks() -> Result<(), String> {
             Variant::LentNoticeTest,
             "a_notification_tells_its_level",
             "a wait channel that lends a level",
-        ),
-        (
-            Variant::ReplyFlagTest,
-            "a_reply_puts_the_caller_at_the_head_of_its_level",
-            "a command of a reply that loses its flag",
         ),
         (
             Variant::GoneAtOnceTest,

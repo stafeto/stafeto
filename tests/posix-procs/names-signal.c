@@ -81,7 +81,6 @@ struct sg_sender {
     pthread_t target;
     long delay_us;
     int abort;
-    int started;
 };
 
 static void *sg_send(void *argument) {
@@ -92,7 +91,6 @@ static void *sg_send(void *argument) {
             sched_yield();
         }
     }
-    __atomic_store_n(&sender->started, 1, __ATOMIC_RELEASE);
     struct timespec delay = {sender->delay_us / 1000000, (sender->delay_us % 1000000) * 1000};
     nanosleep(&delay, NULL);
     pthread_kill(sender->target, SIGALRM);
@@ -118,12 +116,21 @@ static long sg_now_us(void) {
     return now.tv_sec * 1000000L + now.tv_nsec / 1000;
 }
 
-/* One rename with a sender that signals after `delay_us` (from the queued call on, or of the slice
- * this thread has). Returns the result
+static timer_t sg_timer;
+
+static int sg_alarm(long delay_us) {
+    struct itimerspec at = {{0, 0}, {delay_us / 1000000, (delay_us % 1000000) * 1000}};
+    return timer_settime(sg_timer, 0, &at, NULL);
+}
+
+/* One rename with a signal after `delay_us`: of a timer, whose signal the process service sends from
+ * above this thread, or for a queued request of a sender that waits for it. (A thread of
+ * this level would get the CPU at the end of this one's slice, since the reply to a call leaves the
+ * caller its slice, and a rename may fit in that.) Returns the result
  * of the rename, or 0 with *left set when the handler left the operation.
  * The sender is joined before the return. */
 static int sg_try(long delay_us, int *left, int from_new) {
-    struct sg_sender sender = {pthread_self(), sg_queued ? delay_us : 100, 0, 0};
+    struct sg_sender sender = {pthread_self(), delay_us, 0};
     __atomic_store_n(&sg_entered, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&sg_pause_bad, 0, __ATOMIC_RELEASE);
     pthread_t thread;
@@ -132,7 +139,8 @@ static int sg_try(long delay_us, int *left, int from_new) {
     pthread_attr_setstacksize(&attr, 20480);
     int result = -2;
     *left = 0;
-    if (pthread_create(&thread, &attr, sg_send, &sender) != 0) return -3;
+    if (sg_queued && pthread_create(&thread, &attr, sg_send, &sender) != 0) return -3;
+    if (!sg_queued && sg_alarm(delay_us) != 0) return -3;
     if (sg_queued == 1 && files_names_pause() != 0) {
         __atomic_store_n(&sender.abort, 1, __ATOMIC_RELEASE);
         pthread_join(thread, NULL);
@@ -140,15 +148,6 @@ static int sg_try(long delay_us, int *left, int from_new) {
         return -4;
     }
     if (sg_queued == 2) files_names_step_pause(1);
-    if (!sg_queued) {
-        /* The sender is of this thread's level. The reply to a call leaves the caller its slice of
-         * 4 ms, so on one CPU the signal comes at the end of the slice: it begins here, once the
-         * sender sleeps, and `delay_us` of it go before the rename. */
-        while (!__atomic_load_n(&sender.started, __ATOMIC_ACQUIRE)) sched_yield();
-        long begin = sg_now_us();
-        while (sg_now_us() - begin < delay_us) {
-        }
-    }
     if (sigsetjmp(sg_jump, 1) == 0) {
         sg_in_rename = 1;
         __atomic_store_n(&sg_entered, 1, __ATOMIC_RELEASE);
@@ -167,7 +166,8 @@ static int sg_try(long delay_us, int *left, int from_new) {
     }
     if (sg_queued == 2 && __atomic_load_n(&sg_entered, __ATOMIC_ACQUIRE) < 2)
         __atomic_store_n(&sender.abort, 1, __ATOMIC_RELEASE);
-    pthread_join(thread, NULL);
+    if (sg_queued) pthread_join(thread, NULL);
+    else if (sg_alarm(0) != 0) return -6;
     if (sg_queued == 2) files_names_step_pause(0);
     pthread_attr_destroy(&attr);
     if (__atomic_load_n(&sg_pause_bad, __ATOMIC_ACQUIRE)) return -5;
@@ -209,6 +209,8 @@ static int names_signals(void) {
     action.sa_handler = sg_handler;
     sigemptyset(&action.sa_mask);
     SG_CHECK(sigaction(SIGALRM, &action, NULL) == 0);
+    struct sigevent event = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGALRM};
+    SG_CHECK(timer_create(CLOCK_MONOTONIC, &event, &sg_timer) == 0);
     SG_CHECK(sg_build() == 0);
     /* How long a rename takes alone: the calls to lstat are left out. */
     long spent = 0;
@@ -325,6 +327,7 @@ static int names_signals(void) {
     sg_leaves = 0;
     for (int i = 0; i < 20; i++) SG_CHECK(sg_plain() == 0);
     SG_CHECK(sg_remove() == 0);
+    SG_CHECK(timer_delete(sg_timer) == 0);
     printf("posix-procs: names signal ok, %d exits by siglongjmp\n", (int)sg_jumps);
     return 0;
 }

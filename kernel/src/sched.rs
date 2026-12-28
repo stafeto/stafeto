@@ -502,8 +502,10 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
 
 /// `wake` by the reply to `t`'s own call: a round-robin thread goes to the
 /// head of its level with the rest of its quantum
-/// (Scheduler::wake_replied), on another CPU by a command with
-/// cmd::REPLIED.
+/// (Scheduler::wake_replied). A thread of another CPU wakes as by any other
+/// command, at the tail with a new quantum: a thread of its level may run
+/// there meanwhile, and the end of the caller's quantum would then pass at the
+/// head of the queue and cost it a second round (stafeto#1746).
 ///
 /// # Safety
 /// As for `Scheduler::wake`.
@@ -513,10 +515,8 @@ pub unsafe fn wake_replied(k: &mut Locked<'_>, t: NonNull<Thread>) {
     if is_local(t) {
         // SAFETY: the caller's promise.
         unsafe { k.s.wake_replied(t, timer::now()) };
-    } else if cfg!(feature = "break-reply-flag") {
-        crate::cmd::post(t, crate::cmd::WAKE);
     } else {
-        crate::cmd::post(t, crate::cmd::WAKE | crate::cmd::REPLIED);
+        crate::cmd::post(t, crate::cmd::WAKE);
     }
 }
 
@@ -801,9 +801,8 @@ pub fn serve_unpark(t: NonNull<Thread>) {
 }
 
 /// WAKE, served by the CPU of the thread, unless it ended since, once the
-/// copy of its message is made (cmd::drain waits for it); `replied` for
-/// cmd::REPLIED beside it.
-pub fn serve_wake(t: NonNull<Thread>, replied: bool) {
+/// copy of its message is made (cmd::drain waits for it).
+pub fn serve_wake(t: NonNull<Thread>) {
     crate::obj::assert_held();
     if !thread::is_held(t) {
         return;
@@ -811,14 +810,7 @@ pub fn serve_wake(t: NonNull<Thread>, replied: bool) {
     crate::stamps::ready(t, abi::WAKE_COMMAND);
     // SAFETY: as above; the section that asked took the thread out of its
     // queue.
-    unsafe {
-        let s = &mut local().sched.lock().s;
-        if replied {
-            s.wake_replied(t, timer::now());
-        } else {
-            s.wake(t, timer::now());
-        }
-    }
+    unsafe { local().sched.lock().s.wake(t, timer::now()) };
 }
 
 /// LEVEL and BOOST, served by the CPU of the thread, under OBJ: the new
