@@ -1934,8 +1934,9 @@ static void overrun_notice(union sigval value) {
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
 }
 /* A notice whose thread is refused leaves its expiries to the next one. The
- * timer fires every 100 ms and the start of the first notice's thread is
- * refused: the first notice that runs counts the refused expiry as overrun. */
+ * timer fires every 5 ms and the start of the first notice's thread is
+ * refused: the next expiry, 5 ms later, takes the refused one along as
+ * overrun. */
 static volatile int after_refusal = -1;
 static timer_t refused_timer;
 static void after_refusal_notice(union sigval value) {
@@ -1944,7 +1945,7 @@ static void after_refusal_notice(union sigval value) {
 }
 static void refused_notice_is_counted(void) {
     struct sigevent event;
-    struct itimerspec every = {{0, 100000000}, {0, 100000000}};
+    struct itimerspec every = {{0, 5000000}, {0, 5000000}};
     memset(&event, 0, sizeof event);
     event.sigev_notify = SIGEV_THREAD;
     event.sigev_notify_function = after_refusal_notice;
@@ -2065,6 +2066,177 @@ static void a_disarmed_timer_gives_no_waiting_notice(void) {
     printf("relibc-threads: a disarmed timer gives no waiting notice ok\n");
 }
 
+/* A periodic timer whose notice thread is refused asks again soon: it does
+ * not wait for its next expiry, here an hour later. */
+static timer_t hourly_timer;
+static volatile int hourly_calls, hourly_overrun;
+static long long hourly_called;
+static void hourly_notice(union sigval value) {
+    (void)value;
+    hourly_called = now_ns();
+    hourly_overrun = timer_getoverrun(hourly_timer);
+    hourly_calls++;
+}
+static void a_refused_hourly_notice_is_given_soon(void) {
+    struct sigevent event;
+    struct itimerspec hourly = {{3600, 0}, {0, 20000000}};
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = hourly_notice;
+    hourly_calls = 0;
+    settled_places();
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &hourly_timer) == 0);
+    /* The timer's own thread exists by now: the next start is the notice's. */
+    relibc_threads_fail_next_start();
+    long long begin = now_ns();
+    CHECK(timer_settime(hourly_timer, 0, &hourly, NULL) == 0);
+    for (int i = 0; i < 6000 && hourly_calls < 1; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    sleep_ms(50);
+    if (hourly_calls != 1) FAIL("a periodic timer whose notice thread was refused called it %d times of 1", hourly_calls);
+    CHECK(hourly_overrun == 0);
+    /* Refused at 20 ms or later and asked again 10 ms after that. */
+    CHECK(hourly_called - begin >= 30000000);
+    CHECK(timer_delete(hourly_timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a refused periodic notice is given soon ok\n");
+}
+
+/* relibc's variant for the probes. stafeto_probe_timer_locked runs `run` while
+ * the calling thread holds the lock of the thread timers, and
+ * stafeto_probe_timer_hold has the next timer_settime or timer_gettime on one
+ * run `run` with that lock free: timer_settime between reading its clock and
+ * its hold, timer_gettime between its hold and reading the clock. */
+void stafeto_probe_timer_locked(void (*run)(void));
+void stafeto_probe_timer_hold(void (*run)(void));
+
+/* A handler that calls a timer function while its thread is inside one: the
+ * signal is delivered when the thread lets go of the timers' lock. */
+static timer_t locked_timer;
+static volatile int locked_handled, locked_early, locked_get, locked_set, locked_done;
+static void locked_handler(int signal) {
+    (void)signal;
+    struct itimerspec at, off;
+    memset(&off, 0, sizeof off);
+    locked_get = timer_gettime(locked_timer, &at);
+    locked_set = timer_settime(locked_timer, 0, &off, NULL);
+    locked_handled++;
+}
+static void raise_under_lock(void) {
+    CHECK(raise(SIGUSR2) == 0);
+    locked_early = locked_handled;
+}
+static void *signals_under_lock(void *arg) {
+    stafeto_probe_timer_locked(raise_under_lock);
+    locked_done = 1;
+    return arg;
+}
+static void a_handler_under_the_timer_lock_returns(void) {
+    struct sigevent event;
+    struct sigaction action, old;
+    pthread_t caller;
+    memset(&event, 0, sizeof event);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = single_notice;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = locked_handler;
+    CHECK(sigaction(SIGUSR2, &action, &old) == 0);
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &locked_timer) == 0);
+    CHECK(pthread_create(&caller, &small, signals_under_lock, NULL) == 0);
+    for (int i = 0; i < 6000 && !locked_done; i++) {
+        stage_round++;
+        sleep_ms(10);
+    }
+    if (!locked_done) FAIL("a handler that calls a timer function while its thread holds the timers' lock did not return");
+    CHECK(pthread_join(caller, NULL) == 0);
+    if (locked_early) FAIL("a signal was delivered inside the timers' lock");
+    CHECK(locked_handled == 1 && locked_get == 0 && locked_set == 0);
+    CHECK(timer_delete(locked_timer) == 0);
+    CHECK(sigaction(SIGUSR2, &old, NULL) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a handler calls timer functions while its thread is in one ok\n");
+}
+
+static void held_caller_notice(union sigval value) { (void)value; }
+static void hold_for_intervals(void) { sleep_ms(250); }
+
+/* A caller held inside a call for longer than the interval of its timer still
+ * reads at most one interval, as the time left and as the old value. */
+static void a_held_caller_reads_at_most_an_interval(void) {
+    struct sigevent event;
+    struct itimerspec every = {{0, 100000000}, {0, 100000000}}, off, at;
+    timer_t timer;
+    memset(&event, 0, sizeof event);
+    memset(&off, 0, sizeof off);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = held_caller_notice;
+    CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+    CHECK(timer_settime(timer, 0, &every, NULL) == 0);
+    stafeto_probe_timer_hold(hold_for_intervals);
+    CHECK(timer_gettime(timer, &at) == 0);
+    long long left = at.it_value.tv_sec * 1000000000LL + at.it_value.tv_nsec;
+    if (left <= 0 || left > 100000000LL)
+        FAIL("a held timer_gettime read %lld ns of an interval of 100 ms", left);
+    stafeto_probe_timer_hold(hold_for_intervals);
+    CHECK(timer_settime(timer, 0, &off, &at) == 0);
+    left = at.it_value.tv_sec * 1000000000LL + at.it_value.tv_nsec;
+    if (left <= 0 || left > 100000000LL)
+        FAIL("a held timer_settime gave back %lld ns of an interval of 100 ms", left);
+    CHECK(timer_delete(timer) == 0);
+    sleep_ms(30);
+    printf("relibc-threads: a held caller reads at most one interval ok\n");
+}
+
+static sem_t timer_inside, timer_go;
+static timer_t held_timer;
+static volatile int held_result, held_errno;
+static void hold_timer_call(void) {
+    CHECK(sem_post(&timer_inside) == 0);
+    while (sem_wait(&timer_go) != 0) CHECK(errno == EINTR);
+}
+static void *calls_settime(void *arg) {
+    struct itimerspec off;
+    memset(&off, 0, sizeof off);
+    held_result = timer_settime(held_timer, 0, &off, NULL);
+    held_errno = errno;
+    return arg;
+}
+
+/* A timer deleted while another thread is in a call on it: the call, and every
+ * call after it, answers EINVAL. */
+static void a_timer_deleted_under_a_call_is_refused(void) {
+    struct sigevent event;
+    struct itimerspec at, off;
+    pthread_t caller;
+    memset(&event, 0, sizeof event);
+    memset(&off, 0, sizeof off);
+    event.sigev_notify = SIGEV_THREAD;
+    event.sigev_notify_function = single_notice;
+    CHECK(sem_init(&timer_inside, 0, 0) == 0);
+    CHECK(sem_init(&timer_go, 0, 0) == 0);
+    /* A timer on processor time: its timer_settime holds the lock twice. */
+    CHECK(timer_create(CLOCK_PROCESS_CPUTIME_ID, &event, &held_timer) == 0);
+    stafeto_probe_timer_hold(hold_timer_call);
+    CHECK(pthread_create(&caller, &small, calls_settime, NULL) == 0);
+    while (sem_wait(&timer_inside) != 0) CHECK(errno == EINTR);
+    CHECK(timer_delete(held_timer) == 0);
+    /* The timer's own thread frees the timer meanwhile. */
+    sleep_ms(50);
+    CHECK(sem_post(&timer_go) == 0);
+    CHECK(pthread_join(caller, NULL) == 0);
+    if (held_result != -1 || held_errno != EINVAL)
+        FAIL("a call on a timer deleted under it returned %d (error %d)", held_result, held_errno);
+    CHECK(timer_delete(held_timer) == -1 && errno == EINVAL);
+    CHECK(timer_gettime(held_timer, &at) == -1 && errno == EINVAL);
+    CHECK(timer_settime(held_timer, 0, &off, NULL) == -1 && errno == EINVAL);
+    CHECK(timer_getoverrun(held_timer) == -1 && errno == EINVAL);
+    CHECK(sem_destroy(&timer_inside) == 0);
+    CHECK(sem_destroy(&timer_go) == 0);
+    printf("relibc-threads: a call on a timer deleted under it is refused ok\n");
+}
+
 static void one_notice_at_a_time(void) {
     struct sigevent event;
     struct itimerspec every = {{0, 1000000}, {0, 1000000}};
@@ -2165,6 +2337,10 @@ static void creation_has_no_inversion(void) {
     a_one_shot_armed_from_its_notice_fires();
     a_refused_one_shot_notice_is_given_later();
     a_disarmed_timer_gives_no_waiting_notice();
+    a_refused_hourly_notice_is_given_soon();
+    a_handler_under_the_timer_lock_returns();
+    a_held_caller_reads_at_most_an_interval();
+    a_timer_deleted_under_a_call_is_refused();
 }
 
 

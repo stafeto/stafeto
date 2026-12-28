@@ -3794,7 +3794,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4833,7 +4833,10 @@ fn main() {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
             Some("breaks") => relibc_threads_lazy_breaks(),
-            Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
+            Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
+            Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section]"
+                .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("sched-recipe") => sched_recipe(),
@@ -14071,6 +14074,40 @@ fn relibc_threads_break_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// The deliberate breaks of relibc (a local clone) under the rows of the thread
+/// timers, each with the line its row then says. `break-timer-gone`: a call
+/// answers for a timer deleted between its two holds of the lock.
+const TIMER_GONE_BREAK: (&str, &str) = (
+    "break-timer-gone",
+    "relibc-threads: a call on a timer deleted under it returned 0",
+);
+/// `break-timer-section`: the lock is taken with no section, so a signal is
+/// delivered inside it.
+const TIMER_SECTION_BREAK: (&str, &str) = (
+    "break-timer-section",
+    "relibc-threads: a handler that calls a timer function while its thread holds the timers' lock did not return",
+);
+
+/// `cargo xtask relibc-threads break-timer-gone` and `break-timer-section`: one
+/// break in a run of xtask, since a run builds the probe once.
+fn relibc_threads_timer_break((feature, said): (&str, &str)) -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err(format!(
+            "relibc-threads {feature} needs STAFETO_RELIBC_LOCAL"
+        ));
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_PROBE_BREAK", feature) };
+    let booted = relibc_threads_boot_on(&qemu::VIRT);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_PROBE_BREAK") };
+    if !booted?.lines.iter().any(|line| line.contains(said)) {
+        return Err(format!("{feature} was not caught"));
+    }
+    println!("relibc-threads {feature}: caught: {said}");
+    Ok(())
+}
+
 /// `cargo xtask relibc-threads breaks`: the rules of the lazy stacks, each with a break of the layer
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
@@ -14200,7 +14237,8 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
     Ok(())
 }
 
-fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
+/// The boot of relibc-threads, to its end.
+fn relibc_threads_boot_on(machine: &qemu::Machine) -> Result<qemu::Outcome, String> {
     relibc()?;
     let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
     let image = build_boot_image(
@@ -14211,14 +14249,34 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     // Stops on any end, so that a failure shows at once.
-    const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
-    let output = run_until(
+    run_until(
         cmd,
         RELIBC_THREADS_TIMEOUT,
         Some("init: relibc-threads ended"),
         &kernel.elf,
-    )?;
+    )
+}
+
+fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
+    const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
+    let output = relibc_threads_boot_on(machine)?;
     qemu::expect_marker(&output, ENDED)?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a refused periodic notice is given soon ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a handler calls timer functions while its thread is in one ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a held caller reads at most one interval ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a call on a timer deleted under it is refused ok",
+    )?;
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
