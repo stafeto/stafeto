@@ -8,6 +8,12 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // compositor
+    (
+        "compositor/break-link-raises",
+        "top_tests::a_link_keeps_the_depth_of_the_window",
+        "the window rose with its new frame",
+    ),
     // console-line
     (
         "console-line/break-line-assembly",

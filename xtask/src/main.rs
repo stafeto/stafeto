@@ -21710,6 +21710,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "compositor/break-compositor-map-on-step",
     "compositor/break-compositor-unmap-early",
     "compositor/break-compositor-status",
+    "compositor/break-link-raises",
     "comp-probe/quick",
     "focus-probe/quick",
     "virtio-input/steps",

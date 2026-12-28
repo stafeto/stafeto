@@ -32,6 +32,8 @@ break-compositor-status = []
 # Deliberate breakage (cargo xtask window-poll breaks): the free buffer of a window gets its bit but
 # its context gets no hint.
 break-wake-no-free = []
+# LINK raises the window with its new frame above the others.
+break-link-raises = []
 # `calibrate`: besides `steps`, the service measures the prices of its operations on
 # shapes of their own before its first request (`px::calibration`, seconds of the
 # CPU at its level: the images that do not read the lines leave it out).
