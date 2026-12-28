@@ -73,6 +73,11 @@ pub static POLLED: AtomicBool = AtomicBool::new(false);
 /// The restarts of the path by the kind of fault (`Fault`), and the STARTTX written again.
 pub static FAULTS: [AtomicU64; Fault::COUNT] = [const { AtomicU64::new(0) }; Fault::COUNT];
 pub static KICKS: AtomicU64 = AtomicU64::new(0);
+/// The first thread's requests to restart the receiving side (`netd::gemwatch::RxWatch`): a
+/// stuck ring, or the seconds of a silence (0 for none). And the restarts for silence made.
+pub static RX_STUCK: AtomicBool = AtomicBool::new(false);
+pub static RX_SILENT: AtomicU64 = AtomicU64::new(0);
+pub static SILENCES: AtomicU64 = AtomicU64::new(0);
 
 fn count(at: usize, n: u64) {
     WAKES[at].fetch_add(n, Ordering::Relaxed);
@@ -199,7 +204,35 @@ impl GemSwitch {
                 self.probe = 2;
                 true
             }
+            2 if rx >= 250 => {
+                rt::println!("net: gem probe: receiving is turned off behind the driver");
+                self.up.stop_receiving(&mut self.regs);
+                self.probe = 3;
+                false
+            }
             _ => false,
+        }
+    }
+
+    /// What the watch of the receiving side asked for.
+    fn requests(&mut self) {
+        if RX_STUCK.swap(false, Ordering::Relaxed) {
+            // One more look: a ring the switch can take from is not stuck.
+            let taken = self.wire.counts();
+            self.step_once();
+            let now = self.wire.counts();
+            if now.rx + now.rx_dropped == taken.rx + taken.rx_dropped {
+                self.recover(Fault::RxStuck);
+            }
+        }
+        let silent = RX_SILENT.swap(0, Ordering::Relaxed);
+        // A silence may be a quiet network: it spends no budget of the faults and ends nothing.
+        // A transmitter that stays busy goes the way of a stopped one.
+        if silent != 0 && !self.recovery.owed() && self.rewrite(Fault::Stalled) {
+            let so_far = SILENCES.fetch_add(1, Ordering::Relaxed) + 1;
+            rt::println!(
+                "net: gem: no frame for {silent} s, the receiver is restarted ({so_far} so far)"
+            );
         }
     }
 
@@ -212,8 +245,20 @@ impl GemSwitch {
         }
     }
 
-    /// Restarts the data path. A busy transmitter leaves the rings as they are, for another try.
+    /// Restarts the data path for `fault` and counts it.
     fn restart_path(&mut self, fault: Fault) -> bool {
+        if !self.rewrite(fault) {
+            return false;
+        }
+        if FAULTS[fault as usize].fetch_add(1, Ordering::Relaxed) == 0 {
+            rt::println!("net: gem: {}, the path is restarted", fault.name());
+        }
+        true
+    }
+
+    /// Writes the data path anew. A busy transmitter leaves the rings as they are, for another
+    /// try on behalf of `fault`.
+    fn rewrite(&mut self, fault: Fault) -> bool {
         if self.up.halt(&mut self.regs).is_err() {
             if self.recovery.busy(fault, now_ns()) == Action::End {
                 end("the transmitter stays busy");
@@ -231,9 +276,6 @@ impl GemSwitch {
         }
         self.recovery.restarted();
         self.stall = TxStall::default();
-        if FAULTS[fault as usize].fetch_add(1, Ordering::Relaxed) == 0 {
-            rt::println!("net: gem: {}, the path is restarted", fault.name());
-        }
         true
     }
 
@@ -490,6 +532,7 @@ extern "C" fn run(_: u64) -> ! {
             }
         };
         let began = now_ns();
+        switch.requests();
         drive(switch, interrupt);
         count(ALL, 1);
         count(BUSY_US, (now_ns() - began) / 1000);

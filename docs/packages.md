@@ -347,11 +347,15 @@ them for the licence notes of the image.
   `cargo xtask nginx-probe` checks the first page after clients close
   before TLS. `STAFETO_TLS_BREAK=paused` keeps the workers stopped
   through that request to check the failure path.
+- OpenSSH 10.6p2 `sftp-server` (`/usr/libexec/sftp-server`, BSD licences and freer ones: the
+  whole `LICENCE` file is the package's licence) is the SFTP server `sftp` and `scp` talk to, an
+  optional network package built by `tools/build-sftp-server.py`: that one program of OpenSSH,
+  configured without OpenSSL and zlib, which the SSH server runs for each transfer.
 - Dropbear 2026.95 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
   `LICENSE` file is the package's licence) is the SSH server, an optional network package built
   by `tools/build-dropbear.py`: the server alone with its bundled LibTomCrypt and LibTomMath,
   no zlib, no PAM, no utmp, wtmp, lastlog or syslog, and the options of
-  `tools/dropbear/localoptions.h`: no re-execution of the server for a connection, no SFTP server,
+  `tools/dropbear/localoptions.h`: no re-execution of the server for a connection, the SFTP server of the package `sftp-server`,
   no agent or X11 forwarding, no password login and no port forwarding of any kind (compiled
   out), and the limits of connections that have not authenticated (4 in all, 2 for an address, 30
   seconds, 3 tries), because each is a forked child and `fork` copies the whole address space.
@@ -366,7 +370,7 @@ them for the licence notes of the image.
   on the console); it refuses an account with an identifier under 1000, a home that is not an absolute path, and a home or
   `.ssh` that is a symbolic link, and writes the key through a temporary file made with `set -C` that has its owner and mode
   before it moves into place. To log in: `ssh -i KEY user@ADDRESS` (on QEMU, `ssh -i KEY -p PORT user@127.0.0.1` through the
-  forward), then `doas -s` for a root shell or `doas COMMAND` for one command. `scp` and `sftp` do not work yet, since the image holds no SFTP server (#1639); `ssh -i KEY user@ADDRESS 'cat > file' < file` copies a file. `doas pkg update` works over SSH: the loader verifies the package session of a set-user-ID program with the root of the package service (below), so a root `pkg` started through `doas` or `su` has a genuine session. A start that offers a channel of the caller's own gets a new session of the service, and the program never sends the forged channel a request. The server is started again a second after it ends, and a line
+  forward), then `doas -s` for a root shell or `doas COMMAND` for one command. `scp -i KEY file user@ADDRESS:` and `sftp -i KEY user@ADDRESS` copy files: the server runs `/usr/libexec/sftp-server` for them. `scp -O`, the protocol `scp` used before OpenSSH 9, asks for an `scp` program on the machine, and the image has none. `doas pkg update` works over SSH: the loader verifies the package session of a set-user-ID program with the root of the package service (below), so a root `pkg` started through `doas` or `su` has a genuine session. A start that offers a channel of the caller's own gets a new session of the service, and the program never sends the forged channel a request. The server is started again a second after it ends, and a line
   it prints is shown once until it changes. The build has no syslog, so the log goes to the
   standard error, and `-E` is not an option of it. `cargo xtask net-ssh` runs it on
   `boot-ssh-probe.img`: logins with a key made by the host's `ssh-keygen`, a refused key, refused
@@ -975,10 +979,16 @@ image. The optional data volume keeps the SSH host key, `/data` and changes to t
 disk), removes Doom, installs it again, and boots the machine anew: the store holds no package
 and no file of Doom is there.
 
+`proto/blk` is version 2: version 2 added ID, the name of the device. A disk service and a client
+of different versions do not talk: the service answers every request BAD_VERSION. `datafs` then
+prints `datafs: no disk: the disk service speaks another version of proto/blk` (a `datafs` of the
+series before prints `the disk service refused the buffer`), and the volume is not there. The
+services and their clients of one image are built from one tree.
+
 ### The store on an NVMe disk
 
 `services/nvme` (the program `nvme-blk`) is the `blk` of an image whose store is an NVMe disk: the
-same protocol as the Virtio driver (`proto/blk` version 1), over the library `lib/nvme`. Init finds
+same protocol as the Virtio driver (`proto/blk` version 2), over the library `lib/nvme`. Init finds
 the controller by its PCI id and its index in the walk of the bus (`At::Bar`, `At::Config`), and
 gives the service BAR 0, the function's page of configuration, the two MSI-X vectors (vector 0 for
 the admin queue, vector 1 for the I/O pair) and two DMA objects: the queues of 32 KiB, uncached,

@@ -24,8 +24,13 @@ break-relocate-readonly = ["dynlink/break-relocate-readonly"]
 break-fdt-value-bounds = ["kboot/break-fdt-value-bounds"]
 break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
 break-gdb-page = ["gdbproto/break-gdb-page"]
+break-sd-window = ["sd-window/break-sd-window"]
+break-sd-card-pointer = ["sdhci/break-trusted-pointer"]
 
 [dependencies]
+gpt = { path = "../lib/gpt" }
+sd-window = { path = "../lib/sd-window" }
+sdhci = { path = "../lib/sdhci" }
 vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 gdbproto = { path = "../lib/gdbproto" }
@@ -214,6 +219,20 @@ bench = false
 [[bin]]
 name = "gdb_session"
 path = "fuzz_targets/gdb_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sd_window"
+path = "fuzz_targets/sd_window.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sd_card"
+path = "fuzz_targets/sd_card.rs"
 test = false
 doc = false
 bench = false

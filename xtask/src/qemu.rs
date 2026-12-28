@@ -5,7 +5,8 @@
 
 use std::io::{Read, Write};
 use std::ops::Range;
-use std::path::Path;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 #[cfg(test)]
@@ -617,6 +618,25 @@ pub fn store(image: &Path, faults: Option<&Path>) -> Vec<String> {
     store_cached(image, faults, "writeback")
 }
 
+/// The SD card of a run: a standard SD host controller at device 3 with a card over `image`,
+/// whose size is a power of two above 2 GiB (below, QEMU's card takes byte addresses).
+pub fn sd_card(image: &Path) -> Vec<String> {
+    [
+        "-drive",
+        &format!(
+            "if=none,id=sd,format=raw,file={},cache=writeback",
+            option_path(image)
+        ),
+        "-device",
+        "sdhci-pci,bus=pcie.0,addr=0x3",
+        "-device",
+        "sd-card,drive=sd",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
 /// The disk of a run whose file is temporary and whose data nobody keeps (the frame image's):
 /// `store` with `cache=unsafe`, so that a FLUSH of the guest never reaches the host's disk and
 /// the host's `fsync` cannot stall QEMU's loop in the middle of a frame.
@@ -891,6 +911,116 @@ enum End {
     Stopped,
 }
 
+/// How long a machine with an SD card says nothing before xtask wakes its QEMU.
+const WAKE_AFTER: Duration = Duration::from_secs(5);
+/// The connects one run gets at most.
+const WAKES: u32 = if cfg!(feature = "break-wake-once") {
+    1
+} else {
+    5
+};
+
+/// The connects of the runs of this process after which a silent guest went on.
+static WOKEN: AtomicU32 = AtomicU32::new(0);
+
+/// How many runs of this process went on only after a connect to QEMU's monitor (`Watch`).
+pub fn woken() -> u32 {
+    WOKEN.load(Ordering::Relaxed)
+}
+
+/// QEMU can miss the wake-up of its main loop: a timer of the guest is armed and QEMU sleeps
+/// past it until a descriptor of its own becomes ready. Seen with the SD card (QEMU 11.1.2):
+/// in traces of two hung runs the guest armed its virtual timer under 2 ms ahead, read the card,
+/// and the interrupt of the timer came 16 s later, at a connect to the monitor. The cause inside
+/// QEMU is our reading of its source and has no proof: the emulation of the card reads its file
+/// synchronously in the thread of a CPU, and the event loop that the read runs takes the wake-up.
+///
+/// So a run on a machine with an SD card, and no other, gets a monitor of its own, and after
+/// `WAKE_AFTER` with no output xtask connects to it, and again after each further `WAKE_AFTER`
+/// of silence, at most `WAKES` times in a run, each told with its number. The connect sends the
+/// guest nothing: QEMU looks at its timers again. A guest that goes on within `WAKE_AFTER` of a
+/// connect is told and counted; a guest that stays silent, as one that lost a timer or an
+/// interrupt, gets no help from any number of connects and fails its run at the run's own limit.
+/// One connect was not enough: a run fell silent a second time after a wake (no trace of it,
+/// #1740).
+///
+/// The UEFI rows write their variables to flash, which QEMU does synchronously too. No hang was
+/// traced there and they are not watched: trace a silent run of theirs first
+/// (`-trace 'arm_gt_*'`, then a connect to the monitor).
+struct Watch {
+    socket: PathBuf,
+    after: Duration,
+    heard: Instant,
+    /// The connect that no output has followed yet, and the connects of the run.
+    connected: Option<Instant>,
+    connects: u32,
+    count: &'static AtomicU32,
+}
+
+impl Watch {
+    fn new(socket: PathBuf, after: Duration, count: &'static AtomicU32) -> Watch {
+        Watch {
+            socket,
+            after,
+            heard: Instant::now(),
+            connected: None,
+            connects: 0,
+            count,
+        }
+    }
+
+    /// Whether the machine of `cmd` has an SD card.
+    fn wanted(cmd: &Command) -> bool {
+        cmd.get_args()
+            .any(|a| a.to_string_lossy().starts_with("sd-card"))
+    }
+
+    /// The time left until the next connect; none once the run had them all.
+    fn due(&self, now: Instant) -> Option<Duration> {
+        (self.connects < WAKES).then(|| {
+            let silent_since = self.connected.unwrap_or(self.heard);
+            (silent_since + self.after).saturating_duration_since(now)
+        })
+    }
+
+    fn connect(&mut self) {
+        self.connected = Some(Instant::now());
+        self.connects += 1;
+        #[cfg(feature = "break-wake-counts-connects")]
+        self.count.fetch_add(1, Ordering::Relaxed);
+        match UnixStream::connect(&self.socket) {
+            Ok(_) => println!(
+                "qemu: no output for {} ms, connect {} of at most {WAKES} to its monitor",
+                self.after.as_millis(),
+                self.connects
+            ),
+            Err(e) => println!("qemu: no connect to the monitor of a silent run: {e}"),
+        }
+    }
+
+    /// Output came.
+    fn hear(&mut self) {
+        self.heard = Instant::now();
+        let Some(connected) = self.connected.take() else {
+            return;
+        };
+        let late = self.heard - connected;
+        if late <= self.after {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            println!(
+                "qemu: the main loop slept past a timer, woken: output {} ms after the connect",
+                late.as_millis()
+            );
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
 /// A running child, QEMU as a rule, whose stdout a thread reads in pieces
 /// of bytes as they come: `expect` waits for a text, a prompt with no
 /// newline among them, and `send` types a line; each line that ends is
@@ -916,6 +1046,8 @@ pub struct Run {
     /// Puts back the lines that another writer cut into (`Rejoin`): `lines` holds the result.
     rejoin: Rejoin,
     echo: Box<dyn FnMut(&str)>,
+    /// The wake of a QEMU with an SD card, on a silent run.
+    watch: Option<Watch>,
     /// The times of a run of QEMU, printed when the run is dropped, however it ends.
     _clock: Option<Clock>,
 }
@@ -1173,6 +1305,23 @@ impl Run {
         input: Input,
         echo: Box<dyn FnMut(&str)>,
     ) -> Result<Run, String> {
+        let qemu = cmd.get_program().to_string_lossy().contains("qemu-system");
+        let watch = (qemu && Watch::wanted(&cmd)).then(|| {
+            let socket =
+                std::env::temp_dir().join(format!("stafeto-wake-{}.mon", crate::unique_id()));
+            cmd.arg("-monitor")
+                .arg(format!("unix:{},server=on,wait=off", socket.display()));
+            Watch::new(socket, WAKE_AFTER, &WOKEN)
+        });
+        Run::spawn(cmd, input, echo, watch)
+    }
+
+    fn spawn(
+        mut cmd: Command,
+        input: Input,
+        echo: Box<dyn FnMut(&str)>,
+        watch: Option<Watch>,
+    ) -> Result<Run, String> {
         let stdin = match input {
             Input::Null => Stdio::null(),
             Input::Pipe => Stdio::piped(),
@@ -1228,6 +1377,7 @@ impl Run {
             line_start: 0,
             rejoin: Rejoin::default(),
             echo,
+            watch,
             _clock: clock,
         })
     }
@@ -1272,17 +1422,27 @@ impl Run {
         // A reader that is slower than the output (a host busy with a flood) finds a piece
         // queued at every wait, and `recv_timeout` gives a queued piece whatever the time left:
         // without this check the deadline would never be seen.
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Wait::Deadline;
-        }
-        match self.pieces.recv_timeout(left) {
-            Ok(piece) => {
-                self.take(&piece);
-                Wait::Came
+        loop {
+            let now = Instant::now();
+            let left = deadline.saturating_duration_since(now);
+            if left.is_zero() {
+                return Wait::Deadline;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => Wait::Deadline,
-            Err(mpsc::RecvTimeoutError::Disconnected) => Wait::Ended,
+            let due = self.watch.as_ref().and_then(|w| w.due(now));
+            match self.pieces.recv_timeout(due.map_or(left, |d| d.min(left))) {
+                Ok(piece) => {
+                    if let Some(watch) = &mut self.watch {
+                        watch.hear();
+                    }
+                    self.take(&piece);
+                    return Wait::Came;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => match &mut self.watch {
+                    Some(watch) if due.is_some_and(|d| d < left) => watch.connect(),
+                    _ => return Wait::Deadline,
+                },
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Wait::Ended,
+            }
         }
     }
 
@@ -1559,7 +1719,7 @@ fn table_volume_warning(lines: &[String]) -> Option<String> {
 /// The first line of a run in which the console's driver says a record of the kernel log came with
 /// no notification (`uart: log wake missed N records`, services/uart), as the message that fails
 /// the run. The word is taken as far as `log wake mis`, since another line may cut the text.
-fn missed_log_wake(lines: &[String]) -> Option<String> {
+pub(crate) fn missed_log_wake(lines: &[String]) -> Option<String> {
     lines
         .iter()
         .find(|l| l.contains("log wake mis"))
@@ -2091,6 +2251,8 @@ pub fn expect_init_exit(o: &Outcome, after: &str, code: u64) -> Result<(), Strin
 /// The line the kernel prints before it powers the machine off at init's
 /// exit with abi::INIT_END_OFF (spec 7.9).
 pub const SYSTEM_OFF_LINE: &str = "stafeto: system off";
+/// In its place from a kernel that resets where another would power off.
+pub const OFF_RESETS_LINE: &str = "stafeto: power off asked, this kernel resets the machine";
 /// The same before PSCI SYSTEM_RESET, at abi::INIT_END_RESET.
 pub const SYSTEM_RESET_LINE: &str = "stafeto: system reset";
 
@@ -4189,5 +4351,94 @@ mod screen_tests {
             gpu_args()[1],
             "virtio-gpu-device,bus=virtio-mmio-bus.23,xres=640,yres=400"
         );
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A monitor that counts its connects, and makes `flag` at the first one.
+    fn monitor(name: &str) -> (PathBuf, PathBuf, Arc<AtomicUsize>) {
+        let at = std::env::temp_dir().join(format!("stafeto-wt-{}-{name}", crate::unique_id()));
+        let (socket, flag) = (at.with_extension("mon"), at.with_extension("flag"));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let connects = Arc::new(AtomicUsize::new(0));
+        let (counted, made) = (Arc::clone(&connects), flag.clone());
+        std::thread::spawn(move || {
+            for _ in listener.incoming() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = std::fs::write(&made, b"");
+            }
+        });
+        (socket, flag, connects)
+    }
+
+    fn watched(script: &str, flag: &Path, socket: PathBuf, count: &'static AtomicU32) -> Run {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script, "sh"]).arg(flag);
+        let watch = Watch::new(socket, Duration::from_millis(300), count);
+        Run::spawn(cmd, Input::Null, Box::new(|_| {}), Some(watch)).unwrap()
+    }
+
+    /// A child that says its second line only after the connect.
+    #[test]
+    fn a_guest_that_goes_on_after_the_connect_is_counted() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let (socket, flag, connects) = monitor("woken");
+        let script = "echo one; while [ ! -e \"$1\" ]; do sleep 0.02; done; echo two";
+        let mut run = watched(script, &flag, socket, &COUNT);
+        run.expect("two", Duration::from_secs(20)).unwrap();
+        run.stop();
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(flag);
+    }
+
+    /// A child that falls silent twice and goes on at each connect.
+    #[test]
+    fn a_guest_that_sleeps_twice_is_woken_twice() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let (socket, flag, connects) = monitor("twice");
+        let wait = "while [ ! -e \"$1\" ]; do sleep 0.02; done; rm \"$1\"";
+        let script = format!("echo one; {wait}; echo two; {wait}; echo three");
+        let mut run = watched(&script, &flag, socket, &COUNT);
+        assert!(
+            run.expect("three", Duration::from_secs(5)).is_ok(),
+            "the second silence got no connect"
+        );
+        run.stop();
+        assert!(connects.load(Ordering::SeqCst) >= 2);
+        assert_eq!(COUNT.load(Ordering::SeqCst), 2);
+        let _ = std::fs::remove_file(flag);
+    }
+
+    /// A child that says nothing after any connect fails the wait, after all the connects of a
+    /// run, and is not counted.
+    #[test]
+    fn a_guest_that_stays_silent_fails() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let (socket, flag, connects) = monitor("silent");
+        let mut run = watched("echo one; exec sleep 30", &flag, socket, &COUNT);
+        assert!(run.expect("two", Duration::from_secs(4)).is_err());
+        run.stop();
+        assert_eq!(connects.load(Ordering::SeqCst) as u32, WAKES);
+        assert_eq!(
+            COUNT.load(Ordering::SeqCst),
+            0,
+            "a silent guest was counted"
+        );
+        let _ = std::fs::remove_file(flag);
+    }
+
+    #[test]
+    fn only_a_machine_with_an_sd_card_is_watched() {
+        let mut cmd = Command::new("qemu-system-aarch64");
+        cmd.args(["-device", "sdhci-pci,bus=pcie.0,addr=0x3"]);
+        assert!(!Watch::wanted(&cmd));
+        cmd.args(sd_card(Path::new("card.img")));
+        assert!(Watch::wanted(&cmd));
     }
 }

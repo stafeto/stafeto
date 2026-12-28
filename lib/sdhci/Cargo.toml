@@ -1,0 +1,77 @@
+[package]
+name = "sdhci"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "A driver of an SD card behind a standard SD host controller as a library: the start of the host and the card, ADMA2, bounds on every wait and the recovery after errors"
+
+# No call of the kernel but the register window: tested on the host against a model of the
+# controller and the card.
+[lib]
+bench = false
+
+[features]
+# The model of the controller and the card for the tests of a service (`sdhci::model`).
+model = []
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks sdhci`): each makes the
+# driver do one wrong thing that a named test of the model catches.
+# A cell is not written back before a write to the card.
+break-no-clean = []
+# A cell is not dropped from the cache after the card filled it.
+break-no-invalidate = []
+# The barrier between the descriptor and the command that reads it is missing.
+break-no-barrier = []
+# No wait ends by the clock.
+break-wait-forever = []
+# The recovery resets the whole controller.
+break-reset-all = []
+# Flush answers without asking the card.
+break-flush-early = []
+# A write is done without the status of the card.
+break-write-unchecked = []
+# A card identified again is taken without comparing it with the first one.
+break-other-card = []
+# A card whose cache is on is taken.
+break-cache-on = []
+# The first flush after a card was identified again answers well.
+break-flush-forgets = []
+# Data CRC errors never lower the clock.
+break-crc-kept-fast = []
+# The tries of one request are not counted.
+break-retry-forever = []
+# A removal the controller saw is forgotten.
+break-removal-ignored = []
+# The recovery does not stop the transfer with CMD12.
+break-no-stop = []
+# The card is started again any number of times.
+break-start-forever = []
+# A pointer of the card's extension page is followed without a bound.
+break-trusted-pointer = []
+# The answer of the card to Auto CMD12 is not looked at.
+break-stop-unchecked = []
+# An error the card tells once is forgotten.
+break-error-forgotten = []
+# The bits the controller keeps above a CID are part of it.
+break-cid-unmasked = []
+# The clock is stopped right after the data of CMD6.
+break-switch-at-once = []
+# A cell is dropped from the cache before the status of the transfer is ordered.
+break-no-read-barrier = []
+# The barrier, and the write back of a cell, only after the command was sent.
+break-late-barrier = []
+break-late-clean = []
+# The recovery resets the command line alone.
+break-no-dat-reset = []
+# A write is answered while the card still programs.
+break-program-unwaited = []
+# The first command goes right after the card's clock is enabled.
+break-clock-at-once = []
+
+[dependencies]
+sd-window = { path = "../sd-window" }
+gpt = { path = "../gpt" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rt = { path = "../rt" }

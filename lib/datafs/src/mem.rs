@@ -41,6 +41,8 @@ pub struct MemDevice {
     /// The flush that fails, counted by `flushes` (one failure: the cache stays as it is, and the
     /// sectors in it are read as written).
     fail_flush_at: Option<u64>,
+    /// A flush that fails also drops the cache, as a disk that lost it does.
+    drops_cache: bool,
     /// Every write call fails while set.
     fail_writes: bool,
 }
@@ -72,6 +74,7 @@ impl MemDevice {
             fail_read_at: None,
             fail_write_at: None,
             fail_flush_at: None,
+            drops_cache: false,
             fail_writes: false,
         }
     }
@@ -102,6 +105,11 @@ impl MemDevice {
     /// The flush call number `n` from now on (0 is the next one) fails with an error, once.
     pub fn fail_flush_after(&mut self, n: Option<u64>) {
         self.fail_flush_at = n.map(|n| self.flush_calls + n);
+    }
+
+    /// Whether a flush that fails loses what the cache holds.
+    pub fn drop_cache_on_failed_flush(&mut self, drop: bool) {
+        self.drops_cache = drop;
     }
 
     pub fn is_dead(&self) -> bool {
@@ -154,6 +162,7 @@ impl MemDevice {
             fail_read_at: None,
             fail_write_at: None,
             fail_flush_at: None,
+            drops_cache: false,
             fail_writes: false,
         }
     }
@@ -227,6 +236,9 @@ impl Device for MemDevice {
         self.flush_calls += 1;
         if self.fail_flush_at == Some(self.flush_calls - 1) {
             self.fail_flush_at = None;
+            if self.drops_cache {
+                self.cache.clear();
+            }
             return Err(DeviceError);
         }
         for (sector, data) in core::mem::take(&mut self.cache) {

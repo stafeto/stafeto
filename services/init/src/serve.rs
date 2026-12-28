@@ -15,7 +15,8 @@
 //! section 3.1): init holds the request and never sends one to a service
 //! (spec 6.7); HEARTBEAT
 //! answers a registered service and moves its watchdog deadline; SHUTDOWN
-//! from the record named `power` (table::POWER_SERVICE) stops the system:
+//! from the record named `power` (table::POWER_SERVICE) or from the process
+//! service (table::PROCESS_SERVICE) stops the system:
 //! init restarts and loads nothing from then on, gives each service of a wave
 //! (init::shutdown) a stop notice through a copy of its registered channel
 //! with the label proto_init::STOP_NOTICE, kills what has not ended at its
@@ -45,11 +46,12 @@ use bootimg::Program;
 use core::fmt;
 use core::mem;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use init::PAGE;
+use init::budgets::Cells;
 use init::feed;
 use init::labels::Labels;
-use init::overrun::Overruns;
+use init::overrun::{Overruns, Rule, SPELL_WINDOWS, What};
 use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
@@ -109,6 +111,9 @@ pub struct Instance {
     thread: Option<Handle<Thread>>,
     /// `thread` is the one a heartbeat named: a thread of netd's besides its first.
     named: bool,
+    /// The CPU of `thread` (`object_info` THREAD_PLACE), read at its first judgement: a thread
+    /// never moves once it started. None until then, and again when a heartbeat names a thread.
+    cpu: Option<u8>,
     label: u64,
     giver: Giver,
     /// Init's own handles to its DMA objects, which go with it, after its
@@ -131,6 +136,7 @@ impl Instance {
         Instance {
             process: spawned.process,
             thread: Some(spawned.thread),
+            cpu: None,
             named: false,
             label: spawned.label,
             giver: spawned.giver,
@@ -198,12 +204,16 @@ impl Drop for Instance {
 /// What each record's process had run at the last nudge, ns. The main thread alone uses it.
 static NUDGED_RAN: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
 
-/// ` name T ms` for each record whose process ran a millisecond or more since the nudge.
-struct RanSince<'a>(&'a Init);
+/// ` name T ms` for each record whose process ran a millisecond or more since the nudge of the
+/// record at the given place, ` unknown` where no snapshot was taken for it.
+struct RanSince<'a>(&'a Init, usize);
 
 impl fmt::Display for RanSince<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let init = self.0;
+        if init.nudged.is_none_or(|(p, _)| p != self.1) {
+            return f.write_str(" unknown");
+        }
         for (place, record) in table::table().iter().enumerate() {
             let now = init.ran_ns(place).unwrap_or(0);
             let ran = now.saturating_sub(NUDGED_RAN[place].load(Ordering::Relaxed)) / MS;
@@ -376,6 +386,18 @@ impl fmt::Display for End {
     }
 }
 
+/// A part of a line that stands only when there is a value for it.
+struct Part(
+    Option<u64>,
+    fn(&mut core::fmt::Formatter<'_>, u64) -> core::fmt::Result,
+);
+
+impl core::fmt::Display for Part {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.map_or(Ok(()), |value| (self.1)(f, value))
+    }
+}
+
 /// Now, in nanoseconds on the one scale of the system (spec 10).
 fn now() -> u64 {
     time::ticks_to_ns(time::now())
@@ -402,81 +424,72 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
     (cpus, up, init_cpu)
 }
 
-/// The time the CPUs of the mask `cpus` have slept in all, in ns, as the kernel counts it (`object_info`
-/// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
-/// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
-/// that is up.
-fn slept_ns(cpus: u64) -> Option<u64> {
-    let (sleep, up, _) = read_cpus();
-    let (mask, _) = table::on_cpus(cpus, abi::first_cpus(up.max(1)));
-    let mut read = false;
-    let mut idle_us = 0u64;
-    for (n, cpu) in sleep[..up].iter().enumerate() {
-        if mask & (1 << n) != 0 {
-            read = true;
-            idle_us = idle_us.saturating_add(cpu.idle_us);
+/// Keeps init on its CPU for `ns`, as slow calls would.
+fn spin_for(ns: u64) {
+    let until = now().saturating_add(ns);
+    while now() < until {
+        core::hint::spin_loop();
+    }
+}
+
+/// Room in a static for what lives as long as init and would crowd `Init`, which lives on the
+/// stack of the main thread (main.rs, the bound of its size). The main thread alone takes it,
+/// once.
+struct Room<T> {
+    value: core::cell::UnsafeCell<T>,
+    taken: core::sync::atomic::AtomicBool,
+}
+
+// SAFETY: `take` hands the value out once, to init's main thread.
+unsafe impl<T: Send> Sync for Room<T> {}
+
+impl<T> Room<T> {
+    const fn new(value: T) -> Room<T> {
+        Room {
+            value: core::cell::UnsafeCell::new(value),
+            taken: core::sync::atomic::AtomicBool::new(false),
         }
     }
-    read.then(|| idle_us.saturating_mul(1000))
+
+    /// The value, for the one `Init`.
+    #[expect(clippy::mut_from_ref, reason = "the flag gives the reference out once")]
+    fn take(&'static self) -> &'static mut T {
+        assert!(
+            !self.taken.swap(true, core::sync::atomic::Ordering::AcqRel),
+            "one init"
+        );
+        // SAFETY: the flag above lets this reference out once, and `Init`, which keeps it,
+        // runs on the main thread alone.
+        unsafe { &mut *self.value.get() }
+    }
 }
 
-/// The room of the counts of the overruns, which live as long as init: the
-/// table of the budgets is 4 KiB, more than the stack of the main thread
-/// can spare in `Init`.
-struct Counts(core::cell::UnsafeCell<Overruns>);
-
-// SAFETY: `counts` hands it out once, to init's main thread.
-unsafe impl Sync for Counts {}
-
-static COUNTS: Counts = Counts(core::cell::UnsafeCell::new(Overruns::new()));
-static COUNTS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// The counts of the overruns, for the one `Init`.
-fn counts() -> &'static mut Overruns {
-    assert!(
-        !COUNTS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
-        "one init"
-    );
-    // SAFETY: the flag above lets this reference out once, and `Init`, which
-    // keeps it, runs on the main thread alone.
-    unsafe { &mut *COUNTS.0.get() }
-}
-
-/// The room of the stamps of the boot timeline, which live as long as init: four of each
-/// record are about 1.2 KiB, which the stack of the main thread cannot spare in `Init`.
-struct Room(core::cell::UnsafeCell<Stamps>);
-
-// SAFETY: `stamps_room` hands it out once, to init's main thread.
-unsafe impl Sync for Room {}
-
-static STAMPS: Room = Room(core::cell::UnsafeCell::new(Stamps::new()));
-static STAMPS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-/// The stamps, for the one `Init`.
-fn stamps_room() -> &'static mut Stamps {
-    assert!(
-        !STAMPS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
-        "one init"
-    );
-    // SAFETY: as for `counts`.
-    unsafe { &mut *STAMPS.0.get() }
-}
+/// The counts of the overruns: the table of the budgets is 4 KiB.
+static COUNTS: Room<Overruns> = Room::new(Overruns::new());
+/// The stamps of the boot timeline: four of each record, about 1.2 KiB.
+static STAMPS: Room<Stamps> = Room::new(Stamps::new());
+/// The program of each record, about 2 KiB.
+static PROGRAMS: Room<[Option<Program<'static>>; MAX_RECORDS]> = Room::new([None; MAX_RECORDS]);
+/// What the last first miss noted (`Init::nudged`), about 600 bytes.
+static NUDGED: Room<Option<(usize, Nudged)>> = Room::new(None);
 
 /// Init as the service of its channel.
 pub struct Init {
     own: Handle<Process>,
+    /// Init's first thread, the one that judges the watchdogs (`watch::Reading::init`).
+    thread: Handle<Thread>,
     /// Init's channel, which the main thread keeps for good: the start
     /// channel of a POSIX process is a copy of it (`offer_one`).
     channel: ManuallyDrop<Handle<Channel>>,
     resource: Handle<Resource>,
     worker: Worker,
     labels: Labels,
-    programs: [Option<Program<'static>>; MAX_RECORDS],
+    programs: &'static [Option<Program<'static>>; MAX_RECORDS],
     entries: [Entry; MAX_RECORDS],
-    /// What the last first miss noted (`Nudged`) and the record it was of: one place for all, as
-    /// the room of init is short, so a silence finds the note of its own record unless another
-    /// record's first miss came between.
-    nudged: Option<(usize, Nudged)>,
+    /// What the last first miss noted (`Nudged`) and the record it was of: one place for all, since a
+    /// snapshot costs time and one suspect at a time is the usual case, so a silence finds the
+    /// note of its own record unless another record's first miss came between.
+    nudged: &'static mut Option<(usize, Nudged)>,
     /// The job the worker does and those that wait.
     jobs: Jobs,
     /// The process service's ADOPT that waits for a POSIX process.
@@ -487,6 +500,9 @@ pub struct Init {
     overruns: &'static mut Overruns,
     /// The status page init writes for `cwrelay`; None if init could not make it.
     status: Option<&'static proto_init::status::Page>,
+    /// The page of the time budgets (`init::budgets`) and its cells.
+    shown: Option<&'static proto_init::status::budgets::Page>,
+    cells: Cells,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
@@ -518,6 +534,8 @@ struct Feed {
     /// The feeds since every service started, which the probe of a hang counts; the probe of
     /// a feed that stops sets it at its last feed.
     ticks_up: u32,
+    /// The watch over the worker's job (init::feed).
+    worker: feed::WorkerWatch,
 }
 
 /// The schedule of the boot data exchange (`init::bootdata`), the label of its timer, the timer
@@ -564,12 +582,29 @@ fn status_page(own: &Handle<Process>) -> Option<&'static proto_init::status::Pag
     Some(page)
 }
 
+/// The page of the time budgets with the cells of the budgets init will make, or none with a line
+/// on the console.
+fn budgets_page(
+    own: &Handle<Process>,
+) -> (Option<&'static proto_init::status::budgets::Page>, Cells) {
+    let page = match crate::worker::budgets_page(own) {
+        Ok(page) => page,
+        Err(e) => {
+            println!("init: no page of the budgets: {e:?}");
+            return (None, Cells::NONE);
+        }
+    };
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    (Some(page), Cells::describe(page, table::table(), up))
+}
+
 impl Init {
     /// Init with its own process, its channel, the system resource, its
     /// worker, the count of labels the worker's own came from, and the
     /// program of each record of the table.
     pub fn new(
         own: Handle<Process>,
+        thread: Handle<Thread>,
         channel: &Handle<Channel>,
         resource: Handle<Resource>,
         worker: Worker,
@@ -577,21 +612,31 @@ impl Init {
         programs: [Option<Program<'static>>; MAX_RECORDS],
     ) -> Init {
         let status = status_page(&own);
+        let kept = PROGRAMS.take();
+        *kept = programs;
+        let (shown, cells) = budgets_page(&own);
         Init {
             status,
+            shown,
+            cells,
             own,
+            thread,
             channel: Handle::borrowed(channel.raw()),
             resource,
             worker,
             labels,
-            programs,
+            programs: kept,
             entries: [Entry::NEW; MAX_RECORDS],
-            nudged: None,
+            nudged: NUDGED.take(),
             jobs: Jobs::new(),
             adoption: None,
             started: 0,
             overruns: {
-                let overruns = counts();
+                let overruns = COUNTS.take();
+                for (place, record) in table::table().iter().enumerate() {
+                    overruns.set_periods(place, record.budgets.iter().map(|b| b.t_ns));
+                }
+                #[cfg(feature = "probe-overrun-lines")]
                 if let Some((place, record)) =
                     table::table().iter().enumerate().find(|(_, r)| r.log)
                 {
@@ -609,7 +654,7 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
-            stamps: stamps_room(),
+            stamps: STAMPS.take(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
             feed: None,
@@ -647,6 +692,7 @@ impl Init {
             timer,
             _view: view,
             ticks_up: 0,
+            worker: feed::WorkerWatch::new(),
         });
         if self.arm_watchdog() == Some(false) {
             println!("init: the kernel armed no watchdog");
@@ -654,7 +700,11 @@ impl Init {
     }
 
     /// Starts the thread of a probe of the feed (crate::feed_probe).
-    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    #[cfg(any(
+        feature = "wdog-load",
+        feature = "break-wdog-feed-thread",
+        feature = "wdog-starve-worker"
+    ))]
     pub fn start_feed_probe(&self) {
         crate::feed_probe::start(&self.own, &self.resource);
     }
@@ -662,7 +712,7 @@ impl Init {
     /// Arms or feeds the watchdog and sets the timer of the next feed. Returns
     /// whether the kernel says it is armed, when the call succeeded.
     fn arm_watchdog(&mut self) -> Option<bool> {
-        let own = self.feed.as_ref()?;
+        self.feed.as_ref()?;
         let armed = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS));
         if let Err(e) = armed {
             println!("init: the watchdog is not fed: {e:?}");
@@ -672,10 +722,42 @@ impl Init {
         if cfg!(feature = "wdog-no-feed") && at < feed::LAST_FEED_AT_NS {
             next = next.min(feed::LAST_FEED_AT_NS);
         }
-        if let Err(e) = sys::timer_set(&own.timer, next) {
+        self.next_feed(next);
+        armed.ok()
+    }
+
+    /// Sets the timer of the next feed.
+    fn next_feed(&self, at: u64) {
+        let Some(own) = self.feed.as_ref() else {
+            return;
+        };
+        if let Err(e) = sys::timer_set(&own.timer, at) {
             println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
         }
-        armed.ok()
+    }
+
+    /// Whether the worker has waited in its job without running for so many feeds that this one
+    /// is withheld (init::feed::WorkerWatch); the first time it is, a line says so.
+    fn worker_stuck(&mut self) -> bool {
+        let look = self.worker.look();
+        let Some(own) = self.feed.as_mut() else {
+            return false;
+        };
+        let feeds = own.worker.look(look.map(|(look, _)| look));
+        if feeds < feed::STUCK_FEEDS || cfg!(feature = "break-wdog-hung-worker") {
+            return false;
+        }
+        if feeds == feed::STUCK_FEEDS
+            && self.stopping.is_none()
+            && let (Some(job), Some((_, state))) = (self.jobs.current(), look)
+        {
+            println!(
+                "init: the worker has not run in its job ({:?} of {}) for {feeds} feeds, {state:?}: the watchdog is not fed",
+                job.work,
+                table::table()[job.record].name
+            );
+        }
+        true
     }
 
     /// The timer of the feed expired.
@@ -708,6 +790,37 @@ impl Init {
                 f.ticks_up = 1;
                 let ms = now() / 1_000_000;
                 println!("init: the probe feeds the watchdog for the last time at {ms} ms");
+            }
+        }
+        // The probes of the worker's watch give it their job once every service started.
+        if cfg!(feature = "wdog-worker-job")
+            && self.feed.as_mut().is_some_and(|f| {
+                f.ticks_up += u32::from(up);
+                f.ticks_up == 3
+            })
+        {
+            println!("init: the probe gives the worker its job");
+            self.push(Job {
+                work: Work::ShowLog,
+                record: 0,
+                ceiling: 0,
+            });
+        }
+        if self.worker_stuck() {
+            // A stop of the system ends the way it was asked: the main loop goes on, so it
+            // feeds, and once the time of the whole stop is over it ends the stop itself.
+            let stop = self
+                .stopping
+                .filter(|_| !cfg!(feature = "break-wdog-stop-withhold"));
+            match stop {
+                None => {
+                    self.next_feed(now() + feed::INTERVAL_NS);
+                    return;
+                }
+                Some(stopping) if shutdown::overall_over(now(), stopping.began) => {
+                    self.stop_without_worker(stopping);
+                }
+                Some(_) => {}
             }
         }
         self.arm_watchdog();
@@ -1000,7 +1113,8 @@ impl Init {
         }
     }
 
-    /// SHUTDOWN from the record named `power` (proto_init): the system stops.
+    /// SHUTDOWN from the record named `power` or from the process service
+    /// (proto_init): the system stops.
     /// BAD_STATE for any other caller, BAD_SIZE for a body out of its layout,
     /// INVALID_ARGS for a `kind` or `flags` off the rules. Init answers at
     /// once and stops its records in waves (`begin_stop`, `advance`); a
@@ -1281,7 +1395,7 @@ impl Init {
         self.nudge(place);
         let at_us = now() / 1000;
         let place_then = self.read_place(place);
-        self.nudged = Some((
+        *self.nudged = Some((
             place,
             Nudged {
                 at_us,
@@ -1343,6 +1457,20 @@ impl Init {
         };
         println!("init: {} {what}", table::table()[place].name);
         self.settle(place, Some(instance), None, Work::Kill);
+    }
+
+    /// The time of the whole stop is over and the worker is stuck in its job: the stop ends
+    /// without it. What it had still to kill runs until the machine goes, as it would at a
+    /// reset.
+    fn stop_without_worker(&self, stopping: Stop) -> ! {
+        if let Some(job) = self.jobs.current() {
+            println!(
+                "init: the worker has not run in its job ({:?} of {}): the stop ends without it",
+                job.work,
+                table::table()[job.record].name
+            );
+        }
+        self.finish(stopping)
     }
 
     /// Every record stopped and the worker is done: init says how long it
@@ -2073,6 +2201,7 @@ impl Init {
         Ok(Instance {
             process: watched,
             thread: None,
+            cpu: None,
             named: false,
             label: ticket,
             giver,
@@ -2128,24 +2257,28 @@ impl Init {
     /// a failure (`failed`) whose line names the level the worker kills its
     /// instance from, above its ceiling and below its clients (init::work).
     /// Its later exit notification is skipped (`ended`).
-    fn silent(&mut self, place: usize, at: u64) {
+    fn silent(&mut self, place: usize, at: u64, reading: Option<watch::Reading>) {
         let record = &table::table()[place];
         let never = record.restart == Restart::Never;
         let response = self.entries[place]
             .watch
             .as_mut()
             .map_or(Response::Kill, |w| w.silence(table::IMAGE, never, at));
+        // The start of the handling that the next window follows: the lines of a first silence
+        // are long and take the port's time, so they are left out of it.
+        let mut start = at;
         match response {
             Response::Kill => {}
-            Response::Hold { first, deadline } => {
+            Response::Hold { first, .. } => {
                 if first {
                     self.describe_silence(place, at);
                     println!(
                         "init: {} is silent and not restarted: kept, its heartbeat is awaited",
                         record.name
                     );
+                    start = now();
                 }
-                self.set_deadline(place, deadline);
+                self.confirm(place, start, reading);
                 return;
             }
             Response::Reset { silent_ns } => {
@@ -2198,7 +2331,7 @@ impl Init {
             } else {
                 "is the service's first"
             },
-            RanSince(self)
+            RanSince(self, place)
         );
         let driver = table::table().iter().position(|r| r.log);
         if let Some(driver) = driver.filter(|&d| d != place) {
@@ -2550,17 +2683,35 @@ impl Init {
                 self.launch(place);
             }
             State::Starting | State::Running => {
+                // The planted slowness of the probe `watch-slow`: a machine where the calls of
+                // one expiry take 80 ms.
+                if cfg!(feature = "table-watch-slow") {
+                    spin_for(80 * MS);
+                }
                 // A CONNECT init holds back pauses the watchdog while the thread that beats
                 // waits for the answer.
                 let paused = entry.watch.as_ref().is_some_and(Watched::paused);
                 let blocked = !paused || self.loop_awaits_reply(place);
-                // The spare time of the record's CPUs: a confirmation period in which others
-                // took them judges no silence (watch::Watched::expired_on).
-                let spare =
-                    watch::spare_ns(slept_ns(table::table()[place].cpus), self.ran_ns(place));
+                // A suspect service is judged by what its beating thread had since the window
+                // began (watch::Reading); a first miss judges nothing and reads after the nudge.
+                let suspect = self.entries[place]
+                    .watch
+                    .as_ref()
+                    .is_some_and(Watched::suspect);
+                let reading = if suspect { self.reading(place) } else { None };
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
-                let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
+                let held_before = watch.as_ref().map_or(0, |w| w.held_by_init_ns());
+                let expired = watch.map(|w| {
+                    let action = w.expired_first_read(now, blocked, reading);
+                    if held_before == 0 && w.held_by_init_ns() > 0 {
+                        println!(
+                            "init: {} is not judged: init itself held its CPU",
+                            table::table()[place].name
+                        );
+                    }
+                    (action, w.busy())
+                });
                 if let Some((_, busy)) = expired
                     && busy > busy_before
                 {
@@ -2570,16 +2721,29 @@ impl Init {
                     );
                 }
                 match expired.map(|(e, _)| e) {
-                    Some((Action::Suspect { deadline }, first)) => {
-                        self.set_deadline(place, deadline);
+                    Some((Action::Suspect { .. }, first)) => {
                         // The first miss: a nudge, so that the line of a silence that follows
-                        // has the answer of the service's heartbeat before it.
-                        if first {
-                            self.nudge_and_note(place);
-                        }
+                        // has the answer of the service's heartbeat before it. The snapshot of
+                        // the machine costs calls for each record, so it is taken for one
+                        // suspect at a time.
+                        let reading = if first {
+                            if self.other_suspect(place) {
+                                // A note of an earlier miss of this record would tell of this one.
+                                if self.nudged.is_some_and(|(p, _)| p == place) {
+                                    *self.nudged = None;
+                                }
+                                self.nudge(place);
+                            } else {
+                                self.nudge_and_note(place);
+                            }
+                            self.reading(place)
+                        } else {
+                            reading
+                        };
+                        self.confirm(place, now, reading);
                     }
-                    Some((Action::Paused { recheck }, _)) => self.set_deadline(place, recheck),
-                    Some((Action::Silent, _)) => self.silent(place, now),
+                    Some((Action::Paused { .. }, _)) => self.confirm(place, now, reading),
+                    Some((Action::Silent, _)) => self.silent(place, now, reading),
                     _ => {}
                 }
             }
@@ -2588,13 +2752,64 @@ impl Init {
     }
 
     /// The time all threads of the instance at `place` have run, in ns (the kernel's sum for the
-    /// process, the threads that ended included); None when it cannot be read. The first thread
-    /// of a service may idle while another one beats (netd's first thread waits for ever), so
-    /// the time of one thread tells nothing of whether the service used the CPUs.
+    /// process, the threads that ended included); None when it cannot be read. The line of a
+    /// silence tells what each service ran since the nudge with it.
     fn ran_ns(&self, place: usize) -> Option<u64> {
         let process = &self.entries[place].held.running()?.process;
         let ran = sys::process_time(process).ok()?;
         Some(time::ticks_to_ns(ran))
+    }
+
+    /// Whether a service besides the one at `place` is suspect and not yet told of: one kept in
+    /// its silence stays suspect for good.
+    fn other_suspect(&self, place: usize) -> bool {
+        let others = self.entries.iter().enumerate().filter(|&(p, _)| p != place);
+        others
+            .filter_map(|(_, e)| e.watch.as_ref())
+            .any(|w| w.suspect() && !w.kept_silent())
+    }
+
+    /// What judges the service of `place` (watch::Reading): the CPU of its beating thread, read
+    /// once for the instance, the sleep of that CPU, the run time of the thread, and init's own
+    /// where it stands on the same CPU. None when init holds no thread of it or a call failed.
+    fn reading(&mut self, place: usize) -> Option<watch::Reading> {
+        let instance = self.entries[place].held.running_mut()?;
+        let thread = instance.thread.as_ref()?;
+        let cpu = match instance.cpu {
+            Some(cpu) => u64::from(cpu),
+            None => {
+                let cpu = sys::thread_place(thread, &self.resource).ok()?.cpu;
+                instance.cpu = u8::try_from(cpu).ok();
+                cpu
+            }
+        };
+        let ran = sys::thread_ran(thread).ok().map(time::ticks_to_ns);
+        let here = sys::cpu_info(cpu).ok()?;
+        let init = if here.current == cpu {
+            time::ticks_to_ns(sys::thread_ran(&self.thread).ok()?)
+        } else {
+            0
+        };
+        // The mask and the count of the CPUs serve the planted `break-watch-mask-spare` alone.
+        let up = usize::try_from(here.cpus).unwrap_or(1).max(1);
+        let (mask, _) = table::on_cpus(table::table()[place].cpus, abi::first_cpus(up));
+        let slept = |n: usize| {
+            let info = sys::cpu_info(n as u64).ok()?;
+            Some(time::ticks_to_ns(info.idle))
+        };
+        watch::Reading::of(cpu as usize, mask, slept, ran, init)
+    }
+
+    /// Arms the window that follows the handling of the expiry of `place` which began at
+    /// `start`, from the end of that handling (watch::Watched::confirm_from).
+    fn confirm(&mut self, place: usize, start: u64, reading: Option<watch::Reading>) {
+        let watched = self.entries.iter().filter(|e| e.watch.is_some()).count();
+        let end = now();
+        let Some(watch) = self.entries[place].watch.as_mut() else {
+            return;
+        };
+        let deadline = watch.confirm_from(end, end.saturating_sub(start), watched, reading);
+        self.set_deadline(place, deadline);
     }
 
     /// Whether the first thread of the instance at `place` waits for a reply: the state
@@ -2636,12 +2851,19 @@ impl Init {
     }
 
     /// The notification of an overrun of a budget of the table (init::overrun):
-    /// counts it, and writes the journal's line when one is due, with the
-    /// record, the budget, the notifications' overruns since the last line and the total.
-    /// The work is a lookup and two additions, whatever the count is.
+    /// counts it, and writes the lines of the journal that are due.
+    /// The work is a lookup and a few additions, whatever the count is.
     fn overran(&mut self, n: Notice) {
-        if let Some(line) = self.overruns.note(n.label, n.count, now()) {
+        for line in self
+            .overruns
+            .note(n.label, n.count, now())
+            .into_iter()
+            .flatten()
+        {
             Self::write_line(line);
+        }
+        if let Some((place, index)) = init::overrun::decode(n.label) {
+            self.show(place, index);
         }
         if let (Some(page), Some((place, _))) = (self.status, init::overrun::decode(n.label))
             && let Some(record) = table::table().get(place)
@@ -2653,35 +2875,71 @@ impl Init {
         }
     }
 
-    /// The tail of the overruns of the budgets of the record at `place`
-    /// that no line told, once the window of the last line has passed
-    /// (`Overruns::flush`), at its heartbeat: one look at each of its budgets.
+    /// The lines that are due with no notification (`Overruns::flush`), at
+    /// the heartbeat of the record at `place`: under the rule of the probes
+    /// the tail of that record's budgets; under the rule of long spells, once
+    /// in each window, what the closed windows bring for any budget.
     fn flush_overruns(&mut self, place: usize) {
         let now = now();
-        for index in 0..table::table()[place].budgets.len() {
-            if let Some(line) = self.overruns.flush(place, index, now) {
-                Self::write_line(line);
+        if init::overrun::RULE == Rule::Windows {
+            self.flush_record(place, now);
+        } else if self.overruns.turned(now) {
+            for place in 0..table::table().len() {
+                self.flush_record(place, now);
             }
         }
     }
 
+    fn flush_record(&mut self, place: usize, now: u64) {
+        for index in 0..table::table()[place].budgets.len() {
+            for line in self.overruns.flush(place, index, now).into_iter().flatten() {
+                Self::write_line(line);
+            }
+            self.show(place, index);
+        }
+    }
+
+    /// The figures of budget `index` of the record at `place` on the page of the time budgets.
+    fn show(&self, place: usize, index: usize) {
+        let (Some(page), Some(cell)) = (self.shown, self.cells.of(place, index)) else {
+            return;
+        };
+        if !cfg!(feature = "break-budgets-silent") {
+            let total = self.overruns.total(place, index);
+            page.set(cell, total, self.overruns.spell_on(place, index));
+        }
+    }
+
     /// The line of the journal for `line`. The notifications give a lower
-    /// bound of the overruns ("at least"); the kernel's own count of the
-    /// latest budget of the record follows when init can read it.
+    /// bound of the overruns ("at least"); under the rule of the probes the
+    /// kernel's own count of the latest budget of the record follows when
+    /// init can read it. The forms are read by xtask (`init_lines`).
     fn write_line(line: init::overrun::Line) {
         let record = table::table().get(line.place);
         let budget = record.and_then(|r| r.budgets.get(line.index));
         let (Some(record), Some(budget)) = (record, budget) else {
             return;
         };
-        match crate::worker::kernel_overruns(line.place, line.index) {
-            Some(kernel) => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all, kernel counts {}",
-                record.name, budget.name, line.since, line.total, kernel
+        let (name, budget, total) = (record.name, budget.name, line.total);
+        match line.what {
+            What::Window { since } => {
+                // The kernel's own count, when init can read it.
+                let kernel = crate::worker::kernel_overruns(line.place, line.index);
+                println!(
+                    "init: {name} budget {budget}: at least {since} overruns, at least {total} in all{}",
+                    Part(kernel, |f, k| write!(f, ", kernel counts {k}")),
+                );
+            }
+            What::Began { overruns, untold } => println!(
+                "init: {name} budget {budget}: overrunning for {} s, at least {overruns} overruns in that time, {total} in all{}",
+                SPELL_WINDOWS * (init::overrun::WINDOW_NS / 1_000_000_000),
+                Part((untold > 0).then_some(untold), |f, k| write!(
+                    f,
+                    ", {k} earlier spells not reported"
+                )),
             ),
-            None => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all",
-                record.name, budget.name, line.since, line.total
+            What::Ended { seconds } => println!(
+                "init: {name} budget {budget}: overrun ended after {seconds} s, at least {total} in all"
             ),
         }
     }
@@ -3101,8 +3359,16 @@ impl Init {
         if let (Some(beats), Some(instance)) = (beats, entry.held.running_mut()) {
             instance.thread = Some(beats);
             instance.named = true;
+            instance.cpu = None;
         }
         let at = now();
+        #[cfg(feature = "break-beat-spin")]
+        {
+            let until = now() + 500_000;
+            while now() < until {
+                core::hint::spin_loop();
+            }
+        }
         #[cfg(feature = "break-heartbeat-refuse")]
         if at > 40 * 1_000_000_000 {
             // The planted fault: init answers every heartbeat with a refusal from now on.
@@ -3380,7 +3646,13 @@ impl Service<1> for Init {
             Some(Method::Start) => self.start_data(place, r),
             Some(Method::Register) => self.register(place, r),
             Some(Method::Connect) => self.connect(place, r),
-            Some(Method::Heartbeat) => self.heartbeat(place, r),
+            Some(Method::Heartbeat) => {
+                let answer = self.heartbeat(place, r);
+                if cfg!(feature = "table-watch-slow") {
+                    self.stall_once();
+                }
+                answer
+            }
             Some(Method::List) => self.list(r),
             Some(Method::Stats) => self.stats(r),
             Some(Method::Adopt) => self.adopt(place, r),
@@ -3466,5 +3738,25 @@ impl Service<1> for Init {
             _ => {}
         }
         self.advance();
+    }
+}
+
+impl Init {
+    /// The one stall of the probe `watch-slow`: once every watched service has registered, init
+    /// keeps its CPU for 1.3 s, past the deadline of each, as a slow host can.
+    fn stall_once(&mut self) {
+        static STALLED: AtomicBool = AtomicBool::new(false);
+        let registered = self
+            .entries
+            .iter()
+            .take(table::table().len())
+            .all(|e| e.watch.as_ref().is_none_or(|w| w.marks().0.is_some()));
+        if self.started == table::table().len()
+            && registered
+            && !STALLED.swap(true, Ordering::Relaxed)
+        {
+            println!("init: the probe holds the loop for 1300 ms");
+            spin_for(1300 * MS);
+        }
     }
 }

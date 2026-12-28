@@ -19,6 +19,7 @@ use core::sync::atomic::AtomicBool;
 #[cfg(feature = "steps")]
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+use datafs::follow::{self, Connect, End, Fault, Identity, Link};
 use datafs::gpt::Found;
 use datafs::server::Server;
 use datafs::stop::Drain;
@@ -317,6 +318,14 @@ pub fn begin(thread: &Handle<rt::handle::Thread>) -> Result<(), abi::Error> {
 /// How long the thread waits for the disk service to answer one request it took: a read or a write
 /// of 16 KiB or a flush takes milliseconds; ten seconds is a service that is gone.
 const DISK_WAIT_NS: u64 = 10_000_000_000;
+/// How often the wait asks again. A service that ended sends no notification, and its session
+/// tells only a request that is sent.
+const DISK_ASK_NS: u64 = 50_000_000;
+/// The pause before the next try of a connection to a disk service that is starting again.
+const DISK_PAUSE_NS: u64 = 20_000_000;
+/// The cell of the buffer the looks at a new instance read into. The requests of the volume use
+/// cell 0, whose bytes a WRITE that is sent again still needs.
+const LOOK_CELL: u32 = 1;
 
 /// The point the build for the crash tests stops at, 0 for none: the host writes the number after
 /// the mark in the boot image of each run, so that the runs share one build.
@@ -382,9 +391,34 @@ pub struct Disk {
     session: core::mem::ManuallyDrop<Handle<Channel>>,
     own: Handle<Channel>,
     timer: Handle<rt::handle::Timer>,
-    /// The disk service did not answer in time: a request may still be with it and its cell will be
-    /// written whenever it answers, so no request goes to it any more.
+    /// No request goes to the disk service any more: it did not answer in time (a request may still
+    /// be with it, and its cell will be written whenever it answers), or it ended and was not
+    /// followed (`follow`).
     dead: AtomicBool,
+    /// The memory object of the shared buffer, for the BUFFER of a new instance.
+    buffer: Handle<Memory>,
+    /// What the disk showed when the volume was opened.
+    known: Option<Identity>,
+    /// Whether the volume is open (the crash probes count from then), and their sends.
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    known_opened: bool,
+    /// Set at the stop notice: the next request of the disk crashes its service first.
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    stop_crash: bool,
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    probe_sends: [u32; 3],
     notify: Handle<Channel>,
     sectors: u64,
     pub flush: bool,
@@ -394,6 +428,64 @@ pub struct Disk {
     /// conversion job: each commit of littlefs is some writes and a flush.
     pub writes: u64,
     pub flushes: u64,
+}
+
+/// What a send to an instance that is looked at says: the instance ended, or it refuses.
+fn ended(status: Status) -> Connect {
+    if status == Status::Kernel(abi::Error::PeerClosed) {
+        Connect::Gone
+    } else {
+        Connect::Refused
+    }
+}
+
+impl Link for Disk {
+    fn now_ns(&self) -> u64 {
+        rt::time::ticks_to_ns(rt::time::now())
+    }
+
+    /// CONNECT through init, which makes the call wait while the service starts again and refuses
+    /// one that broke; the old session goes.
+    fn connect(&mut self) -> Result<Identity, Connect> {
+        // The call of the disk before this one has returned: the CONNECT that follows may be held
+        // for init's whole pause and the service's start.
+        PROGRESS.disk_call(self.now_ns());
+        let parent = view::<Channel>(PARENT);
+        let session = rt::service::connect(&parent, "datadisk").map_err(|status| {
+            if status == Status::Kernel(abi::Error::LimitReached) {
+                Connect::Gone
+            } else {
+                Connect::Refused
+            }
+        })?;
+        let old = core::mem::replace(&mut self.session, core::mem::ManuallyDrop::new(session));
+        drop(core::mem::ManuallyDrop::into_inner(old));
+        PROGRESS.disk_call(self.now_ns());
+        self.hand_buffer().map_err(ended)?;
+        let found = self.describe()?;
+        PROGRESS.disk_call(self.now_ns());
+        rt::println!("datafs: connected to the disk service again");
+        Ok(found)
+    }
+
+    fn pause(&mut self) {
+        let until = self.now_ns() + DISK_PAUSE_NS;
+        if sys::timer_set(&self.timer, until).is_err() {
+            return;
+        }
+        while let Ok(got) = sys::receive(&self.own) {
+            if matches!(
+                got,
+                Received::Notification {
+                    source: Source::Timer,
+                    ..
+                }
+            ) && rt::time::reached(until)
+            {
+                break;
+            }
+        }
+    }
 }
 
 enum Got {
@@ -420,15 +512,30 @@ impl Disk {
         }
     }
 
-    fn io(&self, method: Blk, count: u32, sector: u64) -> Result<u64, Status> {
+    fn io(&self, method: Blk, cell: u32, count: u32, sector: u64) -> Result<u64, Status> {
         let mut w = Writer::new();
         method.header().write(&mut w)?;
-        w.u32(0)?;
+        w.u32(cell)?;
         w.u32(count)?;
         w.u64(sector)?;
         match self.call(w.as_bytes(), None)? {
             Got::Wait(key) => Ok(key),
             _ => Err(Status::BadSize),
+        }
+    }
+
+    /// The first FLUSH of this service's connection, before the volume is opened. A disk service
+    /// that was started again may answer it IO, for writes of the client before; this service has
+    /// written nothing yet, so the debt ends here (stafeto#1712). A disk that fails for real says
+    /// so again at the next FLUSH.
+    fn settle_flush(&mut self) {
+        let done = match self.call(&Blk::Flush.header().bytes(), None) {
+            Ok(Got::Wait(key)) => self.finish(key),
+            Ok(_) => Err(Status::BadSize),
+            Err(status) => Err(status),
+        };
+        if done.is_err() {
+            rt::println!("datafs: the disk failed the FLUSH before the volume is opened");
         }
     }
 
@@ -448,17 +555,14 @@ impl Disk {
         let mut notify =
             Some(sys::handle_duplicate(&self.notify, Rights::NOTIFY | Rights::TRANSFER)?.erase());
         let until = rt::time::ticks_to_ns(rt::time::now()) + DISK_WAIT_NS;
-        let mut armed = false;
         let done = (|| loop {
             match self.call(w.as_bytes(), notify.take())? {
                 Got::Ready => return Ok(()),
                 Got::Armed => {}
                 Got::Wait(_) => return Err(Status::BadSize),
             }
-            if !armed {
-                sys::timer_set(&self.timer, until)?;
-                armed = true;
-            }
+            let ask = until.min(rt::time::ticks_to_ns(rt::time::now()) + DISK_ASK_NS);
+            sys::timer_set(&self.timer, ask)?;
             loop {
                 match sys::receive(&self.own)? {
                     Received::Notification {
@@ -476,14 +580,219 @@ impl Disk {
                         rt::println!("datafs: the disk service did not answer in time");
                         return Err(Status::Kernel(abi::Error::WouldBlock));
                     }
+                    Received::Notification {
+                        source: Source::Timer,
+                        ..
+                    } if rt::time::reached(ask) => break,
                     _ => {}
                 }
             }
         })();
-        if armed {
-            let _ = sys::timer_cancel(&self.timer);
-        }
+        let _ = sys::timer_cancel(&self.timer);
         done
+    }
+
+    /// One send of a request and the wait for its answer.
+    fn once(&mut self, method: Blk, cell: u32, count: u32, sector: u64) -> Result<(), Fault> {
+        let done = match method {
+            Blk::Flush => match self.call(&Blk::Flush.header().bytes(), None) {
+                Ok(Got::Wait(key)) => self.finish(key),
+                Ok(_) => Err(Status::BadSize),
+                Err(status) => Err(status),
+            },
+            _ => self
+                .io(method, cell, count, sector)
+                .and_then(|key| self.finish(key)),
+        };
+        done.map_err(|status| self.fault(status))
+    }
+
+    /// What a failed send says about the service.
+    fn fault(&self, status: Status) -> Fault {
+        if status == Status::Kernel(abi::Error::PeerClosed) && !self.dead.load(Acquire) {
+            Fault::Gone
+        } else {
+            Fault::Failed
+        }
+    }
+
+    /// A request of the volume, sent again to a new instance of the disk service when its service
+    /// ended with it (`follow`).
+    fn request(&mut self, method: Blk, count: u32, sector: u64) -> Result<(), DeviceError> {
+        let known = self.known.take();
+        let done = follow::request(self, known.as_ref(), |disk| {
+            #[cfg(any(
+                feature = "probe-disk-crash",
+                feature = "probe-disk-crash-every",
+                feature = "probe-disk-crash-stop"
+            ))]
+            if disk.known_opened {
+                return disk.once_crashed(method, count, sector);
+            }
+            disk.once(method, 0, count, sector)
+        });
+        self.known = known;
+        match done {
+            Ok(()) => Ok(()),
+            Err(End::Failed) => Err(DeviceError),
+            Err(End::Lost(why)) => {
+                if !self.dead.swap(true, Release) {
+                    rt::println!(
+                        "datafs: the disk is lost until the machine starts again: {}",
+                        why.text()
+                    );
+                }
+                Err(DeviceError)
+            }
+        }
+    }
+
+    /// `once`, with the disk service crashed (its method CRASH) before the send or after it at the
+    /// points of the probe: every send with `probe-disk-crash-every`, else one read after it went,
+    /// one write after it went, one flush before and one after.
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    fn once_crashed(&mut self, method: Blk, count: u32, sector: u64) -> Result<(), Fault> {
+        let kind = match method {
+            Blk::Flush => 2,
+            Blk::Write => 1,
+            _ => 0,
+        };
+        self.probe_sends[kind] += 1;
+        let n = self.probe_sends[kind];
+        if cfg!(feature = "probe-disk-crash-stop") {
+            if self.stop_crash {
+                self.stop_crash = false;
+                self.crash_disk_service(kind, n);
+            }
+            return self.once(method, 0, count, sector);
+        }
+        let every = cfg!(feature = "probe-disk-crash-every");
+        let after = !every && matches!((kind, n), (0, 2) | (1, 3) | (2, 4));
+        if every || (kind, n) == (2, 2) {
+            self.crash_disk_service(kind, n);
+        }
+        if !after {
+            return self.once(method, 0, count, sector);
+        }
+        let key = match method {
+            Blk::Flush => match self.call(&Blk::Flush.header().bytes(), None) {
+                Ok(Got::Wait(key)) => Ok(key),
+                Ok(_) => Err(Status::BadSize),
+                Err(status) => Err(status),
+            },
+            _ => self.io(method, 0, count, sector),
+        };
+        let done = key.and_then(|key| {
+            self.crash_disk_service(kind, n);
+            self.finish(key)
+        });
+        done.map_err(|status| self.fault(status))
+    }
+
+    #[cfg(any(
+        feature = "probe-disk-crash",
+        feature = "probe-disk-crash-every",
+        feature = "probe-disk-crash-stop"
+    ))]
+    fn crash_disk_service(&self, kind: usize, n: u32) {
+        rt::println!(
+            "datafs: probe: the disk service is crashed at {} {n}",
+            ["read", "write", "flush"][kind]
+        );
+        // The service faults and answers nothing: the call ends with its session.
+        let _ = sys::send(&self.session, &Blk::Crash.header().bytes());
+    }
+
+    /// BUFFER: the shared buffer, for the instance the session is with.
+    fn hand_buffer(&self) -> Result<(), Status> {
+        let mut buffer = [0; MESSAGE_MAX];
+        let copy = sys::handle_duplicate(
+            &self.buffer,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+        )
+        .map_err(Status::Kernel)?;
+        let mut w = Writer::new();
+        proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w)?;
+        let reply =
+            sys::send_handles(&self.session, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)?;
+        match Status::from_code(proto_wire::Reader::new(reply.bytes(&mut buffer)).u32()?) {
+            Status::Ok => Ok(()),
+            refused => Err(refused),
+        }
+    }
+
+    /// INFO, the name and the table of the instance the session is with.
+    fn describe(&mut self) -> Result<Identity, Connect> {
+        let mut buffer = [0; MESSAGE_MAX];
+        let reply =
+            sys::send(&self.session, &Blk::Info.header().bytes()).map_err(|e| ended(e.into()))?;
+        let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| Connect::Refused)?;
+        let reply =
+            sys::send(&self.session, &Blk::Id.header().bytes()).map_err(|e| ended(e.into()))?;
+        let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
+        let mut name = [0; follow::NAME_BYTES];
+        match r.u32().map(Status::from_code) {
+            Ok(Status::Ok) => {
+                let len = name.len();
+                name.copy_from_slice(r.bytes(len).map_err(ended)?);
+            }
+            // The driver still asks its device: the next try finds the answer.
+            Ok(Status::Unknown(proto_blk::BUSY)) => return Err(Connect::Gone),
+            // A service without ID gives no name.
+            Ok(Status::UnknownMethod) => {}
+            _ => return Err(Connect::Refused),
+        }
+        let mut table = [0; follow::TABLE_BYTES];
+        self.once(Blk::Read, LOOK_CELL, (table.len() / SECTOR) as u32, 1)
+            .map_err(|fault| match fault {
+                Fault::Gone => Connect::Gone,
+                Fault::Failed => Connect::Refused,
+            })?;
+        // SAFETY: cell LOOK_CELL of the mapped buffer; READY: the disk service wrote it, and no
+        // request of it is in flight.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                Self::cell().add((LOOK_CELL * CELL_BYTES) as usize),
+                table.as_mut_ptr(),
+                table.len(),
+            )
+        };
+        Ok(Identity {
+            sectors: info.sectors,
+            block: info.block,
+            flags: info.flags,
+            name,
+            table,
+        })
+    }
+
+    /// Keeps what the disk shows now: the volume is open, and a new instance of the disk service is
+    /// taken for the same disk when it shows this.
+    fn remember(&mut self) {
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
+        {
+            self.known_opened = true;
+        }
+        // A driver that still asks its device for the name answers BUSY: a few tries.
+        for _ in 0..3 {
+            match self.describe() {
+                Ok(found) => {
+                    self.known = Some(found);
+                    return;
+                }
+                Err(Connect::Gone) => self.pause(),
+                Err(Connect::Refused) => break,
+            }
+        }
+        rt::println!("datafs: the disk is not known again after a restart");
     }
 
     fn cell() -> *mut u8 {
@@ -554,10 +863,7 @@ impl Device for Disk {
             let at = sector + (i * CELL_BYTES as usize / SECTOR) as u64;
             #[cfg(feature = "steps")]
             let asked = rt::time::now();
-            let key = self
-                .io(Blk::Read, (chunk.len() / SECTOR) as u32, at)
-                .map_err(|_| DeviceError)?;
-            self.finish(key).map_err(|_| DeviceError)?;
+            self.request(Blk::Read, (chunk.len() / SECTOR) as u32, at)?;
             TALLY.read(chunk.len() as u64);
             #[cfg(feature = "probe-disk-delay")]
             self.delay_until(sent);
@@ -589,8 +895,7 @@ impl Device for Disk {
             if count > 0 {
                 #[cfg(feature = "steps")]
                 let asked = rt::time::now();
-                let key = self.io(Blk::Write, count, at).map_err(|_| DeviceError)?;
-                self.finish(key).map_err(|_| DeviceError)?;
+                self.request(Blk::Write, count, at)?;
                 TALLY.wrote(u64::from(count) * SECTOR as u64);
                 #[cfg(feature = "steps")]
                 WAITED.fetch_add(rt::time::now().saturating_sub(asked), Relaxed);
@@ -615,10 +920,7 @@ impl Device for Disk {
         self.flushes += 1;
         #[cfg(feature = "steps")]
         stretch::end();
-        let done = match self.call(&Blk::Flush.header().bytes(), None) {
-            Ok(Got::Wait(key)) => self.finish(key).map_err(|_| DeviceError),
-            _ => Err(DeviceError),
-        };
+        let done = self.request(Blk::Flush, 0, 0);
         #[cfg(feature = "steps")]
         stretch::resume();
         done
@@ -674,23 +976,6 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
         Access::ReadWrite,
     )
     .map_err(|_| "the buffer is not mapped")?;
-    let copy = sys::handle_duplicate(
-        &object,
-        Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
-    )
-    .map_err(|_| "no copy")?;
-    let mut w = Writer::new();
-    proto_blk::write_buffer(proto_blk::BUFFER_SIZE, &mut w).map_err(|_| "request")?;
-    let reply = sys::send_handles(&session, w.as_bytes(), [copy.erase()]).map_err(|_| "BUFFER")?;
-    let mut buffer = [0; MESSAGE_MAX];
-    if proto_wire::Reader::new(reply.bytes(&mut buffer)).u32() != Ok(0) {
-        return Err("the disk service refused the buffer");
-    }
-    let reply = sys::send(&session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
-    let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
-    if info.block as usize != SECTOR {
-        return Err("the disk has blocks of other than 512 bytes");
-    }
     // A wait channel, whose slots never lend their level to the worker.
     let own = sys::channel_create_wait(level()).map_err(|_| "no channel")?;
     let notify = sys::handle_label(
@@ -704,18 +989,54 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     // wait for a busy real-time thread also while the worker is lent a higher level.
     let timer = sys::timer_create(&own, levels::DATAFS_WORKER.ceiling).map_err(|_| "no timer")?;
     let _ = CELLS;
-    Ok(Disk {
+    let mut disk = Disk {
         session,
         notify,
         own,
         timer,
         dead: AtomicBool::new(false),
-        sectors: info.sectors,
-        flush: info.flush(),
+        buffer: object,
+        known: None,
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
+        known_opened: false,
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
+        stop_crash: false,
+        #[cfg(any(
+            feature = "probe-disk-crash",
+            feature = "probe-disk-crash-every",
+            feature = "probe-disk-crash-stop"
+        ))]
+        probe_sends: [0; 3],
+        sectors: 0,
+        flush: false,
         reads: 0,
         writes: 0,
         flushes: 0,
-    })
+    };
+    disk.hand_buffer().map_err(|status| match status {
+        Status::BadVersion => "the disk service speaks another version of proto/blk",
+        _ => "the disk service refused the buffer",
+    })?;
+    let mut buffer = [0; MESSAGE_MAX];
+    let reply = sys::send(&disk.session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
+    let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
+    if info.block as usize != SECTOR {
+        return Err("the disk has blocks of other than 512 bytes");
+    }
+    disk.sectors = info.sectors;
+    disk.flush = info.flush();
+    if disk.flush && !cfg!(feature = "break-datafs-open-flush") {
+        disk.settle_flush();
+    }
+    Ok(disk)
 }
 
 type Volume = datafs::Fs<'static, datafs::Window<Disk>>;
@@ -772,6 +1093,7 @@ fn open_volume(disk: Disk) -> Option<Volume> {
     let storage = unsafe { &mut *STORAGE.get() };
     match volume::open(disk, storage, seed) {
         Ok((mut fs, did, part)) => {
+            fs.device().device.remember();
             // No count of the blocks in use here: that is a walk of the whole volume, which the
             // worker makes after READY, once its queue has been quiet (`idle_walk`).
             let how = match did {
@@ -1042,7 +1364,29 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
                 job.ticket.store(next_ticket(), Release);
                 stats::job_end();
+                end_raise(wake);
                 continue;
+            }
+            // A growth of a file by a gap runs in steps too (`Server::grow_step`, stafeto#1671):
+            // after each the job goes to the end of the queue.
+            let mut refused = None;
+            if job.kind == REQUEST
+                && !proto_data::is_root(job.owner)
+                && let Some(fs) = volume.as_mut()
+            {
+                let stopping = STOPPING.load(Acquire);
+                match server.grow_step(fs, job.owner, request, i, stopping) {
+                    datafs::server::Growth::More => {
+                        #[cfg(feature = "steps")]
+                        stretch::end();
+                        job.ticket.store(next_ticket(), Release);
+                        stats::job_end();
+                        end_raise(wake);
+                        continue;
+                    }
+                    datafs::server::Growth::Refused(status) => refused = Some(status),
+                    datafs::server::Growth::Run => {}
+                }
             }
             // The handle of a WINDOW the request thread passed on is the worker's from here: it is
             // kept, or it closes at the end of this job.
@@ -1051,6 +1395,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
             match (&mut volume, job.kind) {
+                (Some(_), REQUEST) if refused.is_some() => {
+                    if let Some(status) = refused.take() {
+                        let bytes = proto_wire::reply(status);
+                        job.reply[..bytes.len()].copy_from_slice(&bytes);
+                        job.reply_len = bytes.len();
+                    }
+                }
                 // At the stop a job that would take blocks from an empty window would walk the
                 // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
                 // it gets the status the service gives every request after the notice.
@@ -1234,6 +1585,12 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     job.reply[..bytes.len()].copy_from_slice(&bytes);
                     job.reply_len = bytes.len();
                 }
+            }
+            // An error answered after the growth of the file for this request gives the old size back.
+            if job.kind == REQUEST
+                && let Some(fs) = volume.as_mut()
+            {
+                server.grow_end(fs, job.owner, i, &job.reply[..job.reply_len]);
             }
             // The roots of the sessions this job made or ended, for the request thread's count.
             #[cfg(feature = "read-cost")]
@@ -2099,6 +2456,10 @@ static FIRST_CHANGE_TOLD: core::sync::atomic::AtomicBool =
 /// The stop: closes what is still open, unmounts the volume and makes its writes durable.
 fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
     let Some(fs) = volume.as_mut() else { return };
+    #[cfg(feature = "probe-disk-crash-stop")]
+    {
+        fs.device().device.stop_crash = true;
+    }
     put_volume(server, fs);
 }
 
@@ -2218,6 +2579,7 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         #[cfg(feature = "read-cost")]
         readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
+        server.grows_abort(fs);
         server.tails_finish(fs);
     }
     #[cfg(feature = "read-cost")]

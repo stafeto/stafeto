@@ -409,4 +409,45 @@ pub fn write_all(root: &Path) {
             &place_in_read_only(&seed, lib_len),
         );
     }
+
+    // The window of an SD card: cards of 2^20 sectors (`fuzz_targets/sd_window.rs`).
+    let entry = |index: u8, ours: bool, first: u64, end: u64| {
+        let mut e = vec![index, u8::from(!ours)];
+        e.extend(first.to_le_bytes());
+        e.push(0);
+        e.extend(end.to_le_bytes());
+        e
+    };
+    let table = |damaged: u8, entries: &[Vec<u8>]| [&[2, damaged][..], &entries.concat()].concat();
+    let ours = entry(1, true, 4096, 8191);
+    let other = entry(0, false, 2048, 4095);
+    let sound = table(0, &[other.clone(), ours.clone()]);
+    put(root, "sd_window", "one", &sound);
+    put(root, "sd_window", "backup", &table(1, &[other, ours.clone()]));
+    let second = entry(9, true, 16384, 20479);
+    put(root, "sd_window", "two", &table(0, &[ours.clone(), second]));
+    let shared = entry(2, false, 8191, 9000);
+    put(root, "sd_window", "shared", &table(0, &[ours, shared]));
+    // A byte of the start entries changed after their checksum.
+    let changed = [&sound[..], &[0xFF, 2, 0, 16, 0, 1]].concat();
+    put(root, "sd_window", "changed", &changed);
+    // What a card says of itself (`fuzz_targets/sd_card.rs`): a card of version 2.0 with a page
+    // that names the performance function, and one whose first entry points past the page.
+    let mut card = vec![0u8; 16 + 8 + 64 + 512];
+    card[4..8].copy_from_slice(&(0x1234u32 << 8).to_le_bytes());
+    card[8..12].copy_from_slice(&(9u32 << 8).to_le_bytes());
+    card[12..16].copy_from_slice(&(1u32 << 22).to_le_bytes());
+    card[16..20].copy_from_slice(&[0x02, 0x35, 0x80, 0x43]);
+    card[24 + 13] = 0x03;
+    card[24 + 16] = 0x01;
+    let page = 88;
+    card[page + 4] = 1;
+    card[page + 16] = 2;
+    card[page + 16 + 0x2A] = 1;
+    card[page + 16 + 0x2C..page + 16 + 0x30].copy_from_slice(&(2u32 << 18).to_le_bytes());
+    put(root, "sd_card", "performance", &card);
+    card[page + 4] = 2;
+    card[page + 16] = 1;
+    card[page + 16 + 0x28..page + 16 + 0x2A].copy_from_slice(&0x01F0u16.to_le_bytes());
+    put(root, "sd_card", "chain", &card);
 }

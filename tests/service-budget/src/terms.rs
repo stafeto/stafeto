@@ -1,47 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The arithmetic of the starvation gate, in microseconds, with no dependency: the probe prints
-//! the terms with it and `cargo xtask service-budget` includes this file (`#[path]`) to read the
-//! lines back and to test the numbers on the host.
+//! The arithmetic of the starvation gate, in microseconds, with no dependency: `cargo xtask
+//! service-budget` includes this file (`#[path]`) to judge the lines of the probe and to test
+//! the numbers on the host, and the probe takes its constants from it.
 //!
 //! A window is ten cycles of the victim, from the start of the first to the end of the tenth,
 //! sleeps included. `R` is the time the victim ran in it, `W` the time it was awake and `l` the
-//! length of the window by the clock. The victim lost `L = W - R`, which is `R (1000 - s) / s`
-//! for the share `s = 1000 R / W` per mille. What the budgets of the services explain is
+//! length of the window by the clock. The victim lost `L = W - R`.
+//!
+//! Four budgets are above the victim on its CPU (`BUDGETS`: `ramfs`, `pipe`, `tty` and the stub
+//! of the console driver), and init with no budget. For each budget `j` the victim reads `ran`
+//! and `overruns` just before each awake span and just after it, and init's own run time the
+//! same way (`ran_w`, `k_w`, `init_w`, sums over the awake spans of the window); over the whole
+//! window it has `ran_l` and `k_l`. The gate is three checks (`Account::breaches`):
 //!
 //! ```text
-//! L <= S + E + 20 + I (+ D + E_d)
-//! S = n C + min(C, l - n T) + B   n = l / T rounded down, B one overrun at the edge
-//! E = 2 e (k + 1)                 k the overruns of the budget in the window
-//! I                               the allowance of init for the service
-//! D = n_d C_d + min(C_d, l - n_d T_d) + B   the console driver's budget, for the terminal phase
-//!                                 (`service_us` with the driver's C and T: 150 us of each 10 ms)
-//! E_d = 2 e (k_d + 1)             the events of the driver's budget, k_d its overruns in the window
+//! ran_l_j <= S_j(l)                 S = n C + min(C, l - n T) + OVERRUN_US   n = l / T
+//! -(E_w + 20) <= left <= B_K        left = L - sum ran_w - init_w - E_w - 20
+//!                                   E_w = sum over the active budgets of 2 e_j (k_w_j + 1)
+//! init_w <= INIT_CAP_US
 //! ```
 //!
-//! `S` is the bound of the kernel (the module comment of `kcore/src/budget.rs`) for a thread
-//! that runs at its own level for `C` of each `T`. The bound is taken over the whole window `l`:
-//! a service may take its pieces while the victim sleeps, and a bound over `l` is an upper
-//! bound.
-//!
-//! What the probe measures of the budgets is taken over the awake spans of the victim, the time
-//! the loss `L = W - R` is counted over. For each cycle `c` of the window the victim reads the
-//! counters just before its awake span (`SAMPLE_START[c]`) and just after it (`SAMPLE_END[c]`),
-//! and for `X` in the `ran` and the `overruns` of the service and of the driver
-//!
-//! ```text
-//! X_W = sum over c of (X(SAMPLE_END[c]) - X(SAMPLE_START[c]))      (`awake_sum`)
-//! left = L - serve_ran_W - drv_ran_W - 2 e (k_W + 1) - 20          k_W = serve overruns_W
-//! -e (k_W + 1) <= left                                              (`left_floor_us`)
-//! ```
-//!
-//! The same counters over the length of the window, `serve_ran_l` and `drv_ran_l`, take in the
-//! sleeps of the victim, where a service or the driver may run with the victim losing nothing,
-//! and are printed beside the awake sums for information. A timer event of the budget of the
-//! service that comes while the service or the driver runs is in their `ran` and in `E` both,
-//! which is why `left` may fall to `-e (k_W + 1)`; what is left above zero is the work of init
-//! and the heartbeats (`I`).
+//! A budget is active when it ran or overran in the window. The loose bound of the loss,
+//! `sum [S_j(l) + 2 e_j (k_l_j + 1)] + 20 + INIT_CAP_US`, follows from the checks and is only
+//! printed.
 
 // The probe prints the terms and the gate reads them: each uses only part of this file.
 #![allow(dead_code)]
@@ -49,12 +32,6 @@
 /// The loss of a window, `W - R`.
 pub const fn loss_us(r: u64, w: u64) -> u64 {
     w.saturating_sub(r)
-}
-
-/// The loss from the share `s` (per mille) of a window in which the victim ran `r`:
-/// `r (1000 - s) / s`. The linearised `(1000 - s) * 8` is short of it by the factor `s / 1000`.
-pub fn loss_from_share(r: u64, s: u64) -> u64 {
-    (r * 1000u64.saturating_sub(s)).checked_div(s).unwrap_or(0)
 }
 
 /// The part of the window a budget of `c` of each `t` may take at its own level: `n c +
@@ -75,39 +52,125 @@ pub const fn events_us(e: u64, k: u64) -> u64 {
 /// microseconds).
 pub const ENTRIES_US: u64 = 20;
 
-/// The bound of the loss of the window: `S + E + 20 + I + D + E_d`, where `E_d` is the timer
-/// events of the driver's own budget (`events_us` over its overruns in the window; 0 where the
-/// driver takes no part).
-pub const fn bound_us(
-    service: u64,
-    events: u64,
-    init: u64,
-    driver: u64,
-    driver_events: u64,
-) -> u64 {
-    service + events + ENTRIES_US + init + driver + driver_events
+/// The budgets above the victim on its CPU, in the order of the probe's lines: C and T in
+/// microseconds.
+pub const BUDGETS: [(&str, u64, u64); 4] = [
+    ("ramfs", 250, 5_000),
+    ("pipe", 75, 5_000),
+    ("tty", 75, 5_000),
+    ("uart", 150, 10_000),
+];
+/// The longest stretch of the kernel (`budget-hog`).
+pub const B_K_US: u64 = 150;
+/// The longest step of a service, microseconds: the bound of a notice or a request of the
+/// services (`xtask` holds each step under 18 369 ticks, 294 us at 62.5 MHz).
+pub const STEP_LIMIT_US: u64 = 294;
+/// What one overrun of a budget is: the kernel charges a loan at the end of the request, so a
+/// budget runs over by at most one step of its service before the next replenishment repays it.
+pub const OVERRUN_US: u64 = B_K_US + STEP_LIMIT_US;
+/// What init (level 63, no budget) takes from one window for one service: the answer to its
+/// heartbeat (43 us: in the time stamps of the kernel, `STAMP_RUN` records of a window with a
+/// heartbeat of the RAM service, init ran 2 688 ticks) and up to two notifications of the
+/// overruns of its budget (13 us each: 824 and 766 ticks), 69 us in all.
+pub const INIT_PER_SERVICE_US: u64 = 70;
+/// What init may run in the victim's awake spans of one window: each service of the image that
+/// beats or sends overrun notices (the four of `BUDGETS`) once, their beats of one period
+/// falling together.
+pub const INIT_CAP_US: u64 = INIT_PER_SERVICE_US * BUDGETS.len() as u64;
+
+/// What the probe read of one window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Account {
+    pub loss: u64,
+    pub l: u64,
+    pub ran_w: [u64; 4],
+    pub k_w: [u64; 4],
+    pub ran_l: [u64; 4],
+    pub k_l: [u64; 4],
+    pub init_w: u64,
+}
+
+impl Account {
+    fn active(&self, j: usize) -> bool {
+        self.ran_l[j] != 0 || self.k_l[j] != 0
+    }
+
+    /// The timer events of the active budgets over the awake spans, `e[j]` the cost of one
+    /// event of budget `j`.
+    pub fn events_w(&self, e: [u64; 4]) -> u64 {
+        (0..4)
+            .filter(|&j| self.active(j))
+            .map(|j| events_us(e[j], self.k_w[j]))
+            .sum()
+    }
+
+    /// What is left of the loss when every counted term is taken off.
+    pub fn left(&self, e: [u64; 4]) -> i64 {
+        self.loss as i64
+            - (self.ran_w.iter().sum::<u64>() + self.init_w + self.events_w(e) + ENTRIES_US) as i64
+    }
+
+    /// The lowest `left` the account allows: `2 e (k + 1)` is an upper estimate of the events,
+    /// and the entries are in no counter.
+    pub fn floor(&self, e: [u64; 4]) -> i64 {
+        -((self.events_w(e) + ENTRIES_US) as i64)
+    }
+
+    /// The most budget `j` may take of the window.
+    pub fn share_of(&self, j: usize) -> u64 {
+        let (_, c, t) = BUDGETS[j];
+        service_us(c, t, OVERRUN_US, self.l)
+    }
+
+    /// The loose bound of the loss, which the three checks imply.
+    pub fn loose_bound(&self, e: [u64; 4]) -> u64 {
+        (0..4)
+            .map(|j| self.share_of(j) + events_us(e[j], self.k_l[j]))
+            .sum::<u64>()
+            + ENTRIES_US
+            + INIT_CAP_US
+    }
+
+    /// The checks the window breaks, in words.
+    #[cfg(not(target_os = "none"))]
+    pub fn breaches(&self, e: [u64; 4]) -> Vec<String> {
+        let mut broken = Vec::new();
+        for (j, (name, ..)) in BUDGETS.iter().enumerate() {
+            if self.ran_l[j] > self.share_of(j) {
+                broken.push(format!(
+                    "the budget of {name} ran {} us of the window of {} us, over its {} us",
+                    self.ran_l[j],
+                    self.l,
+                    self.share_of(j)
+                ));
+            }
+        }
+        let left = self.left(e);
+        if left > B_K_US as i64 {
+            broken.push(format!(
+                "{left} us of the loss is explained by no counter, over {B_K_US} us"
+            ));
+        }
+        if left < self.floor(e) {
+            broken.push(format!(
+                "the remainder {left} us is under the floor {} us: the accounting is broken",
+                self.floor(e)
+            ));
+        }
+        if self.init_w > INIT_CAP_US {
+            broken.push(format!(
+                "init ran {} us of the window, over {INIT_CAP_US} us",
+                self.init_w
+            ));
+        }
+        broken
+    }
 }
 
 /// The share, per mille, the victim keeps at least when it loses no more than `bound` in a
 /// window in which it ran `r`: `1000 R / (R + bound)`.
 pub fn share_bound_permille(r: u64, bound: u64) -> u64 {
     (1000 * r).checked_div(r + bound).unwrap_or(1000)
-}
-
-/// What the loss has over the bound: positive when the bound is broken.
-pub const fn over_bound(loss: u64, bound: u64) -> i64 {
-    loss as i64 - bound as i64
-}
-
-/// What is left of the loss when every term the probe measures is taken off (the `X` of the
-/// note): `L - serve_ran - driver_ran - 2 e (overruns + 1) - 20`. The allowance of init and the
-/// heartbeats of the services are not measured and are not in it.
-pub const fn left_us(loss: u64, serve_ran: u64, driver_ran: u64, e: u64, overruns: u64) -> i64 {
-    loss as i64
-        - serve_ran as i64
-        - driver_ran as i64
-        - events_us(e, overruns) as i64
-        - ENTRIES_US as i64
 }
 
 /// The sum over the cycles of a window of what a counter grew by between the two samples of the
@@ -118,12 +181,6 @@ pub fn awake_sum(pairs: impl IntoIterator<Item = (u64, u64)>) -> u64 {
         .into_iter()
         .map(|(start, end)| end.saturating_sub(start))
         .sum()
-}
-
-/// The lowest `left` the account allows, `-e (k_W + 1)`: the timer events that come during the
-/// spans of the service or of the driver are in their `ran` and in `E`.
-pub const fn left_floor_us(e: u64, overruns: u64) -> i64 {
-    -((e * (overruns + 1)) as i64)
 }
 
 /// The terms of the control phase's worst window, where the victim runs against a spinner under
@@ -139,283 +196,129 @@ pub const fn control_left_us(loss: u64, c: u64, t: u64, l: u64, e: u64) -> i64 {
 mod tests {
     use super::*;
 
-    const T: u64 = 5_000;
-    const B: u64 = 150;
-    const E: u64 = 30;
-    const INIT: u64 = 70;
+    const E: [u64; 4] = [30; 4];
+    const L: u64 = 11_000;
+
+    /// A window of 11 ms whose loss the counters explain: the budget of the pipe ran 75 us in
+    /// the awake spans with one overrun, and init 40 us.
+    fn good() -> Account {
+        Account {
+            loss: 75 + 40 + 120 + 20 + 100,
+            l: L,
+            ran_w: [0, 75, 0, 0],
+            k_w: [0, 1, 0, 0],
+            ran_l: [0, 150, 0, 0],
+            k_l: [0, 2, 0, 0],
+            init_w: 40,
+        }
+    }
 
     #[test]
-    fn the_exact_loss_of_run_44132799778() {
-        // ramfs, pipe and tty: shares 886, 951 and 923 per mille over about 8000 us of running.
-        assert_eq!(loss_from_share(8000, 886), 1029);
-        assert_eq!(loss_from_share(8000, 951), 412);
-        assert_eq!(loss_from_share(8000, 923), 667);
-        // The linearised loss of the old gate undercounts them.
-        assert_eq!((1000 - 886) * 8, 912);
-        assert_eq!((1000 - 951) * 8, 392);
-        assert_eq!((1000 - 923) * 8, 616);
-        // W - R gives the same loss.
-        assert_eq!(loss_us(8000, 9029), 1029);
-        assert_eq!(loss_us(9000, 8000), 0);
+    fn a_window_the_counters_explain_breaks_nothing() {
+        assert_eq!(good().left(E), 100);
+        assert!(good().breaches(E).is_empty());
+    }
+
+    #[test]
+    fn each_side_of_each_check_is_caught() {
+        let has = |a: Account, word: &str| {
+            let broken = a.breaches(E);
+            assert!(
+                broken.iter().any(|b| b.contains(word)),
+                "{word}: {broken:?}"
+            );
+        };
+        let good = good();
+        // Check 1: the budget of the pipe over its share of 11 ms (2 * 75 + 75 + 444), and at it.
+        let share = good.share_of(1);
+        assert_eq!(share, 3 * 75 + OVERRUN_US);
+        let mut a = good;
+        a.ran_l[1] = share;
+        assert!(a.breaches(E).is_empty());
+        a.ran_l[1] += 1;
+        has(a, "budget of pipe");
+        // Check 2: a remainder over B_K, and at it.
+        let mut a = good;
+        a.loss += 50;
+        assert_eq!(a.left(E), 150);
+        assert!(a.breaches(E).is_empty());
+        a.loss += 1;
+        has(a, "no counter");
+        // The floor, and under it.
+        let mut a = good;
+        a.loss = (a.loss as i64 - 100 - (a.events_w(E) + ENTRIES_US) as i64) as u64;
+        assert_eq!(a.left(E), a.floor(E));
+        assert!(a.breaches(E).is_empty());
+        a.loss -= 1;
+        has(a, "floor");
+        // Check 3: init over its cap, and at it.
+        let mut a = good;
+        a.init_w = INIT_CAP_US;
+        a.loss += INIT_CAP_US - 40;
+        assert!(a.breaches(E).is_empty());
+        a.init_w += 1;
+        a.loss += 1;
+        has(a, "init ran");
+    }
+
+    #[test]
+    fn an_idle_budget_adds_no_events() {
+        let mut a = good();
+        assert_eq!(a.events_w(E), events_us(30, 1));
+        a.ran_l[3] = 10;
+        assert_eq!(a.events_w(E), events_us(30, 1) + events_us(30, 0));
+    }
+
+    /// The pipe window of ci run 44468779564: loss 650 us, the driver ran 32 us while the victim
+    /// was awake and the pipe service none. 538 us were explained by neither, and with the
+    /// other counters at zero the window fails.
+    #[test]
+    fn the_unexplained_loss_of_run_44468779564_is_caught() {
+        let a = Account {
+            loss: 650,
+            l: 11_054,
+            ran_w: [0, 0, 0, 32],
+            k_w: [0; 4],
+            ran_l: [0, 75, 0, 32],
+            k_l: [0, 1, 0, 0],
+            init_w: 0,
+        };
+        assert_eq!(a.left(E), 650 - 32 - 120 - 20);
+        assert_eq!(a.breaches(E).len(), 1);
+    }
+
+    #[test]
+    fn the_loose_bound_counts_every_budget() {
+        let a = good();
+        let shares: u64 = (0..4).map(|j| a.share_of(j)).sum();
+        assert_eq!(
+            a.loose_bound(E),
+            shares + 3 * events_us(30, 0) + events_us(30, 2) + ENTRIES_US + INIT_CAP_US
+        );
     }
 
     #[test]
     fn the_third_c_is_in_a_window_longer_than_two_periods() {
-        // The windows of the run: 10.83, 10.21 and 10.47 ms, n = 2, the second term saturated.
-        assert_eq!(service_us(250, T, 0, 10_830), 750);
-        assert_eq!(service_us(75, T, 0, 10_210), 225);
-        assert_eq!(service_us(75, T, 0, 10_470), 225);
-        // With the overrun at the edge.
-        assert_eq!(service_us(250, T, B, 10_830), 900);
-        assert_eq!(service_us(75, T, B, 10_210), 375);
-        // A window a little over two periods has only part of the third.
-        assert_eq!(service_us(250, T, 0, 10_100), 750 - 150);
-        assert_eq!(service_us(250, T, 0, 10_000), 500);
-    }
-
-    #[test]
-    fn the_events_count_the_chunks() {
-        assert_eq!(events_us(E, 0), 60);
-        assert_eq!(events_us(E, 2), 180);
-    }
-
-    #[test]
-    fn the_bound_of_the_run_holds_for_ramfs_and_pipe_and_shows_the_driver_of_tty() {
-        // From the note: ramfs 1029 <= 750 + 150 + 180 + 20 + 70 = 1170, pipe 412 <= 645.
-        let ramfs = bound_us(service_us(250, T, B, 10_830), events_us(E, 2), INIT, 0, 0);
-        assert_eq!(ramfs, 1170);
-        assert!(over_bound(1029, ramfs) < 0);
-        let pipe = bound_us(service_us(75, T, B, 10_210), events_us(E, 2), INIT, 0, 0);
-        assert_eq!(pipe, 645);
-        assert!(over_bound(412, pipe) < 0);
-        // tty without the driver's term is over by 22, which is what is left for the driver.
-        let tty = bound_us(service_us(75, T, B, 10_470), events_us(E, 2), INIT, 0, 0);
-        assert_eq!(tty, 645);
-        assert_eq!(over_bound(667, tty), 22);
-        // With a driver term of 22 or more it holds.
-        assert!(over_bound(667, bound_us(375, 180, INIT, 22, 0)) <= 0);
-    }
-
-    #[test]
-    fn the_share_bound_is_the_loss_bound_in_shares() {
-        // 8000 us run and 1170 us of loss allowed: 8000 / 9170 = 872 per mille. The linearised
-        // bound 1000 - 1170 / 8 = 853 is milder by 18 per mille.
-        assert_eq!(share_bound_permille(8000, 1170), 872);
-        assert_eq!(1000 - 1170 / 8, 854);
-        // The victim that kept 886 per mille (ramfs) is above it.
-        assert!(886 >= share_bound_permille(8000, 1170));
-        // 645 us: 8000 / 8645 = 925; the pipe's 951 holds, the tty's 923 does not.
-        assert_eq!(share_bound_permille(8000, 645), 925);
-        let bound = share_bound_permille(8000, 645);
-        assert!(951 >= bound && 923 < bound);
-        assert_eq!(share_bound_permille(0, 0), 1000);
-    }
-
-    #[test]
-    fn what_is_left_takes_off_the_measured_terms_only() {
-        // loss 667, serve ran 225, the driver 150, e 30, 3 overruns: 667 - 225 - 150 - 240 - 20.
-        assert_eq!(left_us(667, 225, 150, E, 3), 32);
-        // More taken off than lost is negative.
-        assert_eq!(left_us(100, 225, 0, E, 0), -205);
+        assert_eq!(service_us(250, 5_000, 0, 10_830), 750);
+        assert_eq!(service_us(75, 5_000, 0, 10_210), 225);
+        assert_eq!(service_us(250, 5_000, 0, 10_100), 750 - 150);
+        assert_eq!(service_us(250, 5_000, 0, 10_000), 500);
     }
 
     #[test]
     fn the_awake_spans_leave_out_the_sleeps() {
-        // Three cycles of a victim: the counter grows 10 in each awake span and 40 in each sleep
-        // between them; the difference over the window takes in the two sleeps.
         let pairs = [(100, 110), (150, 160), (200, 210)];
         assert_eq!(awake_sum(pairs), 30);
-        assert_eq!(210 - 100, 110);
-        // A counter read that went backwards (a reset) counts nothing.
         assert_eq!(awake_sum([(5, 3), (3, 9)]), 6);
         assert_eq!(awake_sum([]), 0);
     }
 
     #[test]
-    fn the_terminal_window_of_run_44389680495_before_and_after_the_awake_sums() {
-        // From the issue: loss 630, serve ran 205, driver ran 538, events 480 (e 40 with 5 overruns
-        // gives it), over the whole window l: left -613 by the old formula.
-        let e = 40;
-        assert_eq!(events_us(e, 5), 480);
-        assert_eq!(left_us(630, 205, 538, e, 5), -613);
-        // The awake sums of the same window are an assumption for the example: the driver ran
-        // 120 us of its 538 while the victim was awake, the service 150 of 205, in 3 overruns.
-        // The remainder is then inside the allowance of the note, and above its floor.
-        let (serve_w, drv_w, k_w) = (150, 120, 3);
-        assert_eq!(
-            left_us(630, serve_w, drv_w, e, k_w),
-            630 - 150 - 120 - 320 - 20
-        );
-        assert_eq!(left_us(630, serve_w, drv_w, e, k_w), 20);
-        assert_eq!(left_floor_us(e, k_w), -160);
-        assert!(left_us(630, serve_w, drv_w, e, k_w) >= left_floor_us(e, k_w));
-        // The old remainder was below the floor of the awake account, which is the double count.
-        assert!(left_us(630, 205, 538, e, 5) < left_floor_us(e, 5));
-        assert_eq!(left_floor_us(e, 5), -240);
-        // The bound is taken over l. The driver's term is the bound of its own budget (150 us of
-        // each 10 ms) and no longer the time it ran: 450 us for this window, under the 538 it
-        // ran in all (its sleeps in the window included).
-        let driver = service_us(150, 10_000, B, 11_008);
-        assert_eq!(driver, 450);
-        let bound = bound_us(
-            service_us(75, T, B, 11_008),
-            events_us(e, 5),
-            INIT,
-            driver,
-            0,
-        );
-        assert_eq!(bound, 375 + 480 + 20 + 70 + 450);
-        assert_eq!(bound, 1_395);
-        // The loss of 630 us over the 8005 us the victim ran is inside it, with the share the
-        // bound promises under what the victim kept (927 per mille).
-        assert!(over_bound(630, bound) < 0);
-        assert_eq!(share_bound_permille(8005, bound), 851);
-        assert!(927 >= share_bound_permille(8005, bound));
-    }
-
-    #[test]
-    fn the_events_of_the_drivers_budget_are_in_the_bound_of_the_terminal() {
-        // The stub of the driver spends about 5 % against its 1.5 %, so its budget runs out in
-        // every period: over the window of 11,008 us it is 2 periods and an edge, say 3 overruns,
-        // each chunk with its two timer events (e 40): 2 * 40 * 4 = 320 us more of bound.
-        let e = 40;
-        assert_eq!(events_us(e, 3), 320);
-        let base = bound_us(service_us(75, T, B, 11_008), events_us(e, 5), INIT, 450, 0);
-        let with = bound_us(
-            service_us(75, T, B, 11_008),
-            events_us(e, 5),
-            INIT,
-            450,
-            events_us(e, 3),
-        );
-        assert_eq!(with - base, 320);
-        // A loss between the two bounds is inside only the second: 1,500 us against 1,395 and 1,715.
-        assert_eq!((base, with), (1_395, 1_715));
-        assert!(over_bound(1_500, base) > 0 && over_bound(1_500, with) < 0);
-        // No overruns still count one chunk: 2 e.
-        assert_eq!(events_us(e, 0), 80);
-    }
-
-    /// The terminal window of run abf7dedc is pinned with the driver's budget of 150 us of each
-    /// 10 ms (D = 450 us for its l of 11,098 us, bound 1,395 us, share 851; with the budget of
-    /// 75 us of each 5 ms it was 375 us, 1,320 us and 858).
-    /// The bound of each phase for the worst windows of two probe runs, pinned: run bd07a002
-    /// (the probe of the awake spans, before the driver's budget) and run abf7dedc (the same
-    /// formula, after it). Each row: R, l, the overruns of the service's budget over l, the
-    /// overruns of the driver's over l, the driver's term, the printed bound and its share, the
-    /// loss. The formula is the same in both runs; what differs is the overruns each window
-    /// happened to count, which E takes from the window itself.
-    #[test]
-    #[allow(clippy::type_complexity)]
-    fn the_bound_of_each_phase_is_pinned_for_two_runs() {
-        const E: u64 = 30;
-        // `k_d` is None before the driver's events were counted (run bd07a002).
-        let bound = |c: u64, l: u64, k: u64, driver: u64, k_d: Option<u64>| {
-            let events_d = k_d.map_or(0, |k_d| events_us(E, k_d));
-            bound_us(
-                service_us(c, T, B, l),
-                events_us(E, k),
-                INIT,
-                driver,
-                events_d,
-            )
-        };
-        // (name, c, R, l, k_l, driver term, k_d, bound, share, loss)
-        let rows: [(&str, u64, u64, u64, u64, u64, Option<u64>, u64, u64, u64); 6] = [
-            (
-                "bd07a002 ramfs",
-                250,
-                8017,
-                11_501,
-                6,
-                0,
-                None,
-                1_410,
-                850,
-                1_192,
-            ),
-            (
-                "bd07a002 pipe",
-                75,
-                8005,
-                10_818,
-                8,
-                0,
-                None,
-                1_005,
-                888,
-                538,
-            ),
-            (
-                "bd07a002 tty",
-                75,
-                8006,
-                11_180,
-                7,
-                531,
-                None,
-                1_476,
-                844,
-                528,
-            ),
-            (
-                "abf7dedc ramfs",
-                250,
-                8004,
-                11_470,
-                8,
-                0,
-                None,
-                1_530,
-                839,
-                1_153,
-            ),
-            ("abf7dedc pipe", 75, 8005, 11_054, 1, 0, None, 585, 931, 650),
-            (
-                "abf7dedc tty",
-                75,
-                8005,
-                11_098,
-                5,
-                450,
-                Some(1),
-                1_395,
-                851,
-                799,
-            ),
-        ];
-        for (name, c, r, l, k, driver, k_d, want, share, loss) in rows {
-            let got = bound(c, l, k, driver, k_d);
-            assert_eq!(got, want, "{name}");
-            assert_eq!(share_bound_permille(r, got), share, "{name}");
-            let _ = loss;
-        }
-        // The arithmetic only: every window of the first run is inside its bound, and so is every
-        // one of the second but the pipe's, which counted one overrun (E 120 us), kept 924 per
-        // mille where the bound promises 931 and lost 650 us, 65 over 585. The bound counts the
-        // budget of the phase's own service; the other budgets and init run above the victim too
-        // (stafeto/stafeto#493), so the gate prints that window and does not fail on it.
-        for (name, _, _, _, _, _, _, want, _, loss) in rows {
-            let over = over_bound(loss, want);
-            assert_eq!(over > 0, name == "abf7dedc pipe", "{name}: {over}");
-        }
-        assert_eq!(over_bound(650, 585), 65);
-        // Counting at least the chunks of the n + 1 periods the window touches (n = 2: 6
-        // events) takes 60 us more and leaves the pipe's window 5 us over.
-        let floor = bound_us(service_us(75, T, B, 11_054), events_us(E, 2), INIT, 0, 0);
-        assert_eq!((floor, over_bound(650, floor)), (645, 5));
-    }
-
-    #[test]
     fn the_control_window_is_judged_by_its_own_terms() {
-        // Worst window of the control phase of the run: 10 ms, C 250, loss 620 from the median
-        // e of 30 ((620 - 500) / 4): the median window is explained, the entries take the 20 us
-        // that lie under it.
         assert_eq!(
-            control_left_us(620, 250, T, 10_000, E),
+            control_left_us(620, 250, 5_000, 10_000, 30),
             620 - 500 - 120 - 20
         );
-        // The worst window of the run (loss 1010, from 899 per mille) is 370 over (390 before the entries).
-        assert_eq!(control_left_us(1010, 250, T, 10_000, E), 1010 - 640);
+        assert_eq!(control_left_us(1010, 250, 5_000, 10_000, 30), 1010 - 640);
     }
 }

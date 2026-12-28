@@ -11,8 +11,10 @@
  * server (it would need /proc/self/exe). */
 #define DROPBEAR_REEXEC 0
 
-/* The image has no sftp-server, no X server and no agent. */
-#define DROPBEAR_SFTPSERVER 0
+/* The SFTP server is a program of its own (packages/sftp-server.toml), at the default path
+ * /usr/libexec/sftp-server; `scp` of OpenSSH 9 and later speaks SFTP too. */
+#define DROPBEAR_SFTPSERVER 1
+/* The image has no X server and no agent. */
 #define DROPBEAR_SVR_AGENTFWD 0
 #define DROPBEAR_CLI_AGENTFWD 0
 #define DROPBEAR_X11FWD 0

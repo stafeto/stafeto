@@ -44,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -1708,6 +1709,118 @@ static int write_first(void) {
         return 20;
     }
     printf("layer-posix: write checks passed\n");
+    return 0;
+}
+
+/* ---- the growth phase (the role "growth"): another program's calls while a file grows by a gap
+ * (stafeto#1671) ---- */
+
+#ifndef GROWTH_BYTES
+#define GROWTH_BYTES (1024UL * 1024UL * 1024UL)
+#endif
+/* A call of another program that waits for the growth takes as long as the growth: each takes
+ * less than this part of it. */
+#define GROWTH_WAIT_PART 8
+
+static long now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* The user that grows the file: it ends 0 when the file has the size and zeros at its end. */
+static int grower(void) {
+    if (setgid(1000) != 0 || setuid(1000) != 0) return 2;
+    int fd = open("/grow/big", O_RDWR | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return 3;
+    long began = now_ms();
+    if (ftruncate(fd, (off_t)GROWTH_BYTES) != 0) {
+        printf("layer-posix: growth: ftruncate failed, errno %d\n", errno);
+        return 4;
+    }
+    printf("layer-posix: growth: ftruncate to %lu bytes took %ld ms\n", GROWTH_BYTES, now_ms() - began);
+    struct stat st;
+    char tail[16], zero[16] = {0};
+    if (fstat(fd, &st) != 0 || st.st_size != (off_t)GROWTH_BYTES) return 5;
+    if (pread(fd, tail, 16, (off_t)GROWTH_BYTES - 16) != 16 || memcmp(tail, zero, 16) != 0) return 6;
+    close(fd);
+    return 0;
+}
+
+/* One small change on the volume behind `path`: a file made, written, read back and removed. */
+static int small_call(const char *path) {
+    char byte = 'x';
+    int fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return -1;
+    int bad = write(fd, &byte, 1) != 1 || pread(fd, &byte, 1, 0) != 1 || byte != 'x';
+    close(fd);
+    return unlink(path) != 0 || bad ? -1 : 0;
+}
+
+static int growth_beside_other_programs(void) {
+    struct rlimit unlimited = {RLIM_INFINITY, RLIM_INFINITY};
+    LP_CHECK(setrlimit(RLIMIT_FSIZE, &unlimited) == 0);
+    LP_CHECK(mkdir("/data/grow", 0777) == 0 && chmod("/data/grow", 0777) == 0);
+    /* The file that grows is one of the layered root: a STAT of it, which the layer service sends
+     * from the one thread that serves every program's, has to answer while it grows. */
+    LP_CHECK(mkdir("/grow", 0777) == 0 && chmod("/grow", 0777) == 0);
+    /* The same calls with nothing growing: the first of them also makes what a first call makes. */
+    long quiet_data = 0, quiet_root = 0;
+    for (int i = 0; i < 20; i++) {
+        long at = now_ms();
+        LP_CHECK(small_call("/data/grow/beside") == 0);
+        long between = now_ms();
+        LP_CHECK(small_call("/etc/growth-beside") == 0);
+        if (i != 0 && between - at > quiet_data) quiet_data = between - at;
+        if (i != 0 && now_ms() - between > quiet_root) quiet_root = now_ms() - between;
+    }
+    printf("layer-posix: growth: with nothing growing, longest call on /data %ld ms, on the layered root %ld ms\n",
+           quiet_data, quiet_root);
+    pid_t pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) _exit(grower());
+    long data = 0, root = 0, stats = 0, rounds = 0;
+    long began = now_ms();
+    int status = 0;
+    for (;;) {
+        struct stat st;
+        long asked = now_ms();
+        if (stat("/grow/big", &st) == 0) {
+            LP_CHECK(st.st_size == 0 || st.st_size == (off_t)GROWTH_BYTES);
+        }
+        long at = now_ms();
+        if (at - asked > stats) stats = at - asked;
+        LP_CHECK(small_call("/data/grow/beside") == 0);
+        long between = now_ms();
+        LP_CHECK(small_call("/etc/growth-beside") == 0);
+        long after = now_ms();
+        if (between - at > data) data = between - at;
+        if (after - between > root) root = after - between;
+        rounds++;
+        pid_t done = waitpid(pid, &status, WNOHANG);
+        LP_CHECK(done >= 0);
+        if (done == pid) break;
+        struct timespec pause = {0, 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    long took = now_ms() - began;
+    printf("layer-posix: growth: %ld rounds in %ld ms, longest call on /data %ld ms, on the layered root %ld ms\n",
+           rounds, took, data, root);
+    LP_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    LP_CHECK(rounds > 1);
+    printf("layer-posix: growth: longest stat of the growing file %ld ms\n", stats);
+    LP_CHECK(data * GROWTH_WAIT_PART < took && root * GROWTH_WAIT_PART < took &&
+             stats * GROWTH_WAIT_PART < took);
+    return 0;
+}
+
+static int growth_first(void) {
+    run_check("another program's calls run while a file grows", growth_beside_other_programs);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: growth checks passed\n");
     return 0;
 }
 
@@ -4635,6 +4748,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "building") == 0) return building_first();
     if (argc > 1 && strcmp(argv[1], "walking") == 0) return walking_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
+    if (argc > 1 && strcmp(argv[1], "growth") == 0) return growth_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
     if (argc > 1 && strcmp(argv[1], "reread") == 0) return reread_first();
     if (argc > 1 && strcmp(argv[1], "copy") == 0) return copy_first();

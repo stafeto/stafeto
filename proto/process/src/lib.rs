@@ -246,8 +246,9 @@ pub mod sporadic;
 /// PIPE, NET and ENTROPY join TERMINAL as the marks of a service that sends
 /// its root with Register. Version 21: the deadline of a timer armed with
 /// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
-/// gone. Version 22: the CPU set of Create is a last word of 64 bits.
-pub const VERSION: u16 = 22;
+/// gone. Version 22: the CPU set of Create is a last word of 64 bits. Version 23:
+/// SystemBudgets (128) reads the time budgets of the services.
+pub const VERSION: u16 = 23;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -657,6 +658,57 @@ pub enum Method {
     /// word and a reserved word that are zero. The number is one of the gaps
     /// below 64. In 0.5.0 the service refuses every operation (`sporadic`).
     Budget = 42,
+    /// The time budgets of the system's services, one a request (`/proc/budgets`, #1723): a body
+    /// of the cursor u32; the reply is the status u32, the cursor to ask next u32 (`LIST_END` for
+    /// no more), and `1` u32 and a `SystemBudget` when the cursor names one, `0` u32 otherwise.
+    /// Any process may ask. INVALID: init made no page of the budgets.
+    SystemBudgets = 128,
+}
+
+/// One time budget as `Method::SystemBudgets` tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemBudget {
+    /// The names of the service and of the budget, zeros after them.
+    pub service: [u8; NAME_LEN],
+    pub budget: [u8; NAME_LEN],
+    pub cpu: u32,
+    pub c_us: u32,
+    pub t_us: u32,
+    pub low: u32,
+    /// The overruns counted since the start of the system and whether a long spell of them is
+    /// going on; None for a budget whose overruns are not counted.
+    pub counted: Option<(u64, bool)>,
+}
+
+impl SystemBudget {
+    pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
+        w.bytes(&self.service)?;
+        w.bytes(&self.budget)?;
+        for word in [self.cpu, self.c_us, self.t_us, self.low] {
+            w.u32(word)?;
+        }
+        let (total, spell) = self.counted.unwrap_or((0, false));
+        w.u32(u32::from(self.counted.is_some()))?;
+        w.u32(u32::from(spell))?;
+        w.u64(total)
+    }
+
+    pub fn read(r: &mut Reader<'_>) -> Result<Self, Status> {
+        let service = r.bytes(NAME_LEN)?.try_into().map_err(|_| Status::BadSize)?;
+        let budget = r.bytes(NAME_LEN)?.try_into().map_err(|_| Status::BadSize)?;
+        let (cpu, c_us, t_us, low) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        let (counted, spell) = (r.u32()? != 0, r.u32()? != 0);
+        let total = r.u64()?;
+        Ok(Self {
+            service,
+            budget,
+            cpu,
+            c_us,
+            t_us,
+            low,
+            counted: counted.then_some((total, spell)),
+        })
+    }
 }
 
 /// The operations of `Method::Account`, the first u32 of its body.
@@ -848,7 +900,7 @@ const _: () = {
 /// takes the first of them and moves the start. The service refuses a number of the block with
 /// UNKNOWN_METHOD, as every number that `METHODS` does not hold. The step log of the service
 /// counts them together (rt::service, `NOTICE`).
-pub const FREE_METHODS: core::ops::Range<u16> = 128..192;
+pub const FREE_METHODS: core::ops::Range<u16> = 129..192;
 const _: () = assert!(FREE_METHODS.end <= PROBE_BASE);
 const _: () = {
     let mut i = 0;
@@ -861,7 +913,7 @@ const _: () = {
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 128,
 ];
 
 /// The mark of a notary session's label: bit 62 with bit 63 clear, which
@@ -1669,6 +1721,18 @@ impl SpawnStart {
     }
 }
 
+/// What a signal from the superuser to PID 1 asks of init, as the `init` of BusyBox takes
+/// them and its applets `halt`, `poweroff` and `reboot` send them: SIGUSR1 and SIGUSR2 stop
+/// the system, SIGTERM restarts it. The value is SHUTDOWN's `kind`
+/// (`proto_init::SHUTDOWN_OFF`, `SHUTDOWN_RESET`); None for any other signal.
+pub const fn stop_of_signal(signal: u8) -> Option<u32> {
+    match signal {
+        SIGUSR1 | SIGUSR2 => Some(0),
+        SIGTERM => Some(1),
+        _ => None,
+    }
+}
+
 /// The name of a record from the path of its program: the last
 /// component, at most `NAME_LEN - 1` bytes, then zeros.
 pub fn name_of(path: &[u8]) -> [u8; NAME_LEN] {
@@ -2006,6 +2070,7 @@ pub const SIGBUS: u8 = 7;
 pub const SIGFPE: u8 = 8;
 pub const SIGKILL: u8 = 9;
 pub const SIGUSR1: u8 = 10;
+pub const SIGUSR2: u8 = 12;
 pub const SIGALRM: u8 = 14;
 pub const SIGSEGV: u8 = 11;
 pub const SIGTERM: u8 = 15;
@@ -2123,6 +2188,17 @@ pub const fn signal_name(n: u8) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn the_three_signals_of_busybox_stop_the_system_and_no_other_does() {
+        for signal in 0..=64 {
+            let expected = match signal {
+                SIGUSR1 | SIGUSR2 => Some(0),
+                SIGTERM => Some(1),
+                _ => None,
+            };
+            assert_eq!(stop_of_signal(signal), expected, "{signal}");
+        }
+    }
+    #[test]
     fn exhausted_generation_never_reopens_an_old_authority() {
         assert_eq!(next_generation(0, false), 1);
         assert_eq!(next_generation(GENERATION_DEAD | 7, false), 8);
@@ -2216,6 +2292,7 @@ mod tests {
             Method::ShareGrant,
             Method::List,
             Method::Account,
+            Method::SystemBudgets,
         ];
         assert_eq!(methods.len(), METHODS.len());
         for (i, m) in methods.iter().enumerate() {
@@ -2231,8 +2308,35 @@ mod tests {
     }
 
     #[test]
+    fn a_system_budget_comes_back_as_it_went() {
+        let mut row = SystemBudget {
+            cpu: 1,
+            c_us: 1_000,
+            t_us: 10_000,
+            low: 3,
+            counted: Some((1 << 40, true)),
+            ..SystemBudget::default()
+        };
+        row.service[..4].copy_from_slice(b"uart");
+        row.budget[..3].copy_from_slice(b"irq");
+        for row in [
+            row,
+            SystemBudget {
+                counted: None,
+                ..row
+            },
+        ] {
+            let mut w = Writer::new();
+            row.write(&mut w).unwrap();
+            let mut r = Reader::new(w.as_bytes());
+            assert_eq!(SystemBudget::read(&mut r), Ok(row));
+            assert_eq!(r.finish(), Ok(()));
+        }
+    }
+
+    #[test]
     fn the_free_block_holds_no_method_and_is_as_long_as_it_says() {
-        assert_eq!(FREE_METHODS, 128..192);
+        assert_eq!(FREE_METHODS, 129..192);
         for number in FREE_METHODS {
             assert!(!METHODS.contains(&number) && number != SERIALS);
         }
@@ -2245,7 +2349,11 @@ mod tests {
         assert_eq!(Method::EntropyRejoin as u16, 4);
         assert!(METHODS.contains(&4));
         assert_eq!(METHODS.iter().filter(|&&m| m == 4).count(), 1);
-        assert!(METHODS.iter().all(|&m| m < 64));
+        assert!(
+            METHODS
+                .iter()
+                .all(|&m| m < 64 || m == Method::SystemBudgets as u16)
+        );
         // The request is a header and no body.
         let header = Method::EntropyRejoin.header();
         assert_eq!(header.version, VERSION);
@@ -2537,8 +2645,12 @@ mod tests {
         assert_eq!(root_of(NOTARY | DATAFS | PIPE), None);
         assert_eq!(Method::TakeRoot as u16, 44);
         assert!(METHODS.contains(&44));
-        assert!(METHODS.iter().all(|&m| m < 64));
-        assert_eq!(VERSION, 22);
+        assert!(
+            METHODS
+                .iter()
+                .all(|&m| m < 64 || m == Method::SystemBudgets as u16)
+        );
+        assert_eq!(VERSION, 23);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2608,7 +2720,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 22);
+        assert_eq!(VERSION, 23);
     }
 
     #[test]

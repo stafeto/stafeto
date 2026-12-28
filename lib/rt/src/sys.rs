@@ -950,7 +950,8 @@ pub fn thread_info(thread: &Handle<Thread>) -> Result<ThreadInfo, Error> {
 /// object_info(THREAD_PLACE): where the thread stands and what its CPU does (abi::ThreadPlace),
 /// for a holder of the system resource with KSTATS. A diagnostic: the words may change between
 /// series of the ABI, and a caller prints them and builds no decision on them beyond the rule of
-/// two readings in the description of abi::INFO_THREAD_PLACE.
+/// two readings in the description of abi::INFO_THREAD_PLACE. One word is exempt: `cpu`, which a
+/// thread keeps for good once it started, so a caller may decide on it.
 pub fn thread_place(
     thread: &Handle<Thread>,
     resource: &Handle<Resource>,

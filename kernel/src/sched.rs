@@ -61,6 +61,8 @@ pub(crate) struct Sched {
     irq_latency: u64,
     /// The window of the poll in the idle loop (idle.rs).
     poll: kcore::idlepoll::Poll,
+    /// When the ordinary commands of other CPUs are served (cmd::ordinary_turn).
+    commands: kcore::cmdgate::Gate,
     /// The limit on the rate of the LPIs of this CPU (spec 9).
     gate: LpiGate,
     /// The LPIs this CPU took, those with no binding too.
@@ -78,6 +80,7 @@ impl Sched {
             armed: Armed::new(),
             idle: 0,
             waking: false,
+            commands: kcore::cmdgate::Gate::new(),
             fired: (0, false),
             idle_latency: 0,
             irq_latency: 0,
@@ -214,6 +217,14 @@ pub fn stats() -> Stats {
         idle_latency: g.idle_latency,
         irq_latency: g.irq_latency,
     }
+}
+
+/// One decision of the way out of the kernel, for the kernel tests: the
+/// thread it chose runs as far as the scheduler knows (`view`), and the
+/// timer is armed for it.
+#[cfg(feature = "ktest")]
+pub fn decide_now() {
+    let _ = decide(timer::now());
 }
 
 /// Turns the timer of this CPU off and makes the scheduler forget what it
@@ -542,8 +553,13 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
         crate::window::boost_left_alone(t);
         return false;
     }
-    crate::cmd::ask_boost(t, level, ceiling);
-    crate::cmd::post(t, crate::cmd::BOOST);
+    // A command raises only: one that asks for no more than one before it for
+    // the same request would change nothing and would interrupt the CPU of
+    // the thread again.
+    if crate::cmd::raises_asked(t, level.min(ceiling)) {
+        crate::cmd::ask_boost(t, level, ceiling);
+        crate::cmd::post(t, crate::cmd::BOOST);
+    }
     false
 }
 
@@ -688,8 +704,19 @@ pub static REPLENISH_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// CPU, fired (budget::fire): the thread goes back to its own level, and the
 /// slot of one that waits follows it in its queue, as after a change of its
 /// priority. Under OBJ.
+// Out of line in the test kernels, whose loops tools/wcet/bounds.toml names
+// with this call in them: no test calls it by hand any more.
+#[cfg_attr(feature = "ktest", inline(never))]
 pub fn replenish(t: NonNull<Thread>) {
     crate::obj::assert_held();
+    // The server counts no event once it replenishes: an entry still in its
+    // heap would stay there when the budget is freed. The kernels whose loops
+    // are counted (icount) stay as they are.
+    #[cfg(all(feature = "ktest", not(feature = "icount")))]
+    assert!(
+        !crate::budget::event_in_heap(t),
+        "a replenishment with its event still in the heap"
+    );
     let now = timer::now();
     #[cfg(feature = "ktest")]
     let now = match REPLENISH_AT.load(core::sync::atomic::Ordering::Relaxed) {
@@ -773,12 +800,15 @@ pub fn serve_level(t: NonNull<Thread>) {
             // later, and a thread that replied since works for nobody the
             // ask was made for: it is dropped. One that took its next
             // request meanwhile gets the larger level for that request.
-            if boost != 0
-                && (t.as_ref().boost_token != 0
-                    || matches!(thread::long(t), Some(thread::Long::Receive(_))))
-            {
-                let (level, ceiling) = kcore::sched::unpack_boost(boost);
-                k.s.boost(t, level, ceiling, true);
+            if boost != 0 {
+                if t.as_ref().boost_token != 0
+                    || matches!(thread::long(t), Some(thread::Long::Receive(_)))
+                {
+                    let (level, ceiling) = kcore::sched::unpack_boost(boost);
+                    k.s.boost(t, level, ceiling, true);
+                } else {
+                    crate::cmd::forget_boost(t);
+                }
             }
             channel::requeue_after_command(t, k, t.as_ref().priority() > before)
         }
@@ -1106,9 +1136,9 @@ pub fn locked<R>(f: impl FnOnce(&mut Locked<'_>) -> R) -> R {
 /// changes nothing. The receiver then runs at once in place of the caller,
 /// which waits (Scheduler::hand_off), with a new quantum from now, and the
 /// timer is armed for the deadline it needs: the nearer of the end of that
-/// quantum when the receiver is round robin and `next_timer`, the nearest
-/// timer of a program (timer::first), which the caller read before the lock
-/// (spec 8, 10). The state is the one `wake` and the next decision would
+/// quantum when the receiver is round robin and the nearest timer of a
+/// program (timer::first_for_hand_off), read after the meeting, which may
+/// put the event of the sender's budget in its heap (spec 8, 10). The state is the one `wake` and the next decision would
 /// leave; the caller runs the receiver (thread::run). The check of the
 /// receiver's level is made once more after the budgets' operations of the
 /// meeting (Scheduler::hand_off): a receiver that no longer stands above
@@ -1116,7 +1146,6 @@ pub fn locked<R>(f: impl FnOnce(&mut Locked<'_>) -> R) -> R {
 /// wakes it, and the result is Some(None): the meeting is made, nothing
 /// runs at once. O(1).
 pub fn hand_off(
-    next_timer: Option<u64>,
     cleanup: Option<u8>,
     meet: impl FnOnce(&mut Locked<'_>, u64) -> Option<NonNull<Thread>>,
 ) -> Option<Option<NonNull<Thread>>> {
@@ -1142,7 +1171,8 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
-    // The break: the fast path forgets the deadlines it was given, the end
+    let next_timer = crate::timer::first_for_hand_off();
+    // The break: the fast path forgets the deadlines of the heaps, the end
     // of a closed gate among them.
     #[cfg(feature = "break-lpi-gate-hand-off")]
     let next_timer = next_timer.filter(|_| false);
@@ -1296,6 +1326,12 @@ extern "C" fn exit_loop() -> ! {
         // record sends) would come at the next entry of the kernel.
         #[cfg(feature = "asid-probe")]
         crate::mm::aspace::say_generation();
+        // The commands of other CPUs for programs run below the services'
+        // levels: a section of them is a turn of its own.
+        if crate::cmd::ordinary_hinted() && crate::cmd::ordinary_turn() {
+            crate::cmd::flush_posted();
+            continue;
+        }
         match decide(now) {
             Some(Decision::Run(t)) => {
                 // The kernel stack is empty and a way to EL0 follows: a
@@ -1336,11 +1372,44 @@ extern "C" fn exit_loop() -> ! {
     }
 }
 
+/// Whether one section of the ordinary commands of other CPUs runs now
+/// (cmd::ordinary_turn). `waits`: some wait; `cleanup`: the level of the
+/// cleanup queue. They go at once while no thread and no cleanup at the
+/// services' levels runs or is ready, and once in a window otherwise.
+pub fn command_turn(waits: bool, cleanup: Option<u8>) -> bool {
+    let window = timer::clock().ns_to_ticks(kcore::cmdgate::WINDOW_NS);
+    let now = timer::now();
+    let mut g = local().sched.lock();
+    let g = &mut *g;
+    let urgent = |level: u8| level >= kcore::cmdgate::URGENT_CEILING;
+    // SAFETY: the running thread is alive (the contract of `start`).
+    let running =
+        g.s.running()
+            .is_some_and(|t| urgent(unsafe { t.as_ref() }.sched.priority()));
+    let busy = running || g.s.ready().top().is_some_and(urgent) || cleanup.is_some_and(urgent);
+    #[cfg(feature = "break-cmd-no-defer")]
+    let busy = busy && false;
+    let before = g.commands.due();
+    let turn = g.commands.turn(waits, busy, now, window);
+    let due = g.commands.due();
+    // The end of a window joins the deadlines of the CPU's timers, so that
+    // a decision arms the timer for it at no cost of its own.
+    #[cfg(feature = "break-cmd-no-due")]
+    let due = due.filter(|_| false);
+    if due != before {
+        crate::timer::window(due);
+    }
+    turn
+}
+
 /// Decides what the kernel does from now on and arms the timer for the
 /// deadline that needs: the nearer of the end of a round-robin thread's
-/// quantum and the nearest timer of a program (timer::first); only the
+/// quantum and the nearest timer of a program (timer::first_for_decide); only the
 /// timer for a FIFO thread, for cleanup or while idle (spec 8, 10). The
-/// lock of the timers goes before the scheduler's is taken. A thread chosen
+/// nearest timer is read after the choice, which puts events of budgets in
+/// the heaps (a preempted thread whose budget is gone has its replenishment
+/// armed): under `locked-decide` the lock of the timers is taken under the
+/// scheduler's there, as `budget::arm` takes it. A thread chosen
 /// after a timer's interrupt ends that interrupt's latency. `now` is the
 /// counter as `exit_loop` read it before the poll for an interrupt, or after
 /// the one it handled.
@@ -1349,10 +1418,6 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
     let cleanup = cleanup::top();
     #[cfg(not(feature = "locked-decide"))]
     let cleanup = cleanup::top_for_decide();
-    #[cfg(feature = "locked-decide")]
-    let next_timer = crate::timer::first();
-    #[cfg(not(feature = "locked-decide"))]
-    let next_timer = crate::timer::first_for_decide();
     let mut g = local().sched.lock();
     let g = &mut *g;
     // SAFETY: the scheduler's threads are alive.
@@ -1392,6 +1457,10 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
         // part of its latency.
         g.fired = (0, false);
     }
+    #[cfg(feature = "locked-decide")]
+    let next_timer = crate::timer::first();
+    #[cfg(not(feature = "locked-decide"))]
+    let next_timer = crate::timer::first_for_decide();
     let deadline =
         crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);

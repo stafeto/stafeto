@@ -13,18 +13,18 @@
 //! - `mip`, `msix`: the MIP and the first page of BAR0 (the MSI-X table), for the interrupt's
 //!   path (`rp1::irq`).
 //!
-//! The pause after each printed line keeps the kernel's log from dropping records (a program
-//! prints faster than the port sends), and the wait at the start lets the services that come up
-//! with the program say what they have to say.
+//! The pause after each printed line keeps the kernel's log from dropping records: a program
+//! writes them faster than the console's driver takes them.
 
 #![no_std]
 #![no_main]
 
-use abi::{Access, Rights};
-use core::fmt::Write;
+use abi::{Access, Rights, Source};
+use proto_wire::Status;
 use rp1::Hw;
 use rp1::irq::Area;
-use rt::handle::{Memory, Resource};
+use rt::handle::{Channel, Memory, Resource, Timer};
+use rt::service::{Answer, Config as ServiceConfig, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, mmio, sys, time};
 
 rt::entry!(main);
@@ -39,8 +39,7 @@ const CFG_BASE: usize = 0x8000;
 const MIP_AT: usize = 0x13_0000_0000;
 const TABLE_AT: usize = 0x14_0000_0000;
 const PAGE_LEN: u64 = 0x1000;
-const LINE_MS: u64 = 25;
-const START_MS: u64 = 1500;
+const LINE_MS: u64 = 5;
 const SETTLE_MS: u64 = 100;
 const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
@@ -49,6 +48,8 @@ const NOT_MAPPED: u64 = 4;
 /// The end of a run that stopped early: the record is marked broken at once, so the records that
 /// wait for READY start.
 const NOT_READY: u64 = 5;
+/// The loop of the service ended with an error.
+const STOPPED: u64 = 7;
 /// The end a probe of restarts makes on purpose (`probe-rp1-cycle`, `probe-rp1-follow`).
 const PROBE_END: u64 = 6;
 /// The label of the timer of the beat, and its period.
@@ -58,16 +59,11 @@ const BEAT_NS: u64 = 2_000_000_000;
 const LOOK_NS: u64 = 10_000_000;
 const CYCLE_NS: u64 = 7_000_000_000;
 
-struct Console;
-
-impl Write for Console {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        for line in text.split_inclusive('\n') {
-            rt::print!("{line}");
-            pause_us(LINE_MS * 1000);
-        }
-        Ok(())
-    }
+/// A line of the run, printed. The console's driver takes 12 records of the kernel's log every
+/// 2.5 ms, and every 20 ms while idle: a line each `LINE_MS` stays far below that.
+fn say(line: &str) {
+    rt::print!("{line}");
+    pause_us(LINE_MS * 1000);
 }
 
 /// A wait of `us` microseconds of the counter; it yields to the threads of its own level.
@@ -173,12 +169,8 @@ fn main(_: u64) -> u64 {
     {
         return NOT_MAPPED;
     }
-    // A restart does not wait: the services that come up with the system have long said theirs.
-    if !rp1::in_use(&Board) {
-        pause_us(START_MS * 1000);
-    }
     rt::println!("rp1: service starts");
-    let outcome = rp1::run(&mut Board, &mut Console);
+    let outcome = rp1::run(&mut Board, &mut rp1::Lines::new(say));
     rt::println!("rp1: done, {outcome:?}");
     // The probe of the beat (`probe-stay`, QEMU): the link of the stand is down, and the
     // service stays all the same.
@@ -189,11 +181,66 @@ fn main(_: u64) -> u64 {
     if rt::service::ready(&s.parent).is_err() {
         rt::println!("rp1: READY was refused");
     }
-    stay(&s)
+    stay(&s, &channel)
 }
 
-/// Beats for init until it ends the service.
-fn stay(s: &rt::startup::Startup) -> u64 {
+/// The service after its run: it beats for init until init stops it. A stop ends it at once
+/// (the default of `Service::stop`): after its run it touches no register, and the driver of the
+/// controller uses nothing of it. Work for this service after its start would have to end after
+/// the driver's: init stops it before.
+struct Stay {
+    timer: Handle<Timer>,
+    began: u64,
+    used: bool,
+}
+
+impl Stay {
+    /// The look of the probes of restarts, which arms the timer again; a shipping service has
+    /// nothing to look for.
+    fn look(&mut self) {
+        let now = time::ticks_to_ns(time::now());
+        if cfg!(feature = "probe-rp1-cycle") && now - self.began >= CYCLE_NS {
+            rt::println!("rp1: probe: ending");
+            sys::process_exit(PROBE_END);
+        }
+        let follow = cfg!(feature = "probe-rp1-follow");
+        if follow {
+            let at_work = rp1::in_use(&Board);
+            if self.used && !at_work {
+                rt::println!("rp1: probe: ending, the driver's controller stopped");
+                sys::process_exit(PROBE_END);
+            }
+            self.used |= at_work;
+        }
+        let next = if follow {
+            now + LOOK_NS
+        } else if cfg!(feature = "probe-rp1-cycle") {
+            self.began + CYCLE_NS
+        } else {
+            return;
+        };
+        let _ = sys::timer_set(&self.timer, next);
+    }
+}
+
+impl Service<0> for Stay {
+    const VERSION: u16 = 1;
+    const METHODS: &'static [u16] = &[];
+    type Data = ();
+
+    fn request(&mut self, _: &mut Session<(), 0>, _: &mut Request<'_>) -> Answer {
+        Answer::Status(Status::UnknownMethod)
+    }
+
+    fn notification(&mut self, n: Notice) {
+        if n.source == Source::Timer && n.label == TIMER_LABEL {
+            self.look();
+        }
+    }
+}
+
+/// Serves `channel`, the one init knows the service by and sends the stop notice on.
+fn stay(s: &rt::startup::Startup, channel: &Handle<Channel>) -> u64 {
     let Ok(info) = sys::thread_info(&s.thread) else {
         return NOT_REGISTERED;
     };
@@ -205,39 +252,26 @@ fn stay(s: &rt::startup::Startup) -> u64 {
     } else {
         info.base
     };
-    let Ok(channel) = sys::channel_create(level) else {
-        return NOT_REGISTERED;
-    };
-    let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level) else {
+    let Ok(view) = sys::handle_label(channel, Rights::RECEIVE, TIMER_LABEL, level) else {
         return NOT_REGISTERED;
     };
     let Ok(timer) = sys::timer_create(&view, level) else {
         return NOT_REGISTERED;
     };
-    let follow = cfg!(feature = "probe-rp1-follow");
-    let period = if follow { LOOK_NS } else { BEAT_NS };
-    let began = time::ticks_to_ns(time::now());
-    let mut beat_at = 0;
-    let mut used = false;
-    loop {
-        let now = time::ticks_to_ns(time::now());
-        if now >= beat_at {
-            let _ = sys::send(&s.parent, &proto_init::Method::Heartbeat.header().bytes());
-            beat_at = now + BEAT_NS;
-        }
-        if cfg!(feature = "probe-rp1-cycle") && now - began >= CYCLE_NS {
-            rt::println!("rp1: probe: ending");
-            return PROBE_END;
-        }
-        if follow {
-            let at_work = rp1::in_use(&Board);
-            if used && !at_work {
-                rt::println!("rp1: probe: ending, the driver's controller stopped");
-                return PROBE_END;
-            }
-            used |= at_work;
-        }
-        let _ = sys::timer_set(&timer, now + period);
-        let _ = sys::receive(&channel);
-    }
+    let mut service = Stay {
+        timer,
+        began: time::ticks_to_ns(time::now()),
+        used: false,
+    };
+    service.look();
+    let config = ServiceConfig {
+        issued: 0,
+        heartbeat: Some(Heartbeat {
+            to: &s.parent,
+            period_ns: BEAT_NS,
+            priority: level,
+        }),
+    };
+    let _ = rt::service::run::<Stay, 1, 0>(channel, &mut service, config);
+    STOPPED
 }

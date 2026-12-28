@@ -189,8 +189,12 @@ lane 0: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
+lane 2: proc-budgets
+lane 2: proc-budgets breaks
 lane 0: doom-headless
 lane 0: ash-shell-exit
+lane 0: ramfs-room
+lane 0: ramfs-room break
 lane 0: bash-shell-exit
 lane 2: bash-dialog
 lane 0: ls
@@ -204,6 +208,11 @@ lane 0: efi EFI
 lane 0: efi EFI_EL2
 lane 1: efi breaks
 lane 0: efi time
+lane 0: efi ladder
+lane 0: efi ladder break
+lane 0: safe mode
+lane 0: safe mode console
+lane 0: safe mode break
 lane 0: efi identity
 lane 0: efi identity break-key
 lane 0: vpn writes
@@ -333,13 +342,19 @@ lane 0: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
+lane 0: sd-probe
+lane 0: sd-breaks
 lane 0: data-probe lease
 lane 0: data-probe lease break
 lane 0: data-probe lease turns break
+lane 0: data-probe reconnect
+lane 0: data-probe reconnect breaks
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect
 lane 0: late-connect breaks
+lane 0: watch-slow
+lane 0: watch-slow breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot
@@ -421,6 +436,8 @@ lane 0: layer-posix script
 lane 0: layer-posix script breaks
 lane 0: layer-posix boot
 lane 0: layer-posix boot breaks
+lane 0: layer-posix growth
+lane 0: layer-posix growth breaks
 lane 0: data-posix absent-break
 lane 2: vi-dialog
 lane 0: posix-window
@@ -495,6 +512,8 @@ lane 0: net-try walk
 lane 0: net-try beside
 lane 0: net-boot-timeline
 lane 0: users
+lane 0: reboot
+lane 0: reboot break
 lane 0: net-tls
 lane 0: posix-net
 lane 0: posix-net steps

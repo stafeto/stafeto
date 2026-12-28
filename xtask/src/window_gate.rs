@@ -9,7 +9,9 @@
 //! 1. every other file has the number of raw accesses of `PINNED`, each with what it reaches
 //!    (DMA memory, shared pages, the program's own memory), so a new one is read before it lands;
 //! 2. a window address is never cast to a pointer, but for the bases handed to `virtio-drivers`,
-//!    whose accesses are the `ldr` and `str` of `safe-mmio` (its feature `custom-mmio` stays off).
+//!    whose accesses are the `ldr` and `str` of `safe-mmio` (its feature `custom-mmio` stays off);
+//! 3. the wrappers read with a load of acquire semantics alone (`ldar`), so that a register where
+//!    nothing answers may end the reading program alone (stafeto#1627).
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +46,10 @@ const WRAPPERS: [&str; 5] = [
     "lib/virtio-net/src/mmio.rs",
     "lib/ena/src/llq.rs",
 ];
+
+/// The loads a wrapper reads a register with. Another load of a wrapper may raise an SError, or
+/// lack the order the drivers rely on.
+const ACQUIRE_LOADS: [&str; 3] = ["\"ldar ", "\"ldarb ", "\"ldarh "];
 
 /// What counts as a raw access.
 const RAW: [&str; 10] = [
@@ -314,6 +320,15 @@ fn judge(sources: &[(String, String)]) -> Vec<String> {
     let mut wrong = Vec::new();
     for (path, text) in sources {
         if WRAPPERS.contains(&path.as_str()) {
+            // The host's tests build the volatile access of core where the target has the instruction.
+            let plain = code(text)
+                .filter(|l| l.contains("\"ld") && !ACQUIRE_LOADS.iter().any(|a| l.contains(a)))
+                .count();
+            if plain != 0 {
+                wrong.push(format!(
+                    "{path}: {plain} loads other than `ldar`: a register is read with it (stafeto#1627)"
+                ));
+            }
             continue;
         }
         let found: usize = code(text).map(raw_accesses).sum();
@@ -390,6 +405,23 @@ mod tests {
         let wrong = judge(&all);
         assert_eq!(wrong.len(), 2, "{wrong:?}");
         assert!(wrong.iter().all(|w| w.starts_with(uart)));
+    }
+
+    /// The break of the third rule: a wrapper that reads with another load.
+    #[test]
+    fn a_plain_load_in_a_wrapper_is_red() {
+        for (path, load) in WRAPPERS[..4]
+            .iter()
+            .flat_map(|p| ["\"ldr ", "\"ldur ", "\"ldp ", "\"ldxr "].map(|l| (p, l)))
+        {
+            let mut all = sources(&crate::root()).unwrap();
+            let text = &mut all.iter_mut().find(|(p, _)| p == path).unwrap().1;
+            assert!(text.contains("\"ldar "), "{path}");
+            *text = text.replacen("\"ldar ", load, 1);
+            let wrong = judge(&all);
+            assert_eq!(wrong.len(), 1, "{wrong:?}");
+            assert!(wrong[0].starts_with(path), "{wrong:?}");
+        }
     }
 
     #[test]

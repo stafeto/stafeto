@@ -54,6 +54,9 @@ pub struct Local {
     /// into its binding is not made: the SGI the claimant sent itself (`SGI_LOG`) makes
     /// it in a turn of its own (`log::take_wake`, spec 9).
     pub log_wake: core::sync::atomic::AtomicBool,
+    /// Ordinary commands of other CPUs or dying timers may wait for this CPU
+    /// (cmd::ordinary_turn); set and cleared by the owner.
+    pub ordinary: core::sync::atomic::AtomicBool,
     /// The start of the open entry interval and the longest one (sched).
     pub entry: UnsafeCell<(u64, u64)>,
     /// The time this CPU has slept and spent in the kernel, which other CPUs
@@ -108,6 +111,7 @@ impl Local {
             outbox: Own::new(crate::cmd::Outbox::new()),
             deferred: core::sync::atomic::AtomicU32::new(0),
             log_wake: core::sync::atomic::AtomicBool::new(false),
+            ordinary: core::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "ktest")]
             takes: core::sync::atomic::AtomicU16::new(0),
             entry: UnsafeCell::new((0, 0)),

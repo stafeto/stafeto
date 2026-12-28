@@ -4,28 +4,47 @@
 //! The watchdog of a service (spec 13.4). Init keeps a deadline for each
 //! instance on a timer of its own; a HEARTBEAT of the service moves it to
 //! "now plus the watchdog's deadline". The first expiry without a
-//! heartbeat only marks the service suspect and moves the deadline one
-//! period on: a service that more important ones kept off the processor
-//! gets that period to send its late heartbeat. A second expiry in a row
-//! is silence when it comes on time. Init handles an expiry at the
-//! record's ceiling, so when that handling is late, whatever held the
-//! processor at or above the ceiling held the service for at least as
-//! long: the service gets the period again. The late re-arms are capped at
-//! `LATE_MAX` and the busy re-arms below at one deadline of periods, so the silence of a service
-//! is found at the latest at
-//! deadline + (1 + `LATE_MAX`) periods + the lateness of init's slot at the ceiling + one
-//! deadline.
+//! heartbeat only marks the service suspect: init sends the nudge and arms the confirmation
+//! window from the end of that work (`confirm_from`), so that a service that more important
+//! ones kept off the processor gets the window to send its late heartbeat. A second expiry in a
+//! row is silence when it comes on time and the service had the time to answer.
+//!
+//! The window is a period, or four times the watched services times what this handling cost,
+//! where that is more, and `WINDOW_MAX_NS` at most: on a machine where the calls of one expiry
+//! take milliseconds, the watch takes about a quarter of init's CPU and leaves the rest to the
+//! services, whose timers would otherwise fire ahead of them for ever (stafeto#1632). On a
+//! machine at its normal speed the window is the period. Three things give a window again:
+//!
+//! * init handles an expiry at the record's ceiling, so when that handling is late by more than
+//!   a quarter of the window, whatever held the processor at or above the ceiling held the
+//!   service for at least as long; up to `LATE_MAX` times in a row;
+//! * the service had little time to answer: less than a quarter of the window was spare, the
+//!   sleep of the CPU where its beating thread stands plus the time that thread ran (`Reading`);
+//!   as many times in a row as the deadline holds periods. A service that spins uses the time
+//!   itself and is judged; one kept off its CPU by others is found silent at the latest one
+//!   deadline later than on a machine with time to spare. A slow host (TCG on a shared runner)
+//!   is such a machine for whole seconds;
+//! * init itself ran on that CPU for three quarters of the window or more: the service is not
+//!   judged and no count moves. Such windows add up to `HELD_MAX_NS` since the last heartbeat
+//!   at most; past that the two rules above judge alone, so that a steady load of init cannot
+//!   keep a silent service from being told of.
+//!
+//! At normal speed a hung service is found silent 1.25 s after its last heartbeat (a period of
+//! 250 ms, a deadline of 1000 ms) when its CPU is otherwise free, and in up to 2.25 s when other
+//! work holds that CPU. The longest is the deadline, then 1 + `LATE_MAX` + deadline/period
+//! windows, the lateness of init's slot at the ceiling, and `HELD_MAX_NS` with one window more
+//! for the windows init held. With every window at `WINDOW_MAX_NS` the record of 250 ms and
+//! 1000 ms takes 1 s and 8 windows, 81 s, besides the windows init held; a record of 1 s and
+//! 30 s has 30 busy windows. The silence before the reset of the AWS image is looked at once a
+//! window, so the reset can come up to a window later than its 30 s; for a service that went
+//! silent before the held windows added up to `HELD_MAX_NS`, up to the rest of that and one
+//! window later.
 //! Before its REGISTER an instance counts from its start.
 //!
 //! The timers belong to the CPU that armed them, so init's expiry can come on time on one CPU
 //! while the service, or the firing of its own heartbeat's timer, waits on a CPU that other work
-//! holds: the lateness of init's expiry then tells nothing. A second expiry after a confirmation
-//! period whose spare time was less than a quarter of it (`expired_on`: the sleep of the CPUs the
-//! record may run on, as the kernel counts it, plus the time the threads of the service ran)
-//! gives the service the period again, as many times in a row as the deadline holds periods. A service that
-//! spins uses the time itself and is judged as before; one kept off its CPUs by others is found
-//! silent at the latest one deadline later than on a machine with time to spare. A slow host (TCG
-//! on a shared runner) is such a machine for whole seconds.
+//! holds: the lateness of init's expiry then tells nothing, and the spare time of the service's
+//! own CPU does.
 //! An expiry before the deadline is a stale one, of a deadline that moved
 //! since, and changes nothing.
 //!
@@ -77,13 +96,63 @@ pub const RESET_AFTER_NS: u64 = 30_000_000_000;
 #[cfg(feature = "never-policy-probe")]
 pub const RESET_AFTER_NS: u64 = 3_000_000_000;
 
-/// The spare time of a record's CPUs, in ns: the time they slept in all plus the time the
-/// service's threads ran (the whole process, as the kernel sums it: one thread may idle while
-/// another beats). None when either could not be read. Time of work below the record's level
-/// counts as taken: it triggers the excuse too, bounded by `busy_max`.
+/// The spare time of a beating thread, in ns: the time its CPU slept in all plus the time the
+/// thread ran. None when either could not be read. Time of other work counts as taken, work
+/// below the thread's level too, bounded by `busy_max`.
 pub fn spare_ns(slept: Option<u64>, ran: Option<u64>) -> Option<u64> {
     slept.zip(ran).map(|(slept, ran)| slept.saturating_add(ran))
 }
+
+/// What init reads of the machine when it judges a service and when it opens a window: the
+/// counts grow for good, and a window is told by the difference of two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// `spare_ns` of the thread that beats.
+    pub spare: u64,
+    /// The time init's main thread ran, when init stands on the CPU of that thread; else 0.
+    pub init: u64,
+}
+
+impl Reading {
+    /// The reading for a thread on the CPU `cpu` of a record with the CPU mask `mask`: `slept`
+    /// gives the time a CPU slept in all (None when it cannot be read), `ran` the time the thread
+    /// ran, `init` the time of init's thread where init stands on `cpu`.
+    pub fn of(
+        cpu: usize,
+        mask: u64,
+        slept: impl Fn(usize) -> Option<u64>,
+        ran: Option<u64>,
+        init: u64,
+    ) -> Option<Reading> {
+        // The planted fault: the sleep of every CPU of the mask counts, so CPUs that sleep
+        // excuse nothing for a thread that waits on a taken one.
+        let idle = if cfg!(feature = "break-watch-mask-spare") {
+            (0..64)
+                .filter(|n| mask & (1 << n) != 0)
+                .filter_map(&slept)
+                .reduce(u64::saturating_add)
+        } else {
+            slept(cpu)
+        };
+        spare_ns(idle, ran).map(|spare| Reading { spare, init })
+    }
+}
+
+/// The most that windows held by init add up to since the last heartbeat: past it a service is
+/// judged whatever init did.
+pub const HELD_MAX_NS: u64 = 30_000_000_000;
+
+/// No spare time was read when the window began. The counts grow from 0 and do not reach it.
+const NOT_READ: u64 = u64::MAX;
+
+/// The longest confirmation window: one very long handling cannot put the watch off for more.
+/// The loop of stafeto#1632 would return only with a cost of a handling above
+/// `WINDOW_MAX_NS / (4 * watched)`: 500 ms with 5 services, 147 ms with 17.
+pub const WINDOW_MAX_NS: u64 = 10_000_000_000;
+
+/// The part of a window, as a divisor, that init's own handling of expiries may take, times the
+/// services watched.
+const WATCH_SHARE: u64 = 4;
 
 /// The share of the confirmation period, as a divisor, that has to be spare (the CPUs of the
 /// record slept, or the service ran) for a missed heartbeat to count as silence.
@@ -95,6 +164,12 @@ const BUSY_DIVISOR: u64 = 4;
 const PAUSE_DEADLINES: u64 = 4;
 
 const MS: u64 = 1_000_000;
+
+/// A span or a count of time in µs, in 32 bits: it wraps after 71 minutes, which no window and
+/// no sum of held windows reaches.
+fn micros(ns: u64) -> u32 {
+    (ns / 1000) as u32
+}
 
 /// An instant as milliseconds of the clock, at least 1 (0 is "never"): a word of 32 bits per
 /// mark keeps the table of init small (it wraps after 49 days, which a mark of a lifetime of the
@@ -137,8 +212,10 @@ impl Watch {
             connect_answered: 0,
             silent_since: 0,
             busy: 0,
-            spare_at: None,
+            spare_at: NOT_READ,
             window_from: 0,
+            init_at: 0,
+            held_us: 0,
         }
     }
 }
@@ -173,9 +250,15 @@ pub struct Watched {
     /// the deadline.
     busy: u8,
     /// The spare time (`expired_on`), in ns, and the instant when the confirmation period began:
-    /// the first miss, or the last re-arm.
-    spare_at: Option<u64>,
+    /// the first miss, or the last re-arm. `NOT_READ` where the spare time could not be read;
+    /// an `Option` would take a word more in each record of the table.
+    spare_at: u64,
     window_from: u64,
+    /// The time of init's thread when the window began (`Reading::init`), in µs, wrapping: it
+    /// means something where `spare_at` is there, which the same reading gave.
+    init_at: u32,
+    /// The windows init held since the last heartbeat, added up, in µs.
+    held_us: u32,
 }
 
 /// What an expiry of the timer means.
@@ -226,6 +309,75 @@ impl Watched {
     /// second expiry after a confirmation period whose spare time was less than a quarter of it
     /// re-arms the deadline, up to `busy_max` times in a row: others kept the service off its CPUs.
     pub fn expired_on(&mut self, now: u64, blocked: bool, spare: Option<u64>) -> Action {
+        self.judge(now, blocked, spare, None)
+    }
+
+    /// `expired_first_on` with the whole reading: the spare time of the beating thread and the
+    /// time of init on its CPU.
+    pub fn expired_first_read(
+        &mut self,
+        now: u64,
+        blocked: bool,
+        reading: Option<Reading>,
+    ) -> (Action, bool) {
+        let was = self.suspect;
+        let action = self.judge(
+            now,
+            blocked,
+            reading.map(|r| r.spare),
+            reading.map(|r| r.init),
+        );
+        (action, !was && matches!(action, Action::Suspect { .. }))
+    }
+
+    /// Arms the window after a handling of an expiry that ended at `end` and cost `spent`, with
+    /// `watched` services under the watchdog: the deadline is `end` plus the window
+    /// (`window_for`), and `reading`, taken after that work, opens it. Gives the deadline.
+    pub fn confirm_from(
+        &mut self,
+        end: u64,
+        spent: u64,
+        watched: usize,
+        reading: Option<Reading>,
+    ) -> u64 {
+        self.keep(reading.map(|r| r.spare), reading.map(|r| r.init));
+        // The planted fault: the deadline stays a period after the start of the handling.
+        if cfg!(feature = "break-watch-old-arming") {
+            return self.deadline;
+        }
+        self.window_from = end;
+        self.deadline = end.saturating_add(self.window_for(spent, watched));
+        self.deadline
+    }
+
+    /// Keeps what a window begins with.
+    fn keep(&mut self, spare: Option<u64>, init: Option<u64>) {
+        self.spare_at = spare.unwrap_or(NOT_READ);
+        self.init_at = init.map_or(0, micros);
+    }
+
+    /// The window after a handling that cost `spent` with `watched` services watched.
+    pub fn window_for(&self, spent: u64, watched: usize) -> u64 {
+        let share = WATCH_SHARE
+            .saturating_mul(watched as u64)
+            .saturating_mul(spent);
+        share.min(WINDOW_MAX_NS).max(self.watch.period_ns)
+    }
+
+    /// Whether init ran for three quarters or more of the window that ends at `now`.
+    fn held_by_init(&self, now: u64, init: Option<u64>) -> bool {
+        if cfg!(feature = "break-watch-never-silent") {
+            return true;
+        }
+        let (true, Some(init)) = (self.spare_at != NOT_READ, init) else {
+            return false;
+        };
+        let window = now.saturating_sub(self.window_from);
+        let ran = u64::from(micros(init).wrapping_sub(self.init_at)) * 1000;
+        window != 0 && ran >= window - window / WATCH_SHARE
+    }
+
+    fn judge(&mut self, now: u64, blocked: bool, spare: Option<u64>, init: Option<u64>) -> Action {
         if now < self.deadline {
             return Action::Stale;
         }
@@ -235,8 +387,17 @@ impl Watched {
                 recheck: self.deadline,
             };
         }
-        if self.suspect {
-            let on_time = now - self.deadline <= self.watch.period_ns / LATE_DIVISOR;
+        // The window that ends here was armed from `window_from` to the deadline.
+        let armed = self.deadline.saturating_sub(self.window_from);
+        // The planted fault `break-watch-never-silent` has no end to the held windows either.
+        let held = self.suspect
+            && (self.held_by_init_ns() < HELD_MAX_NS || cfg!(feature = "break-watch-never-silent"))
+            && self.held_by_init(now, init);
+        if held {
+            let window = now.saturating_sub(self.window_from);
+            self.held_us = self.held_us.saturating_add(micros(window));
+        } else if self.suspect {
+            let on_time = now - self.deadline <= armed / LATE_DIVISOR;
             if !on_time && self.late < LATE_MAX {
                 self.late += 1;
             } else if self.busy < self.busy_max() && self.taken(now, spare) {
@@ -246,7 +407,7 @@ impl Watched {
             }
         }
         self.suspect = true;
-        self.spare_at = spare;
+        self.keep(spare, init);
         self.window_from = now;
         self.deadline = now.saturating_add(self.watch.period_ns);
         Action::Suspect {
@@ -300,7 +461,8 @@ impl Watched {
         if cfg!(feature = "break-watch-busy-silent") {
             return false;
         }
-        let (Some(then), Some(spare)) = (self.spare_at, spare) else {
+        let then = (self.spare_at != NOT_READ).then_some(self.spare_at);
+        let (Some(then), Some(spare)) = (then, spare) else {
             return false;
         };
         let window = now.saturating_sub(self.window_from);
@@ -312,6 +474,7 @@ impl Watched {
         self.suspect = false;
         self.late = 0;
         self.busy = 0;
+        self.held_us = 0;
         self.deadline
     }
 
@@ -423,6 +586,16 @@ impl Watched {
     /// The deadline the timer is set to.
     pub fn deadline(&self) -> u64 {
         self.deadline
+    }
+
+    /// The windows init held since the last heartbeat, added up.
+    pub fn held_by_init_ns(&self) -> u64 {
+        u64::from(self.held_us) * 1000
+    }
+
+    /// Whether the service is kept in its silence (`Response::Hold`).
+    pub fn kept_silent(&self) -> bool {
+        self.silent_since != 0
     }
 
     pub fn suspect(&self) -> bool {
@@ -991,5 +1164,209 @@ mod tests {
             w.silence(Image::Aws, true, t0 + RESET_AFTER_NS),
             Response::Hold { first: true, .. }
         ));
+    }
+
+    const MS: u64 = 1_000_000;
+    const REAL: Watch = Watch {
+        period_ns: 250 * MS,
+        deadline_ns: 1000 * MS,
+    };
+
+    /// What a run of `slow_machine` found.
+    struct Run {
+        /// When each service was found silent.
+        silent: [Option<u64>; 8],
+        /// The part of the time init was on the CPU after its first round of expiries.
+        share: f64,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Healthy,
+        Hung,
+        Spinning,
+    }
+
+    /// One CPU where init, above its services, takes `cost` for each expiry, after one stall of
+    /// 1300 ms. A healthy service beats every period when init leaves the CPU, a hung one never,
+    /// a spinning one never and keeps the CPU whenever init leaves it.
+    fn slow_machine(services: &[Kind], cost: u64, until: u64) -> Run {
+        let n = services.len();
+        let mut watched = [REAL.arm(0); 8];
+        let mut ran = [0u64; 8];
+        let mut due = [REAL.period_ns; 8];
+        let mut silent = [None; 8];
+        let (mut now, mut init, mut idle) = (1300 * MS, 1300 * MS, 0u64);
+        let mut first_round = None;
+        let mut rounds = 0;
+        while now < until {
+            let next = (0..n)
+                .filter(|&i| silent[i].is_none())
+                .min_by_key(|&i| watched[i].deadline());
+            if let Some(i) = next.filter(|&i| watched[i].deadline() <= now) {
+                let start = now;
+                let read = |spare| Some(Reading { spare, init });
+                let w = &mut watched[i];
+                let (action, _) = w.expired_first_read(now, true, read(idle + ran[i]));
+                now += cost;
+                init += cost;
+                match action {
+                    Action::Silent => silent[i] = Some(now),
+                    Action::Suspect { .. } => {
+                        let reading = Some(Reading {
+                            spare: idle + ran[i],
+                            init,
+                        });
+                        w.confirm_from(now, now - start, n, reading);
+                    }
+                    _ => {}
+                }
+                rounds += 1;
+                if rounds == n {
+                    first_round = Some((now, init));
+                }
+                continue;
+            }
+            let mut beat = false;
+            for i in 0..n {
+                if services[i] == Kind::Healthy && silent[i].is_none() && due[i] <= now {
+                    now += MS / 5;
+                    ran[i] += MS / 5;
+                    watched[i].beat(now);
+                    due[i] = now + REAL.period_ns;
+                    beat = true;
+                }
+            }
+            if beat {
+                continue;
+            }
+            let deadlines = (0..n)
+                .filter(|&i| silent[i].is_none())
+                .map(|i| watched[i].deadline());
+            let beats = (0..n)
+                .filter(|&i| services[i] == Kind::Healthy && silent[i].is_none())
+                .map(|i| due[i]);
+            let next = deadlines
+                .chain(beats)
+                .min()
+                .unwrap_or(until)
+                .min(until)
+                .max(now + 1);
+            match (0..n).find(|&i| services[i] == Kind::Spinning && silent[i].is_none()) {
+                Some(i) => ran[i] += next - now,
+                None => idle += next - now,
+            }
+            now = next;
+        }
+        let (at, was) = first_round.unwrap_or((0, 0));
+        Run {
+            silent,
+            share: (init - was) as f64 / (now - at) as f64,
+        }
+    }
+
+    #[test]
+    fn on_a_very_slow_machine_no_healthy_service_is_silent_and_init_leaves_the_cpu() {
+        use Kind::{Healthy, Hung, Spinning};
+        for cost in [MS / 20, 5 * MS, 80 * MS, 500 * MS] {
+            let healthy = [Healthy; 5];
+            let run = slow_machine(&healthy, cost, 200_000 * MS);
+            assert_eq!(run.silent, [None; 8], "cost {cost}");
+            assert!(run.share <= 0.25, "cost {cost}: share {}", run.share);
+            for (kind, windows) in [(Hung, 2), (Spinning, 8)] {
+                let services = [Healthy, Healthy, Healthy, Healthy, kind];
+                let run = slow_machine(&services, cost, 200_000 * MS);
+                assert_eq!(run.silent[..4], [None; 4], "cost {cost}");
+                let window = REAL.arm(0).window_for(cost, services.len());
+                // The stall, the deadline, the windows, and a handling of each service before
+                // each of them.
+                let bound =
+                    1300 * MS + REAL.deadline_ns + windows * window + (windows + 1) * 5 * cost;
+                let at = run.silent[4].expect("a service that does not beat is found silent");
+                assert!(at <= bound, "cost {cost}: silent at {at}, bound {bound}");
+            }
+        }
+    }
+
+    /// The log row of stafeto#1632: the service's own CPU slept 0 ms of a window of 202 ms and
+    /// its thread did not run, while the two other CPUs slept 182 and 170 ms.
+    #[test]
+    fn the_sleep_of_other_cpus_excuses_nothing_and_takes_nothing_away() {
+        let read = |own: u64, others: (u64, u64)| {
+            let slept = [own, others.0, others.1];
+            Reading::of(0, 0b111, |n| Some(slept[n]), Some(0), 0)
+        };
+        let mut w = REAL.arm(0);
+        let at = REAL.deadline_ns;
+        w.expired_first_read(at, true, None);
+        w.confirm_from(at, 0, 5, read(0, (0, 0)));
+        let then = w.deadline();
+        assert_eq!(
+            w.expired_on(then, true, None),
+            Action::Silent,
+            "a window that reads nothing is judged"
+        );
+        let mut w = REAL.arm(0);
+        w.expired_first_read(at, true, None);
+        w.confirm_from(at, 0, 5, read(0, (0, 0)));
+        let (action, _) = w.expired_first_read(then, true, read(0, (182 * MS, 170 * MS)));
+        assert!(matches!(action, Action::Suspect { .. }), "{action:?}");
+        assert_eq!(w.busy(), 1);
+    }
+
+    #[test]
+    fn the_window_grows_with_the_handling_up_to_its_bound() {
+        let w = REAL.arm(0);
+        assert_eq!(w.window_for(0, 5), REAL.period_ns);
+        assert_eq!(w.window_for(MS, 5), REAL.period_ns);
+        assert_eq!(w.window_for(80 * MS, 5), 1600 * MS);
+        assert_eq!(w.window_for(80 * MS, 17), 5440 * MS);
+        // One very long handling cannot put the watch off for minutes.
+        assert_eq!(w.window_for(500 * MS, 5), WINDOW_MAX_NS);
+        assert_eq!(w.window_for(600_000 * MS, 17), WINDOW_MAX_NS);
+        assert_eq!(w.window_for(u64::MAX, 64), WINDOW_MAX_NS);
+    }
+
+    /// Windows of which init held three quarters, for ever: a window is given again and counts
+    /// nothing until such windows add up to `HELD_MAX_NS`, then the service is judged; one kept
+    /// in its silence on the AWS image resets the system.
+    #[test]
+    fn a_window_that_init_held_is_given_again_until_the_held_windows_reach_their_bound() {
+        let window = REAL.period_ns;
+        let read = |turn: u64| {
+            Some(Reading {
+                spare: 0,
+                init: turn * window * 3 / 4,
+            })
+        };
+        let mut w = REAL.arm(0);
+        let at = REAL.deadline_ns;
+        w.expired_first_read(at, true, None);
+        w.confirm_from(at, 0, 5, read(0));
+        let (mut turn, mut silent) = (0, None);
+        loop {
+            turn += 1;
+            let now = w.deadline();
+            let (action, _) = w.expired_first_read(now, true, read(turn));
+            if action == Action::Silent {
+                silent.get_or_insert(now);
+                if turn <= 20 {
+                    panic!("silent at turn {turn}");
+                }
+                if let Response::Reset { .. } = w.silence(Image::Aws, true, now) {
+                    let first = silent.unwrap_or(0);
+                    assert!(first - at <= HELD_MAX_NS + 6 * window, "{first}");
+                    assert!(now - first <= RESET_AFTER_NS + window, "{now}");
+                    break;
+                }
+            } else if turn == 20 {
+                assert_eq!((w.late(), w.busy()), (0, 0));
+                assert_eq!(w.held_by_init_ns(), 20 * window);
+            }
+            w.confirm_from(now, 0, 5, read(turn));
+            assert!(turn < 1000, "never silent");
+        }
+        w.beat(w.deadline());
+        assert_eq!(w.held_by_init_ns(), 0);
     }
 }

@@ -160,6 +160,51 @@ pub fn header_range(word: u32) -> Option<(u32, u32)> {
     (limit >= base).then_some((base, limit))
 }
 
+/// The longest line the probe holds; a longer one goes out in parts.
+const LINE: usize = 256;
+
+/// A `Write` that hands `out` a whole line at a time. A format reaches
+/// `write_str` in pieces, and each call of the console is a write of its own,
+/// so another writer's line could land between two of them.
+pub struct WholeLines<F: FnMut(&str)> {
+    held: [u8; LINE],
+    len: usize,
+    out: F,
+}
+
+impl<F: FnMut(&str)> WholeLines<F> {
+    pub fn new(out: F) -> WholeLines<F> {
+        WholeLines {
+            held: [0; LINE],
+            len: 0,
+            out,
+        }
+    }
+
+    fn put_out(&mut self) {
+        if let Ok(text) = core::str::from_utf8(&self.held[..self.len]) {
+            (self.out)(text);
+        }
+        self.len = 0;
+    }
+}
+
+impl<F: FnMut(&str)> Write for WholeLines<F> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        for c in text.chars() {
+            if self.len + c.len_utf8() > LINE {
+                self.put_out();
+            }
+            c.encode_utf8(&mut self.held[self.len..]);
+            self.len += c.len_utf8();
+            if c == '\n' {
+                self.put_out();
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The probe. Prints the state to `out` and returns how it ended.
 pub fn run(hw: &impl Hw, out: &mut impl Write) -> Outcome {
     let status = hw.bridge(PCIE_STATUS);
@@ -287,7 +332,7 @@ mod tests {
     use super::*;
     use core::cell::RefCell;
     use std::collections::BTreeMap;
-    use std::string::String;
+    use std::string::{String, ToString};
     use std::vec::Vec;
 
     /// A bridge, an RP1 and the count of settles and CPU reads.
@@ -346,6 +391,18 @@ mod tests {
         let mut text = String::new();
         let outcome = run(m, &mut text);
         (outcome, text)
+    }
+
+    #[test]
+    fn a_formatted_line_goes_out_in_one_piece() {
+        let mut said = Vec::new();
+        let mut out = WholeLines::new(|line| said.push(line.to_string()));
+        writeln!(out, "rp1: link status {:#010x} up {}", 0u32, 1).unwrap();
+        writeln!(out, "gem {:08x}", 7u32).unwrap();
+        assert_eq!(
+            said,
+            ["rp1: link status 0x00000000 up 1\n", "gem 00000007\n"]
+        );
     }
 
     #[test]

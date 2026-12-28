@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The protocol of the disk service (services/virtio-blk), proto_wire,
-//! version 1: the numbers of its methods, which never change once given,
+//! version 2: the numbers of its methods, which never change once given,
 //! its codes and the bodies of its requests. Every number goes low byte
 //! first.
 //!
@@ -20,6 +20,7 @@
 //! | TAKE (6) | `key` u64; the first time also a handle with NOTIFY labelled k | READY (no bytes), ARMED, or the refusal of the operation |
 //! | CANCEL (7) | `key` u64 | CANCELLED |
 //! | CRASH (8) | none | none; only a service built with the feature `crash` has it |
+//! | ID (9) | none | status 0 and ID_LEN bytes that name the device, all zero when it gives no name; BUSY while the service still asks the device |
 //!
 //! READ, WRITE and FLUSH answer WAIT k (proto_wire::long) always: the
 //! device's interrupt brings the result. A cell is busy from WAIT until the
@@ -29,17 +30,28 @@
 //! ends the operation at once; a request the device has keeps its cell
 //! busy until the device answers, and the result is dropped.
 //!
+//! A client labels the handle of TAKE with a label it keeps. A service that was done before the
+//! TAKE closes the handle, and the kernel puts a notice on the client's channel: a client that
+//! makes a label for each operation reads those notices, or the labels fill its quota.
+//!
 //! FLUSH READY means the device answered OK to a flush, so every write that
 //! had its answer before the service took the FLUSH is on the medium. A
 //! WRITE READY means only that the device took the data. A FLUSH is refused
 //! BUSY while a write is with the device, and a WRITE while a flush is.
+//!
+//! A service that ended and was started again keeps one promise: a WRITE
+//! that answered READY is still on the disk, as long as the device kept its
+//! power and its cache. A service that cannot keep this after a failure of
+//! its device stays alive and answers IO. The sectors of a request that had
+//! no answer hold the old or the new bytes. READ, WRITE and FLUSH may be
+//! sent again to the new instance.
 
 #![cfg_attr(not(test), no_std)]
 
 use proto_wire::{Header, Reader, Status, Writer};
 
 /// The version of the protocol, in the header of each request.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The bytes of a sector.
 pub const SECTOR: usize = 512;
@@ -50,6 +62,10 @@ pub const CELL_BYTES: u32 = 16_384;
 pub const SECTORS_MAX: u32 = CELL_BYTES / SECTOR as u32;
 /// The bytes of the shared buffer BUFFER takes.
 pub const BUFFER_SIZE: u32 = CELLS * CELL_BYTES;
+
+/// The bytes of the name of a device in the reply of ID: the serial number
+/// of an NVMe controller, the answer of virtio-blk to GET_ID.
+pub const ID_LEN: usize = 20;
 
 /// Bit 0 of `Info::flags`: the device has a write cache that FLUSH reaches.
 pub const FLAG_FLUSH: u32 = 1;
@@ -94,10 +110,11 @@ pub enum Method {
     Take = 6,
     Cancel = 7,
     Crash = 8,
+    Id = 9,
 }
 
 impl Method {
-    pub const ALL: [Method; 8] = [
+    pub const ALL: [Method; 9] = [
         Method::Info,
         Method::Read,
         Method::Write,
@@ -106,6 +123,7 @@ impl Method {
         Method::Take,
         Method::Cancel,
         Method::Crash,
+        Method::Id,
     ];
 
     pub const fn number(self) -> u16 {
@@ -272,13 +290,13 @@ mod tests {
 
     #[test]
     fn method_numbers_are_fixed() {
-        assert_eq!(Method::ALL.map(Method::number), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(Method::ALL.map(Method::number), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         for m in Method::ALL {
             assert_eq!(Method::from_number(m.number()), Some(m));
             assert_eq!(m.header(), Header::new(m.number(), VERSION));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(9), None);
+        assert_eq!(Method::from_number(10), None);
     }
 
     #[test]
@@ -313,7 +331,7 @@ mod tests {
                 [
                     method.number() as u8,
                     0,
-                    1,
+                    2,
                     0,
                     0,
                     0,
@@ -418,7 +436,7 @@ mod tests {
             key.write(method, &mut w).unwrap();
             assert_eq!(
                 w.as_bytes(),
-                [number, 0, 1, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
+                [number, 0, 2, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]
             );
             assert_eq!(Key::read(Reader::new(&w.as_bytes()[8..])), Ok(key));
         }
@@ -432,7 +450,7 @@ mod tests {
             key.write(Method::Read, &mut Writer::new()),
             Err(Status::BadSize)
         );
-        assert_eq!(Method::Crash.header().bytes(), [8, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(Method::Crash.header().bytes(), [8, 0, 2, 0, 0, 0, 0, 0]);
     }
 
     #[test]

@@ -14,6 +14,10 @@ publish = false
 break-live-write = []
 # Takes the gap between connects to a forward out (net_curl.rs), for the test of the burst.
 break-forward-gap = []
+# A connect to the monitor of a silent QEMU counts as a wake, whatever the guest does (qemu.rs).
+break-wake-counts-connects = []
+# A run gets one connect, however often its guest falls silent.
+break-wake-once = []
 break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []
@@ -43,6 +47,7 @@ trace = { path = "../lib/trace" }
 sha2 = { version = "0.11", default-features = false }
 console-line = { path = "../lib/console-line" }
 datafs = { path = "../lib/datafs", features = ["model"] }
+sd-window = { path = "../lib/sd-window" }
 rawframe = { path = "../lib/rawframe" }
 bootimg = { path = "../lib/bootimg", features = ["write"] }
 # The core files of `core` and `core-probe` (core_dump.rs).
@@ -82,6 +87,7 @@ posix-fd = { path = "../lib/posix-fd" }
 posix-path = { path = "../lib/posix-path" }
 # The host reference of the probe of OpenWF Composition (wfc.rs).
 wfc-ref = { path = "../tools/wfc-ref" }
+boot-ladder = { path = "../lib/boot-ladder" }
 rtc = { path = "../lib/rtc" }
 # The table of levels, which the host test of docs/levels.md reads.
 levels = { path = "../lib/levels" }

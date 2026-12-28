@@ -117,7 +117,7 @@ BASE_OBJECTS = (
 DIRECTORIES = ("libbb", "coreutils", "coreutils/libcoreutils", "shell", "procps",
                "networking", "archival", "archival/libarchive", "editors",
                "findutils", "miscutils", "util-linux", "sysklogd", "libpwdgrp",
-               "console-tools", "loginutils")
+               "console-tools", "loginutils", "init")
 
 
 # What ntpd takes from a server (#1000), changes to networking/ntpd.c.
@@ -374,6 +374,9 @@ UTILITIES = tuple(name.upper() for name in (
     # The CPUs: nproc counts the mask of sched_getaffinity, taskset reads and
     # sets it (-p, -c and a command to run under a mask).
     "nproc taskset feature_taskset_fancy feature_taskset_cpulist "
+    # The end of the system: each signals PID 1, which the process service turns into a request
+    # to init (services/process, `init_pid`).
+    "poweroff reboot "
     # The screen editor: colon commands, yank and marks, search, the dot command, the read-only
     # mode and the settings, the signals of the terminal. No terminal query (the reply of a
     # terminal is waited for), no undo.

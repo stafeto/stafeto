@@ -61,6 +61,7 @@ use rt::{
 mod adopt;
 #[cfg(feature = "debug")]
 mod attach;
+mod budgets;
 mod calendar;
 mod ends;
 mod generations;
@@ -495,6 +496,8 @@ struct Processes {
     timer_armed: u64,
     /// CLOCK_REALTIME, for the timers armed in it.
     calendar: calendar::Calendar,
+    /// The page of the time budgets of the services, when init mapped one.
+    budgets: Option<&'static proto_init::status::budgets::Page>,
     /// How many starts of a child were refused, by reason (`REFUSED_*`),
     /// for the Pool probe.
     refused: [u64; proto_process::REFUSALS],
@@ -539,6 +542,7 @@ impl Processes {
             Terminals::initialize_at(addr_of_mut!((*at).terminals));
             addr_of_mut!((*at).timer_armed).write(u64::MAX);
             addr_of_mut!((*at).calendar).write(calendar::Calendar::default());
+            addr_of_mut!((*at).budgets).write(None);
         }
     }
 }
@@ -654,6 +658,7 @@ fn main(_: u64) -> u64 {
     if owner.lifetimes.make(&start.process).is_err() {
         return 7;
     }
+    owner.budgets = budgets::page(&start.process);
     // The notification of a step goes to the loop's own channel at its
     // level, so that a step waits in the queue with the requests.
     let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, level) else {
@@ -2495,19 +2500,26 @@ impl Processes {
         }
     }
 
-    /// PID 1 is init, which has no record of its own: it belongs to root and
-    /// ignores what it is sent, so a signal to it is allowed to root alone
-    /// (PERMISSION for anyone else) and goes nowhere. None for another PID.
+    /// PID 1 is init, which has no record of its own: it belongs to root, so a
+    /// signal to it is allowed to root alone (PERMISSION for anyone else). The
+    /// three signals that the applets `halt`, `poweroff` and `reboot` of BusyBox
+    /// send ask init to stop the system (`proto_process::stop_of_signal`); any
+    /// other goes nowhere. None for another PID.
     fn init_pid(&self, sender: usize, pid: i32, signal: u8) -> Option<Answer> {
         if pid != INIT_PID as i32 || signal > SIGNAL_MAX {
             return None;
         }
         let creds = self.records.get(sender)?.credentials;
-        Some(if creds.euid == 0 {
-            Answer::Status(Status::Ok)
-        } else {
-            refuse(proto_process::PERMISSION)
-        })
+        Some(
+            if creds.euid == 0 || cfg!(feature = "break-stop-any-user") {
+                match proto_process::stop_of_signal(signal) {
+                    Some(kind) if !make::shutdown(kind) => refuse(proto_process::AGAIN),
+                    _ => Answer::Status(Status::Ok),
+                }
+            } else {
+                refuse(proto_process::PERMISSION)
+            },
+        )
     }
 
     /// sigqueue of the record in `index`: pid u32, signal u32 and the value
@@ -5374,6 +5386,7 @@ impl Service<0> for Processes {
                 Answer::Reply(Outgoing::new())
             }
             n if n == Method::List as u16 => self.list(index, r, body),
+            n if n == Method::SystemBudgets as u16 => budgets::answer(self.budgets, r, body),
             n if n == Method::GetLimit as u16 => {
                 let (Ok(resource), Ok(())) = (body.u32(), body.finish()) else {
                     return Answer::Status(Status::BadSize);

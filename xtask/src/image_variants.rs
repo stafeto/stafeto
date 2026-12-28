@@ -6,6 +6,8 @@
 //! (#1364: the init of `aws image --otel` grew past its size limit and no job built it). The
 //! options of an image are read from the environment, some of them once, so each variant is
 //! built by a child process of its own. The image of the VPN has its own step (`vpn image plan`).
+//! After each build a line names the size of init's main structure in that variant and what is
+//! left under its bound, so that a request shows what it adds (#1661).
 
 use std::process::Command;
 
@@ -82,6 +84,38 @@ fn build(image: &Image) -> Result<(), String> {
     }
 }
 
+/// The value of the absolute symbol `name` in the output of `llvm-nm`.
+fn absolute(symbols: &str, name: &str) -> Option<u64> {
+    symbols.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let value = words.next()?;
+        (words.next() == Some("A") && words.next() == Some(name))
+            .then(|| u64::from_str_radix(value, 16).ok())?
+    })
+}
+
+/// The line of the size of init's main structure, from the symbols of init (services/init,
+/// main.rs).
+fn init_line(variant: &str, symbols: &str) -> Result<String, String> {
+    let of = |name| {
+        absolute(symbols, name).ok_or_else(|| format!("image-variants: init has no symbol {name}"))
+    };
+    let size = of("stafeto_init_struct_size")?;
+    let bound = of("stafeto_init_struct_bound")?;
+    Ok(format!(
+        "image-variants: {variant}: init structure {size} bytes of {bound}, {} free",
+        bound.saturating_sub(size)
+    ))
+}
+
+/// Prints [`init_line`] for the init that the build of `variant` just made.
+fn report_init(variant: &str) -> Result<(), String> {
+    let elf = crate::target_dir().join("aarch64-unknown-none/release/init");
+    let symbols = crate::stdout_of(Command::new(crate::llvm_tool("llvm-nm")?).arg(&elf))?;
+    println!("{}", init_line(variant, &symbols)?);
+    Ok(())
+}
+
 fn named(name: &str) -> Result<&'static Variant, String> {
     VARIANTS.iter().find(|v| v.0 == name).ok_or_else(|| {
         let names: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
@@ -130,7 +164,10 @@ pub(crate) fn check(names: &[&str]) -> Result<(), String> {
 
 pub(crate) fn command(args: &[String]) -> Result<(), String> {
     match args {
-        [flag, name] if flag == "--one" => build(&named(name)?.1),
+        [flag, name] if flag == "--one" => {
+            build(&named(name)?.1)?;
+            report_init(name)
+        }
         names => check_named(&names.iter().map(String::as_str).collect::<Vec<_>>()),
     }
 }
@@ -146,6 +183,18 @@ mod tests {
         in_steps.sort_unstable();
         all.sort_unstable();
         assert_eq!(in_steps, all);
+    }
+
+    #[test]
+    fn the_line_of_init_reads_the_two_symbols() {
+        let symbols = "0000000000400000 T _start\n\
+                       0000000000007400 A stafeto_init_struct_bound\n\
+                       0000000000006930 A stafeto_init_struct_size\n";
+        assert_eq!(
+            init_line("aws", symbols).as_deref(),
+            Ok("image-variants: aws: init structure 26928 bytes of 29696, 2768 free")
+        );
+        assert!(init_line("aws", "0000000000400000 T _start\n").is_err());
     }
 
     #[test]

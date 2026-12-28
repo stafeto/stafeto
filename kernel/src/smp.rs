@@ -346,7 +346,9 @@ pub fn handle(ack: Ack) {
         // A record claimed the arming of the log's wake on this CPU: the post, one take
         // of `OBJ` in a turn of its own (`irq::deliver_log`, like `irq::deliver`).
         SGI_LOG => {
-            if crate::log::take_wake() {
+            // The feature `break-log-post` is the negative build: the claim is taken and
+            // nothing is posted, which the check of the console's driver must say.
+            if crate::log::take_wake() && !cfg!(feature = "break-log-post") {
                 crate::irq::deliver_log();
             }
         }

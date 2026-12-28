@@ -132,6 +132,7 @@ const RAM_BASE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
@@ -193,6 +194,7 @@ pub const TABLE: &[Record] = &[
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
@@ -304,6 +306,17 @@ pub const BUSYBOX_DIALOG_TABLE: &[Record] = &[
     super::entropy::RNG,
     super::entropy::ENTROPY,
 ];
+
+/// The dialog of the shell with the client of the overrun probe after it (`xtask proc-budgets`):
+/// the shell reads in `/proc/budgets` what init counts for the budgets of `burner`.
+#[cfg(any(feature = "budgets-burner", test))]
+pub const BUDGETS_PROC_TABLE: &[Record] = &{
+    let mut table = [BUSYBOX_DIALOG_TABLE[0]; BUSYBOX_DIALOG_TABLE.len() + 1];
+    let (dialog, burner) = table.split_at_mut(BUSYBOX_DIALOG_TABLE.len());
+    dialog.copy_from_slice(BUSYBOX_DIALOG_TABLE);
+    burner[0] = super::journal::TABLE[0];
+    table
+};
 
 /// The dialog of the shell with the data volume (`xtask vi-dialog`): the table of the dialog, the
 /// disk service of the volume and the data file service before the launcher, which waits for the

@@ -1326,8 +1326,9 @@ pub const INFO_BUDGET: u64 = 19;
 /// doing (stafeto#503, tasks/2026-11-20-thread-place-kernel-decision.md).
 ///
 /// A diagnostic kind: its words and the values of x2 may change between series of this ABI, and
-/// the kernel, `rt` and the services build no decision on it beyond printing it. x1 is the CPU of
-/// the thread and never changes. x2 and x3 are one read under the kernel lock, so they agree
+/// the kernel, `rt` and the services build no decision on it beyond printing it, with one
+/// exception: x1, the CPU of the thread, may be decided on, since a thread never changes its CPU
+/// once it started (init's watch of the services reads it, stafeto#1632). x2 and x3 are one read under the kernel lock, so they agree
 /// with each other. x4-x8 are read with no lock while the CPU goes on (x4-x7 are the CPU's own
 /// words, x8 sums the heads and tails of the queues, which the lock does not guard): they agree
 /// with x2 only roughly, within the microseconds the CPU needs to change its thread. x8 = 0 proves

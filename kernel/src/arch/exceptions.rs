@@ -13,9 +13,9 @@
 
 use super::registers;
 use super::user::UserRegs;
-use crate::process;
+use crate::process::{self, Process};
 use crate::thread::{self, Thread};
-use abi::ProcessState;
+use abi::{ProcessState, Rights};
 use core::fmt::Write;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
@@ -300,17 +300,15 @@ fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
 /// An asynchronous exception at EL0 that no handler takes: an error of the
 /// system, such as an SError from a write of the kernel, which the running
 /// program did not cause. The report shows that program all the same, with
-/// the count of device windows it maps (spec 7.9): a write to
+/// its number and the device windows it maps (spec 7.9): a write to
 /// Device-nGnRE memory is acknowledged early, and its error may come after
-/// a switch, so the count is a hint and names no culprit. The machine
+/// a switch, so the windows are a hint and name no culprit. The machine
 /// stops.
 fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
     crate::panicking::begin_report();
     // SAFETY: the running thread is alive and holds its process.
-    let windows = process::device_windows(unsafe { thread.as_ref() }.process());
-    kprintln!(
-        "device windows mapped in the running process: {windows}; the error is asynchronous and may come from an earlier access"
-    );
+    let running = unsafe { thread.as_ref() }.process();
+    print_windows(running);
     report_el0(
         thread,
         "system error",
@@ -318,6 +316,37 @@ fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
         syndrome,
         registers::far_el1(),
     )
+}
+
+/// The windows the report of an SError lists at most.
+const WINDOWS_SHOWN: usize = 16;
+
+/// The device windows of `running`, one a line, for the report of an SError.
+/// Takes no lock: another CPU may hold one.
+fn print_windows(running: NonNull<Process>) {
+    let serial = process::serial(running);
+    let windows = process::device_windows(running);
+    kprintln!(
+        "device windows mapped in the running process {serial}: {windows}; the error is asynchronous and may come from an earlier access"
+    );
+    for w in process::windows(running).take(WINDOWS_SHOWN) {
+        let rights = if w.rights.contains(Rights::MAP_WRITE) {
+            "rw"
+        } else {
+            "r"
+        };
+        // The rights of the handle the window was mapped through: the page may be mapped for
+        // less.
+        kprintln!(
+            "  window va {:#x} pa {:#x} len {:#x} handle {rights}",
+            w.va,
+            w.pa,
+            w.len
+        );
+    }
+    if windows > WINDOWS_SHOWN {
+        kprintln!("  and {} more", windows - WINDOWS_SHOWN);
+    }
 }
 
 /// Reports an exception taken at EL0 with the program's registers and

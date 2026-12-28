@@ -60,7 +60,12 @@ fn image_programs(
     compositor: &'static [&'static str],
 ) -> Vec<ImageProgram> {
     vec![
-        ("init", "init", INIT_STACK_SIZE, &["table-frame"]),
+        (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-frame", "probe-overrun-lines"],
+        ),
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
         ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
@@ -382,7 +387,7 @@ mod tests {
     #[test]
     fn the_images_have_the_table_and_the_loads() {
         for (list, steps) in [(programs(), false), (steps_programs(), true)] {
-            assert_eq!(list[0].3, &["table-frame"]);
+            assert_eq!(list[0].3, &["table-frame", "probe-overrun-lines"]);
             for name in ["virtio-gpu", "compositor"] {
                 let service = list.iter().find(|p| p.0 == name).unwrap();
                 assert_eq!(service.3.contains(&"steps"), steps, "{name}");

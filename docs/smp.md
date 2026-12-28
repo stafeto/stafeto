@@ -9,9 +9,10 @@ bounded, and how to measure them.
   queue, log ring, time accounting and active ASID. Interrupts, scheduling and
   the way out to EL0 take no lock.
 - Another CPU's state changes by a command: the thread goes into the queue of
-  commands to its CPU, and an SGI follows. Each CPU has one queue of 1,024
+  commands to its CPU, and an SGI follows. Each CPU has two queues of 1,024
   places that every other CPU writes and its owner reads, in the order the
-  writers took the places. A thread stands in the queues once at most, so a
+  writers took the places: the urgent one for threads of processes whose
+  priority ceiling is 32 or above, the ordinary one for the rest (below). A thread stands in the queues once at most, so a
   queue is never full. The reader stops at a place that a writer took and has
   not filled; that writer rings after it fills it. A writer stopped between the
   two (by a hypervisor; the kernel runs with interrupts masked there) holds
@@ -69,7 +70,8 @@ bounded, and how to measure them.
 - A queue of commands carries threads alone, each once at most, so it never
   fills; a timer whose last reference goes on another CPU than its heap's
   joins a chain of that CPU under `OBJ`. The owner serves up to 8 threads in
-  one section and sends itself an SGI for the rest.
+  one section; what is left of the urgent queue brings it back with an SGI of its
+  own, and the ordinary queue and the timers wait for their next turn.
 - Freed memory waits for a quiescent period (QSBR) of all CPUs. The rings that
   ask them to enter go out at the end of the section that wants them, with
   `OBJ` free: each CPU keeps what it owes, the highest epoch and the set of
@@ -121,7 +123,9 @@ stretch between two polls for an interrupt that runs C instructions and takes
 and B_N is the largest of these over the stretches, and B + (N - 1) *
 `OBJ_HOLD_MAX` + C_cmd + C_copy for the rows of B. C_cmd is the work of the
 commands other CPUs posted, which the CPU takes in the turn of its SGI (a batch
-of at most 8 threads by weight, `cmd::drain`), and C_copy the wait for the copy of
+of at most 8 threads by weight, `cmd::drain`) for the urgent queue; an ordinary
+section, of the same size, stands in the turn of the way out
+(`cmd::ordinary_turn`). C_copy is the wait for the copy of
 a message another CPU is making, at most one copy of 960 bytes of that CPU:
 no measurement of either number is recorded yet. Two parts of a stretch grow
 with N outside `OBJ` and stand in no term above: the rings sent once `OBJ` is
@@ -177,7 +181,32 @@ and lifts a chain, 5 when it does one of the two and 1 otherwise, added to the
 wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
-while threads or timers are left. Under -icount, with a timer at every level
+while threads of the urgent queue are left.
+
+The ordinary queue and the dying timers wait for the way out of the kernel
+(`cmd::ordinary_turn`). While no thread and no cleanup at level 32 or above
+runs or is ready, sections go before the choice of a thread until the queue is
+empty, so a thread below 32 has no bound under a stream of such commands. While
+one does, one section goes in each 10 ms (`kcore::cmdgate::WINDOW_NS`), and the end
+of that window stands among the deadlines of the CPU's timers. The CPU is marked
+from the interrupt that brought such work until a turn finds none left, and a
+sender of ordinary commands alone does not ring a marked CPU. So under a busy
+service or a program at a service's level, the commands of other CPUs for ordinary
+programs take one section of at most 8 units in each 10 ms, and a command waits
+one such window for each section before its own. The rate of urgent commands has no bound.
+
+Two waits follow from that. A direct hand-off of a message (`fast_send`) chooses
+its receiver with no look at the ordinary queue: when a thread at 32 or above
+hands to a receiver below 32 while the queue waits, a woken thread above the
+receiver runs at the receiver's next entry or at the end of the window, up to
+10 ms later. And the end of a thread of an ordinary program on another CPU is an
+ordinary command: its number, its charge and the kernel's reference come back
+when it is served. On a CPU that stays busy at 32 or above, the ends of the 128
+threads of one process take 16 windows (160 ms) at weight 1 and 128 windows
+(1.28 s) when each thread's budget holds an event; the 1,024 threads of the
+system take 1.28 s and 10.24 s.
+
+Under -icount, with a timer at every level
 and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local

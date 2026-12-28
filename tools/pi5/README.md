@@ -44,10 +44,12 @@ Then `ssh user@ADDRESS`. `doas` gives root without a password, so your key opens
 
 ## Copy a file
 
-`scp` and `sftp` do not work yet: the image holds no SFTP server (#1639). Copy a file to the
-board through `ssh`:
+`scp` and `sftp` copy files to the board and from it:
 
-    ssh user@ADDRESS 'cat > file' < file
+    scp file user@ADDRESS:
+    sftp user@ADDRESS
+
+The files land in the home of `user`, which is in memory.
 
 ## The key of the server
 
@@ -69,7 +71,7 @@ UART connector) is root and asks for no password.
 
 ## Back to Raspberry Pi OS
 
-`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS. There is no `poweroff`, `reboot`, `halt` or `shutdown` command.
+`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS. `reboot` and `poweroff` do the same from the root shell (`doas reboot` over SSH): the services stop in order and the board starts Raspberry Pi OS. `poweroff` cannot leave this board off: a halted board would be woken by its power button alone, so it restarts as `reboot` does. There is no `halt` or `shutdown` command.
 
 ## Limits
 

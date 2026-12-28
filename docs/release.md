@@ -23,11 +23,11 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 
        cargo xtask repo --check --official --remote https://<PKG_HOST>/<series>/aarch64
 
-6. The owner publishes the archives and the notes (the release of `stafeto/stafeto` on GitHub, as far as GitHub lets it: "What stays on GitHub"). The text of the notes comes from `tools/release-notes.py`, which takes the summary of `docs/releases/<version>.md`. Push the tag when the release is published.
+6. The owner publishes the archives and the notes (the release of `stafeto/stafeto` on GitHub: "What stays on GitHub"). The text of the notes comes from `tools/release-notes.py`, which takes the summary of `docs/releases/<version>.md`. Push the tag when the release is published.
 7. After the publication, cut the branch `release-0.N` at the tag (patch releases come from it), and add the line `0.N 1` to `packages/published-serial.txt` in a request of its own (the format is `<series> <serial>`). If the ABI will move, raise `main` to `0.(N+1).0-pre.0` as "Series and ABI" says.
 8. The public image: ask the owner whether a new AMI is wanted, and then build, register and check it as in "The public AWS image (AMI)", with the data volume and without it (`--no-data-volume`), make it public and close the previous public image.
 
-The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. The anchor of a series published before the chain, such as 0.7 on the pages of GitHub, is seeded once from the signed copy of its release.
+The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. A series with no anchor, as on a new Mac, is seeded from the files the package host serves (`stafeto-sign seed`), which works for the series 0.8 and later.
 
 ## Before the tag
 
@@ -52,16 +52,13 @@ The first prints `resign <series> serial 2 ...` and ends with "refused a changed
 
 ## What stays on GitHub
 
-While the organization is flagged, what GitHub shows to the public is limited, and this page does not rely on it:
-
-- The release of `stafeto/stafeto` and its pages can be seen by the owner alone. The owner publishes the archives of step 6 there when the page can be opened, and otherwise keeps `~/scratchpad/stafeto-release/<tag>/dist` and the notes as the record.
-- The index of the series 0.7 stays on the pages of GitHub (`stafeto/packages`, the branch `gh-pages`). The signer signs it again from its anchor each week ("The weekly signature" of `docs/release-local.md`), and the owner pushes the new `INDEX` and `INDEX.sig` of the series to the branch whenever GitHub accepts the push. When it does not, the index of 0.7 runs out 30 days after its last signature and `pkg update` of the images of 0.7.0 fails; nothing in the tree can remove that.
-- The branch `release-0.N`, the tag and `packages/published-serial.txt` are git operations on the repository and wait for GitHub when it refuses a push.
-- The images of the series 0.8 name the host of `packages/host.txt`, so the series 0.8 does not depend on the pages of GitHub once the domain is set.
+- The release of `stafeto/stafeto` carries the notes and the archives of step 6 beside the copies on the package host.
+- The index of the series 0.7 stays on the pages of GitHub (`stafeto/packages`, the branch `gh-pages`). That series is out of support, so the weekly job signs it no more ("Support of series"), and `pkg update` of the images of 0.7.0 fails once its last signature has run out.
+- The images of the series 0.8 and later name the host of `packages/host.txt`, so they do not depend on the pages of GitHub.
 
 ## The chain of GitHub Actions
 
-The three sections that follow describe the earlier chain: a tag started `release.yml`, which built everything on clean machines and left draft releases, and publishing the release of `stafeto/stafeto` started `publish-packages.yml`. They are accurate for the workflows as they are in the tree and apply when the organization's Actions run again; the tests of `xtask/src/workflows.rs` hold their text. The sections from "What the release holds" on are common to both chains unless they say a workflow, a secret or an environment, which belong to the earlier one.
+The three sections that follow describe the earlier chain: a tag started `release.yml`, which built everything on clean machines and left draft releases, and publishing the release of `stafeto/stafeto` started `publish-packages.yml`. They are accurate for the workflows as they are in the tree and apply to a release made on that chain; the tests of `xtask/src/workflows.rs` hold their text. The sections from "What the release holds" on are common to both chains unless they say a workflow, a secret or an environment, which belong to the earlier one.
 
 ## How a release goes with GitHub Actions
 
@@ -693,6 +690,13 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    <ami> --no-data-volume --end "<line>"` once too: the image then comes up with no data disk
    (`datafs: no disk`). Without `--try` the instance is terminated at the end of the command
    (`--stop` stops it and keeps its volume); a `--try` instance has a termination schedule at `expires`. Confirm termination with `sweep`.
+
+   For 0.12.0 run the boot check on two generations of processor, since 0.12.0 is the first release
+   whose programs read device registers with `ldar` (stafeto#1627): Graviton2 (`--type t4g.small`)
+   and Graviton3 (`--type c7g.2xlarge`). On each the image boots, the network and the disks work
+   (the steps above), and the console has no data abort of a driver and no kernel panic. Keep both
+   consoles with the release report, and note there the packets and interrupts a second of the
+   network and the read speed of the disk.
 5. **Outgoing connections (manual in the sense that the operator reads the table).**
    `cargo xtask aws outbound-check --ami <ami> --session <S>` boots the image as a try-out (t4g.small,
    IMDSv2, no instance role), logs in over SSH and, after the boot, after a reboot and after a stop and a start, runs on the guest:
@@ -702,6 +706,11 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    (within 2 s; the try-out group lets only HTTPS and DNS out, so NTP is not tried) and `doas pkg update`.
    It prints a table of PASS and FAIL lines (addresses and ids redacted), writes it to `target/aws/<S>/outbound-summary.txt`,
    cleans the session with the image kept and exits with an error on any FAIL. A public image needs a clean table.
+   Read the console once after a reboot and once after a stop and a start of one instance of the image
+   (`aws ec2 get-console-output --latest`): the loader's line `efi-loader: start N in a row` must show a
+   number above 1 when the start before it was less than 10 minutes earlier, which says that the
+   firmware of EC2 keeps the count (docs/debugging.md, "Starts in a row"). No command of the tool
+   does this yet.
 6. **Remove the test machines.** `cargo xtask aws clean --session <S> --keep-image` terminates the
    instances and deletes the volumes, the key pair and the group, and keeps the image and its
    snapshots. Versioned resources stay protected during ordinary cleanup.

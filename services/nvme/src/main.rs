@@ -457,6 +457,7 @@ fn main(_: u64) -> u64 {
     let mut disk = Disk {
         nvme: controller,
         refused,
+        id: found.serial,
         cells: Cells::new(sectors, FLAG_FLUSH),
         ops: LongOps::new(),
         info: Info {
@@ -467,6 +468,9 @@ fn main(_: u64) -> u64 {
         shift: found.block_shift,
         inflight: 0,
         up: true,
+        down: false,
+        #[cfg(feature = "probe-controller-down")]
+        named: false,
         said: [false; VECTORS],
         timer,
         deadline: 0,
@@ -514,6 +518,8 @@ struct Disk {
     nvme: Nvme<Hw>,
     /// The controller is not the volume the record names: every operation is refused.
     refused: bool,
+    /// The serial number of the controller, which ID answers.
+    id: [u8; proto_blk::ID_LEN],
     cells: Cells,
     ops: LongOps<OPERATIONS>,
     info: Info,
@@ -523,6 +529,11 @@ struct Disk {
     inflight: u32,
     /// False from a reset in place until the queues are up again.
     up: bool,
+    /// The controller is down for good and the service stays: every request of the disk is IO.
+    down: bool,
+    /// The volume of a client is open (its name was asked), for `probe-controller-down`.
+    #[cfg(feature = "probe-controller-down")]
+    named: bool,
     /// The vectors that have raised an interrupt, for the line that says so once.
     said: [bool; VECTORS],
     timer: Handle<Timer>,
@@ -658,7 +669,7 @@ impl Disk {
                 }
                 Event::Failed(why) => {
                     rt::println!("nvme: the controller is down: {why:?}");
-                    sys::process_exit(FAILED)
+                    self.controller_down();
                 }
                 Event::Stopped => sys::process_exit(FAILED),
                 Event::Up => {
@@ -671,6 +682,17 @@ impl Disk {
         // More steps than a wake may make: the timer goes on at once.
         let next = if idle { POLL_NS } else { 0 };
         self.arm(next);
+    }
+
+    /// The controller is down for good: the service ends, or stays and answers IO
+    /// (`nvme_blk::exits_on_failure`).
+    fn controller_down(&mut self) {
+        let vwc = self.nvme.info().is_none_or(|i| i.vwc);
+        if nvme_blk::exits_on_failure(vwc) {
+            sys::process_exit(FAILED)
+        }
+        rt::println!("nvme: the write cache is volatile: the service stays and answers IO");
+        self.down = true;
     }
 
     /// The command that ended: its place tells the waiting client, or goes free.
@@ -703,7 +725,7 @@ impl Disk {
     /// coming up after a reset. The timer is
     /// armed once: a later deadline never replaces an earlier one.
     fn arm(&mut self, after: u64) {
-        if !nvme_blk::timer_wanted(self.inflight, self.up) {
+        if self.down && self.inflight == 0 || !nvme_blk::timer_wanted(self.inflight, self.up) {
             return;
         }
         let at = now_ns() + after;
@@ -775,6 +797,12 @@ impl Disk {
     fn flush(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
+        }
+        #[cfg(feature = "probe-controller-down")]
+        if self.named && !self.down {
+            rt::println!("nvme: probe: the controller is down");
+            self.controller_down();
+            return Answer::Status(code(proto_blk::IO));
         }
         let place = match self.cells.admit_flush() {
             Ok(place) => place,
@@ -894,6 +922,20 @@ impl Disk {
         long_answer(r, long::Reply::Cancelled)
     }
 
+    fn id(&self, r: &mut Request<'_>) -> Answer {
+        if r.body().finish().is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        let w = r.reply();
+        if w.u32(Status::Ok.code())
+            .and_then(|()| w.bytes(&self.id))
+            .is_err()
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
+    }
+
     fn info(&self, r: &mut Request<'_>) -> Answer {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
@@ -933,6 +975,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
     Method::Crash.number(),
 ];
 #[cfg(not(feature = "crash"))]
@@ -944,6 +987,7 @@ const METHODS: &[u16] = &[
     Method::Buffer.number(),
     Method::Take.number(),
     Method::Cancel.number(),
+    Method::Id.number(),
 ];
 
 /// CRASH: a load from page 0 ends the service with a fault while the controller still has its
@@ -975,8 +1019,16 @@ impl Service<0> for Disk {
         if self.refused {
             return Answer::Status(code(proto_blk::IO));
         }
+        #[cfg(feature = "probe-controller-down")]
+        if Method::from_number(r.method()) == Some(Method::Id) {
+            self.named = true;
+        }
         match Method::from_number(r.method()) {
+            Some(Method::Read | Method::Write | Method::Flush) if self.down => {
+                Answer::Status(code(proto_blk::IO))
+            }
             Some(Method::Info) => self.info(r),
+            Some(Method::Id) => self.id(r),
             Some(Method::Read) => self.io(s, r, Kind::Read),
             Some(Method::Write) => self.io(s, r, Kind::Write),
             Some(Method::Flush) => self.flush(s, r),

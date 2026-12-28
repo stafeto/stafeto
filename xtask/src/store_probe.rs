@@ -2465,6 +2465,15 @@ const PROGRAMS_STOP: [ImageProgram; 10] = [
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
 
+/// The row of `data-probe reconnect` for a stop with the disk service gone: the image of
+/// `stop-handlers`, whose disk service is crashed at the first request of the disk that `datafs`
+/// makes after its stop notice. Init starts nothing while the system stops and refuses the new
+/// connection, so `datafs` gives the volume up and ends within its deadline, and the machine
+/// powers off.
+pub(crate) fn stop_with_the_disk_lost() -> Result<(), String> {
+    stop_handlers_run(Some("probe-disk-crash-stop"))
+}
+
 /// `cargo xtask nvme-persist stop-handlers`: the stop handlers of `datafs` and of the process
 /// service, on QEMU's machine with edk2 and the NVMe data disk, two boots of one disk file. The
 /// first boot: `power` writes `/stop/f` (20 000 bytes) through its session with `datafs`, with no
@@ -2504,12 +2513,16 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
             if program.0 == "datafsd" {
                 program.3 = features;
             }
+            if program.0 == "nvme-blk" && feature == "probe-disk-crash-stop" {
+                program.3 = &["crash"];
+            }
         }
     }
     let programs: &'static [ImageProgram] = Box::leak(list.into_boxed_slice());
     let tag = match broken {
         None => "",
         Some("break-datafs-stop") => "-break",
+        Some("probe-disk-crash-stop") => "-disk-lost",
         Some(_) => "-ignored",
     };
     let image_name: &'static str = Box::leak(format!("boot-nvme-stop-handlers{tag}.img").into());
@@ -2618,6 +2631,31 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
         Ok(())
     };
     let first = boot("first boot")?;
+    if broken == Some("probe-disk-crash-stop") {
+        qemu::expect_in_order(
+            &first,
+            &[
+                "init: stopping the system (off)",
+                "init: stopping datafs",
+                "datafs: probe: the disk service is crashed at ",
+                "datafs: the disk is lost until the machine starts again: ",
+                "datafs: stopped, ",
+                "init: stopped in ",
+                qemu::SYSTEM_OFF_LINE,
+            ],
+        )
+        .map_err(|e| format!("a stop with the disk service gone: {e}"))?;
+        if let Some(line) = first.iter().find(|l| {
+            l.contains("init: datafs did not stop")
+                || l.contains("did not stop within the whole stop")
+        }) {
+            return Err(format!("a stop with the disk service gone: {line:?}"));
+        }
+        println!(
+            "data-probe reconnect: a stop with the disk service gone ends within the deadline: ok"
+        );
+        return Ok(());
+    }
     if broken == Some("break-datafs-stop-ignored") {
         // A stop notice that nothing answers: init waits for its deadline (3 s of the guest's clock) and kills the
         // service, and the line of the kill is what the break must show, with no mark of time.

@@ -27,6 +27,11 @@ steps = ["rt/step-stats"]
 crash = []
 break-nvme-write-offset = []
 break-nvme-identity = []
+# `probe-controller-down`: the service treats its controller as failed at the first FLUSH after its
+# name was asked (the volume of a client is open), for the row of the failure with a volatile cache.
+# `break-nvme-exit-with-cache`: the service ends on that failure whatever the cache.
+probe-controller-down = []
+break-nvme-exit-with-cache = []
 
 [dependencies]
 

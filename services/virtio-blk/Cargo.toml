@@ -30,6 +30,9 @@ deaf = []
 # package service fails on the disk (xtask store-probe no-store).
 deaf-start = ["deaf"]
 steps = ["rt/step-stats"]
+# The first FLUSH answers IO, as that of an SD card service started again does, for the row of a
+# data service that meets it when it opens its volume.
+probe-blk-owes-flush = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }

@@ -56,6 +56,9 @@ pub fn licence_text(name: &str) -> Result<Vec<u8>, String> {
         "openssl" => read(target.join(format!("openssl/openssl-{}/LICENSE.txt", version(name)?))),
         "curl" => read(target.join(format!("curl/curl-{}/COPYING", version(name)?))),
         "dropbear" => read(target.join(format!("dropbear/dropbear-{}/LICENSE", version(name)?))),
+        "sftp-server" => {
+            read(target.join(format!("sftp-server/openssh-{}/LICENCE", version(name)?)))
+        }
         "pcre2" => read(target.join(format!("nginx/pcre2-{}/LICENCE.md", version(name)?))),
         "nginx" | "nginx-fast" => {
             read(target.join(format!("nginx/nginx-{}/LICENSE", version(name)?)))

@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 266,264 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 270,360 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -136,7 +136,15 @@ process, a handler runs on the target's router thread, and `SIGKILL`
 works on a child that blocks every signal; `SIGCHLD` carries the child's
 PID and status to `sigwaitinfo`. Process groups and sessions follow
 `setpgid`, `setsid`, `getpgid` and `getsid`; orphans go to PID 1, which
-the service itself plays. The clock service asks the process service for
+the service itself plays. A `SIGTERM`, `SIGUSR1` or `SIGUSR2` that root
+sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
+the whole system: `SIGTERM` restarts the machine and the other two power it
+off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
+released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
+root therefore restarts the machine. `reboot -f` and `poweroff -f` go
+the same way, so they do not help when the process service hangs: then the
+power button or a stop from outside remains. Any other user gets `EPERM`, and
+`kill(-1)` leaves PID 1 alone. The clock service asks the process service for
 the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
 `posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->
@@ -234,8 +242,24 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). `struct sched_param` is 48 bytes. The C layouts of `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 takes the layouts and constants of musl 1.2.5
+and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 and later take the layouts and constants of musl 1.2.5
 for aarch64 (`pthread_attr_t` 56 bytes, `posix_spawnattr_t` 336) and `cargo xtask abi` compares the headers with musl's.
+
+**Debugger, core files, watchdog and time.** `gdbstub` debugs a running program
+of the superuser with gdb or lldb over SSH or a serial line. It is in debug
+images that you build yourself and in no released image (`docs/debugging.md`;
+the serial line has not been tried on a Raspberry Pi 5). A signal that ends a
+program leaves an ELF core file once the superuser raises `RLIMIT_CORE`
+(`docs/crash-core.md`). In the images that ship, the kernel resets the machine
+30 s after `init` stops feeding its watchdog, and after a panic. `init` stops
+feeding it when its worker thread waits in one job for 30 s without running; a
+worker that spins and some hangs of the kernel are outside it
+(`docs/debugging.md`, #1537). An EC2 instance that fails this way starts again
+and goes on billing. Its loader counts the starts that did not last 10 minutes:
+from the fourth in a row on it waits before the start, and from the sixth on it
+asks for the safe mode. A machine that boots the kernel directly, such as the
+Raspberry Pi 5, has no such count. BusyBox `ntpd` can
+keep the calendar; it is off until `/etc/ntp.conf` exists (`docs/time.md`).
 
 **Stacks that take memory on touch and the build kit.** The stack of a thread
 is a lazy memory object: the address space is reserved at once, the top 64 KiB
@@ -250,7 +274,7 @@ One touch took a median of 208 ns on HVF and at most 15.8 us (one run on the dev
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
-layouts and limits of musl 1.2.5 that series 0.10 takes. The kit links Rust
+layouts and limits of musl 1.2.5 that series 0.10 and later take. The kit links Rust
 programs statically. A dynamic program may have thread-local variables of its own:
 the guest probe `posix-so` runs Rust std linked dynamically with `thread_local!`
 (`so-tls-rs`, alignment 64) and C programs with templates aligned to 64 and to 4096
@@ -320,7 +344,7 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are in no release up to 0.10.0: they wait for a second volume format (#777 to #779).
+are in no release up to 0.11.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
@@ -375,9 +399,9 @@ These figures describe that workload and give no general ranking. Both systems r
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2 and 0.10.0 (a t4g.small, a second
+`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2, 0.10.0 and 0.11.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9 and 0.10 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 and 0.10 are published there the same way. A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9, 0.10 and 0.11 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9, 0.10 and 0.11 are published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
@@ -433,11 +457,11 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.10. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.11. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
-  Its Ethernet driver does not notice a receiver that stopped without an
-  error; the network stays silent until `netd` restarts (#1236).
+  Its Ethernet driver starts a receiver again that stopped without an error
+  (#1236, `docs/pi5-boot.md`).
 - The network sends no IP fragments: a UDP datagram of more than 1,472 bytes
   is `EMSGSIZE` (#1235).
 - `/data` holds files and directories: `symlink` and `mkfifo` are refused

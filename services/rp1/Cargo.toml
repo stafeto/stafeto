@@ -50,4 +50,5 @@ abi = { path = "../../lib/abi" }
 gem = { path = "../../lib/gem" }
 kboot = { path = "../../kboot" }
 proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt" }

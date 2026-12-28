@@ -482,6 +482,36 @@ fn the_cache_saved_on_main_is_the_one_the_build_of_ci_restores() {
     }
 }
 
+/// The setup action takes the versions of clang and QEMU from the environment
+/// of the workflow that uses it: each names the same as `ci.yml`, that of
+/// QEMU where the action builds it.
+#[test]
+fn every_workflow_with_the_setup_action_names_its_versions() {
+    let version = |text: &str, name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("  {name}: ")))
+            .map(str::to_owned)
+    };
+    let ci = workflow("ci.yml");
+    let mut users = 0;
+    for file in names() {
+        let text = workflow(&file);
+        if !code(&text).contains("uses: ./.github/actions/setup") {
+            continue;
+        }
+        users += 1;
+        let mut needed = vec!["LLVM_VERSION"];
+        if code(&text).contains("build-qemu: \"true\"") {
+            needed.push("QEMU_VERSION");
+        }
+        for name in needed {
+            assert!(version(&ci, name).is_some(), "{name}");
+            assert_eq!(version(&text, name), version(&ci, name), "{file}: {name}");
+        }
+    }
+    assert!(users > 1);
+}
+
 /// The steps of a job: the text of each, from its `- ` line on.
 fn steps(job: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();

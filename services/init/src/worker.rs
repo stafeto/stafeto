@@ -22,7 +22,7 @@
 //! objects runs at the worker's level, below init (spec 7.7).
 
 use crate::serve::Instance;
-use abi::{Access, Error, Policy, Rights};
+use abi::{Access, Error, Policy, Rights, ThreadState};
 use bootimg::Program;
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
@@ -90,6 +90,46 @@ pub fn status_page(own: &Handle<Process>) -> Result<&'static proto_init::status:
     Ok(unsafe { &*(STATUS_WINDOW as *const Page) })
 }
 
+/// The handle of the page of the time budgets (`proto_init::status::budgets`); 0 before init
+/// makes it.
+static BUDGETS: AtomicU64 = AtomicU64::new(0);
+
+/// Makes the page of the time budgets and maps it in init's space, where the main thread writes
+/// it. Once.
+pub fn budgets_page(
+    own: &Handle<Process>,
+) -> Result<&'static proto_init::status::budgets::Page, Error> {
+    use proto_init::status::budgets::{Page, SIZE};
+    let object = sys::mem_create(SIZE)?;
+    sys::mem_map(own, &object, 0, SIZE, BUDGETS_WINDOW, Access::ReadWrite)?;
+    BUDGETS.store(object.into_raw().0, Ordering::Release);
+    // SAFETY: the window maps the fresh page (zeros, a page not ready yet), aligned to a page,
+    // for as long as init lives; every field is an atomic.
+    Ok(unsafe { &*(BUDGETS_WINDOW as *const Page) })
+}
+
+/// Maps the page of the time budgets read-only in an instance of the process service. Without a
+/// page, or with one that could not be mapped as it should, the service runs and its file says
+/// that it has none.
+fn budgets_reader(process: &Handle<Process>) {
+    use proto_init::status::budgets::{AT, SIZE};
+    let raw = BUDGETS.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let access = init::budgets::reader_access();
+    if let Err(e) = loader::map_narrowed(process, &page, 0, SIZE, AT, access) {
+        rt::println!("init: the page of the budgets is not mapped: {e:?}");
+        return;
+    }
+    // SAFETY: validate the access ceiling before the reader can execute.
+    if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: writable page of the budgets");
+    }
+}
+
 /// Maps the status page read-only in `cwrelay`.
 pub fn status_reader(process: &Handle<Process>) -> Result<(), Error> {
     use proto_init::status::{AT, SIZE};
@@ -136,12 +176,17 @@ pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
 const QUIESCE_WINDOW: usize = 0x61_0000_0000;
 /// Where init's main thread writes the status page.
 const STATUS_WINDOW: usize = 0x67_0000_0000;
+/// Where init's main thread writes the page of the time budgets.
+const BUDGETS_WINDOW: usize = 0x68_0000_0000;
 const PAGE: u64 = 4096;
 /// The worker's message buffer, the page after that of init's main thread.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
 const STACK_SIZE: usize = 32 * 1024;
 
 static STACK: Stack<STACK_SIZE> = Stack::new();
+
+/// The jobs given to the worker so far, which number them for the watch of the main loop.
+static JOBS_GIVEN: AtomicU64 = AtomicU64::new(0);
 
 /// A job the main thread gives the worker.
 enum Order {
@@ -362,8 +407,26 @@ impl Worker {
             *CELL.gone.get() = gone;
         }
         BEGUN.store(false, Ordering::Relaxed);
+        JOBS_GIVEN.fetch_add(1, Ordering::Relaxed);
         CELL.state.store(GIVEN, Ordering::Release);
         sys::notify(&self.wake, 1)
+    }
+
+    /// The job given to the worker and not done, as the worker is now: what the watch of the
+    /// main loop reads at each feed (init::feed::WorkerWatch). A job the worker never took, its
+    /// wake lost, counts as well; a worker that was woken and is starved is ready to run.
+    pub fn look(&self) -> Option<(init::feed::Look, ThreadState)> {
+        if CELL.state.load(Ordering::Acquire) != GIVEN {
+            return None;
+        }
+        let state = sys::thread_info(&self.thread).ok()?.state;
+        let ran = sys::thread_ran(&self.thread).ok()?;
+        let waits = matches!(
+            state,
+            ThreadState::Sending | ThreadState::AwaitingReply | ThreadState::Receiving
+        );
+        let job = JOBS_GIVEN.load(Ordering::Relaxed);
+        Some((init::feed::Look { job, ran, waits }, state))
     }
 
     /// Whether the worker took the job it was given and does it.
@@ -423,7 +486,12 @@ extern "C" fn work(_: u64) -> ! {
                 None
             }
             Order::ShowLog => {
-                show_log();
+                // The probes of the worker's watch give their job under this order.
+                #[cfg(feature = "wdog-worker-job")]
+                crate::feed_probe::worker_job();
+                if !cfg!(feature = "wdog-worker-job") {
+                    show_log();
+                }
                 None
             }
             #[cfg(feature = "vpn-boot-data")]
@@ -1193,6 +1261,9 @@ fn start_data(
         }
     }
     budgets(record, cpus, &mut spawned.giver, &resource)?;
+    if record.name == PROCESS_SERVICE {
+        budgets_reader(&spawned.process);
+    }
     #[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]
     if record.name == table::net::WGD.name {
         vpn_config(&mut spawned.giver)?;
@@ -1402,10 +1473,12 @@ pub fn posix_budgets(
 /// reads the ticks each service's `serve` budget has charged (`BudgetInfo::ran`), so init gives
 /// it a copy of each, with no right but TRANSFER (enough for `object_info`), under the names
 /// `ran-ramfs`, `ran-pipe` and `ran-tty`, and the same for the counting budget of the console
-/// driver's stub, `ran-uart`. The services start before the probe, in the order of the table.
+/// driver's stub, `ran-uart`. It gets init's own process as well, with TRANSFER alone, under the
+/// name `ran-init`: the probe reads the time init's threads ran (PROCESS_TIME, which needs no
+/// right). The services start before the probe, in the order of the table.
 #[cfg(feature = "table-service-budget")]
 mod observed {
-    use super::{AtomicU64, Budget, Giver, Handle, Ordering, Rights, sys};
+    use super::{AtomicU64, Budget, Giver, Handle, OWN, Ordering, Process, Rights, sys, view};
 
     const SERVICES: [&str; 4] = ["ramfs", "pipe", "tty", "uart"];
     const NAMES: [&str; 4] = ["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"];
@@ -1442,6 +1515,9 @@ mod observed {
             if let Ok(copy) = sys::handle_duplicate(&budget, Rights::TRANSFER) {
                 let _ = giver.give(name, copy.erase());
             }
+        }
+        if let Ok(copy) = sys::handle_duplicate(&*view::<Process>(OWN), Rights::TRANSFER) {
+            let _ = giver.give("ran-init", copy.erase());
         }
     }
 }

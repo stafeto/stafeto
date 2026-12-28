@@ -94,6 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "boot-ladder"
+version = "0.1.0"
+dependencies = [
+ "bootimg",
+]
+
+[[package]]
 name = "bootimg"
 version = "0.1.0"
 dependencies = [
@@ -358,6 +365,7 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "cc",
+ "gpt",
  "littlefs",
  "posix-perm",
  "proto-data",
@@ -367,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "datafsd"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "datafs",
@@ -384,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "datakey"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "accounts",
@@ -407,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "debug-target"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "libc-ffi",
  "posix-crt",
@@ -474,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "desk"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -534,6 +542,7 @@ checksum = "1454db4f2edb7f0e8fe0c5b375b0c978fc63244cc9f010d160e417eb10139aa8"
 name = "efi-loader"
 version = "0.1.0"
 dependencies = [
+ "boot-ladder",
  "firmware-tree",
  "kboot",
  "posix-random",
@@ -687,7 +696,7 @@ version = "0.1.0"
 
 [[package]]
 name = "gdbstub"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "gdbproto",
@@ -703,11 +712,11 @@ dependencies = [
 
 [[package]]
 name = "gem"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 
 [[package]]
 name = "gem-hw"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "gem",
  "rt",
@@ -754,17 +763,21 @@ dependencies = [
 
 [[package]]
 name = "gles-cube"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
 
 [[package]]
 name = "gles3-demo"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
+
+[[package]]
+name = "gpt"
+version = "0.1.0"
 
 [[package]]
 name = "gpu-probe"
@@ -825,6 +838,7 @@ name = "init"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "boot-ladder",
  "bootimg",
  "console-line",
  "kboot",
@@ -898,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -910,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "layer"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "libc-ffi",
  "posix-abi",
@@ -972,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "layerd"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "levels",
@@ -1060,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "lvgl-demo"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -1307,7 +1321,7 @@ version = "0.1.0"
 
 [[package]]
 name = "pkg"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "libc-ffi",
  "pkgd",
@@ -1332,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "pkgd"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -1535,9 +1549,11 @@ dependencies = [
  "posix-path",
  "proto-data",
  "proto-fs",
+ "proto-init",
  "proto-layer",
  "proto-net",
  "proto-pipe",
+ "proto-process",
  "proto-tty",
  "proto-wire",
  "rt",
@@ -1597,7 +1613,7 @@ version = "0.1.0"
 
 [[package]]
 name = "posix-platform"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "dynlink",
  "posix-abi",
@@ -1855,9 +1871,11 @@ dependencies = [
 
 [[package]]
 name = "power"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "levels",
+ "proto-fs",
  "proto-init",
  "proto-wire",
  "rt",
@@ -2190,12 +2208,13 @@ dependencies = [
 
 [[package]]
 name = "rp1"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "gem",
  "kboot",
  "proto-init",
+ "proto-wire",
  "rt",
 ]
 
@@ -2304,6 +2323,38 @@ name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
+name = "sd-blk"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "datafs",
+ "gpt",
+ "proto-blk",
+ "proto-init",
+ "proto-wire",
+ "rt",
+ "sd-window",
+ "sdhci",
+ "virtio-blk",
+]
+
+[[package]]
+name = "sd-window"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+]
+
+[[package]]
+name = "sdhci"
+version = "0.1.0"
+dependencies = [
+ "gpt",
+ "rt",
+ "sd-window",
+]
 
 [[package]]
 name = "semver"
@@ -2840,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "wdog"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "levels",
@@ -2862,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "wfc-demo"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -2894,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "wfd-demo"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -3000,9 +3051,10 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.11.0-pre.0"
+version = "0.12.0-pre.0"
 dependencies = [
  "abi",
+ "boot-ladder",
  "bootimg",
  "compositor",
  "console-line",
@@ -3043,6 +3095,7 @@ dependencies = [
  "quote",
  "rawframe",
  "rtc",
+ "sd-window",
  "sha2",
  "syn 2.0.119",
  "trace",

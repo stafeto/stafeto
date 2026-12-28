@@ -21,7 +21,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export PATH="$PWD/kit/bin:$PATH"
 export CC_aarch64_unknown_linux_musl=stafeto-cc
 export AR_aarch64_unknown_linux_musl=llvm-ar
-export STAFETO_SERIES=0.10
+export STAFETO_SERIES=0.11
 printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("hello C"); return 0; }' > hello.c
 stafeto-cc hello.c -o hello-c
 stafeto-cc -static hello.c -o hello-static
@@ -34,7 +34,7 @@ cp hello-rust/target/aarch64-unknown-linux-musl/release/hello-rust hello-std
 
 Set `STAFETO_SERIES` to the major.minor of the destination system. The driver
 checks it against `kit/series` and the series in the Cargo config. The ABI of
-series 0.10 is frozen; for a kit made from a checkout, match the `commit` and
+series 0.11 is frozen; for a kit made from a checkout, match the `commit` and
 `relibc` files with the guest build before using it. The first records the stafeto revision and the second the libc
 pin. The kit links Rust programs statically. Dynamic C needs the guest's `/lib/ld.so` and
 `/lib/libc.so`. Keep the kit on PATH when moving a project.
@@ -48,10 +48,13 @@ takes about 4096 pages per thread, which the quota of a command does not
 cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
 Linux startup objects.
 
-Programs for a Cortex-A53 need care: the prebuilt Rust `std` holds instruction
-pairs of the erratum 835769, which can give a wrong 64-bit multiply-accumulate
-on that core. The C programs above hold none. The machines stafeto runs on
-(Graviton, Raspberry Pi 5, Apple silicon) have other cores.
+Rust programs for a Cortex-A53 need care. The prebuilt Rust `std` holds
+instruction pairs of the erratum 835769, which can give a wrong 64-bit
+multiply-accumulate on that core, and the kit asks no fix of them for your own
+crates either: stable Rust has no supported flag for it
+(rust-lang/rust#162235). The C programs above hold none. The link of every
+program, Rust included, applies the fix of the erratum 843419. The machines
+stafeto runs on (Graviton, Raspberry Pi 5, Apple silicon) have other cores.
 
 For a guest with SSH enabled, set `GUEST` to its login and address. The files go
 to `/tmp`: on the AWS image a program does not run from the home directory or

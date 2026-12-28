@@ -322,7 +322,7 @@ pub fn breaks() -> Result<(), String> {
             println!("log-wake-break: a kernel with {what} fails {test}");
         }
     }
-    Ok(())
+    crate::console_flood::post_break()
 }
 
 /// `cargo xtask log-quiet [icount|tcg]`.
