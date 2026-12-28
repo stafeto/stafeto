@@ -144,15 +144,67 @@ enum Got {
     Armed,
 }
 
+/// The TAKE of one request, asked again until its answer is there (`proto_blk::answered`).
+struct Taking<'a> {
+    disk: &'a Disk,
+    request: &'a [u8],
+    /// The label of the notice of its cell.
+    label: u64,
+    /// Goes with the first ask.
+    notify: Option<Handle<Any>>,
+}
+
+impl proto_blk::Asked for Taking<'_> {
+    type Error = Status;
+
+    fn now_ns(&self) -> u64 {
+        rt::time::ticks_to_ns(rt::time::now())
+    }
+
+    fn ask(&mut self) -> Result<bool, Status> {
+        match self.disk.call(self.request, self.notify.take())? {
+            Got::Ready => Ok(true),
+            Got::Armed => Ok(false),
+            Got::Wait(_) => Err(Status::BadSize),
+        }
+    }
+
+    fn sleep(&mut self, until: u64) -> Result<(), Status> {
+        sys::timer_set(&self.disk.timer, until)?;
+        loop {
+            match sys::receive(&self.disk.own)? {
+                Received::Notification {
+                    source: Source::Session,
+                    label,
+                    bits,
+                    ..
+                } if label == self.label && bits & 1 != 0 => return Ok(()),
+                // An expiry before the deadline is a stale one of an earlier wait.
+                Received::Notification {
+                    source: Source::Timer,
+                    ..
+                } if rt::time::reached(until) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Disk {
     fn call(&self, request: &[u8], handle: Option<Handle<Any>>) -> Result<Got, Status> {
         if self.dead.load(Acquire) {
             return Err(Status::Kernel(abi::Error::PeerClosed));
         }
-        let reply = match handle {
-            None => sys::send(&self.session, request)?,
-            Some(h) => sys::send_handles(&self.session, request, [h]).map_err(|r| r.error)?,
+        let sent = match handle {
+            None => sys::send(&self.session, request),
+            Some(h) => sys::send_handles(&self.session, request, [h]).map_err(|r| r.error),
         };
+        let reply = sent.inspect_err(|&error| {
+            if error == abi::Error::PeerClosed {
+                rt::println!("pkgd: the disk service ended");
+                self.lost(error);
+            }
+        })?;
         let mut buffer = [0; MESSAGE_MAX];
         match long::Reply::read(reply.bytes(&mut buffer))? {
             long::Reply::Ready(_) => Ok(Got::Ready),
@@ -183,47 +235,32 @@ impl Disk {
     fn finish(&self, key: u64, cell: usize) -> Result<(), Status> {
         let mut w = Writer::new();
         BlkKey { key }.write(Blk::Take, &mut w)?;
-        let mut notify = Some(
+        let notify = Some(
             sys::handle_duplicate(&self.notify[cell], Rights::NOTIFY | Rights::TRANSFER)?.erase(),
         );
-        let until = rt::time::ticks_to_ns(rt::time::now()) + DISK_WAIT_NS;
-        let mut armed = false;
-        let done = (|| loop {
-            match self.call(w.as_bytes(), notify.take())? {
-                Got::Ready => return Ok(()),
-                Got::Armed => {}
-                Got::Wait(_) => return Err(Status::BadSize),
+        let mut take = Taking {
+            disk: self,
+            request: w.as_bytes(),
+            label: cell as u64 + 1,
+            notify,
+        };
+        let done = match proto_blk::answered(&mut take, DISK_WAIT_NS, DISK_ASK_NS) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                rt::println!("pkgd: the disk service did not answer in time");
+                Err(self.lost(abi::Error::WouldBlock))
             }
-            if !armed {
-                sys::timer_set(&self.timer, until)?;
-                armed = true;
-            }
-            loop {
-                match sys::receive(&self.own)? {
-                    Received::Notification {
-                        source: Source::Session,
-                        label,
-                        bits,
-                        ..
-                    } if label == cell as u64 + 1 && bits & 1 != 0 => break,
-                    // An expiry before the deadline is a stale one of an earlier wait.
-                    Received::Notification {
-                        source: Source::Timer,
-                        ..
-                    } if rt::time::reached(until) => {
-                        self.dead.store(true, Release);
-                        NO_STORE.store(true, Release);
-                        rt::println!("pkgd: the disk service did not answer in time");
-                        return Err(Status::Kernel(abi::Error::WouldBlock));
-                    }
-                    _ => {}
-                }
-            }
-        })();
-        if armed {
-            let _ = sys::timer_cancel(&self.timer);
-        }
+            Err(status) => Err(status),
+        };
+        let _ = sys::timer_cancel(&self.timer);
         done
+    }
+
+    /// No call goes to the disk any more, and the store takes no change.
+    fn lost(&self, error: abi::Error) -> Status {
+        self.dead.store(true, Release);
+        NO_STORE.store(true, Release);
+        Status::Kernel(error)
     }
 
     fn cell(cell: usize) -> *mut u8 {
@@ -396,6 +433,9 @@ const DISK_WAIT_NS: u64 = 10_000_000_000;
 #[cfg(feature = "short-deadline")]
 const DISK_WAIT_NS: u64 = 3_000_000_000;
 
+/// How often the wait asks again: a service that ended sends no notification.
+const DISK_ASK_NS: u64 = 50_000_000;
+
 /// The disk service: the buffer of four cells and its INFO.
 fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
     let session = view::<Channel>(BLK_SESSION);
@@ -423,7 +463,8 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
     }
     let reply = sys::send(&session, &Blk::Info.header().bytes()).map_err(|_| "INFO")?;
     let info = Info::read(reply.bytes(&mut buffer)).map_err(|_| "INFO reply")?;
-    let own = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
+    // A wait channel, whose slots never lend their level to the worker.
+    let own = sys::channel_create_wait(LEVEL).map_err(|_| "no channel")?;
     let label = |cell: u64| {
         sys::handle_label(
             &own,
@@ -434,7 +475,9 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, Fail> {
         .map_err(|_| "no notification")
     };
     let notify = [label(0)?, label(1)?, label(2)?, label(3)?];
-    let timer = sys::timer_create(&own, LEVEL).map_err(|_| "no timer")?;
+    // The kernel serves an expiry at the level of the timer: one at the worker's own level would
+    // wait for a busy real-time thread also while the worker is lent a higher level.
+    let timer = sys::timer_create(&own, levels::PKGD_WORKER.ceiling).map_err(|_| "no timer")?;
     Ok(Disk {
         session,
         notify,
@@ -462,6 +505,36 @@ fn next_layer() -> u32 {
 
 /// How long the file service may stay busy with the layer before it, in nanoseconds.
 const BUSY_NS: u64 = 30_000_000_000;
+/// The sleep before it is asked again.
+const BUSY_PAUSE_NS: u64 = 1_000_000;
+
+/// The level the worker is lent now (`Pkgd::relend`), its own with none: the mapping thread of the
+/// file service works for the worker at it.
+fn lent_level() -> u8 {
+    if cfg!(feature = "break-pkgd-busy-yields") {
+        LEVEL
+    } else {
+        LENT.load(Acquire).max(LEVEL)
+    }
+}
+
+/// Sleeps before the file service is asked again. Its mapping thread may stand below this one, so
+/// a yield would never let it run (`break-pkgd-busy-yields`).
+fn busy_pause() {
+    let until = rt::time::ticks_to_ns(rt::time::now()) + BUSY_PAUSE_NS;
+    let slept = (|| {
+        let channel = sys::channel_create_wait(LEVEL)?;
+        let timer = sys::timer_create(&channel, levels::PKGD_WORKER.ceiling)?;
+        sys::timer_set(&timer, until)?;
+        while !rt::time::reached(until) {
+            sys::receive(&channel)?;
+        }
+        Ok::<(), abi::Error>(())
+    })();
+    if slept.is_err() {
+        let _ = sys::yield_now();
+    }
+}
 
 /// Attaches `memory` as a layer: LayerStart with the object and the
 /// notification, then LayerStep until the answer. The code of the refusal.
@@ -470,6 +543,8 @@ fn attach_layer(memory: &Handle<Memory>, layer: u32) -> Result<(), u32> {
     let main = view::<Channel>(MAIN_CHANNEL);
     let until = rt::time::now() + rt::time::ns_to_ticks(BUSY_NS);
     loop {
+        // Only an ask made after the time is over counts: this thread may have been off the CPU.
+        let over = rt::time::now() > until;
         let copy = sys::handle_duplicate(memory, Rights::MAP_READ | Rights::TRANSFER)
             .map_err(|_| proto_pkg::NO_MEMORY)?;
         let tell = sys::handle_label(
@@ -483,7 +558,7 @@ fn attach_layer(memory: &Handle<Memory>, layer: u32) -> Result<(), u32> {
         let start = LayerStart {
             op: LayerOp::Attach,
             layer,
-            level: u32::from(LEVEL),
+            level: u32::from(lent_level()),
         };
         start.write(&mut w).map_err(|_| proto_pkg::INVALID)?;
         let reply = sys::send_handles(&session, w.as_bytes(), [copy.erase(), tell.erase()])
@@ -493,10 +568,14 @@ fn attach_layer(memory: &Handle<Memory>, layer: u32) -> Result<(), u32> {
             Steps::Busy => {}
         }
         // The mapping thread of the file service is busy with the last layer.
-        if rt::time::now() > until {
+        if over {
             return Err(proto_pkg::BUSY);
         }
-        let _ = sys::yield_now();
+        if cfg!(feature = "break-pkgd-busy-yields") {
+            let _ = sys::yield_now();
+        } else {
+            busy_pause();
+        }
     }
 }
 
@@ -506,6 +585,7 @@ fn detach_layer(layer: u32) {
     let session = view::<Channel>(LAYERS_SESSION);
     let until = rt::time::now() + rt::time::ns_to_ticks(BUSY_NS);
     loop {
+        let over = rt::time::now() > until;
         let mut w = Writer::new();
         let start = LayerStart {
             op: LayerOp::Detach,
@@ -519,9 +599,7 @@ fn detach_layer(layer: u32) {
             return;
         };
         match layer_steps(&session, layer, reply) {
-            Ok(Steps::Busy) if rt::time::now() <= until => {
-                let _ = sys::yield_now();
-            }
+            Ok(Steps::Busy) if !over => busy_pause(),
             Ok(Steps::Done) => return,
             _ => {
                 rt::println!("pkgd: layer {layer}: not detached");

@@ -35,6 +35,9 @@ break-ramfs-bounce-early = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a write past the room of one file
 # is answered as one past RLIMIT_FSIZE, so the program gets SIGXFSZ.
 break-ramfs-capacity-signal = []
+# Deliberate break (`cargo xtask store-probe busy-break`): a layer is unmapped at the level it was
+# attached at, whoever asks for the detach.
+break-ramfs-unmap-level = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): an unspent pass is never given up when its last
 # handle goes, so the description it holds (and the flock on it) stays for good.
 break-ramfs-pass-leak = []

@@ -547,13 +547,13 @@ static pid_t start_holder(const char *program, const char *const *argv_head, int
     argv[count] = (char *)"--hold";
     argv[count + 1] = hold;
     argv[count + 2] = NULL;
-    /* The holder is a best-effort client that draws on the CPU: SCHED_RR 30, which
-     * is level 28 for this program (top 30), the level and the top of the holder, below
-     * every interactive level, its load and its teardown too. */
+    /* The holder is a best-effort client that draws on the CPU: an ordinary program
+     * (SCHED_OTHER), below this one and every interactive level, its load and its teardown
+     * too. */
     posix_spawnattr_t attr;
-    struct sched_param param = {.sched_priority = 30};
+    struct sched_param param = {.sched_priority = 0};
     if (posix_spawnattr_init(&attr) != 0) return -1;
-    if (posix_spawnattr_setschedpolicy(&attr, SCHED_RR) != 0 ||
+    if (posix_spawnattr_setschedpolicy(&attr, SCHED_OTHER) != 0 ||
         posix_spawnattr_setschedparam(&attr, &param) != 0 ||
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM) != 0) {
         posix_spawnattr_destroy(&attr);
@@ -866,6 +866,12 @@ int main(int argc, char **argv) {
             /* The session of a spawned child is a clone with no scene mark. */
             return wfcCreateDevice(WFC_DEFAULT_DEVICE_ID, NULL) == WFC_INVALID_HANDLE ? 0 : 21;
         }
+    }
+    /* The compositor's client runs above the ordinary programs, the holders among them. */
+    struct sched_param own = {.sched_priority = 32};
+    if (sched_setscheduler(0, SCHED_RR, &own) != 0) {
+        printf("wfc-demo: no real-time priority: errno %d\n", errno);
+        return 1;
     }
     int status = gles ? run_gles() : run_scene(probe);
     if (status == 0 && (probe || gles)) printf("wfc-demo: ok\n");

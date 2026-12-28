@@ -466,6 +466,7 @@ pub(crate) fn credentials_changed() -> bool {
 
 pub(crate) fn mark_credentials_changed() {
     CREDENTIALS_CHANGED.store(true, Ordering::Relaxed);
+    crate::sched::forget_user();
 }
 
 fn change(operation: Change, id: u32) -> Result<(), i32> {

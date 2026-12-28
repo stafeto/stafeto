@@ -62,6 +62,8 @@ fn main() {
         ("CARGO_FEATURE_PHASE_BARE", "bare"),
         ("CARGO_FEATURE_PHASE_RESTART", "restart"),
         ("CARGO_FEATURE_PHASE_BUILDING", "building"),
+        ("CARGO_FEATURE_PHASE_STARVED", "starved"),
+        ("CARGO_FEATURE_PHASE_LATE", "late"),
         ("CARGO_FEATURE_PHASE_WALKING", "walking"),
         ("CARGO_FEATURE_PHASE_STATSTORM", "statstorm"),
         ("CARGO_FEATURE_PHASE_RESTARTLOOP", "restartloop"),

@@ -36,6 +36,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -53,12 +54,14 @@
 extern char **environ;
 extern int lp_session(void);
 extern unsigned lp_wait_ends(int event, int how);
+extern unsigned lp_told_late(void);
 extern void lp_arm_signal_in_route(void);
 extern unsigned lp_recheck_waits(void);
 extern unsigned lp_recheck_armed(void);
 extern unsigned lp_walking_answers(void);
 extern unsigned lp_walk_wait_ends(int how);
-extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *ms);
+extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *armed,
+                        unsigned long long *fired);
 extern unsigned lp_retries(void);
 extern unsigned lp_stale_looks(void);
 extern int stafeto_probe_loader_start(unsigned mode);
@@ -2161,13 +2164,15 @@ static int signal_with_restart(void) {
 }
 
 /* The numbers of the copies go to a file of the layer for the second boot. */
-/* The copy waits of this process that ended by the timer, one line each (ticket and time), for the
- * host to find the telling of the service for the same wait. */
+/* The copy waits of this process that ended by the timer, one line each (ticket, the time the expiry
+ * was taken and the deadline), for the host to find the telling of the service for the same wait. */
 static void print_timer_endings(void) {
-    unsigned long long ticket, ms;
+    unsigned long long ticket, armed, fired;
+    if (lp_told_late()) printf("layer-posix: held waits told late %u\n", lp_told_late());
     for (unsigned i = 0; i < 8; i++) {
-        if (!lp_timer_end(i, &ticket, &ms)) break;
-        printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
+        if (!lp_timer_end(i, &ticket, &armed, &fired)) break;
+        printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms, armed for %llu ms\n",
+               ticket, fired, armed);
     }
     fflush(stdout);
 }
@@ -2209,13 +2214,15 @@ static int copy_first(void) {
     {
         unsigned notified = lp_wait_ends(0, 0), timed = lp_wait_ends(0, 1);
         printf("layer-posix: held waits for a copy ended by the notification %u, by the timer %u\n", notified, timed);
+        if (lp_told_late()) printf("layer-posix: held waits told late %u\n", lp_told_late());
         /* The host judges each ending by the timer against the telling of the service for the same
          * ticket (a stall of the host may delay the service's step past the 250 ms of the timer):
          * the lines give it the ticket and the time of each. */
         for (unsigned i = 0; i < timed && i < 8; i++) {
-            unsigned long long ticket, ms;
-            if (lp_timer_end(i, &ticket, &ms))
-                printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
+            unsigned long long ticket, armed, fired;
+            if (lp_timer_end(i, &ticket, &armed, &fired))
+                printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms, armed for %llu ms\n",
+                       ticket, fired, armed);
         }
     }
     if (failures != 0) {
@@ -4152,6 +4159,90 @@ static int building_waiters(void) {
     return 0;
 }
 
+/* A SCHED_FIFO 10 loop of 70 s during the build, longer than the watch of the build waits: the
+ * ordinary threads of the service do not run, the same instance finishes the build afterwards. */
+#define STARVED_MS 70000
+
+static void *starves_the_build(void *unused) {
+    (void)unused;
+    struct sched_param level = {0};
+    level.sched_priority = 10;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &level) != 0) return (void *)1;
+    long end = mono_ms() + STARVED_MS;
+    while (mono_ms() < end) {
+    }
+    return NULL;
+}
+
+static int starved_first(void) {
+    pthread_t t;
+    void *bad = NULL;
+    if (pthread_create(&t, NULL, starves_the_build, NULL) != 0 || pthread_join(t, &bad) != 0 || bad != NULL) {
+        printf("layer-posix: starved build: no loop\n");
+        return 20;
+    }
+    struct stat s;
+    long began = mono_ms();
+    if (stat("/etc", &s) != 0) {
+        printf("layer-posix: starved build: stat errno %d\n", errno);
+        return 20;
+    }
+    printf("layer-posix: starved build: stat after the loop took %ld ms\n", mono_ms() - began);
+    return 0;
+}
+
+/* A SCHED_FIFO 20 thread comes to wait for the build with a SCHED_FIFO 10 loop busy since before it:
+ * the build goes on at the level of the waiter. The loop ends with the wait, or by itself after LATE_LOOP_MS. */
+#define LATE_LOOP_MS 100000
+#define LATE_WAIT_MS 40000
+static volatile int late_done;
+#define LATE_CHECK(expr)                                                                         \
+    do {                                                                                        \
+        if (!(expr)) {                                                                          \
+            printf("layer-posix: check failed at line %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+            late_done = 1;                                                                      \
+            return (void *)20;                                                                  \
+        }                                                                                       \
+    } while (0)
+
+static void *busy_until_done(void *unused) {
+    (void)unused;
+    struct sched_param level = {0};
+    level.sched_priority = 10;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &level) != 0) return (void *)1;
+    long end = mono_ms() + LATE_LOOP_MS;
+    while (!late_done && mono_ms() < end) {
+    }
+    return NULL;
+}
+
+static void *waits_late(void *unused) {
+    (void)unused;
+    struct sched_param level = {0};
+    level.sched_priority = 20;
+    LATE_CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &level) == 0);
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    struct stat s;
+    long began = mono_ms();
+    LATE_CHECK(stat("/etc", &s) == 0);
+    long took = mono_ms() - began;
+    late_done = 1;
+    printf("layer-posix: late waiter: the stat took %ld ms\n", took);
+    LATE_CHECK(took < LATE_WAIT_MS);
+    return NULL;
+}
+
+static int late_first(void) {
+    pthread_t busy, waiter;
+    void *bad = NULL, *failed = NULL;
+    /* The waiter first: it sleeps when the loop takes the CPU. */
+    if (pthread_create(&waiter, NULL, waits_late, NULL) != 0 ||
+        pthread_create(&busy, NULL, busy_until_done, NULL) != 0 || pthread_join(waiter, &failed) != 0 ||
+        pthread_join(busy, &bad) != 0)
+        return 20;
+    return bad == NULL && failed == NULL ? 0 : 20;
+}
+
 static int building_first(void) {
     run_check("a handler inside a call before its first wait ends the call with EINTR", building_early);
     run_check("a program blocked on the build is interrupted by a signal as the rules say", building_interrupted);
@@ -4676,6 +4767,8 @@ static int launcher(void) {
     /* The building probe runs in the process init started: a program started from the layered
      * root would wait for the build before its first instruction. */
     if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
+    if (strcmp(LAYER_POSIX_MODE, "starved") == 0) return starved_first();
+    if (strcmp(LAYER_POSIX_MODE, "late") == 0) return late_first();
     if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
     if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     if (strcmp(LAYER_POSIX_MODE, "diechain") == 0) return diechain_first();

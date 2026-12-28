@@ -1670,7 +1670,7 @@ pub fn reconnect() -> Result<(), String> {
 }
 
 /// The host tests of `follow` that each break of it fails, and the words of the failure.
-const BREAK_TESTS: [(&str, &str, &str); 4] = [
+const BREAK_TESTS: [(&str, &str, &str); 5] = [
     (
         "break-follow-none",
         "tests_follow::a_request_whose_service_ended_is_sent_to_the_new_instance",
@@ -1690,6 +1690,11 @@ const BREAK_TESTS: [(&str, &str, &str); 4] = [
         "break-follow-unbounded",
         "tests_follow::a_service_that_keeps_ending_ends_in_a_lost_device",
         "a request sent again without a bound",
+    ),
+    (
+        "break-follow-starved-lost",
+        "tests_follow::a_thread_kept_off_the_cpu_past_the_limit_finds_the_new_instance",
+        "a starved thread lost the disk",
     ),
 ];
 

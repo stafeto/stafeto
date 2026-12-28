@@ -47,6 +47,11 @@ impl Mapper {
         self.inner.idle()
     }
 
+    /// Raises the order under way to `level` when it is higher than the order's.
+    pub fn raise(&self, level: u8) {
+        self.inner.raise(level);
+    }
+
     /// Maps `memory` read-only at `at`, working at `level`. The caller keeps `memory` until the
     /// outcome is taken.
     pub fn map(

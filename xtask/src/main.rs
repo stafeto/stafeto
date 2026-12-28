@@ -1274,6 +1274,19 @@ const SCHED_RECIPE_PROGRAMS: [ImageProgram; 10] = {
     programs[5] = ("posix-procs", "sched-recipe", POSIX_STACK_SIZE, &[]);
     programs
 };
+/// The same with a mutex of PTHREAD_PRIO_PROTECT that raises any user
+/// (`break-protect-unprivileged`) and with a process ceiling that stays at the start level of a
+/// program's main thread (`break-no-raise-ceiling`).
+const SCHED_RECIPE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = SCHED_RECIPE_PROGRAMS;
+    programs[5] = (
+        "posix-procs",
+        "sched-recipe",
+        POSIX_STACK_SIZE,
+        &["break-protect-unprivileged", "break-no-raise-ceiling"],
+    );
+    programs
+};
 /// The image of the core file probe (tests/core-probe): the services of the
 /// probe of POSIX processes and the loader, for `fork`, with the probe under
 /// the name of its program.
@@ -3817,7 +3830,7 @@ commands:
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
   core-probe [breaks]  crash C programs and open their cores on the host
-  sched-load [build|1|2]
+  sched-load [pauses] [build|1|2]
             a control loop and an SSH echo while a package is installed, on HVF (#1569)
   sched-recipe a control loop at SCHED_FIFO 32 beside busy ordinary threads and programs, under load
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
@@ -4248,7 +4261,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
-  net-try beside [break]: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s; `break` builds the layer service that lends nothing for the orders it posts and wants a late login
+  net-try beside: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s
   net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
@@ -4857,7 +4870,11 @@ fn main() {
                 .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
-        Some("sched-recipe") => sched_recipe(),
+        Some("sched-recipe") => match &args[1..] {
+            [] => sched_recipe(),
+            [word] if word == "break" => sched_recipe_break(),
+            _ => Err("usage: cargo xtask sched-recipe [break]".into()),
+        },
         Some("sched-load") => net_try::sched_load::command(&args[1..]),
         Some("core") => core_dump::command(&root(), &args[1..]),
         Some("core-probe") => match args.get(1).map(String::as_str) {
@@ -11382,7 +11399,7 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
         "spawn base 32 priority 30",
         "fork base 32 priority 30",
         "fork-exec base 32 priority 30",
-        "lowered base 20 priority 20",
+        "lowered base 21 priority 21",
         "exec base 32 priority 30",
     ];
     relibc()?;
@@ -13737,6 +13754,50 @@ fn sched_recipe() -> Result<(), String> {
         qemu::expect_marker(&output, "recipe: ok")?;
     }
     println!("sched-recipe: ok");
+    Ok(())
+}
+
+/// `cargo xtask sched-recipe break`: a user's thread that takes a mutex of ceiling 32 rises
+/// to a real-time level, a holder of a lock of the layer is preempted by a busy thread, and
+/// the recipe's checks of both must say so.
+fn sched_recipe_break() -> Result<(), String> {
+    relibc()?;
+    let kernel = probe_kernel(&SCHED_RECIPE_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-sched-recipe-break.img",
+        &SCHED_RECIPE_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let output = qemu::on_cpus(1, || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        cmd.args(qemu::ICOUNT);
+        run_until(
+            cmd,
+            Duration::from_secs(120),
+            Some("init: posix-procs ended"),
+            &kernel.elf,
+        )
+    })?;
+    qemu::expect_marker(
+        &output,
+        "recipe: a mutex of ceiling 32 held by a user: level 30",
+    )?;
+    let waited = output
+        .lines
+        .iter()
+        .find_map(|l| l.strip_prefix("recipe: ceiling: a SCHED_FIFO 32 thread waited "))
+        .and_then(|l| l.split(' ').next())
+        .and_then(|n| n.parse::<u64>().ok());
+    if waited.is_none_or(|us| us < 20_000) {
+        return Err(format!(
+            "sched-recipe break: break-no-raise-ceiling went unseen: waited {waited:?} us"
+        ));
+    }
+    if output.lines.iter().any(|l| l.contains("recipe: ok")) {
+        return Err("sched-recipe break: the planted fault went unseen".into());
+    }
+    println!("sched-recipe break: the rise of a user's thread and the low ceiling are caught");
     Ok(())
 }
 
@@ -16217,6 +16278,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("sched-recipe", sched_recipe),
+        job("sched-recipe break", sched_recipe_break),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -16599,6 +16661,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The package service on that disk: a store the host wrote is attached,
         // a disk of zeros is formatted, and under -icount its steps are measured.
         job("store-probe", || store_probe::command(&[])),
+        job("store-probe busy-break", || {
+            store_probe::command(&["busy-break".into()])
+        }),
         job("nvme-persist", || store_probe::nvme_persist(&[])),
         job("nvme-persist breaks", || {
             store_probe::nvme_persist(&["breaks".to_string()])
@@ -16614,6 +16679,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("nvme-persist key", || {
             store_probe::nvme_persist(&["key".to_string()])
+        }),
+        job("nvme-persist key busy", || {
+            store_probe::nvme_persist(&["key".to_string(), "busy".to_string()])
+        }),
+        job("nvme-persist key busy break", || {
+            store_probe::nvme_persist(&["key".to_string(), "busy".to_string(), "break".to_string()])
         }),
         job("nvme-persist key nodisk", || {
             store_probe::nvme_persist(&["key".to_string(), "nodisk".to_string()])
@@ -16755,6 +16826,30 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix walk breaks", || {
             data_posix::walk(true, &qemu::VIRT)
         }),
+        job("data-posix walk-lend", || {
+            data_posix::walk_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix walk-lend break", || {
+            data_posix::walk_lend(true, &qemu::VIRT)
+        }),
+        job("data-posix stuck-lend", || {
+            data_posix::stuck_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix stuck-lend break", || {
+            data_posix::stuck_lend(true, &qemu::VIRT)
+        }),
+        job("data-posix grow-lend", || {
+            data_posix::grow_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix grow-lend break", || {
+            data_posix::grow_lend(true, &qemu::VIRT)
+        }),
+        job("data-posix crash-lend", || {
+            data_posix::crash_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix crash-lend break", || {
+            data_posix::crash_lend(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -16842,6 +16937,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // service broken; and the break that leaves the build unwatched.
         job("layer-posix building stall", || {
             layer_posix::stall_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix building starved", || {
+            layer_posix::starved_build(&qemu::VIRT, false)
+        }),
+        job("layer-posix building starved break", || {
+            layer_posix::starved_build(&qemu::VIRT, true)
+        }),
+        job("layer-posix building late", || {
+            layer_posix::late_waiter(&qemu::VIRT, false)
+        }),
+        job("layer-posix building late break", || {
+            layer_posix::late_waiter(&qemu::VIRT, true)
         }),
         // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
         // path jobs of a session is retried); and its break.
@@ -17195,9 +17302,6 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the orders it posts (stafeto#1754).
         job("net-try beside", || {
             net_try::command(&["beside".to_owned()])
-        }),
-        job("net-try beside break", || {
-            net_try::command(&["beside".to_owned(), "break".to_owned()])
         }),
         // The stamps of a start of that image through the EFI loader, to the first command over
         // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
@@ -17639,7 +17743,10 @@ fn host_tests() -> Result<(), String> {
         "--features",
         "host-tests",
         "--lib",
-    ]))
+    ]))?;
+    // The POSIX thread block, whose manifest sets `test = false` too: the rule of the levels of
+    // the priorities is held by its unit tests.
+    run_cmd(cargo().args(["test", "--package", "posix-thread", "--lib"]))
 }
 
 /// A normal build boots on machine `m`, prints its report (boot_report)
@@ -21637,6 +21744,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
+    "pkgd/break-pkgd-busy-yields",
     "datafsd/steps",
     "datafsd/crash",
     "layerd/steps",
@@ -21699,6 +21807,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-follow-no-repeat",
     "datafsd/break-follow-any-disk",
     "datafsd/break-follow-unbounded",
+    "datafsd/break-follow-starved-lost",
     "datafsd/break-datafs-stats-writes",
     "datafsd/break-iostats-walk",
     "datafsd/probe-disk-delay",
@@ -21720,6 +21829,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-work-skip",
     "datafsd/break-datafs-copy-tail",
     "datafsd/break-datafs-walk-wake-lost",
+    "datafsd/break-datafs-walk-waiter-unlent",
+    "datafsd/break-datafs-worker-unboosted",
+    "datafsd/break-datafs-raise-kept",
+    "datafsd/break-datafs-disk-timer-low",
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
@@ -21738,6 +21851,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-data-no-check",
     "layerd/probe-slow-build",
     "layerd/break-layerd-build-stall-unwatched",
+    "layerd/break-layerd-build-starved-as-stall",
+    "layerd/break-layerd-ready-waiter-unlent",
+    "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
@@ -21760,6 +21876,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pipe/break-memfd-zero-floor",
     "pipe/pipe-counters",
     "ramfs/break-ramfs-pass-leak",
+    "ramfs/break-ramfs-unmap-level",
     "ramfs/break-ramfs-reclaim-wake",
     "ramfs/break-ramfs-capacity-signal",
     "ramfs/break-fastmem-step",
@@ -21786,6 +21903,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/vpn-boot-probe",
     "init/break-boot-kill-behind-worker",
     "netd/break-join-answers-early",
+    "init/probe-beat-spin",
+    "init/break-rp1-plain",
+    "init/break-datakey-plain",
+    "posix-abi/break-protect-unprivileged",
+    "posix-abi/break-no-raise-ceiling",
 ];
 
 /// The lints of `ci` of the host crates and the programs. All of them run and the error names

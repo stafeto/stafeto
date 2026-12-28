@@ -499,7 +499,7 @@ impl Storage<'_> {
         Rootfs::open(table, layer.files).ok()
     }
 
-    fn layer_index(&self, number: u32) -> Option<usize> {
+    pub fn layer_index(&self, number: u32) -> Option<usize> {
         self.state
             .layers
             .layers

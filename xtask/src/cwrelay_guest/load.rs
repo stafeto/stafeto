@@ -22,7 +22,10 @@ use crate::qemu;
 
 /// `metrics 10` of the user data, and how late a report may be.
 const PERIOD: Duration = Duration::from_secs(10);
-const LATE: Duration = Duration::from_secs(5);
+/// The stand-in of the spans gets turns beside the loops, so its batches go up too, and three requests
+/// may stand before a report that just missed its time: up to 57 ms of CPU each on a runner of ci,
+/// which is 3.9 s on the share below.
+const LATE: Duration = Duration::from_secs(12);
 /// The budget of the record: 500 us of each 25 ms.
 const SHARE: f64 = 0.02;
 /// The reports waited for under the load.
@@ -97,7 +100,7 @@ fn stop(run: &mut qemu::Run, cpus: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Each of the next `LOADED` reports arrives within a period and five seconds of the one before,
+/// Each of the next `LOADED` reports arrives within a period and `LATE` of the one before,
 /// the reporter took no more than its share between the first and the last, and no CPU was
 /// idle.
 fn loaded(fake: &Fake, run: &mut qemu::Run, cpus: usize) -> Result<String, Failed> {
@@ -189,9 +192,9 @@ fn share_on(
         // it binds its budget, and a thread it makes. The priority of the bound main thread
         // moves with its budget.
         for want in [
-            "cwrelay: level of main before its budget: base 32 priority 30",
+            "cwrelay: level of main before its budget: base 2 priority 2",
             "cwrelay: level of main: base 32",
-            "cwrelay: level of a made thread: base 32 priority 30",
+            "cwrelay: level of a made thread: base 2 priority 2",
         ] {
             if !run.lines().iter().any(|l| l.contains(want)) {
                 let said: Vec<&String> = run
@@ -421,6 +424,37 @@ pub(super) fn hog_break(
         }
     })();
     finish(run, elf, &fake, result, "hog")
+}
+
+/// Beside a SCHED_FIFO program of priority 32 that never waits, the reports go on over the
+/// connection that the reporter opened before it started, on one CPU.
+pub(super) fn beside_fifo(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    qemu::on_cpus(1, || {
+        let fake = Fake::start("fifo", Some(USER_DATA_ON.as_bytes()))?;
+        let mut run = boot(machine, kernel, image, &fake)?;
+        let result = (|| -> Result<(), String> {
+            run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+            report_by(&fake, &mut run, 1, Instant::now() + WITHIN)
+                .ok_or("no two reports before the program of real time")?;
+            run.expect("beat-spin: SCHED_FIFO", Duration::from_secs(120))?;
+            let count = reports(&fake).len();
+            report_by(
+                &fake,
+                &mut run,
+                count + 2,
+                Instant::now() + 3 * PERIOD + LATE,
+            )
+            .ok_or("no three reports beside the program of real time")?;
+            println!("net-cwrelay: the reports go on beside a SCHED_FIFO program of priority 32");
+            Ok(())
+        })();
+        finish(run, elf, &fake, result, "fifo")
+    })
 }
 
 #[cfg(test)]

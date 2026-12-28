@@ -131,7 +131,7 @@ libc.so | blr | 1 | posix_abi::relibc::cancel_exit | thread lifecycle hook
 libc.so | blr | 3 | posix_abi::relibc::collect_pass | thread lifecycle hook
 libc.so | blr | 1 | posix_abi::relibc::detach_open_owner | thread lifecycle hook
 libc.so | blr | 2 | posix_abi::sched::propagate | priority hook
-libc.so | blr | 2 | posix_abi::sched::protect_enter | priority hook
+libc.so | blr | 2 | posix_abi::sched::hold | priority hook
 libc.so | blr | 1 | posix_abi::sched::protect_leave | priority hook
 libc.so | br | 1 | posix_abi::shared::held::<(), posix_abi::shared::read_reply::{closure#0}> | local dispatch or tail transfer
 libc.so | blr | 2 | posix_abi::signals::claim_thread_info | signal delivery hook

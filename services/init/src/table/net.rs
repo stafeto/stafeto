@@ -796,8 +796,9 @@ pub const TRACED: Record = Record {
     ..NET_LAUNCHER
 };
 
-/// The level the threads of `cwrelay` without a budget work at, at most: that of the programs, so
-/// the kernel holds the share of the reporter whatever its helper threads do.
+/// The level the threads of `cwrelay` without a budget work at, at most. Its helper threads are
+/// ordinary ones, at `levels::ORDINARY`, and go up to this while they hold a lock of the POSIX
+/// layer, so the kernel holds the share of the reporter whatever they do.
 const CWRELAY_FREE: u8 = 30;
 #[cfg(not(feature = "break-cwrelay-hog"))]
 const CWRELAY_BUDGETS: &[Budget] = &[Budget::of("serve", levels::CWRELAY.budget())];
@@ -809,7 +810,7 @@ const CWRELAY_BUDGETS: &[Budget] = &[];
 /// (`#stafeto-cloudwatch`) and the instance has a role. It runs at level 32, above the programs,
 /// under a budget of 500 us of each 25 ms on CPU 0 that drops it to level 1 once spent
 /// (`levels::CWRELAY`), with 8 MiB of memory (decision 0091). Its threads without a budget (the
-/// resolver of libcurl) stand at 30 at most (`free`), among the programs. It has a session with the
+/// resolver of libcurl) are ordinary ones, at 30 at most (`free`). It has a session with the
 /// network service for its HTTPS requests and the pipe service for the resolver of libcurl. It
 /// has no kernel counters and no page of any other program but the buffer `traced` hands its span
 /// batches in (init maps it read-only, `worker::relay_receiver`).
@@ -948,6 +949,25 @@ pub const NET_RELAY_TABLE: &[Record] = &[
     NET_TABLE[9],
     RELAY_PROBE,
     CWRELAY,
+];
+
+/// `NET_RELAY_TABLE` with a SCHED_FIFO program at the level of priority 32 that never waits,
+/// from a minute after its start (`cargo xtask net-cwrelay load`): the reports go on over the
+/// connection the reporter has.
+pub const NET_RELAY_FIFO_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    RELAY_PROBE,
+    CWRELAY,
+    super::console_flood::beat_spin_later(),
 ];
 
 /// The image of the shell with the network service and the live exporter after the launcher's

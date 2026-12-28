@@ -159,7 +159,7 @@ fn nightly_all_for(stress: &[(&str, &[&str])]) -> Vec<String> {
         .collect()
 }
 
-/// The boots that run in the nightly run and in no request: 9 of the 19 variants of
+/// The boots that run in the nightly run and in no request: 9 of the 21 variants of
 /// `nvme-persist`, the ones on the key and the volume of the data disk (a missing, a foreign and a
 /// wrong disk, the image of the AMI) and the probe of the disk service over NVMe. A request keeps
 /// the plain run, `breaks`, `steps`, `key` and `upgrade`, and five that guard paths a change of a
@@ -270,13 +270,15 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 10] = [
+pub(crate) const OWN_STEPS: [&[&str]; 12] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
     &["pi5-rp1", "break"],
     &["pi5-rp1", "beat"],
     &["pi5-rp1", "beat", "break"],
+    &["pi5-rp1", "beat", "fifo"],
+    &["pi5-rp1", "beat", "fifo", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
     &["posix-so", "tls-break"],
@@ -510,6 +512,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("relibc-threads", 50),
     ("relibc-threads breaks", 75),
     ("sched-recipe", 40),
+    ("sched-recipe break", 30),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -660,6 +663,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("nvme-persist mdts1", 87),
     ("nvme-persist steps", 30),
     ("nvme-persist key", 92),
+    ("nvme-persist key busy", 106),
+    ("nvme-persist key busy break", 37),
     ("users", 62),
     ("reboot", 120),
     ("reboot break", 120),
@@ -751,6 +756,11 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix building", 101),
     ("layer-posix building breaks", 367),
     ("layer-posix building stall", 396),
+    ("layer-posix building starved", 180),
+    ("layer-posix building starved break", 120),
+    ("layer-posix building late", 90),
+    ("layer-posix building late break", 150),
+    ("store-probe busy-break", 90),
     ("layer-posix statstorm", 28),
     ("layer-posix statstorm breaks", 50),
     ("layer-posix restartloop", 54),
@@ -766,6 +776,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-posix crash", 300),
     ("data-posix walk", 60),
     ("data-posix walk breaks", 60),
+    ("data-posix walk-lend", 60),
+    ("data-posix walk-lend break", 90),
+    ("data-posix stuck-lend", 90),
+    ("data-posix stuck-lend break", 60),
+    ("data-posix grow-lend", 90),
+    ("data-posix grow-lend break", 90),
+    ("data-posix crash-lend", 90),
+    ("data-posix crash-lend break", 60),
     ("layer-posix copyfull", 60),
     ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),
@@ -847,7 +865,6 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-try restart", 68),
     ("net-try walk", 180),
     ("net-try beside", 150),
-    ("net-try beside break", 90),
     ("net-boot-timeline", 120),
     ("net-probe", 303),
     ("fstack-device", 235),
@@ -3354,7 +3371,6 @@ mod tests {
                 "net-try restart",
                 "net-try walk",
                 "net-try beside",
-                "net-try beside break",
                 "net-boot-timeline",
                 "net-tls",
                 "posix-net",
@@ -3523,12 +3539,12 @@ mod tests {
             assert!(!is_nightly(stays), "{stays}");
             assert!(names.iter().any(|n| n == stays), "{stays}");
         }
-        // 19 variants of the family in all, 10 in a request, 9 in the night.
+        // 21 variants of the family in all, 12 in a request, 9 in the night.
         let family = names
             .iter()
             .filter(|n| n.starts_with("nvme-persist"))
             .count();
-        assert_eq!(family, 19);
+        assert_eq!(family, 21);
         assert_eq!(
             nightly
                 .iter()

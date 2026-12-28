@@ -19,6 +19,12 @@ pub extern "C" fn lp_wait_ends(event: i32, how: i32) -> u32 {
     if how == 0 { notified } else { timed }
 }
 
+/// The held waits that found the service's telling pending behind the timer of the recheck.
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_told_late() -> u32 {
+    posix_abi::layer::told_late()
+}
+
 /// The answers WALKING the layer client of this process has had (every one was asked again, 20 ms
 /// later, unless the break `break-posix-walking-no-retry` is on).
 #[unsafe(no_mangle)]
@@ -38,15 +44,21 @@ pub extern "C" fn lp_walk_wait_ends(how: i32) -> u32 {
 /// the timer of the recheck: 1 and the two values written, or 0 when there is none.
 ///
 /// # Safety
-/// `ticket` and `ms` point to a `u64` each.
+/// `ticket`, `armed` and `fired` point to a `u64` each.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lp_timer_end(index: u32, ticket: *mut u64, ms: *mut u64) -> i32 {
+pub unsafe extern "C" fn lp_timer_end(
+    index: u32,
+    ticket: *mut u64,
+    armed: *mut u64,
+    fired: *mut u64,
+) -> i32 {
     match posix_abi::layer::timer_end(index as usize) {
-        Some((t, m)) => {
+        Some((t, a, f)) => {
             // SAFETY: the caller's pointers.
             unsafe {
                 *ticket = t;
-                *ms = m;
+                *armed = a;
+                *fired = f;
             }
             1
         }

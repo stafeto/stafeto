@@ -43,6 +43,8 @@ static BASE: AtomicU8 = AtomicU8::new(LEVEL_UNBUDGETED);
 static JOBS: AtomicU64 = AtomicU64::new(0);
 static KICK: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
+/// The turns the thread took at its kicks (`witness`).
+static TURNS: AtomicU64 = AtomicU64::new(0);
 static SESSION: AtomicU64 = AtomicU64::new(0);
 /// When the thread wrote its last answer, for the line of the time the loop takes to come to it.
 #[cfg(feature = "steps")]
@@ -65,6 +67,18 @@ pub fn kick() {
         let kick = Handle::<Channel>::borrowed(abi::Handle(raw));
         let _ = sys::notify(&kick, 1);
     }
+}
+
+/// The witness of the watch of the build (`buildwatch`): with no budget the thread stands with the
+/// ordinary programs, so a turn of it since the last look says that the CPU reached that level.
+/// Kicks it for the next look. None when the thread has its budget or does not run.
+pub fn witness() -> Option<u64> {
+    if !running() || base() >= LEVEL {
+        return None;
+    }
+    let turns = TURNS.load(Acquire);
+    kick();
+    Some(turns)
 }
 
 /// Gives the thread the level `lend` asks for (the call is made by the loop, which owns the
@@ -171,6 +185,7 @@ extern "C" fn run(_: u64) -> ! {
             // Nothing posted: wait for the loop's kick (a kick that came since the look at the
             // table is still pending).
             let _ = sys::receive(&jobs);
+            TURNS.fetch_add(1, Release);
             continue;
         };
         #[cfg(feature = "steps")]

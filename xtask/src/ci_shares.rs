@@ -612,14 +612,14 @@ mod tests {
     const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug debug-probe debug-serial deqp deqp-reference deqp-src desk-probe-fail device-tree \
         dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw efi-disk-smp-speedup.raw net-try-cores efi-disk-identity.raw image-variants \
-        efi-disk-ladder.raw efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
+        efi-disk-ladder.raw efi-disk-layer-time.raw efi-disk-net-try-beside.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-sched-load.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm efi-vars-ladder-kept.fd efi-vars-ladder.fd \
         efi-disk-safe-mode.raw efi-vars-safe-mode.fd safe-mode event-suites f-stack \
         fast-nginx fast-switch fault-init.img kernel-variants kit-probe layer-time linux-guest \
         listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts netd-demand \
-        net-ec2-key-host net-ec2-key-hostile net-ssh net-tls net-trace net-try net-try-layered \
+        net-ec2-key-host net-ec2-key-hostile net-ssh net-tls net-trace net-try net-try-beside net-try-layered \
         net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
         os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \
         pi5-debug pi5-release pi5-rp1-flash.img pi5-ssh pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
@@ -668,6 +668,7 @@ mod tests {
         ("net-ec2-key-hostile", "net-ec2-key"),
         ("net-ssh", "net-ssh"),
         ("net-try", "net-try"),
+        ("net-try-beside", "net-try beside"),
         ("net-try-cores", "the command net-try cores"),
         ("net-try-layered", "the command net-try layered"),
         ("net-try-walk", "net-try walk"),

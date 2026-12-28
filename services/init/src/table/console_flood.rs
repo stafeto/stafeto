@@ -9,7 +9,7 @@
 use super::{Record, Wait};
 
 /// The spinner: the entropy probe's record with the console, at level 31 on CPU 0.
-const SPINNER: Record = Record {
+pub(super) const SPINNER: Record = Record {
     name: "console-spin",
     program: "console-flood",
     connects: &[],
@@ -44,3 +44,24 @@ pub const TABLE: &[Record] = &[
     },
     SPINNER,
 ];
+
+/// The busy real-time program of the probes of a beat: it spins for ever under SCHED_FIFO at the
+/// level of SCHED_FIFO 32 of a program of the shell, on CPU 0, once `service` is READY.
+pub(super) const fn beat_spin(waits: &'static [Wait]) -> Record {
+    Record {
+        name: "beat-spin",
+        args: b"F",
+        priority: levels::POSIX_CEILING - 1,
+        ceiling: levels::POSIX_CEILING - 1,
+        waits,
+        ..SPINNER
+    }
+}
+
+/// The same, after a wait at level 1 (`cargo xtask net-cwrelay`).
+pub(super) const fn beat_spin_later() -> Record {
+    Record {
+        args: b"L",
+        ..beat_spin(&[])
+    }
+}

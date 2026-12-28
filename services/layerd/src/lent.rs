@@ -86,6 +86,33 @@ impl Wants {
     }
 }
 
+/// The level of the data thread: that of the orders posted since the beat, and of the build while it
+/// runs (`build`).
+pub fn data(posted: u8, build: u8) -> u8 {
+    if cfg!(feature = "break-layerd-build-data-unlent") {
+        posted
+    } else {
+        posted.max(build)
+    }
+}
+
+/// The level the build of the index is done at: 0 when the data thread has its budget (its base is
+/// the floor of the services). With no budget the build shares the CPU with the ordinary programs
+/// (`ORDINARY`), and a program that waits for READY at a higher level lends it that level, at most
+/// `SERVICE_FREE`.
+pub fn build_level(budgeted: bool, waiter: u8) -> u8 {
+    if budgeted {
+        0
+    } else {
+        let waiter = if cfg!(feature = "break-layerd-ready-waiter-unlent") {
+            0
+        } else {
+            waiter
+        };
+        waiter.clamp(levels::ORDINARY, levels::SERVICE_FREE)
+    }
+}
+
 /// The level the build of the index lends the hasher thread, and through a write of COMPOSITION
 /// of the build the worker thread: `level` (`datathread::build_level`) while the service is
 /// starting, 0 from READY on. With one CPU a load of a sealed layer and the write that raises the
@@ -94,9 +121,11 @@ pub fn build(starting: bool, level: u8) -> u8 {
     if starting { level } else { 0 }
 }
 
-/// Why the step of a notification looks at the reasons again (`maintenance`). The threads that
-/// stand below an ordinary program run beside a busy one on one CPU only by the lend, so a reason
-/// that appeared with no call of `lend_sync` of its own is looked for here.
+/// Why the step of a notification looks at the reasons again (`maintenance`). With one CPU the
+/// threads have no budget and stand at the level of the ordinary programs, so beside a busy program
+/// of a higher level they run only by the lend: a reason that appeared with no call of `lend_sync`
+/// of its own is looked for here. The break `break-layerd-posted-unlent` leaves a posted level
+/// where it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Look {
     /// An order with a level was posted (`Posted::posted_waits`).
@@ -113,7 +142,10 @@ pub struct Look {
 
 impl Look {
     pub fn due(self) -> bool {
-        self.posted || self.pending || self.commit_busy || self.build_moved
+        (self.posted && !cfg!(feature = "break-layerd-posted-unlent"))
+            || self.pending
+            || self.commit_busy
+            || self.build_moved
     }
 }
 
@@ -249,32 +281,50 @@ mod tests {
 
     #[test]
     fn the_build_lends_the_hasher_and_its_write_until_ready() {
-        assert_eq!(build(true, 31), 31);
+        assert_eq!(
+            build_level(false, 0),
+            2,
+            "no waiter: with the ordinary programs"
+        );
+        assert_eq!(build_level(false, 20), 20, "the level of who waits");
+        assert_eq!(
+            build_level(false, 33),
+            31,
+            "no higher than the services with no budget"
+        );
+        assert_eq!(build_level(true, 20), 0);
+        assert_eq!(build(true, 2), 2);
+        assert_eq!(
+            data(2, build(true, 20)),
+            20,
+            "an order posted before the waiter"
+        );
+        assert_eq!(data(20, build(false, 30)), 20);
         assert_eq!(build(true, 0), 0, "a thread with a budget is lent nothing");
         let mut hasher: Held<1> = Held::new();
         let starting = Wants {
-            ops: build(true, 31),
+            ops: build(true, 2),
             commit_busy: true,
             ..Wants::default()
         };
-        assert_eq!(starting.hasher(), 31);
-        assert_eq!(starting.worker(), [0, 0, 0, 31], "the write of the build");
+        assert_eq!(starting.hasher(), 2);
+        assert_eq!(starting.worker(), [0, 0, 0, 2], "the write of the build");
         hasher.sync([starting.hasher()], |_| {});
         // READY: the level of the build is gone, the look is due, and the lend comes back.
         let ready = Wants {
-            ops: build(false, 31),
+            ops: build(false, 2),
             ..Wants::default()
         };
         assert!(
             Look {
-                build_moved: build(false, 31) != 31,
+                build_moved: build(false, 2) != 2,
                 ..Look::default()
             }
             .due()
         );
         let mut steps = Vec::new();
         hasher.sync([ready.hasher()], |s| steps.push(s));
-        assert_eq!(steps, [Step::Remove(31)]);
+        assert_eq!(steps, [Step::Remove(2)]);
     }
 
     #[test]

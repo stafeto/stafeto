@@ -399,6 +399,11 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = s.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The budget the record gives (`levels::DATAKEY`), above the programs, bound before any work.
+    let budget = rt::budget::take(&mut s, rt::budget::SERVE);
+    if rt::budget::bind("datakey", rt::budget::SERVE, budget, &s.thread).is_err() {
+        return START_FAILED;
+    }
     let args = ServiceArgs::read(s.args()).ok();
     let files_ok = match connect_files(&s.parent) {
         Ok(()) => true,

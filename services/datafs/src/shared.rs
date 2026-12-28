@@ -109,6 +109,10 @@ pub fn state(i: usize) -> &'static AtomicU8 {
 /// the reply that says WALKING goes out and clears it first when the walk is over, and only then
 /// wakes the request thread (`datafs::walkwait`).
 pub static WALK_PENDING: AtomicBool = AtomicBool::new(false);
+/// The request thread raises the worker to its ceiling while this is set: the look at the worker's
+/// progress sets it (`watch_worker`), the worker clears it after its next unit of work and wakes
+/// the request thread.
+pub static BOOST: AtomicBool = AtomicBool::new(false);
 /// True until the worker has opened the volume or given up.
 pub static STARTING: AtomicBool = AtomicBool::new(true);
 /// The volume is mounted: requests may be served.

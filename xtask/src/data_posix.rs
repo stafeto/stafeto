@@ -483,11 +483,167 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("absent-break") if args.len() == 1 => absent_break(machine),
         Some("walk") if args.len() == 1 => walk(false, machine),
         Some("walk") if args.len() == 2 && args[1] == "breaks" => walk(true, machine),
+        Some("walk-lend") if args.len() == 1 => lend(&WALK_LEND, false, machine),
+        Some("walk-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&WALK_LEND, true, machine)
+        }
+        Some("stuck-lend") if args.len() == 1 => lend(&STUCK_LEND, false, machine),
+        Some("stuck-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&STUCK_LEND, true, machine)
+        }
+        Some("grow-lend") if args.len() == 1 => lend(&GROW_LEND, false, machine),
+        Some("grow-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&GROW_LEND, true, machine)
+        }
+        Some("crash-lend") if args.len() == 1 => lend(&CRASH_LEND, false, machine),
+        Some("crash-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&CRASH_LEND, true, machine)
+        }
         Some("crash") => crash(&args[1..], machine),
         Some(other) => Err(format!(
             "data-posix [write|cap|full]: unknown argument {other}"
         )),
     }
+}
+
+/// A row of a lend of the data file service on one CPU, where its worker has no budget and stands
+/// at the level of the ordinary programs: the role of the C program, the service's features, its
+/// break, the line of a passing run and the line the break must show.
+struct Lend {
+    role: &'static str,
+    image: &'static str,
+    features: &'static [&'static str],
+    brk: &'static str,
+    passed: &'static str,
+    caught: &'static str,
+}
+
+/// A SCHED_FIFO 20 program changes the volume during the walk after an unclean end, beside a busy
+/// SCHED_FIFO 10 thread.
+const WALK_LEND: Lend = Lend {
+    role: "walk-lend",
+    image: "boot-data-posix-walk-lend.img",
+    features: &["probe-restart", "probe-slow-walk"],
+    brk: "break-datafs-walk-waiter-unlent",
+    passed: "posix-data: walk-lend passed",
+    caught: "took < WALK_LEND_LIMIT_MS",
+};
+
+/// An ordinary program reads a file while a SCHED_FIFO 10 thread is busy for 45 s.
+const STUCK_LEND: Lend = Lend {
+    role: "stuck-lend",
+    image: "boot-data-posix-stuck-lend.img",
+    features: &[],
+    brk: "break-datafs-worker-unboosted",
+    passed: "posix-data: stuck-lend passed",
+    caught: "no disk call and no job completed in 20 s with a job waiting",
+};
+
+/// An ordinary program grows a file by a long gap while a SCHED_FIFO 10 thread is busy for 45 s: each
+/// raise of the worker lasts one step.
+const GROW_LEND: Lend = Lend {
+    role: "grow-lend",
+    image: "boot-data-posix-grow-lend.img",
+    features: &[],
+    brk: "break-datafs-raise-kept",
+    passed: "posix-data: grow-lend passed",
+    caught: "longest_gap < GROW_LEND_GAP_MS",
+};
+
+/// `STUCK_LEND` with the disk service crashed at the first read of the reader beside the busy thread.
+const CRASH_LEND: Lend = Lend {
+    role: "crash-lend",
+    image: "boot-data-posix-crash-lend.img",
+    features: &["probe-disk-crash-stop"],
+    brk: "break-datafs-disk-timer-low",
+    passed: "posix-data: crash-lend passed",
+    caught: "no disk call and no job completed in 20 s with a job waiting",
+};
+
+pub fn walk_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&WALK_LEND, brk, machine)
+}
+
+pub fn stuck_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&STUCK_LEND, brk, machine)
+}
+
+pub fn grow_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&GROW_LEND, brk, machine)
+}
+
+pub fn crash_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&CRASH_LEND, brk, machine)
+}
+
+/// `cargo xtask data-posix walk-lend | stuck-lend | grow-lend | crash-lend [break]`.
+fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    const STUCK_SAID: &str = "no disk call and no job completed in 20 s with a job waiting";
+    crate::relibc()?;
+    let mut breaks: Vec<&'static str> = row.features.to_vec();
+    if brk {
+        breaks.push(row.brk);
+    }
+    // `programs_of` takes the features of the service by their names: the probes are its own.
+    let mut programs = PROGRAMS.to_vec();
+    let at = programs
+        .iter()
+        .position(|p| p.0 == "datafsd")
+        .expect("the image has the service");
+    let mut features = programs[at].3.to_vec();
+    features.extend_from_slice(&breaks);
+    programs[at].3 = Box::leak(features.into_boxed_slice());
+    let crashes = row.features.contains(&"probe-disk-crash-stop");
+    if crashes {
+        let disk = programs.iter_mut().find(|p| p.0 == "virtio-blk");
+        disk.expect("the image has the disk service").3 = &["crash"];
+    }
+    let image = write_boot_image_files(
+        row.image,
+        &programs,
+        BOOT_PROFILE,
+        &[("STAFETO_DATA_POSIX_MODE", row.role)],
+        Vec::new(),
+    )?;
+    let kernel = probe_kernel(&programs)?;
+    let disk = Disk(std::env::temp_dir().join(format!(
+        "stafeto-data-posix-{}-{}.img",
+        crate::unique_id(),
+        row.role
+    )));
+    crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS)
+        .args(qemu::store(&disk.0, None))
+        .args(["-smp", "1"]);
+    let limit = std::time::Duration::from_secs(5 * 60);
+    let output = run_until(cmd, limit, Some(ENDS), &kernel.elf)?;
+    let said = |what: &str| output.lines.iter().any(|l| l.contains(what));
+    if brk {
+        if said(row.passed) || !said(row.caught) {
+            return Err(format!(
+                "data-posix {}: {} is not caught: {:?}",
+                row.role,
+                row.brk,
+                tail(&output.lines)
+            ));
+        }
+        println!("data-posix {} break: {} is caught", row.role, row.brk);
+    } else {
+        if crashes && !said("datafs: probe: the disk service is crashed at read") {
+            return Err(format!("data-posix {}: no crash at a read", row.role));
+        }
+        if !said(row.passed) || said(STUCK_SAID) {
+            return Err(format!(
+                "data-posix {}: {:?}",
+                row.role,
+                tail(&output.lines)
+            ));
+        }
+        qemu::expect_stopped_on(&output, ENDED)?;
+        println!("data-posix {} on {}: ok", row.role, machine.name);
+    }
+    Ok(())
 }
 
 /// How a boot differs from the plain one: the CPUs (0 for the machine's own), the clock that follows

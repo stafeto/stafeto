@@ -11,6 +11,11 @@
 //! machine, then `PAIRS` alternated pairs of them beside the load, then the echo of one open
 //! session, quiet and beside the load. With two CPUs the loop stands on CPU 1.
 //!
+//! `sched-load pauses [1|2]` runs the loop alone for `PAUSE_PERIODS` on a quiet machine and prints
+//! each pause of 3 periods or more with what its CPU counted across it. With `STAFETO_COST=1` init
+//! prints the CPU time of each service (its feature `cost`), and the console marks where the load
+//! begins and ends.
+//!
 //! The probe measures and sets no limit on time. It fails when the loop did not finish its
 //! periods or the load made no round.
 
@@ -21,6 +26,8 @@ use super::*;
 
 /// The periods of 1 ms of one run of the loop.
 const PERIODS: u32 = 10_000;
+/// The periods of the run of `pauses`.
+const PAUSE_PERIODS: u32 = 60_000;
 /// The pairs of runs beside the load.
 const PAIRS: usize = 5;
 /// The echoes of one series, and the pause between two.
@@ -40,6 +47,17 @@ const LOAD: &str = "while [ -e /tmp/go ]; do
 done
 echo over >>/tmp/rounds
 ";
+
+/// The programs of the image, init with `cost` where the measurement asks for it.
+fn programs() -> Vec<crate::ImageProgram> {
+    let mut programs = crate::aws_qemu_program_list(true, false);
+    if crate::cost_requested() {
+        let mut features = programs[0].3.to_vec();
+        features.push("cost");
+        programs[0].3 = Box::leak(features.into_boxed_slice());
+    }
+    programs
+}
 
 /// The program of `sched-recipe`, stripped.
 fn loop_program() -> Result<Vec<u8>, String> {
@@ -138,6 +156,26 @@ fn echo(client: &Client, key: &Path) -> Result<(u128, u128), String> {
     Ok((times[times.len() / 2], times[times.len() * 95 / 100]))
 }
 
+/// The loop alone for `PAUSE_PERIODS` at each priority, with each long pause.
+fn pauses(client: &Client, key: &Path, program: &[u8], cpu: u32) -> Result<(), String> {
+    put(client, key, "/tmp/rtloop", program)?;
+    for priority in [32, 10] {
+        let said = guest_ok(
+            client,
+            key,
+            &format!("/tmp/rtloop loop {priority} {PAUSE_PERIODS} {cpu}"),
+            PKG_WITHIN,
+        )?;
+        for line in said.lines() {
+            println!("sched-load: {line}");
+        }
+        if !said.contains(&format!(" {PAUSE_PERIODS} periods,")) {
+            return Err(format!("the loop at {priority} did not finish: {said:?}"));
+        }
+    }
+    Ok(())
+}
+
 fn steps(client: &Client, key: &Path, program: &[u8], cpu: u32) -> Result<(), String> {
     let say = |command: &str| guest_ok(client, key, command, PKG_WITHIN);
     put(client, key, "/tmp/rtloop", program)?;
@@ -153,11 +191,17 @@ fn steps(client: &Client, key: &Path, program: &[u8], cpu: u32) -> Result<(), St
     }
     let (median, high) = echo(client, key)?;
     println!("sched-load: echo quiet: median {median} us, 95th percentile {high} us");
+    if crate::cost_requested() {
+        say("echo 'sched-load: window begin' >/dev/console 2>&1; true")?;
+    }
     say("touch /tmp/go; (ash /tmp/load.sh </dev/null >/tmp/load.log 2>&1 &)")?;
     for pair in 1..=PAIRS {
         for priority in [32, 10] {
             run_loop(client, key, priority, cpu, &format!("load, pair {pair}"))?;
         }
+    }
+    if crate::cost_requested() {
+        say("echo 'sched-load: window end' >/dev/console 2>&1; true")?;
     }
     let (median, high) = echo(client, key)?;
     println!("sched-load: echo beside the load: median {median} us, 95th percentile {high} us");
@@ -178,13 +222,13 @@ fn steps(client: &Client, key: &Path, program: &[u8], cpu: u32) -> Result<(), St
     Ok(())
 }
 
-fn run_on(cpus: u32) -> Result<(), String> {
+fn run_on(cpus: u32, only_pauses: bool) -> Result<(), String> {
     let dir = crate::target_dir().join(format!("sched-load-{cpus}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
     let program = loop_program()?;
-    let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
+    let kernel = probe_kernel(&programs())?;
     let ca = probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let www = dir.join("www");
@@ -192,7 +236,7 @@ fn run_on(cpus: u32) -> Result<(), String> {
     let repository =
         pkg_probe::make_repository(&dir.join("repository"), &["doomgeneric", "freedoom"], 2)?;
     pkg_probe::point_at(&www.join(&series).join("aarch64"), &repository)?;
-    let image = build_image(true)?;
+    let image = image_with_programs(&programs())?;
     let mirror = pkg_probe::Mirror::start(
         &www,
         MIRROR_PORT,
@@ -225,7 +269,14 @@ fn run_on(cpus: u32) -> Result<(), String> {
         &Volume::Serial(DATA_SERIAL, &volume),
         "sched-load",
         &[],
-        &|client, key| steps(client, key, &program, cpus - 1).map(|()| String::new()),
+        &|client, key| {
+            if only_pauses {
+                pauses(client, key, &program, cpus - 1)
+            } else {
+                steps(client, key, &program, cpus - 1)
+            }
+            .map(|()| String::new())
+        },
     );
     drop(mirror);
     let lines = booted?.lines;
@@ -237,25 +288,29 @@ fn run_on(cpus: u32) -> Result<(), String> {
 /// only while its guest runs.
 fn build() -> Result<(), String> {
     loop_program()?;
-    probe_kernel(&crate::aws_qemu_program_list(true, false))?;
+    probe_kernel(&programs())?;
     pkg_probe::make_repository(
         &crate::target_dir().join("sched-load-repository"),
         &["doomgeneric", "freedoom"],
         2,
     )?;
-    build_image(true)?;
+    image_with_programs(&programs())?;
     efi::build_loader(&[])?;
     Ok(())
 }
 
-/// `cargo xtask sched-load [build|1|2]`, both numbers of CPUs without an argument.
+/// `cargo xtask sched-load [pauses] [build|1|2]`, both numbers of CPUs without a number.
 pub(crate) fn command(args: &[String]) -> Result<(), String> {
-    let cpus: &[u32] = match args {
+    let (only_pauses, rest) = match args {
+        [p, rest @ ..] if p == "pauses" => (true, rest),
+        rest => (false, rest),
+    };
+    let cpus: &[u32] = match rest {
         [] => &[1, 2],
         [b] if b == "build" => &[],
         [n] if n == "1" => &[1],
         [n] if n == "2" => &[2],
-        _ => return Err("usage: cargo xtask sched-load [build|1|2]".to_owned()),
+        _ => return Err("usage: cargo xtask sched-load [pauses] [build|1|2]".to_owned()),
     };
     relibc()?;
     busybox_build()?;
@@ -265,7 +320,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         return build();
     }
     for &n in cpus {
-        run_on(n)?;
+        run_on(n, only_pauses)?;
     }
     println!("sched-load: ok");
     Ok(())

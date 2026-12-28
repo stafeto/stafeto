@@ -869,10 +869,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         return home_walk();
     }
     if args == ["beside"] {
-        return beside(None).map(|_| ());
-    }
-    if args == ["beside", "break"] {
-        return beside_break();
+        return beside();
     }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
@@ -892,6 +889,18 @@ pub fn command(args: &[String]) -> Result<(), String> {
     probe(machine)
 }
 
+/// Whether the boots over a data volume run under HVF (`sched-load`, which measures time).
+static HVF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// EFI's machine under HVF.
+static EFI_HVF: qemu::Machine = qemu::Machine {
+    name: "EFI HVF",
+    machine: "virt,gic-version=3,acpi=on,highmem-ecam=off",
+    cpu: "host",
+    memory: "2G",
+    accel: "hvf,kernel-irqchip=on",
+};
+
 /// The logins of `net-try beside`, and the time each may take. A login beside the loop takes
 /// some 3 to 5 s on one CPU where a quiet one takes about 1 s under TCG (stafeto#1746); a starved
 /// one waits for minutes, until dropbear's limit for a login ends it.
@@ -901,22 +910,19 @@ const BESIDE_WITHIN: Duration = Duration::from_secs(20);
 /// How long the busy loop runs before it ends by itself: more than the logins take.
 const BESIDE_LOOP_SECS: u64 = 360;
 /// The row runs on one CPU: with two the threads of the layer service have budgets and stand above
-/// ordinary programs. `efi::command` asks for two, and the last `-smp` wins.
+/// ordinary programs, with one they share the CPU round robin with them. `efi::command` asks for two, and the last `-smp` wins.
 static ONE_CPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The fault of the break of the row, and the words of a late login, which catch it.
-const BESIDE_BREAK: &str = "break-layerd-posted-unlent";
-const BESIDE_LATE: &str = "beside a busy loop did not come through within";
 
 /// `cargo xtask net-try beside`: the layered image of the try-out on one CPU. A shell loop of the
 /// ordinary policy computes without a pause; after each quiet time a new login lists `/proc` and
-/// `/etc/passwd` (stafeto#1754: the threads of the layer service stand below ordinary programs
-/// there and run beside a busy one only while the level of a request is lent to them). The row
+/// `/etc/passwd` (stafeto#1754). On one CPU the threads of the layer service stand level with the
+/// ordinary programs and share the CPU with the loop round robin, so the logins come through with
+/// or without a lend: the lend matters for a real-time client, which this row has none of. The row
 /// stops at the first late login: a login that hangs keeps its connection, and `dropbear` then
 /// refuses the ones after it at once, so they would say nothing more.
-fn beside(fault: Option<&'static str>) -> Result<(), String> {
+fn beside() -> Result<(), String> {
     println!("net-try: host client {}", host_ssh()?);
-    let tag = fault.unwrap_or("sound");
-    let dir = crate::target_dir().join(format!("net-try-beside-{tag}"));
+    let dir = crate::target_dir().join("net-try-beside");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -926,17 +932,10 @@ fn beside(fault: Option<&'static str>) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let mut programs = crate::aws_qemu_program_list(true, false);
-    if let Some(feature) = fault {
-        for p in programs.iter_mut().filter(|p| p.1 == "layerd") {
-            let mut features = p.3.to_vec();
-            features.push(feature);
-            p.3 = Box::leak(features.into_boxed_slice());
-        }
-    }
+    let programs = crate::aws_qemu_program_list(true, false);
     let kernel = probe_kernel(&programs)?;
     let image = image_with_programs(&programs)?;
-    let esp = crate::target_dir().join(format!("efi-disk-net-try-beside-{tag}.raw"));
+    let esp = crate::target_dir().join("efi-disk-net-try-beside.raw");
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1024,7 +1023,7 @@ fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
             Some(code) => return Err(format!("net-try beside: login {i} ended with {code}")),
             None => {
                 return Err(format!(
-                    "net-try beside: login {i} of {BESIDE_LOGINS} {BESIDE_LATE} {} s",
+                    "net-try beside: login {i} of {BESIDE_LOGINS} beside a busy loop did not come through within {} s",
                     BESIDE_WITHIN.as_secs()
                 ));
             }
@@ -1037,34 +1036,6 @@ fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
     })?;
     Ok(())
 }
-
-/// `cargo xtask net-try beside break`: the layer service that lends nothing for the orders it
-/// posted must make a login late.
-fn beside_break() -> Result<(), String> {
-    match beside(Some(BESIDE_BREAK)) {
-        Err(e) if e.contains(BESIDE_LATE) => {
-            println!("net-try beside break: {BESIDE_BREAK} fails the row: {e}");
-            Ok(())
-        }
-        Err(e) => Err(format!(
-            "net-try beside break: {BESIDE_BREAK} failed the row at the wrong place: {e}"
-        )),
-        Ok(()) => Err(format!(
-            "net-try beside break: {BESIDE_BREAK} did not fail the row"
-        )),
-    }
-}
-/// Whether the boots over a data volume run under HVF (`sched-load`, which measures time).
-static HVF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// EFI's machine under HVF.
-static EFI_HVF: qemu::Machine = qemu::Machine {
-    name: "EFI HVF",
-    machine: "virt,gic-version=3,acpi=on,highmem-ecam=off",
-    cpu: "host",
-    memory: "2G",
-    accel: "hvf,kernel-irqchip=on",
-};
 
 /// The CPUs of the boots of `net-try cores`; 0 for every other run.
 static CORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

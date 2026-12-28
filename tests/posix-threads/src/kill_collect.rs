@@ -252,9 +252,11 @@ fn reserve_waits(base: usize) -> Result<(), usize> {
         return Err(1812);
     }
     let mut fillers = [0; FILLERS];
+    let Some(small) = crate::small_stacks() else {
+        return Err(1813);
+    };
     for filler_id in &mut fillers {
-        if unsafe { ffi::pthread_create(filler_id, ptr::null(), Some(filler), ptr::null_mut()) }
-            != 0
+        if unsafe { ffi::pthread_create(filler_id, &small, Some(filler), ptr::null_mut()) } != 0
             || sys::receive(&ready_channel).is_err()
         {
             return Err(1813);

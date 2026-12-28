@@ -2183,7 +2183,7 @@ mod build_watch {
         core_waiting.prepare();
         let mut watch = BuildWatch::new();
         let mut now = S;
-        assert!(!watch.look(core_waiting.building(), true, now));
+        assert!(!watch.look(core_waiting.building(), true, now, None));
         let mut stalled_at = None;
         let mut last_progress = 0u64;
         for second in 1..=120u64 {
@@ -2195,7 +2195,7 @@ mod build_watch {
             if progressed {
                 last_progress = second;
             }
-            if watch.look(core_waiting.building(), progressed, now) {
+            if watch.look(core_waiting.building(), progressed, now, None) {
                 stalled_at = Some(second);
                 break;
             }
@@ -2208,30 +2208,49 @@ mod build_watch {
     fn a_build_that_goes_on_is_never_noticed_whatever_the_gaps_under_the_limit() {
         let mut watch = BuildWatch::new();
         let mut now = S;
-        assert!(!watch.look(true, true, now));
+        assert!(!watch.look(true, true, now, None));
         // Steps 59 s apart for an hour, and 53 s of a whole build in steps of milliseconds.
         for _ in 0..60 {
             now += 59 * S;
-            assert!(!watch.look(true, false, now - S));
-            assert!(!watch.look(true, true, now));
+            assert!(!watch.look(true, false, now - S, None));
+            assert!(!watch.look(true, true, now, None));
         }
         assert_eq!(watch.longest_gap_ns(), 59 * S);
         for _ in 0..5300 {
             now += S / 100;
-            assert!(!watch.look(true, true, now));
+            assert!(!watch.look(true, true, now, None));
         }
     }
 
     #[test]
     fn the_watch_starts_again_with_each_build_and_looks_at_no_service_that_serves() {
         let mut watch = BuildWatch::new();
-        assert!(!watch.look(true, true, S));
+        assert!(!watch.look(true, true, S, None));
         // The build ended: the service serves, and an idle hour is no stall.
-        assert!(!watch.look(false, false, 2 * S));
-        assert!(!watch.look(false, false, 3600 * S));
+        assert!(!watch.look(false, false, 2 * S, None));
+        assert!(!watch.look(false, false, 3600 * S, None));
         // A new build (a ROLLBACK) begins its 60 s at its first look.
-        assert!(!watch.look(true, false, 3601 * S));
-        assert!(!watch.look(true, false, 3660 * S));
-        assert!(watch.look(true, false, 3661 * S));
+        assert!(!watch.look(true, false, 3601 * S, None));
+        assert!(!watch.look(true, false, 3660 * S, None));
+        assert!(watch.look(true, false, 3661 * S, None));
+    }
+
+    #[test]
+    fn a_build_that_programs_keep_off_the_cpu_is_no_stall() {
+        let mut watch = BuildWatch::new();
+        assert!(!watch.look(true, true, S, Some(7)));
+        // 200 s with no turn of the witness, then one turn: only its credit counts.
+        for second in 2..=200 {
+            assert!(!watch.look(true, false, second * S, Some(7)));
+        }
+        assert!(!watch.look(true, false, 201 * S, Some(8)));
+    }
+
+    #[test]
+    fn a_stall_beside_a_witness_that_runs_is_noticed() {
+        let mut watch = BuildWatch::new();
+        assert!(!watch.look(true, true, S, Some(0)));
+        let ended = (1..=120u64).find(|n| watch.look(true, false, S + n * S, Some(*n)));
+        assert_eq!(ended, Some(STALL_NS / S));
     }
 }

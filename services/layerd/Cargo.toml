@@ -68,7 +68,7 @@ probe-cut = []
 break-layerd-epoch = []
 # The probe of the layer service under load (`cargo xtask layer-load`): `break-layerd-hasher-below-programs`
 # leaves the hasher at its base below the programs although its budget is bound, and lends it nothing,
-# and `break-layerd-lend-off` leaves the worker thread at 29 and lends it nothing (`rt::lend`), so it
+# and `break-layerd-lend-off` leaves the worker thread below the programs and lends it nothing (`rt::lend`), so it
 # waits behind the programs that spin while a FREEZE, a ROLLBACK or a REMOVE waits for it.
 # `probe-lend`: before the loop serves, the loop times 1,000 calls of `thread_set_priority` on its own
 # thread, on the worker thread and on the hasher thread and tells the median, the 99th percentile
@@ -164,6 +164,17 @@ break-layerd-build-over-work = []
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
 break-layerd-build-stall-unwatched = []
+# `break-layerd-ready-waiter-unlent`: a program that waits for READY lends the build no level
+# (`cargo test -p layerd --features break-layerd-ready-waiter-unlent` fails
+# `the_build_lends_the_hasher_and_its_write_until_ready`).
+break-layerd-ready-waiter-unlent = []
+# `break-layerd-build-data-unlent`: an order of the build that was posted before a program came to
+# wait stays at its old level (`cargo xtask crate-breaks`).
+break-layerd-build-data-unlent = []
+# `break-layerd-build-starved-as-stall`: the watch of the build counts the time the build was kept
+# off the CPU as a stall (`cargo test -p layerd --features break-layerd-build-starved-as-stall`
+# fails `a_build_that_programs_keep_off_the_cpu_is_no_stall`).
+break-layerd-build-starved-as-stall = []
 # `break-layerd-sealed-untold`: the end of a seal does not end the keys of SEALED, so the operator waits
 # for ever (`cargo test -p layerd --features break-layerd-sealed-untold`, `cargo xtask layer-names`
 # freeze).
@@ -177,8 +188,9 @@ break-layerd-sealed-unlent = []
 # `the_beat_keeps_the_level_of_an_order_that_is_still_open`, and `cargo xtask layer-load sealed
 # break-layerd-beat-drops-lend` gets I/O errors on one CPU).
 break-layerd-beat-drops-lend = []
-# `break-layerd-posted-unlent`: the step that posted an order lends no level for it (with one CPU
-# `cargo xtask net-try beside break` finds a login beside a busy program late).
+# `break-layerd-posted-unlent`: a posted order is no reason to look at the lends, so its level is
+# not lent at the end of the step (`cargo test -p layerd --features break-layerd-posted-unlent`
+# fails `each_reason_makes_the_step_look_and_none_does_not`).
 break-layerd-posted-unlent = []
 # `break-layerd-jobs-unreserved`: a full table of jobs keeps no place for the session refused for
 # 500 ms, so a sleeping program loses the place that frees to whoever asks first

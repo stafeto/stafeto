@@ -71,6 +71,8 @@ tail step: pi5-rp1
 tail step: pi5-rp1 break
 tail step: pi5-rp1 beat
 tail step: pi5-rp1 beat break
+tail step: pi5-rp1 beat fifo
+tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
 tail step: posix-so tls-break
@@ -104,6 +106,7 @@ lane 0: core-probe breaks
 lane 0: relibc-threads
 lane 0: relibc-threads breaks
 lane 0: sched-recipe
+lane 0: sched-recipe break
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
@@ -324,12 +327,15 @@ lane 0: blk-probe
 lane 0: blk-probe GICv3
 lane 0: blk-faults
 lane 0: store-probe
+lane 0: store-probe busy-break
 lane 0: nvme-persist
 lane 0: nvme-persist breaks
 lane 0: nvme-persist lba4096
 lane 0: nvme-persist mdts1
 lane 3: nvme-persist steps
 lane 0: nvme-persist key
+lane 0: nvme-persist key busy
+lane 0: nvme-persist key busy break
 lane 0: nvme-persist upgrade
 lane 0: nvme-persist shutdown
 lane 0: nvme-persist stop-handlers
@@ -372,6 +378,14 @@ lane 0: data-atomic
 lane 0: data-posix atomic-break
 lane 0: data-posix walk
 lane 0: data-posix walk breaks
+lane 0: data-posix walk-lend
+lane 0: data-posix walk-lend break
+lane 0: data-posix stuck-lend
+lane 0: data-posix stuck-lend break
+lane 0: data-posix grow-lend
+lane 0: data-posix grow-lend break
+lane 0: data-posix crash-lend
+lane 0: data-posix crash-lend break
 lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe
@@ -397,6 +411,10 @@ lane 0: layer-posix restart breaks
 lane 0: layer-posix building
 lane 0: layer-posix building breaks
 lane 0: layer-posix building stall
+lane 0: layer-posix building starved
+lane 0: layer-posix building starved break
+lane 0: layer-posix building late
+lane 0: layer-posix building late break
 lane 0: layer-posix statstorm
 lane 0: layer-posix statstorm breaks
 lane 0: layer-posix restartloop
@@ -502,7 +520,6 @@ lane 0: net-try
 lane 0: net-try restart
 lane 0: net-try walk
 lane 0: net-try beside
-lane 0: net-try beside break
 lane 0: net-boot-timeline
 lane 0: users
 lane 0: reboot

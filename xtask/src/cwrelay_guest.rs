@@ -110,6 +110,8 @@ pub enum Kind {
     BreakSilent,
     /// The console feed on, the data volume on a Virtio disk and its file service.
     Data,
+    /// The console feed on and a SCHED_FIFO program that takes the CPU a minute after the boot.
+    Fifo,
 }
 
 impl Kind {
@@ -129,12 +131,13 @@ impl Kind {
             Kind::BreakFloor => "boot-cwrelay-floor.img",
             Kind::BreakHog => "boot-cwrelay-hog.img",
             Kind::BreakFirst => "boot-cwrelay-limit.img",
+            Kind::Fifo => "boot-cwrelay-fifo.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 14]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 15]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -151,6 +154,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::Restart,
             Kind::BreakSilent,
             Kind::Data,
+            Kind::Fifo,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {
@@ -173,6 +177,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::BreakFloor => &["table-net-relay", "net-rc", "break-cwrelay-floor"],
                 Kind::BreakHog => &["table-net-relay", "net-rc", "break-cwrelay-hog"],
                 Kind::Data => &["table-net-relay-data", "net-rc"],
+                Kind::Fifo => &["table-net-relay", "net-rc", "probe-beat-spin"],
             };
             let relay: &'static [&'static str] = match kind {
                 Kind::BreakRing => &["test-routes", "break-small-ring"],
@@ -186,6 +191,9 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
             if kind != Kind::Traced {
                 programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
+            }
+            if kind == Kind::Fifo {
+                programs.push(("console-flood", "console-flood", 16 * 1024, &[]));
             }
             if kind == Kind::Data {
                 programs.push((
@@ -565,6 +573,7 @@ fn run(
         load::share(machine, k, e, &mirror()?)?;
         load::floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
         load::hog_break(machine, k, e, &of(Kind::BreakHog)?)?;
+        load::beside_fifo(machine, k, e, &of(Kind::Fifo)?)?;
     }
     if wanted("first") {
         load::first_connection(machine, k, e, &mirror()?)?;

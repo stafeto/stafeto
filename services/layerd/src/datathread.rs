@@ -9,11 +9,12 @@
 //! came, so a second thread would only add a second job to the same queue.
 //!
 //! The thread has no work of its own: for an order one `sys::send` and a copy of the answer (at
-//! most a message). It stands at the floor of the services (33) on CPU 1 under a budget of 50 us of
-//! each 10 ms (the hasher gave the 5,000 ppm), and once the budget is spent at the level 30, round
-//! robin with the programs. The level it works at is lent by the loop (`rt::lend`, the level of
-//! the request each order is for; the build has no client and lends nothing when the thread has its
-//! budget). With no budget (a table with no CPU 1) the base is 29 and the loop lends the build 31.
+//! most a message). It stands at the floor of the services (33) on CPU 1 under a budget of 25 us of
+//! each 10 ms, and once the budget is spent at `WORKER_LOW`. The level it works at is lent by the
+//! loop (`rt::lend`, the level of the request each order is for; the build has no client and lends
+//! nothing when the thread has its budget). With no budget (a table with no CPU 1) the base is
+//! `ORDINARY`, and the loop lends the build the level of the highest program that waits for READY
+//! (`lent::build_level`).
 
 use abi::Rights;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
@@ -27,14 +28,10 @@ pub static ORDERS: Orders = Orders::new();
 
 /// The base of the thread under its budget.
 pub const LEVEL: u8 = levels::LAYERD_DATA.level;
-/// The base of the thread with no budget: below the programs.
+/// The base of the thread with no budget: with the ordinary programs.
 pub const LEVEL_UNBUDGETED: u8 = levels::LAYERD_DATA.other;
 /// The name of its budget in the start data (init's table, `LAYERD_BUDGETS`).
 pub const BUDGET: &str = "data";
-/// The level the build is lent when the thread has no budget: the highest of the programs, so the
-/// thread is not behind every spinner (the thread is held at `free` 31 then).
-pub const BUILD_LEVEL_UNBUDGETED: u8 = levels::SERVICE_FREE;
-
 /// The thread's message buffer: the page after the hasher's.
 const MSGBUF: usize = abi::INIT_MSGBUF as usize + 4 * 4096;
 /// The label of the kick the loop gives the thread.
@@ -62,14 +59,10 @@ pub fn running() -> bool {
     DATA_THREAD.load(Acquire) != 0
 }
 
-/// The level the build is lent: nothing when the thread has its budget (the base is the floor of
-/// the services), the level of the highest program when it has none.
-pub fn build_level() -> u8 {
-    if base() >= LEVEL {
-        0
-    } else {
-        BUILD_LEVEL_UNBUDGETED
-    }
+/// The level the build is lent (`lent::build_level`), with `waiter` the highest level of the
+/// programs that wait for READY.
+pub fn build_level(waiter: u8) -> u8 {
+    layerd::lent::build_level(base() >= LEVEL, waiter)
 }
 
 /// Wakes the thread: an order is posted.

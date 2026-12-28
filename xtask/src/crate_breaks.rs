@@ -145,6 +145,41 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
     ),
     (
+        "datafs/break-datafs-walk-waiter-unlent",
+        "admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for",
+        "assertion `left == right` failed",
+    ),
+    (
+        "datafs/break-datafs-asked-uncapped",
+        "admit::tests::a_request_above_the_programs_keeps_the_worker_at_their_top",
+        "a long job runs above every program",
+    ),
+    (
+        "datafs/break-datafs-worker-unboosted",
+        "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
+        "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",
+    ),
+    (
+        "layerd/break-layerd-build-starved-as-stall",
+        "tests::build_watch::a_build_that_programs_keep_off_the_cpu_is_no_stall",
+        "assertion failed: !watch.look(true, false, second * S, Some(7))",
+    ),
+    (
+        "layerd/break-layerd-build-data-unlent",
+        "lent::tests::the_build_lends_the_hasher_and_its_write_until_ready",
+        "an order posted before the waiter",
+    ),
+    (
+        "layerd/break-layerd-ready-waiter-unlent",
+        "lent::tests::the_build_lends_the_hasher_and_its_write_until_ready",
+        "the level of who waits",
+    ),
+    (
+        "layerd/break-layerd-posted-unlent",
+        "lent::tests::each_reason_makes_the_step_look_and_none_does_not",
+        "Look { posted: true, pending: false, commit_busy: false, build_moved: false }",
+    ),
+    (
         "layerd/break-layerd-remove-main",
         "change_tests::ops_tests::a_removal_takes_a_deferred_subtree_and_its_numbers_and_files_are_free_again",
         "assertion `left == right` failed\n  left: None",
@@ -358,6 +393,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "posix-process-service/break-rejoin-refund-refused",
         "rejoin::tests::a_request_the_root_refused_keeps_its_count_and_its_turn",
         "assertion `left == right` failed\n  left: 0",
+    ),
+    // proto-blk
+    (
+        "proto-blk/break-blk-starved-lost",
+        "tests::an_answer_that_waits_for_a_starved_thread_is_taken",
+        "a starved thread lost the disk",
     ),
     // proto-entropy
     (

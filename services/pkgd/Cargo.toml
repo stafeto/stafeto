@@ -28,6 +28,10 @@ steps = ["rt/step-stats"]
 crash = []
 # `no-ready`: the service never says READY (xtask init-wait, the deadline of the wait).
 no-ready = []
+# `break-pkgd-busy-yields`: the worker yields while the mapping thread of the file service has the
+# last layer, and gives the thread its own level. With `ramfs/break-ramfs-unmap-level` the thread stands
+# below a worker lent the level of a real-time client, so it never runs, and the replacement of a package fails (`cargo xtask store-probe busy-break`).
+break-pkgd-busy-yields = []
 # `short-deadline`: the wait for the disk service's answer is 3 s (10 s otherwise) (xtask store-probe
 # deaf, the disk service built with `deaf`).
 short-deadline = []

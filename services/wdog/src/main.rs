@@ -34,7 +34,7 @@
 //! and a missing file service mean the default of 600 s (`wdog::limit_seconds`).
 //!
 //! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service
-//! ask init to stop the system with SHUTDOWN, kind reset. A thread of the service at level 20
+//! ask init to stop the system with SHUTDOWN, kind reset. A thread of the service at level 1
 //! looks for the file once a second (`poller`); the look is a call to the file service, which runs
 //! above level 30, so it stays out of the step at the heartbeat. Init stops its records and
 //! exits, and the kernel calls PSCI SYSTEM_RESET. The record is named `power`, a name init
@@ -237,7 +237,7 @@ fn main(_: u64) -> u64 {
             "power: feeding the watchdog every 250 ms for {limit} s, then the board resets"
         );
     }
-    // The look at `/run/reboot` is a thread of its own below level 30 from here on, and the
+    // The look at `/run/reboot` is a thread of its own below the programs from here on, and the
     // thread alone uses the file service.
     if wdog::files_plan(have_files, PROBE.load(Ordering::Relaxed) != 0) == wdog::FilesPlan::Refuse {
         rt::println!("power: no second session with the file service, the service ends");
@@ -386,9 +386,8 @@ extern "C" fn load(c: u64) -> ! {
     }
 }
 
-/// The level of the thread that looks for the file: below the measuring threads of a program at
-/// level 30 and the shell's programs (31 at most), so that it runs when nothing else wants the CPU
-/// (`levels::POWER_POLL`). The step lends it `POLL_LENT_LEVEL` while its last finished look is
+/// The level of the thread that looks for the file: below every program, so that it runs when
+/// nothing else wants the CPU (`levels::POWER_POLL`). The step lends it `POLL_LENT_LEVEL` while its last finished look is
 /// older than `wdog::POLL_STALE_NS`.
 const POLL_LEVEL: u8 = levels::POWER_POLL.level;
 const POLL_LENT_LEVEL: u8 = levels::POWER_POLL.other;
@@ -472,7 +471,7 @@ fn help_poller(now: u64) {
 }
 
 /// The thread that looks for `/run/reboot` once a second and asks init to reset the system when
-/// it finds the file, or when the file service is gone. It stands below level 30, and it is the
+/// it finds the file, or when the file service is gone. It stands below the programs, and it is the
 /// only user of the file service after the start. The request to the file service of each look
 /// still runs at the file service's level (above 30); it comes once a second and no heartbeat of
 /// the service waits for it.

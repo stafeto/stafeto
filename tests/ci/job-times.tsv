@@ -441,7 +441,6 @@
 1	smp 4 GICv3
 269	net-try walk
 150	net-try beside
-90	net-try beside break
 136	net-boot-timeline
 179	lpi gate
 266	net-ntp
@@ -518,3 +517,16 @@
 90	switch-response break-renewal quiet
 320	switch-response break-renewal control
 40	kernel tests 512M trace
+60	data-posix walk-lend
+90	data-posix walk-lend break
+90	data-posix stuck-lend
+60	data-posix stuck-lend break
+90	data-posix grow-lend
+90	data-posix grow-lend break
+90	data-posix crash-lend
+60	data-posix crash-lend break
+180	layer-posix building starved
+120	layer-posix building starved break
+35	layer-posix building late
+130	layer-posix building late break
+90	store-probe busy-break

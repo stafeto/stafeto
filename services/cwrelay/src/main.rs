@@ -52,12 +52,30 @@ fn state() -> &'static mut State {
 }
 
 /// Binds the budget of the record (`serve`) to the main thread: 0 when it is bound, -1 when the
-/// record gave none or the bind was refused.
+/// record gave none or the bind was refused. With its budget bound the main thread stands at the
+/// level of the record, above the ordinary programs (`levels::CWRELAY`); without one it stays
+/// with them. The break `break-busy` stands there with no budget too: it is the image whose
+/// record gives none (`cargo xtask net-cwrelay`), where the reporter must be caught holding
+/// the CPU.
 #[unsafe(no_mangle)]
 extern "C" fn relay_bind_budget() -> c_int {
     match (posix_crt::take_serve_budget(), sys::self_thread_shared()) {
-        (Some(budget), Ok(thread)) if sys::thread_bind_budget(&thread, &budget).is_ok() => 0,
-        _ => -1,
+        (Some(budget), Ok(thread)) if sys::thread_bind_budget(&thread, &budget).is_ok() => {
+            stand_at_record_level();
+            0
+        }
+        _ => {
+            if cfg!(feature = "break-busy") {
+                stand_at_record_level();
+            }
+            -1
+        }
+    }
+}
+
+fn stand_at_record_level() {
+    if let Err(errno) = posix_abi::sched::hold_record_level() {
+        rt::println!("cwrelay: among the ordinary programs: errno {errno}");
     }
 }
 

@@ -2096,6 +2096,13 @@ impl Fs {
             return match self.ram.storage.layer_begin_detach(start.layer) {
                 Ok(()) => {
                     self.ram.storage.layer_set_session(r.label());
+                    // The unmap waits for nobody at a level below the client that asks for it.
+                    if let Some(index) = self.ram.storage.layer_index(start.layer)
+                        && !cfg!(feature = "break-ramfs-unmap-level")
+                    {
+                        let asked = r.level().min(self.level - 1);
+                        self.layer_levels[index] = self.layer_levels[index].max(asked);
+                    }
                     layer_reply(r, LayerReply::Resolving)
                 }
                 Err(code) => status(code),
@@ -2145,9 +2152,14 @@ impl Fs {
         {
             return status(proto_fs::NO_SPACE);
         }
-        let Some(mapper) = self.mapper.as_ref().filter(|m| m.idle()) else {
+        let Some(mapper) = self.mapper.as_ref() else {
             return status(proto_fs::BUSY);
         };
+        if !mapper.idle() {
+            // The order under way holds up this client, so it goes on at the client's level.
+            mapper.raise(start.level as u8);
+            return status(proto_fs::BUSY);
+        }
         if self.mapping != Mapping::Idle {
             return status(proto_fs::BUSY);
         }

@@ -173,9 +173,33 @@ const _: () = {
 
 static CEILING: AtomicU8 = AtomicU8::new(0);
 
-/// The process's ceiling (spec 6.6): one level above the main thread's
-/// base, as init's POSIX record gives it (audit 3, decision 1.5), set once
-/// at startup (`set_ceiling`). The locks of the layer raise their holders
+/// A main thread that starts below the top of its levels, as every ordinary
+/// program a parent starts does, has a ceiling above the one its start level
+/// gave: the highest level up to one above `top` that the kernel lets the
+/// process use.
+pub(crate) fn raise_ceiling(top: u8) {
+    let Ok(known) = ceiling() else {
+        return;
+    };
+    let highest = top.saturating_add(1).min(rt::abi::PRIORITY_LEVELS - 1);
+    // The kernel looks at the ceiling first: any other refusal (no memory for the channel) says
+    // that the level is allowed.
+    let usable = |&level: &u8| {
+        !matches!(
+            rt::sys::channel_create(level),
+            Err(rt::abi::Error::AccessDenied)
+        )
+    };
+    if let Some(level) = (known.saturating_add(1)..=highest).rev().find(usable) {
+        CEILING.store(level, Ordering::Relaxed);
+        posix_sync::configure(level, crate::signals::deliver_deferred);
+    }
+}
+
+/// The process's ceiling (spec 6.6): one level above the top of its levels,
+/// as init's POSIX record gives it (audit 3, decision 1.5), set at startup
+/// (`set_ceiling`, and `raise_ceiling` for a main thread that starts below
+/// its top). The locks of the layer raise their holders
 /// there, and the exit channels of pthreads post at it.
 fn ceiling() -> Result<u8, rt::abi::Error> {
     match CEILING.load(Ordering::Relaxed) {

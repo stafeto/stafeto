@@ -295,11 +295,11 @@ const QUIT: &str = "desk: quit";
 /// What the manager says of the memory it has (the line it prints when it is
 /// ready and when it ends).
 const MEMORY: &str = "desk: memory ";
-/// The address space the manager gives a program it starts (6 MiB), and the scheduling: SCHED_RR
-/// (2) at the priority 30, which is the level 20 under the manager's top of 22 (the client reads
-/// its kernel base level itself).
+/// The address space the manager gives a program it starts (6 MiB), and the scheduling:
+/// SCHED_OTHER (0), the level of the ordinary programs (the client reads its kernel base level
+/// itself).
 const SPAWN_LIMIT: u64 = 6 << 20;
-const CHILD_SCHEDULING: &str = "policy 2 priority 30 level 20";
+const CHILD_SCHEDULING: &str = "policy 0 priority 0 level 2";
 /// The period of the compositor's frame clock the manager asks a window for a size by (ms).
 const CONFIGURE_PERIOD_MS: u64 = 17;
 
@@ -1023,7 +1023,7 @@ mod tests {
         // A child that came up with the manager's own scheduling.
         let mut lines = desk_run();
         for l in lines.iter_mut().filter(|l| l.contains("delta: up")) {
-            *l = l.replace("priority 30", "priority 0");
+            *l = l.replace(CHILD_SCHEDULING, "policy 2 priority 24 level 23");
         }
         assert!(
             desk_verdict(&lines)

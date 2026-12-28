@@ -204,7 +204,12 @@ pub fn effective_level(block: &Block) -> u8 {
 #[cold]
 #[inline(never)]
 fn highest_level(levels: u64) -> u8 {
-    levels.to_le_bytes().into_iter().max().unwrap_or(0)
+    levels
+        .to_le_bytes()
+        .into_iter()
+        .map(|b| b & !levels::KEPT)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The TCB: relibc's `Tcb` starts so, its `os_specific` the block.

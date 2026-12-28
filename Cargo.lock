@@ -1797,6 +1797,9 @@ dependencies = [
 [[package]]
 name = "posix-thread"
 version = "0.1.0"
+dependencies = [
+ "levels",
+]
 
 [[package]]
 name = "posix-thread-probe"
@@ -2310,6 +2313,7 @@ dependencies = [
 name = "sched-recipe"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
  "rt",
 ]
