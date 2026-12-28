@@ -492,8 +492,8 @@ pub const DATADISK: Record = Record {
 /// line (`fixtures/graviton-t4g/DSDT.aml`, bytes 3870 to 4060). QEMU `virt` has the block there
 /// only when no firmware with ACPI is loaded (with edk2 and ACPI the machine has the GED device
 /// and nothing at this address, so a register read ends in an external abort): `QEMU_TABLE`,
-/// which also boots under edk2, leaves `power` out, and the record is in this table and in the
-/// table of the probe of the button (direct boot) alone. Init cannot see the DSDT where it
+/// which also boots under edk2, holds `power` without the block (`POWER_QEMU`), and the record
+/// with it is in this table and in the table of the probe of the button (direct boot) alone. Init cannot see the DSDT where it
 /// resolves places, and the walk of the PCI functions that leaves `datadisk` out has no
 /// counterpart for a device that is not on a bus.
 pub const GPIO_BASE: u64 = 0x0903_0000;

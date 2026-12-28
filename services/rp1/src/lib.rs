@@ -546,7 +546,7 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
 
 /// A writer that gathers the pieces a line is formatted from and hands `send` whole lines. Every
 /// call of the console is a record of the kernel's log, whose ring holds 64: a line with several
-/// values takes one record in place of one for each piece, and the pause after it is one. A line
+/// values takes one record, where each piece would take one, and the pause after it is one. A line
 /// longer than the buffer goes out in parts.
 pub struct Lines<F: FnMut(&str)> {
     line: [u8; 160],

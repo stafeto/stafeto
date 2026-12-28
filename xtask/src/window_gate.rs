@@ -320,7 +320,7 @@ fn judge(sources: &[(String, String)]) -> Vec<String> {
     let mut wrong = Vec::new();
     for (path, text) in sources {
         if WRAPPERS.contains(&path.as_str()) {
-            // The host's tests build the volatile access of core in place of the instruction.
+            // The host's tests build the volatile access of core where the target has the instruction.
             let plain = code(text)
                 .filter(|l| l.contains("\"ld") && !ACQUIRE_LOADS.iter().any(|a| l.contains(a)))
                 .count();

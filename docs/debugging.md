@@ -68,8 +68,8 @@
    line, `stafeto: system off` or `stafeto: system reset`, and calls PSCI
    `SYSTEM_OFF` or `SYSTEM_RESET`. A kernel that resets where another would
    power off (the Raspberry Pi 5, or `stafeto.panic=reset`) prints
-   `stafeto: power off asked, this kernel resets the machine` in place of the
-   first and calls `SYSTEM_RESET`. No `KERNEL PANIC` line and no backtrace
+   `stafeto: power off asked, this kernel resets the machine` where the first
+   would stand and calls `SYSTEM_RESET`. No `KERNEL PANIC` line and no backtrace
    come with it. QEMU is not run with `-no-reboot`, so on `INIT_END_RESET` it
    reboots the guest: a second `stafeto <version> booting` follows the
    line. Every other exit code, a fault and a kill of `init` end in
