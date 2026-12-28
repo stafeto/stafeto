@@ -38,7 +38,7 @@ The value is the one the program started with: `setenv` in a running program cha
 
 The serial console is the choice for a system with no writable disk. The image of the VPN sets no limit, so it writes no core.
 
-The size is at most `RLIMIT_CORE` and `RLIMIT_FSIZE` (8 MiB unless raised). The headers and registers come first and the stacks next, so a core cut at the limit keeps its backtraces.
+The size is at most `RLIMIT_CORE` and `RLIMIT_FSIZE`. `ulimit -c unlimited` means a core of 8 MiB at most (`CORE_UNLIMITED_BYTES` in `proto/process`), and a number (`ulimit -c N`) sets another cap; a process starts with no limit on the size of a file. The headers and registers come first and the stacks next, so a core cut at the limit keeps its backtraces.
 
 ## Opening it
 

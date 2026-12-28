@@ -1869,7 +1869,7 @@ fn created_regular_io_updates_times_only_after_successful_nonempty_transfer() {
             b"x",
             proto_fs::Timestamp::legacy_ns(33)
         ),
-        Err(proto_fs::NO_SPACE)
+        Err(proto_fs::FILE_TOO_LARGE)
     );
     assert_eq!(
         ram.storage.node(token).unwrap().times,

@@ -2630,13 +2630,19 @@ impl<'a> Ram<'a> {
         let bytes = &bytes[..bytes
             .len()
             .min((limit - offset as u64).min(usize::MAX as u64) as usize)];
-        let end = offset.checked_add(bytes.len()).ok_or(NO_SPACE)?;
-        let capacity = if matches!(open.file, File::Scratch) {
-            FILE_CAPACITY
+        // A write that crosses the room of one file goes up to it; one that starts there is
+        // EFBIG (`io::PAST_CAPACITY`), as on the other ways of writing.
+        let bytes = if matches!(open.file, File::Scratch) {
+            bytes
         } else {
-            storage::FILE_PAGES * storage::PAGE
+            let room = (storage::FILE_PAGES * storage::PAGE).saturating_sub(offset);
+            if room == 0 {
+                return Err(io::PAST_CAPACITY);
+            }
+            &bytes[..bytes.len().min(room)]
         };
-        if end > capacity {
+        let end = offset.checked_add(bytes.len()).ok_or(NO_SPACE)?;
+        if matches!(open.file, File::Scratch) && end > FILE_CAPACITY {
             return Err(NO_SPACE);
         }
         self.storage

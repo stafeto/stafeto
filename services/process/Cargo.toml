@@ -35,6 +35,8 @@ break-debug-second-session = ["debug"]
 break-debug-fifth-session = ["debug"]
 break-debug-stop-at-image = ["debug"]
 break-debug-stop-orphan = ["debug"]
+# Deliberate break (`cargo xtask posix-resources breaks`): proto-process/break-fsize-finite.
+break-fsize-finite = ["proto-process/break-fsize-finite"]
 # The method SERIALS: the serials the kernel gave to the processes of the records, with their PIDs
 # and names (the names of the spans of `traced`, #952). The normal build has none of it.
 trace = []

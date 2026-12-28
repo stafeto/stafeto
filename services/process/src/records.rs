@@ -2350,6 +2350,8 @@ mod tests {
                 soft: u64::MAX,
                 hard: u64::MAX,
             };
+            let finite = Limit { soft: 16, hard: 16 };
+            records.set_limit(i, resource, finite, 1).unwrap();
             assert_eq!(records.set_limit(i, resource, infinity, 1), Ok(true));
             assert_eq!(records.get(i).unwrap().limits.values[resource], infinity);
             assert_eq!(records.set_limit(i, resource, infinity, 1), Ok(false));
@@ -2443,12 +2445,10 @@ mod tests {
         assert_eq!(child.root, root);
         assert_ne!(child.label.pid(), root.pid);
         assert_eq!(limits.values[proto_process::NOFILE].soft, 1024);
-        assert!(
-            limits
-                .values
-                .iter()
-                .all(|l| l.soft <= l.hard && l.hard != u64::MAX)
-        );
+        // Every limit a program starts with is finite but the size of a file.
+        assert!(limits.values.iter().enumerate().all(|(resource, l)| {
+            l.soft <= l.hard && (l.hard == u64::MAX) == (resource == proto_process::FSIZE)
+        }));
     }
 }
 

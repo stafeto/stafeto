@@ -10933,6 +10933,7 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: pathnames of 4000 bytes ok",
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
         "posix-resources: main stack of 1 MiB ok",
+        "posix-resources: room of the RAM file system ok",
         "posix-resources: ABI boundaries ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
@@ -10966,60 +10967,85 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
             "posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails"
         );
     }
+    // The places of the programs in `POSIX_RESOURCES_PROGRAMS`.
+    const RAMFS: usize = 1;
+    const PROCESS: usize = 3;
+    const PROBE: usize = 5;
     let breaks = [
         (
+            PROBE,
             "break-setgroups-16",
             "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
             LIMITS_OK,
         ),
         (
+            PROBE,
             "break-arg-max-64k",
             "posix-resources: 120 KiB of arguments through posix_spawn failed",
             LIMITS_OK,
         ),
         (
+            PROBE,
             "break-long-walk",
             "posix-resources: open with O_CREAT of a 4000-byte pathname failed",
             PATHS_OK,
         ),
         (
+            PROBE,
             "break-long-dotdot",
             "posix-resources: a path spelled with many .. goes through a missing directory failed",
             PATHS_OK,
         ),
         (
+            PROBE,
             "break-long-real",
             "posix-resources: access of a long pathname checks the directories with the real IDs failed",
             MORE_OK,
         ),
         (
+            PROBE,
             "break-stack-hot",
             "posix-resources: main stack: SCHED_FIFO set, no touch after it failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-data-all-lazy",
             "posix-resources: main stack: RLIMIT_DATA counts none of its pages failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-mlock-no-commit",
             "posix-resources: main stack: mlock takes the frames of the range, EAGAIN with the quota spent failed",
             STACK_OK,
         ),
         (
+            PROBE,
             "break-start-ignores-commit",
             "posix-resources: main stack: a start in SCHED_FIFO without frames for the stack fails failed",
             STACK_OK,
+        ),
+        (
+            PROCESS,
+            "break-fsize-finite",
+            "posix-resources: FSIZE is unlimited at start failed",
+            "posix-resources: FSIZE writes append and SIGXFSZ ok",
+        ),
+        (
+            RAMFS,
+            "break-ramfs-capacity-signal",
+            "posix-resources: a write past the room of a RAM file is EFBIG with no SIGXFSZ failed",
+            "posix-resources: room of the RAM file system ok",
         ),
     ];
     let of_part = breaks
         .iter()
         .enumerate()
         .filter(|(at, _)| at % POSIX_RESOURCES_BREAK_PARTS == part);
-    for (_, &(feature, row, ok)) in of_part {
+    for (_, &(program, feature, row, ok)) in of_part {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-        let outcome = posix_resources_run(image, features, true)?;
+        let outcome = posix_resources_run_with(image, program, features, true)?;
         let caught = outcome.lines.iter().any(|l| l.contains(row));
         let finished = outcome.lines.iter().any(|l| l.contains(ok));
         if !caught || finished {
@@ -11039,6 +11065,12 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         "assertion `left == right` failed",
     )?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
+    caught::host_break(
+        &["-p", "proto-process", "--features", "break-core-unbounded"],
+        "limits::tests::an_unlimited_core_takes_the_bound_of_cores",
+        "assertion `left == right` failed",
+    )?;
+    println!("posix-resources breaks: break-core-unbounded fails the host tests of proto-process");
     Ok(())
 }
 
@@ -11057,6 +11089,16 @@ fn posix_resources_run(
     extra: &'static [&'static str],
     broken: bool,
 ) -> Result<qemu::Outcome, String> {
+    posix_resources_run_with(image_name, 5, extra, broken)
+}
+
+/// `posix_resources_run` with the features of the program at `program` of the image.
+fn posix_resources_run_with(
+    image_name: &'static str,
+    program: usize,
+    extra: &'static [&'static str],
+    broken: bool,
+) -> Result<qemu::Outcome, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
@@ -11065,7 +11107,7 @@ fn posix_resources_run(
         &POSIX_RESOURCES_PROGRAMS
     } else {
         let mut programs = POSIX_RESOURCES_PROGRAMS;
-        programs[5].3 = extra;
+        programs[program].3 = extra;
         Box::leak(Box::new(programs))
     };
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
@@ -21480,6 +21522,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-delivery-send-defers",
@@ -21661,6 +21704,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pipe/pipe-counters",
     "ramfs/break-ramfs-pass-leak",
     "ramfs/break-ramfs-reclaim-wake",
+    "ramfs/break-ramfs-capacity-signal",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",

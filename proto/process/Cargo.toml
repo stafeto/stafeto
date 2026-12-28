@@ -6,6 +6,14 @@ authors.workspace = true
 repository.workspace = true
 license = "MIT"
 
+[features]
+# Deliberate break (`cargo xtask posix-resources breaks`): a program starts with a limit of
+# 8 MiB on the size of a file.
+break-fsize-finite = []
+# Deliberate break (the host tests of the crate, run by `cargo xtask posix-resources breaks`):
+# an unlimited RLIMIT_CORE leaves a core with no bound of its own.
+break-core-unbounded = []
+
 [dependencies]
 levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
