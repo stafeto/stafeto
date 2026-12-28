@@ -11878,6 +11878,9 @@ const THREADS_ROWS: [(&str, u64); 3] = [
     ("threads_budget", 2_422),
     ("threads_event", 3_170),
 ];
+/// The two queues of commands (#936, step 2) took S5 from 3,038 to 3,050 on the development machine,
+/// 2 more than their decision allowed, accepted once in review: ci measures about 6 more, so about 7
+/// are left. The next growth of this path gives instructions back.
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
 /// thread on another CPU, with the target waiting in WFI and with a lower thread on its CPU, in

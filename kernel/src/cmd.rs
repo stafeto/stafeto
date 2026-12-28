@@ -6,8 +6,9 @@
 //! only that CPU changes it. Another CPU that needs a change posts a command
 //! for the thread: a flag in the thread (`WAKE`, `START`, `UNPARK`, `LEVEL`,
 //! `BOOST`, `EXIT`), the arguments in the thread's own words, and the thread
-//! in the queue of commands to the CPU of the thread, then an SGI. Each CPU
-//! has one queue: every other CPU writes it and only its owner reads it. A
+//! in a queue of commands to the CPU of the thread, then an SGI. Each CPU
+//! has two, urgent and ordinary, by the ceiling of the thread's process
+//! (kcore::cmdgate): every other CPU writes them, their owner reads them. A
 //! writer takes a place and fills it, the reader takes the places in the
 //! order they were taken and stops at a place not yet filled, so no sender
 //! comes before another by its number. No writer and no reader waits: a
@@ -23,8 +24,9 @@
 //! of the loop of the way out of the kernel (`flush`), after the copy of a
 //! message that a woken thread reads (thread::flush_copy), and after the
 //! section under OBJ ended: the thread goes into the queue and the SGI is no
-//! part of its hold. The owner takes the commands where it handles the SGI
-//! (`drain`), on an empty kernel stack, and serves each thread's flags in a
+//! part of its hold. The owner takes the urgent commands where it handles the
+//! SGI (`drain`) and the ordinary ones on the way out before it chooses a
+//! thread (`ordinary_turn`), on an empty kernel stack, and serves each thread's flags in a
 //! fixed order, as many of them in one section as the units of DRAIN_BATCH hold; a thread that
 //! ended meanwhile is skipped, and a woken thread waits for the copy of its
 //! message first (`drain`).

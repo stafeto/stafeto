@@ -299,9 +299,11 @@ its locked portion. Review this witness rule when moving lock boundaries.
 - The analysis reads the first image of the icount build. The second image
   holds the EL0 tests with the same kernel code, and its measures count in the
   comparison.
-- The SGI drains commands in batches. The queue of a CPU holds 1024 entries,
-  and one drain takes up to `DRAIN_BATCH` threads from it and serves them in
-  one section; the path is priced for one such batch. The open list holds the
+- The SGI drains the urgent queue of a CPU in batches. Each of the two queues of
+  a CPU holds 1024 entries, and one drain takes up to `DRAIN_BATCH` threads and
+  serves them in one section; the path is priced for one such batch. The turn of
+  the ordinary queue (`cmd::ordinary_turn`) runs in `exit_loop`, which is priced
+  at nothing, so no path prices it yet. The open list holds the
   waits for the copies of messages.
 - The count of takes follows the control-flow graph. A take, a poll for an
   interrupt and a second take in the same function count as two takes on one

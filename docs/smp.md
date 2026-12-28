@@ -185,8 +185,9 @@ while threads of the urgent queue are left.
 
 The ordinary queue and the dying timers wait for the way out of the kernel
 (`cmd::ordinary_turn`). While no thread and no cleanup at level 32 or above
-runs or is ready, one section goes before each choice of a thread. While one
-does, one section goes in each 10 ms (`kcore::cmdgate::WINDOW_NS`), and the end
+runs or is ready, sections go before the choice of a thread until the queue is
+empty, so a thread below 32 has no bound under a stream of such commands. While
+one does, one section goes in each 10 ms (`kcore::cmdgate::WINDOW_NS`), and the end
 of that window stands among the deadlines of the CPU's timers. The CPU is marked
 from the interrupt that brought such work until a turn finds none left, and a
 sender of ordinary commands alone does not ring a marked CPU. So under a busy
@@ -194,7 +195,18 @@ service or a program at a service's level, the commands of other CPUs for ordina
 programs take one section of at most 8 units in each 10 ms, and a command waits
 one such window for each section before its own. The rate of urgent commands has no bound.
 
- Under -icount, with a timer at every level
+Two waits follow from that. A direct hand-off of a message (`fast_send`) chooses
+its receiver with no look at the ordinary queue: when a thread at 32 or above
+hands to a receiver below 32 while the queue waits, a woken thread above the
+receiver runs at the receiver's next entry or at the end of the window, up to
+10 ms later. And the end of a thread of an ordinary program on another CPU is an
+ordinary command: its number, its charge and the kernel's reference come back
+when it is served. On a CPU that stays busy at 32 or above, the ends of the 128
+threads of one process take 16 windows (160 ms) at weight 1 and 128 windows
+(1.28 s) when each thread's budget holds an event; the 1,024 threads of the
+system take 1.28 s and 10.24 s.
+
+Under -icount, with a timer at every level
 and the heap of the events full, the longest hold of a section is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
