@@ -31,6 +31,8 @@ pub(super) struct Grow {
     pub owner: u64,
     /// The size the file had.
     pub from: u32,
+    /// The file held writes not yet synced when the growth began.
+    pub dirty: bool,
 }
 
 /// What `Server::grow_step` leaves to the caller.
@@ -93,16 +95,19 @@ impl Server {
                 return Growth::Run;
             }
         }
-        if t.to <= size {
+        // The last step left nothing to grow, and the request runs now: the room for its own
+        // bytes is checked as for every step, since other files took blocks between them.
+        let grown = t.to <= size;
+        if grown && (going.is_none() || t.bytes == 0) {
             self.nodes[t.ni].grow = None;
             return Growth::Run;
         }
-        if stopping {
+        if stopping && !grown {
             self.grow_abort(fs, t.ni);
             return Growth::Refused(Status::Kernel(abi::Error::BadState));
         }
         // The room for the rest of the gap: other files took blocks between the steps.
-        let rest = t.to - size;
+        let rest = t.to.saturating_sub(size);
         let room = match self.room_bytes(fs, &t.caller) {
             Ok(room) => room,
             Err(status) => {
@@ -126,11 +131,21 @@ impl Server {
             }
             return Growth::Refused(p::code(p::NO_SPACE));
         }
+        if grown {
+            self.nodes[t.ni].grow = None;
+            return Growth::Run;
+        }
         let Ok(from) = u32::try_from(size) else {
             return Growth::Run;
         };
         if going.is_none() {
-            self.nodes[t.ni].grow = Some(Grow { job, owner, from });
+            let dirty = self.nodes[t.ni].unsynced;
+            self.nodes[t.ni].grow = Some(Grow {
+                job,
+                owner,
+                from,
+                dirty,
+            });
         }
         if let Err(status) = self.grow_slice(fs, t.ni, from, t.to) {
             self.grow_abort(fs, t.ni);
@@ -178,6 +193,8 @@ impl Server {
             // answers IO.
             let _ = fs.discard(File(self.nodes[ni].slot));
             self.nodes[ni].broken = true;
+            // The writes before the growth go with the file's uncommitted state.
+            self.nodes[ni].discarded = grow.dirty;
         }
     }
 

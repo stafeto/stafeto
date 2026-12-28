@@ -414,6 +414,58 @@ fn a_write_past_the_end_that_has_no_room_for_itself_leaves_the_old_size() {
     }
 }
 
+/// The growth is done, and before the write runs another file takes the room it had: the write
+/// is refused and the file has its old size (stafeto#1766).
+#[test]
+fn a_write_after_a_growth_that_lost_its_room_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let g = open(&mut rig, OTHER, b"/d/g");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let to = 4 * u64::from(GROW_SLICE);
+    let chunk = [7u8; 900];
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite(f, to, &chunk, w));
+    let steps = (to - 3).div_ceil(u64::from(GROW_SLICE));
+    for _ in 0..steps {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    let mut at = 0;
+    while rig.call(OTHER, |w| p::pwrite(g, at, &chunk, w)).is_ok() {
+        at += chunk.len() as u64;
+    }
+    let log = q.drain(&mut rig);
+    let answer = log.last().unwrap().answer.clone().unwrap();
+    assert!(
+        answer == Err(p::code(p::NO_SPACE)) || answer == Err(p::code(p::WALKING)),
+        "{answer:?}"
+    );
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// A growth that cannot be cut back discards what was written before it and not synced: the
+/// close of each description says so (stafeto#1767).
+#[test]
+fn a_growth_that_cannot_be_cut_back_tells_each_close_of_the_loss() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let f2 = rig.open(OTHER, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+    rig.write(OWNER, f, b"abc").unwrap();
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    for (who, fd) in [(OWNER, f), (OTHER, f2)] {
+        let closed = rig.call(who, |w| p::handle_call(p::Method::Close, fd, w));
+        assert_eq!(closed.map(|_| ()), Err(p::code(p::IO)), "{who}");
+    }
+}
+
 /// A walk in the middle of a long growth counts the growing file in steps: no step reads more than
 /// the ceiling, and the file keeps its blocks.
 #[test]
