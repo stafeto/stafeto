@@ -318,3 +318,6 @@ feature xtask/break-tail-timer
 
 [unrun] the proof of the counters of the holds of OBJ, run when they or the sections they count change (stafeto#1761)
 command obj-holds
+
+[unrun] the load on OBJ for the Raspberry Pi 5 on QEMU, run when it or the counters it reads change (stafeto#1761)
+command pi5-obj-load

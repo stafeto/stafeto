@@ -125,7 +125,12 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-obj-load",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -159,6 +164,36 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = WAKE;
+    out
+};
+
+/// The load on `OBJ` (tests/obj-load, `cargo xtask pi5-obj-load`): a client of init with the
+/// console and the kernel's counters (KSTATS, `log`), its main thread at level 30 on CPU 0, above
+/// its services and clients on every CPU. The power service stays above them all and feeds the
+/// watchdog.
+#[cfg(feature = "pi5-obj-load")]
+pub const OBJ_LOAD: Record = Record {
+    name: "obj-load",
+    program: "obj-load",
+    priority: 30,
+    ceiling: 30,
+    cpus: super::ALL_CPUS,
+    quota: 8192 * crate::PAGE,
+    handle_limit: 1024,
+    log: true,
+    ..super::pc_probe::PROBE
+};
+
+#[cfg(feature = "pi5-obj-load")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = OBJ_LOAD;
     out
 };
 

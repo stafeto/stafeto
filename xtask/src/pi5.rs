@@ -627,6 +627,81 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
 }
 
 /// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// The files of the load on `OBJ` (`cargo xtask pi5-obj-load`): the board's image with
+/// tests/obj-load and the kernel with `smp-measure`, at the fixed clock, ended by the power
+/// service after `OBJ_LOAD_LIMIT` seconds.
+pub(crate) fn obj_load_files(out: &Path) -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(OBJ_LOAD_LIMIT))
+        .map_err(|_| "pi5-obj-load: the limit is set twice")?;
+    user_space()?;
+    let kernel = build(Variant::Pi5Measure)?;
+    let initrd = build_boot_image(IMAGE, obj_load_programs(false), BOOT_PROFILE)?;
+    write_files(
+        out,
+        &kernel.image,
+        &initrd,
+        tryboot_txt(WATCHDOG_MAX, true, false),
+    )
+}
+
+/// The libraries and programs of the shell image.
+pub(crate) fn user_space() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()
+}
+
+/// The files of a boot by `tryboot` in `out`.
+fn write_files(out: &Path, kernel: &Path, initrd: &Path, config: String) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (from, name) in [(kernel, KERNEL_NAME), (initrd, INITRD_NAME)] {
+        std::fs::copy(from, out.join(name))
+            .map_err(|e| format!("{} -> {}: {e}", from.display(), out.join(name).display()))?;
+    }
+    std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
+        .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
+    let tryboot = out.join("tryboot.txt");
+    std::fs::write(&tryboot, config).map_err(|e| format!("{}: {e}", tryboot.display()))?;
+    println!("pi5: files in {}", out.display());
+    println!(
+        "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
+    );
+    Ok(())
+}
+
+/// 30 windows of 30 s, their reports and the settling take under 1100 s.
+const OBJ_LOAD_LIMIT: u32 = 1500;
+
+/// The programs of the image of the load: the board's and tests/obj-load; `qemu` for the check.
+/// The image has the name of the board's (`IMAGE`), whose files it holds.
+pub(crate) fn obj_load_programs(qemu: bool) -> &'static [ImageProgram] {
+    static BOARD: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static QEMU: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let list = if qemu { &QEMU } else { &BOARD };
+    list.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            if qemu {
+                &["table-pi5", "pi5-qemu", "pi5-obj-load"]
+            } else {
+                &["table-pi5", "pi5-obj-load"]
+            },
+        );
+        programs.push((
+            "obj-load",
+            "obj-load",
+            SVC_STACK_SIZE,
+            if qemu { &["check"] } else { &[] },
+        ));
+        programs
+    })
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;

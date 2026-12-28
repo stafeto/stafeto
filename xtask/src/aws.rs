@@ -31,7 +31,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[path = "aws_bench.rs"]
-mod bench;
+pub(crate) mod bench;
 #[path = "aws_boot_time.rs"]
 mod boot_time;
 #[path = "aws_latency.rs"]

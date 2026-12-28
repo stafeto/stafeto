@@ -18,7 +18,7 @@
 //! rules for its own members and the way out of the pair's internet session.
 
 #[path = "aws_obj_watch.rs"]
-mod obj_watch;
+pub(crate) mod obj_watch;
 
 use super::*;
 use sha2::{Digest, Sha256};

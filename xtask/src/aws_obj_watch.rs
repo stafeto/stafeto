@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The two kinds of load of a run.
-pub(super) const PHASES: [&str; 2] = ["ceiling", "open"];
+pub(crate) const PHASES: [&str; 2] = ["ceiling", "open"];
 
 /// One window of the count inside one load.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Window {
+pub(crate) struct Window {
     pub round: u32,
     pub phase: String,
     pub hz: u64,
@@ -34,6 +34,8 @@ pub(super) struct Window {
     lost: bool,
     /// For each kind of section: takes, ticks held, ticks waited for.
     pub kinds: BTreeMap<u64, [u64; 3]>,
+    /// The longest wait for `OBJ` of any CPU, in ticks.
+    pub longest_wait: u64,
     /// The holds of each kind.
     pub holds: BTreeMap<u64, Hold>,
     /// For each CPU: the most ticks held and the most long holds in a window of 1 ms, then of
@@ -49,7 +51,7 @@ pub(super) struct Window {
 
 /// The holds of one kind in one window, or in several.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct Hold {
+pub(crate) struct Hold {
     pub longest: u64,
     /// The CPU and the thread of the longest.
     pub place: (u64, u64),
@@ -158,7 +160,7 @@ fn refusal(w: &Window) -> Option<&'static str> {
 /// The windows of a server: those counted and those refused with the reason, by their number:
 /// copies of the console overlap, and a window counts once.
 #[derive(Debug, Default)]
-pub(super) struct Windows {
+pub(crate) struct Windows {
     pub counted: BTreeMap<u32, Window>,
     pub refused: BTreeMap<u32, &'static str>,
     /// The CPUs of the server.
@@ -166,12 +168,12 @@ pub(super) struct Windows {
 }
 
 impl Windows {
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.counted.is_empty()
     }
 
     /// Adds the windows of one copy of the console.
-    pub(super) fn read_console(&mut self, text: &str) {
+    pub(crate) fn read_console(&mut self, text: &str) {
         let mut load: Option<(u32, String)> = None;
         let mut open: Option<(u32, Window)> = None;
         for line in text.lines() {
@@ -205,6 +207,7 @@ impl Windows {
                                     cpus: BTreeMap::new(),
                                     lost: false,
                                     kinds: BTreeMap::new(),
+                                    longest_wait: 0,
                                     holds: BTreeMap::new(),
                                     busiest: BTreeMap::new(),
                                     unnamed: BTreeMap::new(),
@@ -249,6 +252,7 @@ impl Windows {
                     window.hz = hz.parse().unwrap_or(0);
                 } else if let Some((at, row)) = parse_cpu_line(said) {
                     window.cpus.insert(at, [row[0], row[2], row[3]]);
+                    window.longest_wait = window.longest_wait.max(row[4]);
                 } else if let Some([kind, takes, hold, wait]) = parse_kind_line(said) {
                     window.kinds.insert(kind, [takes, hold, wait]);
                 } else if let Some(ticks) = parse_window_line(said) {
@@ -281,7 +285,7 @@ fn ratio(a: f64, b: f64) -> f64 {
 
 /// The tables of the report. `rps` gives the answers a second of the load of a round and phase,
 /// `None` when the run did not come back.
-pub(super) fn report(windows: &Windows, rps: impl Fn(u32, &str) -> Option<f64>) -> String {
+pub(crate) fn report(windows: &Windows, rps: impl Fn(u32, &str) -> Option<f64>) -> String {
     let mut o = String::from(
         "\nOBJ under load. The kernel of this image counts every take (`smp-measure`). What the count costs is read against a run of the same settings on an image without `--obj-watch`: within 5 % of its ceiling the shares below stand as they are, above that they are upper bounds. \"Held\" leaves out the handover of the lock between CPUs, and a wait includes the take that found it free; a run on one core gives that floor.\n",
     );

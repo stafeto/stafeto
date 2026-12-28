@@ -200,6 +200,7 @@ mod otel_live;
 mod packages;
 mod pc_profile;
 mod pci_walk;
+mod pi5_obj_load;
 mod pkg;
 mod pkg_probe;
 mod pkg_probes;
@@ -2517,6 +2518,8 @@ enum Variant {
     Pi5Marks,
     /// The kernel of the Raspberry Pi 5 (kernel feature `stop-reset`, `cargo xtask pi5`).
     Pi5,
+    /// The same with the counters of `OBJ` (`cargo xtask pi5-obj-load`).
+    Pi5Measure,
     /// The ITS with the ladder of page sizes from 64 KiB and the tables
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
@@ -2901,7 +2904,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 243] = [
+    const ALL: [Variant; 244] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2966,6 +2969,7 @@ impl Variant {
         Variant::EarlyMarks,
         Variant::Pi5Marks,
         Variant::Pi5,
+        Variant::Pi5Measure,
         Variant::ItsProbe,
         Variant::ItsProbeKeepPieces,
         Variant::TestIcountItsSlow,
@@ -3217,6 +3221,7 @@ impl Variant {
             Variant::EarlyMarks => Some("early-marks"),
             Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
             Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
+            Variant::Pi5Measure => Some("stop-reset,rp1-usb-window,smp-measure"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -3462,6 +3467,7 @@ impl Variant {
             Variant::EarlyMarks => "stafeto-early-marks",
             Variant::Pi5Marks => "stafeto-pi5-marks",
             Variant::Pi5 => "stafeto-pi5",
+            Variant::Pi5Measure => "stafeto-pi5-measure",
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::ItsProbeKeepPieces => "stafeto-its-probe-keep-pieces",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
@@ -4389,6 +4395,7 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-obj-load") => pi5_obj_load::run(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
@@ -18838,7 +18845,7 @@ const PORTION_LINES: [&str; 7] = [
 /// The kinds of section the kernel names in `obj hold kind ticks: K=N`
 /// (kernel/src/obj.rs): a call by its number below 40, then the entries
 /// and the cleanup of each kind of object.
-fn obj_kind_name(kind: usize) -> String {
+pub(crate) fn obj_kind_name(kind: usize) -> String {
     const ENTRIES: [&str; 22] = [
         "interrupt",
         "cleanup",

@@ -1,0 +1,21 @@
+[package]
+name = "obj-load"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "A load of object_info, timers and calls across CPUs, with the counters of OBJ read window by window"
+
+[[bin]]
+name = "obj-load"
+test = false
+bench = false
+
+[features]
+# The check on QEMU (`cargo xtask pi5-obj-load`): two windows of a second.
+check = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }

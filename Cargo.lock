@@ -1190,6 +1190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "obj-load"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+]
+
+[[package]]
 name = "obj-watch"
 version = "0.1.0"
 dependencies = [
