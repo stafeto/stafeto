@@ -29,6 +29,7 @@ break-sd-card-pointer = ["sdhci/break-trusted-pointer"]
 break-usb-endpoint-shared = ["usb/break-endpoint-shared"]
 break-usb-short-report = ["usb/break-short-report"]
 break-xhci-slot-reused-early = ["xhci/break-slot-reused-early"]
+break-text-split = ["textscreen/break-text-split"]
 
 [dependencies]
 gpt = { path = "../lib/gpt" }
@@ -39,6 +40,7 @@ libfuzzer-sys = "0.4"
 gdbproto = { path = "../lib/gdbproto" }
 usb = { path = "../lib/usb" }
 xhci = { path = "../lib/xhci", features = ["model"] }
+textscreen = { path = "../lib/textscreen" }
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
 tpm-wire = { path = "../boot/tpm-wire" }
@@ -259,6 +261,13 @@ bench = false
 [[bin]]
 name = "usb_session"
 path = "fuzz_targets/usb_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "textscreen"
+path = "fuzz_targets/textscreen.rs"
 test = false
 doc = false
 bench = false

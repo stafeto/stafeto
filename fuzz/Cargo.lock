@@ -468,6 +468,7 @@ dependencies = [
  "sd-window",
  "sdhci",
  "smoltcp 0.14.0",
+ "textscreen",
  "tpm-wire",
  "usb",
  "virtio-net",
@@ -808,6 +809,10 @@ dependencies = [
  "quote",
  "unicode-ident",
 ]
+
+[[package]]
+name = "textscreen"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"

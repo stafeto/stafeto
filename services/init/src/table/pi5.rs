@@ -8,9 +8,13 @@
 //! driver: its source is the boot seed, which the firmware may not give; the
 //! services that need a key then wait, and the shell does not.
 
-use super::aws::named;
 #[cfg(not(feature = "pi5-qemu"))]
-use super::{Binding, Window};
+use super::Binding;
+#[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-fb-probe"))]
+use super::Window;
+use super::aws::named;
+#[cfg(all(feature = "pi5-fb-probe", feature = "pi5-qemu"))]
+use super::fb_qemu;
 use super::{Record, Restart};
 #[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-gem-net"))]
 use crate::PAGE as PAGE_BYTES;
@@ -104,6 +108,7 @@ pub const POWER: Record = Record {
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(feature = "pi5-shell-net"))]
+#[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -130,8 +135,40 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-fb-probe",
+    feature = "pi5-screen"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The console on the screen (services/screen, `cargo xtask pi5 --hdmi`, stafeto#1620): the
+/// shell image with the service that shows the kernel log on the monitor. It takes no input. The
+/// firmware has set its buffer up, so init writes no register; on QEMU's double it sets up
+/// `bochs-display` as the probe of the service does.
+#[cfg(feature = "pi5-screen")]
+pub const SCREEN: Record = Record {
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[super::screen::BUFFER],
+    #[cfg(not(feature = "pi5-qemu"))]
+    start: &[],
+    ..super::screen::SCREEN
+};
+
+#[cfg(feature = "pi5-screen")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = SCREEN;
+    out
+};
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
 /// with the console, a thread at level 30, later 61, that sleeps to deadlines, and hogs, churn
@@ -166,6 +203,57 @@ pub const TABLE: &[Record] = &{
     out[N] = WAKE;
     out
 };
+
+/// The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
+/// step 1): a client of init with the console and the window over the buffer the device tree
+/// names (`super::At::Framebuffer`). It ends by itself and is never restarted.
+/// Its quota holds the tables of the pages of a window of 64 MiB.
+#[cfg(feature = "pi5-fb-probe")]
+pub const FB_PROBE: Record = Record {
+    name: "fb-probe",
+    program: "fb-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 128 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    windows: &[
+        Window {
+            name: "fb",
+            base: 0,
+            len: 0,
+            duplicate: false,
+            write_combine: true,
+            at: super::At::Framebuffer,
+        },
+        // The display of QEMU's virt machine, `-device bochs-display,addr=05.0`: the page of
+        // its configuration and its registers, which init sets up as the firmware of the board
+        // sets up its buffer.
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbconfig", fb_qemu::CONFIG, crate::PAGE, false),
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbregs", fb_qemu::REGISTERS, crate::PAGE, false),
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    start: &fb_qemu::START,
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// The probe's image holds the console and the probe: nothing feeds the watchdog, so the board
+/// is back in its own system by itself after it.
+#[cfg(feature = "pi5-fb-probe")]
+pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]

@@ -1026,9 +1026,9 @@ impl LoaderRoot {
     }
 }
 
-/// The terminals of the terminal service: the console and 8
-/// pseudo-terminals.
-pub const TERMINALS: usize = 9;
+/// The terminals of the terminal service: the console, 8 pseudo-terminals
+/// and the one of the screen's shell.
+pub const TERMINALS: usize = 10;
 /// Pending departures per terminal, including the active link's reserve.
 pub const CTTY_EVENTS: usize = 8;
 

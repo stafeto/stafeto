@@ -171,7 +171,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | `boot/` | the EFI loader, the firmware tree for AWS EC2 and `tpm-wire`, the TPM 2.0 commands of the loader's probe build |
 | `keys/` | the public keys and the revocation list of the release |
 | `ports/` | the C sources and patches of programs ported to stafeto (`desk`, Mesa, F-Stack, libc++, OpenWF and others) |
-| `third-party/` | the vendored littlefs and smoltcp with the changes of stafeto, and the headers of musl 1.2.5 that `cargo xtask abi` compares with |
+| `third-party/` | the vendored littlefs and smoltcp with the changes of stafeto, the Spleen font (BSD-2-Clause), and the headers of musl 1.2.5 that `cargo xtask abi` compares with |
 | `packages/` | descriptions of third-party programs |
 | `tests/` | guest test programs and probes |
 | `fuzz/` | cargo-fuzz targets of the network switch and the network service, a workspace of its own |

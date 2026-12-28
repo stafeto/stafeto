@@ -1043,6 +1043,10 @@ pub fn twin(name: &str) -> &str {
     if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
         return crate::net::IMAGE;
     }
+    // The image with the shell on the screen has the files of the shell's.
+    if name == crate::screen_probe::SHELL_IMAGE {
+        return "boot-ash-dialog.img";
+    }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
         || name == crate::pi5::RP1_IMAGE
@@ -1057,6 +1061,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
+        || name == crate::pi5::SCREEN_IMAGE
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE
@@ -1147,6 +1152,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
         || image == crate::pi5::GEM_IMAGE
         || image == crate::debug_image::IMAGE
         || image == crate::debug_image::PI5_IMAGE
+        || image == crate::screen_probe::SHELL_IMAGE
     {
         image
     } else {
@@ -3959,6 +3965,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
+    // The probe of the shell on the screen runs a boot script beside its two shells.
+    if image == crate::screen_probe::SHELL_IMAGE {
+        files.push(of(
+            "/etc/rc",
+            0o755,
+            ROOT,
+            Source::Bytes("rc-screen", b"echo screen-rc >/dev/console\n"),
+        ));
+    }
     // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.
     if image == crate::pi5::GEM_IMAGE {
         files.push(of(

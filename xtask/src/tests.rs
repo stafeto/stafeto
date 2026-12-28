@@ -3205,3 +3205,29 @@ fn a_timer_at_the_ceiling_stands_on_a_wait_channel() {
         ["jobs"]
     );
 }
+
+/// The vendored font is the files its PIN names (third-party/spleen).
+#[test]
+fn the_files_of_spleen_have_the_digests_of_their_pin() {
+    let dir = root().join("third-party/spleen");
+    let pin = std::fs::read_to_string(dir.join("PIN")).unwrap();
+    let mut checked = Vec::new();
+    for line in pin.lines() {
+        let Some((digest, file)) = line
+            .strip_prefix("sha256 ")
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let mut buf = [0; 64];
+        let found = pkgfmt::sha::hex(&pkgfmt::sha::sha256(&bytes), &mut buf).to_string();
+        assert_eq!(found, digest, "{file}");
+        checked.push(file);
+    }
+    assert_eq!(
+        checked,
+        ["LICENSE", "spleen-12x24.bdf", "spleen-8x16.bdf"],
+        "third-party/spleen/PIN names each file of the font"
+    );
+}

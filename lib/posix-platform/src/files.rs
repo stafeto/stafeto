@@ -1140,7 +1140,7 @@ pub unsafe extern "C" fn stafeto_ttyname(fd: c_int, buf: *mut u8, len: usize) ->
             };
             name[..text.len()].copy_from_slice(text);
             if info.side == 0 && info.terminal != 0 {
-                if info.terminal > 8 {
+                if info.terminal > 9 {
                     return Err(ENOTTY);
                 }
                 name[text.len()] = b'0' + (info.terminal - 1) as u8;

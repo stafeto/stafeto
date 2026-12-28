@@ -1,0 +1,6 @@
+spleen 2.3.0
+source https://github.com/fcambus/spleen/releases/download/2.3.0/spleen-2.3.0.tar.gz
+source-sha256 7b5729aaa8378e9987eccdb98c644180a875dcc22ee7258d8be3791238b87a02
+sha256 f33fe8679d5b2abecc4f1313ce6c6bfa58262964de5f7bca146596a7318047af LICENSE
+sha256 79277299aef20f21d440aa34b989610d6500212f5690abe55dbc692416676a6f spleen-12x24.bdf
+sha256 3be74111b39d48647a9a944528bd0bfaf0b926817cf85ff3746658c3f7532147 spleen-8x16.bdf

@@ -10,6 +10,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod screen_probe;
 mod step_line;
 
 mod caught;
@@ -301,6 +302,10 @@ const RAMFS_PROBE_STACK_SIZE: u32 = 32 * 1024;
 const POSIX_STACK_SIZE: u32 = 64 * 1024;
 /// The stack of a test service (tests/svc), which init's loader maps.
 const SVC_STACK_SIZE: u32 = 16 * 1024;
+
+/// The stack of the screen service: its frames of start, step and write to the terminal take
+/// 16 KiB between them.
+const SCREEN_STACK_SIZE: u32 = 32 * 1024;
 /// The stack of the RAM file service: its start reads the table of the boot
 /// image (services/ramfs/src/tree.rs) on top of the start data, and its
 /// loop holds the table of its sessions.
@@ -4494,6 +4499,8 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
+        Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
@@ -5314,9 +5321,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
     ("vpn", &["vpn_userdata"]),
     ("debug", &["gdb_session"]),
     ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
+    ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn`, `debug` and `usb`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5337,11 +5345,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "usb_descriptors" => 1024,
         "hid_reports" => 4096,
         "usb_session" => 1024,
+        "textscreen" => 4096,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug` and `usb`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5358,13 +5367,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-usb-endpoint-shared", "usb_descriptors"),
     ("break-usb-short-report", "hid_reports"),
     ("break-xhci-slot-reused-early", "usb_session"),
+    ("break-text-split", "textscreen"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn`, `debug` and `usb` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -17643,6 +17653,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "console-line",
         "--package",
+        "textscreen",
+        "--package",
         "rtc",
         "--package",
         "boot-ladder",
@@ -21618,6 +21630,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "obj-watch",
     "wake-latency",
     "rp1-probe",
+    "fb-probe",
+    "screen",
     "rp1",
     "gem",
     "gem-hw",
@@ -21660,6 +21674,17 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",
+    "fb-probe/paint",
+    "screen/probe-cpu",
+    "screen/probe-crash",
+    "screen/probe-discard",
+    "screen/break-screen-draw-per-line",
+    "virtio-input/probe-crash",
+    "tty/probe-crash",
+    "screen/break-screen-log-seen",
+    "screen/break-screen-needs-fb",
+    "screen/break-screen-no-redraw",
+    "screen/break-screen-boot-twice",
     "rp1/break-ungated",
     "rp1/no-cycle",
     "rp1/break-ready-always",
@@ -21719,6 +21744,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-vpn-fresh-key",
     "init/break-no-start-watch",
     "init/break-status-write",
+    "init/break-fb-stride",
+    "init/break-fb-in-ram",
+    "init/break-fb-reserved",
     "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
@@ -22009,6 +22037,8 @@ fn ci_lints() -> Result<(), String> {
         "elfcore",
         "--package",
         "console-line",
+        "--package",
+        "textscreen",
         "--package",
         "rtc",
         "--package",

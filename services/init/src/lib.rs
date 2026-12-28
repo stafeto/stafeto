@@ -18,6 +18,7 @@ pub mod cost;
 pub mod device;
 pub mod ethernet;
 pub mod feed;
+pub mod framebuffer;
 pub mod identity;
 pub mod labels;
 pub mod mirror;

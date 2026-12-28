@@ -68,7 +68,9 @@ pub fn is_start_window(w: &Window) -> bool {
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
 /// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(|w| w.write_combine)
+    r.windows
+        .iter()
+        .any(|w| w.write_combine && w.at != At::Framebuffer)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -237,6 +239,17 @@ pub const COMP_INJECTORS: &[&str] = &["focus-inject", "wm-inject", "lvgl-inject"
 /// of POSIX gives its children are clones, which carry no mark (the
 /// compositor's CLONE), and `exec` moves the session as it is.
 pub const COMP_SCENES: &[&str] = &["comp-probe-s", "wfc-demo"];
+
+/// The mark of the terminal service's session that `client` gets by asking for `service`: the
+/// screen's service, a program of init's with no identity of the process service, may open the
+/// screen's terminal with it (`proto_tty::SCREEN`).
+pub fn screen_mark(client: &Record, service: &[u8]) -> Option<u64> {
+    (client.name == "screen"
+        && client.program == "screen"
+        && !client.is_posix()
+        && service == b"tty")
+        .then_some(proto_tty::SCREEN)
+}
 
 /// The mark of the compositor's session that `client` gets by asking for
 /// `service`: the scene's, the manager's, the input's, or none. A record of
@@ -437,6 +450,11 @@ pub enum At {
     },
     /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
     MsixFound,
+    /// The frame buffer the device tree names (`init::framebuffer`); `base` and `len` are 0 and
+    /// the window is write-combined. Init makes it for the start data, in the length the
+    /// picture takes, and puts what it read in the arguments of the record
+    /// (`textscreen::handoff`). The record has no such window when the tree names no buffer.
+    Framebuffer,
 }
 
 impl Window {
@@ -1720,11 +1738,21 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     }
     for w in r.windows {
         // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
-        // from a prefetchable BAR alone), and it travels to no one else.
+        // from a prefetchable BAR alone) or over the frame buffer, and it travels to no one
+        // else.
         let combined_ok = !w.write_combine
-            || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::BarWhole { .. } | At::Fixed));
-        if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
-        {
+            || (!w.duplicate
+                && matches!(
+                    w.at,
+                    At::Bar { .. } | At::BarWhole { .. } | At::Fixed | At::Framebuffer
+                ));
+        // The frame buffer's place is the device tree's: the table names none.
+        let placed = if w.at == At::Framebuffer {
+            w.base == 0 && w.len == 0 && w.write_combine
+        } else {
+            w.len != 0 && w.base.is_multiple_of(PAGE) && w.len.is_multiple_of(PAGE)
+        };
+        if !placed || !combined_ok {
             return Err(TableError::Window {
                 record,
                 name: w.name,
@@ -1751,7 +1779,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key;
+    let buffer = if r.windows.iter().any(|w| w.at == At::Framebuffer) {
+        textscreen::handoff::HANDOFF_LEN
+    } else {
+        0
+    };
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key + buffer;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -1922,6 +1955,7 @@ pub mod cycle;
 pub mod desk;
 pub mod doom;
 pub mod entropy;
+mod fb_qemu;
 pub mod focus;
 pub mod frame;
 pub mod fstack;
@@ -1942,6 +1976,7 @@ pub mod pc_probe;
 pub mod pi5;
 pub mod pkg;
 pub mod ramfs;
+pub mod screen;
 pub mod shutdown;
 pub mod test;
 pub mod usb;
@@ -2009,6 +2044,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-tty") as usize
     + cfg!(feature = "table-console-lines") as usize
     + cfg!(feature = "table-console-flood") as usize
+    + cfg!(feature = "table-screen") as usize
     + cfg!(feature = "table-pc-probe") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
@@ -2173,6 +2209,7 @@ const _: () = assert!(
     feature = "table-tty",
     feature = "table-console-lines",
     feature = "table-console-flood",
+    feature = "table-screen",
     feature = "table-pc-probe",
     feature = "table-tty-vz",
     feature = "table-tty-steps",
@@ -2447,6 +2484,8 @@ pub const TABLE: &[Record] = ramfs::TTY_TABLE;
 pub const TABLE: &[Record] = console_lines::TABLE;
 #[cfg(feature = "table-console-flood")]
 pub const TABLE: &[Record] = console_flood::TABLE;
+#[cfg(feature = "table-screen")]
+pub const TABLE: &[Record] = screen::TABLE;
 #[cfg(feature = "table-pc-probe")]
 pub const TABLE: &[Record] = pc_probe::TABLE;
 #[cfg(feature = "table-tty-vz")]
@@ -2669,6 +2708,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::VZ_TABLE,
     console_lines::TABLE,
     console_flood::TABLE,
+    screen::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,
@@ -5367,6 +5407,20 @@ mod tests {
         assert_eq!(COMP_SCENE_MARK & (COMP_MANAGER_MARK | COMP_INPUT_MARK), 0);
     }
 
+    /// The terminal service's mark goes to the screen's service alone, and to its session with
+    /// that service alone.
+    #[test]
+    fn the_screen_mark_goes_to_the_screen_alone() {
+        let screen = &screen::SCREEN;
+        assert_eq!(screen_mark(screen, b"tty"), Some(proto_tty::SCREEN));
+        assert_eq!(screen_mark(screen, b"uart"), None);
+        for table in ALL_TABLES {
+            for record in table.iter().filter(|r| r.name != "screen") {
+                assert_eq!(screen_mark(record, b"tty"), None, "{}", record.name);
+            }
+        }
+    }
+
     /// The scene's mark goes to the records `COMP_SCENES` names, by the name of
     /// the compositor, and to no other, a record of POSIX included (the scene
     /// holder may be a process of POSIX); a record of POSIX that no table names
@@ -5851,14 +5905,15 @@ mod tests {
     /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
     /// init maps its windows of writes as device memory and never as write-combined.
     /// No record of the static tables holds a fixed write-combined window: the one `resolve`
-    /// makes from a prefetchable BAR is the only kind there is.
+    /// makes from a prefetchable BAR and the frame buffer of the device tree are the kinds
+    /// there are.
     #[test]
     fn no_static_record_has_a_fixed_write_combined_window() {
         for r in TABLE.iter().chain(aws::TABLE.iter()) {
             assert!(
                 r.windows
                     .iter()
-                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. })),
+                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. } | At::Framebuffer)),
                 "{}",
                 r.name
             );
