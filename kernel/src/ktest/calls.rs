@@ -959,8 +959,18 @@ pub fn object_info_cpu_timers_reads_the_timers_of_a_cpu(_: &Boot) -> Result<(), 
         // nearest one, until the firing runs.
         const LEVEL: u8 = 12;
         let t = timers::create(c.process, ch, 1, LEVEL).map_err(|_| "no second timer")?;
-        let passing = timer::now() + 1_000;
-        let armed = timers::set(t, passing, CAUSE);
+        // A deadline that is over by the time it is set fires in the call: a host that stood still
+        // for that long gets a later one.
+        let mut passing = 0;
+        let mut armed = Ok(());
+        for ms in [1, 10, 100] {
+            passing = timer::now() + timer::clock().ns_to_ticks(ms * 1_000_000);
+            armed = timers::set(t, passing, CAUSE);
+            if armed.is_err() || timer::now() < passing {
+                break;
+            }
+            cleanup::drain();
+        }
         let h = process::insert_handle(c.process, Object::Timer(t), OWNER_RIGHTS);
         // SAFETY: as above.
         unsafe { timers::release(t, CAUSE) };
