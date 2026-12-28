@@ -342,7 +342,8 @@ fn worker_goes_on(features: &[&'static str]) -> Result<(), String> {
 const STOPS_WITHOUT: &str = "the stop ends without it";
 
 /// The stop ends here with the console driver alive: the kernel takes the port back while the driver
-/// may be in the middle of a line, and its last line then stands behind the cut one.
+/// may be in the middle of a line. `Rejoin` (qemu.rs) keeps the head of that line for its rest and
+/// joins the kernel's last line to it.
 fn part_the_last_line(lines: &mut Vec<String>) {
     if let Some(last) = lines.last_mut()
         && last != qemu::SYSTEM_OFF_LINE
