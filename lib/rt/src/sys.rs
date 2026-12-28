@@ -2293,6 +2293,9 @@ pub fn timer_create(channel: &Handle<Channel>, priority: u8) -> Result<Handle<Ti
 /// `clock_now`, never before: bit 0 goes into its slot, and `receive`
 /// reports it as a notification of a timer. A deadline that passed fires
 /// in the call itself; a timer that was armed moves to the new deadline.
+/// A notification the timer posted before stays pending when it moves, so
+/// a caller that has to tell an expiry of the earlier deadline from one of
+/// the new looks at the clock (`rt::time::reached`).
 /// PEER_CLOSED once the channel closed.
 pub fn timer_set(timer: &Handle<Timer>, deadline: u64) -> Result<(), Error> {
     call::<{ Call::TimerSet.number() }>(&[timer.raw().0, deadline]).map(drop)

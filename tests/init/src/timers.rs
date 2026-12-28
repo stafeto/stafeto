@@ -274,13 +274,15 @@ fn past_deadlines(c: &Handle<Channel>, t: &Handle<Timer>) -> Outcome {
 
 /// timer_set of an armed timer moves it (spec 10): armed a second away and
 /// then 1 ms away, it fires at the nearer deadline, long before the far
-/// one; armed 10 ms away and then a second away, it does not fire at the
-/// nearer one, which a stall of the host cannot pass before the call.
+/// one; armed near and then a second away, it does not fire at the near
+/// one.
 fn timer_set_moves_the_deadline() -> Outcome {
-    let c = channel(QUIET)?;
-    let t = timer(&c)?;
-    let result = moves(&c, &t);
+    let (c, d) = (channel(QUIET)?, channel(QUIET)?);
+    let (t, witness) = (timer(&c)?, timer(&d)?);
+    let result = moves(&c, &t).and_then(|()| stays_moved(&c, &t, &d, &witness));
+    close(witness)?;
     close(t)?;
+    close(d)?;
     close(c)?;
     result
 }
@@ -296,17 +298,50 @@ fn moves(c: &Handle<Channel>, t: &Handle<Timer>) -> Outcome {
         got == Ok(expiry(0, 1)) && (near..far).contains(&at),
         "the timer did not move to the nearer deadline",
     )?;
-    let now = clock_now()?;
-    let (near, far) = (now + 10_000_000, now + 1_000_000_000);
-    arm(t, near)?;
-    arm(t, far)?;
-    spin_past(near + 1_000_000);
-    let rest = sys::try_receive(c);
-    sys::timer_cancel(t).map_err(|_| "timer_cancel failed")?;
-    check(
-        rest == Err(Error::WouldBlock),
-        "the timer fired at the deadline it moved away from",
-    )
+    Ok(())
+}
+
+/// The second move of `timer_set_moves_the_deadline`: `t` on `c` is armed
+/// near and moved a second away. `witness`, on `d` at the same level, is due
+/// just after the near deadline, so a timer still standing there fires before
+/// it, however late the host delivers the interrupt. A host that stops the
+/// guest past the near deadline during these calls lets `t` fire there, and
+/// the bit stays in the slot. The clock read after the calls tells: before
+/// the near deadline, both found it ahead. A bit that comes once the far
+/// deadline passed may be the far one. A round that does not tell is run
+/// again with a wider gap. Init blocks on `d`: the firing at the level of
+/// these timers waits until init gives up the CPU.
+fn stays_moved(
+    c: &Handle<Channel>,
+    t: &Handle<Timer>,
+    d: &Handle<Channel>,
+    witness: &Handle<Timer>,
+) -> Outcome {
+    for gap in [10_000_000, 50_000_000, 200_000_000] {
+        let now = clock_now()?;
+        let (near, far) = (now + gap, now + 1_000_000_000);
+        arm(t, near)?;
+        arm(t, far)?;
+        arm(witness, near + 1_000_000)?;
+        let armed = clock_now()?;
+        let woke = sys::receive(d);
+        let rest = sys::try_receive(c);
+        let looked = clock_now()?;
+        sys::timer_cancel(t).map_err(|_| "timer_cancel failed")?;
+        check(woke == Ok(expiry(0, 1)), "the timer did not fire")?;
+        if armed < near && looked < far {
+            if rest != Err(Error::WouldBlock) {
+                println!("timers: near {near} far {far} armed {armed} looked {looked}: {rest:?}");
+            }
+            return check(
+                rest == Err(Error::WouldBlock),
+                "the timer fired at the deadline it moved away from",
+            );
+        }
+        // What this round posted does not reach the next one.
+        let _ = sys::try_receive(c);
+    }
+    Err("the host stalled in every round of the move to a later deadline")
 }
 
 /// timer_cancel leaves what the timer posted (spec 10): a timer that fired
