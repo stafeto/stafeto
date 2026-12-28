@@ -34,7 +34,7 @@ const LARGE: u64 = 1024 * PAGE;
 const STACK: usize = 0x1000_0000;
 const BUFFERS: usize = 0x2000_0000;
 /// The level of the worker, below every thread of the benchmark.
-const LEVEL: u8 = 5;
+const LEVEL: u8 = 1;
 /// The method of the service: the rounds so far, u64 after the status.
 pub const ROUNDS: u16 = 1;
 const VERSION: u16 = 1;

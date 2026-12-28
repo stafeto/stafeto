@@ -16582,6 +16582,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix walk breaks", || {
             data_posix::walk(true, &qemu::VIRT)
         }),
+        job("data-posix walk-lend", || {
+            data_posix::walk_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix walk-lend break", || {
+            data_posix::walk_lend(true, &qemu::VIRT)
+        }),
+        job("data-posix stuck-lend", || {
+            data_posix::stuck_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix stuck-lend break", || {
+            data_posix::stuck_lend(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -16669,6 +16681,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // service broken; and the break that leaves the build unwatched.
         job("layer-posix building stall", || {
             layer_posix::stall_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix building starved", || {
+            layer_posix::starved_build(&qemu::VIRT, false)
+        }),
+        job("layer-posix building starved break", || {
+            layer_posix::starved_build(&qemu::VIRT, true)
         }),
         // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
         // path jobs of a session is retried); and its break.
@@ -21428,6 +21446,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-work-skip",
     "datafsd/break-datafs-copy-tail",
     "datafsd/break-datafs-walk-wake-lost",
+    "datafsd/break-datafs-walk-waiter-unlent",
+    "datafsd/break-datafs-worker-unboosted",
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
@@ -21437,6 +21457,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-data-no-check",
     "layerd/probe-slow-build",
     "layerd/break-layerd-build-stall-unwatched",
+    "layerd/break-layerd-build-starved-as-stall",
+    "layerd/break-layerd-ready-waiter-unlent",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",

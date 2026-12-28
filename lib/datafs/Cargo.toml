@@ -145,6 +145,12 @@ break-datafs-statfs-walks = []
 # it stored a waiter, so a waiter stored after the end of the walk is never told.
 break-datafs-walk-wait-never-holds = []
 break-datafs-walk-no-second-look = []
+# `break-datafs-walk-waiter-unlent`: a client that waits for the end of a walk lends the worker no
+# level (`admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for`).
+break-datafs-walk-waiter-unlent = []
+# `break-datafs-worker-unboosted`: a worker that stays quiet with a job waiting is never raised
+# (`watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck`).
+break-datafs-worker-unboosted = []
 # `break-datafs-alloc-unmarked`: a block the allocator hands out while a walk runs beside the changes is
 # not marked in the bits of the walk, so the window the walk makes hands it out again (`tests_walk`).
 break-datafs-alloc-unmarked = []

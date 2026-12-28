@@ -18,7 +18,7 @@ use abi::{Access, MESSAGE_MAX, Rights, Source};
 use core::sync::atomic::AtomicBool;
 #[cfg(feature = "steps")]
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::Ordering::{Acquire, Release};
+use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 use datafs::gpt::Found;
 use datafs::server::Server;
 use datafs::stop::Drain;
@@ -691,7 +691,8 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     if info.block as usize != SECTOR {
         return Err("the disk has blocks of other than 512 bytes");
     }
-    let own = sys::channel_create(level()).map_err(|_| "no channel")?;
+    // A wait channel, whose slots never lend their level to the worker.
+    let own = sys::channel_create_wait(level()).map_err(|_| "no channel")?;
     let notify = sys::handle_label(
         &own,
         Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE,
@@ -699,7 +700,9 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
         level(),
     )
     .map_err(|_| "no notification")?;
-    let timer = sys::timer_create(&own, level()).map_err(|_| "no timer")?;
+    // The kernel serves an expiry at the level of the timer: one at the worker's own level would
+    // wait for a busy real-time thread also while the worker is lent a higher level.
+    let timer = sys::timer_create(&own, levels::DATAFS_WORKER.ceiling).map_err(|_| "no timer")?;
     let _ = CELLS;
     Ok(Disk {
         session,
@@ -1332,6 +1335,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             PROGRESS.job(ended);
             state(i).store(DONE, Release);
             idle.last_job = ended;
+            // The notification below ends a raise too.
+            BOOST.store(false, Release);
             LIVE_FAILED.store(false, Release);
             if STOPPING.load(Acquire) {
                 STOP_JOBS.fetch_add(1, Release);
@@ -1351,16 +1356,23 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
+                    end_raise(wake);
                 } else if server.work_owed(fs) {
                     #[cfg(feature = "read-cost")]
                     let cost_t = readcost::now();
                     let tail = tail_slice(server, fs);
+                    if tail {
+                        end_raise(wake);
+                    }
                     #[cfg(feature = "read-cost")]
                     readcost::add(readcost::AF_TAIL, cost_t);
                     if !tail {
                         #[cfg(feature = "read-cost")]
                         let cost_l = readcost::now();
                         let live = live_slice(server, fs, true);
+                        if live {
+                            end_raise(wake);
+                        }
                         #[cfg(feature = "read-cost")]
                         readcost::add(readcost::AF_LIVE, cost_l);
                         // Nothing ran and the pace of the walk does not hold it back: the next
@@ -1404,12 +1416,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             && let Some(fs) = volume.as_mut()
         {
             walk_slice(server, fs, &mut vwalk, &mut idle);
+            end_raise(wake);
             continue;
         }
         // The queue is empty (or holds only jobs that wait for a copy): the copy of a tail goes on.
         if let Some(fs) = volume.as_mut()
             && tail_slice(server, fs)
         {
+            end_raise(wake);
             continue;
         }
         // A walk beside the changes goes on a step at a time while the queue is empty, after the
@@ -1419,6 +1433,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             && !server.conversion_pending()
             && live_slice(server, fs, false)
         {
+            end_raise(wake);
             continue;
         }
         // The queue is empty. The first job after READY makes the hidden directory of the orphans: the
@@ -1592,6 +1607,13 @@ fn publish_walk(server: &Server, fs: &Volume, wake: &Handle<Channel>) {
     if server.walk_pending(fs) {
         datafs::walkwait::walk_owed(&WALK_PENDING);
     } else if datafs::walkwait::walk_over(&WALK_PENDING) {
+        let _ = sys::notify(wake, 1);
+    }
+}
+
+/// A unit of work is made: a raise of the worker (`BOOST`) ends here.
+fn end_raise(wake: &Handle<Channel>) {
+    if BOOST.swap(false, AcqRel) {
         let _ = sys::notify(wake, 1);
     }
 }
@@ -1823,10 +1845,13 @@ impl VolumeWalk {
 #[cfg(feature = "probe-slow-walk")]
 fn slow_walk_pause() {
     let until = rt::time::ticks_to_ns(rt::time::now()) + 15_000_000;
-    let Ok(channel) = sys::channel_create(level()) else {
+    // At the ceiling as the disk's timer is (`connect_disk`); the wait channel lends nothing, so
+    // the walk runs at the level the worker is lent.
+    let at = levels::DATAFS_WORKER.ceiling;
+    let Ok(channel) = sys::channel_create_wait(at) else {
         return;
     };
-    let Ok(timer) = sys::timer_create(&channel, level()) else {
+    let Ok(timer) = sys::timer_create(&channel, at) else {
         return;
     };
     if sys::timer_set(&timer, until).is_err() {

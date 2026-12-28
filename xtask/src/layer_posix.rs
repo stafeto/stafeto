@@ -295,6 +295,12 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         }
         Some("building") if args.len() == 2 && args[1] == "breaks" => building_breaks(machine),
         Some("building") if args.len() == 2 && args[1] == "stall" => stall_breaks(machine),
+        Some("building") if args.len() == 2 && args[1] == "starved" => {
+            starved_build(machine, false)
+        }
+        Some("building") if args.len() == 3 && args[1] == "starved" && args[2] == "break" => {
+            starved_build(machine, true)
+        }
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
@@ -302,7 +308,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break]] | walking [breaks] | restartloop [breaks | five] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1193,6 +1199,71 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
             checks.len()
         );
     }
+    Ok(())
+}
+
+/// A build of the index that a SCHED_FIFO 10 loop of 70 s keeps off the CPU, on one CPU: the watch
+/// counts no stall for that time and the same instance finishes the build. With
+/// `break-layerd-build-starved-as-stall` the watch ends it.
+pub fn starved_build(machine: &qemu::Machine, brk: bool) -> Result<(), String> {
+    const SAID: &str = "layerd: the build of the index made no progress for 60 s";
+    const AFTER: &str = "layer-posix: starved build: stat after the loop took";
+    let layerd: &'static [&'static str] = if brk {
+        &["probe-slow-build", "break-layerd-build-starved-as-stall"]
+    } else {
+        &["probe-slow-build"]
+    };
+    let disk = building_disk()?;
+    let (output, seconds) = qemu::on_cpus(1, || {
+        boot_until(
+            machine,
+            Build {
+                probe: &["phase-starved"],
+                layerd,
+                ..Build::default()
+            },
+            &disk,
+            Vec::new(),
+            BUILDING_LIMIT,
+            &[],
+            if brk {
+                SAID
+            } else {
+                "init: layer-posix ended: "
+            },
+        )
+    })?;
+    let said = output.lines.iter().any(|l| l.contains(SAID));
+    if brk {
+        if !said {
+            return Err(
+                "layer-posix building starved breaks: break-layerd-build-starved-as-stall is not caught: no watch ended the instance".into(),
+            );
+        }
+        println!(
+            "layer-posix building starved break: break-layerd-build-starved-as-stall is caught (in {seconds} s)"
+        );
+        return Ok(());
+    }
+    let built = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: index of") && l.contains("READY at"))
+        .count();
+    if said || built != 1 || !output.lines.iter().any(|l| l.contains(AFTER)) {
+        return Err(format!(
+            "layer-posix building starved: the watch spoke: {said}, {built} builds finished, the line after the loop: {}",
+            output.lines.iter().any(|l| l.contains(AFTER))
+        ));
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix building starved on {}: the build outlived a loop of 70 s in one instance ({seconds} s): ok",
+        machine.name
+    );
     Ok(())
 }
 

@@ -344,6 +344,17 @@ pub const fn closers(sessions: usize, passes: usize, jobs: usize) -> usize {
 /// The level the worker is lent (`rt::lend`): the highest level among the requests of the jobs it
 /// has still to do, 0 for none. Each job comes as whether it is still to be done and the level of
 /// its request; a job with no client has level 0.
+/// The level the worker is lent: that of the jobs to do and of the clients that wait for the end of
+/// a walk, and the ceiling while the look at the worker's progress raises it (`boost`).
+pub fn worker_level(jobs: u8, waiters: u8, boost: Option<u8>) -> u8 {
+    let waiters = if cfg!(feature = "break-datafs-walk-waiter-unlent") {
+        0
+    } else {
+        waiters
+    };
+    jobs.max(waiters).max(boost.unwrap_or(0))
+}
+
 pub fn lent_level(jobs: impl IntoIterator<Item = (bool, u8)>) -> u8 {
     jobs.into_iter()
         .filter(|(to_do, _)| *to_do)
@@ -694,6 +705,14 @@ mod tests {
         assert!(may_make(65 - SERVICE_SESSIONS - 1, 65));
         assert!(!may_make(65 - SERVICE_SESSIONS, 65));
         assert!(!may_make(65, 65));
+    }
+
+    #[test]
+    fn the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for() {
+        assert_eq!(worker_level(0, 0, None), 0);
+        assert_eq!(worker_level(2, 20, None), 20);
+        assert_eq!(worker_level(30, 2, None), 30);
+        assert_eq!(worker_level(2, 0, Some(33)), 33);
     }
 
     #[test]

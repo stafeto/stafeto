@@ -531,7 +531,8 @@ pub const LAYERD_HASHER: Row = row(
 /// as orders and this thread sends them on its own session. At the floor of the services under a
 /// budget of 25 us of each 10 ms on CPU 1 (`low` `ORDINARY`; the 50 us the hasher gave are shared with the
 /// change thread), and at the level of the highest request an order is for (`rt::lend`). With no
-/// budget (no CPU 1) its base is `ORDINARY` and the build is lent 31.
+/// budget (no CPU 1) its base is `ORDINARY`, and the build is lent the level of the highest program
+/// that waits for READY.
 pub const LAYERD_DATA: Row = row(
     "layerd-data",
     33,

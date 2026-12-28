@@ -337,7 +337,7 @@ struct Datafs {
     /// The SESSION requests of the root channel that wait for a job, first in, first out.
     waiting: Fifo<Waiting, { admit::WAITING_MAX }>,
     /// The notifications of the clients that wait for the end of a walk (`datafs::walkwait`).
-    walkers: datafs::walkwait::Waiters<Handle<Channel>, { datafs::walkwait::WAITERS }>,
+    walkers: datafs::walkwait::Waiters<(u8, Handle<Channel>), { datafs::walkwait::WAITERS }>,
     /// The sessions and clones of process trees made and not yet closed: the last places of the
     /// table stay for the native clients (`admit::may_make`).
     made: usize,
@@ -385,6 +385,19 @@ impl Datafs {
         // While the service stops the check is off: the drain waits on the disk, and init's deadline
         // of 3 s bounds it (a stuck exit outside a stop is unchanged).
         let stopping = STOPPING.load(Acquire);
+        let queued: [Option<u64>; JOBS] = {
+            let mut it = queued;
+            core::array::from_fn(|_| it.next())
+        };
+        let queued = queued.into_iter().flatten();
+        // A worker kept off the CPU by a busy real-time thread is raised until its next unit of
+        // work is made: a long job does not run at the ceiling.
+        if !BOOST.load(Acquire)
+            && datafs::watch::must_boost(stopping, now, self.since, progress, queued.clone())
+        {
+            BOOST.store(true, Release);
+            self.relend();
+        }
         if datafs::watch::must_exit(
             stopping,
             now,
@@ -407,10 +420,13 @@ impl Datafs {
     /// Lends the worker the highest level among the requests whose jobs are not done, and takes it
     /// back when they are (`rt::lend`). A job with no client has level 0 and lends nothing.
     fn relend(&mut self) {
-        let want = admit::lent_level((0..JOBS).map(|i| {
+        let jobs = admit::lent_level((0..JOBS).map(|i| {
             let to_do = !matches!(state(i).load(Acquire), FREE | DONE);
             (to_do, self.asked[i])
         }));
+        let waiters = self.walkers.highest(|(level, _)| *level);
+        let boost = BOOST.load(Acquire).then_some(levels::DATAFS_WORKER.ceiling);
+        let want = admit::worker_level(jobs, waiters, boost);
         if want != self.lent {
             self.lend.remove(self.lent);
             self.lend.add(want);
@@ -676,11 +692,15 @@ impl Datafs {
         } else {
             None
         };
+        let level = r.level();
+        let brought = brought.map(|h| (level, h));
         let walking = match datafs::walkwait::wait(&mut self.walkers, &WALK_PENDING, owner, brought)
         {
             datafs::walkwait::Plan::Over(_) => false,
             datafs::walkwait::Plan::Held | datafs::walkwait::Plan::Full(_) => true,
         };
+        // A client held lends the worker its level (the walk has no job of its own).
+        self.relend();
         let code = if walking { proto_data::WALKING } else { 0 };
         if r.reply().u32(code).is_err() {
             return Answer::Status(Status::BadSize);
@@ -693,13 +713,14 @@ impl Datafs {
         if WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        while let Some(held) = self.walkers.take() {
+        while let Some((_, held)) = self.walkers.take() {
             // `break-datafs-walk-wake-lost`: the service drops the copy and tells nobody, so the
             // clients end their waits by the recheck timer.
             if !cfg!(feature = "break-datafs-walk-wake-lost") {
                 let _ = sys::notify(&held, 1);
             }
         }
+        self.relend();
     }
 
     /// Sends the reply of every finished job and frees it.
@@ -938,6 +959,7 @@ impl Service<0> for Datafs {
     fn gone(&mut self, s: &mut Session<(), 0>) {
         let label = s.label();
         self.walkers.forget_owner(label);
+        self.relend();
         // A job of the session still in flight finishes with no one to tell.
         for i in 0..JOBS {
             let mine = state(i).load(Acquire) != FREE
@@ -1001,6 +1023,8 @@ impl Service<0> for Datafs {
             }
             self.settle();
             self.tell_walkers();
+            // The worker may have ended a raise with no job done (a step of the walk).
+            self.relend();
             // The worker put the volume away and every reply it made has gone: the service ends.
             if UNMOUNTED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
                 rt::println!("datafs: stopped, {} jobs finished", STOP_JOBS.load(Acquire));

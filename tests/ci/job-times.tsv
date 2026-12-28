@@ -517,3 +517,9 @@
 90	switch-response break-renewal quiet
 320	switch-response break-renewal control
 40	kernel tests 512M trace
+60	data-posix walk-lend
+90	data-posix walk-lend break
+90	data-posix stuck-lend
+60	data-posix stuck-lend break
+180	layer-posix building starved
+120	layer-posix building starved break

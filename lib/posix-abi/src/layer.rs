@@ -712,6 +712,15 @@ static TIMER_ENDS: [[AtomicU64; 2]; TIMER_RING] =
     [const { [const { AtomicU64::new(0) }; 2] }; TIMER_RING];
 static TIMER_COUNT: AtomicU32 = AtomicU32::new(0);
 
+/// The held waits whose timer woke the thread with the service's telling already pending: the
+/// thread ran late, and nothing was lost. They count as ended by the notification.
+static TOLD_LATE: AtomicU32 = AtomicU32::new(0);
+
+/// How many held waits found the telling pending behind the timer of the recheck.
+pub fn told_late() -> u32 {
+    TOLD_LATE.load(Ordering::Relaxed)
+}
+
 /// The ticket and the time in milliseconds of the `index`th copy wait that ended by the timer.
 pub fn timer_end(index: usize) -> Option<(u64, u64)> {
     (index < TIMER_RING && index < TIMER_COUNT.load(Ordering::Acquire) as usize).then(|| {
@@ -951,8 +960,33 @@ pub(crate) fn wait_on(
                 );
                 RECHECK_ARMED.fetch_add(1, Ordering::Relaxed);
             }
-            let got = crate::fast::receive(&channel);
+            let mut got = crate::fast::receive(&channel);
             let _ = rt::sys::timer_cancel(&timer);
+            // The timer may be taken ahead of a telling that is pending too (a thread that ran
+            // late): what else is pending is handled in the timer's place, so that only a timer
+            // with nothing behind it counts as the end of the wait.
+            if matches!(
+                got,
+                Ok(rt::sys::Received::Notification {
+                    source: rt::abi::Source::Timer,
+                    ..
+                })
+            ) && let Ok(next @ rt::sys::Received::Notification { .. }) =
+                crate::fast::try_receive(&channel)
+            {
+                if matches!(
+                    next,
+                    rt::sys::Received::Notification {
+                        source: rt::abi::Source::Session,
+                        label,
+                        bits,
+                        ..
+                    } if pure::waits_for(label, ticket) && bits & 1 != 0
+                ) {
+                    TOLD_LATE.fetch_add(1, Ordering::Relaxed);
+                }
+                got = Ok(next);
+            }
             drop(guard);
             match got {
                 Ok(rt::sys::Received::Notification {

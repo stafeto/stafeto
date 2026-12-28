@@ -362,6 +362,10 @@ lane 0: data-atomic
 lane 0: data-posix atomic-break
 lane 0: data-posix walk
 lane 0: data-posix walk breaks
+lane 0: data-posix walk-lend
+lane 0: data-posix walk-lend break
+lane 0: data-posix stuck-lend
+lane 0: data-posix stuck-lend break
 lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe
@@ -387,6 +391,8 @@ lane 0: layer-posix restart breaks
 lane 0: layer-posix building
 lane 0: layer-posix building breaks
 lane 0: layer-posix building stall
+lane 0: layer-posix building starved
+lane 0: layer-posix building starved break
 lane 0: layer-posix statstorm
 lane 0: layer-posix statstorm breaks
 lane 0: layer-posix restartloop

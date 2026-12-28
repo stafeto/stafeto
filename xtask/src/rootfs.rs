@@ -3551,6 +3551,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-data-posix-crash.img"
         | "boot-data-posix-walk.img"
         | "boot-data-posix-walk-verify.img"
+        | "boot-data-posix-walk-lend.img"
+        | "boot-data-posix-stuck-lend.img"
         | "boot-data-posix-verify.img"
         | "boot-data-posix-restart.img"
         | "boot-data-posix-throughput.img"

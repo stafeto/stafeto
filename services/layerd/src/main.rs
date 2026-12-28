@@ -2045,7 +2045,7 @@ impl Layerd {
     fn build_wants(&self) -> u8 {
         layerd::lent::build(
             self.core.state == State::Starting,
-            datathread::build_level(),
+            datathread::build_level(self.waiters.highest_level_of(copy::Event::Ready)),
         )
     }
 
@@ -3507,7 +3507,14 @@ impl Layerd {
         let t_w1 = layerd::stamps::begin();
         let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
         let progressed = core::mem::take(&mut self.build_progress);
-        let looked = self.watch.look(self.core.building(), progressed, now);
+        let witness = if self.core.building() {
+            changethread::witness()
+        } else {
+            None
+        };
+        let looked = self
+            .watch
+            .look(self.core.building(), progressed, now, witness);
         layerd::stamps::end(15, t_w1);
         if looked {
             rt::println!(
@@ -4993,7 +5000,8 @@ impl Service<0> for Layerd {
         }
         let started = rt::time::now();
         self.core.volume.inner.stats.begin_step();
-        self.core.volume.level = datathread::build_level();
+        self.core.volume.level =
+            datathread::build_level(self.waiters.highest_level_of(copy::Event::Ready));
         // The steps that empty `work/` call the data service as the start did (at most two calls a
         // step): they count under the kind of the start.
         if self.core.work_pending {

@@ -19,6 +19,12 @@ pub extern "C" fn lp_wait_ends(event: i32, how: i32) -> u32 {
     if how == 0 { notified } else { timed }
 }
 
+/// The held waits that found the service's telling pending behind the timer of the recheck.
+#[unsafe(no_mangle)]
+pub extern "C" fn lp_told_late() -> u32 {
+    posix_abi::layer::told_late()
+}
+
 /// The answers WALKING the layer client of this process has had (every one was asked again, 20 ms
 /// later, unless the break `break-posix-walking-no-retry` is on).
 #[unsafe(no_mangle)]

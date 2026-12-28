@@ -164,6 +164,14 @@ break-layerd-build-over-work = []
 # a build that never ends leaves its waiters waiting for ever (`cargo test -p layerd --features
 # break-layerd-build-stall-unwatched` fails `a_build_that_never_ends_is_noticed`).
 break-layerd-build-stall-unwatched = []
+# `break-layerd-ready-waiter-unlent`: a program that waits for READY lends the build no level
+# (`cargo test -p layerd --features break-layerd-ready-waiter-unlent` fails
+# `the_build_lends_the_hasher_and_its_write_until_ready`).
+break-layerd-ready-waiter-unlent = []
+# `break-layerd-build-starved-as-stall`: the watch of the build counts the time the build was kept
+# off the CPU as a stall (`cargo test -p layerd --features break-layerd-build-starved-as-stall`
+# fails `a_build_that_programs_keep_off_the_cpu_is_no_stall`).
+break-layerd-build-starved-as-stall = []
 # `break-layerd-sealed-untold`: the end of a seal does not end the keys of SEALED, so the operator waits
 # for ever (`cargo test -p layerd --features break-layerd-sealed-untold`, `cargo xtask layer-names`
 # freeze).

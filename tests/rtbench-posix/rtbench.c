@@ -1758,6 +1758,8 @@ static void sleep_forever(void) {
 
 static int child(uint64_t entered, char **argv) {
     const char *role = argv[1];
+    /* A role works at the level of the benchmark: its parent's spinners stand above SCHED_OTHER. */
+    if (rtbench_level(MAIN_LEVEL)) return 20;
     if (strcmp(role, "true") == 0) return 0;
     if (strcmp(role, "forker") == 0) return forker(entered, argv);
     if (strcmp(role, "echo") == 0) {

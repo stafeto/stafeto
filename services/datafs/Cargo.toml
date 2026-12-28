@@ -96,6 +96,16 @@ wake-stats = []
 # The probe of the layer service under load (`cargo xtask layer-load`) must catch it: the worker
 # stays at the level of the programs with its budget bound.
 break-datafs-worker-at-programs = []
+# A client that waits for the end of a walk lends the worker no level (`cargo test -p datafs
+# --features break-datafs-walk-waiter-unlent` fails
+# `the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for`; `cargo xtask data-posix
+# walk-lend break`).
+break-datafs-walk-waiter-unlent = ["datafs/break-datafs-walk-waiter-unlent"]
+# The worker is never raised when it stays quiet (`cargo test -p datafs --features
+# break-datafs-worker-unboosted` fails
+# `a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck`; `cargo xtask
+# data-posix stuck-lend break`).
+break-datafs-worker-unboosted = ["datafs/break-datafs-worker-unboosted"]
 
 [dependencies]
 levels = { path = "../../lib/levels" }

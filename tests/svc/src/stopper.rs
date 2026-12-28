@@ -142,15 +142,40 @@ fn call(
     Ok((bytes, len))
 }
 
+/// A call that changes the volume. A volume whose walk of the start still runs answers WALKING to
+/// it: the call is asked again every 20 ms, for 30 s at most.
+fn changing(
+    s: &Startup,
+    session: &rt::Handle<rt::handle::Channel>,
+    build: impl Fn(&mut Writer) -> Result<(), Status>,
+) -> Result<([u8; abi::MESSAGE_MAX], usize), Status> {
+    let began = time::ticks_to_ns(time::now());
+    loop {
+        match call(session, &build) {
+            Err(Status::Unknown(proto_data::WALKING)) => {
+                if time::ticks_to_ns(time::now()) - began > 30_000_000_000 {
+                    rt::println!("stop-writer: the walk did not end in 30 s");
+                    return Err(Status::Unknown(proto_data::WALKING));
+                }
+                if !crate::late::sleep(s, 20_000_000) {
+                    return Err(Status::Unknown(proto_data::WALKING));
+                }
+            }
+            answer => return answer,
+        }
+    }
+}
+
 fn word(reply: &[u8; abi::MESSAGE_MAX], at: usize) -> u32 {
     u32::from_le_bytes(reply[4 + at..8 + at].try_into().unwrap_or([0; 4]))
 }
 
 /// The first boot: makes `/stop/f` and writes all of it, with no sync and no close, and keeps the
 /// handle. The second: reads it back and says whether it is whole.
-fn file(session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'static str> {
+fn file(s: &Startup, session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'static str> {
     use proto_data as d;
-    match call(session, |w| d::mkdir(b"/stop", 0o755, w)) {
+    let made = changing(s, session, |w| d::mkdir(b"/stop", 0o755, w));
+    match made {
         Ok(_) | Err(Status::Unknown(d::EXISTS)) => {}
         Err(_) => return Err("mkdir"),
     }
@@ -159,7 +184,7 @@ fn file(session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'static str> {
         Err(Status::Unknown(d::NO_ENTRY)) => {}
         Err(_) => return Err("open for reading"),
     }
-    let (reply, _) = call(session, |w| {
+    let (reply, _) = changing(s, session, |w| {
         d::open(b"/stop/f", d::WRITE | d::CREATE | d::TRUNCATE, 0o644, w)
     })
     .map_err(|_| "open for writing")?;
@@ -170,7 +195,7 @@ fn file(session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'static str> {
         let n = (FILE_BYTES - at).min(CHUNK);
         fill(&mut chunk[..n], at);
         let (reply, _) =
-            call(session, |w| d::write(handle, &chunk[..n], w)).map_err(|_| "write")?;
+            changing(s, session, |w| d::write(handle, &chunk[..n], w)).map_err(|_| "write")?;
         if word(&reply, 0) as usize != n {
             return Err("short write");
         }
@@ -229,7 +254,7 @@ pub fn writer(mut s: Startup) -> u64 {
         rt::println!("stop-writer: no session with datafs");
         return FAILED;
     };
-    if let Err(why) = file(&session) {
+    if let Err(why) = file(&s, &session) {
         rt::println!("stop-writer: file failed: {why}");
     }
     // The session lives as long as the service.
