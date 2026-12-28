@@ -1049,6 +1049,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::SD_STARTS_QEMU_IMAGE
         || name == crate::pi5::SD_STUCK_IMAGE
         || name == crate::pi5::SD_HOG_IMAGE
+        || name == crate::pi5::SD_TOP_IMAGE
         || name == crate::pi5::RP1_QEMU_IMAGE
         || name == crate::pi5::RP1_PHY_IMAGE
         || name == crate::pi5::RP1_PHY_RO_IMAGE

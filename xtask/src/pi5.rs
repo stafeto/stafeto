@@ -204,6 +204,17 @@ pub fn sd_starts_qemu_programs() -> &'static [ImageProgram] {
 /// The images for QEMU with a fault planted for the witness of the experiment (stafeto#1747).
 pub const SD_STUCK_IMAGE: &str = "boot-pi5-sd-stuck-access.img";
 pub const SD_HOG_IMAGE: &str = "boot-pi5-sd-cpu-hog.img";
+pub const SD_TOP_IMAGE: &str = "boot-pi5-sd-cpu-top.img";
+
+pub fn sd_top_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        sd_programs(
+            &["table-pi5", "pi5-qemu", "pi5-sd-top"],
+            &["crash", "plant-cpu-top"],
+        )
+    })
+}
 
 pub fn sd_planted_programs(fault: &'static [&'static str]) -> &'static [ImageProgram] {
     static STUCK: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();

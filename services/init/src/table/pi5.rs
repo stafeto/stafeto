@@ -247,7 +247,7 @@ pub const TABLE: &[Record] = &{
     out[N + 1] = SD_READ;
     if cfg!(feature = "pi5-sd-starts") {
         out[N].cpus = super::ALL_CPUS;
-        out[N].ceiling = 44;
+        out[N].ceiling = if cfg!(feature = "pi5-sd-top") { 63 } else { 44 };
         out[N].free = 0;
         out[N].quota += 64 * crate::PAGE;
         out[N].handle_limit += 32;

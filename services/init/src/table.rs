@@ -1648,7 +1648,13 @@ pub fn binding_route(r: &Record, i: usize, bound: bool) -> Through {
 /// The checks of one record by itself, from its levels on (`check`).
 pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     let record = r.name;
-    if r.priority == 0 || r.priority > r.ceiling || r.ceiling > MAX_CEILING {
+    // QEMU's probe of the witness plants a thread at init's own level (stafeto#1747).
+    let most = if cfg!(feature = "pi5-sd-top") {
+        63
+    } else {
+        MAX_CEILING
+    };
+    if r.priority == 0 || r.priority > r.ceiling || r.ceiling > most {
         return Err(TableError::Levels {
             record,
             priority: r.priority,

@@ -2,10 +2,15 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! What the experiment of the stuck controller leaves behind a silent machine (stafeto#1747):
-//! the last register access in memory, begun or done, and a witness thread on CPU 2 that prints it
-//! with the beats of every CPU when the accesses or the beats of a CPU stop for 500 ms. The
-//! witness prints through debug_write, which needs no service and no other CPU. A machine that
-//! stops as a whole, the witness with it, leaves no line.
+//! the last eight register accesses in memory, each begun or done, and a witness thread on CPU 2
+//! that prints them with the beats of every CPU when the accesses or the beats of a CPU stop for
+//! 500 ms.
+//!
+//! The witness prints with debug_write. While the uart service holds the port, the line waits in
+//! the log ring of CPU 2 and the service shows it, so the line comes at once only if the CPU of
+//! that service runs. Otherwise it comes with the report of the kernel's watchdog, which takes the
+//! port back and shows what nobody showed (10 to 13 s after init stops, ahead of the board's
+//! watchdog at 15 s). A machine of which no CPU reaches that report leaves no line.
 
 use super::*;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -24,8 +29,10 @@ const REPORTS: u32 = 5;
 
 /// Odd while an access is under way, even once it is done.
 static SEQ: AtomicU64 = AtomicU64::new(0);
-/// The offset of the last access, bit 32 set for a write.
-static ACCESS: AtomicU64 = AtomicU64::new(0);
+const KEPT: usize = 8;
+/// The last accesses: the offset, bit 32 set for a write, and the value written or read.
+static OFFSETS: [AtomicU64; KEPT] = [const { AtomicU64::new(0) }; KEPT];
+static VALUES: [AtomicU32; KEPT] = [const { AtomicU32::new(0) }; KEPT];
 /// The cycle (bits 32-63), the kind of stop (24-31), the phase (16-23) and the delay in µs.
 static TURN: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
@@ -62,13 +69,16 @@ fn barrier() {
     unsafe { core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
 }
 
-/// Marks the access begun, runs it and marks it done.
-pub fn access<T>(offset: u32, write: bool, run: impl FnOnce() -> T) -> T {
-    ACCESS.store(
-        u64::from(offset) | u64::from(write) << 32,
+/// Marks the access begun, runs it and marks it done with its value: `written` is the value of a
+/// write, none for a read, whose answer `run` returns.
+pub fn access(offset: u32, written: Option<u32>, run: impl FnOnce() -> u32) -> u32 {
+    let seq = SEQ.load(Ordering::Relaxed);
+    let slot = (seq / 2) as usize % KEPT;
+    OFFSETS[slot].store(
+        u64::from(offset) | u64::from(written.is_some()) << 32,
         Ordering::Relaxed,
     );
-    let seq = SEQ.load(Ordering::Relaxed);
+    VALUES[slot].store(written.unwrap_or(0), Ordering::Relaxed);
     SEQ.store(seq + 1, Ordering::Release);
     barrier();
     #[cfg(feature = "plant-stuck-access")]
@@ -78,8 +88,32 @@ pub fn access<T>(offset: u32, write: bool, run: impl FnOnce() -> T) -> T {
         }
     }
     let value = run();
+    if written.is_none() {
+        VALUES[slot].store(value, Ordering::Relaxed);
+    }
     SEQ.store(seq + 2, Ordering::Release);
     value
+}
+
+/// The kept accesses, the oldest first; the newest is begun while `seq` is odd.
+fn tell_accesses(seq: u64) {
+    let count = seq.div_ceil(2);
+    for n in count.saturating_sub(KEPT as u64)..count {
+        let slot = n as usize % KEPT;
+        let access = OFFSETS[slot].load(Ordering::Relaxed);
+        rt::println!(
+            "sd-witness: -{} {} {:#04x}={:#010x} {}",
+            count - 1 - n,
+            if access >> 32 == 0 { "r" } else { "w" },
+            access as u32,
+            VALUES[slot].load(Ordering::Relaxed),
+            if n == count - 1 && seq % 2 == 1 {
+                "begun"
+            } else {
+                "done"
+            },
+        );
+    }
 }
 
 fn spawn(
@@ -166,6 +200,7 @@ extern "C" fn watch(up: u64) -> ! {
     let mut still = [0u32; CPUS];
     let mut reports = 0;
     let mut told_at = 0;
+    let mut ring_told = false;
     loop {
         sleeper.sleep_until(now_ns() + TICK_NS);
         let now_seq = SEQ.load(Ordering::Acquire);
@@ -181,23 +216,24 @@ extern "C" fn watch(up: u64) -> ! {
             continue;
         }
         let dead = (0..CPUS).any(|i| up & 1 << i != 0 && still[i] >= STILL);
+        // Accesses and beats that go on again end the stop: the next one is told whole.
+        if quiet == 0 && !dead {
+            reports = 0;
+            ring_told = false;
+        }
         if (quiet < STILL && !dead) || reports == REPORTS || now_ns() - told_at < 1_000_000_000 {
             continue;
         }
         reports += 1;
         told_at = now_ns();
-        let access = ACCESS.load(Ordering::Relaxed);
         let turn = TURN.load(Ordering::Relaxed);
         rt::println!(
-            "sd-witness: no access for {} ms; last: cycle {} stop {} phase {} delay {} us, {} {:#04x} {}; driver on CPU {}",
+            "sd-witness: no access for {} ms; cycle {} stop {} phase {} delay {} us, driver on CPU {}",
             quiet * (TICK_NS / 1_000_000) as u32,
             turn >> 32,
             ["Z", "K"][(turn >> 24 & 1) as usize],
             turn >> 16 & 0xFF,
             turn & 0xFFFF,
-            if access >> 32 == 0 { "read" } else { "write" },
-            access as u32,
-            if seq % 2 == 1 { "begun" } else { "done" },
             DRIVER.load(Ordering::Relaxed),
         );
         rt::println!(
@@ -207,6 +243,10 @@ extern "C" fn watch(up: u64) -> ! {
             still[2],
             still[3],
         );
+        if !ring_told {
+            ring_told = true;
+            tell_accesses(seq);
+        }
     }
 }
 
@@ -221,6 +261,26 @@ pub fn end(thread: &Handle<rt::handle::Thread>, level: u8) {
 pub fn plant(_: &Handle<Process>) {
     rt::println!("sd-witness: planted a stuck access");
     STUCK.store(1, Ordering::Relaxed);
+}
+
+/// The planted stopped CPU as init sees it: a thread on CPU 0 at the highest level, above init,
+/// the console and the power service of that CPU. It says how long it has run, so the log tells
+/// the time to the report of the watchdog. The timer of CPU 0 still interrupts it.
+#[cfg(feature = "plant-cpu-top")]
+pub fn plant(process: &Handle<Process>) {
+    extern "C" fn hog(_: u64) -> ! {
+        let began = now_ns();
+        let mut told = 0;
+        loop {
+            let halves = (now_ns() - began) / 500_000_000;
+            if halves > told {
+                told = halves;
+                rt::println!("sd-witness: CPU 0 held for {} ms", halves * 500);
+            }
+        }
+    }
+    rt::println!("sd-witness: planted CPU 0 held at level 63");
+    spawn(process, 2 * CPUS + 1, hog, 0, 63, 0);
 }
 
 /// The planted stopped CPU: a thread above the beats of CPU 0 that never gives it up.

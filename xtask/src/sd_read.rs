@@ -294,39 +294,101 @@ fn four_cpus(mut devices: Vec<String>) -> Vec<String> {
     devices
 }
 
+/// The ticks each CPU stood still in the witness's line, CPU 0 first.
+fn still(lines: &[String]) -> Result<[u32; 4], String> {
+    let line = lines
+        .iter()
+        .find(|l| l.starts_with("sd-witness: still for "))
+        .ok_or("no line of the beats")?;
+    let words: Vec<&str> = line.split([' ', ',']).collect();
+    let mut out = [0; 4];
+    for (cpu, out) in out.iter_mut().enumerate() {
+        *out = words
+            .iter()
+            .position(|w| *w == format!("CPU{cpu}"))
+            .and_then(|at| words.get(at + 1)?.parse().ok())
+            .ok_or_else(|| format!("no count of CPU{cpu} in {line:?}"))?;
+    }
+    Ok(out)
+}
+
 /// The witness of the experiment on QEMU (stafeto#1747): with a register access planted to never
-/// end, and with a thread planted to take CPU 0 whole, it names the last access and the CPU.
+/// end, with a thread planted to take CPU 0 from the beats, and with one that takes it from init,
+/// the console and the power service, it names the last accesses and the CPU. In the last case its
+/// lines come out with the report of the kernel's watchdog.
 pub fn witness() -> Result<(), String> {
     let stuck: &'static [&'static str] = &["crash", "plant-stuck-access"];
     let hog: &'static [&'static str] = &["crash", "plant-cpu-hog"];
-    for (image, faults, wanted) in [
-        (
-            pi5::SD_STUCK_IMAGE,
-            stuck,
-            [" begun; driver on CPU ", "(ticks of 50 ms) CPU0 0 "],
-        ),
-        (
-            pi5::SD_HOG_IMAGE,
-            hog,
-            [" done; driver on CPU ", "(ticks of 50 ms) CPU0 1"],
-        ),
+    let has = |lines: &[String], start: &str, end: &str| {
+        lines.iter().any(|l| {
+            l.starts_with("sd-witness: ")
+                && l["sd-witness: ".len()..].starts_with(start)
+                && l.ends_with(end)
+        })
+    };
+    let show = |lines: &[String]| {
+        for l in lines
+            .iter()
+            .filter(|l| l.starts_with("sd-witness:") || l.starts_with("stafeto: watchdog"))
+        {
+            println!("{l}");
+        }
+    };
+    for (image, faults, cpu0_stopped) in [
+        (pi5::SD_STUCK_IMAGE, stuck, false),
+        (pi5::SD_HOG_IMAGE, hog, true),
     ] {
         let guest = guest(image, pi5::sd_planted_programs(faults))?;
         let card = Card::new("witness", true)?;
         let lines = guest.run_until_line(
             four_cpus(qemu::sd_card(&card.0)),
-            "sd-witness: still for ",
+            "sd-witness: -0 ",
             BOOT_TIMEOUT * 3,
         )?;
-        for wanted in wanted {
-            if !lines.iter().any(|l| l.contains(wanted)) {
-                return Err(format!("no line with {wanted:?}: {:?}", said(&lines)));
-            }
-        }
-        for l in lines.iter().filter(|l| l.starts_with("sd-witness:")) {
-            println!("{l}");
+        show(&lines);
+        let still = still(&lines)?;
+        let right = if cpu0_stopped {
+            still[0] >= 10 && has(&lines, "-0 ", " done")
+        } else {
+            still.iter().all(|&n| n < 10) && has(&lines, "-0 ", " begun")
+        };
+        if !right || !has(&lines, "-7 ", " done") {
+            return Err(format!("the witness is wrong: {:?}", said(&lines)));
         }
     }
+    let guest = guest(pi5::SD_TOP_IMAGE, pi5::sd_top_programs())?;
+    let card = Card::new("witness", true)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &guest.kernel.image, Some(&guest.image));
+    cmd.args(qemu::HEADLESS)
+        .args(four_cpus(qemu::sd_card(&card.0)));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let driven = run.expect_line(
+        "the report of the watchdog",
+        |l| l.starts_with("stafeto: watchdog: no feed for "),
+        BOOT_TIMEOUT * 3,
+    );
+    let lines = run.stop().lines;
+    show(&lines);
+    driven?;
+    let report = lines
+        .iter()
+        .position(|l| l.starts_with("stafeto: watchdog: no feed for "))
+        .ok_or("no report of the watchdog")?;
+    let before = &lines[..report];
+    let held = before
+        .iter()
+        .rev()
+        .find_map(|l| {
+            l.strip_prefix("sd-witness: CPU 0 held for ")?
+                .strip_suffix(" ms")?
+                .parse::<u32>()
+                .ok()
+        })
+        .ok_or("no time of the held CPU before the report")?;
+    if still(before)?[0] < 10 || !has(before, "-0 ", "done") || held >= 15_000 {
+        return Err(format!("the witness is wrong: {:?}", said(before)));
+    }
+    println!("sd-witness-probe: the report of the watchdog came {held} ms after CPU 0 was held");
     println!("sd-witness-probe: the witness names a stuck access and a stopped CPU: ok");
     Ok(())
 }

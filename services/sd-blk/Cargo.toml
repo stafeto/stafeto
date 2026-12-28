@@ -35,6 +35,7 @@ starts-short = ["starts"]
 # never ends, and a thread that takes CPU 0 whole.
 plant-stuck-access = ["starts-short"]
 plant-cpu-hog = ["starts-short"]
+plant-cpu-top = ["starts-short"]
 # A read is placed one sector past where it was asked.
 break-sd-blk-read-shift = []
 # A range past the partition is placed on the card (with the window's own check off).

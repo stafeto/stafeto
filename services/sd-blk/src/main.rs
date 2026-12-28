@@ -167,14 +167,17 @@ impl Hw<'_> {
 impl Platform for Hw<'_> {
     fn read32(&self, offset: u32) -> u32 {
         #[cfg(feature = "starts")]
-        return witness::access(offset, false, || self.window.read32(offset));
+        return witness::access(offset, None, || self.window.read32(offset));
         #[cfg(not(feature = "starts"))]
         self.window.read32(offset)
     }
 
     fn write32(&self, offset: u32, value: u32) {
         #[cfg(feature = "starts")]
-        witness::access(offset, true, || self.window.write32(offset, value));
+        witness::access(offset, Some(value), || {
+            self.window.write32(offset, value);
+            value
+        });
         #[cfg(not(feature = "starts"))]
         self.window.write32(offset, value);
     }
@@ -1119,7 +1122,11 @@ mod starts {
                 // The stop of this turn ends the read of the driver that started before it.
                 let mut stopped = None;
                 witness::turn(cycle, kind, witness::ABANDON, delay);
-                #[cfg(any(feature = "plant-stuck-access", feature = "plant-cpu-hog"))]
+                #[cfg(any(
+                    feature = "plant-stuck-access",
+                    feature = "plant-cpu-hog",
+                    feature = "plant-cpu-top"
+                ))]
                 if cycle == 3 && kind == 0 {
                     witness::plant(process);
                 }
