@@ -61,6 +61,8 @@ pub(crate) struct Sched {
     irq_latency: u64,
     /// The window of the poll in the idle loop (idle.rs).
     poll: kcore::idlepoll::Poll,
+    /// When the ordinary commands of other CPUs are served (cmd::ordinary_turn).
+    commands: kcore::cmdgate::Gate,
     /// The limit on the rate of the LPIs of this CPU (spec 9).
     gate: LpiGate,
     /// The LPIs this CPU took, those with no binding too.
@@ -78,6 +80,7 @@ impl Sched {
             armed: Armed::new(),
             idle: 0,
             waking: false,
+            commands: kcore::cmdgate::Gate::new(),
             fired: (0, false),
             idle_latency: 0,
             irq_latency: 0,
@@ -1323,6 +1326,12 @@ extern "C" fn exit_loop() -> ! {
         // record sends) would come at the next entry of the kernel.
         #[cfg(feature = "asid-probe")]
         crate::mm::aspace::say_generation();
+        // The commands of other CPUs for programs run below the services'
+        // levels: a section of them is a turn of its own.
+        if crate::cmd::ordinary_hinted() && crate::cmd::ordinary_turn() {
+            crate::cmd::flush_posted();
+            continue;
+        }
         match decide(now) {
             Some(Decision::Run(t)) => {
                 // The kernel stack is empty and a way to EL0 follows: a
@@ -1361,6 +1370,36 @@ extern "C" fn exit_loop() -> ! {
             None => {}
         }
     }
+}
+
+/// Whether one section of the ordinary commands of other CPUs runs now
+/// (cmd::ordinary_turn). `waits`: some wait; `cleanup`: the level of the
+/// cleanup queue. They go at once while no thread and no cleanup at the
+/// services' levels runs or is ready, and once in a window otherwise.
+pub fn command_turn(waits: bool, cleanup: Option<u8>) -> bool {
+    let window = timer::clock().ns_to_ticks(kcore::cmdgate::WINDOW_NS);
+    let now = timer::now();
+    let mut g = local().sched.lock();
+    let g = &mut *g;
+    let urgent = |level: u8| level >= kcore::cmdgate::URGENT_CEILING;
+    // SAFETY: the running thread is alive (the contract of `start`).
+    let running =
+        g.s.running()
+            .is_some_and(|t| urgent(unsafe { t.as_ref() }.sched.priority()));
+    let busy = running || g.s.ready().top().is_some_and(urgent) || cleanup.is_some_and(urgent);
+    #[cfg(feature = "break-cmd-no-defer")]
+    let busy = busy && false;
+    let before = g.commands.due();
+    let turn = g.commands.turn(waits, busy, now, window);
+    let due = g.commands.due();
+    // The end of a window joins the deadlines of the CPU's timers, so that
+    // a decision arms the timer for it at no cost of its own.
+    #[cfg(feature = "break-cmd-no-due")]
+    let due = due.filter(|_| false);
+    if due != before {
+        crate::timer::window(due);
+    }
+    turn
 }
 
 /// Decides what the kernel does from now on and arms the timer for the

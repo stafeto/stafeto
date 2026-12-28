@@ -3028,7 +3028,197 @@ fn stage_6_measures() -> Outcome {
         "call to a service on this CPU under a storm of the others",
         storm_rows(n, 1)?,
     );
+    command_batch_rows()
+}
+
+/// The low threads on CPU 1 of the rows of command batches, and the level
+/// of their waits.
+const BATCH_THREADS: usize = 96;
+const BATCH_LEVEL: u8 = 2;
+/// The length of each phase of the rows, in nanoseconds.
+const BATCH_PHASE_NS: u64 = 20_000_000;
+/// The pages of the message buffers of those threads.
+const BATCH_BUFFERS: usize = WINDOW + 0x1000_0000;
+
+static BATCH_STACKS: [Stack<2048>; BATCH_THREADS] = [const { Stack::new() }; BATCH_THREADS];
+/// The number of the phase the victim is to count (0 none, u64::MAX the
+/// end), the phase it counts, and what it counted: the ticks it lost, the
+/// longest gap and the gaps.
+static BATCH_ASKED: AtomicU64 = AtomicU64::new(0);
+static BATCH_COUNTING: AtomicU64 = AtomicU64::new(0);
+static BATCH_LOST: AtomicU64 = AtomicU64::new(0);
+static BATCH_LONGEST: AtomicU64 = AtomicU64::new(0);
+static BATCH_GAPS: AtomicU64 = AtomicU64::new(0);
+static BATCH_ROUNDS: AtomicU64 = AtomicU64::new(0);
+
+/// Reads the counter in a loop while a phase is asked, and counts each gap
+/// over 4 us between two readings: what the thread lost of its CPU. It makes
+/// no call. The rounds of the loop are the work it did.
+extern "C" fn batch_victim(_: u64) -> ! {
+    let gap = time::frequency() / 250_000;
+    loop {
+        let phase = BATCH_ASKED.load(Acquire);
+        if phase == u64::MAX {
+            break;
+        }
+        if phase == 0 {
+            spin_loop();
+            continue;
+        }
+        let (mut lost, mut longest, mut gaps, mut rounds) = (0, 0, 0, 0);
+        let mut last = time::now();
+        BATCH_COUNTING.store(phase, Release);
+        while BATCH_ASKED.load(Relaxed) == phase {
+            let at = time::now();
+            let between = at - last;
+            if between > gap {
+                lost += between;
+                longest = longest.max(between);
+                gaps += 1;
+            }
+            last = at;
+            rounds += 1;
+        }
+        BATCH_LOST.store(lost, Relaxed);
+        BATCH_LONGEST.store(longest, Relaxed);
+        BATCH_GAPS.store(gaps, Relaxed);
+        BATCH_ROUNDS.store(rounds, Relaxed);
+        BATCH_COUNTING.store(0, Release);
+    }
+    sys::thread_exit()
+}
+
+/// A low thread that receives from its channel until the end of the rows:
+/// each notify wakes one.
+extern "C" fn batch_waiter(channel: u64) -> ! {
+    let c = Handle::<Channel>::borrowed(abi::Handle(channel));
+    while sys::receive(&c).is_ok() && BATCH_ASKED.load(Acquire) != u64::MAX {}
+    sys::thread_exit()
+}
+
+/// One phase: the victim counts while `load` runs again and again for
+/// BATCH_PHASE_NS. `load` gives the commands it posted.
+fn batch_phase(phase: u64, name: &str, mut load: impl FnMut() -> u64) -> Result<(), &'static str> {
+    BATCH_ASKED.store(phase, Release);
+    check(
+        wait_for(|| BATCH_COUNTING.load(Acquire) == phase),
+        "the victim did not count",
+    )?;
+    let mut commands = 0;
+    let until = now() + BATCH_PHASE_NS;
+    while now() < until {
+        commands += load();
+    }
+    BATCH_ASKED.store(0, Release);
+    check(
+        wait_for(|| BATCH_COUNTING.load(Acquire) == 0),
+        "the victim did not stop counting",
+    )?;
+    println!(
+        "smp batch: {name}: commands {commands}, victim did {} rounds, lost {} ticks in {} gaps, longest {} (phase {BATCH_PHASE_NS} ns, counter {} Hz)",
+        BATCH_ROUNDS.load(Relaxed),
+        BATCH_LOST.load(Relaxed),
+        BATCH_GAPS.load(Relaxed),
+        BATCH_LONGEST.load(Relaxed),
+        time::frequency()
+    );
     Ok(())
+}
+
+/// What low commands take from a thread of CPU 1 above the level of the
+/// tests (stafeto#936): nothing posted (the control, what the host takes),
+/// new levels for one low thread of CPU 1 posted in a loop, new levels for
+/// BATCH_THREADS low threads in turn, and a wake of each of them at once.
+fn command_batch_rows() -> Outcome {
+    reset_marks();
+    for word in [&BATCH_ASKED, &BATCH_COUNTING] {
+        word.store(0, Relaxed);
+    }
+    let c = channel(QUIET)?;
+    let victim = spawn_on(0, 1, batch_victim, 0, TEST_PRIORITY + 1)?;
+    let mut waiters: [Option<Handle<Thread>>; BATCH_THREADS] = [const { None }; BATCH_THREADS];
+    let mut made = Ok(());
+    for (i, slot) in waiters.iter_mut().enumerate() {
+        let mut x = [0; 10];
+        x[0] = own().raw().0;
+        x[1] = batch_waiter as *const () as u64;
+        x[2] = BATCH_STACKS[i].top() as u64;
+        x[3] = c.raw().0;
+        x[4] = BATCH_LEVEL.into();
+        x[5] = Policy::Fifo as u64 | (2 << abi::THREAD_CPU_SHIFT);
+        x[6] = (BATCH_BUFFERS + i * PAGE) as u64;
+        // SAFETY: the stack is the thread's alone until it ends.
+        let after = unsafe { sys::raw::<{ Call::ThreadCreate.number() }>(x) };
+        if Error::from_code(after[0]).is_some() {
+            made = Err("no waiting thread");
+            break;
+        }
+        let t = Handle::<Thread>::from_raw(abi::Handle(after[1]));
+        if sys::thread_start(&t).is_err() {
+            made = Err("a waiting thread did not start");
+        }
+        *slot = Some(t);
+    }
+    // The waiters run below the victim, which counts only when asked, and
+    // only when it blocks: it spins, so each waiter gets to its receive
+    // before the victim is asked to stop spinning at its level.
+    let rows = made.and_then(|()| {
+        // The victim yields its CPU to the waiters while it sits at the
+        // level below them.
+        sys::thread_set_priority(&victim, 1, Policy::Fifo).map_err(|_| "no low victim")?;
+        pause(5_000_000);
+        sys::thread_set_priority(&victim, TEST_PRIORITY + 1, Policy::Fifo)
+            .map_err(|_| "no high victim")?;
+        batch_phase(1, "control, nothing posted", || {
+            pause(10_000);
+            0
+        })?;
+        let first = waiters[0].as_ref().ok_or("no waiter")?;
+        batch_phase(2, "new levels for one low thread", || {
+            u64::from(sys::thread_set_priority(first, BATCH_LEVEL, Policy::Fifo).is_ok())
+        })?;
+        let mut next = 0;
+        batch_phase(3, "new levels for 96 low threads in turn", || {
+            next = (next + 1) % BATCH_THREADS;
+            waiters[next].as_ref().map_or(0, |t| {
+                u64::from(sys::thread_set_priority(t, BATCH_LEVEL, Policy::Fifo).is_ok())
+            })
+        })?;
+        let mut once = true;
+        batch_phase(4, "one wake for each of 96 low threads", || {
+            if !once {
+                pause(10_000);
+                return 0;
+            }
+            once = false;
+            (0..BATCH_THREADS)
+                .map(|_| u64::from(sys::notify(&c, 1).is_ok()))
+                .sum()
+        })
+    });
+    BATCH_ASKED.store(u64::MAX, Release);
+    let victim_ended =
+        wait_for(|| sys::thread_info(&victim).is_ok_and(|i| i.state == abi::ThreadState::Ended));
+    // Each notify wakes one waiter, which sees the end; the channel goes once
+    // every waiter has ended, so none receives from a closed handle.
+    let ended =
+        |t: &Handle<Thread>| sys::thread_info(t).is_ok_and(|i| i.state == abi::ThreadState::Ended);
+    let all_ended = wait_for(|| {
+        let left = waiters.iter().flatten().any(|t| !ended(t));
+        if left {
+            let _ = sys::notify(&c, 1);
+        }
+        !left
+    });
+    for t in waiters.into_iter().flatten() {
+        close_ended(t)?;
+    }
+    close(c)?;
+    check(all_ended, "a waiter did not end")?;
+    let_run()?;
+    close_ended(victim)?;
+    check(victim_ended, "the victim did not end")?;
+    rows
 }
 
 /// The time CPU 1 sleeps between two calls of the idle window.

@@ -95,6 +95,12 @@ cpu1-check-probe = []
 overflow-probe = ["karch/overflow-probe"]
 # The kernel acts as if PSCI refused CPU_ON for the third CPU (xtask smp-cpu-on).
 cpu-on-refused = []
+# The ordinary commands of other CPUs are served whatever runs.
+break-cmd-no-defer = []
+# A CPU that stops deferring its ordinary commands stays marked.
+break-cmd-stays-parked = []
+# The deferred commands have no deadline in the timer.
+break-cmd-no-due = []
 # Deliberate break of the queue of commands (xtask cmd-queue-break): the reader
 # steps over a position that a writer took and did not fill.
 break-cmd-skip = []

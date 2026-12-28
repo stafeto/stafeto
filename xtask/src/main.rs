@@ -2900,6 +2900,13 @@ enum Variant {
     /// A command BOOST posted again for a level already asked (`break-boost-repeat`): the test
     /// of the record must catch it.
     BoostRepeatTest,
+    /// The ordinary commands of other CPUs served whatever runs
+    /// (`break-cmd-no-defer`), a CPU that stays marked as deferring them
+    /// (`break-cmd-stays-parked`) and deferred commands with no deadline
+    /// (`break-cmd-no-due`): the test of the two queues must catch each.
+    CmdNoDeferTest,
+    CmdStaysParkedTest,
+    CmdNoDueTest,
     /// A review of the level keeps the record of the boost asked
     /// (`break-boost-keep-review`): the test of the record must catch it.
     BoostKeepReviewTest,
@@ -2921,7 +2928,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 244] = [
+    const ALL: [Variant; 247] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3159,6 +3166,9 @@ impl Variant {
         Variant::ParkedTopTest,
         Variant::LevelAskStandsTest,
         Variant::BoostRepeatTest,
+        Variant::CmdNoDeferTest,
+        Variant::CmdStaysParkedTest,
+        Variant::CmdNoDueTest,
         Variant::BoostKeepReviewTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
@@ -3385,6 +3395,9 @@ impl Variant {
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
             Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
             Variant::BoostRepeatTest => Some("ktest,break-boost-repeat"),
+            Variant::CmdNoDeferTest => Some("ktest,break-cmd-no-defer"),
+            Variant::CmdStaysParkedTest => Some("ktest,break-cmd-stays-parked"),
+            Variant::CmdNoDueTest => Some("ktest,break-cmd-no-due"),
             Variant::BoostKeepReviewTest => Some("ktest,break-boost-keep-review"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
@@ -3624,6 +3637,9 @@ impl Variant {
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
             Variant::BoostRepeatTest => "stafeto-ktest-boost-repeat",
+            Variant::CmdNoDeferTest => "stafeto-ktest-cmd-no-defer",
+            Variant::CmdStaysParkedTest => "stafeto-ktest-cmd-stays-parked",
+            Variant::CmdNoDueTest => "stafeto-ktest-cmd-no-due",
             Variant::BoostKeepReviewTest => "stafeto-ktest-boost-keep-review",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
