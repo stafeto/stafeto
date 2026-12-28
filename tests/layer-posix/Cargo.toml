@@ -42,6 +42,9 @@ phase-building = []
 # A real-time loop longer than the watch of the build during the build of the index
 # (`cargo xtask layer-posix building starved`).
 phase-starved = []
+# A real-time program that waits for the build beside a busy lower one (`cargo xtask layer-posix
+# building late`).
+phase-late = []
 # 24 threads of one process in a storm of stats on the layered root (`cargo xtask layer-posix statstorm`).
 phase-statstorm = []
 # Calls of a running program across a restart of the layer service and a ROLLBACK that rebuilds the

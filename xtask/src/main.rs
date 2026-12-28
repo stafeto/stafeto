@@ -16539,6 +16539,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The package service on that disk: a store the host wrote is attached,
         // a disk of zeros is formatted, and under -icount its steps are measured.
         job("store-probe", || store_probe::command(&[])),
+        job("store-probe busy-break", || {
+            store_probe::command(&["busy-break".into()])
+        }),
         job("nvme-persist", || store_probe::nvme_persist(&[])),
         job("nvme-persist breaks", || {
             store_probe::nvme_persist(&["breaks".to_string()])
@@ -16818,6 +16821,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("layer-posix building starved break", || {
             layer_posix::starved_build(&qemu::VIRT, true)
+        }),
+        job("layer-posix building late", || {
+            layer_posix::late_waiter(&qemu::VIRT, false)
+        }),
+        job("layer-posix building late break", || {
+            layer_posix::late_waiter(&qemu::VIRT, true)
         }),
         // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
         // path jobs of a session is retried); and its break.
@@ -21547,6 +21556,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
+    "pkgd/break-pkgd-busy-yields",
     "datafsd/steps",
     "datafsd/crash",
     "layerd/steps",
@@ -21655,6 +21665,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-build-stall-unwatched",
     "layerd/break-layerd-build-starved-as-stall",
     "layerd/break-layerd-ready-waiter-unlent",
+    "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
@@ -21677,6 +21688,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "pipe/break-memfd-zero-floor",
     "pipe/pipe-counters",
     "ramfs/break-ramfs-pass-leak",
+    "ramfs/break-ramfs-unmap-level",
     "ramfs/break-ramfs-reclaim-wake",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",

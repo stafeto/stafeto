@@ -86,6 +86,16 @@ impl Wants {
     }
 }
 
+/// The level of the data thread: that of the orders posted since the beat, and of the build while it
+/// runs (`build`).
+pub fn data(posted: u8, build: u8) -> u8 {
+    if cfg!(feature = "break-layerd-build-data-unlent") {
+        posted
+    } else {
+        posted.max(build)
+    }
+}
+
 /// The level the build of the index is done at: 0 when the data thread has its budget (its base is
 /// the floor of the services). With no budget the build shares the CPU with the ordinary programs
 /// (`ORDINARY`), and a program that waits for READY at a higher level lends it that level, at most
@@ -284,6 +294,12 @@ mod tests {
         );
         assert_eq!(build_level(true, 20), 0);
         assert_eq!(build(true, 2), 2);
+        assert_eq!(
+            data(2, build(true, 20)),
+            20,
+            "an order posted before the waiter"
+        );
+        assert_eq!(data(20, build(false, 30)), 20);
         assert_eq!(build(true, 0), 0, "a thread with a budget is lent nothing");
         let mut hasher: Held<1> = Held::new();
         let starting = Wants {

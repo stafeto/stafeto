@@ -527,3 +527,6 @@
 60	data-posix crash-lend break
 180	layer-posix building starved
 120	layer-posix building starved break
+35	layer-posix building late
+130	layer-posix building late break
+90	store-probe busy-break

@@ -965,31 +965,7 @@ pub(crate) fn wait_on(
             }
             let mut got = crate::fast::receive(&channel);
             let _ = rt::sys::timer_cancel(&timer);
-            // The timer may be taken ahead of a telling that is pending too (a thread that ran
-            // late): what else is pending is handled in the timer's place, so that only a timer
-            // with nothing behind it counts as the end of the wait.
-            if matches!(
-                got,
-                Ok(rt::sys::Received::Notification {
-                    source: rt::abi::Source::Timer,
-                    ..
-                })
-            ) && let Ok(next @ rt::sys::Received::Notification { .. }) =
-                crate::fast::try_receive(&channel)
-            {
-                if matches!(
-                    next,
-                    rt::sys::Received::Notification {
-                        source: rt::abi::Source::Session,
-                        label,
-                        bits,
-                        ..
-                    } if pure::waits_for(label, ticket) && bits & 1 != 0
-                ) {
-                    TOLD_LATE.fetch_add(1, Ordering::Relaxed);
-                }
-                got = Ok(next);
-            }
+            behind_timer(&channel, ticket, &mut got);
             drop(guard);
             match got {
                 Ok(rt::sys::Received::Notification {
@@ -1033,6 +1009,38 @@ pub(crate) fn wait_on(
             }
         }
     }
+}
+
+/// The timer may be taken ahead of a telling that is pending too (a thread that ran late): what else
+/// is pending takes the place of the timer in `got`, so that only a timer with nothing behind it
+/// counts as the end of the wait. Apart from `wait_on`, whose frame stands on the stack of every
+/// start of a program.
+#[inline(never)]
+fn behind_timer(
+    channel: &Handle<Channel>,
+    ticket: u64,
+    got: &mut Result<rt::sys::Received, Error>,
+) {
+    use rt::abi::Source;
+    use rt::sys::Received::Notification;
+    if !matches!(
+        got,
+        Ok(Notification {
+            source: Source::Timer,
+            ..
+        })
+    ) {
+        return;
+    }
+    let Ok(next @ Notification { .. }) = crate::fast::try_receive(channel) else {
+        return;
+    };
+    if matches!(next, Notification { source: Source::Session, label, bits, .. }
+        if pure::waits_for(label, ticket) && bits & 1 != 0)
+    {
+        TOLD_LATE.fetch_add(1, Ordering::Relaxed);
+    }
+    *got = Ok(next);
 }
 
 fn write_failed<T>(_: T) -> i32 {

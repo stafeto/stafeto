@@ -439,7 +439,9 @@ extern "C" fn run(_: u64) -> ! {
     let mut moves = moves();
     // The pauses before WRITERS is asked again (`commit::WRITERS_PAUSES_MS`): with no timer the
     // order is decided at once.
-    if let Ok(timer) = sys::timer_create(&jobs, base()) {
+    // At the ceiling: the kernel serves an expiry at the level of the timer, and one at the base
+    // would wait for a busy real-time thread also while this thread is lent a higher level.
+    if let Ok(timer) = sys::timer_create(&jobs, levels::LAYERD_WORKER.ceiling) {
         moves.pause_on(jobs.raw().0, timer);
     }
     let mut copier = Copier::new();

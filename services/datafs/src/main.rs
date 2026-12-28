@@ -193,6 +193,7 @@ fn main(_: u64) -> u64 {
         made: 0,
         ready: false,
         since: 0,
+        raised_at: 0,
         started_ns: rt::time::ticks_to_ns(rt::time::now()),
     };
     let config = Config {
@@ -345,6 +346,8 @@ struct Datafs {
     ready: bool,
     /// The instant the worker's start was over (0 while it is not), for the look at the oldest job.
     since: u64,
+    /// The instant of the last raise of the worker (`raise`).
+    raised_at: u64,
 }
 
 /// A SESSION request of the root channel that waits for a job: the answer to give, the identity
@@ -362,6 +365,9 @@ struct Waiting {
 const WAITING_BYTES: usize = 16;
 
 /// The clock in nanoseconds.
+/// The highest level of a program: a request above it raises the worker for one unit of work.
+const PROGRAMS_TOP: u8 = levels::POSIX_CEILING - 1;
+
 fn now_ns() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }
@@ -391,11 +397,15 @@ impl Datafs {
         };
         let queued = queued.into_iter().flatten();
         // A worker kept off the CPU by a busy real-time thread is raised until its next unit of
-        // work is made: a long job does not run at the ceiling.
-        if !BOOST.load(Acquire)
-            && datafs::watch::must_boost(stopping, now, self.since, progress, queued.clone())
-        {
-            BOOST.store(true, Release);
+        // work is made: a long job does not run at the ceiling. A unit that takes longer (a walk
+        // made in one piece) loses the raise at the first beat that sees a disk call of it.
+        if BOOST.load(Acquire) {
+            if progress > self.raised_at {
+                BOOST.store(false, Release);
+                self.relend();
+            }
+        } else if datafs::watch::must_boost(stopping, now, self.since, progress, queued.clone()) {
+            self.raise();
             self.relend();
         }
         if datafs::watch::must_exit(
@@ -417,16 +427,27 @@ impl Datafs {
         (0..JOBS).find(|&i| state(i).load(Acquire) == FREE && self.pending[i].is_none())
     }
 
+    /// Raises the worker to its ceiling until its next unit of work (`BOOST`).
+    fn raise(&mut self) {
+        self.raised_at = now_ns();
+        BOOST.store(true, Release);
+    }
+
     /// Lends the worker the highest level among the requests whose jobs are not done, and takes it
-    /// back when they are (`rt::lend`). A job with no client has level 0 and lends nothing.
+    /// back when they are (`rt::lend`, `admit::worker_level`). A job with no client has level 0 and
+    /// lends nothing.
     fn relend(&mut self) {
         let jobs = admit::lent_level((0..JOBS).map(|i| {
             let to_do = !matches!(state(i).load(Acquire), FREE | DONE);
             (to_do, self.asked[i])
         }));
         let waiters = self.walkers.highest(|(level, _)| *level);
+        // Nobody waits: a raise set as the last work ended goes.
+        if waiters == 0 && (0..JOBS).all(|i| matches!(state(i).load(Acquire), FREE | DONE)) {
+            BOOST.store(false, Release);
+        }
         let boost = BOOST.load(Acquire).then_some(levels::DATAFS_WORKER.ceiling);
-        let want = admit::worker_level(jobs, waiters, boost);
+        let want = admit::worker_level(jobs, waiters, boost, PROGRAMS_TOP);
         if want != self.lent {
             self.lend.remove(self.lent);
             self.lend.add(want);
@@ -457,6 +478,9 @@ impl Datafs {
         state(i).store(QUEUED, Release);
         // The level goes to the worker before the kick.
         self.asked[i] = level;
+        if level > PROGRAMS_TOP {
+            self.raise();
+        }
         self.relend();
         stats::kicked();
         let _ = sys::notify(&self.kick, 1);
@@ -700,6 +724,9 @@ impl Datafs {
             datafs::walkwait::Plan::Held | datafs::walkwait::Plan::Full(_) => true,
         };
         // A client held lends the worker its level (the walk has no job of its own).
+        if walking && level > PROGRAMS_TOP {
+            self.raise();
+        }
         self.relend();
         let code = if walking { proto_data::WALKING } else { 0 };
         if r.reply().u32(code).is_err() {

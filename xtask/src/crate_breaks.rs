@@ -150,6 +150,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed",
     ),
     (
+        "datafs/break-datafs-asked-uncapped",
+        "admit::tests::a_request_above_the_programs_keeps_the_worker_at_their_top",
+        "a long job runs above every program",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",
@@ -158,6 +163,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "layerd/break-layerd-build-starved-as-stall",
         "tests::build_watch::a_build_that_programs_keep_off_the_cpu_is_no_stall",
         "assertion failed: !watch.look(true, false, second * S, Some(7))",
+    ),
+    (
+        "layerd/break-layerd-build-data-unlent",
+        "lent::tests::the_build_lends_the_hasher_and_its_write_until_ready",
+        "an order posted before the waiter",
     ),
     (
         "layerd/break-layerd-ready-waiter-unlent",

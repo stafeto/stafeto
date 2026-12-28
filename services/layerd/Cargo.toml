@@ -168,6 +168,9 @@ break-layerd-build-stall-unwatched = []
 # (`cargo test -p layerd --features break-layerd-ready-waiter-unlent` fails
 # `the_build_lends_the_hasher_and_its_write_until_ready`).
 break-layerd-ready-waiter-unlent = []
+# `break-layerd-build-data-unlent`: an order of the build that was posted before a program came to
+# wait stays at its old level (`cargo xtask crate-breaks`).
+break-layerd-build-data-unlent = []
 # `break-layerd-build-starved-as-stall`: the watch of the build counts the time the build was kept
 # off the CPU as a stall (`cargo test -p layerd --features break-layerd-build-starved-as-stall`
 # fails `a_build_that_programs_keep_off_the_cpu_is_no_stall`).

@@ -24,7 +24,8 @@ POSIX asks for at least 32 distinct priorities for SCHED_FIFO and SCHED_RR. An o
 - A fixed priority such as 80 or 90 gives EINVAL: `sched_get_priority_min` is 1 and `sched_get_priority_max` is 32.
 - Without root, a change to SCHED_FIFO or SCHED_RR gives EPERM, and a `PTHREAD_PRIO_PROTECT` mutex leaves a SCHED_OTHER thread at its level.
 - A busy real-time thread stops the ordinary programs of its CPU, SSH among them. There is no share held back for them. A library that works through ordinary helper threads stops with them: name resolution in libcurl is one, so a new connection waits until the CPU is free.
-- A real-time loop above the level of a client of the data service can be late by one step or job of that service every 5 s: with a job waiting and no progress for that long the service raises its worker to 33 until its next unit of work is made.
+- A real-time loop above the level of a client of the data service can be late by one step or job of that service every 5 s: with a job waiting and no progress for that long the service raises its worker to 33 until its next unit of work is made. A request of the layer service's own work (the end of a copy, the removal of a file) raises it once as well.
+- A stream of wakes, starts and ends of ordinary threads that programs on another CPU cause on the loop's CPU delays a loop below level 32 with no bound ([smp.md](smp.md)).
 - `mlockall(MCL_CURRENT | MCL_FUTURE)` succeeds; call it before the loop begins.
 - A program cannot put its threads under a budget: SCHED_SPORADIC gives EINVAL.
 

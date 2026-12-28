@@ -539,7 +539,8 @@ pub enum Woken {
 /// slot), and a thread whose base level changed since, by itself or by
 /// another thread (pthread_setschedparam), would have its deadline served
 /// at the old one. The timer is made again, on the same channel, at the
-/// base level when they differ, and the old one closes; a refusal (quota,
+/// base level (or the higher one the thread keeps, `posix_thread::levels::KEPT`)
+/// when they differ, and the old one closes; a refusal (quota,
 /// table) leaves the old timer, whose firing is only late or early in
 /// priority. Only the thread itself calls this, so nothing races it; a
 /// wait that is started after another thread raised this one runs on the
@@ -549,7 +550,8 @@ pub enum Woken {
 /// can interrupt reads `block.timer` at each use.
 pub fn wait_timer(block: &Block) -> u64 {
     let timer = block.timer.load(Ordering::Relaxed);
-    let want = block.base_level.load(Ordering::Relaxed);
+    let kept = posix_thread::levels::kept(block.protect.load(Ordering::Relaxed));
+    let want = block.base_level.load(Ordering::Relaxed).max(kept.into());
     if timer == 0 || want == 0 || block.timer_level.load(Ordering::Relaxed) == want {
         return timer;
     }

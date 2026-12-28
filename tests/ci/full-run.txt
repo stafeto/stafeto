@@ -327,6 +327,7 @@ lane 0: blk-probe
 lane 0: blk-probe GICv3
 lane 0: blk-faults
 lane 0: store-probe
+lane 0: store-probe busy-break
 lane 0: nvme-persist
 lane 0: nvme-persist breaks
 lane 0: nvme-persist lba4096
@@ -412,6 +413,8 @@ lane 0: layer-posix building breaks
 lane 0: layer-posix building stall
 lane 0: layer-posix building starved
 lane 0: layer-posix building starved break
+lane 0: layer-posix building late
+lane 0: layer-posix building late break
 lane 0: layer-posix statstorm
 lane 0: layer-posix statstorm breaks
 lane 0: layer-posix restartloop

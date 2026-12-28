@@ -182,7 +182,14 @@ pub(crate) fn raise_ceiling(top: u8) {
         return;
     };
     let highest = top.saturating_add(1).min(rt::abi::PRIORITY_LEVELS - 1);
-    let usable = |&level: &u8| rt::sys::channel_create(level).is_ok();
+    // The kernel looks at the ceiling first: any other refusal (no memory for the channel) says
+    // that the level is allowed.
+    let usable = |&level: &u8| {
+        !matches!(
+            rt::sys::channel_create(level),
+            Err(rt::abi::Error::AccessDenied)
+        )
+    };
     if let Some(level) = (known.saturating_add(1)..=highest).rev().find(usable) {
         CEILING.store(level, Ordering::Relaxed);
         posix_sync::configure(level, crate::signals::deliver_deferred);

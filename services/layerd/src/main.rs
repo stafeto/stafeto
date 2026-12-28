@@ -1985,7 +1985,9 @@ impl Layerd {
         let posted = self.core.volume.take_posted_levels();
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
-        wants.data = self.data_sticky;
+        // An order the build posted before a program came to wait for it goes on at that program's
+        // level too.
+        wants.data = layerd::lent::data(self.data_sticky, self.build_lent);
         wants.changes = self.changes_sticky;
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.

@@ -119,6 +119,15 @@ pub fn protect_level(priority: i32, top: u8, ceiling: u8, inherited: bool) -> Re
 /// The mark of a level in `Block::protect` that no unlock takes back.
 pub const KEPT: u8 = 0x80;
 
+/// The highest level of `levels` that no unlock takes back (`KEPT`), 0 for none.
+pub fn kept(levels: u64) -> u8 {
+    if levels & u64::from_ne_bytes([KEPT; 8]) == 0 {
+        return 0;
+    }
+    let kept = levels.to_le_bytes().into_iter().filter(|b| b & KEPT != 0);
+    kept.map(|b| b & !KEPT).max().unwrap_or(0)
+}
+
 /// Puts `level` into a free place of the levels a thread holds for mutexes of
 /// PTHREAD_PRIO_PROTECT (a byte each, 0 for a free one); None when all eight
 /// are taken.
@@ -386,5 +395,7 @@ mod tests {
             held = release(held, 30);
         }
         assert_eq!(held.to_le_bytes(), [KEPT | 30, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(kept(hold(held, 33).unwrap()), 30);
+        assert_eq!(kept(hold(0, 33).unwrap()), 0);
     }
 }

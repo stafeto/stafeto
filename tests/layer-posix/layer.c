@@ -4191,6 +4191,58 @@ static int starved_first(void) {
     return 0;
 }
 
+/* A SCHED_FIFO 20 thread comes to wait for the build with a SCHED_FIFO 10 loop busy since before it:
+ * the build goes on at the level of the waiter. The loop ends with the wait, or by itself after LATE_LOOP_MS. */
+#define LATE_LOOP_MS 100000
+#define LATE_WAIT_MS 80000
+static volatile int late_done;
+#define LATE_CHECK(expr)                                                                         \
+    do {                                                                                        \
+        if (!(expr)) {                                                                          \
+            printf("layer-posix: check failed at line %d: %s (errno %d)\n", __LINE__, #expr, errno); \
+            late_done = 1;                                                                      \
+            return (void *)20;                                                                  \
+        }                                                                                       \
+    } while (0)
+
+static void *busy_until_done(void *unused) {
+    (void)unused;
+    struct sched_param level = {0};
+    level.sched_priority = 10;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &level) != 0) return (void *)1;
+    long end = mono_ms() + LATE_LOOP_MS;
+    while (!late_done && mono_ms() < end) {
+    }
+    return NULL;
+}
+
+static void *waits_late(void *unused) {
+    (void)unused;
+    struct sched_param level = {0};
+    level.sched_priority = 20;
+    LATE_CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &level) == 0);
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    struct stat s;
+    long began = mono_ms();
+    LATE_CHECK(stat("/etc", &s) == 0);
+    long took = mono_ms() - began;
+    late_done = 1;
+    printf("layer-posix: late waiter: the stat took %ld ms\n", took);
+    LATE_CHECK(took < LATE_WAIT_MS);
+    return NULL;
+}
+
+static int late_first(void) {
+    pthread_t busy, waiter;
+    void *bad = NULL, *failed = NULL;
+    /* The waiter first: it sleeps when the loop takes the CPU. */
+    if (pthread_create(&waiter, NULL, waits_late, NULL) != 0 ||
+        pthread_create(&busy, NULL, busy_until_done, NULL) != 0 || pthread_join(waiter, &failed) != 0 ||
+        pthread_join(busy, &bad) != 0)
+        return 20;
+    return bad == NULL && failed == NULL ? 0 : 20;
+}
+
 static int building_first(void) {
     run_check("a handler inside a call before its first wait ends the call with EINTR", building_early);
     run_check("a program blocked on the build is interrupted by a signal as the rules say", building_interrupted);
@@ -4716,6 +4768,7 @@ static int launcher(void) {
      * root would wait for the build before its first instruction. */
     if (strcmp(LAYER_POSIX_MODE, "building") == 0) return building_first();
     if (strcmp(LAYER_POSIX_MODE, "starved") == 0) return starved_first();
+    if (strcmp(LAYER_POSIX_MODE, "late") == 0) return late_first();
     if (strcmp(LAYER_POSIX_MODE, "statstorm") == 0) return statstorm_first();
     if (strcmp(LAYER_POSIX_MODE, "restartloop") == 0) return restartloop_first();
     if (strcmp(LAYER_POSIX_MODE, "diechain") == 0) return diechain_first();

@@ -303,6 +303,10 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("building") if args.len() == 3 && args[1] == "starved" && args[2] == "break" => {
             starved_build(machine, true)
         }
+        Some("building") if args.len() == 2 && args[1] == "late" => late_waiter(machine, false),
+        Some("building") if args.len() == 3 && args[1] == "late" && args[2] == "break" => {
+            late_waiter(machine, true)
+        }
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
@@ -310,7 +314,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break]] | walking [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1405,6 +1409,56 @@ pub fn starved_build(machine: &qemu::Machine, brk: bool) -> Result<(), String> {
     )?;
     println!(
         "layer-posix building starved on {}: the build outlived a loop of 70 s in one instance ({seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// A SCHED_FIFO 20 program that comes to wait for the build of the index after a SCHED_FIFO 10 loop
+/// took the only CPU: the build goes on at the level of the waiter. With
+/// `break-layerd-ready-waiter-unlent` it waits for the end of the loop. An order posted before the
+/// waiter came and not sent yet is held by a host test (`break-layerd-build-data-unlent`).
+pub fn late_waiter(machine: &qemu::Machine, brk: bool) -> Result<(), String> {
+    const FAILED: &str = "took < LATE_WAIT_MS";
+    let layerd: &'static [&'static str] = if brk {
+        &["break-layerd-ready-waiter-unlent"]
+    } else {
+        &[]
+    };
+    let disk = building_disk()?;
+    let (output, seconds) = qemu::on_cpus(1, || {
+        boot_until(
+            machine,
+            Build {
+                probe: &["phase-late"],
+                layerd,
+                ..Build::default()
+            },
+            &disk,
+            Vec::new(),
+            BUILDING_LIMIT,
+            &[],
+            "init: layer-posix ended: ",
+        )
+    })?;
+    if brk {
+        if !output.lines.iter().any(|l| l.contains(FAILED)) {
+            return Err(
+                "layer-posix building late break: break-layerd-ready-waiter-unlent is not caught"
+                    .into(),
+            );
+        }
+        println!(
+            "layer-posix building late break: break-layerd-ready-waiter-unlent is caught (in {seconds} s)"
+        );
+        return Ok(());
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix building late on {}: the build went on at the level of who waits for it ({seconds} s): ok",
         machine.name
     );
     Ok(())
