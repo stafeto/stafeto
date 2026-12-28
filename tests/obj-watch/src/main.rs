@@ -23,6 +23,10 @@ const STEP_NS: u64 = 1_000_000_000;
 /// The level of the program: above the network service, so that a step comes on time when
 /// CPU 0 is full.
 const LEVEL: u8 = 59;
+/// The pause after each part of a report: the log holds 256 records and drains only while the
+/// program sleeps, and a full one takes 1.4 s of a port at 115200 baud; a part is under a third
+/// of it.
+const DRAIN_NS: u64 = 500_000_000;
 
 fn now_ns() -> u64 {
     time::ticks_to_ns(time::now())
@@ -87,11 +91,28 @@ fn main(_: u64) -> u64 {
             Step::Begin => begin(&console, &mut window),
             Step::Drop => rt::println!("obj-watch: window {window} dropped"),
             Step::Report => {
-                let _ = sys::debug_write(&console, b"smp-measure report");
+                report(&console, &sleeper);
                 rt::println!("obj-watch: window {window} end");
                 begin(&console, &mut window);
             }
         }
+    }
+}
+
+/// Stops the count and has the kernel print it: the report, then the holds in their four parts,
+/// with time for the log to drain after each.
+fn report(console: &Handle<Resource>, sleeper: &Sleeper) {
+    let _ = sys::debug_write(console, b"smp-measure stop");
+    let requests: [&[u8]; 5] = [
+        b"smp-measure report",
+        b"smp-measure holds 0",
+        b"smp-measure holds 1",
+        b"smp-measure holds 2",
+        b"smp-measure holds 3",
+    ];
+    for request in requests {
+        let _ = sys::debug_write(console, request);
+        sleeper.sleep(DRAIN_NS);
     }
 }
 

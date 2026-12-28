@@ -109,6 +109,9 @@ pub const CALL_MEM_COMMIT: u64 = 61;
 /// change a compare of every take of `OBJ` and with it the keys of the
 /// loops in tools/wcet/bounds.toml.
 pub const CALL_WATCHDOG: u64 = 29;
+/// reply_receive in the images `smp-measure` (`call_kind`).
+#[cfg(feature = "smp-measure")]
+pub const CALL_REPLY_RECEIVE: u64 = 43;
 /// The calls debug_attach and debug_control, whose numbers (45 and 46) the
 /// entries took for kinds of their own, and the cleanup of a debug session.
 /// They share the kind of the retired call 35: a stamp holds 64 kinds, and a
@@ -121,6 +124,10 @@ pub const KIND_DEBUG: u64 = 35;
 #[inline(always)]
 pub const fn call_kind(number: u16) -> u64 {
     match number {
+        // reply_receive has the number of the interrupts' kind (40): the
+        // images of the counters give it the free kind 43.
+        #[cfg(feature = "smp-measure")]
+        40 => CALL_REPLY_RECEIVE,
         41 => CALL_DMA_PIN,
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
@@ -228,22 +235,26 @@ fn release() {
     let counted;
     #[cfg(feature = "measure")]
     {
-        let held = crate::arch::timer::now_unordered().wrapping_sub(SINCE.load(Relaxed));
+        let held = end_of_hold().wrapping_sub(SINCE.load(Relaxed));
         let named = &crate::local::local().measure.named;
         let kind = (named.load(Relaxed) as usize).min(KINDS - 1);
-        if held > BY_KIND[kind].load(Relaxed) {
+        #[cfg(feature = "smp-measure")]
+        let counts = crate::smpm::counting();
+        #[cfg(not(feature = "smp-measure"))]
+        let counts = true;
+        if counts && held > BY_KIND[kind].load(Relaxed) {
             BY_KIND[kind].store(held, Relaxed);
         }
         #[cfg(feature = "smp-measure")]
         {
-            counted = (kind, held);
+            counted = (kind, held, counts);
         }
         named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
     #[cfg(feature = "smp-measure")]
-    crate::smpm::held(counted.0, counted.1);
+    crate::smpm::held(counted.0, counted.1, counted.2);
     #[cfg(feature = "break-detail-obj-inside")]
     if early {
         send_owed();
@@ -694,4 +705,26 @@ impl<T> Drop for Loan<'_, T> {
         #[cfg(obj_checks)]
         self.from.lent.store(false, Relaxed);
     }
+}
+
+/// The counter at the end of a hold. The images of the counters read it after
+/// the loads of the section (`smpm::end_of_hold`), so that a hold that missed
+/// in the caches does not read short.
+#[cfg(feature = "measure")]
+#[inline(always)]
+fn end_of_hold() -> u64 {
+    #[cfg(feature = "smp-measure")]
+    return crate::smpm::end_of_hold();
+    #[cfg(not(feature = "smp-measure"))]
+    crate::arch::timer::now_unordered()
+}
+
+/// Starts the hold of the section of this CPU again (`smpm::quiet`): the
+/// section that printed the counters counts for next to nothing.
+#[cfg(feature = "smp-measure")]
+pub fn restart_hold() {
+    // SINCE is the holder's: a CPU outside a section would cut the hold of
+    // another.
+    assert!(held(), "the counters are quieted outside OBJ");
+    SINCE.store(crate::arch::timer::now_unordered(), Relaxed);
 }

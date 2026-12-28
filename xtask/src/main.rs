@@ -192,6 +192,7 @@ mod nginx_bench;
 mod nginx_cache;
 mod nginx_probe;
 mod notices;
+mod obj_holds;
 mod obj_sites;
 mod openposix;
 mod ostest;
@@ -2499,6 +2500,8 @@ enum Variant {
     /// The counters with the poll off, the partner of `SmpMeasure` on
     /// Apple silicon.
     SmpMeasureNoPoll,
+    /// The counters with holds of `OBJ` planted in two places (`obj-holds`).
+    ObjHoldPlant,
     /// The poll with a window of 1 ms, and with one deliberate break each:
     /// the bell written apart from the look at POLLING, no drain after a
     /// bell, no look at ISR_EL1 in the window (`smp_idle_bell`).
@@ -2898,7 +2901,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 242] = [
+    const ALL: [Variant; 243] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2955,6 +2958,7 @@ impl Variant {
         Variant::IdlePoll,
         Variant::NoIdlePoll,
         Variant::SmpMeasureNoPoll,
+        Variant::ObjHoldPlant,
         Variant::IdleProbe,
         Variant::IdleNoBell,
         Variant::IdleNoDrain,
@@ -3205,6 +3209,7 @@ impl Variant {
             Variant::IdlePoll => Some("idle-poll"),
             Variant::NoIdlePoll => Some("no-idle-poll"),
             Variant::SmpMeasureNoPoll => Some("smp-measure,no-idle-poll"),
+            Variant::ObjHoldPlant => Some("obj-hold-plant"),
             Variant::IdleProbe => Some("idle-probe"),
             Variant::IdleNoBell => Some("break-idle-bell"),
             Variant::IdleNoDrain => Some("break-idle-drain"),
@@ -3449,6 +3454,7 @@ impl Variant {
             Variant::IdlePoll => "stafeto-idle-poll",
             Variant::NoIdlePoll => "stafeto-no-idle-poll",
             Variant::SmpMeasureNoPoll => "stafeto-smp-measure-no-poll",
+            Variant::ObjHoldPlant => "stafeto-obj-hold-plant",
             Variant::IdleProbe => "stafeto-idle-probe",
             Variant::IdleNoBell => "stafeto-idle-no-bell",
             Variant::IdleNoDrain => "stafeto-idle-no-drain",
@@ -4491,6 +4497,7 @@ fn main() {
         Some("smp-hvf") => smp_hvf(),
         Some("smp-check") => smp_check::command(&args[1..]),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
+        Some("obj-holds") => obj_holds::run(),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
         Some("ci") => {
@@ -18836,7 +18843,9 @@ fn obj_kind_name(kind: usize) -> String {
         "interrupt",
         "cleanup",
         "fault",
-        "other",
+        // reply_receive in the images of smp-measure; a test's section in the
+        // kernel tests.
+        "ReplyReceive",
         "park",
         "asid",
         "clean thread",

@@ -34,6 +34,98 @@ pub(super) struct Window {
     lost: bool,
     /// For each kind of section: takes, ticks held, ticks waited for.
     pub kinds: BTreeMap<u64, [u64; 3]>,
+    /// The holds of each kind.
+    pub holds: BTreeMap<u64, Hold>,
+    /// For each CPU: the most ticks held and the most long holds in a window of 1 ms, then of
+    /// 10 ms.
+    pub busiest: BTreeMap<usize, [u64; 4]>,
+    /// The holds of no name by the kind before them: their number and the longest.
+    pub unnamed: BTreeMap<String, [u64; 2]>,
+    /// The parts of the holds that came whole, one bit each.
+    parts: u8,
+    /// The lines of the part being read.
+    part_lines: u32,
+}
+
+/// The holds of one kind in one window, or in several.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct Hold {
+    pub longest: u64,
+    /// The CPU and the thread of the longest.
+    pub place: (u64, u64),
+    /// Holds by the power of two of their ticks.
+    pub buckets: BTreeMap<u32, u64>,
+}
+
+/// The number that follows `after` in `line`.
+fn number(line: &str, after: &str) -> Option<u64> {
+    line.split_once(after)?
+        .1
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+impl Window {
+    /// Reads a line of the report of the holds; `rest` follows `smp-measure holds `.
+    fn read_holds(&mut self, rest: &str) {
+        if let Some(part) = rest.strip_prefix("part ") {
+            let lines = std::mem::take(&mut self.part_lines);
+            if let Some(n) = number(part, "")
+                && n < 4
+                && number(part, "end: ") == Some(u64::from(lines))
+            {
+                self.parts |= 1 << n;
+            }
+            return;
+        }
+        self.part_lines += 1;
+        if let Some(cpu) = rest.strip_prefix("cpu ") {
+            let (short, long) = cpu.split_once("; 10 ms ").unwrap_or((cpu, ""));
+            if let Some(at) = number(cpu, "") {
+                self.busiest.insert(
+                    at as usize,
+                    [
+                        number(short, "1 ms held most ").unwrap_or(0),
+                        number(short, "long holds most ").unwrap_or(0),
+                        number(long, "held most ").unwrap_or(0),
+                        number(long, "long holds most ").unwrap_or(0),
+                    ],
+                );
+            }
+        } else if let Some(kind) = rest.strip_prefix("kind ") {
+            let Some(at) = number(kind, "") else { return };
+            let buckets = kind.split_once(", buckets").map_or("", |(_, b)| b);
+            self.holds.insert(
+                at,
+                Hold {
+                    longest: number(kind, "longest ").unwrap_or(0),
+                    place: (
+                        number(kind, " cpu ").unwrap_or(0),
+                        number(kind, " thread ").unwrap_or(0),
+                    ),
+                    buckets: buckets
+                        .split_whitespace()
+                        .filter_map(|b| {
+                            let (n, count) = b.split_once(':')?;
+                            Some((n.parse().ok()?, count.parse().ok()?))
+                        })
+                        .collect(),
+                },
+            );
+        } else if let Some(after) = rest.strip_prefix("unnamed after ")
+            && let Some((name, numbers)) = after.split_once(": ")
+        {
+            self.unnamed.insert(
+                name.to_owned(),
+                [
+                    number(numbers, "count ").unwrap_or(0),
+                    number(numbers, "longest ").unwrap_or(0),
+                ],
+            );
+        }
+    }
 }
 
 /// The text of a line from the first `word` on, so that a prefix of the console stays out.
@@ -57,8 +149,10 @@ fn refusal(w: &Window) -> Option<&'static str> {
     // Every take is counted once by its CPU and once by its kind.
     let by_cpu: u64 = w.cpus.values().map(|c| c[1]).sum();
     let by_kind: u64 = w.kinds.values().map(|k| k[0]).sum();
-    (by_cpu.abs_diff(by_kind) * 100 > by_cpu.max(by_kind))
-        .then_some("the takes by CPU and by kind differ")
+    if by_cpu.abs_diff(by_kind) * 100 > by_cpu.max(by_kind) {
+        return Some("the takes by CPU and by kind differ");
+    }
+    (w.parts != 0b1111).then_some("the holds are not whole")
 }
 
 /// The windows of a server: those counted and those refused with the reason, by their number:
@@ -111,6 +205,11 @@ impl Windows {
                                     cpus: BTreeMap::new(),
                                     lost: false,
                                     kinds: BTreeMap::new(),
+                                    holds: BTreeMap::new(),
+                                    busiest: BTreeMap::new(),
+                                    unnamed: BTreeMap::new(),
+                                    parts: 0,
+                                    part_lines: 0,
                                 },
                             )
                         });
@@ -141,7 +240,9 @@ impl Windows {
                 let Some(said) = from(line, "smp-measure ") else {
                     continue;
                 };
-                if let Some(hz) = said
+                if let Some(rest) = said.strip_prefix("smp-measure holds ") {
+                    window.read_holds(rest);
+                } else if let Some(hz) = said
                     .strip_prefix("smp-measure counter ")
                     .and_then(|r| r.strip_suffix(" Hz"))
                 {
@@ -288,7 +389,93 @@ pub(super) fn report(windows: &Windows, rps: impl Fn(u32, &str) -> Option<f64>) 
             );
         }
     }
+    holds_tables(&mut o, windows);
     o
+}
+
+/// The holds over all the windows counted, whatever their load: the longest and the histogram of
+/// each kind, and the busiest windows of 1 ms and 10 ms of each CPU. Observed maxima.
+fn holds_tables(o: &mut String, windows: &Windows) {
+    let mut kinds: BTreeMap<u64, Hold> = BTreeMap::new();
+    let mut busiest: BTreeMap<usize, [u64; 4]> = BTreeMap::new();
+    let mut unnamed: BTreeMap<&str, [u64; 2]> = BTreeMap::new();
+    let mut hz = 0;
+    for w in windows.counted.values() {
+        hz = w.hz;
+        for (kind, hold) in &w.holds {
+            let to = kinds.entry(*kind).or_default();
+            if hold.longest >= to.longest {
+                (to.longest, to.place) = (hold.longest, hold.place);
+            }
+            for (bucket, count) in &hold.buckets {
+                *to.buckets.entry(*bucket).or_default() += count;
+            }
+        }
+        for (cpu, v) in &w.busiest {
+            let to = busiest.entry(*cpu).or_default();
+            for (to, from) in to.iter_mut().zip(v) {
+                *to = (*to).max(*from);
+            }
+        }
+        for (name, v) in &w.unnamed {
+            let to = unnamed.entry(name).or_default();
+            (to[0], to[1]) = (to[0] + v[0], to[1].max(v[1]));
+        }
+    }
+    if hz == 0 {
+        return;
+    }
+    let us = |ticks: u64| ticks as f64 / hz as f64 * 1e6;
+    let _ = writeln!(
+        o,
+        "\nHolds of OBJ in the windows counted: observed maxima, the ISB before the last read of the counter included. A bucket `from:count` counts holds from that many us up to twice as many.\n\n| kind | longest, us | on CPU, thread | holds by bucket |\n|---|---|---|---|"
+    );
+    let mut rows: Vec<_> = kinds.into_iter().collect();
+    rows.sort_by(|a, b| b.1.longest.cmp(&a.1.longest).then(a.0.cmp(&b.0)));
+    for (kind, hold) in rows {
+        let name = match kind {
+            0 => "unnamed".to_string(),
+            k => crate::obj_kind_name(k as usize),
+        };
+        let buckets: Vec<String> = hold
+            .buckets
+            .iter()
+            .map(|(&n, count)| {
+                let from = if n == 0 { 0 } else { 1u64 << n };
+                format!("{:.2}:{count}", us(from))
+            })
+            .collect();
+        let _ = writeln!(
+            o,
+            "| {name} | {:.2} | {}, {} | {} |",
+            us(hold.longest),
+            hold.place.0,
+            hold.place.1,
+            buckets.join(" ")
+        );
+    }
+    let _ = writeln!(
+        o,
+        "\n| CPU | most held in 1 ms, us | long holds in it | most held in 10 ms, us | long holds in it |\n|---|---|---|---|---|"
+    );
+    for (cpu, v) in busiest {
+        let _ = writeln!(
+            o,
+            "| {cpu} | {:.1} | {} | {:.1} | {} |",
+            us(v[0]),
+            v[1],
+            us(v[2]),
+            v[3]
+        );
+    }
+    for (name, v) in unnamed {
+        let _ = writeln!(
+            o,
+            "\nUnnamed sections after {name}: {}, longest {:.2} us.",
+            v[0],
+            us(v[1])
+        );
+    }
 }
 
 #[cfg(test)]
@@ -304,6 +491,14 @@ mod tests {
              smp-measure window 10000000 ticks\n\
              smp-measure kind 4: taken 200000 times, hold 1000000 ticks, wait 400000 ticks\n\
              smp-measure kind 40: taken 100000 times, hold 3000000 ticks, wait 0 ticks\n\
+             smp-measure holds counter 1000000 Hz, long from 8 us; a remark\n\
+             smp-measure holds cpu 0: 1 ms held most 700 ticks, long holds most 6; 10 ms held most 5000 ticks, long holds most 50\n\
+             smp-measure holds kind 4 Send: count 200000, longest 900 ticks at 5 cpu 1 thread 3, by kind 900, buckets 2:199999 9:1\n\
+             smp-measure holds unnamed after ReplyReceive: count 7, longest 40 ticks\n\
+             smp-measure holds part 0 end: 4 lines\n\
+             smp-measure holds part 1 end: 0 lines\n\
+             smp-measure holds part 2 end: 0 lines\n\
+             smp-measure holds part 3 end: 0 lines\n\
              obj-watch: window {number} end\n"
         )
     }
@@ -352,6 +547,15 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("| 0.333 | 30.00 | 75.0 % | 0.0 % |"), "{md}");
+        assert_eq!(w.holds[&4].longest, 900);
+        assert_eq!(w.holds[&4].place, (1, 3));
+        assert_eq!(w.busiest[&0], [700, 6, 5000, 50]);
+        assert_eq!(w.unnamed["ReplyReceive"], [7, 40]);
+        assert!(
+            md.contains("| Send | 900.00 | 1, 3 | 4.00:399998 512.00:2 |"),
+            "{md}"
+        );
+        assert!(md.contains("| 0 | 700.0 | 6 | 5000.0 | 50 |"), "{md}");
         // A run that did not come back gives its windows no answers.
         let md = report(&windows, |_, _| None);
         assert!(md.contains("No window inside a ceiling load."), "{md}");
@@ -377,8 +581,10 @@ mod tests {
             "smp-measure counter",
             "[kernel log: 1 record lost]\nsmp-measure counter",
         );
+        // A line of the holds that went missing shows in the count of its part.
+        let short = cut(6, "holds kind 4");
         let text = load(format!(
-            "{}{}{}{lost}{one}",
+            "{}{}{}{lost}{one}{short}",
             cut(1, "counter"),
             cut(2, "cpu 0:"),
             cut(3, "kind 40")
@@ -386,17 +592,18 @@ mod tests {
         let mut windows = Windows::default();
         windows.read_console(&text);
         assert!(windows.counted.is_empty(), "{windows:?}");
-        assert_eq!(windows.refused.len(), 5);
+        assert_eq!(windows.refused.len(), 6);
+        assert_eq!(windows.refused[&6], "the holds are not whole");
         assert_eq!(windows.refused[&5], "records of the kernel log were lost");
         assert_eq!(windows.refused[&1], "the report is not whole");
         assert_eq!(windows.refused[&2], "the line of CPU 0 is missing");
         assert_eq!(windows.refused[&3], "the takes by CPU and by kind differ");
         assert_eq!(windows.refused[&4], "records of the kernel log were lost");
         let md = report(&windows, |_, _| Some(1.0));
-        assert!(md.contains("Refused: 5; 2, records"), "{md}");
+        assert!(md.contains("Refused: 6; 2, records"), "{md}");
         // A later copy that holds the window whole counts it.
         windows.read_console(&load(window(3)));
         assert_eq!(windows.counted.len(), 1);
-        assert_eq!(windows.refused.len(), 4);
+        assert_eq!(windows.refused.len(), 5);
     }
 }

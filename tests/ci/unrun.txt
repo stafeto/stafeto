@@ -315,3 +315,6 @@ feature xtask/break-tail-open
 feature xtask/break-tail-short
 feature xtask/break-tail-switch
 feature xtask/break-tail-timer
+
+[unrun] the proof of the counters of the holds of OBJ, run when they or the sections they count change (stafeto#1761)
+command obj-holds

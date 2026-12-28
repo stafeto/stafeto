@@ -25,6 +25,8 @@ smp-only = []
 # After the tests, the storm of calls for an hour with the counters of the kernel `smp-measure`
 # (`aws image --smp-check --obj-soak`, stafeto#786).
 obj-soak = []
+# The probe of the counters of the holds of OBJ in place of the tests (`cargo xtask obj-holds`).
+obj-holds-probe = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }
