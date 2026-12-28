@@ -2879,10 +2879,11 @@ pub const TIMER_TELL_MS: u64 = 300;
 /// The waits for a copy that ended by the timer of the recheck, judged against the telling of the
 /// service. A run under -icount allows none (the virtual time does not stall: a timer ending is a
 /// lost wake). Without it an ending is allowed when the service told that same wait (the ticket)
-/// no earlier than the timer fired and no later than `TIMER_TELL_MS` after it, since the
-/// notification of a telling that came before the timer would have ended the wait; an ending with
-/// no telling in that time is a lost wake. The resend after the ending succeeded when the probe
-/// went on to its other checks.
+/// no earlier than the deadline of the timer and no later than `TIMER_TELL_MS` after the waiter took
+/// the expiry, since the notification of a telling before the deadline would have ended the wait.
+/// The waiter may run long after the deadline on a loaded host, and a telling between the two is
+/// late as well. An ending with no telling in that time is a lost wake. The resend after the ending
+/// succeeded when the probe went on to its other checks.
 pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
     let number = |text: &str, marker: &str| -> Option<u64> {
         text.split(marker)
@@ -2892,10 +2893,16 @@ pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
             .parse()
             .ok()
     };
-    let endings: Vec<(u64, u64)> = lines
+    let endings: Vec<(u64, u64, u64)> = lines
         .iter()
         .filter(|l| l.contains("layer-posix: a wait for a copy ended by the timer: "))
-        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .filter_map(|l| {
+            Some((
+                number(l, "ticket ")?,
+                number(l, "armed for ")?,
+                number(l, " at ")?,
+            ))
+        })
         .collect();
     let told: Vec<(u64, u64)> = lines
         .iter()
@@ -2911,13 +2918,13 @@ pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
             endings.len()
         ));
     }
-    for (ticket, fired) in &endings {
+    for (ticket, armed, fired) in &endings {
         let ok = told
             .iter()
-            .any(|(t, at)| t == ticket && *at + 1 >= *fired && *at <= *fired + TIMER_TELL_MS);
+            .any(|(t, at)| t == ticket && *at + 1 >= *armed && *at <= *fired + TIMER_TELL_MS);
         if !ok {
             return Err(format!(
-                "layer-posix copy: a wait for the copy {ticket} ended by the timer at {fired} ms and the service told it no later than {TIMER_TELL_MS} ms after (it told at {:?} ms): a lost wake",
+                "layer-posix copy: a wait for the copy {ticket} ended by a timer armed for {armed} ms, taken at {fired} ms, and the service told it at {:?} ms, outside the deadline to {TIMER_TELL_MS} ms after the receipt: a lost wake",
                 told.iter()
                     .filter(|(t, _)| t == ticket)
                     .map(|(_, at)| *at)
@@ -4046,7 +4053,7 @@ mod tests {
         ];
         if let Some((ticket, ms)) = ending {
             v.push(format!(
-                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms"
+                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms, armed for {ms} ms"
             ));
         }
         if let Some((ticket, ms)) = tell {
@@ -4069,6 +4076,23 @@ mod tests {
             timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_300))), false),
             Ok(())
         );
+    }
+
+    /// The waiter took the expiry 40 ms after the deadline: a telling between the two is late, one
+    /// before the deadline is lost.
+    #[test]
+    fn a_telling_after_the_deadline_is_late_even_when_the_waiter_runs_later() {
+        let lines = |tell| {
+            let mut v = timer_lines(None, Some((7, tell)));
+            v.push(
+                "layer-posix: a wait for a copy ended by the timer: ticket 7 at 5040 ms, armed for 5000 ms"
+                    .to_owned(),
+            );
+            v
+        };
+        assert_eq!(timer_endings(&lines(5_006), false), Ok(()));
+        let err = timer_endings(&lines(4_994), false).unwrap_err();
+        assert!(err.contains("lost wake"), "{err}");
     }
 
     #[test]

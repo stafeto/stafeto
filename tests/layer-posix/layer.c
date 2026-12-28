@@ -60,7 +60,8 @@ extern unsigned lp_recheck_waits(void);
 extern unsigned lp_recheck_armed(void);
 extern unsigned lp_walking_answers(void);
 extern unsigned lp_walk_wait_ends(int how);
-extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *ms);
+extern int lp_timer_end(unsigned index, unsigned long long *ticket, unsigned long long *armed,
+                        unsigned long long *fired);
 extern unsigned lp_retries(void);
 extern unsigned lp_stale_looks(void);
 extern int stafeto_probe_loader_start(unsigned mode);
@@ -2163,14 +2164,15 @@ static int signal_with_restart(void) {
 }
 
 /* The numbers of the copies go to a file of the layer for the second boot. */
-/* The copy waits of this process that ended by the timer, one line each (ticket and time), for the
- * host to find the telling of the service for the same wait. */
+/* The copy waits of this process that ended by the timer, one line each (ticket, the time the expiry
+ * was taken and the deadline), for the host to find the telling of the service for the same wait. */
 static void print_timer_endings(void) {
-    unsigned long long ticket, ms;
+    unsigned long long ticket, armed, fired;
     if (lp_told_late()) printf("layer-posix: held waits told late %u\n", lp_told_late());
     for (unsigned i = 0; i < 8; i++) {
-        if (!lp_timer_end(i, &ticket, &ms)) break;
-        printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
+        if (!lp_timer_end(i, &ticket, &armed, &fired)) break;
+        printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms, armed for %llu ms\n",
+               ticket, fired, armed);
     }
     fflush(stdout);
 }
@@ -2217,9 +2219,10 @@ static int copy_first(void) {
          * ticket (a stall of the host may delay the service's step past the 250 ms of the timer):
          * the lines give it the ticket and the time of each. */
         for (unsigned i = 0; i < timed && i < 8; i++) {
-            unsigned long long ticket, ms;
-            if (lp_timer_end(i, &ticket, &ms))
-                printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms\n", ticket, ms);
+            unsigned long long ticket, armed, fired;
+            if (lp_timer_end(i, &ticket, &armed, &fired))
+                printf("layer-posix: a wait for a copy ended by the timer: ticket %llu at %llu ms, armed for %llu ms\n",
+                       ticket, fired, armed);
         }
     }
     if (failures != 0) {
