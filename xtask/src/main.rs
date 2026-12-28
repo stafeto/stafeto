@@ -247,6 +247,7 @@ mod switch_response;
 mod switch_stamps;
 mod symbolize;
 mod untag;
+mod usb_input_probe;
 mod users;
 mod vi_dialog;
 mod vpn_boot_data;
@@ -265,7 +266,10 @@ mod window_so;
 mod wl_pair;
 mod workflows;
 
-pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, nvme_breaks};
+pub(crate) use host_breaks::{
+    DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, input_focus_breaks, nvme_breaks,
+    usb_breaks, xhci_breaks,
+};
 #[cfg(test)]
 use host_breaks::{
     DATAFS_DEEP_BREAKS, DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs,
@@ -4341,9 +4345,12 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
+  usb-breaks  the deliberate breaks of lib/usb fail its host tests
+  xhci-breaks  the deliberate breaks of lib/xhci fail its host tests
   data-image <path> [--size 2G] [--fill] the data volume of the image of EC2 made offline: a sparse file with the table and an empty file system, made by the code of the first boot of datafs
   datafs-breaks [FEATURE...] the deliberate breaks of lib/datafs fail its host tests (all, or the ones named)
   nvme-persist [breaks|lba4096|mdts1|steps|upgrade|key [nodisk|wrongdisk [breaks]|foreign|image [grown]]|blk-probe|shutdown|stop-handlers [breaks]] the package service on an NVMe disk under QEMU with edk2: the store probe, QEMU killed, the machine again on the same disk file; breaks: the service that writes one sector off must be caught; upgrade: a data volume made as the 0.5.1 image leaves it (no attribute on any entry, the key under /ssh) converted at the first mount of this tree, the modes root 0755, /ssh 0700, key 0600 and the key fingerprint the same on two boots; key: the host key service on the NVMe data volume, the same key fingerprint on two boots of one volume; key nodisk: no data controller, the shell comes up and the key is new on each boot; key foreign: the serial the record wants over a file shaped like a fresh volume of EC2 (the first and last 4 KiB zero, bytes between), datafs says where the first non-zero byte is, prints no byte of the disk and leaves it alone, the key is new on each boot; key image [grown]: the data image of the AMI (`data-image`) as the data disk, mounted on the first boot with no formatting, the key saved and restored (grown: the file 1 GiB longer, the backup of the table moves to the end first); key wrongdisk [blank]: a controller with another serial number is left alone and its file keeps its SHA-256 (breaks: the check of the identity always passes and the case must fail); blk-probe: the probe of the disk service over NVMe with a restart of the service; shutdown: init stops the system (SHUTDOWN) with the NVMe controller stopped and the machine off; stop-handlers [breaks]: the same with two POSIX programs and a file on /data, the stop handlers of the process service and datafs, and the file read back whole on the next boot
+  input-focus-breaks  the deliberate breaks of the input services' focus and of the compositor's side fail their host tests
   ena-breaks  the deliberate breaks of lib/pci, lib/ena and the places of init's table fail their host tests
   entropy-seed run the entropy service on QEMU with no driver, from the boot seed alone: keys at once, a key again after the service is crashed and restarted; the service that ignores the page must be caught
   random-breaks run the probe of getentropy in C with a loader that gives AT_RANDOM as zeros: the probe must fail
@@ -4495,8 +4502,11 @@ fn main() {
         Some("efi-ladder") => efi_ladder::run(&args[1..]),
         Some("safe-mode") => safe_mode::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
+        Some("input-focus-breaks") => input_focus_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
+        Some("usb-breaks") => usb_breaks(),
+        Some("xhci-breaks") => xhci_breaks(),
         Some("datafs-breaks") => datafs_breaks(&args[1..]),
         Some("cache-generation-breaks") => cache_generation_breaks(),
         Some("data-image") => data_image::run(&args[1..]),
@@ -5101,6 +5111,8 @@ fn main() {
         }
         Some("fstack-probe") => fstack_probe::command(&args[1..]),
         Some("fast-probe") => fast_probe::command(&args[1..]),
+        Some("usb-input-probe") => usb_input_probe::probe(),
+        Some("usb-input-breaks") => usb_input_probe::breaks(),
         Some("input-probe") => match args.get(1).map(String::as_str) {
             None => input_probe::probe(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {
@@ -5301,9 +5313,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
     ),
     ("vpn", &["vpn_userdata"]),
     ("debug", &["gdb_session"]),
+    ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `debug` and `usb`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5320,11 +5333,15 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "sd_card" => 1024,
         "vpn_userdata" => 17 << 10,
         "gdb_session" => 16 << 10,
+        // Above the 512 bytes of a configuration the host reads; a script of reports.
+        "usb_descriptors" => 1024,
+        "hid_reports" => 4096,
+        "usb_session" => 1024,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug` and `usb`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5338,13 +5355,16 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-gdb-page", "gdb_session"),
     ("break-sd-window", "sd_window"),
     ("break-sd-card-pointer", "sd_card"),
+    ("break-usb-endpoint-shared", "usb_descriptors"),
+    ("break-usb-short-report", "hid_reports"),
+    ("break-xhci-slot-reused-early", "usb_session"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `debug` and `usb` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -17133,6 +17153,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The input service on virtio-input: keys from the monitor reach
         // the focus, then its steps under -icount.
         job("input-probe", || input_probe::probe(&qemu::VIRT)),
+        // The input service on two qemu-xhci controllers: hot plug, hubs,
+        // the ends of the service, then its steps under -icount and the
+        // breaks of the probe.
+        job("usb-input-probe", usb_input_probe::probe),
+        job("usb-input-breaks", usb_input_probe::breaks),
         // The network service on virtio-net and QEMU's user network: the
         // address by DHCP and by file, 300 pings of the gateway, a restart,
         // then its steps under -icount. A boot named `net-` runs in the
@@ -17568,6 +17593,12 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "gdbproto",
         "--package",
+        "usb",
+        "--package",
+        "xhci",
+        "--package",
+        "usb-input",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -17711,6 +17742,8 @@ fn host_tests() -> Result<(), String> {
         "frame-load",
         "--package",
         "proto-input",
+        "--package",
+        "input-focus",
         "--package",
         "virtio-input",
         "--package",
@@ -21599,6 +21632,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "focus-probe",
     "virtio-input",
     "input-probe",
+    "usb-input",
+    "usb-input-probe",
     "netd",
     "net-probe",
     "pci-walk",
@@ -21713,6 +21748,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "comp-probe/quick",
     "focus-probe/quick",
     "virtio-input/steps",
+    "usb-input/crash",
+    "usb-input/steps",
     "input-probe/quick",
     "netd/probe",
     "netd/break-udp-close-drop",
@@ -21925,6 +21962,12 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "gdbproto",
         "--package",
+        "usb",
+        "--package",
+        "xhci",
+        "--package",
+        "usb-input",
+        "--package",
         "pbw",
         "--package",
         "abi",
@@ -22032,6 +22075,8 @@ fn ci_lints() -> Result<(), String> {
         "proto-comp",
         "--package",
         "proto-input",
+        "--package",
+        "input-focus",
         "--package",
         "proto-net",
         "--package",

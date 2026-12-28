@@ -240,6 +240,10 @@ table-rtbench-posix-vz = []
 # The probe of a device's stop (console-restart-vz): init watches the DMA
 # object of a driver that ended for 300 ms after the stop.
 dma-watch = []
+# The service is told a CAPLENGTH its controllers do not have (usb-input-probe).
+usb-wrong-caplength = []
+# A watch of 1.5 s, for usb-input-probe.
+dma-watch-long = ["dma-watch"]
 table-ramfs = []
 # The layer service in the tables of the shell image (EC2 and its QEMU twin). xtask builds the shell
 # images with it unless STAFETO_LAYERED_ROOT=0 (on since the measurement of the design report
@@ -349,6 +353,14 @@ table-gpu = []
 table-comp = []
 # The probe of focus and composition of two clients (xtask focus-probe).
 table-focus = []
+# The input service over USB and its probe (xtask usb-input-probe).
+table-usb-input = []
+# The same with the compositor and a client that holds a key.
+table-usb-compositor = []
+# Init stops neither controller of the input service before its memory goes.
+break-usb-no-stop = []
+# Init stops the first controller alone.
+break-usb-second-not-stopped = []
 # The probe of the window manager with a keyboard, a client of the first
 # revision and a native client (xtask focus-probe, its second image).
 table-focus-wm = []

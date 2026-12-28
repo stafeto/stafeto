@@ -4,11 +4,13 @@
 //! Writes the seed corpus of every target into `fuzz/seeds/<target>/`: the frames the probes of
 //! the network use (`rawframe`: ARP request and reply, SYN, ACK, FIN and RST segments), a UDP
 //! datagram, an ICMP echo, a DHCP discover, offer and ack, a frame of the segmentation offload,
-//! the files of `netd.conf` the host tests use. `cargo run --release --bin seeds` from `fuzz/`.
+//! the files of `netd.conf` the host tests use; the descriptors and boot reports of USB. `cargo run --release --bin seeds` from `fuzz/`.
 
 use rawframe::{ACK, FIN, RST, SYN, Segment, arp_reply, arp_request};
 #[path = "seeds_formats.rs"]
 mod formats;
+#[path = "seeds_usb.rs"]
+mod usb_seeds;
 use std::fs;
 use std::path::Path;
 
@@ -262,5 +264,6 @@ fn main() {
         put(root, "vpn_userdata", name, file);
     }
     println!("seeds written to {}", root.display());
+    usb_seeds::write(root, put);
     formats::write_all(root);
 }

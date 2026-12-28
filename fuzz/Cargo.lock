@@ -469,10 +469,12 @@ dependencies = [
  "sdhci",
  "smoltcp 0.14.0",
  "tpm-wire",
+ "usb",
  "virtio-net",
  "vpn-userdata",
  "wg",
  "wgd",
+ "xhci",
 ]
 
 [[package]]
@@ -859,6 +861,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "usb"
+version = "0.1.0"
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -948,6 +954,13 @@ dependencies = [
  "curve25519-dalek",
  "rand_core",
  "zeroize",
+]
+
+[[package]]
+name = "xhci"
+version = "0.1.0"
+dependencies = [
+ "usb",
 ]
 
 [[package]]

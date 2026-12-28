@@ -26,6 +26,9 @@ break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
 break-gdb-page = ["gdbproto/break-gdb-page"]
 break-sd-window = ["sd-window/break-sd-window"]
 break-sd-card-pointer = ["sdhci/break-trusted-pointer"]
+break-usb-endpoint-shared = ["usb/break-endpoint-shared"]
+break-usb-short-report = ["usb/break-short-report"]
+break-xhci-slot-reused-early = ["xhci/break-slot-reused-early"]
 
 [dependencies]
 gpt = { path = "../lib/gpt" }
@@ -34,6 +37,8 @@ sdhci = { path = "../lib/sdhci" }
 vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 gdbproto = { path = "../lib/gdbproto" }
+usb = { path = "../lib/usb" }
+xhci = { path = "../lib/xhci", features = ["model"] }
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
 tpm-wire = { path = "../boot/tpm-wire" }
@@ -231,8 +236,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "usb_descriptors"
+path = "fuzz_targets/usb_descriptors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sd_card"
 path = "fuzz_targets/sd_card.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hid_reports"
+path = "fuzz_targets/hid_reports.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usb_session"
+path = "fuzz_targets/usb_session.rs"
 test = false
 doc = false
 bench = false

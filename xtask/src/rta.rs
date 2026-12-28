@@ -610,6 +610,9 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 // Diagnostic spinners run in separate control phases.
                 ("ramfs-probe", "ctl-ramfs" | "ctl-pipe") => continue,
                 ("blk" | "datadisk", "serve") => "nvme",
+                // The USB service takes the name `input`; the row of that name
+                // is the Virtio driver's.
+                ("input", "serve") => "usb-input",
                 (name, "serve") => name,
                 ("layerd", "work") => "layerd-hasher",
                 ("layerd", "copy") => "layerd-worker",

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "xhci"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The smallest part of an xHCI host that serves USB keyboards, mice and hubs, without the registers and the memory it works on"
+
+[lib]
+bench = false
+
+[features]
+# The controller, the hubs and the devices of the host tests and of the fuzz
+# target; it needs std.
+model = []
+# The deliberate breaks of the host tests (`cargo xtask xhci-breaks`).
+break-cycle-first = []
+break-trbs-unpublished = []
+break-abort-same-ring = []
+break-abort-answer-dropped = []
+break-aborted-slot-kept = []
+break-halt-ignored = []
+break-dead-endpoint-kept = []
+break-silent-hub-kept = []
+break-hubs-first = []
+break-ganged-unpowered = []
+break-doomed-hub-fails = []
+break-failures-for-ever = []
+break-reset-forgets-ports = []
+break-reset-change-kept = []
+break-window-unbounded = []
+break-residual-zero = []
+break-halt-unnoticed = []
+break-lowest-port-first = []
+break-wait-forever = []
+break-slot-reused-early = []
+break-tt-missing = []
+break-ehb-kept = []
+break-dead-left-running = []
+break-start-interrupt-kept = []
+break-lost-edge = []
+break-neighbour-waits = []
+
+[dependencies]
+usb = { path = "../usb" }

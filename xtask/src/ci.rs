@@ -189,9 +189,12 @@ const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-pro
 /// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
 /// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
 /// of the groups) stay there.
-const NIGHTLY_BREAKS: [&str; 5] = [
+const NIGHTLY_BREAKS: [&str; 8] = [
     "ena-breaks",
     "nvme-breaks",
+    "usb-breaks",
+    "xhci-breaks",
+    "input-focus-breaks",
     "uart-breaks",
     "layer-load breaks",
     "net-try restart breaks",
@@ -204,6 +207,7 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("interleave", &["interleave"]),
     ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
     ("fuzz formats", &["fuzz", "formats", "--seconds", "120"]),
+    ("fuzz usb", &["fuzz", "usb", "--seconds", "300"]),
     ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
@@ -257,6 +261,9 @@ pub fn deep(args: &[String]) -> Result<(), String> {
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
+            super::usb_breaks()?;
+            super::xhci_breaks()?;
+            super::input_focus_breaks()?;
             super::uart_breaks()?;
             super::crate_breaks::run(&[])
         }
@@ -699,6 +706,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pkg-slot breaks", 30),
     ("gpu-probe", 34),
     ("input-probe", 37),
+    ("usb-input-probe", 80),
+    ("usb-input-breaks", 150),
     ("posix-random", 54),
     ("posix-random-steps", 55),
     ("posix-random-net", 32),
@@ -2345,6 +2354,19 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         "nvme-breaks",
         &[],
         super::nvme_breaks,
+    ));
+    steps.push(step("nightly-breaks", "usb-breaks", &[], super::usb_breaks));
+    steps.push(step(
+        "nightly-breaks",
+        "xhci-breaks",
+        &[],
+        super::xhci_breaks,
+    ));
+    steps.push(step(
+        "nightly-breaks",
+        "input-focus-breaks",
+        &[],
+        super::input_focus_breaks,
     ));
     for part in 0..NIGHTLY_DATAFS_PARTS {
         let group = format!("nightly-datafs-{}", part + 1);

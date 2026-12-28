@@ -1944,6 +1944,7 @@ pub mod pkg;
 pub mod ramfs;
 pub mod shutdown;
 pub mod test;
+pub mod usb;
 pub mod vz;
 pub mod watch_slow;
 pub mod wayland;
@@ -2050,6 +2051,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-probe-two") as usize
     + cfg!(feature = "table-net-two") as usize
     + cfg!(feature = "table-input") as usize
+    + cfg!(feature = "table-usb-input") as usize
+    + cfg!(feature = "table-usb-compositor") as usize
     + cfg!(feature = "table-posix-random") as usize
     + cfg!(feature = "table-posix-random-restart") as usize
     + cfg!(feature = "table-posix-random-rejoin") as usize
@@ -2212,6 +2215,8 @@ const _: () = assert!(
     feature = "table-net-probe-two",
     feature = "table-net-two",
     feature = "table-input",
+    feature = "table-usb-input",
+    feature = "table-usb-compositor",
     feature = "table-posix-random",
     feature = "table-posix-random-restart",
     feature = "table-posix-random-rejoin",
@@ -2536,6 +2541,10 @@ pub const TABLE: &[Record] = pkg::INIT_WAIT_TABLE;
 pub const TABLE: &[Record] = pkg::PKG_SLOT_TABLE;
 #[cfg(feature = "table-input")]
 pub const TABLE: &[Record] = input::TABLE;
+#[cfg(feature = "table-usb-input")]
+pub const TABLE: &[Record] = usb::TABLE;
+#[cfg(feature = "table-usb-compositor")]
+pub const TABLE: &[Record] = usb::COMPOSITOR_TABLE;
 #[cfg(feature = "table-posix-random")]
 pub const TABLE: &[Record] = ramfs::POSIX_RANDOM_TABLE;
 #[cfg(feature = "table-posix-random-restart")]
@@ -2654,6 +2663,8 @@ pub const ALL_TABLES: &[&[Record]] = &[
     desk::SIXTEEN_TABLE,
     desk::MANUAL_TABLE,
     input::TABLE,
+    usb::TABLE,
+    usb::COMPOSITOR_TABLE,
     entropy::TABLE,
     entropy::VZ_TABLE,
     console_lines::TABLE,

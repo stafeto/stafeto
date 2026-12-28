@@ -213,3 +213,19 @@ runs in the first attempt, which stopped at an overflow in the target's own page
 fresh run of 30 minutes after the fix).
 
 The nightly job runs `fuzz formats` (120 s each) and `fuzz breaks` (90 s each) after `fuzz dns`.
+
+## The bytes of a USB device (#1619)
+
+A USB device is trusted by nobody, and `lib/usb` reads what it answers. `cargo xtask fuzz usb [--seconds N]` runs the three targets; `cargo xtask fuzz breaks` holds one deliberate break for each.
+
+`usb_session` runs the host driver of `lib/xhci` on its model of a controller. The input plugs and unplugs keyboards, mice and hubs, changes every answer they give and injects faults of the controller; a keyboard on the first root port stays. It fails on a panic, on anything the model refuses (an address outside the object, a TRB handed over early, a context page given twice), on a slot that stays after its device left and on a neighbour that no longer types. Its break `break-xhci-slot-reused-early` gives the memory of a slot away when the controller would not disable it.
+
+| Target | What it feeds | Checked beside the absence of a panic | Break it finds |
+|---|---|---|---|
+| `usb_descriptors` | A byte of speed and device class, then any bytes, up to 1 KiB: `descriptor::{choose, device, max_packet0, request_length}`, `hub::{hub, PortStatus, HubStatus::read, changed_ports, hub_changed, Route::child}` | A second reader finds every chosen endpoint among the bytes, in an interface of the chosen class, with a packet, an interval and an address the host may poll | `break-usb-endpoint-shared` |
+| `hid_reports` | A keyboard or a mouse: a script of reports of any length, reads of a few changes, a new reader and the end of the device: `hid::Held` | A model of the keys: a press is handed out for a key that is up, a release for a key that is down, a reader that takes everything agrees with the device, nothing is down after the end | `break-usb-short-report` |
+| `usb_session` | A byte of the context size, then up to 24 steps of the model's world: a device or hub plugged with changed answers, unplugged, a report, a failed transfer, a fault of the controller, time; up to 1 KiB | The model records no violation; after everything else left, the neighbour types and no other slot stays | `break-xhci-slot-reused-early` |
+
+The seeds (`seeds/usb_descriptors`, `seeds/hid_reports`, `seeds/usb_session`) come from `seeds_usb.rs`: a keyboard, a mouse, a combined device, a hub and short scripts of reports, written from USB 2.0, chapters 9 and 11, and HID 1.11, appendix B.
+
+First run, 27 December 2026, both targets side by side for 570 seconds each on an Apple M-series Mac: `usb_descriptors` 242 933 987 runs (425 453 exec/s, 358 edges, 664 MiB), `hid_reports` 1 817 669 runs (3 183 exec/s, 709 edges, 772 MiB), no crash, timeout or out-of-memory.

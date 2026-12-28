@@ -1833,9 +1833,12 @@ impl init::device::Regs for Hw {
 /// Where the worker maps a DMA object it watches (`watch`).
 #[cfg(feature = "dma-watch")]
 const WATCH_WINDOW: usize = 0x62_0000_0000;
-/// How long `watch` watches.
-#[cfg(feature = "dma-watch")]
+/// How long `watch` watches. The longer watch is for a probe whose input
+/// reaches the device through the emulator's monitor, at no exact time.
+#[cfg(all(feature = "dma-watch", not(feature = "dma-watch-long")))]
 const WATCH_NS: u64 = 300_000_000;
+#[cfg(feature = "dma-watch-long")]
+const WATCH_NS: u64 = 1_500_000_000;
 
 /// The probe of a stop (feature `dma-watch`, console-restart-vz): with the
 /// device stopped, the first DMA object of `gone` is read whole, then again
@@ -1860,6 +1863,8 @@ fn watch(record: &Record, gone: &Instance) {
         })
     };
     let before = sum();
+    // A probe that types at the device types after this line.
+    rt::println!("init: {} watches its DMA memory", record.name);
     let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(WATCH_NS);
     if let Ok(channel) = sys::channel_create(1)
         && let Ok(waiter) = rt::wait::Waiter::new(&channel, 0, 1)
@@ -1875,8 +1880,9 @@ fn watch(record: &Record, gone: &Instance) {
         "written"
     };
     rt::println!(
-        "init: {} DMA memory {what} for 300 ms after its stop",
-        record.name
+        "init: {} DMA memory {what} for {} ms after its stop",
+        record.name,
+        WATCH_NS / 1_000_000
     );
 }
 

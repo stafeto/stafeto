@@ -29,6 +29,8 @@ break-compositor-chunk-map = []
 break-compositor-map-on-step = []
 break-compositor-unmap-early = []
 break-compositor-status = []
+# A lost input service leaves its keys down (cargo xtask input-focus-breaks).
+break-lost-keeps-keys = []
 # Deliberate breakage (cargo xtask window-poll breaks): the free buffer of a window gets its bit but
 # its context gets no hint.
 break-wake-no-free = []

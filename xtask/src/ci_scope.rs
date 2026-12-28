@@ -178,9 +178,12 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/compositor/", GRAPHICS),
     ("services/virtio-gpu/", GRAPHICS),
     ("services/virtio-input/", GRAPHICS),
+    ("services/usb-input/", GRAPHICS),
+    ("tests/usb-input-probe/", GRAPHICS),
     ("proto/comp/", GRAPHICS),
     ("proto/gpu/", GRAPHICS),
     ("proto/input/", GRAPHICS),
+    ("lib/input-focus/", GRAPHICS),
     ("lib/comp-client/", GRAPHICS),
     ("lib/wfc/", GRAPHICS),
     ("lib/wfd/", GRAPHICS),
@@ -213,6 +216,9 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // kernel boots judge them, and the probes of the diff run in the smoke job.
     ("tests/", TOOLING),
     ("fuzz/", TOOLING),
+    // The USB library, in no image yet: its host tests and the lints judge it.
+    ("lib/usb/", TOOLING),
+    ("lib/xhci/", TOOLING),
     // The other services: a service with no row runs everything until it gets one (a host test).
     ("services/clock/", SERVICE),
     ("services/entropy/", SERVICE),

@@ -874,6 +874,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "input-focus"
+version = "0.1.0"
+dependencies = [
+ "proto-input",
+]
+
+[[package]]
 name = "input-probe"
 version = "0.1.0"
 dependencies = [
@@ -2754,6 +2761,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "usb"
+version = "0.1.0"
+
+[[package]]
+name = "usb-input"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "input-focus",
+ "proto-init",
+ "proto-input",
+ "proto-wire",
+ "rt",
+ "usb",
+ "xhci",
+]
+
+[[package]]
+name = "usb-input-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-input",
+ "proto-wire",
+ "rt",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2827,6 +2863,7 @@ name = "virtio-input"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "input-focus",
  "proto-init",
  "proto-input",
  "proto-wire",
@@ -3047,6 +3084,13 @@ dependencies = [
  "curve25519-dalek",
  "rand_core",
  "zeroize",
+]
+
+[[package]]
+name = "xhci"
+version = "0.1.0"
+dependencies = [
+ "usb",
 ]
 
 [[package]]

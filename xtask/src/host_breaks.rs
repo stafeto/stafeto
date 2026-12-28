@@ -1,10 +1,64 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks` and
+//! The breaks that host tests catch: the tables of `ena-breaks`, `nvme-breaks`, `usb-breaks`,
+//! `xhci-breaks`, `input-focus-breaks` and
 //! `datafs-breaks`, and their runners.
 
 use super::*;
+
+/// The breaks of the shared focus of the input services and of the
+/// compositor's side of it (package, feature, test, words of its failure).
+pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
+    (
+        "input-focus",
+        "break-rel-unmerged",
+        "ring::tests::movements_that_follow_one_another_add_up",
+        "movements take one place an axis",
+    ),
+    (
+        "input-focus",
+        "break-rel-evicts",
+        "ring::tests::a_movement_never_takes_the_place_of_a_key",
+        "a movement pushed a key out",
+    ),
+    (
+        "input-focus",
+        "break-told-forgotten",
+        "focus::tests::a_full_ring_keeps_the_changes_of_a_source_for_later",
+        "the full ring took a change",
+    ),
+    (
+        "input-focus",
+        "break-reader-kept",
+        "focus::tests::a_new_holder_is_told_nothing_of_the_keys_already_down",
+        "a key from before the holder",
+    ),
+    (
+        "input-focus",
+        "break-new-source-muted",
+        "focus::tests::a_source_plugged_in_under_a_holder_tells_its_first_key",
+        "the first key of a new device",
+    ),
+    (
+        "input-focus",
+        "break-drained-early",
+        "focus::tests::a_source_pulled_out_over_a_full_ring_is_drained_after_a_read",
+        "the release is owed and the source was let go",
+    ),
+    (
+        "input-focus",
+        "break-loss-unsaid",
+        "focus::tests::a_loss_of_a_source_reaches_the_holder_once",
+        "the loss of the source went unsaid",
+    ),
+    (
+        "compositor",
+        "break-lost-keeps-keys",
+        "tests::the_keys_and_buttons_of_a_lost_service_are_released",
+        "the keys of the lost service",
+    ),
+];
 
 /// The kernel image of `variant` and the boot image of the normal build,
 /// each built once in a run of xtask, whatever number of checks takes
@@ -449,6 +503,43 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 72] = [
     ),
 ];
 
+/// The breaks of the input service over USB, run with those of the focus:
+/// (feature, test, words of its failure).
+pub(crate) const USB_INPUT_BREAKS: [(&str, &str, &str); 2] = [
+    (
+        "break-usb-gone-kept",
+        "tests::a_device_that_leaves_releases_what_it_held",
+        "the key of the keyboard that left stayed down",
+    ),
+    (
+        "break-usb-note-unlimited",
+        "tests::a_port_says_one_thing_once_a_minute",
+        "a port that stays over current filled the console",
+    ),
+];
+
+pub(crate) fn input_focus_breaks() -> Result<(), String> {
+    for package in ["input-focus", "compositor"] {
+        let mut ok = cargo();
+        ok.args(["test", "--package", package, "--lib"]);
+        run_cmd(&mut ok)?;
+    }
+    for (package, feature, test, words) in INPUT_FOCUS_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("input-focus-breaks: {feature} is caught by {test}");
+    }
+    let mut ok = cargo();
+    ok.args(["test", "--package", "usb-input", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in USB_INPUT_BREAKS {
+        let args = ["-p", "usb-input", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("input-focus-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
+
 pub(crate) fn ena_breaks() -> Result<(), String> {
     for package in [
         "pci",
@@ -528,6 +619,251 @@ pub(crate) const NVME_BREAKS: [(&str, &str, &str); 10] = [
         "assertion `left == right` failed",
     ),
 ];
+
+/// The deliberate breaks of the USB library (`cargo xtask usb-breaks`): each is a feature of
+/// `lib/usb` that does one wrong thing with the bytes of a device, and its host tests pass
+/// without it and fail with it.
+pub(crate) const USB_BREAKS: [HostBreak; 16] = [
+    (
+        "break-endpoint-reserved",
+        "tests::an_address_with_a_reserved_bit_is_refused",
+        "assertion `left == right` failed: address 0x91",
+    ),
+    (
+        "break-report-room",
+        "tests::a_packet_smaller_than_the_boot_report_is_refused",
+        "assertion `left == right` failed: a packet of 7 bytes",
+    ),
+    (
+        "break-low-speed-hub",
+        "tests::a_hub_at_low_speed_is_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-port-speed",
+        "tests::a_port_names_a_speed_its_hub_can_carry",
+        "assertion `left == right` failed: high speed behind a full-speed hub",
+    ),
+    (
+        "break-hub-change",
+        "tests::the_change_of_the_hub_itself_is_told",
+        "bit 0 of the bitmap",
+    ),
+    (
+        "break-new-reader",
+        "tests::a_new_reader_hears_nothing_of_the_keys_already_down",
+        "assertion `left == right` failed: a key held before the reader",
+    ),
+    (
+        "break-zero-length",
+        "tests::a_descriptor_of_length_zero_ends_in_an_error",
+        "called `Result::unwrap_err()` on an `Ok` value",
+    ),
+    (
+        "break-total-trusted",
+        "tests::a_total_length_above_the_answer_reads_the_answer_alone",
+        "out of range for slice of length",
+    ),
+    (
+        "break-rollover-releases",
+        "tests::a_roll_over_report_changes_nothing",
+        "assertion `left == right` failed: a roll over released keys",
+    ),
+    (
+        "break-short-report",
+        "tests::a_short_report_is_dropped",
+        "assertion `left == right` failed: a short report was taken",
+    ),
+    (
+        "break-endpoint-shared",
+        "tests::two_endpoints_of_one_address_give_one_interface_at_most",
+        "assertion `left == right` failed: an address given twice",
+    ),
+    (
+        "break-endpoint-packet",
+        "tests::a_packet_of_no_bytes_or_too_many_is_refused",
+        "assertion `left == right` failed: packet of 65 bytes",
+    ),
+    (
+        "break-endpoint-interval",
+        "tests::an_interval_out_of_range_is_refused",
+        "assertion `left == right` failed: interval 0",
+    ),
+    (
+        "break-hub-ports",
+        "tests::a_hub_descriptor_keeps_the_limits",
+        "assertion `left == right` failed: a hub of 255 ports",
+    ),
+    (
+        "break-route-depth",
+        "tests::a_chain_of_hubs_ends_at_five",
+        "assertion `left == right` failed: a sixth hub",
+    ),
+    (
+        "break-lost-unmarked",
+        "tests::a_change_nobody_took_is_marked_lost",
+        "assertion `left == right` failed: a press nobody saw",
+    ),
+];
+
+/// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
+/// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
+pub(crate) const XHCI_BREAKS: [HostBreak; 26] = [
+    (
+        "break-dead-left-running",
+        "tests::a_controller_that_never_starts_is_given_up_and_stopped",
+        "a controller that was given up still runs",
+    ),
+    (
+        "break-start-interrupt-kept",
+        "tests::an_interrupt_while_the_controller_starts_is_cleared",
+        "the pending bit stayed",
+    ),
+    (
+        "break-cycle-first",
+        "tests::every_trb_is_written_before_it_is_handed_over",
+        "a TRB was handed over before it was written",
+    ),
+    (
+        "break-trbs-unpublished",
+        "tests::every_trb_is_written_before_it_is_handed_over",
+        "a TRB was handed over without the barrier",
+    ),
+    (
+        "break-wait-forever",
+        "tests::a_command_that_never_ends_is_aborted",
+        "waits for ever",
+    ),
+    (
+        "break-slot-reused-early",
+        "tests::a_slot_that_cannot_be_disabled_keeps_its_memory",
+        "two slots share a context page",
+    ),
+    (
+        "break-tt-missing",
+        "tests::a_device_behind_two_hubs_has_its_route_and_translator",
+        "no device behind the translator",
+    ),
+    (
+        "break-ehb-kept",
+        "tests::the_busy_bit_is_cleared_so_that_interrupts_go_on",
+        "the busy bit was kept",
+    ),
+    (
+        "break-lost-edge",
+        "tests::a_lost_interrupt_is_found_by_the_heartbeat",
+        "a lost interrupt is never found",
+    ),
+    (
+        "break-neighbour-waits",
+        "tests::a_silent_device_costs_its_neighbour_nothing",
+        "the neighbour waits for the silent device",
+    ),
+    (
+        "break-abort-same-ring",
+        "tests::a_late_answer_is_not_taken_for_the_next_command",
+        "a late answer was taken for the next command",
+    ),
+    (
+        "break-abort-answer-dropped",
+        "tests::an_answer_that_comes_during_the_abort_is_used",
+        "the answer of the command was dropped",
+    ),
+    (
+        "break-aborted-slot-kept",
+        "tests::an_aborted_enable_slot_resets_the_controller",
+        "a slot of unknown number is left enabled",
+    ),
+    (
+        "break-halt-ignored",
+        "tests::an_endpoint_that_halts_before_the_stop_is_reset",
+        "the endpoint stayed halted",
+    ),
+    (
+        "break-dead-endpoint-kept",
+        "tests::a_control_endpoint_that_cannot_be_repaired_takes_its_device",
+        "a control endpoint that cannot be repaired is kept",
+    ),
+    (
+        "break-silent-hub-kept",
+        "tests::a_hub_that_answers_nothing_about_its_ports_is_taken_away",
+        "the silent hub is kept",
+    ),
+    (
+        "break-hubs-first",
+        "tests::a_hub_that_reports_without_end_takes_turns_with_the_ports",
+        "the keyboard waits for the hub",
+    ),
+    (
+        "break-ganged-unpowered",
+        "tests::a_ganged_hub_powers_its_ports",
+        "a gang of ports got no power",
+    ),
+    (
+        "break-doomed-hub-fails",
+        "tests::a_repair_that_fails_on_a_hub_that_is_going_starts_nothing",
+        "subtract with overflow",
+    ),
+    (
+        "break-failures-for-ever",
+        "tests::failures_far_apart_do_not_close_a_port",
+        "closed at episode",
+    ),
+    (
+        "break-reset-forgets-ports",
+        "tests::a_device_that_hangs_its_address_does_not_end_the_controller",
+        "one device ended the controller",
+    ),
+    (
+        "break-reset-change-kept",
+        "tests::a_port_that_loses_its_device_in_a_reset_sees_the_next_one",
+        "the port does not see the next keyboard",
+    ),
+    (
+        "break-window-unbounded",
+        "tests::registers_that_do_not_fit_the_window_are_refused",
+        "a register window that does not fit was taken",
+    ),
+    (
+        "break-residual-zero",
+        "tests::a_transfer_without_its_data_event_is_not_taken_as_whole",
+        "a transfer without its data event was taken as whole",
+    ),
+    (
+        "break-halt-unnoticed",
+        "tests::a_controller_that_halts_without_an_error_is_reset",
+        "a halted controller is left alone",
+    ),
+    (
+        "break-lowest-port-first",
+        "tests::the_ports_of_a_hub_are_looked_at_in_turn",
+        "the last port waits for the first",
+    ),
+];
+
+pub(crate) fn xhci_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "xhci", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in XHCI_BREAKS {
+        let args = ["-p", "xhci", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("xhci-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
+
+pub(crate) fn usb_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args(["test", "--package", "usb", "--lib"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in USB_BREAKS {
+        let args = ["-p", "usb", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("usb-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
 
 /// A break that a host test catches: the feature, the test that must fail and words of its
 /// failure (`caught::host_break`).
