@@ -1581,6 +1581,12 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     job.reply_len = bytes.len();
                 }
             }
+            // An error answered after the growth of the file for this request gives the old size back.
+            if job.kind == REQUEST
+                && let Some(fs) = volume.as_mut()
+            {
+                server.grow_end(fs, job.owner, i, &job.reply[..job.reply_len]);
+            }
             // The roots of the sessions this job made or ended, for the request thread's count.
             #[cfg(feature = "read-cost")]
             let cost_roots = readcost::now();

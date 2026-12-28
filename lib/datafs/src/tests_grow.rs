@@ -96,7 +96,10 @@ impl Queue {
             }
             Growth::Run => {
                 let job = &self.jobs[at];
-                Some(rig.server.handle(&mut rig.fs, job.who, 0, &job.request))
+                let reply = rig.server.handle(&mut rig.fs, job.who, 0, &job.request);
+                rig.server
+                    .grow_end(&mut rig.fs, job.who, id, reply.as_bytes());
+                Some(reply)
             }
         };
         let answer = reply.map(|reply| {
@@ -444,6 +447,92 @@ fn a_write_after_a_growth_that_lost_its_room_leaves_the_old_size() {
     assert_eq!(size(&mut rig, b"/d/f"), 3);
 }
 
+/// The growth is done and the device refuses the write it was for: the file has its old size and
+/// the bytes it had.
+#[test]
+fn a_write_the_device_refuses_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let to = 4 * u64::from(GROW_SLICE);
+    let steps = (to - 3).div_ceil(u64::from(GROW_SLICE));
+    let mut q = Queue::new();
+    // With SYNC the write reaches the device in its own job.
+    let s = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::SYNC, 0)
+        .unwrap();
+    q.add(1, OWNER, |w| p::pwrite(s, to, &[7u8; 900], w));
+    for _ in 0..steps {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_write_after(Some(0));
+    assert_eq!(q.run(&mut rig, false).answer, Some(Err(p::code(p::IO))));
+    assert_eq!(
+        size(&mut rig, b"/d/f"),
+        3,
+        "the refused write kept the growth"
+    );
+    let got = rig.call(OWNER, |w| p::pread(f, 8, 0, w)).unwrap();
+    assert_eq!(&got[4..], b"abc");
+}
+
+/// The worker answers some requests itself after their growth (a cell it cannot map): an answer
+/// that is an error gives the old size back.
+#[test]
+fn a_request_answered_with_an_error_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    let mut w = Writer::new();
+    p::truncate(f, 2 * u64::from(GROW_SLICE), &mut w).unwrap();
+    let step = |rig: &mut Rig| {
+        rig.server
+            .grow_step(&mut rig.fs, OWNER, w.as_bytes(), 1, false)
+    };
+    assert!(matches!(step(&mut rig), Growth::More));
+    assert!(matches!(step(&mut rig), Growth::More));
+    assert!(matches!(step(&mut rig), Growth::Run));
+    let code = p::code(p::IO).code().to_le_bytes();
+    rig.server.grow_end(&mut rig.fs, OWNER, 1, &code);
+    assert_eq!(size(&mut rig, b"/d/f"), 3);
+}
+
+/// A file closed with no commit has no file of littlefs any more, and the next file opened gets
+/// its slot: an open of the old name reaches the old file.
+#[test]
+fn an_open_after_a_discard_leaves_other_files_alone() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, MIB, w));
+    for _ in 0..3 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    rig.fs.device().fail_writes(true);
+    rig.server.grows_abort(&mut rig.fs);
+    rig.fs.device().fail_writes(false);
+    let h = open(&mut rig, OTHER, b"/d/h");
+    rig.write(OTHER, h, b"other").unwrap();
+    let again = rig
+        .open(OWNER, b"/d/f", p::READ | p::WRITE | p::TRUNCATE, 0)
+        .unwrap();
+    assert_eq!(
+        size(&mut rig, b"/d/h"),
+        5,
+        "the open truncated another file"
+    );
+    rig.write(OWNER, again, b"new").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, again, w));
+    let got = rig.call(OTHER, |w| p::pread(h, 8, 0, w)).unwrap();
+    assert_eq!(&got[4..], b"other");
+    // The description from before the loss goes on answering IO.
+    let read = rig.call(OWNER, |w| p::pread(f, 8, 0, w));
+    assert_eq!(read, Err(p::code(p::IO)));
+}
+
 /// A growth that cannot be cut back discards what was written before it and not synced: the
 /// close of each description says so (stafeto#1767).
 #[test]
@@ -462,7 +551,11 @@ fn a_growth_that_cannot_be_cut_back_tells_each_close_of_the_loss() {
     rig.fs.device().fail_writes(false);
     for (who, fd) in [(OWNER, f), (OTHER, f2)] {
         let closed = rig.call(who, |w| p::handle_call(p::Method::Close, fd, w));
-        assert_eq!(closed.map(|_| ()), Err(p::code(p::IO)), "{who}");
+        assert_eq!(
+            closed.map(|_| ()),
+            Err(p::code(p::IO)),
+            "{who}: the close told nothing of the loss"
+        );
     }
 }
 

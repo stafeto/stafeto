@@ -1133,10 +1133,15 @@ impl Server {
         closed
     }
 
+    /// The node of the open file at `path`. A broken node has no file of littlefs (its slot may be
+    /// another file's by now), so the name is that of the file on the volume, which opens anew.
     pub(super) fn node_at(&self, path: &[u8]) -> Option<usize> {
-        self.nodes
-            .iter()
-            .position(|n| n.used && !n.orphan && n.path.get() == path)
+        self.nodes.iter().position(|n| {
+            n.used
+                && !n.orphan
+                && (!n.broken || cfg!(feature = "break-datafs-broken-open"))
+                && n.path.get() == path
+        })
     }
 
     /// Whether a description holds `path` or something under it, except a file that the rename or
@@ -2092,7 +2097,7 @@ impl Server {
             return Err(p::code(p::IO));
         }
         // A file that grows has its old size until the growth ends.
-        if let Some(grow) = n.grow {
+        if let Some(grow) = n.grow.filter(|g| !g.done) {
             return Ok(u64::from(grow.from));
         }
         volume(fs.size(File(n.slot)))

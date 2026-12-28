@@ -842,6 +842,21 @@ pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
             "a_cut_of_the_power_after_a_walk_in_a_growth_leaves_the_old_size",
             "the walk committed the growth",
         ),
+        (
+            "break-grow-kept",
+            "a_write_the_device_refuses_after_its_growth_leaves_the_old_size",
+            "the refused write kept the growth",
+        ),
+        (
+            "break-grow-discard-silent",
+            "a_growth_that_cannot_be_cut_back_tells_each_close_of_the_loss",
+            "the close told nothing of the loss",
+        ),
+        (
+            "break-datafs-broken-open",
+            "an_open_after_a_discard_leaves_other_files_alone",
+            "the open truncated another file",
+        ),
     ] {
         crate::caught::host_break(
             &["-p", "datafs", "--features", feature, "--lib"],

@@ -15,7 +15,7 @@
 //! between, and nothing commits one: after a kill of the service or a cut of the power the file has
 //! its old size. A growth that cannot go
 //! on (no room left, the device failed, the session went, the service stops) cuts the file back to
-//! its old size.
+//! its old size, and so does an error of the request that runs after the last step (`grow_end`).
 
 use super::*;
 
@@ -33,6 +33,8 @@ pub(super) struct Grow {
     pub from: u32,
     /// The file held writes not yet synced when the growth began.
     pub dirty: bool,
+    /// The last step ran: the request the growth was for is next, and sees the size it has now.
+    pub done: bool,
 }
 
 /// What `Server::grow_step` leaves to the caller.
@@ -67,10 +69,7 @@ impl Server {
         if cfg!(feature = "break-grow-whole") {
             return Growth::Run;
         }
-        let going = self
-            .nodes
-            .iter()
-            .position(|n| n.used && n.grow.is_some_and(|g| g.job == job && g.owner == owner));
+        let going = self.grown_for(owner, job);
         let target = self.grow_target(fs, owner, request);
         let Some(t) = target.filter(|t| going.is_none_or(|ni| ni == t.ni)) else {
             if let Some(ni) = going {
@@ -95,19 +94,20 @@ impl Server {
                 return Growth::Run;
             }
         }
-        // The last step left nothing to grow, and the request runs now: the room for its own
-        // bytes is checked as for every step, since other files took blocks between them.
-        let grown = t.to <= size;
-        if grown && (going.is_none() || t.bytes == 0) {
-            self.nodes[t.ni].grow = None;
+        // The last step left nothing to grow, and the request runs now. Its answer ends the growth
+        // (`grow_end`): other files took blocks between the steps, and the device may refuse it.
+        if t.to <= size {
+            if let Some(grow) = &mut self.nodes[t.ni].grow {
+                grow.done = true;
+            }
             return Growth::Run;
         }
-        if stopping && !grown {
+        if stopping {
             self.grow_abort(fs, t.ni);
             return Growth::Refused(Status::Kernel(abi::Error::BadState));
         }
         // The room for the rest of the gap: other files took blocks between the steps.
-        let rest = t.to.saturating_sub(size);
+        let rest = t.to - size;
         let room = match self.room_bytes(fs, &t.caller) {
             Ok(room) => room,
             Err(status) => {
@@ -131,10 +131,6 @@ impl Server {
             }
             return Growth::Refused(p::code(p::NO_SPACE));
         }
-        if grown {
-            self.nodes[t.ni].grow = None;
-            return Growth::Run;
-        }
         let Ok(from) = u32::try_from(size) else {
             return Growth::Run;
         };
@@ -145,6 +141,7 @@ impl Server {
                 owner,
                 from,
                 dirty,
+                done: false,
             });
         }
         if let Err(status) = self.grow_slice(fs, t.ni, from, t.to) {
@@ -193,9 +190,37 @@ impl Server {
             // answers IO.
             let _ = fs.discard(File(self.nodes[ni].slot));
             self.nodes[ni].broken = true;
+            // What its windows show of the writes since the last sync is gone with them.
+            self.invalidate(ni);
             // The writes before the growth go with the file's uncommitted state.
-            self.nodes[ni].discarded = grow.dirty;
+            self.nodes[ni].discarded = grow.dirty && !cfg!(feature = "break-grow-discard-silent");
         }
+    }
+
+    /// The request of `job` was answered with `reply`: after an error the growth made for it is
+    /// given up, so that a request that failed leaves the old size.
+    pub fn grow_end<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        owner: u64,
+        job: usize,
+        reply: &[u8],
+    ) {
+        let Some(ni) = self.grown_for(owner, job) else {
+            return;
+        };
+        if reply.starts_with(&[0; 4]) || cfg!(feature = "break-grow-kept") {
+            self.nodes[ni].grow = None;
+        } else {
+            self.grow_abort(fs, ni);
+        }
+    }
+
+    /// The node that grows, or has grown, for `job` of the session `owner`.
+    fn grown_for(&self, owner: u64, job: usize) -> Option<usize> {
+        self.nodes
+            .iter()
+            .position(|n| n.used && n.grow.is_some_and(|g| g.job == job && g.owner == owner))
     }
 
     /// Every growth is given up (the service stops).
