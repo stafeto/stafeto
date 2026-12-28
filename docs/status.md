@@ -387,9 +387,9 @@ These figures describe that workload and give no general ranking. Both systems r
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2 and 0.10.0 [AT RELEASE: the image of 0.11.0] (a t4g.small, a second
+`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2, 0.10.0 and 0.11.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9, 0.10 and 0.11 [AT RELEASE: 0.11] are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9, 0.10 and 0.11 are published there the same way. A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9, 0.10 and 0.11 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9, 0.10 and 0.11 are published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6

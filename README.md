@@ -12,13 +12,13 @@ The system is soft real time with measured bounds: the longest stretch the kerne
 - [Status](https://stafeto.org/status/): what works, what does not work yet and what is planned.
 - [Releases](https://stafeto.org/releases/), [packages](https://stafeto.org/packages/) and the [blog](https://stafeto.org/blog/).
 
-The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.11 is `https://pkg.stafeto.org/0.11/aarch64/INDEX` [AT RELEASE: published]), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are at https://github.com/stafeto/stafeto.
+The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.11 is `https://pkg.stafeto.org/0.11/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are at https://github.com/stafeto/stafeto.
 
 ## Try it
 
 The steps with every detail are at https://stafeto.org/docs/get-started/.
 
-Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.11.0](https://releases.stafeto.org/v0.11.0/) [AT RELEASE: published]), unpack it and run:
+Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.11.0](https://releases.stafeto.org/v0.11.0/)), unpack it and run:
 
 ```sh
 ./run.sh              # QEMU with emulation, any host
