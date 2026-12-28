@@ -2152,9 +2152,14 @@ impl Fs {
         {
             return status(proto_fs::NO_SPACE);
         }
-        let Some(mapper) = self.mapper.as_ref().filter(|m| m.idle()) else {
+        let Some(mapper) = self.mapper.as_ref() else {
             return status(proto_fs::BUSY);
         };
+        if !mapper.idle() {
+            // The order under way holds up this client, so it goes on at the client's level.
+            mapper.raise(start.level as u8);
+            return status(proto_fs::BUSY);
+        }
         if self.mapping != Mapping::Idle {
             return status(proto_fs::BUSY);
         }

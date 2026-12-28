@@ -195,10 +195,16 @@ impl Disk {
         if self.dead.load(Acquire) {
             return Err(Status::Kernel(abi::Error::PeerClosed));
         }
-        let reply = match handle {
-            None => sys::send(&self.session, request)?,
-            Some(h) => sys::send_handles(&self.session, request, [h]).map_err(|r| r.error)?,
+        let sent = match handle {
+            None => sys::send(&self.session, request),
+            Some(h) => sys::send_handles(&self.session, request, [h]).map_err(|r| r.error),
         };
+        let reply = sent.inspect_err(|&error| {
+            if error == abi::Error::PeerClosed {
+                rt::println!("pkgd: the disk service ended");
+                self.lost(error);
+            }
+        })?;
         let mut buffer = [0; MESSAGE_MAX];
         match long::Reply::read(reply.bytes(&mut buffer))? {
             long::Reply::Ready(_) => Ok(Got::Ready),
@@ -243,10 +249,6 @@ impl Disk {
             Ok(false) => {
                 rt::println!("pkgd: the disk service did not answer in time");
                 Err(self.lost(abi::Error::WouldBlock))
-            }
-            Err(Status::Kernel(abi::Error::PeerClosed)) if !self.dead.load(Acquire) => {
-                rt::println!("pkgd: the disk service ended with a request");
-                Err(self.lost(abi::Error::PeerClosed))
             }
             Err(status) => Err(status),
         };

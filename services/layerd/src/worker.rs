@@ -407,8 +407,9 @@ pub fn start(start: Start<'_>) -> Result<Option<Handle<Channel>>, &'static str> 
     };
     rt::println!("layerd: the worker stands at level {base}");
     BASE.store(base, Release);
-    // The channel and the kick of the thread stand at its base.
-    let jobs = sys::channel_create(base).map_err(|_| "no channel for the thread")?;
+    // The channel and the kick of the thread stand at its base. A wait channel: an expiry of the
+    // timer of the pauses, which stands higher, lends the thread nothing for the work after it.
+    let jobs = sys::channel_create_wait(base).map_err(|_| "no channel for the thread")?;
     let kick = sys::handle_label(&jobs, Rights::NOTIFY, LABEL_KICK, base)
         .map_err(|_| "no kick for the thread")?;
     DONE.store(start.done.into_raw().0, Release);

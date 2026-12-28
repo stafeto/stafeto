@@ -364,10 +364,10 @@ struct Waiting {
 
 const WAITING_BYTES: usize = 16;
 
-/// The clock in nanoseconds.
 /// The highest level of a program: a request above it raises the worker for one unit of work.
 const PROGRAMS_TOP: u8 = levels::POSIX_CEILING - 1;
 
+/// The clock in nanoseconds.
 fn now_ns() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }

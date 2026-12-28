@@ -1260,8 +1260,8 @@ disk, the full scenario and `deaf`), `store-probe steps` and `store-crash`.
 
 **The wait for the disk.** The worker waits for the notification of the disk service at most 10 s for a
 request and asks again every 50 ms. When an ask made after the 10 s finds no answer
-(`pkgd: the disk service did not answer in time`), or an ask finds the service gone
-(`pkgd: the disk service ended with a request`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
+(`pkgd: the disk service did not answer in time`), or a call finds the service gone
+(`pkgd: the disk service ended`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
 group, and every later request that needs the disk is `IO` at once. The disk service that restarts is
 not followed: the machine is restarted (the reconnection the design note promised is not made; it is a task before the tool `pkg`). STATUS says `no store` (flag 8) once the disk is dead and when the start of the worker failed, and a change is `IO` at its gate; the service says READY in both cases. `cargo xtask store-probe deaf` builds the disk service to go
 deaf at the first write of a package's data and `pkgd` with a wait of 3 s: the installation is `IO`

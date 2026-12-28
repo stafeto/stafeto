@@ -4194,7 +4194,7 @@ static int starved_first(void) {
 /* A SCHED_FIFO 20 thread comes to wait for the build with a SCHED_FIFO 10 loop busy since before it:
  * the build goes on at the level of the waiter. The loop ends with the wait, or by itself after LATE_LOOP_MS. */
 #define LATE_LOOP_MS 100000
-#define LATE_WAIT_MS 80000
+#define LATE_WAIT_MS 40000
 static volatile int late_done;
 #define LATE_CHECK(expr)                                                                         \
     do {                                                                                        \

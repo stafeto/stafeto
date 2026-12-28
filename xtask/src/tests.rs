@@ -3111,3 +3111,38 @@ fn a_cargo_build_has_a_line_with_its_words_its_variables_and_its_seconds() {
     other.arg("build");
     assert_eq!(cargo_build_line(&other, took), None);
 }
+
+/// The names of the channels in `text`, a service's source, that have a timer at the ceiling of a
+/// row and are no wait channel: an expiry taken from one lifts the thread to the ceiling until its
+/// next `receive`, whatever it does before.
+fn lending_channels_with_a_timer_at_the_ceiling(text: &str) -> Vec<&str> {
+    let timers = text.lines().filter(|l| l.contains(".ceiling)"));
+    timers
+        .filter_map(|l| l.split_once("timer_create(&")?.1.split(',').next())
+        .filter(|name| !text.contains(&format!("let {name} = sys::channel_create_wait(")))
+        .collect()
+}
+
+#[test]
+fn a_timer_at_the_ceiling_stands_on_a_wait_channel() {
+    let mut seen = 0;
+    for path in [
+        "services/datafs/src/worker.rs",
+        "services/layerd/src/worker.rs",
+        "services/pkgd/src/worker.rs",
+    ] {
+        let text = std::fs::read_to_string(root().join(path)).unwrap();
+        assert_eq!(
+            lending_channels_with_a_timer_at_the_ceiling(&text),
+            [""; 0],
+            "{path}"
+        );
+        seen += text.matches("channel_create_wait(").count();
+    }
+    assert!(seen >= 4, "{seen}");
+    let lending = "let jobs = sys::channel_create(base)?;\nsys::timer_create(&jobs, ROW.ceiling)";
+    assert_eq!(
+        lending_channels_with_a_timer_at_the_ceiling(lending),
+        ["jobs"]
+    );
+}
