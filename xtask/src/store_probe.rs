@@ -121,6 +121,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("deaf") => deaf(),
         Some("no-store") => no_store(),
         Some("full-steps") => full(true),
+        Some("busy-break") => busy_break(),
         Some("doom") => match args.get(1).map(String::as_str) {
             None => doom(&qemu::VIRT),
             Some("--hvf") => {
@@ -1135,6 +1136,38 @@ fn status_numbers(lines: &[String], what: &str) -> Result<(u64, u64, u64), Strin
             .ok_or_else(|| format!("the line `{what}`: {line}"))
     };
     Ok((number(0)?, number(2)?, number(4)?))
+}
+
+/// A worker that yields for a mapping thread below it (`break-pkgd-busy-yields`,
+/// `break-ramfs-unmap-level`) leaves the replacement of a package by a real-time client undone.
+fn busy_break() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    let mut programs = PROGRAMS.to_vec();
+    for program in &mut programs {
+        match program.0 {
+            "pkgd" => program.3 = &["break-pkgd-busy-yields"],
+            "ramfs" => program.3 = &["break-ramfs-unmap-level"],
+            _ => {}
+        }
+    }
+    let programs: &'static [ImageProgram] = Box::leak(programs.into_boxed_slice());
+    let world = make_world(&hello_elf()?, false, "full")?;
+    let image = image_with("boot-store-busy.img", programs, world.files.clone(), None)?;
+    let file = Disk::new("busy");
+    write_disk(&file, None)?;
+    match run(&image, &file.0, false) {
+        Err(why) if why.contains("failed: hello 2.0") => {}
+        other => {
+            return Err(format!(
+                "store-probe busy-break: the replacement did not fail: {:?}",
+                other.map(|lines| lines.last().cloned())
+            ));
+        }
+    }
+    println!("store-probe busy-break: break-pkgd-busy-yields is caught");
+    Ok(())
 }
 
 /// The full scenario on a disk of zeros, then the machine again on the same disk.

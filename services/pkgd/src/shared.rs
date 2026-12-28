@@ -202,6 +202,8 @@ pub const fn buffer_at(place: usize) -> usize {
 }
 /// The level of the main thread, the one the notifications carry.
 pub const MAIN_LEVEL: u8 = levels::PKGD.level;
+/// The level the worker is lent now (`Pkgd::relend`), 0 for none.
+pub static LENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Where the worker maps the object of the table place `slot` (the settings
 /// layers have the places after the last package).

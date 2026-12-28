@@ -623,6 +623,7 @@ impl Pkgd {
             self.lend.remove(self.lent);
             self.lend.add(level);
             self.lent = level;
+            LENT.store(level.min(levels::PKGD_WORKER.ceiling), Release);
         }
         self.lend.apply(&self.worker);
     }

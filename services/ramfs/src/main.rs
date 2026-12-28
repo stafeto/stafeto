@@ -2096,6 +2096,13 @@ impl Fs {
             return match self.ram.storage.layer_begin_detach(start.layer) {
                 Ok(()) => {
                     self.ram.storage.layer_set_session(r.label());
+                    // The unmap waits for nobody at a level below the client that asks for it.
+                    if let Some(index) = self.ram.storage.layer_index(start.layer)
+                        && !cfg!(feature = "break-ramfs-unmap-level")
+                    {
+                        let asked = r.level().min(self.level - 1);
+                        self.layer_levels[index] = self.layer_levels[index].max(asked);
+                    }
                     layer_reply(r, LayerReply::Resolving)
                 }
                 Err(code) => status(code),
