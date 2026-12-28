@@ -1109,6 +1109,18 @@ fn stack(args: &[String]) -> Result<(), String> {
 
 pub use bound::note_run;
 
+/// `wcet keys` on a copy of the annotations: it fails where the command
+/// refuses a loop, and it leaves the tree as it was.
+pub fn check_keys() -> Result<(), String> {
+    let dir = crate::target_dir().join("wcet-keys");
+    let copy = dir.join("bounds.toml");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::copy(crate::root().join("tools/wcet/bounds.toml"), &copy)
+        .map_err(|e| format!("{}: {e}", copy.display()))?;
+    let args = ["--annotations".to_owned(), copy.display().to_string()];
+    bound::run(&args, true)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, rest @ ..] if cmd == "coverage" => coverage(rest),

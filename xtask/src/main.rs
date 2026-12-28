@@ -4553,7 +4553,7 @@ fn main() {
             } else {
                 Variant::Test
             };
-            qemu::machine(args.get(1)).and_then(|m| kernel_tests(m, variant).map(|_| ()))
+            qemu::machine(args.get(1)).and_then(|m| kernel_tests_of_every_cpu_count(m, variant))
         }
         Some("init-test") => {
             let icount = args.get(2).is_some_and(|a| a == "icount");
@@ -16542,7 +16542,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // and the others schedule and pass their quiescent points.
         job("kernel tests smp 4", || {
             qemu::on_cpus(SMP_CPUS, || {
-                kernel_tests(&qemu::VIRT_2G, Variant::Test).map(drop)
+                kernel_tests_of_every_cpu_count(&qemu::VIRT_2G, Variant::Test)
             })
         }),
         job("kernel tests EL2", || {
@@ -18804,7 +18804,28 @@ fn stack_overflow_report() -> Result<(), String> {
 /// of tests that passed. The boot report names `m`'s PSCI conduit, as
 /// the kernel took it from the device tree (on VIRT_EL2 SMC).
 fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
-    measured_tests(m, variant, &mut [0; 64], &mut DetailBaseline::default())
+    measured_tests(
+        m,
+        variant,
+        &mut [0; 64],
+        &mut DetailBaseline::default(),
+        false,
+    )
+}
+
+/// `kernel_tests` of a run that is to run every test its CPUs allow: on several
+/// CPUs a test skipped for the lack of CPUs fails it (`cargo xtask
+/// kernel-test`, and the job on four CPUs). The breaks take `kernel_tests`,
+/// since they run on two CPUs for one test.
+fn kernel_tests_of_every_cpu_count(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
+    measured_tests(
+        m,
+        variant,
+        &mut [0; 64],
+        &mut DetailBaseline::default(),
+        true,
+    )
+    .map(drop)
 }
 
 #[derive(Default)]
@@ -18855,8 +18876,14 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut base = [0; 64];
     let mut detail = [0; 64];
     let mut baseline = DetailBaseline::default();
-    measured_tests(m, Variant::TestIcountStamps, &mut base, &mut baseline)?;
-    let result = measured_tests(m, Variant::TestDetail, &mut detail, &mut baseline);
+    measured_tests(
+        m,
+        Variant::TestIcountStamps,
+        &mut base,
+        &mut baseline,
+        false,
+    )?;
+    let result = measured_tests(m, Variant::TestDetail, &mut detail, &mut baseline, false);
     if detail.iter().all(|&v| v == 0) {
         return result.map(drop);
     }
@@ -18893,6 +18920,7 @@ fn measured_tests(
     variant: Variant,
     holds: &mut [u64; 64],
     baseline: &mut DetailBaseline,
+    all_cpu_tests: bool,
 ) -> Result<usize, String> {
     let icount = matches!(
         variant,
@@ -18932,6 +18960,14 @@ fn measured_tests(
         wcet::note_run(&a.elf, &o.lines);
         lines.extend(o.lines);
         passed.extend(r.passed);
+    }
+    let skipped = qemu::skipped_for_cpus(&lines);
+    if all_cpu_tests && qemu::cpus() > 1 && !skipped.is_empty() {
+        return Err(format!(
+            "on {} CPUs tests were skipped for the lack of CPUs: {}",
+            qemu::cpus(),
+            skipped.join(", ")
+        ));
     }
     for name in ICOUNT_TESTS {
         if name == "ipc_round_trip_is_measured" {
@@ -22372,6 +22408,12 @@ fn ci_kernel_lints() -> Result<(), String> {
         "-D",
         "clippy::undocumented_unsafe_blocks",
     ]));
+    // The loops that `wcet bound` has a row for. A change of the kernel
+    // shows here when a row no longer matches its loop, before the batch
+    // that runs the analysis.
+    let started = std::time::Instant::now();
+    failed.step("wcet keys", wcet::check_keys());
+    println!("wcet keys: {} s", started.elapsed().as_secs());
     failed.finish()
 }
 

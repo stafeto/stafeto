@@ -38,7 +38,9 @@ beside the job `build`, and the job `ci` fails when one of them does.
 
 The two clippy steps are not in the shares: the job `lint` runs them on every
 run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need
-nothing from the job `build` and start with it.
+nothing from the job `build` and start with it. The kernel's step also runs
+`wcet keys` on a copy of `tools/wcet/bounds.toml`, so that a request, a draft
+included, shows a loop whose row no longer matches it.
 
 Every run of QEMU prints one line, `== qemu: wall 12.3 s cpu 8.1 s`, on the
 output of its job: the time from its start to its end and the CPU time of the

@@ -1513,9 +1513,20 @@ pub fn run(boot: &Boot) -> ! {
     finish()
 }
 
+/// What a test with nothing to run on this machine returns where another gives its
+/// verdict: `report` prints `TEST <name> skipped: <why>`, which counts no
+/// failure, and `cargo xtask kernel-test` on several CPUs fails a run that
+/// skips for the lack of CPUs.
+pub(crate) const NEEDS_TWO_CPUS: &str = "skipped: needs 2 CPUs";
+pub(crate) const NEEDS_FOUR_CPUS: &str = "skipped: needs 4 CPUs";
+pub(crate) const NEEDS_ONE_CPU: &str = "skipped: needs one CPU alone";
+pub(crate) const NEEDS_A_CPU_NUMBER: &str = "skipped: needs a CPU number with no CPU";
+pub(crate) const NEEDS_ITS: &str = "skipped: needs an ITS";
+
 fn report(name: &str, result: Result<(), &'static str>) {
     match result {
         Ok(()) => kprintln!("TEST {name} ok"),
+        Err(why) if why.starts_with("skipped: ") => kprintln!("TEST {name} {why}"),
         Err(why) => {
             FAILED.fetch_add(1, Ordering::Relaxed);
             kprintln!("TEST {name} FAIL {why}");
@@ -2571,7 +2582,7 @@ fn pending_interrupt_shows_while_masked(_: &Boot) -> Result<(), &'static str> {
 /// command run. Nothing to test where there is no ITS.
 fn its_wait_ends_at_a_pending_interrupt(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(NEEDS_ITS);
     }
     let pos = arch::its::send(&[kcore::its::Command::sync(arch::its::rdbase(0))]);
     timer::arm(0);
@@ -2607,7 +2618,7 @@ fn its_wait_ends_at_a_pending_interrupt(_: &Boot) -> Result<(), &'static str> {
 /// where there is no ITS.
 fn its_mapped_waits_for_the_count_run(_: &Boot) -> Result<(), &'static str> {
     if !arch::its::present() {
-        return Ok(());
+        return Err(NEEDS_ITS);
     }
     // Everything sent so far has run, so the count seen is the count sent.
     arch::its::ring();
@@ -2823,7 +2834,7 @@ fn free_retired(quota: &mut Account) -> Result<(), &'static str> {
 /// marked as running: the difference is what the loops over the CPUs cost.
 fn a_section_reclaims_one_address_space(_: &Boot) -> Result<(), &'static str> {
     if crate::smp::cpus() > 1 {
-        return Ok(());
+        return Err(NEEDS_ONE_CPU);
     }
     crate::qsbr::quiesce();
     let mut quota = Account::new(QUOTA);
@@ -4231,7 +4242,7 @@ fn check_waves(
 fn a_repeated_end_of_a_child_rings_no_cpu(_: &Boot) -> Result<(), &'static str> {
     let other = MAX_CPUS - 1;
     if crate::smp::cpus() > other {
-        return Ok(());
+        return Err(NEEDS_A_CPU_NUMBER);
     }
     cleanup::drain();
     let processes = process::in_use();

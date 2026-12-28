@@ -2147,6 +2147,8 @@ pub fn expect_powered_off(o: &Outcome) -> Result<(), String> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestReport {
+    /// The tests that said why they did not run, `TEST <name> skipped: <why>`.
+    pub skipped: Vec<(String, String)>,
     pub passed: Vec<String>,
     pub failed: Vec<(String, String)>,
     /// Failures the run counted itself (`failed=<n>`).
@@ -2155,10 +2157,11 @@ pub struct TestReport {
     pub total: Option<u32>,
 }
 
-/// Reads `TEST <name> ok`, `TEST <name> FAIL <why>` and
+/// Reads `TEST <name> ok`, `TEST <name> FAIL <why>`, `TEST <name> skipped: <why>` and
 /// `TESTS DONE [total=<n>] failed=<n>` lines.
 pub fn parse_report(lines: &[String]) -> TestReport {
     let mut r = TestReport {
+        skipped: Vec::new(),
         passed: Vec::new(),
         failed: Vec::new(),
         done: None,
@@ -2170,6 +2173,9 @@ pub fn parse_report(lines: &[String]) -> TestReport {
             let name = parts.next().unwrap_or_default().to_string();
             match parts.next() {
                 Some("ok") => r.passed.push(name),
+                Some("skipped:") => r
+                    .skipped
+                    .push((name, parts.next().unwrap_or_default().to_string())),
                 Some("FAIL") => r
                     .failed
                     .push((name, parts.next().unwrap_or_default().to_string())),
@@ -2386,22 +2392,33 @@ pub fn verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), Str
     }
 }
 
+/// The tests of the report that did not run for the lack of CPUs.
+pub fn skipped_for_cpus(lines: &[String]) -> Vec<String> {
+    parse_report(lines)
+        .skipped
+        .into_iter()
+        .filter(|(_, why)| why == "needs 2 CPUs" || why == "needs 4 CPUs")
+        .map(|(name, why)| format!("{name} ({why})"))
+        .collect()
+}
+
 /// As `verdict`, for a run that counts its tests: it prints
-/// `TESTS DONE total=<n> ...`, and each of the n passed once. A test line
+/// `TESTS DONE total=<n> ...`, and each of the n passed or said why it was skipped, once. A test line
 /// that went missing in the output fails the run.
 pub fn counted_verdict(o: &Outcome, r: &TestReport, exit: Option<u64>) -> Result<(), String> {
     verdict(o, r, exit)?;
     let total = r.total.ok_or("the run never said how many tests it has")?;
     let mut names = r.passed.clone();
+    names.extend(r.skipped.iter().map(|(name, _)| name.clone()));
+    let reported = names.len();
     names.sort();
     names.dedup();
-    if names.len() != r.passed.len() {
-        return Err(format!("a test passed twice: {:?}", r.passed));
+    if names.len() != reported {
+        return Err(format!("a test reported twice: {:?}", r.passed));
     }
-    if r.passed.len() != total as usize {
+    if reported != total as usize {
         return Err(format!(
-            "{} of {total} tests reported: {:?}",
-            r.passed.len(),
+            "{reported} of {total} tests reported: {:?}",
             r.passed
         ));
     }
@@ -3479,6 +3496,26 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
             [("b".to_string(), "memory is not 512 MiB".to_string())]
         );
         assert_eq!(r.done, Some(1));
+    }
+
+    #[test]
+    fn a_skipped_test_counts_and_says_why() {
+        let r = parse_report(&lines(&[
+            "TEST a ok",
+            "TEST b skipped: needs 2 CPUs",
+            "TEST c skipped: needs an ITS",
+            "TESTS DONE total=3 failed=0",
+        ]));
+        assert_eq!(r.passed, ["a"]);
+        assert_eq!(r.skipped.len(), 2);
+        assert_eq!(r.done, Some(0));
+        assert_eq!(
+            skipped_for_cpus(&lines(&[
+                "TEST b skipped: needs 2 CPUs",
+                "TEST c skipped: needs an ITS"
+            ])),
+            ["b (needs 2 CPUs)"]
+        );
     }
 
     #[test]
