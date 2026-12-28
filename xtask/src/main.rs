@@ -18944,7 +18944,7 @@ fn measured_tests(
     // tests of the calls, the second the EL0 tests (Variant::el0_half).
     // Each is judged by its own count; the lines and the passes join.
     let mut lines = Vec::new();
-    let mut passed = Vec::new();
+    let (mut passed, mut without_its) = (Vec::new(), Vec::new());
     for half in std::iter::once(variant).chain(variant.el0_half()) {
         let a = build(half)?;
         let mut cmd = qemu::command(m, &a.image, Some(&a.boot_image));
@@ -18969,11 +18969,11 @@ fn measured_tests(
         lines.extend(o.lines);
         passed.extend(r.passed);
         // The machine of the run under -icount has no ITS: the build is known by the test's line.
-        let without_its = r
+        let its = r
             .skipped
             .into_iter()
             .filter(|(_, why)| why == "needs an ITS");
-        passed.extend(without_its.map(|(name, _)| name));
+        without_its.extend(its.map(|(name, _)| name));
     }
     let skipped = qemu::skipped_for_cpus(&lines);
     if all_cpu_tests && qemu::cpus() > 1 && !skipped.is_empty() {
@@ -18983,11 +18983,18 @@ fn measured_tests(
             skipped.join(", ")
         ));
     }
+    if m.msi() && !without_its.is_empty() {
+        return Err(format!(
+            "{} has an ITS and tests were skipped for the lack of one: {}",
+            m.name,
+            without_its.join(", ")
+        ));
+    }
     for name in ICOUNT_TESTS {
         if name == "ipc_round_trip_is_measured" {
             continue;
         }
-        if passed.iter().any(|p| p == name) != icount {
+        if passed.iter().chain(&without_its).any(|p| p == name) != icount {
             return Err(format!(
                 "{name} must pass in the icount build and only there"
             ));

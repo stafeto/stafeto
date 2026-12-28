@@ -3157,9 +3157,13 @@ fn no_service_has_a_stack_without_a_guard() {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 seen += text.matches("GuardedStack::new()").count();
-                let open = text
-                    .lines()
-                    .find(|l| l.contains(" Stack::new()") || l.contains("rt::Stack::new()"));
+                let open = text.lines().find(|l| {
+                    l.contains(" Stack::new()")
+                        || l.contains("rt::Stack::new()")
+                        || (l.contains("use ") || l.contains("rt::")) && l.contains(" Stack as ")
+                        || l.contains("{Stack as ")
+                        || l.contains("rt::Stack as ")
+                });
                 assert_eq!(open, None, "{}", path.display());
             }
         }
