@@ -521,5 +521,9 @@
 90	data-posix walk-lend break
 90	data-posix stuck-lend
 60	data-posix stuck-lend break
+90	data-posix grow-lend
+90	data-posix grow-lend break
+90	data-posix crash-lend
+60	data-posix crash-lend break
 180	layer-posix building starved
 120	layer-posix building starved break

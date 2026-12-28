@@ -7,8 +7,8 @@
 //! instance, on a new connection, and the volume stays mounted. That holds only for the same disk:
 //! the new instance has to show the size, the name of the device and the partition table the volume
 //! was opened on, and nothing is written before it did. A request is sent again `REPEATS` times at
-//! most, and the request and its connections have `LIMIT_NS` in all; past that, and on another
-//! disk, the device is lost for good.
+//! most, and the request and its connections have `LIMIT_NS` in all; when a try made after that
+//! finds no new instance, and on another disk, the device is lost for good.
 
 /// The most times one request is sent again.
 pub const REPEATS: u32 = 2;
@@ -124,13 +124,17 @@ pub fn request<L: Link>(
         repeats += 1;
         let until = *until.get_or_insert_with(|| link.now_ns() + LIMIT_NS);
         loop {
-            if link.now_ns() >= until {
+            // A try that began in time and found the old instance is no proof: this thread may have
+            // been off the CPU since.
+            let began = link.now_ns();
+            if cfg!(feature = "break-follow-starved-lost") && began >= until {
                 return Err(End::Lost(Lost::Time));
             }
             match link.connect() {
                 Ok(new) if known.accepts(&new) => break,
                 Ok(_) => return Err(End::Lost(Lost::OtherDisk)),
                 Err(Connect::Refused) => return Err(End::Lost(Lost::Refused)),
+                Err(Connect::Gone) if began >= until => return Err(End::Lost(Lost::Time)),
                 Err(Connect::Gone) => link.pause(),
             }
         }

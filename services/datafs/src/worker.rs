@@ -413,6 +413,10 @@ pub struct Disk {
         feature = "probe-disk-crash-stop"
     ))]
     stop_crash: bool,
+    /// Set by a request that names `.disk-die`: the disk service crashes once this service waits
+    /// for the answer to a request of the disk.
+    #[cfg(feature = "probe-disk-crash-stop")]
+    waited_crash: AtomicBool,
     #[cfg(any(
         feature = "probe-disk-crash",
         feature = "probe-disk-crash-every",
@@ -494,6 +498,59 @@ enum Got {
     Armed,
 }
 
+/// The TAKE of one request, asked again until its answer is there (`proto_blk::answered`).
+struct Taking<'a> {
+    disk: &'a Disk,
+    request: &'a [u8],
+    /// Goes with the first ask.
+    notify: Option<Handle<Any>>,
+}
+
+impl proto_blk::Asked for Taking<'_> {
+    type Error = Status;
+
+    fn now_ns(&self) -> u64 {
+        now_ns()
+    }
+
+    fn ask(&mut self) -> Result<bool, Status> {
+        let got = self.disk.call(self.request, self.notify.take())?;
+        #[cfg(feature = "probe-disk-crash-stop")]
+        if self.disk.waited_crash.swap(false, AcqRel) {
+            self.disk.crash_disk_service(0, 0);
+            // The device of QEMU has often answered by now: that answer and its notice go, so that
+            // the timer alone ends the wait.
+            while sys::try_receive(&self.disk.own).is_ok() {}
+            return Ok(false);
+        }
+        match got {
+            Got::Ready => Ok(true),
+            Got::Armed => Ok(false),
+            Got::Wait(_) => Err(Status::BadSize),
+        }
+    }
+
+    fn sleep(&mut self, until: u64) -> Result<(), Status> {
+        sys::timer_set(&self.disk.timer, until)?;
+        loop {
+            match sys::receive(&self.disk.own)? {
+                Received::Notification {
+                    source: Source::Session,
+                    label,
+                    bits,
+                    ..
+                } if label == 1 && bits & 1 != 0 => return Ok(()),
+                // An expiry before the deadline is a stale one of an earlier wait.
+                Received::Notification {
+                    source: Source::Timer,
+                    ..
+                } if rt::time::reached(until) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Disk {
     fn call(&self, request: &[u8], handle: Option<Handle<Any>>) -> Result<Got, Status> {
         if self.dead.load(Acquire) {
@@ -552,42 +609,22 @@ impl Disk {
     fn finish_call(&self, key: u64) -> Result<(), Status> {
         let mut w = Writer::new();
         BlkKey { key }.write(Blk::Take, &mut w)?;
-        let mut notify =
+        let notify =
             Some(sys::handle_duplicate(&self.notify, Rights::NOTIFY | Rights::TRANSFER)?.erase());
-        let until = rt::time::ticks_to_ns(rt::time::now()) + DISK_WAIT_NS;
-        let done = (|| loop {
-            match self.call(w.as_bytes(), notify.take())? {
-                Got::Ready => return Ok(()),
-                Got::Armed => {}
-                Got::Wait(_) => return Err(Status::BadSize),
+        let mut take = Taking {
+            disk: self,
+            request: w.as_bytes(),
+            notify,
+        };
+        let done = match proto_blk::answered(&mut take, DISK_WAIT_NS, DISK_ASK_NS) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.dead.store(true, Release);
+                rt::println!("datafs: the disk service did not answer in time");
+                Err(Status::Kernel(abi::Error::WouldBlock))
             }
-            let ask = until.min(rt::time::ticks_to_ns(rt::time::now()) + DISK_ASK_NS);
-            sys::timer_set(&self.timer, ask)?;
-            loop {
-                match sys::receive(&self.own)? {
-                    Received::Notification {
-                        source: Source::Session,
-                        label,
-                        bits,
-                        ..
-                    } if label == 1 && bits & 1 != 0 => break,
-                    // An expiry before the deadline is a stale one of an earlier wait.
-                    Received::Notification {
-                        source: Source::Timer,
-                        ..
-                    } if rt::time::reached(until) => {
-                        self.dead.store(true, Release);
-                        rt::println!("datafs: the disk service did not answer in time");
-                        return Err(Status::Kernel(abi::Error::WouldBlock));
-                    }
-                    Received::Notification {
-                        source: Source::Timer,
-                        ..
-                    } if rt::time::reached(ask) => break,
-                    _ => {}
-                }
-            }
-        })();
+            Err(status) => Err(status),
+        };
         let _ = sys::timer_cancel(&self.timer);
         done
     }
@@ -987,7 +1024,12 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
     .map_err(|_| "no notification")?;
     // The kernel serves an expiry at the level of the timer: one at the worker's own level would
     // wait for a busy real-time thread also while the worker is lent a higher level.
-    let timer = sys::timer_create(&own, levels::DATAFS_WORKER.ceiling).map_err(|_| "no timer")?;
+    let at = if cfg!(feature = "break-datafs-disk-timer-low") {
+        level()
+    } else {
+        levels::DATAFS_WORKER.ceiling
+    };
+    let timer = sys::timer_create(&own, at).map_err(|_| "no timer")?;
     let _ = CELLS;
     let mut disk = Disk {
         session,
@@ -1009,6 +1051,8 @@ fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
             feature = "probe-disk-crash-stop"
         ))]
         stop_crash: false,
+        #[cfg(feature = "probe-disk-crash-stop")]
+        waited_crash: AtomicBool::new(false),
         #[cfg(any(
             feature = "probe-disk-crash",
             feature = "probe-disk-crash-every",
@@ -1532,6 +1576,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                             (began, ended),
                         );
                     }
+                    #[cfg(feature = "probe-disk-crash-stop")]
+                    if request.ends_with(b"/.disk-die") {
+                        fs.device().device.waited_crash.store(true, Release);
+                    }
                     // The probe of a change the service carried out and did not answer: the
                     // volume has the change, the program has no reply. A request that changes and
                     // ends in `/.data-die-after` (a create with CREATE alone is no change by the
@@ -1970,7 +2018,7 @@ fn publish_walk(server: &Server, fs: &Volume, wake: &Handle<Channel>) {
 
 /// A unit of work is made: a raise of the worker (`BOOST`) ends here.
 fn end_raise(wake: &Handle<Channel>) {
-    if BOOST.swap(false, AcqRel) {
+    if !cfg!(feature = "break-datafs-raise-kept") && BOOST.swap(false, AcqRel) {
         let _ = sys::notify(wake, 1);
     }
 }

@@ -44,13 +44,16 @@ probe-restart = []
 # or before every request of the disk (`xtask data-probe reconnect`, stafeto#1683).
 probe-disk-crash = []
 probe-disk-crash-every = []
-# The disk service is crashed at the first request of the disk after the stop notice.
+# The disk service is crashed at the first request of the disk after the stop notice; after an OPEN
+# of the name `.disk-die` it is crashed while this service waits for an answer of the disk
+# (`cargo xtask data-posix crash-lend`).
 probe-disk-crash-stop = []
 # The breaks of following a disk service that init started again (lib/datafs/src/follow.rs).
 break-follow-none = ["datafs/break-follow-none"]
 break-follow-no-repeat = ["datafs/break-follow-no-repeat"]
 break-follow-any-disk = ["datafs/break-follow-any-disk"]
 break-follow-unbounded = ["datafs/break-follow-unbounded"]
+break-follow-starved-lost = ["datafs/break-follow-starved-lost"]
 # Each step of the walk of the volume waits 15 ms more (`cargo xtask layer-posix walking`): the walk
 # of the probe's volume outlasts the build of the index of the layer service and the signal of the
 # probe lands in the middle of it.
@@ -130,6 +133,12 @@ break-datafs-walk-waiter-unlent = ["datafs/break-datafs-walk-waiter-unlent"]
 # `a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck`; `cargo xtask
 # data-posix stuck-lend break`).
 break-datafs-worker-unboosted = ["datafs/break-datafs-worker-unboosted"]
+# A step of a growth or of a walk does not end a raise of the worker, which goes on at its ceiling
+# until a job ends (`cargo xtask data-posix grow-lend break`).
+break-datafs-raise-kept = []
+# The timer of the waits for the disk stands at the worker's own level, so its expiry waits for a
+# busy real-time thread also while the worker is raised (`cargo xtask data-posix crash-lend break`).
+break-datafs-disk-timer-low = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

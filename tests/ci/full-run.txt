@@ -381,6 +381,10 @@ lane 0: data-posix walk-lend
 lane 0: data-posix walk-lend break
 lane 0: data-posix stuck-lend
 lane 0: data-posix stuck-lend break
+lane 0: data-posix grow-lend
+lane 0: data-posix grow-lend break
+lane 0: data-posix crash-lend
+lane 0: data-posix crash-lend break
 lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe

@@ -490,6 +490,14 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("stuck-lend") if args.len() == 2 && args[1] == "break" => {
             lend(&STUCK_LEND, true, machine)
         }
+        Some("grow-lend") if args.len() == 1 => lend(&GROW_LEND, false, machine),
+        Some("grow-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&GROW_LEND, true, machine)
+        }
+        Some("crash-lend") if args.len() == 1 => lend(&CRASH_LEND, false, machine),
+        Some("crash-lend") if args.len() == 2 && args[1] == "break" => {
+            lend(&CRASH_LEND, true, machine)
+        }
         Some("crash") => crash(&args[1..], machine),
         Some(other) => Err(format!(
             "data-posix [write|cap|full]: unknown argument {other}"
@@ -530,6 +538,27 @@ const STUCK_LEND: Lend = Lend {
     caught: "no disk call and no job completed in 20 s with a job waiting",
 };
 
+/// An ordinary program grows a file by a long gap while a SCHED_FIFO 10 thread is busy for 45 s: each
+/// raise of the worker lasts one step.
+const GROW_LEND: Lend = Lend {
+    role: "grow-lend",
+    image: "boot-data-posix-grow-lend.img",
+    features: &[],
+    brk: "break-datafs-raise-kept",
+    passed: "posix-data: grow-lend passed",
+    caught: "st.st_size == 0",
+};
+
+/// `STUCK_LEND` with the disk service crashed at the first read of the reader beside the busy thread.
+const CRASH_LEND: Lend = Lend {
+    role: "crash-lend",
+    image: "boot-data-posix-crash-lend.img",
+    features: &["probe-disk-crash-stop"],
+    brk: "break-datafs-disk-timer-low",
+    passed: "posix-data: crash-lend passed",
+    caught: "no disk call and no job completed in 20 s with a job waiting",
+};
+
 pub fn walk_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
     lend(&WALK_LEND, brk, machine)
 }
@@ -538,7 +567,15 @@ pub fn stuck_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
     lend(&STUCK_LEND, brk, machine)
 }
 
-/// `cargo xtask data-posix walk-lend | stuck-lend [break]`.
+pub fn grow_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&GROW_LEND, brk, machine)
+}
+
+pub fn crash_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
+    lend(&CRASH_LEND, brk, machine)
+}
+
+/// `cargo xtask data-posix walk-lend | stuck-lend | grow-lend | crash-lend [break]`.
 fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
     const STUCK_SAID: &str = "no disk call and no job completed in 20 s with a job waiting";
     crate::relibc()?;
@@ -555,6 +592,11 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
     let mut features = programs[at].3.to_vec();
     features.extend_from_slice(&breaks);
     programs[at].3 = Box::leak(features.into_boxed_slice());
+    let crashes = row.features.contains(&"probe-disk-crash-stop");
+    if crashes {
+        let disk = programs.iter_mut().find(|p| p.0 == "virtio-blk");
+        disk.expect("the image has the disk service").3 = &["crash"];
+    }
     let image = write_boot_image_files(
         row.image,
         &programs,
@@ -587,6 +629,9 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
         }
         println!("data-posix {} break: {} is caught", row.role, row.brk);
     } else {
+        if crashes && !said("datafs: probe: the disk service is crashed at read") {
+            return Err(format!("data-posix {}: no crash at a read", row.role));
+        }
         if !said(row.passed) || said(STUCK_SAID) {
             return Err(format!(
                 "data-posix {}: {:?}",

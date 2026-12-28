@@ -4042,7 +4042,10 @@ static int first(void) {
  * `walk-lend`: a SCHED_FIFO 20 program changes the volume while the service walks it after an
  * unclean end, beside a busy SCHED_FIFO 10 thread: the wait lends the walk the level of the waiter.
  * `stuck-lend`: an ordinary program reads a file while a SCHED_FIFO 10 thread is busy for longer
- * than the service's watch of its worker: the service raises the worker and does not end itself. */
+ * than the service's watch of its worker: the service raises the worker and does not end itself.
+ * `grow-lend`: an ordinary program grows a file by a long gap beside the busy thread, which each
+ * raise of the worker holds back for one step.
+ * `crash-lend`: `stuck-lend` with the disk service crashed at the first read beside the busy thread. */
 #define LEND_CHECK(expr)                                                                        \
     do {                                                                                       \
         if (!(expr)) {                                                                         \
@@ -4056,6 +4059,10 @@ static int first(void) {
 #define WALK_LEND_LIMIT_MS 25000
 #define STUCK_LEND_BUSY_MS 45000
 #define STUCK_LEND_BYTES (8UL * 1024UL * 1024UL)
+/* 1,280 steps of the service: with one step in each raise, every 5 s, the growth outlasts the busy
+ * thread; a raise that went on would end it in a second. */
+#define GROW_LEND_BYTES (20L * 1024L * 1024L)
+#define GROW_LEND_GAP_MS 500
 
 static long monotonic_ms(void) {
     struct timespec t;
@@ -4130,6 +4137,7 @@ static void *walk_lend_body(void *unused) {
     return NULL;
 }
 
+static int crash_role;
 static volatile int stuck_reads;
 static volatile int stuck_stop;
 
@@ -4161,6 +4169,7 @@ static void *stuck_lend_body(void *unused) {
     LEND_CHECK(wait_ok(child) == 0);
     LEND_CHECK(take_fifo(20) == 0);
     pthread_t reader;
+    if (crash_role) LEND_CHECK(open("/data/.disk-die", O_RDONLY) < 0);
     LEND_CHECK(small_thread(&reader, reads_ordinary, NULL) == 0);
     pause_ms(20);
     LEND_CHECK(take_fifo(10) == 0);
@@ -4171,7 +4180,40 @@ static void *stuck_lend_body(void *unused) {
     stuck_stop = 1;
     void *bad = NULL;
     LEND_CHECK(pthread_join(reader, &bad) == 0 && bad == NULL && stuck_reads > 0);
-    printf("posix-data: stuck-lend passed, %d reads\n", stuck_reads);
+    printf("posix-data: %s passed, %d reads\n", crash_role ? "crash-lend" : "stuck-lend", stuck_reads);
+    return NULL;
+}
+
+/* Grows the file by a gap, as an ordinary thread. */
+static void *grows_ordinary(void *fd) {
+    return ftruncate((int)(long)fd, GROW_LEND_BYTES) == 0 ? NULL : (void *)1;
+}
+
+static void *grow_lend_body(void *unused) {
+    (void)unused;
+    LEND_CHECK(raise_fsize());
+    int fd = open("/data/grown", O_RDWR | O_CREAT, 0644);
+    LEND_CHECK(fd >= 0 && take_fifo(20) == 0);
+    pthread_t grower;
+    LEND_CHECK(small_thread(&grower, grows_ordinary, (void *)(long)fd) == 0);
+    pause_ms(20);
+    LEND_CHECK(take_fifo(10) == 0);
+    long last = monotonic_ms(), end = last + STUCK_LEND_BUSY_MS, longest_gap = 0;
+    while (last < end) {
+        long now = monotonic_ms();
+        if (now - last > longest_gap) longest_gap = now - last;
+        last = now;
+    }
+    LEND_CHECK(take_fifo(20) == 0);
+    printf("posix-data: grow-lend: the busy thread was held back for %ld ms at most\n", longest_gap);
+    struct stat st;
+    /* The old size: the growth is still under way. */
+    LEND_CHECK(fstat(fd, &st) == 0 && st.st_size == 0);
+    LEND_CHECK(longest_gap < GROW_LEND_GAP_MS);
+    void *bad = NULL;
+    LEND_CHECK(pthread_join(grower, &bad) == 0 && bad == NULL);
+    LEND_CHECK(fstat(fd, &st) == 0 && st.st_size == GROW_LEND_BYTES && close(fd) == 0);
+    printf("posix-data: grow-lend passed\n");
     return NULL;
 }
 
@@ -4234,6 +4276,11 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "walk-verify") == 0) return walk_verify();
     if (argc > 1 && strcmp(argv[1], "walk-lend") == 0) return in_small_thread(walk_lend_body);
     if (argc > 1 && strcmp(argv[1], "stuck-lend") == 0) return in_small_thread(stuck_lend_body);
+    if (argc > 1 && strcmp(argv[1], "grow-lend") == 0) return in_small_thread(grow_lend_body);
+    if (argc > 1 && strcmp(argv[1], "crash-lend") == 0) {
+        crash_role = 1;
+        return in_small_thread(stuck_lend_body);
+    }
     if (argc > 4 && strcmp(argv[1], "child-read") == 0) return child_read(argv);
     if (argc > 2 && strcmp(argv[1], "child-closed") == 0) return child_closed(argv);
     if (argc > 1 && strcmp(argv[1], "run") == 0) return first();

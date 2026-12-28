@@ -16713,6 +16713,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix stuck-lend break", || {
             data_posix::stuck_lend(true, &qemu::VIRT)
         }),
+        job("data-posix grow-lend", || {
+            data_posix::grow_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix grow-lend break", || {
+            data_posix::grow_lend(true, &qemu::VIRT)
+        }),
+        job("data-posix crash-lend", || {
+            data_posix::crash_lend(false, &qemu::VIRT)
+        }),
+        job("data-posix crash-lend break", || {
+            data_posix::crash_lend(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -21597,6 +21609,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-follow-no-repeat",
     "datafsd/break-follow-any-disk",
     "datafsd/break-follow-unbounded",
+    "datafsd/break-follow-starved-lost",
     "datafsd/break-datafs-stats-writes",
     "datafsd/break-iostats-walk",
     "datafsd/probe-disk-delay",
@@ -21620,6 +21633,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-wake-lost",
     "datafsd/break-datafs-walk-waiter-unlent",
     "datafsd/break-datafs-worker-unboosted",
+    "datafsd/break-datafs-raise-kept",
+    "datafsd/break-datafs-disk-timer-low",
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
     "datafsd/break-datafs-layers-visible",
