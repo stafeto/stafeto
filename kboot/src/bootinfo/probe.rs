@@ -426,11 +426,12 @@ mod tests {
     #[test]
     fn the_kernels_lists_hold_the_worst_tree_the_limits_allow() {
         // `boot::collect`: the kernel, the tree, the boot image and every
-        // reserved region go in `taken`; `usable` splits `memory` once per
+        // reserved region go in `taken`, and the one range a board keeps back
+        // (`memmap::RP1_USB_FIRMWARE`); `usable` splits `memory` once per
         // taken range.
         let reserved = 16;
-        assert!(3 + reserved <= BOOT_TAKEN);
-        assert!(MEMORY_REGIONS + 3 + reserved <= USABLE_REGIONS);
+        assert!(4 + reserved <= BOOT_TAKEN);
+        assert!(MEMORY_REGIONS + 4 + reserved <= USABLE_REGIONS);
         let _: RegionList<BOOT_TAKEN> = RegionList::new();
     }
 

@@ -2193,6 +2193,7 @@ version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "gem",
+ "kboot",
  "proto-init",
  "rt",
 ]

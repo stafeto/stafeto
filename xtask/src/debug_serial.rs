@@ -68,10 +68,17 @@ fn note(passed: &Passed, now: u64, way: &str, bytes: &[u8]) {
         .push(format!("{now:>7} {way} {} bytes: {start:?}", bytes.len()));
 }
 
+/// Notes the bytes of a bare line that hold a part of a packet.
+fn note_bare(passed: &Passed, since: Instant, way: &str, bytes: &[u8]) {
+    if bytes.iter().any(|b| matches!(b, b'$' | b'#' | b'-')) {
+        note(passed, since.elapsed().as_millis() as u64, way, bytes);
+    }
+}
+
 /// Where the bytes of the guest go during a session.
 enum Line {
-    /// Straight to gdb.
-    Bare(TcpStream),
+    /// Straight to the other end, and noted with the time since the port was made.
+    Bare(TcpStream, Passed, Instant),
     Filtered(Sender<From>),
 }
 
@@ -159,7 +166,10 @@ impl Console {
                 all.lock().unwrap().extend_from_slice(&bytes[..n]);
                 let mut to = to.lock().unwrap();
                 let gone = match to.as_mut() {
-                    Some(Line::Bare(to)) => to.write_all(&bytes[..n]).is_err(),
+                    Some(Line::Bare(to, passed, since)) => {
+                        note_bare(passed, *since, "from the stub", &bytes[..n]);
+                        to.write_all(&bytes[..n]).is_err()
+                    }
                     Some(Line::Filtered(to)) => to.send(From::Device(bytes[..n].to_vec())).is_err(),
                     None => false,
                 };
@@ -286,23 +296,28 @@ impl Console {
             let Ok(to) = from.try_clone() else {
                 return;
             };
+            let since = Instant::now();
             let through = if filtered {
                 let (send, receive) = mpsc::channel();
                 let (input, text) = (input.clone(), text.clone());
+                let passed = passed.clone();
                 std::thread::spawn(move || filter(to, input, text, receive, passed));
                 *line.lock().unwrap() = Some(Line::Filtered(send.clone()));
                 Some(send)
             } else {
-                *line.lock().unwrap() = Some(Line::Bare(to));
+                *line.lock().unwrap() = Some(Line::Bare(to, passed.clone(), since));
                 None
             };
             let mut bytes = [0; 4096];
             while let Ok(n @ 1..) = from.read(&mut bytes) {
-                let passed = match &through {
+                let sent = match &through {
                     Some(to) => to.send(From::Debugger(bytes[..n].to_vec())).is_ok(),
-                    None => type_bytes(&input, &bytes[..n]).is_ok(),
+                    None => {
+                        note_bare(&passed, since, "to the stub", &bytes[..n]);
+                        type_bytes(&input, &bytes[..n]).is_ok()
+                    }
                 };
-                if !passed {
+                if !sent {
                     break;
                 }
             }
@@ -497,6 +512,8 @@ fn the_command(
             &["Breakpoint 1, ", "spin_a", "worker_a", "detached]"],
         )
     };
+    // A failure shows the packets of this part: the session before is dropped from the log.
+    console.passed.lock().unwrap().clear();
     let mode = console.mode()?;
     let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
     console.gdbstub("", pid)?;
@@ -650,7 +667,7 @@ pub fn command() -> Result<(), String> {
         let passed = console.passed.lock().unwrap();
         let from = passed.len().saturating_sub(SHOWN);
         crate::debug_probe::print_packets(&dir);
-        println!("the last pieces through the filter:");
+        println!("the last pieces of the line:");
         for line in &passed[from..] {
             println!("{line}");
         }
