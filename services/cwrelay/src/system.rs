@@ -114,7 +114,8 @@ fn network(s: &mut Snapshot) -> bool {
         return false;
     };
     let c = stats.connections;
-    s.connections = Some(Connections {
+    // Nothing counted yet: no series in this report, since zeros would read as a drop.
+    s.connections = stats.counted.then(|| Connections {
         states: [
             c.listen,
             c.established,
