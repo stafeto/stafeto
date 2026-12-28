@@ -801,6 +801,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::another_call_gives_the_long_call_up,
     ),
     (
+        "a_reply_puts_the_caller_at_the_head_of_its_level",
+        calls::a_reply_puts_the_caller_at_the_head_of_its_level,
+    ),
+    (
         "drain_serves_a_full_batch_in_one_section",
         calls::drain_serves_a_full_batch_in_one_section,
     ),

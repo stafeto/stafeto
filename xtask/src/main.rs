@@ -2900,6 +2900,10 @@ enum Variant {
     /// (`cargo xtask lent-breaks`, and `budget-breaks`).
     LentLevelTest,
     LentNoticeTest,
+    /// A reply to a thread of another CPU whose command loses its flag
+    /// (`break-reply-flag`): the kernel test of the reply's place fails
+    /// (`cargo xtask lent-breaks`, and `budget-breaks`).
+    ReplyFlagTest,
     /// The last copy of a session that wakes a receiver with a budget in the
     /// section that lets it go (`break-gone-at-once`): the kernel test of the
     /// CLIENT_GONE that waits fails (`cargo xtask lent-breaks`, and
@@ -2964,7 +2968,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 249] = [
+    const ALL: [Variant; 250] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3193,6 +3197,7 @@ impl Variant {
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
         Variant::LentNoticeTest,
+        Variant::ReplyFlagTest,
         Variant::GoneAtOnceTest,
         Variant::CloseTransitWeightTest,
         Variant::ThreadsBudgetWeightTest,
@@ -3424,6 +3429,7 @@ impl Variant {
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
+            Variant::ReplyFlagTest => Some("ktest,break-reply-flag"),
             Variant::GoneAtOnceTest => Some("ktest,break-gone-at-once"),
             Variant::CloseTransitWeightTest => Some("icount,break-close-transit-weight"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
@@ -3668,6 +3674,7 @@ impl Variant {
             Variant::LogPostBreak => "stafeto-log-post-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
+            Variant::ReplyFlagTest => "stafeto-ktest-reply-flag",
             Variant::GoneAtOnceTest => "stafeto-ktest-gone-at-once",
             Variant::CloseTransitWeightTest => "stafeto-ktest-close-transit-weight",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",

@@ -1088,10 +1088,15 @@ pub fn reply_on(
             process::accepted(p, k.s).remove(thread::slot(client));
             (*client.as_ptr()).waits = None;
             match fit {
-                Ok(()) => deliver(client, t, desc),
-                Err(e) => syscall::set_result(client, Err(e)),
+                Ok(()) => {
+                    deliver(client, t, desc);
+                    sched::wake_replied(k, client);
+                }
+                Err(e) => {
+                    syscall::set_result(client, Err(e));
+                    sched::wake(k, client, abi::WAKE_REPLY);
+                }
             }
-            sched::wake(k, client, abi::WAKE_REPLY);
         }
     });
     if fit.is_err() {

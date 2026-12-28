@@ -10,7 +10,7 @@
 //! that name in kernel/Cargo.toml.
 
 use crate::arch::cpu;
-use crate::cmd::{BOOST, EXIT, WAKE};
+use crate::cmd::{BOOST, EXIT, REPLIED, WAKE};
 use crate::thread::{self, Thread};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -49,6 +49,8 @@ static ENDED_INSIDE: AtomicBool = AtomicBool::new(false);
 /// that is busy), then 20 ms more, in which that CPU ends the thread,
 /// and says whether it did.
 pub fn open(t: NonNull<Thread>, flag: u8) {
+    // A wake by a reply is a wake.
+    let flag = flag & !REPLIED;
     if flag == WAKE {
         info_in_flight(t);
     }

@@ -182,6 +182,10 @@ static int steps_timers(void) {
     while (t_now(CLOCK_PROCESS_CPUTIME_ID) - began < 5 * T_MS) {}
     if (t_take(SIGRTMIN, &info, 2000) != SIGRTMIN || info.si_code != SI_TIMER) return 17;
     if (timer_delete(cpu_timer)) return 18;
+    /* The timer is periodic, so an expiry may have come after the take. A
+     * pending signal of a deleted timer stays here, and the default action
+     * of SIGRTMIN ends the process once the mask is restored. */
+    while (t_take(SIGRTMIN, &info, 0) == SIGRTMIN) {}
     sigprocmask(SIG_SETMASK, &saved, NULL);
     return 0;
 }

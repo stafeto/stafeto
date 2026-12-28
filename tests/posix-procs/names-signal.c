@@ -81,6 +81,7 @@ struct sg_sender {
     pthread_t target;
     long delay_us;
     int abort;
+    int started;
 };
 
 static void *sg_send(void *argument) {
@@ -91,6 +92,7 @@ static void *sg_send(void *argument) {
             sched_yield();
         }
     }
+    __atomic_store_n(&sender->started, 1, __ATOMIC_RELEASE);
     struct timespec delay = {sender->delay_us / 1000000, (sender->delay_us % 1000000) * 1000};
     nanosleep(&delay, NULL);
     pthread_kill(sender->target, SIGALRM);
@@ -116,11 +118,12 @@ static long sg_now_us(void) {
     return now.tv_sec * 1000000L + now.tv_nsec / 1000;
 }
 
-/* One rename with a sender that signals after `delay_us`. Returns the result
+/* One rename with a sender that signals after `delay_us` (from the queued call on, or of the slice
+ * this thread has). Returns the result
  * of the rename, or 0 with *left set when the handler left the operation.
  * The sender is joined before the return. */
 static int sg_try(long delay_us, int *left, int from_new) {
-    struct sg_sender sender = {pthread_self(), delay_us, 0};
+    struct sg_sender sender = {pthread_self(), sg_queued ? delay_us : 100, 0, 0};
     __atomic_store_n(&sg_entered, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&sg_pause_bad, 0, __ATOMIC_RELEASE);
     pthread_t thread;
@@ -137,6 +140,15 @@ static int sg_try(long delay_us, int *left, int from_new) {
         return -4;
     }
     if (sg_queued == 2) files_names_step_pause(1);
+    if (!sg_queued) {
+        /* The sender is of this thread's level. The reply to a call leaves the caller its slice of
+         * 4 ms, so on one CPU the signal comes at the end of the slice: it begins here, once the
+         * sender sleeps, and `delay_us` of it go before the rename. */
+        while (!__atomic_load_n(&sender.started, __ATOMIC_ACQUIRE)) sched_yield();
+        long begin = sg_now_us();
+        while (sg_now_us() - begin < delay_us) {
+        }
+    }
     if (sigsetjmp(sg_jump, 1) == 0) {
         sg_in_rename = 1;
         __atomic_store_n(&sg_entered, 1, __ATOMIC_RELEASE);

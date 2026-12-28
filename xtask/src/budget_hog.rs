@@ -1051,6 +1051,36 @@ fn host_breaks_kcore() -> Result<(), String> {
             "sched::tests::a_hand_off_yields_to_cleanup_at_the_level_the_budget_leaves",
             "assertion failed: !unsafe { w.s.hand_off(r, 2 * MS, Some(1)) }",
         ),
+        (
+            "break-reply-tail",
+            "sched::tests::a_reply_puts_the_caller_at_the_head_with_its_quantum",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-reply-renew",
+            "sched::tests::a_chain_of_calls_waits_no_longer_than_a_quantum_and_one_call",
+            "the loop waited",
+        ),
+        (
+            "break-reply-own-time",
+            "sched::tests::a_chain_of_calls_waits_no_longer_than_a_quantum_and_one_call",
+            "the loop waited",
+        ),
+        (
+            "break-reply-rest-at-wake",
+            "sched::tests::a_chain_of_calls_waits_no_longer_than_a_quantum_and_one_call",
+            "the loop waited",
+        ),
+        (
+            "break-reply-stale-level",
+            "sched::tests::a_change_of_level_or_policy_during_the_call_drops_the_quantum",
+            "change 0",
+        ),
+        (
+            "break-reply-any-wake",
+            "sched::tests::only_a_reply_keeps_the_quantum",
+            "assertion `left == right` failed",
+        ),
     ])
 }
 
@@ -1256,6 +1286,11 @@ pub fn lent_breaks() -> Result<(), String> {
             Variant::LentNoticeTest,
             "a_notification_tells_its_level",
             "a wait channel that lends a level",
+        ),
+        (
+            Variant::ReplyFlagTest,
+            "a_reply_puts_the_caller_at_the_head_of_its_level",
+            "a command of a reply that loses its flag",
         ),
         (
             Variant::GoneAtOnceTest,

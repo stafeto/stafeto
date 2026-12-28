@@ -54,6 +54,9 @@ pub const LEVEL: u8 = 8;
 pub const BOOST: u8 = 16;
 /// The thread ends (`ask_exit`).
 pub const EXIT: u8 = 32;
+/// Beside `WAKE`: the wait ended with the reply to the thread's own call
+/// (Scheduler::wake_replied).
+pub const REPLIED: u8 = 64;
 
 /// The arguments of the commands LEVEL, BOOST and EXIT, by thread number,
 /// three words of 16 bits in one: the last value of each stands. Every
@@ -316,7 +319,7 @@ pub const OUTBOX: usize = 96;
 
 pub struct Outbox {
     n: usize,
-    items: [(usize, u8); OUTBOX],
+    items: [(usize, u16); OUTBOX],
 }
 
 impl Outbox {
@@ -330,11 +333,32 @@ impl Outbox {
 
 /// The outbox item of a CPU that a dying timer waits for, which is ordinary
 /// work.
-const REAP: u8 = 64;
+const REAP: u16 = 1 << 8;
 
 /// The outbox item of a thread that goes into the queue to its CPU, with the
 /// flag that found it in none.
-const PUSH: u8 = 128;
+const PUSH: u16 = 1 << 9;
+
+/// No two commands and marks of an outbox item share a bit.
+const _: () = {
+    let marks = [
+        WAKE as u16,
+        START as u16,
+        UNPARK as u16,
+        LEVEL as u16,
+        BOOST as u16,
+        EXIT as u16,
+        REPLIED as u16,
+        REAP,
+        PUSH,
+    ];
+    let (mut seen, mut i) = (0, 0);
+    while i < marks.len() {
+        ::core::assert!(marks[i].is_power_of_two() && seen & marks[i] == 0);
+        seen |= marks[i];
+        i += 1;
+    }
+};
 
 /// Whether commands of `t` are on their way to its CPU: set, and not yet
 /// taken by the owner. Read on the owner, under OBJ.
@@ -361,7 +385,7 @@ pub fn post(t: NonNull<Thread>, flag: u8) {
         return;
     }
     debug_assert!(thread::cpu_of(t) != cpu::this().index());
-    add(t.as_ptr() as usize, PUSH | flag);
+    add(t.as_ptr() as usize, PUSH | u16::from(flag));
 }
 
 /// Asks CPU `to` to enter the kernel, with no command: a thread of it at
@@ -379,7 +403,7 @@ pub fn kick_reap(to: usize) {
 }
 
 /// Puts an item in the outbox: a thread with its flags, or a CPU with 0.
-fn add(what: usize, flag: u8) {
+fn add(what: usize, flag: u16) {
     let mut o = local().outbox.lock();
     if o.n >= OUTBOX {
         kcore::fail_here!("a section posts more commands than the outbox holds");
@@ -429,7 +453,7 @@ pub fn flush() {
             // queue.
             let t = unsafe { NonNull::new_unchecked(what as *mut Thread) };
             #[cfg(feature = "window-probe")]
-            crate::window::open(t, flag & !PUSH);
+            crate::window::open(t, (flag & !PUSH) as u8);
             let to = thread::cpu_of(t);
             // SAFETY: the same reference keeps the thread.
             let process = unsafe { t.as_ref() }.process();
@@ -770,7 +794,7 @@ fn serve(t: NonNull<Thread>, flags: u8) {
         sched::serve_unpark(t);
     }
     if flags & WAKE != 0 {
-        sched::serve_wake(t);
+        sched::serve_wake(t, flags & REPLIED != 0);
     }
     if flags & (LEVEL | BOOST) != 0 {
         sched::serve_level(t);
