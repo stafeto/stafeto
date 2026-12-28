@@ -97,6 +97,10 @@ const SPIN_NS: u64 = 10 * US;
 const BUSY_PAUSE_NS: u64 = 100 * US;
 /// Supply ramp and the 74 clocks before CMD0.
 const POWER_NS: u64 = 2 * MS;
+/// From the enabling of the card's clock to the first command. A command sent right after it
+/// reaches the card garbled: measured on a Raspberry Pi 5 (stafeto#1616), starts failed with 240 to
+/// 389 ns, none with 1 ms. CLK_STABLE says nothing about it.
+const CARD_CLOCK_NS: u64 = MS;
 /// Two starts of the card inside this time, and no third.
 const WINDOW_NS: u64 = 60 * SEC;
 
@@ -1448,7 +1452,12 @@ impl<P: Platform> Sd<P> {
                 if self.p.read32(CLOCK) & CLK_STABLE != 0 {
                     self.clock |= CLK_SD;
                     self.p.write32(CLOCK, self.clock);
-                    Ok([0; 4])
+                    if cfg!(feature = "break-clock-at-once") {
+                        Ok([0; 4])
+                    } else {
+                        self.pause(CARD_CLOCK_NS);
+                        return None;
+                    }
                 } else if self.expired(deadline) {
                     Err(Fault::ClockStuck)
                 } else {

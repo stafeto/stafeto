@@ -16,6 +16,8 @@ break-live-write = []
 break-forward-gap = []
 # A connect to the monitor of a silent QEMU counts as a wake, whatever the guest does (qemu.rs).
 break-wake-counts-connects = []
+# A run gets one connect, however often its guest falls silent.
+break-wake-once = []
 break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []

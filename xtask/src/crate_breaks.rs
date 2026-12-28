@@ -418,6 +418,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "qemu::wake_tests::a_guest_that_stays_silent_fails",
         "a silent guest was counted",
     ),
+    (
+        "xtask/break-wake-once",
+        "qemu::wake_tests::a_guest_that_sleeps_twice_is_woken_twice",
+        "the second silence got no connect",
+    ),
     // sdhci
     (
         "sdhci/break-cache-on",
@@ -428,6 +433,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-cid-unmasked",
         "tests::what_the_last_stop_left_in_the_response_is_no_part_of_the_card",
         "assertion `left == right` failed: the same card was taken for another",
+    ),
+    (
+        "sdhci/break-clock-at-once",
+        "tests::the_first_command_after_the_fast_clock_waits_for_the_card",
+        "a command before the card's clock was ready",
+    ),
+    (
+        "sdhci/break-clock-at-once",
+        "tests::the_first_command_after_a_lower_clock_waits_for_the_card",
+        "a command before the card's clock was ready",
     ),
     (
         "sdhci/break-crc-kept-fast",
