@@ -2160,7 +2160,7 @@ static unsigned long long cpu_us(void) {
     return (unsigned long long)t.tv_sec * 1000000ULL + (unsigned long long)t.tv_nsec / 1000ULL;
 }
 
-/* The limit on the size of a file is 8 MiB by default; the superuser lifts it. */
+/* No limit on the size of a file, whatever the parent of the program set. */
 static int raise_fsize(void) {
     struct rlimit infinite = {RLIM_INFINITY, RLIM_INFINITY};
     return setrlimit(RLIMIT_FSIZE, &infinite) == 0;

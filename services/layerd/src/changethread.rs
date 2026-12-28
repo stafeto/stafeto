@@ -11,9 +11,9 @@
 //!
 //! The thread has no work of its own: for an order one `sys::send` and a copy of the answer (at
 //! most a message). It stands at the floor of the services (33) on CPU 1 under a budget of 25 us of
-//! each 10 ms, and once the budget is spent at the level 30, round robin with the programs. The
+//! each 10 ms, and once the budget is spent at `levels::ORDINARY`, round robin with the ordinary programs. The
 //! level it works at is lent by the loop (`rt::lend`, the level of the request each order is for;
-//! the commit and the reaper lend 33). With no budget (a table with no CPU 1) the base is 29.
+//! the commit and the reaper lend 33). With no budget (a table with no CPU 1) the base is `levels::ORDINARY`.
 
 use abi::Rights;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering::Acquire, Ordering::Release};
