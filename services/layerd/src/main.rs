@@ -699,6 +699,7 @@ fn main(_: u64) -> u64 {
         changes_lend: rt::lend::Lend::new(changethread::base(), levels::LAYERD.ceiling),
         data_sticky: 0,
         changes_sticky: 0,
+        build_lent: 0,
         changes_held: layerd::lent::Held::new(),
         lent_now: ([0; layerd::lent::REASONS], 0, 0, 0),
         #[cfg(feature = "steps")]
@@ -1061,6 +1062,8 @@ struct Layerd {
     /// The highest level the data thread and the change thread were lent since the last beat.
     data_sticky: u8,
     changes_sticky: u8,
+    /// The level of the build the last look lent (`build_wants`).
+    build_lent: u8,
     changes_held: layerd::lent::Held<1>,
     /// The levels the reasons lent at the last look (`lend_sync`).
     lent_now: ([u8; layerd::lent::REASONS], u8, u8, u8),
@@ -1963,7 +1966,8 @@ impl Layerd {
             commit_busy: worker::commit_busy(),
             ..layerd::lent::Wants::default()
         };
-        wants.ops = self.ops_level();
+        self.build_lent = self.build_wants();
+        wants.ops = self.ops_level().max(self.build_lent);
         wants.change_waits = self.core.copies.full()
             || self.core.hash.ino_wanted.is_some()
             || self.change_waits_for_a_write();
@@ -2035,6 +2039,14 @@ impl Layerd {
                 uptime_ms()
             );
         }
+    }
+
+    /// The level of the build of the index now (`lent::build`).
+    fn build_wants(&self) -> u8 {
+        layerd::lent::build(
+            self.core.state == State::Starting,
+            datathread::build_level(),
+        )
     }
 
     /// The highest level of the long operations of clients that run: a FREEZE up to the seal of its
@@ -3507,13 +3519,20 @@ impl Layerd {
         let t_tell = layerd::stamps::begin();
         self.tell_walk();
         layerd::stamps::end(layerd::stamps::TELL, t_tell);
-        // A change of level the kernel refused is made again in every step while it is pending
-        // (`rt::lend`): no add or remove may be left to trigger it.
-        if self.worker_lend.pending().is_some()
-            || self.hasher_lend.pending().is_some()
-            || self.data_lend.pending().is_some()
-            || self.changes_lend.pending().is_some()
-        {
+        // The reasons of a lend that appeared with no look of their own (`lent::Look`). With one
+        // CPU the threads stand level with the ordinary programs, and beside a busy program of a
+        // higher level they wait for the lend. A change of level the kernel refused is made again
+        // in every step while it is pending (`rt::lend`).
+        let look = layerd::lent::Look {
+            posted: self.core.volume.posted_waits(),
+            pending: self.worker_lend.pending().is_some()
+                || self.hasher_lend.pending().is_some()
+                || self.data_lend.pending().is_some()
+                || self.changes_lend.pending().is_some(),
+            commit_busy: worker::commit_busy(),
+            build_moved: self.build_wants() != self.build_lent,
+        };
+        if look.due() {
             self.lend_sync();
         }
         // The changes of the loop's own calls that met the walk of the data service are tried again

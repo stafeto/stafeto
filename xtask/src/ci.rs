@@ -748,6 +748,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy race", 49),
     ("data-posix atomic-break", 80),
     ("data-posix crash", 300),
+    ("data-posix walk", 60),
+    ("data-posix walk breaks", 60),
     ("layer-posix copyfull", 60),
     ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),
@@ -826,6 +828,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-try", 382),
     ("net-try restart", 68),
     ("net-try walk", 180),
+    ("net-try beside", 150),
     ("net-boot-timeline", 120),
     ("net-probe", 303),
     ("fstack-device", 235),
@@ -2136,6 +2139,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::window_gate::check(&super::root())
     }));
     steps.push(step("host", "layer C names", &[], super::layer_c_names));
+    steps.push(step(
+        "host",
+        "rp1-window-breaks",
+        &[],
+        super::rp1_window_breaks,
+    ));
     steps.push(step("host", "interleave", &[], || {
         xtask_again(&["interleave"])
     }));
@@ -3311,6 +3320,7 @@ mod tests {
                 "net-try",
                 "net-try restart",
                 "net-try walk",
+                "net-try beside",
                 "net-boot-timeline",
                 "net-tls",
                 "posix-net",

@@ -29,6 +29,7 @@ stream step: image variants full
 stream step: counter read sites
 stream step: device window gate
 stream step: layer C names
+stream step: rp1-window-breaks
 stream step: interleave
 stream step: cache generation breaks
 stream step: tools tests
@@ -359,6 +360,8 @@ lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
 lane 0: data-posix atomic-break
+lane 0: data-posix walk
+lane 0: data-posix walk breaks
 lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe
@@ -483,6 +486,7 @@ lane 0: wgd-idle break
 lane 0: net-try
 lane 0: net-try restart
 lane 0: net-try walk
+lane 0: net-try beside
 lane 0: net-boot-timeline
 lane 0: users
 lane 0: net-tls

@@ -1102,7 +1102,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      }
  
      // update littlefs with gstate
-@@ -4801,8 +5573,265 @@
+@@ -4801,8 +5573,300 @@
      return 0;
  }
  
@@ -1179,6 +1179,41 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
 +        walk->claimed = 0;
 +    }
 +    walk->done = 0;
++}
++
++// stafeto: the blocks an open file holds that no entry of the tree names,
++// marked in the bits of the walk with no commit: for a file whose sync fails
++struct lfs_walk_file_ {
++    lfs_t *lfs;
++    struct lfs_walk *walk;
++};
++
++static int lfs_walk_file_block_(void *p, lfs_block_t block) {
++    struct lfs_walk_file_ *d = p;
++    lfs_walk_mark(d->lfs, d->walk, block);
++    return 0;
++}
++
++int lfs_walk_file(lfs_t *lfs, struct lfs_walk *walk, lfs_file_t *file) {
++    struct lfs_walk_file_ d = {lfs, walk};
++    if (file->flags & LFS_F_INLINE) {
++        return 0;
++    }
++
++    if ((file->flags & LFS_F_DIRTY) || (file->flags & LFS_F_DUSTY)) {
++        int err = lfs_ctz_traverse(lfs, &file->cache, &lfs->rcache,
++                file->ctz.head, file->ctz.size, lfs_walk_file_block_, &d);
++        if (err) {
++            return err;
++        }
++    }
++
++    if (file->flags & LFS_F_WRITING) {
++        return lfs_ctz_traverse(lfs, &file->cache, &lfs->rcache,
++                file->block, file->pos, lfs_walk_file_block_, &d);
++    }
++
++    return 0;
 +}
 +
 +int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk) {
@@ -1369,7 +1404,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          const lfs_block_t pair[2], lfs_mdir_t *pdir) {
      // iterate over all directory directory entries
      pdir->tail[0] = 0;
-@@ -4834,6 +5863,46 @@
+@@ -4834,6 +5898,46 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -1416,7 +1451,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  struct lfs_fs_parent_match {
      lfs_t *lfs;
      const lfs_block_t pair[2];
-@@ -4894,6 +5963,200 @@
+@@ -4894,6 +5998,200 @@
  }
  #endif
  
@@ -1617,7 +1652,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  static void lfs_fs_prepsuperblock(lfs_t *lfs, bool needssuperblock) {
      lfs->gstate.tag = (lfs->gstate.tag & ~LFS_MKTAG(0, 0, 0x200))
              | (uint32_t)needssuperblock << 9;
-@@ -5010,6 +6273,13 @@
+@@ -5010,6 +6308,13 @@
      // references to full-orphans, effectively hiding them from the deorphan
      // search.
      //
@@ -1631,7 +1666,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
      int pass = 0;
      while (pass < 2) {
          // Fix any orphans
-@@ -5028,7 +6298,8 @@
+@@ -5028,7 +6333,8 @@
              if (!pdir.split) {
                  // check if we have a parent
                  lfs_mdir_t parent;
@@ -1641,7 +1676,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
                  if (tag < 0 && tag != LFS_ERR_NOENT) {
                      return tag;
                  }
-@@ -5071,6 +6342,7 @@
+@@ -5071,6 +6377,7 @@
                          if (state < 0) {
                              return state;
                          }
@@ -1649,7 +1684,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
                          // did our commit create more orphans?
                          if (state == LFS_OK_ORPHANED) {
-@@ -5105,6 +6377,7 @@
+@@ -5105,6 +6412,7 @@
                      if (state < 0) {
                          return state;
                      }
@@ -1657,7 +1692,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  
                      // did our commit create more orphans?
                      if (state == LFS_OK_ORPHANED) {
-@@ -5141,6 +6414,7 @@
+@@ -5141,6 +6449,7 @@
  
      err = lfs_fs_deorphan(lfs, true);
      if (err) {
@@ -1665,7 +1700,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
          return err;
      }
  
-@@ -5195,6 +6469,48 @@
+@@ -5195,6 +6504,48 @@
      return size;
  }
  
@@ -1714,7 +1749,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  // explicit garbage collection
  #ifndef LFS_READONLY
  static int lfs_fs_gc_(lfs_t *lfs) {
-@@ -6096,6 +7412,43 @@
+@@ -6096,6 +7447,43 @@
      return err;
  }
  
@@ -1758,7 +1793,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  lfs_ssize_t lfs_getattr(lfs_t *lfs, const char *path,
          uint8_t type, void *buffer, lfs_size_t size) {
      int err = LFS_LOCK(lfs->cfg);
-@@ -6216,6 +7569,42 @@
+@@ -6216,6 +7604,42 @@
  }
  #endif
  
@@ -1801,7 +1836,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  lfs_ssize_t lfs_file_read(lfs_t *lfs, lfs_file_t *file,
          void *buffer, lfs_size_t size) {
      int err = LFS_LOCK(lfs->cfg);
-@@ -6362,6 +7751,22 @@
+@@ -6362,6 +7786,22 @@
      return err;
  }
  
@@ -1824,7 +1859,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  int lfs_dir_close(lfs_t *lfs, lfs_dir_t *dir) {
      int err = LFS_LOCK(lfs->cfg);
      if (err) {
-@@ -6391,6 +7796,23 @@
+@@ -6391,6 +7831,23 @@
      return err;
  }
  
@@ -1848,7 +1883,7 @@ diff --git a/third-party/littlefs/lfs.c b/third-party/littlefs/lfs.c
  int lfs_dir_seek(lfs_t *lfs, lfs_dir_t *dir, lfs_off_t off) {
      int err = LFS_LOCK(lfs->cfg);
      if (err) {
-@@ -6462,6 +7884,20 @@
+@@ -6462,6 +7919,20 @@
      return res;
  }
  
@@ -2038,7 +2073,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  #ifdef LFS_MIGRATE
      struct lfs1 *lfs1;
  #endif
-@@ -520,12 +644,114 @@
+@@ -520,12 +644,118 @@
  int lfs_rename(lfs_t *lfs, const char *oldpath, const char *newpath);
  #endif
  
@@ -2083,6 +2118,10 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
 +// Goes on with the walk: 0 when it has ended (`walk->done`), or a negative error code with the
 +// walk left at the last whole unit (a pair, an entry, a block of a list).
 +int lfs_walk_step(lfs_t *lfs, struct lfs_walk *walk);
++
++// stafeto: marks the blocks the open file holds that no entry of the tree
++// names, for a file a walk beside the changes could not sync.
++int lfs_walk_file(lfs_t *lfs, struct lfs_walk *walk, lfs_file_t *file);
 +
 +// Starts the pass the walk is in again from the first pair, keeping the bits marked: a change that
 +// removes or moves an entry (an unlink, a rename) may have put one the walk has not come to into a
@@ -2153,7 +2192,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Get a custom attribute
  //
  // Custom attributes are uniquely identified by an 8-bit type and limited
-@@ -607,6 +833,17 @@
+@@ -607,6 +837,17 @@
  // Returns a negative error code on failure.
  int lfs_file_sync(lfs_t *lfs, lfs_file_t *file);
  
@@ -2171,7 +2210,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Read data from file
  //
  // Takes a buffer and size indicating where to store the read data.
-@@ -673,6 +910,13 @@
+@@ -673,6 +914,13 @@
  // Returns a negative error code on failure.
  int lfs_dir_open(lfs_t *lfs, lfs_dir_t *dir, const char *path);
  
@@ -2185,7 +2224,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Close a directory
  //
  // Releases any allocated resources.
-@@ -686,6 +930,21 @@
+@@ -686,6 +934,21 @@
  // or a negative error code on failure.
  int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info);
  
@@ -2207,7 +2246,7 @@ diff --git a/third-party/littlefs/lfs.h b/third-party/littlefs/lfs.h
  // Change the position of the directory
  //
  // The new off must be a value previous returned from tell and specifies
-@@ -724,6 +983,15 @@
+@@ -724,6 +987,15 @@
  // Returns the number of allocated blocks, or a negative error code on failure.
  lfs_ssize_t lfs_fs_size(lfs_t *lfs);
  

@@ -86,6 +86,42 @@ impl Wants {
     }
 }
 
+/// The level the build of the index lends the hasher thread, and through a write of COMPOSITION
+/// of the build the worker thread: `level` (`datathread::build_level`) while the service is
+/// starting, 0 from READY on. With one CPU a load of a sealed layer and the write that raises the
+/// root are behind a busy program without it.
+pub fn build(starting: bool, level: u8) -> u8 {
+    if starting { level } else { 0 }
+}
+
+/// Why the step of a notification looks at the reasons again (`maintenance`). With one CPU the
+/// threads have no budget and stand at the level of the ordinary programs, so beside a busy program
+/// of a higher level they run only by the lend: a reason that appeared with no call of `lend_sync`
+/// of its own is looked for here. The break `break-layerd-posted-unlent` leaves a posted level
+/// where it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// An order with a level was posted (`Posted::posted_waits`).
+    pub posted: bool,
+    /// The kernel refused a change of a level, which is made again.
+    pub pending: bool,
+    /// A write of COMPOSITION is ordered or under way: a change job that arrives behind it is not
+    /// runnable, so no step of its own looks.
+    pub commit_busy: bool,
+    /// The level of the build (`build`) is another than the last look lent: the service is
+    /// starting, or it came to READY.
+    pub build_moved: bool,
+}
+
+impl Look {
+    pub fn due(self) -> bool {
+        (self.posted && !cfg!(feature = "break-layerd-posted-unlent"))
+            || self.pending
+            || self.commit_busy
+            || self.build_moved
+    }
+}
+
 /// What `Held::sync` asks of the counts of the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -187,6 +223,77 @@ mod tests {
         };
         assert_eq!(w.worker(), [0; REASONS]);
         assert_eq!(w.hasher(), 0);
+    }
+
+    #[test]
+    fn a_change_job_behind_a_commit_write_lends_its_level_and_takes_it_back() {
+        // A write with no client behind it (no operation, so no level of its own) is out, and a
+        // change job arrives: the step looks, and the worker is lent the level of the job.
+        let look = Look {
+            commit_busy: true,
+            ..Look::default()
+        };
+        assert!(look.due());
+        let mut held: Held<REASONS> = Held::new();
+        let mut w = Wants {
+            commit_busy: true,
+            change_waits: true,
+            jobs: 30,
+            ..Wants::default()
+        };
+        held.sync(w.worker(), |_| {});
+        assert_eq!(held.levels(), [0, 30, 0, 0]);
+        // The write ended and the job went on.
+        w.commit_busy = false;
+        w.change_waits = false;
+        let mut steps = Vec::new();
+        held.sync(w.worker(), |s| steps.push(s));
+        assert_eq!(steps, [Step::Remove(30)]);
+        assert_eq!(held.levels(), [0; REASONS]);
+    }
+
+    #[test]
+    fn the_build_lends_the_hasher_and_its_write_until_ready() {
+        assert_eq!(build(true, 31), 31);
+        assert_eq!(build(true, 0), 0, "a thread with a budget is lent nothing");
+        let mut hasher: Held<1> = Held::new();
+        let starting = Wants {
+            ops: build(true, 31),
+            commit_busy: true,
+            ..Wants::default()
+        };
+        assert_eq!(starting.hasher(), 31);
+        assert_eq!(starting.worker(), [0, 0, 0, 31], "the write of the build");
+        hasher.sync([starting.hasher()], |_| {});
+        // READY: the level of the build is gone, the look is due, and the lend comes back.
+        let ready = Wants {
+            ops: build(false, 31),
+            ..Wants::default()
+        };
+        assert!(
+            Look {
+                build_moved: build(false, 31) != 31,
+                ..Look::default()
+            }
+            .due()
+        );
+        let mut steps = Vec::new();
+        hasher.sync([ready.hasher()], |s| steps.push(s));
+        assert_eq!(steps, [Step::Remove(31)]);
+    }
+
+    #[test]
+    fn each_reason_makes_the_step_look_and_none_does_not() {
+        assert!(!Look::default().due());
+        for k in 0..4 {
+            let look = Look {
+                posted: k == 0,
+                pending: k == 1,
+                commit_busy: k == 2,
+                build_moved: k == 3,
+            };
+            assert!(look.due(), "{look:?}");
+        }
     }
 
     #[test]

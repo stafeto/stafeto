@@ -79,6 +79,12 @@ The controller drives input 6 of the RP1. `rp1` sets the path up before its READ
 
 **Restarts.** init starts `netd` and `rp1` again when they end (`Restart::Always`). The new `netd` waits for the READY of `rp1` again and brings the controller up from reset. `rp1` stays alive after its run; a restart that finds the controller receiving or sending leaves the PHY and the management port alone and only looks at the interrupt's path. A run of `rp1` that stops early ends with a code the record takes as final. `--gem-cycle` ends `netd` 6 s after its start with frames arriving, `--gem-cycle-rp1` ends `rp1` every 7 s, `--gem-cycle-both` ends `netd` as the first and `rp1` when it sees the controller stop. These ends are not counted toward a broken record.
 
+## Memory the firmware's USB controllers still use
+
+With `pciex4_reset=0` the firmware hands over the RP1 with both of its USB controllers running, and their structures lie in RAM at 0x3b000000..0x3b800000, behind inbound window 1 of the PCIe bridge (stafeto#1731). No driver of stafeto owns the controllers yet. The kernel of the Raspberry Pi 5 (feature `rp1-usb-window`) never hands that range out and says `withheld` on the console; the range is a constant of the kernel, so a changed `stafeto-cmdline.txt` cannot drop it. The service `rp1` then shuts window 1 before it writes anything else, and reads it back. A window that lay outside the range is shut too, and `rp1` prints a `WARNING`: RAM in use may have been written before that line. A window that still reads open gives a `STOP` line, and `netd` keeps the network down (it reads window 1 before it opens its own). The place of the window was read on one board with one bootloader version; a board with more RAM or another version has not been looked at.
+
+Until a driver owns the controllers, keep the USB ports empty while the board runs stafeto.
+
 ## The image of the release
 
 The release holds `stafeto-VERSION-pi5.tar.xz` (docs/release.md): the kernel, the boot image with the package files signed by the release key, `stafeto-cmdline.txt`, `tryboot.txt`, the description (`tools/pi5/README.md`), the notices of the Ethernet driver and of the RP1 service and `LICENSES/`. `release-build` builds its files and `release-pack` packs them; `cargo xtask dist` makes it in `target/dist` with the development key. `cargo xtask pi5 --release-image [--out DIR]` writes the same files without `LICENSES/` as the directory `stafeto-VERSION-pi5` (default `target/pi5-release`), to try on a card.

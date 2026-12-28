@@ -145,6 +145,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
     ),
     (
+        "layerd/break-layerd-posted-unlent",
+        "lent::tests::each_reason_makes_the_step_look_and_none_does_not",
+        "Look { posted: true, pending: false, commit_busy: false, build_moved: false }",
+    ),
+    (
         "layerd/break-layerd-remove-main",
         "change_tests::ops_tests::a_removal_takes_a_deferred_subtree_and_its_numbers_and_files_are_free_again",
         "assertion `left == right` failed\n  left: None",

@@ -24,6 +24,7 @@
 #![no_std]
 
 use core::fmt::Write;
+use gem::inbound;
 use gem::phy::{self, Link};
 
 /// The bridge's registers (offsets in its block).
@@ -170,8 +171,12 @@ impl<H: Hw, W: Write> Armed<'_, H, W> {
     /// [`irq::allowed`] are accepted; in the configuration space the word must be the capability
     /// of MSI-X.
     pub fn area_write(&mut self, area: irq::Area, offset: usize, value: u32) {
+        // Of window 1 the two low words alone, and 0 alone: a write that shuts it.
+        let shuts = area == irq::Area::Bridge
+            && [inbound::WIN1_BAR_LO, inbound::WIN1_REMAP_LO].contains(&offset)
+            && value == 0;
         assert!(
-            irq::allowed(area, offset)
+            (irq::allowed(area, offset) || shuts)
                 && (area != irq::Area::Config
                     || irq::is_msix_capability(self.hw.area(area, offset))),
             "rp1: a write to {area:?} {offset:#x} is not allowed"
@@ -236,6 +241,55 @@ fn arm<'a, H: Hw, W: Write>(hw: &'a mut H, out: &'a mut W) -> Result<Armed<'a, H
         return Err(Outcome::WrongChip(chip));
     }
     Ok(Armed { hw, out, writes: 0 })
+}
+
+/// Shuts inbound window 1, which the firmware leaves open to the RP1's USB controllers
+/// (stafeto#1731), the PCI side first, each write read back. Every window is shut, whatever its
+/// base: no driver of stafeto owns one yet. The step that brings the USB driver must leave its
+/// window (PCI 0x20_0000_0000) alone here, or a restart of this service cuts a running driver off.
+fn shut_usb_window<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) {
+    let word = |a: &Armed<'_, H, W>, at| a.area(irq::Area::Bridge, at);
+    let low = word(a, inbound::WIN1_BAR_LO);
+    let size = inbound::window_size(low);
+    if size == 0 {
+        return;
+    }
+    let pci = u64::from(low & !0x1f) | u64::from(word(a, inbound::WIN1_BAR_HI)) << 32;
+    let remap = word(a, inbound::WIN1_REMAP_LO);
+    let base = if remap & 1 != 0 {
+        u64::from(remap & !0xfff) | u64::from(word(a, inbound::WIN1_REMAP_HI)) << 32
+    } else {
+        pci
+    };
+    let _ = writeln!(
+        a.out,
+        "rp1: inbound window 1 of the firmware at {base:#x} size {size:#x}"
+    );
+    if cfg!(feature = "read-only") {
+        return;
+    }
+    if !cfg!(feature = "break-usb-window-left-open") {
+        a.area_write(irq::Area::Bridge, inbound::WIN1_BAR_LO, 0);
+        let _ = a.area(irq::Area::Bridge, inbound::WIN1_BAR_LO);
+        a.area_write(irq::Area::Bridge, inbound::WIN1_REMAP_LO, 0);
+        let _ = a.area(irq::Area::Bridge, inbound::WIN1_REMAP_LO);
+    }
+    let left = inbound::window_size(a.area(irq::Area::Bridge, inbound::WIN1_BAR_LO));
+    if left != 0 && !cfg!(feature = "break-usb-readback-unchecked") {
+        let _ = writeln!(
+            a.out,
+            "rp1: STOP inbound window 1 still reads open; the network stays down; keep the USB ports empty"
+        );
+        return;
+    }
+    let kept = kboot::memmap::RP1_USB_FIRMWARE;
+    let inside = base >= kept.base && base.saturating_add(size) <= kept.end();
+    if !inside && !cfg!(feature = "break-usb-window-unchecked") {
+        let _ = writeln!(
+            a.out,
+            "rp1: WARNING the firmware's USB window lay outside the memory kept from it; RAM in use may have been written before this line; keep the USB ports empty and report the board"
+        );
+    }
 }
 
 /// Prints the state of the blocks the writes touch.
@@ -378,6 +432,8 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
         Ok(a) => a,
         Err(outcome) => return outcome,
     };
+    // Before anything else: the USB controllers the firmware left running lose their way to RAM.
+    shut_usb_window(&mut a);
     // A restart of this service finds the driver's controller at work: the PHY and the management
     // port are the driver's then, and only the interrupt's path is looked at.
     if in_use(a.hw) && !cfg!(feature = "break-rp1-live") {
@@ -503,6 +559,8 @@ mod tests {
     struct Board {
         bridge: BTreeMap<usize, u32>,
         cfg: BTreeMap<usize, u32>,
+        /// Window 1 takes no write.
+        stuck: bool,
         mip: BTreeMap<usize, u32>,
         table: BTreeMap<usize, u32>,
         areas: Vec<(irq::Area, usize, u32)>,
@@ -531,6 +589,7 @@ mod tests {
                 mip: BTreeMap::from([(irq::MIP_CFGL_HOST, 0x1), (irq::MIP_MASKL_HOST, 0xff)]),
                 table: BTreeMap::new(),
                 areas: Vec::new(),
+                stuck: false,
                 regs: BTreeMap::new(),
                 phy: [0; 32],
                 link_after: Cell::new(0),
@@ -592,6 +651,9 @@ mod tests {
                 irq::Area::Mip => &mut self.mip,
                 irq::Area::Table => &mut self.table,
             };
+            if self.stuck && area == irq::Area::Bridge && offset == inbound::WIN1_BAR_LO {
+                return;
+            }
             block.insert(offset, value);
         }
         fn bridge(&self, offset: usize) -> u32 {
@@ -823,6 +885,82 @@ mod tests {
                 .iter()
                 .any(|&(o, _)| o == GEM + gem::PHYMNTNC as u32)
         );
+    }
+
+    use gem::inbound::{WIN1_BAR_LO, WIN1_REMAP_LO};
+
+    /// The window as the firmware left it on the board that was measured.
+    fn firmware_window(b: &mut Board, base: u32) {
+        b.bridge.insert(WIN1_BAR_LO, base | 8);
+        b.bridge.insert(WIN1_REMAP_LO, base | 1);
+    }
+
+    fn window_writes(b: &Board) -> Vec<(usize, u32)> {
+        b.areas
+            .iter()
+            .filter(|w| (WIN1_BAR_LO..WIN1_BAR_LO + 8).contains(&w.1) || w.1 == WIN1_REMAP_LO)
+            .map(|w| (w.1, w.2))
+            .collect()
+    }
+
+    const SHUT: [(usize, u32); 2] = [(WIN1_BAR_LO, 0), (WIN1_REMAP_LO, 0)];
+
+    #[test]
+    fn the_firmwares_window_is_shut_before_anything_else_is_written() {
+        let mut b = Board::new();
+        firmware_window(&mut b, 0x3b00_0000);
+        let (outcome, text) = go(&mut b);
+        assert!(outcome.ready(), "{text}");
+        assert_eq!(window_writes(&b), SHUT, "the firmware's window stayed open");
+        assert!(
+            text.find("rp1: write Bridge") < text.find("rp1: write 0x"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("WARNING") && !text.contains("STOP"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_window_outside_the_kept_range_is_shut_with_a_warning() {
+        let mut b = Board::new();
+        firmware_window(&mut b, 0x1b00_0000);
+        let (outcome, text) = go(&mut b);
+        assert!(outcome.ready(), "{text}");
+        assert_eq!(window_writes(&b), SHUT);
+        assert!(
+            text.contains("rp1: WARNING the firmware's USB window lay outside"),
+            "memory in use was taken for kept: {text}"
+        );
+    }
+
+    #[test]
+    fn a_window_that_still_reads_open_is_said() {
+        let mut b = Board::new();
+        firmware_window(&mut b, 0x3b00_0000);
+        b.stuck = true;
+        let (_, text) = go(&mut b);
+        assert!(
+            text.contains("rp1: STOP inbound window 1 still reads open"),
+            "the read back was not looked at: {text}"
+        );
+    }
+
+    #[test]
+    fn a_shut_window_is_left_as_it_is() {
+        let mut b = Board::new();
+        assert!(go(&mut b).0.ready());
+        assert_eq!(window_writes(&b), []);
+    }
+
+    #[test]
+    #[should_panic(expected = "not allowed")]
+    fn a_write_that_would_open_window_one_is_refused() {
+        let mut b = Board::new();
+        let mut text = String::new();
+        let mut a = arm(&mut b, &mut text).ok().unwrap();
+        a.area_write(irq::Area::Bridge, WIN1_BAR_LO, 8);
     }
 
     #[test]

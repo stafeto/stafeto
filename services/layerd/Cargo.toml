@@ -177,6 +177,10 @@ break-layerd-sealed-unlent = []
 # `the_beat_keeps_the_level_of_an_order_that_is_still_open`, and `cargo xtask layer-load sealed
 # break-layerd-beat-drops-lend` gets I/O errors on one CPU).
 break-layerd-beat-drops-lend = []
+# `break-layerd-posted-unlent`: a posted order is no reason to look at the lends, so its level is
+# not lent at the end of the step (`cargo test -p layerd --features break-layerd-posted-unlent`
+# fails `each_reason_makes_the_step_look_and_none_does_not`).
+break-layerd-posted-unlent = []
 # `break-layerd-jobs-unreserved`: a full table of jobs keeps no place for the session refused for
 # 500 ms, so a sleeping program loses the place that frees to whoever asks first
 # (`cargo test -p layerd --features break-layerd-jobs-unreserved` fails

@@ -72,7 +72,7 @@ pub fn collect(dtb_pa: usize, kernel_pa: usize) -> &'static Boot {
     for r in boot_regions
         .into_iter()
         .flatten()
-        .chain(info.reserved.as_slice().iter().copied())
+        .chain(reserved_and_board(info.reserved.as_slice()))
     {
         taken
             .push(r)
@@ -255,3 +255,23 @@ pub fn init_program(boot: &Boot) -> Program<'static> {
         .unwrap_or_else(|e| ::core::panic!("boot image: {e}"));
     Program::parse(init).unwrap_or_else(|e| ::core::panic!("boot image: init: {e}"))
 }
+
+/// What [`collect`] takes out of RAM beside the boot's own: the tree's reservations and, on the
+/// Raspberry Pi 5, the RAM its USB firmware uses (stafeto#1731). At the end of the file, and one
+/// line at its call: the lines of the code above keep their numbers, so the kernels of the other
+/// boards stay byte for byte the same.
+#[cfg(feature = "rp1-usb-window")]
+#[inline(always)]
+fn reserved_and_board(reserved: &[Region]) -> impl Iterator<Item = Region> + '_ {
+    memmap::with_board_ranges(reserved, BOARD_RANGES)
+}
+
+#[cfg(not(feature = "rp1-usb-window"))]
+#[inline(always)]
+fn reserved_and_board(reserved: &[Region]) -> impl Iterator<Item = Region> + '_ {
+    reserved.iter().copied()
+}
+
+/// The ranges this board's kernel keeps back.
+#[cfg(feature = "rp1-usb-window")]
+pub const BOARD_RANGES: &[Region] = &[memmap::RP1_USB_FIRMWARE];

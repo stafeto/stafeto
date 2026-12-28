@@ -3223,8 +3223,8 @@ impl Variant {
             Variant::IdleNoDrain => Some("break-idle-drain"),
             Variant::IdleNoIrq => Some("break-idle-irq"),
             Variant::EarlyMarks => Some("early-marks"),
-            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset"),
-            Variant::Pi5 => Some("stop-reset"),
+            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset,rp1-usb-window"),
+            Variant::Pi5 => Some("stop-reset,rp1-usb-window"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
@@ -4037,7 +4037,7 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
-  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 1 % of its frames. break: a ring of 64, which must refuse more
+  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 3 % of its frames. break: a ring of 64, which must refuse more
   wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
                       the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -4180,6 +4180,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
+  net-try beside: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s
   net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
@@ -4302,6 +4303,7 @@ commands:
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
+  rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
   uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
@@ -4410,6 +4412,7 @@ fn main() {
         Some("data-image") => data_image::run(&args[1..]),
         Some("nvme-persist") => store_probe::nvme_persist(&args[1..]),
         Some("uart-breaks") => uart_breaks(),
+        Some("rp1-window-breaks") => rp1_window_breaks(),
         Some("its-int") => its_int(),
         Some("its-drop") => its_drop(),
         Some("its-lpis") => its_lpis(),
@@ -5597,6 +5600,67 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
+}
+
+/// `cargo xtask rp1-window-breaks`: the host tests of the RAM kept from the RP1's USB
+/// controllers and of the shutting of the firmware's window (stafeto#1731) pass, and each planted
+/// fault is caught by its test.
+fn rp1_window_breaks() -> Result<(), String> {
+    let mut ok = cargo();
+    ok.args([
+        "test",
+        "--package",
+        "kboot",
+        "--package",
+        "rp1",
+        "--package",
+        "gem",
+        "--features",
+        "gem/usb-window-check",
+        "--lib",
+    ]);
+    run_cmd(&mut ok)?;
+    let breaks = [
+        (
+            "kboot",
+            "break-board-range-handed-out",
+            "memmap::tests::the_range_of_the_usb_firmware_is_left_out_of_ram_around_it",
+            "the range was handed out",
+        ),
+        (
+            "rp1",
+            "break-usb-window-left-open",
+            "tests::the_firmwares_window_is_shut_before_anything_else_is_written",
+            "the firmware's window stayed open",
+        ),
+        (
+            "rp1",
+            "break-usb-window-unchecked",
+            "tests::a_window_outside_the_kept_range_is_shut_with_a_warning",
+            "memory in use was taken for kept",
+        ),
+        (
+            "rp1",
+            "break-usb-readback-unchecked",
+            "tests::a_window_that_still_reads_open_is_said",
+            "the read back was not looked at",
+        ),
+        (
+            "gem",
+            "break-usb-window-unseen",
+            "inbound::usb_window_tests::the_firmwares_window_is_seen_while_it_is_open",
+            "the open window was not seen",
+        ),
+    ];
+    for (package, feature, test, words) in breaks {
+        caught::host_break(
+            &["-p", package, "--lib", "--features", feature],
+            test,
+            words,
+        )?;
+        println!("rp1-window-breaks: {feature} is caught by {test}");
+    }
     Ok(())
 }
 
@@ -16514,6 +16578,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             let all = data_posix::BREAKS.map(|b| b.0).join(",");
             data_posix::atomic_break(&all, &qemu::VIRT)
         }),
+        job("data-posix walk", || data_posix::walk(false, &qemu::VIRT)),
+        job("data-posix walk breaks", || {
+            data_posix::walk(true, &qemu::VIRT)
+        }),
         job("data-posix crash", || {
             data_posix::command(&["crash".to_owned()], &qemu::VIRT)
         }),
@@ -16916,7 +16984,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
         // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
         // A burst of 48 frames through the tunnel under -icount: the sending ring of `wgd`
-        // refuses at most 1 % of them. Its break gives the ring 64 places.
+        // refuses at most 3 % of them. Its break gives the ring 64 places.
         job("wgd-burst", || net_probe::wgd_burst(&[])),
         job("wgd-burst break", || {
             net_probe::wgd_burst(&["break".to_owned()])
@@ -16936,6 +17004,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The same image over a data volume that is walked after a stop that was not clean and
         // has no home of `user`: the home is made after the walk and the key lets `user` in.
         job("net-try walk", || net_try::command(&["walk".to_owned()])),
+        // Logins beside a busy loop on one CPU: the layer service lends its threads the level of
+        // the orders it posts (stafeto#1754).
+        job("net-try beside", || {
+            net_try::command(&["beside".to_owned()])
+        }),
         // The stamps of a start of that image through the EFI loader, to the first command over
         // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
         job("net-boot-timeline", || boot_timeline_run::command(&[])),
@@ -21179,6 +21252,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/no-cycle",
     "rp1/break-ready-always",
     "rp1/break-rp1-live",
+    "rp1/break-usb-window-left-open",
+    "rp1/break-usb-window-unchecked",
+    "rp1/break-usb-readback-unchecked",
     "rp1/probe-stay",
     "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
@@ -21192,6 +21268,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-early-enable",
     "gem/break-window-early",
     "gem/break-link-unchecked",
+    "gem/break-usb-window-unseen",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
     "netd/break-idle-no-fence",
@@ -21341,6 +21418,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",
     "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-walk-unsynced",
+    "datafsd/break-datafs-close-unsynced",
     "datafsd/break-datafs-statfs-walks",
     "datafsd/break-datafs-alloc-unmarked",
     "datafsd/break-datafs-walk-wait-never-holds",
@@ -21361,6 +21440,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
+    "layerd/break-layerd-posted-unlent",
     "layerd/break-layerd-jobs-unreserved",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
@@ -21978,7 +22058,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks,break-serial-no-barrier",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-fixed-resend,break-serial-no-acks,break-serial-no-barrier",
         "--",
         "-D",
         "warnings",

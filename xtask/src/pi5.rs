@@ -112,7 +112,7 @@ pub fn gem_probe_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem"], &["no-cycle"]);
-        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, &[]));
+        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, PI5_NETD));
         programs
     })
 }
@@ -125,12 +125,16 @@ pub const GEM_IMAGE: &str = "boot-pi5-gem-net.img";
 /// the host, whose end is the host's alias 10.77.5.1.
 pub const GEM_NETD_CONF: &[u8] = b"address 10.77.5.2/24\n";
 
+/// The features of `netd` in an image for the board: it stays off an RP1 while the firmware's
+/// window for the USB controllers is open (stafeto#1731).
+const PI5_NETD: &[&str] = &["pi5-usb-window-check"];
+
 /// The programs of that image.
 pub fn gem_net_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
         let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem-net"], &["no-cycle"]);
-        programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, PI5_NETD));
         programs
     })
 }
@@ -160,7 +164,7 @@ pub fn shell_net_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         let mut list =
             rp1_service_programs(&["table-pi5", "pi5-shell-net"], &["no-cycle"]).to_vec();
-        list.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        list.push(("netd", "netd", crate::net::NETD_STACK_SIZE, PI5_NETD));
         list.extend(net_package_programs());
         list
     })
@@ -359,15 +363,35 @@ pub fn gem_variant_programs(variant: GemVariant) -> &'static [ImageProgram] {
         &'static [&'static str],
         &'static [&'static str],
     ) = match variant {
-        GemVariant::Die => (WATCHED, &["probe-gem-die"], &["no-cycle"]),
-        GemVariant::Poll => (PLAIN, &["probe-gem-poll"], &["no-cycle"]),
-        GemVariant::NoIack => (PLAIN, &["probe-gem-no-iack"], &["no-cycle"]),
-        GemVariant::Faults => (WATCHED, &["probe-gem-faults"], &["no-cycle"]),
-        GemVariant::Cycle => (CYCLED, &["probe-gem-cycle"], &["no-cycle"]),
-        GemVariant::CycleRp1 => (CYCLED, &[], &["no-cycle", "probe-rp1-cycle"]),
+        GemVariant::Die => (
+            WATCHED,
+            &["pi5-usb-window-check", "probe-gem-die"],
+            &["no-cycle"],
+        ),
+        GemVariant::Poll => (
+            PLAIN,
+            &["pi5-usb-window-check", "probe-gem-poll"],
+            &["no-cycle"],
+        ),
+        GemVariant::NoIack => (
+            PLAIN,
+            &["pi5-usb-window-check", "probe-gem-no-iack"],
+            &["no-cycle"],
+        ),
+        GemVariant::Faults => (
+            WATCHED,
+            &["pi5-usb-window-check", "probe-gem-faults"],
+            &["no-cycle"],
+        ),
+        GemVariant::Cycle => (
+            CYCLED,
+            &["pi5-usb-window-check", "probe-gem-cycle"],
+            &["no-cycle"],
+        ),
+        GemVariant::CycleRp1 => (CYCLED, PI5_NETD, &["no-cycle", "probe-rp1-cycle"]),
         GemVariant::CycleBoth => (
             CYCLED,
-            &["probe-gem-cycle"],
+            &["pi5-usb-window-check", "probe-gem-cycle"],
             &["no-cycle", "probe-rp1-follow"],
         ),
     };
