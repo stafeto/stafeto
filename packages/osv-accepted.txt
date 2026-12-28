@@ -3,3 +3,4 @@
 # An entry goes stale when the package or the id is no longer reported for
 # the version in packages/<package>.toml, or when it is older than 180 days.
 freetype CVE-2026-95512 2026-12-23 the finding is in the CID font driver (src/cid), which tools/build-freetype.py does not compile
+dropbear CVE-2026-159627 2026-12-27 the finding is in svr_remotestreamlocalreq (src/svr-streamfwd.c), which tools/dropbear/localoptions.h compiles out (DROPBEAR_SVR_REMOTESTREAMFWD 0)
