@@ -25,6 +25,7 @@ pub mod overrun;
 pub mod quota;
 pub mod resolve;
 pub mod restart;
+pub mod safe;
 pub mod shutdown;
 pub mod silent;
 pub mod ssh_key;

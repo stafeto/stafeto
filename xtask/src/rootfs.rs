@@ -428,7 +428,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 121] = [
+const SYSTEM_PATHS: [&str; 123] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -502,6 +502,10 @@ const SYSTEM_PATHS: [&str; 121] = [
     "/etc/wdog-limit",
     // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
     "/etc/cwrelay-test",
+    // The images with a safe mode: the start as the loader counted it and the file that shows
+    // the line about it to a login shell (`mode_files`).
+    "/etc/boot-mode",
+    "/etc/profile",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
@@ -1814,6 +1818,34 @@ const NETD_CONF_STATIC1: &[u8] = b"address1 192.168.64.250/24\n";
 /// `/etc/netd.conf` of the VZ images with one device: the segmentation offload on.
 const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 
+/// The files of the images whose init table has a safe mode (`is_aws_image`): `/etc/boot-mode`,
+/// which the EFI loader overwrites with the mode and the number of the start and `/etc/rc` reads,
+/// and `/etc/profile`, which shows the line of `/etc/rc` about it to a login shell. An image
+/// without them starts as ever: the loader finds no file and says so.
+fn mode_files() -> [RootFile; 2] {
+    const NO_MODE: [u8; boot_ladder::MODE_SIZE] = boot_ladder::mode_file(boot_ladder::Start {
+        count: 0,
+        mode: boot_ladder::Mode::Normal,
+    });
+    [
+        of(
+            "/etc/boot-mode",
+            0o444,
+            ROOT,
+            Source::Bytes(boot_ladder::MODE_FILE, &NO_MODE),
+        ),
+        of(
+            "/etc/profile",
+            0o644,
+            ROOT,
+            Source::Bytes(
+                "profile",
+                b"if [ -f /run/boot-banner ]; then cat /run/boot-banner; fi\n",
+            ),
+        ),
+    ]
+}
+
 /// The boot script `/etc/rc` that the launcher runs at each boot (tests/ash-launcher), and
 /// the files of `/etc/rc.d` it runs: `ec2-key` writes the key of the instance's key pair
 /// (with `ssh-key-lib`, shared with `boot-key` of the Raspberry Pi 5) and `dropbear` starts the SSH server that reads it (tools/rc).
@@ -3028,6 +3060,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             // fetch the key from: its script writes the key of the run.
             if name == "boot-aws.img" || name == "boot-aws-qemu.img" {
                 files.extend(rc_files());
+                files.extend(mode_files());
                 files.extend(try_files());
                 if crate::layer_time() {
                     files.extend(layer_time_files());
@@ -4620,6 +4653,31 @@ mod tests {
                 "/etc/ssl/certs/ca-certificates.crt".into()
             )]
         );
+    }
+
+    /// `/etc/boot-mode` and `/etc/profile` are in the images whose init table has a safe mode
+    /// (`init::safe::has_modes`: the tables of the try-out) and in no other: the boot script of an
+    /// image without the file starts as ever, and the loader says the image has no safe mode.
+    #[test]
+    fn the_mode_file_is_in_the_images_with_a_safe_mode() {
+        for (image, modes) in [
+            ("boot-aws.img", true),
+            ("boot-aws-qemu.img", true),
+            ("boot-base.img", false),
+            ("boot-full.img", false),
+            ("boot-pi5-shell-net.img", false),
+            ("boot-net-rc.img", false),
+            ("boot-aws-vpn.img", false),
+        ] {
+            let files = files_of(image);
+            for path in ["/etc/boot-mode", "/etc/profile"] {
+                assert_eq!(
+                    files.iter().any(|f| f.path == path),
+                    modes,
+                    "{image} {path}"
+                );
+            }
+        }
     }
 
     /// The package tool and what it trusts are paths of the system in the base and the full

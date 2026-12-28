@@ -300,6 +300,7 @@ pub const RP1_SERVICE: Record = Record {
     restart: Restart::Always,
     // A run that stopped early is final: the records that wait for READY start at once.
     broken_after: Some((RP1_NOT_READY, 1, crate::restart::WINDOW_NS)),
+    safe: crate::table::Safety::No,
     follows_exit: if cfg!(feature = "pi5-gem-cycle") {
         Some(RP1_PROBE_END)
     } else {

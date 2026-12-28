@@ -158,6 +158,7 @@ fn main(_: u64) -> u64 {
     if (table::PLATFORM.is_some() || resolve::needs(TABLE)) && !resolved(&init) {
         return REFUSED;
     }
+    apply_mode(&init.process, &init.boot_image);
     let table = table::table();
     let order = match table::check(table) {
         Ok(order) => order,
@@ -233,6 +234,51 @@ fn main(_: u64) -> u64 {
     };
     let error = rt::service::run::<_, SESSIONS, 1>(&channel, &mut service, config);
     panic!("init stopped serving its channel: {error:?}")
+}
+
+/// Where init maps the boot image to read the mode of the start.
+const MODE_WINDOW: usize = 0x62_0000_0000;
+
+/// The room of the table of a mode below the normal one, which lives as long as init.
+struct ModeRoom(UnsafeCell<init::safe::Store>);
+
+// SAFETY: `apply_mode` hands it out once, on init's main thread, before any other thread of
+// init exists.
+unsafe impl Sync for ModeRoom {}
+
+static MODE_ROOM: ModeRoom = ModeRoom(UnsafeCell::new(init::safe::Store::EMPTY));
+
+/// Makes the table of the mode that the boot loader wrote into the boot image the table of
+/// init (`init::safe`), when that mode is below the normal one and the table has one.
+fn apply_mode(own: &Handle<Process>, image: &Handle<Memory>) {
+    let size = sys::memory_info(image).map_or(0, |info| info.size);
+    if sys::mem_map(own, image, 0, size, MODE_WINDOW, Access::Read).is_err() {
+        return;
+    }
+    // SAFETY: the image is mapped read-only at MODE_WINDOW until the unmap below, and nothing
+    // reads it after that.
+    let bytes = unsafe { core::slice::from_raw_parts(MODE_WINDOW as *const u8, size as usize) };
+    let start = init::safe::start_of(bytes);
+    // SAFETY: the window is init's own, mapped above, and `bytes` is not used again.
+    let _ = unsafe { sys::mem_unmap(own, MODE_WINDOW, size) };
+    let table = table::table();
+    let Some(start) = start.filter(|s| s.mode != init::safe::Mode::Normal) else {
+        return;
+    };
+    if !init::safe::has_modes(table) {
+        return;
+    }
+    // SAFETY: the room is used here only, once, before init has a second thread.
+    let room = unsafe { &mut *MODE_ROOM.0.get() };
+    let chosen = init::safe::filter(table, start.mode, room);
+    println!(
+        "init: start {} in a row: {} mode, {} of {} records",
+        start.count,
+        start.mode.name(),
+        chosen.len(),
+        table.len()
+    );
+    resolve::install(chosen);
 }
 
 /// Where init maps the page of the boot seed to wipe it.

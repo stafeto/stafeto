@@ -21,7 +21,8 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 17 + cfg!(feature = "aws-otel") as usize;
+pub const MAX_RECORDS: usize =
+    17 + cfg!(feature = "aws-otel") as usize + cfg!(any(test, feature = "table-aws-qemu")) as usize;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -712,6 +713,17 @@ pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// they may use).
 pub const ALL_CPUS: u64 = u64::MAX;
 
+/// The least mode of the system a record starts in (`safe.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Safety {
+    /// The normal mode alone.
+    No,
+    /// The safe mode as well.
+    Network,
+    /// Every mode, the console alone among them.
+    Console,
+}
+
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -818,6 +830,8 @@ pub struct Record {
     /// formed one (`ssh_key`): init appends `ssh-ed25519 AAAA...` and a zero byte to the
     /// arguments of each instance, one more argument of a POSIX program.
     pub ssh_key: bool,
+    /// The modes of the system the record starts in (`safe.rs`).
+    pub safe: Safety,
 }
 
 impl Record {
@@ -918,6 +932,7 @@ impl Record {
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
@@ -3128,6 +3143,7 @@ mod tests {
             budgets: &[],
             free: 0,
             broken_after: None,
+            safe: crate::table::Safety::No,
             follows_exit: None,
             calls_at: 0,
             mac_alias: None,
@@ -3614,11 +3630,14 @@ mod tests {
         assert!(check(&[service("sixteen-bytes!!!", 40, 40)]).is_ok());
         let names = [
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
-            "r",
+            "r", "s", "t",
         ];
         let many = names.map(|n| service(n, 40, 40));
         assert!(check(&many[..MAX_RECORDS]).is_ok());
-        assert_eq!(refused(&many), "18 records, at most 17");
+        assert_eq!(
+            refused(&many[..=MAX_RECORDS]),
+            format!("{} records, at most {MAX_RECORDS}", MAX_RECORDS + 1)
+        );
     }
 
     #[test]

@@ -59,6 +59,7 @@ pub(super) const fn echo(
         budgets: &[],
         free: 0,
         broken_after: None,
+        safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,

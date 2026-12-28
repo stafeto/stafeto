@@ -106,6 +106,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_ladder;
 mod efi_tpm;
 mod efi_vpn;
 mod entropy;
@@ -229,6 +230,7 @@ mod rta;
 mod rtbench;
 mod rtbench2;
 mod rtbench_check;
+mod safe_mode;
 mod scan_replay;
 mod script_exec;
 mod sd_probe;
@@ -4263,6 +4265,10 @@ commands:
              and poweroff stops it; break: a service that lets any user stop is caught
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
+  safe-mode [console|break]  the safe mode and the console alone on the try-out image: the ladder under edk2 and
+                        SSH; /run/stay-safe and the restart that ends the mode
+  efi-ladder [break]  a system that resets at once climbs the ladder of the starts under edk2: the pauses, the modes,
+             the count from one after a long enough break; break: the loader that writes no count is caught
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
   posix-random run the C probe of getentropy, getrandom, fork and the set-ID sessions in QEMU
   posix-random-steps the same probe under -icount with the pipe service's steps counted: VerifySession against term B
@@ -4452,6 +4458,8 @@ fn main() {
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
+        Some("efi-ladder") => efi_ladder::run(&args[1..]),
+        Some("safe-mode") => safe_mode::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
@@ -16233,6 +16241,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi EFI_EL2", || efi::run(&["EFI_EL2".to_string()])),
         job("efi breaks", efi::breaks),
         job("efi time", efi::time),
+        job("efi ladder", || efi_ladder::run(&[])),
+        job("efi ladder break", || {
+            efi_ladder::run(&["break".to_string()])
+        }),
+        job("safe mode", || safe_mode::run(&[])),
+        job("safe mode console", || {
+            safe_mode::run(&["console".to_string()])
+        }),
+        job("safe mode break", || safe_mode::run(&["break".to_string()])),
         // The server key of the VPN image from the TPM to a completed handshake: the loader of
         // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
         // VPN image on the same route with the fake of the metadata service and the user-space
@@ -17351,6 +17368,8 @@ fn host_tests() -> Result<(), String> {
         "console-line",
         "--package",
         "rtc",
+        "--package",
+        "boot-ladder",
         "--package",
         "levels",
         "--package",
@@ -21220,6 +21239,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "posix-signal-queue",
     "entries",
     "rtc",
+    "boot-ladder",
     "levels",
     "posix-abi",
     "posix-crt",
@@ -21613,6 +21633,8 @@ fn ci_lints() -> Result<(), String> {
         "console-line",
         "--package",
         "rtc",
+        "--package",
+        "boot-ladder",
         "--package",
         "levels",
         "--package",

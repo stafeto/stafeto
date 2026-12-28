@@ -146,13 +146,32 @@ Out of its reach: a hang before the first call; every CPU stuck with interrupts 
 
 Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. Init's worker thread, which loads, kills and tears down the services, is watched by the main loop: at each feed it reads the worker's state and run time, and when the worker has waited (`Sending`, `AwaitingReply` or `Receiving`) in one job without running for five feeds in a row, init prints `init: the worker has not run in its job (...) for 5 feeds, ...: the watchdog is not fed` and withholds the feed, so the machine starts again about a minute after the worker stopped. A long teardown runs and a starved worker is ready to run, so neither is taken for a hung one, and no bound is put on the age of a job. A worker that spins is not seen. From the hang to the reset is 55 to 62 s: five feeds of 6 s and the period of the watchdog with its quarter. On the VPN image a network service that does not answer the request for the boot data can lead here as well. A stop of the system ends the way it was asked: init goes on feeding while it stops, and with a worker still stuck once the 30 s of the whole stop are over it prints `the stop ends without it` and powers off or resets as asked. The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
 
-An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
+An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing (stafeto#998); the loader counts such starts and slows the loop down (Starts in a row, below). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
 
 `stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing. The commands that build or stage an image others may run (`release-build`, `dist`, `pi5 --release-image`, the staging of the EC2 disks and `aws image --kind vpn`) refuse it. `aws image` of the other kinds takes it: init of such an image carries the mark `stafeto-debug-no-watchdog`, the AMI is named `stafeto-no-watchdog-S`, and `aws release` refuses a disk with the mark (docs/release.md, step 10, for the disk attached by hand).
 
 A debugger that stops init stops the feed, and the machine starts again. The same holds on a Raspberry Pi 5 for the service `power` (program `wdog`), whose feed is the hardware watchdog's. A debug service has to refuse a session of either.
 
 `cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
+
+### Starts in a row
+
+The EFI loader (EC2 and every other machine it boots) counts the starts that did not last. It keeps the number of the start and its time in the UEFI variable `StafetoStarts` (vendor `bfca387e-d694-4ebc-98c2-b865077d9658`, 16 bytes, read by the boot services alone), so nothing is written to a disk. A start more than 10 minutes after the one before it is number 1 again. The count needs no help from the running system. A restart by hand counts like a failure: the loader has no way to tell them apart.
+
+| Start in a row | What happens |
+|---|---|
+| 1 to 3 | a normal start |
+| 4 | a normal start after 30 s |
+| 5 | a normal start after 60 s |
+| 6 to 8 | the loader asks for the safe mode |
+| 9, 11, ... | after 120 s, the loader asks for the console alone |
+| 10, 12, ... | after 120 s, the loader asks for the safe mode |
+
+The loader prints `efi-loader: start N in a row, mode M`, with a line before each pause, and writes the mode into the file `boot-mode` of the boot image. In the safe mode init starts the console, the RAM files, the process, terminal, pipe, clock and entropy services, the shell, the network and the power button; with the console alone, those without the network. No data volume, no packages, no layers and no reports start, and the SSH host key is new (its fingerprint is on the console). The power service restarts the machine by itself after an hour in the safe mode and after 11 minutes with the console alone, and says so a minute before; `touch /run/stay-safe` within 55 s of that line cancels it, and the machine is then restarted from outside (EC2, or the power button). A file service that does not answer does not cancel it. `/etc/boot-mode` shows the mode to programs; `/etc/rc` prints the number of the start from the fourth on, and a login shell over SSH shows it after the login. The VPN image gets the count and the pauses alone: from the sixth start in a row on, its tunnel comes up 120 s later. It writes nothing to its disk; the count is the one thing its loader writes, and it lies in the store of the firmware.
+
+To start the count again, let the system run for more than 10 minutes and restart it. Where you cannot get in, stop the instance, wait more than 10 minutes and start it; this works also where the firmware does not keep the variable, since the count is 1 then anyway. In the safe mode, do not restart more often than that either: the start after a ninth or later safe one asks for the console alone, which has no network. With the console alone, the system restarts by itself after 11 minutes, so that the next start is a normal one.
+
+A failure that comes less often than once in 10 minutes is never counted. A clock that does not move over a pause makes that start number 1. Without a time from the firmware, with a variable of another shape, or with a store that refuses the write, the start is a normal one. A machine that boots the kernel directly (`-kernel`, the Raspberry Pi 5) has no count. `cargo xtask efi-ladder` runs the ladder under edk2 with a short window and short pauses, and `cargo xtask efi-ladder break` checks that each planted break is caught.
 
 ## A service is reported silent
 

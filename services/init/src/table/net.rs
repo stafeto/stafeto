@@ -184,6 +184,7 @@ pub const NETD: Record = Record {
     budgets: NETD_BUDGETS,
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     // The first thread and the stack call the RAM file service and the entropy service; the
     // switch calls none.
@@ -663,6 +664,7 @@ pub const PROBE: Record = Record {
     budgets: &[],
     free: 0,
     broken_after: None,
+    safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
