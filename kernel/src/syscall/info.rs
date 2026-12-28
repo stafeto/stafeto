@@ -569,7 +569,13 @@ pub(super) fn debug_write(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
             crate::smpm::report();
             return Ok(Values::new(&[a[1]]));
         }
-        _ => {}
+        _ => {
+            if let Some(part) = text.strip_prefix(b"smp-measure holds ") {
+                let part = core::str::from_utf8(part).ok().and_then(|p| p.parse().ok());
+                crate::smpm::report_holds(part.ok_or(Error::InvalidArgs)?);
+                return Ok(Values::new(&[a[1]]));
+            }
+        }
     }
     #[cfg(feature = "idle-probe")]
     match text {

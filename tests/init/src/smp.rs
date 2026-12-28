@@ -3363,3 +3363,58 @@ fn litmus_tests() -> Outcome {
     check(sb.2 == 0, "SB with dmb: both threads read the old value")?;
     check(mp.0 > 0 && sb.0 > 0, "a litmus pattern ran no round")
 }
+
+/// The rounds of the probe of the holds of `OBJ`.
+#[cfg(feature = "obj-holds-probe")]
+const HOLD_ROUNDS: u64 = 200;
+
+/// A service whose every reply waits for the next request in the same call.
+#[cfg(feature = "obj-holds-probe")]
+extern "C" fn holds_service(_: u64) -> ! {
+    let c = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Relaxed)));
+    MARKS[0].store(1, Relaxed);
+    let mut next = sys::receive(&c);
+    while let Ok(Received::Message { token, words, .. }) = next {
+        if words[0] == 0 {
+            let _ = token.reply(&[]);
+            break;
+        }
+        next = token.reply_receive(&c, &[]);
+    }
+    sys::thread_exit()
+}
+
+/// The probe of the counters of the holds (`cargo xtask obj-holds`): rounds
+/// of a handle made and closed and of a call to a service, timed, then the
+/// kernel's reports. The image with the planted holds has one in every close
+/// and one in the receive half of every reply.
+#[cfg(feature = "obj-holds-probe")]
+pub(crate) fn obj_holds_probe() -> Outcome {
+    reset_marks();
+    let c = channel(QUIET)?;
+    CHANNEL.store(c.raw().0, Relaxed);
+    let server = spawn_on(0, 0, holds_service, 0, TEST_PRIORITY + 1)?;
+    check(wait_for(|| mark(0) == 1), "the service did not start")?;
+    let request = |text: &[u8]| sys::debug_write(&resource(), text).is_ok();
+    let mut done = request(b"smp-measure reset");
+    let before = time::now();
+    for _ in 0..HOLD_ROUNDS {
+        match sys::handle_duplicate(&c, Rights::NONE) {
+            Ok(copy) => close(copy)?,
+            Err(_) => done = false,
+        }
+        done &= sys::send(&c, &[1]).is_ok();
+    }
+    let took = time::now().wrapping_sub(before);
+    println!("obj holds probe: {HOLD_ROUNDS} rounds took {took} ticks");
+    done &= request(b"smp-measure report");
+    for &part in b"0123" {
+        let mut text = *b"smp-measure holds 0";
+        text[18] = part;
+        done &= request(&text);
+    }
+    let _ = sys::send(&c, &[0]);
+    check(done, "a round or a report failed")?;
+    close_ended(server)?;
+    close(c)
+}

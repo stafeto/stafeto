@@ -33,6 +33,8 @@
 // The probe of a real machine (`smp-only`) runs the tests of SMP alone; the other modules stay
 // for their helpers.
 #![cfg_attr(feature = "smp-only", allow(dead_code))]
+// The probe of the holds of OBJ returns before the tests.
+#![cfg_attr(feature = "obj-holds-probe", allow(dead_code, unreachable_code))]
 
 mod calls;
 mod channels;
@@ -76,6 +78,17 @@ const MODULES: [&[Test]; 11] = [
 
 fn main(_: u64) -> u64 {
     keep(rt::init_handles().expect("init's first handles come once"));
+    #[cfg(feature = "obj-holds-probe")]
+    {
+        sys::thread_set_priority(&me(), TEST_PRIORITY, Policy::Fifo)
+            .expect("init takes the priority of the tests");
+        let ran = smp::obj_holds_probe();
+        if let Err(why) = ran {
+            println!("obj holds probe: {why}");
+        }
+        println!("TESTS DONE total=1 failed={}", u64::from(ran.is_err()));
+        return u64::from(ran.is_err());
+    }
     #[cfg(feature = "smp-only")]
     {
         keep::hold_panics();

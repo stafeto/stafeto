@@ -152,6 +152,9 @@ obj-checks = []
 # The counters of SMP stage 6: kernel time and waits for OBJ of each CPU, printed on
 # request of the program (xtask smp-measure).
 smp-measure = ["measure"]
+# Plants holds of OBJ of 100 us in two named places (xtask obj-holds): the
+# counters of `smp-measure` must show them under their names.
+obj-hold-plant = ["smp-measure"]
 # The ASID is 4 bits wide, so that a new generation begins every dozen switches of
 # address space (xtask smp-asid).
 asid-probe = ["kcore/narrow-asid"]
