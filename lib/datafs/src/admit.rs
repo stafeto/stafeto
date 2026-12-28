@@ -341,6 +341,37 @@ pub const fn closers(sessions: usize, passes: usize, jobs: usize) -> usize {
     sessions + passes + 3 * jobs
 }
 
+/// The level the worker is lent (`rt::lend`): that of the jobs to do and of the clients that wait for
+/// the end of a walk, at most `most`, and the ceiling while it is raised (`boost`). A request of a
+/// level above the programs, such as one of the layer service, may wait behind a growth of minutes or
+/// a walk of the volume, whose steps would all run above every real-time program: it raises the
+/// worker for one unit of work, and from then on it asks for `most`, the top of the programs.
+pub fn worker_level(jobs: u8, waiters: u8, boost: Option<u8>, most: u8) -> u8 {
+    let waiters = if cfg!(feature = "break-datafs-walk-waiter-unlent") {
+        0
+    } else {
+        waiters
+    };
+    let asked = jobs.max(waiters);
+    let asked = if cfg!(feature = "break-datafs-asked-uncapped") {
+        asked
+    } else {
+        asked.min(most)
+    };
+    asked.max(boost.unwrap_or(0))
+}
+
+/// The highest level among the requests of the jobs the worker
+/// has still to do, 0 for none. Each job comes as whether it is still to be done and the level of
+/// its request; a job with no client has level 0.
+pub fn lent_level(jobs: impl IntoIterator<Item = (bool, u8)>) -> u8 {
+    jobs.into_iter()
+        .filter(|(to_do, _)| *to_do)
+        .map(|(_, level)| level)
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -683,5 +714,32 @@ mod tests {
         assert!(may_make(65 - SERVICE_SESSIONS - 1, 65));
         assert!(!may_make(65 - SERVICE_SESSIONS, 65));
         assert!(!may_make(65, 65));
+    }
+
+    #[test]
+    fn the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for() {
+        assert_eq!(worker_level(0, 0, None, 30), 0);
+        assert_eq!(worker_level(2, 20, None, 30), 20);
+        assert_eq!(worker_level(30, 2, None, 30), 30);
+        assert_eq!(worker_level(2, 0, Some(33), 30), 33);
+    }
+
+    #[test]
+    fn a_request_above_the_programs_keeps_the_worker_at_their_top() {
+        for (jobs, waiters) in [(33, 0), (2, 33)] {
+            let level = worker_level(jobs, waiters, None, 30);
+            assert_eq!(level, 30, "a long job runs above every program");
+        }
+        assert_eq!(worker_level(33, 33, Some(33), 30), 33);
+    }
+
+    #[test]
+    fn the_worker_is_lent_the_highest_level_among_the_jobs_to_be_done() {
+        assert_eq!(lent_level([]), 0);
+        // A free or done job does not count, whatever its level was.
+        assert_eq!(lent_level([(false, 33), (true, 8), (true, 30)]), 30);
+        assert_eq!(lent_level([(false, 33)]), 0);
+        // A job with no client lends nothing.
+        assert_eq!(lent_level([(true, 0)]), 0);
     }
 }

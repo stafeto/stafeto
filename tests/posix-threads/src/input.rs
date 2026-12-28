@@ -109,12 +109,9 @@ pub fn run() -> bool {
     {
         return failed(37);
     }
-    for _ in 0..1000 {
-        if HANDLED.load(Ordering::SeqCst) == 1 {
-            break;
-        }
-        let _ = sys::yield_now();
-    }
+    let _ = crate::poll_until("the handler of the console reader", || {
+        HANDLED.load(Ordering::SeqCst) == 1
+    });
     if HANDLED.load(Ordering::SeqCst) != 1
         || !console_waiting(child, &native)
         || ffi::pthread_cancel(child) != 0

@@ -706,6 +706,17 @@ impl<P, const N: usize> Waiters<P, N> {
             .unwrap_or(0)
     }
 
+    /// The highest level of the requests of the waiters held for the event `event`, 0 with none.
+    pub fn highest_level_of(&self, event: Event) -> u8 {
+        self.held
+            .iter()
+            .flatten()
+            .filter(|(_, ticket, _, _)| *ticket == event.ticket())
+            .map(|(_, _, level, _)| *level)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The waiters held for the event `event`.
     pub fn waiting_for(&self, event: Event) -> usize {
         self.held

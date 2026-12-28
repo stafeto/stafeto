@@ -121,6 +121,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("deaf") => deaf(),
         Some("no-store") => no_store(),
         Some("full-steps") => full(true),
+        Some("busy-break") => busy_break(),
         Some("doom") => match args.get(1).map(String::as_str) {
             None => doom(&qemu::VIRT),
             Some("--hvf") => {
@@ -1137,6 +1138,38 @@ fn status_numbers(lines: &[String], what: &str) -> Result<(u64, u64, u64), Strin
     Ok((number(0)?, number(2)?, number(4)?))
 }
 
+/// A worker that yields for a mapping thread below it (`break-pkgd-busy-yields`,
+/// `break-ramfs-unmap-level`) leaves the replacement of a package by a real-time client undone.
+fn busy_break() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    let mut programs = PROGRAMS.to_vec();
+    for program in &mut programs {
+        match program.0 {
+            "pkgd" => program.3 = &["break-pkgd-busy-yields"],
+            "ramfs" => program.3 = &["break-ramfs-unmap-level"],
+            _ => {}
+        }
+    }
+    let programs: &'static [ImageProgram] = Box::leak(programs.into_boxed_slice());
+    let world = make_world(&hello_elf()?, false, "full")?;
+    let image = image_with("boot-store-busy.img", programs, world.files.clone(), None)?;
+    let file = Disk::new("busy");
+    write_disk(&file, None)?;
+    match run(&image, &file.0, false) {
+        Err(why) if why.contains("failed: hello 2.0") => {}
+        other => {
+            return Err(format!(
+                "store-probe busy-break: the replacement did not fail: {:?}",
+                other.map(|lines| lines.last().cloned())
+            ));
+        }
+    }
+    println!("store-probe busy-break: break-pkgd-busy-yields is caught");
+    Ok(())
+}
+
 /// The full scenario on a disk of zeros, then the machine again on the same disk.
 fn full(steps: bool) -> Result<(), String> {
     full_run(steps).map(drop)
@@ -1213,9 +1246,11 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
                 ["foreign"] => (KeyCase::Foreign, false),
                 ["image"] => (KeyCase::Image, false),
                 ["image", "grown"] => (KeyCase::ImageGrown, false),
+                ["busy"] => return nvme_key_busy(false),
+                ["busy", "break"] => return nvme_key_busy(true),
                 other => {
                     return Err(format!(
-                        "usage: nvme-persist key [nodisk|wrongdisk [blank] [breaks]|foreign|image [grown]]: {other:?}"
+                        "usage: nvme-persist key [nodisk|wrongdisk [blank] [breaks]|foreign|image [grown]|busy [break]]: {other:?}"
                     ));
                 }
             };
@@ -1549,6 +1584,72 @@ fn key_fingerprint(lines: &[String]) -> Result<String, String> {
             "one fingerprint line wanted, the run printed {other:?}"
         )),
     }
+}
+
+/// How long the FIFO program spins beside the key service: its deadline of 30 s and, on a busy
+/// machine, one more deadline of periods.
+const BUSY_WAIT: Duration = Duration::from_secs(100);
+
+/// `cargo xtask nvme-persist key busy [break]`: the key service beats while a SCHED_FIFO program
+/// that never waits keeps the only CPU. With `break` the service stands at the programs' level.
+fn nvme_key_busy(planted: bool) -> Result<(), String> {
+    let mut list = PROGRAMS_KEY.to_vec();
+    list[0].3 = if planted {
+        &[
+            "table-datakey-probe",
+            "nvme-store",
+            "probe-beat-spin",
+            "break-datakey-plain",
+        ]
+    } else {
+        &["table-datakey-probe", "nvme-store", "probe-beat-spin"]
+    };
+    list.push(("console-flood", "console-flood", SVC_STACK_SIZE, &[]));
+    let programs: &'static [ImageProgram] = Box::leak(list.into_boxed_slice());
+    let tag = if planted { "-busy-break" } else { "-busy" };
+    let dirs = ["/etc/dropbear"].map(|path| rootfs::RootFile {
+        path,
+        mode: 0o755,
+        uid: 0,
+        gid: 0,
+        source: None,
+    });
+    let image_name: &'static str = Box::leak(format!("boot-nvme-persist-key{tag}.img").into());
+    let image = write_boot_image_files(image_name, programs, BOOT_PROFILE, &[], dirs.into())?;
+    let kernel = probe_kernel(programs)?;
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = target_dir().join(format!("efi-disk-nvme-persist-key{tag}.raw"));
+    let artifacts = Artifacts {
+        boot_image: image,
+        ..kernel.clone()
+    };
+    efi::make_disk(&loader, &artifacts, &esp)?;
+    let file = Disk::new(&format!("nvme-key{tag}"));
+    write_disk(&file, None)?;
+    let vars = format!("nvme-persist{tag}");
+    let mut cmd = efi::command(&efi::EFI, &firmware, &esp, true, &vars)?;
+    cmd.arg("-drive").arg(format!(
+        "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
+        file.0.display()
+    ));
+    cmd.args(["-device", &Shape::Plain.device()]);
+    cmd.args(["-smp", "1"]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let spinning = run.expect("beat-spin: SCHED_FIFO", WITHIN);
+    let missed = spinning.and_then(|()| run.comes("init: datakey missed its heartbeat", BUSY_WAIT));
+    run.stop();
+    match (planted, missed?) {
+        (false, false) => println!("nvme-persist key busy: init hears datakey beside a FIFO spin"),
+        (true, true) => println!("nvme-persist key busy break: the silent service is caught"),
+        (false, true) => {
+            return Err("nvme-persist key busy: init missed the heartbeat of datakey".into());
+        }
+        (true, false) => {
+            return Err("nvme-persist key busy break: the planted fault went unseen".into());
+        }
+    }
+    Ok(())
 }
 
 fn said(lines: &[String], text: &str) -> bool {

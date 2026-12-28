@@ -16,3 +16,10 @@ bench = false
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
 rt = { path = "../../lib/rt" }
+posix-abi = { path = "../../lib/posix-abi" }
+
+[features]
+# Deliberate break (`cargo xtask sched-recipe break`): posix-abi/break-protect-unprivileged.
+break-protect-unprivileged = ["posix-abi/break-protect-unprivileged"]
+# The same command: posix-abi/break-no-raise-ceiling.
+break-no-raise-ceiling = ["posix-abi/break-no-raise-ceiling"]

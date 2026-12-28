@@ -16,6 +16,8 @@ struct Fake {
     /// How many connections find the instance that ended, and whether any connection is refused.
     stale: u32,
     refused: bool,
+    /// How long a pause keeps the thread away on top of its own time.
+    starved: u64,
     disk: Identity,
 }
 
@@ -40,6 +42,7 @@ fn fake(ends: u32) -> Fake {
         written: 0,
         stale: 0,
         refused: false,
+        starved: 0,
         disk: disk(),
     }
 }
@@ -63,7 +66,7 @@ impl Link for Fake {
     }
 
     fn pause(&mut self) {
-        self.now += 20_000_000;
+        self.now += 20_000_000 + self.starved;
     }
 }
 
@@ -157,4 +160,16 @@ fn an_error_of_the_service_and_a_volume_not_yet_open_are_not_followed() {
     let mut f = fake(1);
     assert_eq!(request(&mut f, None, send), Err(End::Lost(Lost::Refused)));
     assert_eq!(f.connects, 0);
+}
+
+/// Busy programs keep the thread off the CPU for longer than the limit while the service starts
+/// again: the first look after that finds it.
+#[test]
+fn a_thread_kept_off_the_cpu_past_the_limit_finds_the_new_instance() {
+    let mut f = fake(1);
+    f.stale = 1;
+    f.starved = 3 * LIMIT_NS;
+    let done = request(&mut f, Some(&disk()), send);
+    assert_eq!(done, Ok(()), "a starved thread lost the disk");
+    assert_eq!(f.written, 1);
 }

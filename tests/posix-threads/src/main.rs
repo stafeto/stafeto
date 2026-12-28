@@ -124,7 +124,7 @@ static CALLS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(not(feature = "cancel-input"))]
 const VALUE: usize = 0x5678;
 
-/// The level of SCHED_OTHER and of the main thread in these guests.
+/// The top of the levels of these guests: priority 32 of SCHED_FIFO and SCHED_RR.
 #[cfg(not(feature = "cancel-input"))]
 const TOP_LEVEL: u8 = 30;
 
@@ -133,7 +133,10 @@ const TOP_LEVEL: u8 = 30;
 /// thread's base is that level afterwards.
 #[cfg(not(feature = "cancel-input"))]
 fn lower_to(level: u8) -> bool {
-    let priority = i32::from(level) + 32 - i32::from(TOP_LEVEL);
+    // The priority of the level under a top of 30 (`posix_thread::levels`).
+    let Some(priority) = (1..=32).find(|p| 3 + ((p - 1) * 27 + 15) / 31 == i32::from(level)) else {
+        return false;
+    };
     let param = ffi::SchedParam {
         sched_priority: priority,
         sched_ss_low_priority: 0,
@@ -149,6 +152,38 @@ fn lower_to(level: u8) -> bool {
         return false;
     };
     sys::thread_info(&native).is_ok_and(|info| info.base == level)
+}
+
+/// Attributes of small stacks, for a probe that makes many threads of real
+/// time: each takes the frames of its whole stack as it is made.
+#[cfg(not(feature = "cancel-input"))]
+fn small_stacks() -> Option<ffi::Attr> {
+    let mut attr = ffi::Attr::default();
+    (unsafe { ffi::pthread_attr_init(&mut attr) } == 0
+        && unsafe { ffi::pthread_attr_setstacksize(&mut attr, 64 << 10) } == 0)
+        .then_some(attr)
+}
+
+/// Runs a probe whose threads spin below the top while main goes on: main,
+/// SCHED_OTHER below them all, takes the top, SCHED_RR 32, for its time, and
+/// the threads it makes then take that over.
+#[cfg(not(feature = "cancel-input"))]
+fn at_the_top(probe: fn() -> bool) -> bool {
+    if !lower_to(TOP_LEVEL) {
+        return failed(448);
+    }
+    let passed = probe();
+    let param = ffi::SchedParam {
+        sched_priority: 0,
+        sched_ss_low_priority: 0,
+        sched_ss_repl_period: [0; 2],
+        sched_ss_init_budget: [0; 2],
+        sched_ss_max_repl: 0,
+    };
+    if unsafe { ffi::pthread_setschedparam(ffi::pthread_self(), 0, &param) } != 0 {
+        return failed(447);
+    }
+    passed
 }
 
 /// Ends its thread with thread_exit, past the library: no EXIT reaches the
@@ -404,10 +439,13 @@ fn failed(stage: usize) -> bool {
 /// up at its making. The process has no helper thread.
 #[cfg(not(feature = "cancel-input"))]
 fn priorities() -> bool {
-    // The level main started at is the top of the levels of the process; with
-    // a top of 32 or less main is SCHED_OTHER at the top.
-    let top = MAIN_BASE.load(Ordering::Acquire) as u8;
-    let main = if top > 32 { top - 32 } else { top };
+    // Main is SCHED_OTHER, at the level of the ordinary programs.
+    let top = TOP_LEVEL;
+    let main = MAIN_BASE.load(Ordering::Acquire) as u8;
+    if main != 2 {
+        rt::println!("posix-thread-probe: main stands at {}", main);
+        return failed(449);
+    }
     let me = unsafe { threads::probe_native(ffi::pthread_self()) }.expect("own handle");
     let level = || sys::thread_info(&me).map_or(0, |info| info.base);
     let held = || {
@@ -623,14 +661,14 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
     rt::println!("posix-thread-probe: live join interruption retries without EINTR");
 
     // The rounds of the first boot and of the second (features `rounds-first` and `rounds-rest`).
-    if !cfg!(feature = "rounds-rest") && (!tcb::run() || !futex::run()) {
+    if !cfg!(feature = "rounds-rest") && (!tcb::run() || !at_the_top(futex::run)) {
         return false;
     }
     if !cfg!(feature = "rounds-first")
         && (!relink::run()
             || !gap::run()
             || !blocks::run()
-            || !heap_lock::run()
+            || !at_the_top(heap_lock::run)
             || !long::run(parent)
             || !clocks::run(clocks)
             || !capacity::run()
@@ -643,16 +681,16 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
             || !sleep::run()
             || !upcall::run()
             || !borrow_guards::run()
-            || !reentry::run()
+            || !at_the_top(reentry::run)
             || !signal_preparation::run()
             || !signals::run()
             || !signal_context::run()
-            || !native_jump::run()
-            || !entry_calls::run()
-            || !kill_collect::run()
-            || !table_hold::run()
-            || !signal_wait::run()
-            || !cancellation::run())
+            || !at_the_top(native_jump::run)
+            || !at_the_top(entry_calls::run)
+            || !at_the_top(kill_collect::run)
+            || !at_the_top(table_hold::run)
+            || !at_the_top(signal_wait::run)
+            || !at_the_top(cancellation::run))
     {
         return false;
     }
@@ -704,6 +742,10 @@ fn native_only(expected_parent: u32) -> c_int {
         return 12;
     }
     PROCESS.store(abi::allocation::process().raw().0, Ordering::Release);
+    // The probe of the scopes lowers main below its level: main takes the top first.
+    if !lower_to(TOP_LEVEL) {
+        return 18;
+    }
     rt::println!("native-scopes: loader-ready parent={parent}");
     if !native_scopes::run() {
         return 13;

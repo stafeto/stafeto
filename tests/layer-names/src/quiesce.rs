@@ -45,6 +45,8 @@ const NO_LAYER: u32 = 98;
 /// The operations the writers have made (a made file, a rename, a removal each), the answers
 /// STARTING they met, the answers that are none of those, and the stop.
 static OPS: AtomicU32 = AtomicU32::new(0);
+/// The same count for each writer: a writer that was told STARTING sleeps before it asks again.
+static ROUNDS: [AtomicU32; WRITERS] = [const { AtomicU32::new(0) }; WRITERS];
 static STARTING: AtomicU32 = AtomicU32::new(0);
 static ODD: AtomicU32 = AtomicU32::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -172,6 +174,7 @@ unsafe extern "C" fn writer(arg: *mut c_void) -> *mut c_void {
             match status {
                 Some(s) if fine(s) => {
                     OPS.fetch_add(1, Relaxed);
+                    ROUNDS[me % WRITERS].fetch_add(1, Relaxed);
                 }
                 Some(_) => {
                     ODD.fetch_add(1, Relaxed);
@@ -384,6 +387,14 @@ fn drive(target: u32, started: usize) -> Result<(), &'static str> {
     let at = OPS.load(Relaxed);
     if !wait_for(READY_WITHIN_NS, || OPS.load(Relaxed) >= at + MORE_OPS) {
         return Err("the writers made no progress after the rollback");
+    }
+    // The FREEZE is to meet the writers at work: each of them has made a step since the READY, so
+    // none sleeps out an answer STARTING of the rebuild.
+    let ready: [u32; WRITERS] = core::array::from_fn(|i| ROUNDS[i].load(Relaxed));
+    if !wait_for(READY_WITHIN_NS, || {
+        (0..WRITERS).all(|i| ROUNDS[i].load(Relaxed) > ready[i])
+    }) {
+        return Err("a writer made no progress after the rollback");
     }
     let began = now_ns();
     let key = send_freeze(&order)?;

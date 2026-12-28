@@ -8,8 +8,8 @@
 //! session of its own for a child (CLONE), the buffer of a client, the copy of
 //! the bytes of a package that are fed, and the start and the result of the
 //! changes of the store (INSTALL_BEGIN and the rest, which are long operations
-//! with TAKE). The worker thread (`worker.rs`, `jobs.rs`, level 30) reads the store
-//! from the disk, receives and checks the packages, makes the transactions, attaches
+//! with TAKE). The worker thread (`worker.rs`, `jobs.rs`, the level of the
+//! ordinary programs or the one lent) reads the store from the disk, receives and checks the packages, makes the transactions, attaches
 //! and detaches the layers of the file service and takes all the long calls, so the
 //! main thread never waits for them. A change asks for UID 0 of the process service
 //! (Vouch). The packages of the boot image are read here, before the service registers.
@@ -161,7 +161,7 @@ fn main(_: u64) -> u64 {
     ] {
         worker::RAW[i].store(raw.0, Release);
     }
-    let Ok(_thread) = worker::start(&s.process) else {
+    let Ok(worker_thread) = worker::start(&s.process) else {
         return NOT_REGISTERED;
     };
     PARENT.store(s.parent.raw().0, Release);
@@ -206,6 +206,10 @@ fn main(_: u64) -> u64 {
         pending: None,
         rx: None,
         ready: false,
+        // The handle stays for the life of the service: the loop changes the worker's level.
+        worker: core::mem::ManuallyDrop::new(worker_thread),
+        lend: rt::lend::Lend::new(worker::LEVEL, levels::PKGD_WORKER.ceiling),
+        lent: 0,
     };
     let config = Config {
         issued: 0,
@@ -283,6 +287,10 @@ struct Pkgd {
     /// The session and key of the long operation whose job the worker has.
     pending: Option<(u64, u64)>,
     rx: Option<Rx>,
+    /// The worker thread, and the level lent to it for the job it has (`relend`).
+    worker: core::mem::ManuallyDrop<Handle<rt::handle::Thread>>,
+    lend: rt::lend::Lend,
+    lent: u8,
 }
 
 fn answer(status: Status) -> Answer {
@@ -608,6 +616,18 @@ impl Pkgd {
         JOB_STATE.load(Acquire) == IDLE && self.pending.is_none()
     }
 
+    /// Lends the worker the level `level` of the request whose job it has, 0 for none
+    /// (`rt::lend`).
+    fn relend(&mut self, level: u8) {
+        if level != self.lent {
+            self.lend.remove(self.lent);
+            self.lend.add(level);
+            self.lent = level;
+            LENT.store(level.min(levels::PKGD_WORKER.ceiling), Release);
+        }
+        self.lend.apply(&self.worker);
+    }
+
     /// The job in `JOB` goes to the worker as a long operation of the session: WAIT k.
     fn give(&mut self, s: &mut Session<Sess, 0>, r: &mut Request<'_>) -> Answer {
         let label = r.label();
@@ -617,6 +637,8 @@ impl Pkgd {
         };
         self.pending = Some((label, key));
         JOB_STATE.store(PENDING, Release);
+        // The level goes to the worker before the kick.
+        self.relend(r.level());
         self.wake();
         long_answer(r, long::Reply::Wait(key))
     }
@@ -1208,6 +1230,9 @@ impl Service<0> for Pkgd {
                 self.say_ready();
             }
             self.settle();
+            if matches!(JOB_STATE.load(Acquire), IDLE | DONE) {
+                self.relend(0);
+            }
             #[cfg(feature = "steps")]
             {
                 // The line again only when one of the longest times grew.

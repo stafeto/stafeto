@@ -175,6 +175,9 @@ int main(void)
     struct latency idle = calls(&raised_idle);
     say_phase("idle calls", idle.most);
     pthread_t made[MOST];
+    struct sched_param top = {0};
+    top.sched_priority = sched_get_priority_max(SCHED_FIFO);
+    CHECK(pthread_setschedparam(pthread_self(), SCHED_FIFO, &top) == 0);
     for (int n = 0; n < threads; n++)
         CHECK(pthread_create(&made[n], NULL, works_until_stopped, NULL) == 0);
     /* A sleep, so that a worker below the main thread's level runs too. */

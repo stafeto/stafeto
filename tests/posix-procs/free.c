@@ -6,7 +6,8 @@
  * and no thread of it binds a budget: each works at 30 at most. Every process
  * prints the levels of its thread; `cargo xtask posix-procs free` reads them.
  * A program init started cannot fork, so the fork and the exec after it run in
- * the child of spawn. */
+ * the child of spawn. The record's main thread goes to SCHED_RR 32, the top
+ * level, which its children take over; SCHED_OTHER would stand below `free`. */
 
 extern int stafeto_level(void);
 
@@ -65,6 +66,9 @@ static void free_spawn(const char *who, int lowered) {
 }
 
 static int free_record(void) {
+    struct sched_param top = {.sched_priority = 32};
+    if (sched_setscheduler(0, SCHED_RR, &top) == -1)
+        printf("posix-procs: free: SCHED_RR 32 gave errno %d\n", errno);
     free_say("record");
     free_spawn("spawn", 0);
     free_spawn("lowered", 1);

@@ -157,7 +157,14 @@ fn main(_: u64) -> u64 {
     if worker::begin(&thread).is_err() {
         return NOT_REGISTERED;
     }
-    core::mem::forget(thread);
+    // The break `break-datafs-worker-at-programs` lends nothing either: the level of the layer
+    // service's requests would take the worker back above the programs.
+    let ceiling = if cfg!(feature = "break-datafs-worker-at-programs") {
+        worker::level()
+    } else {
+        levels::DATAFS_WORKER.ceiling
+    };
+    let lend = rt::lend::Lend::new(worker::level(), ceiling);
     #[cfg(feature = "steps")]
     {
         rt::service::report_steps(17);
@@ -173,6 +180,11 @@ fn main(_: u64) -> u64 {
         again,
         pending: [const { None }; JOBS],
         outgoing: [const { None }; JOBS],
+        // The handle stays for the life of the service: the loop changes the worker's level.
+        worker: core::mem::ManuallyDrop::new(thread),
+        lend,
+        lent: 0,
+        asked: [0; JOBS],
         carried: [const { None }; JOBS],
         outside: [0; JOBS],
         forgotten: Forgotten::new(),
@@ -181,6 +193,7 @@ fn main(_: u64) -> u64 {
         made: 0,
         ready: false,
         since: 0,
+        raised_at: 0,
         started_ns: rt::time::ticks_to_ns(rt::time::now()),
     };
     let config = Config {
@@ -302,6 +315,12 @@ struct Datafs {
     level: u8,
     next_label: u64,
     kick: Handle<Channel>,
+    /// The worker thread, and the levels lent to it (`relend`): `asked` is the level of each
+    /// job's request, `lent` the highest of them that `lend` counts now.
+    worker: core::mem::ManuallyDrop<Handle<rt::handle::Thread>>,
+    lend: rt::lend::Lend,
+    lent: u8,
+    asked: [u8; JOBS],
     /// A notification of the service to itself with the label of the worker's.
     again: Handle<Channel>,
     /// The deferred reply of each job in flight.
@@ -319,7 +338,7 @@ struct Datafs {
     /// The SESSION requests of the root channel that wait for a job, first in, first out.
     waiting: Fifo<Waiting, { admit::WAITING_MAX }>,
     /// The notifications of the clients that wait for the end of a walk (`datafs::walkwait`).
-    walkers: datafs::walkwait::Waiters<Handle<Channel>, { datafs::walkwait::WAITERS }>,
+    walkers: datafs::walkwait::Waiters<(u8, Handle<Channel>), { datafs::walkwait::WAITERS }>,
     /// The sessions and clones of process trees made and not yet closed: the last places of the
     /// table stay for the native clients (`admit::may_make`).
     made: usize,
@@ -327,6 +346,8 @@ struct Datafs {
     ready: bool,
     /// The instant the worker's start was over (0 while it is not), for the look at the oldest job.
     since: u64,
+    /// The instant of the last raise of the worker (`raise`).
+    raised_at: u64,
 }
 
 /// A SESSION request of the root channel that waits for a job: the answer to give, the identity
@@ -335,11 +356,16 @@ struct Waiting {
     pending: Pending,
     brought: Handle<Channel>,
     owner: u64,
+    /// The level of the request (`Request::level`), which the worker is lent for its job.
+    level: u8,
     request: [u8; WAITING_BYTES],
     len: usize,
 }
 
 const WAITING_BYTES: usize = 16;
+
+/// The highest level of a program: a request above it raises the worker for one unit of work.
+const PROGRAMS_TOP: u8 = levels::POSIX_CEILING - 1;
 
 /// The clock in nanoseconds.
 fn now_ns() -> u64 {
@@ -365,6 +391,23 @@ impl Datafs {
         // While the service stops the check is off: the drain waits on the disk, and init's deadline
         // of 3 s bounds it (a stuck exit outside a stop is unchanged).
         let stopping = STOPPING.load(Acquire);
+        let queued: [Option<u64>; JOBS] = {
+            let mut it = queued;
+            core::array::from_fn(|_| it.next())
+        };
+        let queued = queued.into_iter().flatten();
+        // A worker kept off the CPU by a busy real-time thread is raised until its next unit of
+        // work is made: a long job does not run at the ceiling. A unit that takes longer (a walk
+        // made in one piece) loses the raise at the first beat that sees a disk call of it.
+        if BOOST.load(Acquire) {
+            if progress > self.raised_at {
+                BOOST.store(false, Release);
+                self.relend();
+            }
+        } else if datafs::watch::must_boost(stopping, now, self.since, progress, queued.clone()) {
+            self.raise();
+            self.relend();
+        }
         if datafs::watch::must_exit(
             stopping,
             now,
@@ -384,8 +427,37 @@ impl Datafs {
         (0..JOBS).find(|&i| state(i).load(Acquire) == FREE && self.pending[i].is_none())
     }
 
-    /// Fills job `i` and hands it to the worker.
-    fn queue(&mut self, i: usize, kind: u8, owner: u64, aux: u64, bytes: &[u8]) {
+    /// Raises the worker to its ceiling until its next unit of work (`BOOST`).
+    fn raise(&mut self) {
+        self.raised_at = now_ns();
+        BOOST.store(true, Release);
+    }
+
+    /// Lends the worker the highest level among the requests whose jobs are not done, and takes it
+    /// back when they are (`rt::lend`, `admit::worker_level`). A job with no client has level 0 and
+    /// lends nothing.
+    fn relend(&mut self) {
+        let jobs = admit::lent_level((0..JOBS).map(|i| {
+            let to_do = !matches!(state(i).load(Acquire), FREE | DONE);
+            (to_do, self.asked[i])
+        }));
+        let waiters = self.walkers.highest(|(level, _)| *level);
+        // Nobody waits: a raise set as the last work ended goes.
+        if waiters == 0 && (0..JOBS).all(|i| matches!(state(i).load(Acquire), FREE | DONE)) {
+            BOOST.store(false, Release);
+        }
+        let boost = BOOST.load(Acquire).then_some(levels::DATAFS_WORKER.ceiling);
+        let want = admit::worker_level(jobs, waiters, boost, PROGRAMS_TOP);
+        if want != self.lent {
+            self.lend.remove(self.lent);
+            self.lend.add(want);
+            self.lent = want;
+        }
+        self.lend.apply(&self.worker);
+    }
+
+    /// Fills job `i` and hands it to the worker; `level` is the level of the request.
+    fn queue(&mut self, i: usize, kind: u8, owner: u64, aux: u64, level: u8, bytes: &[u8]) {
         // SAFETY: the job is FREE: the worker does not touch it until it is QUEUED.
         let job = unsafe { &mut *job(i) };
         job.kind = kind;
@@ -404,6 +476,12 @@ impl Datafs {
             .store(if live { loop_stalled() } else { 0 }, Release);
         job.queued_at.store(now_ns(), Release);
         state(i).store(QUEUED, Release);
+        // The level goes to the worker before the kick.
+        self.asked[i] = level;
+        if level > PROGRAMS_TOP {
+            self.raise();
+        }
+        self.relend();
         stats::kicked();
         let _ = sys::notify(&self.kick, 1);
     }
@@ -420,7 +498,7 @@ impl Datafs {
             }
             queued += 1;
             if let Some(owner) = self.forgotten.pop() {
-                self.queue(i, GONE, owner, 0, &[]);
+                self.queue(i, GONE, owner, 0, 0, &[]);
             }
         }
     }
@@ -498,7 +576,7 @@ impl Datafs {
         };
         self.pending[i] = Some(pending);
         self.outgoing[i] = Some((Held::Spent, pass.erase()));
-        self.queue(i, REQUEST, owner, label, r.bytes());
+        self.queue(i, REQUEST, owner, label, r.level(), r.bytes());
         Answer::Deferred
     }
 
@@ -530,7 +608,7 @@ impl Datafs {
         self.pending[i] = Some(pending);
         self.outgoing[i] = None;
         self.carried[i] = None;
-        self.queue(i, REQUEST, owner, memory.into_raw().0, r.bytes());
+        self.queue(i, REQUEST, owner, memory.into_raw().0, r.level(), r.bytes());
         Answer::Deferred
     }
 
@@ -591,7 +669,7 @@ impl Datafs {
                 if r.reply().u32(0).is_err() {
                     return Answer::Status(Status::BadSize);
                 }
-                self.queue(i, UNBIND, label, 0, &[]);
+                self.queue(i, UNBIND, label, 0, r.level(), &[]);
                 Answer::Reply([offered.erase()].into())
             }
             _ => Answer::Status(proto_data::code(proto_data::BAD_HANDLE)),
@@ -638,11 +716,18 @@ impl Datafs {
         } else {
             None
         };
+        let level = r.level();
+        let brought = brought.map(|h| (level, h));
         let walking = match datafs::walkwait::wait(&mut self.walkers, &WALK_PENDING, owner, brought)
         {
             datafs::walkwait::Plan::Over(_) => false,
             datafs::walkwait::Plan::Held | datafs::walkwait::Plan::Full(_) => true,
         };
+        // A client held lends the worker its level (the walk has no job of its own).
+        if walking && level > PROGRAMS_TOP {
+            self.raise();
+        }
+        self.relend();
         let code = if walking { proto_data::WALKING } else { 0 };
         if r.reply().u32(code).is_err() {
             return Answer::Status(Status::BadSize);
@@ -655,13 +740,14 @@ impl Datafs {
         if WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        while let Some(held) = self.walkers.take() {
+        while let Some((_, held)) = self.walkers.take() {
             // `break-datafs-walk-wake-lost`: the service drops the copy and tells nobody, so the
             // clients end their waits by the recheck timer.
             if !cfg!(feature = "break-datafs-walk-wake-lost") {
                 let _ = sys::notify(&held, 1);
             }
         }
+        self.relend();
     }
 
     /// Sends the reply of every finished job and frees it.
@@ -701,6 +787,7 @@ impl Datafs {
         if more {
             let _ = sys::notify(&self.again, 1);
         }
+        self.relend();
         self.release_waiting();
         self.close_forgotten();
         #[cfg(feature = "read-cost")]
@@ -733,6 +820,7 @@ impl Datafs {
             pending,
             brought,
             owner,
+            level: r.level(),
             request,
             len: bytes.len(),
         };
@@ -763,6 +851,7 @@ impl Datafs {
                         REQUEST,
                         waiting.owner,
                         label,
+                        waiting.level,
                         &waiting.request[..waiting.len],
                     );
                 }
@@ -884,7 +973,7 @@ impl Service<0> for Datafs {
         self.pending[i] = Some(pending);
         self.outgoing[i] = handle.0;
         self.carried[i] = handle.1;
-        self.queue(i, REQUEST, owner, aux, r.bytes());
+        self.queue(i, REQUEST, owner, aux, r.level(), r.bytes());
         self.outside[i] = part.unwrap_or(0);
         #[cfg(feature = "read-cost")]
         {
@@ -897,6 +986,7 @@ impl Service<0> for Datafs {
     fn gone(&mut self, s: &mut Session<(), 0>) {
         let label = s.label();
         self.walkers.forget_owner(label);
+        self.relend();
         // A job of the session still in flight finishes with no one to tell.
         for i in 0..JOBS {
             let mine = state(i).load(Acquire) != FREE
@@ -917,7 +1007,7 @@ impl Service<0> for Datafs {
             self.made = self.made.saturating_sub(1);
         }
         match self.free_job() {
-            Some(i) => self.queue(i, GONE, label, 0, &[]),
+            Some(i) => self.queue(i, GONE, label, 0, 0, &[]),
             None => {
                 // The size of the list covers every label that can close at once.
                 let kept = self.forgotten.push(label);
@@ -960,6 +1050,8 @@ impl Service<0> for Datafs {
             }
             self.settle();
             self.tell_walkers();
+            // The worker may have ended a raise with no job done (a step of the walk).
+            self.relend();
             // The worker put the volume away and every reply it made has gone: the service ends.
             if UNMOUNTED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
                 rt::println!("datafs: stopped, {} jobs finished", STOP_JOBS.load(Acquire));

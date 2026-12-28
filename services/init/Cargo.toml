@@ -473,6 +473,11 @@ table-blk-probe-nvme = []
 # The data file service and its probe (xtask data-probe, data-crash).
 table-data-probe = []
 table-datakey-probe = []
+# A busy SCHED_FIFO program beside the service whose beat a probe watches (`pi5-rp1 beat fifo`,
+# `nvme-persist key busy`), and the faults that leave that service at the programs' level.
+probe-beat-spin = []
+break-rp1-plain = []
+break-datakey-plain = []
 table-store-probe = []
 # The store probe on an NVMe disk found by the walk of QEMU's PCI bus under edk2 (xtask nvme-persist):
 # the disk service is the NVMe service and the platform is the one of the machines of `xtask efi`.

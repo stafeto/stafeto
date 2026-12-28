@@ -39,6 +39,8 @@ unsafe extern "C" {
         argv: *const *mut c_char,
         envp: *const *mut c_char,
     ) -> c_int;
+    fn pthread_self() -> *mut c_void;
+    fn pthread_setschedparam(thread: *mut c_void, policy: c_int, param: *const c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn nanosleep(request: *const Timespec, rest: *mut Timespec) -> c_int;
 }
@@ -1199,7 +1201,12 @@ fn full(pkgd: &Pkgd, index: &Index, steps: bool) -> Result<(), Fail> {
         return Err("the group");
     }
     say!("group of big and wide: nothing before its end, both after, one generation");
-    replace(pkgd, index, steps)?;
+    // As a real-time client: the worker is lent its level, above the thread of the file service that
+    // maps the layers.
+    scheduled(SCHED_FIFO, 10)?;
+    let replaced = replace(pkgd, index, steps);
+    scheduled(SCHED_OTHER, 0)?;
+    replaced?;
     changes(pkgd, index, steps)?;
     own_repository(pkgd, index)?;
     // 6. wide goes, and its space comes back.
@@ -1578,6 +1585,21 @@ fn foreign(pkgd: &Pkgd, e: &Entry, was: &Snap) -> Result<(), Fail> {
     cancel(pkgd, e, was)?;
     say!("another session cannot feed, commit or cancel a receipt it does not hold");
     Ok(())
+}
+
+const SCHED_OTHER: c_int = 0;
+const SCHED_FIFO: c_int = 1;
+
+fn scheduled(policy: c_int, priority: c_int) -> Result<(), Fail> {
+    // `struct sched_param`: 48 bytes that begin with the priority; the rest is for SCHED_SPORADIC.
+    let param = [priority as u64, 0, 0, 0, 0, 0];
+    // SAFETY: plain calls of relibc; the array has the size and the alignment of the structure.
+    let done = unsafe { pthread_setschedparam(pthread_self(), policy, param.as_ptr().cast()) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err("the scheduling of the probe")
+    }
 }
 
 /// `hello` replaced by a new version, a replacement that conflicts refused, and a package of the

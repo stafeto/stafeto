@@ -297,6 +297,16 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         }
         Some("building") if args.len() == 2 && args[1] == "breaks" => building_breaks(machine),
         Some("building") if args.len() == 2 && args[1] == "stall" => stall_breaks(machine),
+        Some("building") if args.len() == 2 && args[1] == "starved" => {
+            starved_build(machine, false)
+        }
+        Some("building") if args.len() == 3 && args[1] == "starved" && args[2] == "break" => {
+            starved_build(machine, true)
+        }
+        Some("building") if args.len() == 2 && args[1] == "late" => late_waiter(machine, false),
+        Some("building") if args.len() == 3 && args[1] == "late" && args[2] == "break" => {
+            late_waiter(machine, true)
+        }
         Some("restart") if args.len() == 1 => restart(machine),
         Some("restart") if args.len() == 2 && args[1] == "breaks" => restart_breaks(machine),
         Some("freeze") if args.len() == 1 => freeze(machine),
@@ -304,7 +314,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall] | walking [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -1336,6 +1346,121 @@ pub fn restart_breaks(machine: &qemu::Machine) -> Result<(), String> {
             checks.len()
         );
     }
+    Ok(())
+}
+
+/// A build of the index that a SCHED_FIFO 10 loop of 70 s keeps off the CPU, on one CPU: the watch
+/// counts no stall for that time and the same instance finishes the build. With
+/// `break-layerd-build-starved-as-stall` the watch ends it.
+pub fn starved_build(machine: &qemu::Machine, brk: bool) -> Result<(), String> {
+    const SAID: &str = "layerd: the build of the index made no progress for 60 s";
+    const AFTER: &str = "layer-posix: starved build: stat after the loop took";
+    let layerd: &'static [&'static str] = if brk {
+        &["probe-slow-build", "break-layerd-build-starved-as-stall"]
+    } else {
+        &["probe-slow-build"]
+    };
+    let disk = building_disk()?;
+    let (output, seconds) = qemu::on_cpus(1, || {
+        boot_until(
+            machine,
+            Build {
+                probe: &["phase-starved"],
+                layerd,
+                ..Build::default()
+            },
+            &disk,
+            Vec::new(),
+            BUILDING_LIMIT,
+            &[],
+            if brk {
+                SAID
+            } else {
+                "init: layer-posix ended: "
+            },
+        )
+    })?;
+    let said = output.lines.iter().any(|l| l.contains(SAID));
+    if brk {
+        if !said {
+            return Err(
+                "layer-posix building starved breaks: break-layerd-build-starved-as-stall is not caught: no watch ended the instance".into(),
+            );
+        }
+        println!(
+            "layer-posix building starved break: break-layerd-build-starved-as-stall is caught (in {seconds} s)"
+        );
+        return Ok(());
+    }
+    let built = output
+        .lines
+        .iter()
+        .filter(|l| l.contains("layerd: index of") && l.contains("READY at"))
+        .count();
+    if said || built != 1 || !output.lines.iter().any(|l| l.contains(AFTER)) {
+        return Err(format!(
+            "layer-posix building starved: the watch spoke: {said}, {built} builds finished, the line after the loop: {}",
+            output.lines.iter().any(|l| l.contains(AFTER))
+        ));
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix building starved on {}: the build outlived a loop of 70 s in one instance ({seconds} s): ok",
+        machine.name
+    );
+    Ok(())
+}
+
+/// A SCHED_FIFO 20 program that comes to wait for the build of the index after a SCHED_FIFO 10 loop
+/// took the only CPU: the build goes on at the level of the waiter. With
+/// `break-layerd-ready-waiter-unlent` it waits for the end of the loop. An order posted before the
+/// waiter came and not sent yet is held by a host test (`break-layerd-build-data-unlent`).
+pub fn late_waiter(machine: &qemu::Machine, brk: bool) -> Result<(), String> {
+    const FAILED: &str = "took < LATE_WAIT_MS";
+    let layerd: &'static [&'static str] = if brk {
+        &["break-layerd-ready-waiter-unlent"]
+    } else {
+        &[]
+    };
+    let disk = building_disk()?;
+    let (output, seconds) = qemu::on_cpus(1, || {
+        boot_until(
+            machine,
+            Build {
+                probe: &["phase-late"],
+                layerd,
+                ..Build::default()
+            },
+            &disk,
+            Vec::new(),
+            BUILDING_LIMIT,
+            &[],
+            "init: layer-posix ended: ",
+        )
+    })?;
+    if brk {
+        if !output.lines.iter().any(|l| l.contains(FAILED)) {
+            return Err(
+                "layer-posix building late break: break-layerd-ready-waiter-unlent is not caught"
+                    .into(),
+            );
+        }
+        println!(
+            "layer-posix building late break: break-layerd-ready-waiter-unlent is caught (in {seconds} s)"
+        );
+        return Ok(());
+    }
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    println!(
+        "layer-posix building late on {}: the build went on at the level of who waits for it ({seconds} s): ok",
+        machine.name
+    );
     Ok(())
 }
 
@@ -2808,10 +2933,11 @@ pub const TIMER_TELL_MS: u64 = 300;
 /// The waits for a copy that ended by the timer of the recheck, judged against the telling of the
 /// service. A run under -icount allows none (the virtual time does not stall: a timer ending is a
 /// lost wake). Without it an ending is allowed when the service told that same wait (the ticket)
-/// no earlier than the timer fired and no later than `TIMER_TELL_MS` after it, since the
-/// notification of a telling that came before the timer would have ended the wait; an ending with
-/// no telling in that time is a lost wake. The resend after the ending succeeded when the probe
-/// went on to its other checks.
+/// no earlier than the deadline of the timer and no later than `TIMER_TELL_MS` after the waiter took
+/// the expiry, since the notification of a telling before the deadline would have ended the wait.
+/// The waiter may run long after the deadline on a loaded host, and a telling between the two is
+/// late as well. An ending with no telling in that time is a lost wake. The resend after the ending
+/// succeeded when the probe went on to its other checks.
 pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
     let number = |text: &str, marker: &str| -> Option<u64> {
         text.split(marker)
@@ -2821,10 +2947,16 @@ pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
             .parse()
             .ok()
     };
-    let endings: Vec<(u64, u64)> = lines
+    let endings: Vec<(u64, u64, u64)> = lines
         .iter()
         .filter(|l| l.contains("layer-posix: a wait for a copy ended by the timer: "))
-        .filter_map(|l| Some((number(l, "ticket ")?, number(l, " at ")?)))
+        .filter_map(|l| {
+            Some((
+                number(l, "ticket ")?,
+                number(l, "armed for ")?,
+                number(l, " at ")?,
+            ))
+        })
         .collect();
     let told: Vec<(u64, u64)> = lines
         .iter()
@@ -2840,13 +2972,13 @@ pub fn timer_endings(lines: &[String], icount: bool) -> Result<(), String> {
             endings.len()
         ));
     }
-    for (ticket, fired) in &endings {
+    for (ticket, armed, fired) in &endings {
         let ok = told
             .iter()
-            .any(|(t, at)| t == ticket && *at + 1 >= *fired && *at <= *fired + TIMER_TELL_MS);
+            .any(|(t, at)| t == ticket && *at + 1 >= *armed && *at <= *fired + TIMER_TELL_MS);
         if !ok {
             return Err(format!(
-                "layer-posix copy: a wait for the copy {ticket} ended by the timer at {fired} ms and the service told it no later than {TIMER_TELL_MS} ms after (it told at {:?} ms): a lost wake",
+                "layer-posix copy: a wait for the copy {ticket} ended by a timer armed for {armed} ms, taken at {fired} ms, and the service told it at {:?} ms, outside the deadline to {TIMER_TELL_MS} ms after the receipt: a lost wake",
                 told.iter()
                     .filter(|(t, _)| t == ticket)
                     .map(|(_, at)| *at)
@@ -3975,7 +4107,7 @@ mod tests {
         ];
         if let Some((ticket, ms)) = ending {
             v.push(format!(
-                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms"
+                "layer-posix: a wait for a copy ended by the timer: ticket {ticket} at {ms} ms, armed for {ms} ms"
             ));
         }
         if let Some((ticket, ms)) = tell {
@@ -3998,6 +4130,23 @@ mod tests {
             timer_endings(&timer_lines(Some((7, 5_000)), Some((7, 5_300))), false),
             Ok(())
         );
+    }
+
+    /// The waiter took the expiry 40 ms after the deadline: a telling between the two is late, one
+    /// before the deadline is lost.
+    #[test]
+    fn a_telling_after_the_deadline_is_late_even_when_the_waiter_runs_later() {
+        let lines = |tell| {
+            let mut v = timer_lines(None, Some((7, tell)));
+            v.push(
+                "layer-posix: a wait for a copy ended by the timer: ticket 7 at 5040 ms, armed for 5000 ms"
+                    .to_owned(),
+            );
+            v
+        };
+        assert_eq!(timer_endings(&lines(5_006), false), Ok(()));
+        let err = timer_endings(&lines(4_994), false).unwrap_err();
+        assert!(err.contains("lost wake"), "{err}");
     }
 
     #[test]

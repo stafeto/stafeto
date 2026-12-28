@@ -41,7 +41,7 @@ const WINDOW_NS: u64 = 7000 * MS;
 pub const OVER: &str = "late-connect: window over";
 
 /// Sleeps `ns` of the clock from now on a channel and a timer of the thread's own.
-fn sleep(s: &Startup, ns: u64) -> bool {
+pub(crate) fn sleep(s: &Startup, ns: u64) -> bool {
     let level = base(s);
     let Ok(wait) = sys::channel_create_wait(level) else {
         return false;

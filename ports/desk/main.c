@@ -24,7 +24,7 @@
  *
  * The launch list is the file /etc/desk.conf (a line `NAME PATH [ARG...]` for each program,
  * launch.h): the panel has a launcher for each, and a click on it starts the program with
- * posix_spawn at the child's level (CHILD_PRIORITY below). A frame has a corner to resize the
+ * posix_spawn as an ordinary program. A frame has a corner to resize the
  * window by (CONFIGURE at most once in a period, the frame follows RESIZED), a button to
  * maximize it and to go back, and one to minimize it (the panel's cell brings it back). The
  * panel's right end has the clock; --fixed-clock shows 12:00 whatever the time is, which the
@@ -78,9 +78,10 @@ extern unsigned long desk_own_pages(void);
 #define MS 1000000ull
 #define CONF_PATH "/etc/desk.conf"
 #define CONF_MAX 2048
-/* The POSIX priority of the programs the manager starts (SCHED_RR): the manager's top level is
- * 22, and the level of priority p is top - 32 + p, so 30 is level 20 (the plan of M1, R21). */
-#define CHILD_PRIORITY 30
+/* The manager's own POSIX priority (SCHED_RR): its top level is 30, and the level of
+ * priority 24 under it is level 23 (`posix_thread::levels`; the plan of M1, R21). The programs it starts
+ * are ordinary ones (SCHED_OTHER), below it. */
+#define MANAGER_PRIORITY 24
 #define FIXED_CLOCK "12:00"
 /* How long a frame made before its window's buffers were attached asks what they hold. */
 #define CAP_WAIT_MS 300
@@ -394,7 +395,7 @@ static void reap(void)
 }
 
 /* Starts the program of `sp` with the limit of address space and the scheduling of a child
- * (SCHED_RR at CHILD_PRIORITY). Returns 0, or the errno. */
+ * (SCHED_OTHER: without the attribute a child takes the manager's). Returns 0, or the errno. */
 static int start_program(const desk_spawn *sp)
 {
     for (unsigned i = 0; i < SPAWN_MAX; i++) {
@@ -412,13 +413,13 @@ static int start_program(const desk_spawn *sp)
             setrlimit(RLIMIT_AS, &limited);
         }
         posix_spawnattr_t attr;
-        struct sched_param param = {.sched_priority = CHILD_PRIORITY};
+        struct sched_param param = {.sched_priority = 0};
         int err = posix_spawnattr_init(&attr);
         if (err == 0) {
             err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
         }
         if (err == 0) {
-            err = posix_spawnattr_setschedpolicy(&attr, SCHED_RR);
+            err = posix_spawnattr_setschedpolicy(&attr, SCHED_OTHER);
         }
         if (err == 0) {
             err = posix_spawnattr_setschedparam(&attr, &param);
@@ -880,6 +881,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "usage: desk [--trace] [--fixed-clock] [--spawn APPID,PATH[,ARG...]]...\n");
             return 2;
         }
+    }
+    /* Before the first thread of the libraries, which takes it over. */
+    struct sched_param manager = {.sched_priority = MANAGER_PRIORITY};
+    if (sched_setscheduler(0, SCHED_RR, &manager) != 0) {
+        say("no real-time priority: errno %d", errno);
+        return 1;
     }
     struct stafeto_screen screen;
     if (stafeto_screen_describe(&screen) != 0) {

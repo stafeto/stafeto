@@ -56,10 +56,9 @@ sources are in `ports/desk` and `apps/desk`.
   white space between the fields, and `#` begins a comment. NAME is the application id the program gives its window (the
   name the launcher shows and the manager knows the program's window by, for its SIGTERM) and PATH the file; up to 8 programs,
   8 arguments each. A click on the launcher starts the program with `posix_spawn`, as a child of
-  the manager at SCHED_RR priority 30, which is the level 20 under the manager's top of 22 (the level of priority p is top - 32 + p,
-  and the process service gives such a child the ceiling 21; the client of the probe reads its own kernel base level and the probe
-  expects 20), with the address space limit
-  below. The record of the manager is root (euid 0), which starting a child at a real-time policy needs. The manager's own
+  the manager as an ordinary program (SCHED_OTHER), at level 2 under the manager's top of 30 (the manager itself runs at
+  SCHED_RR 24, level 23; the client of the probe reads its own scheduling and kernel base level and the probe expects them), with the address space limit
+  below. The record of the manager is root (euid 0), which its own real-time priority needs. The manager's own
   files are close-on-exec, so a program it starts gets none of them. A file longer than 2 047 bytes is read as far as that and the
   manager says so. A line that the manager cannot take (no path, too many arguments, a name or a path too long) is
   left out and counted (`desk: bad lines in /etc/desk.conf: N`). The image of the desk (`boot-desk.img`) has the

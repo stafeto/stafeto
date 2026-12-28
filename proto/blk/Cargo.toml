@@ -10,5 +10,10 @@ description = "The protocol of the disk service of stafeto (services/virtio-blk)
 [lib]
 bench = false
 
+[features]
+# Deliberate break (`cargo xtask crate-breaks`): the deadline judges a client that busy programs kept
+# off the CPU, with the answer there.
+break-blk-starved-lost = []
+
 [dependencies]
 proto-wire = { path = "../wire" }

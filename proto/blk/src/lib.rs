@@ -284,6 +284,38 @@ pub const fn in_range(sectors: u64, sector: u64, count: u32) -> bool {
     }
 }
 
+/// One request the disk service took, waited for.
+pub trait Asked {
+    type Error;
+    fn now_ns(&self) -> u64;
+    /// Asks for the answer: whether it is there.
+    fn ask(&mut self) -> Result<bool, Self::Error>;
+    /// Sleeps until the service tells of the answer, or until `until`.
+    fn sleep(&mut self, until: u64) -> Result<(), Self::Error>;
+}
+
+/// The wait for a request the disk service took (`Method::Take`): asks at each notice of the
+/// service and every `every` ns until the answer is there. False when an ask made `limit` ns after
+/// the first one or later finds none: busy programs of a higher level may keep this thread off the
+/// CPU for longer than that, with the answer there all the time.
+pub fn answered<A: Asked>(asked: &mut A, limit: u64, every: u64) -> Result<bool, A::Error> {
+    let mut at = asked.now_ns();
+    let until = at + limit;
+    loop {
+        if asked.ask()? {
+            return Ok(true);
+        }
+        if at >= until {
+            return Ok(false);
+        }
+        asked.sleep(until.min(at + every))?;
+        at = asked.now_ns();
+        if cfg!(feature = "break-blk-starved-lost") && at >= until {
+            return Ok(false);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +494,55 @@ mod tests {
         assert!(!in_range(100, u64::MAX, 1));
         assert!(!in_range(100, u64::MAX - 10, 32));
         assert!(!in_range(0, 0, 1));
+    }
+
+    /// A request the service took: the answer is there at `ready`, and the first sleep keeps the thread
+    /// off the CPU until `back`.
+    struct Taken {
+        now: u64,
+        ready: u64,
+        back: u64,
+        asks: u32,
+    }
+
+    impl Asked for Taken {
+        type Error = ();
+
+        fn now_ns(&self) -> u64 {
+            self.now
+        }
+
+        fn ask(&mut self) -> Result<bool, ()> {
+            self.asks += 1;
+            Ok(self.now >= self.ready)
+        }
+
+        fn sleep(&mut self, until: u64) -> Result<(), ()> {
+            self.now = until.max(self.back);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_answer_that_waits_for_a_starved_thread_is_taken() {
+        let taken = |ready, back| Taken {
+            now: 0,
+            ready,
+            back,
+            asks: 0,
+        };
+        let mut t = taken(3, 5000);
+        assert_eq!(
+            answered(&mut t, 1000, 50),
+            Ok(true),
+            "a starved thread lost the disk"
+        );
+        // A service that never answers is given up at the limit, starved or not.
+        let mut t = taken(u64::MAX, 0);
+        assert_eq!(answered(&mut t, 1000, 50), Ok(false));
+        assert_eq!((t.now, t.asks), (1000, 21));
+        let mut t = taken(u64::MAX, 5000);
+        assert_eq!(answered(&mut t, 1000, 50), Ok(false));
+        assert_eq!((t.now, t.asks), (5000, 2));
     }
 }

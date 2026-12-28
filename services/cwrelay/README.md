@@ -22,9 +22,9 @@ cwrelay: on, logs yes, metrics every 10 s, spans yes
 ```
 
 An unknown line rejects the whole block. The record is `Restart::Never`: an ended program
-stays ended until the next boot. Its level is 1 (the lowest) under a budget of 20 ms of each
-second whose `low` is 1 as well: the budget only accounts, and the program can delay no thread
-above it. The memory quota is 8 MiB. Budget and quota are provisional (decision 0091) until the
+stays ended until the next boot. Its main thread stands at level 32, above the ordinary
+programs, under a budget of 500 us of each 25 ms that drops it to level 1 once spent; its helper
+threads are ordinary ones (`docs/levels.md`). The memory quota is 8 MiB. Budget and quota are provisional (decision 0091) until the
 handshake CPU, full and resumed, and the peak memory are measured on AWS.
 
 ## What it sends

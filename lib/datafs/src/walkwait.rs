@@ -85,6 +85,16 @@ impl<P, const N: usize> Waiters<P, N> {
         }
     }
 
+    /// The highest of `level` over the waiters held, 0 with none.
+    pub fn highest(&self, level: impl Fn(&P) -> u8) -> u8 {
+        self.slots
+            .iter()
+            .flatten()
+            .map(|(_, waiter)| level(waiter))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The waiter of `owner` held last, taken out.
     pub fn take_last_of(&mut self, owner: u64) -> Option<P> {
         let at = self
@@ -170,6 +180,20 @@ mod tests {
     use std::vec::Vec;
 
     type W = Waiters<u32, WAITERS>;
+
+    #[test]
+    fn the_highest_level_among_the_waiters_is_told_until_it_goes() {
+        let mut w: Waiters<u8, WAITERS> = Waiters::new();
+        let flag = AtomicBool::new(true);
+        assert_eq!(w.highest(|l| *l), 0);
+        assert_eq!(wait(&mut w, &flag, 1, Some(2)), Plan::Held);
+        assert_eq!(wait(&mut w, &flag, 2, Some(30)), Plan::Held);
+        assert_eq!(w.highest(|l| *l), 30);
+        w.forget_owner(2);
+        assert_eq!(w.highest(|l| *l), 2);
+        w.forget_owner(1);
+        assert_eq!(w.highest(|l| *l), 0);
+    }
 
     #[test]
     fn a_wait_with_no_walk_is_answered_at_once_and_a_wait_during_one_is_held() {

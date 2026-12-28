@@ -18,6 +18,8 @@ break-follow-none = []
 break-follow-no-repeat = []
 break-follow-any-disk = []
 break-follow-unbounded = []
+# A deadline judges a thread that busy programs kept off the CPU: the disk that answered is lost.
+break-follow-starved-lost = []
 # `break-datafs-walk-unsynced`: a walk beside the changes syncs the files by the mark of their
 # pending times and passes over one whose copy of a tail failed, so that it hands out blocks of an
 # open file; `tests_unsynced` catches it.
@@ -170,6 +172,15 @@ break-datafs-statfs-walks = []
 # it stored a waiter, so a waiter stored after the end of the walk is never told.
 break-datafs-walk-wait-never-holds = []
 break-datafs-walk-no-second-look = []
+# `break-datafs-walk-waiter-unlent`: a client that waits for the end of a walk lends the worker no
+# level (`admit::tests::the_worker_is_lent_what_its_jobs_its_waiters_and_the_look_ask_for`).
+break-datafs-walk-waiter-unlent = []
+# `break-datafs-worker-unboosted`: a worker that stays quiet with a job waiting is never raised
+# (`watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck`).
+break-datafs-worker-unboosted = []
+# `break-datafs-asked-uncapped`: a request above the programs keeps the worker at its level for as
+# long as it waits (`admit::tests::a_request_above_the_programs_keeps_the_worker_at_their_top`).
+break-datafs-asked-uncapped = []
 # `break-datafs-alloc-unmarked`: a block the allocator hands out while a walk runs beside the changes is
 # not marked in the bits of the walk, so the window the walk makes hands it out again (`tests_walk`).
 break-datafs-alloc-unmarked = []

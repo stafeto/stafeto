@@ -1052,6 +1052,8 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_PHY_QEMU_IMAGE
         || name == crate::pi5::RP1_BEAT_IMAGE
         || name == crate::pi5::RP1_BEAT_BREAK_IMAGE
+        || name == crate::pi5::RP1_FIFO_IMAGE
+        || name == crate::pi5::RP1_FIFO_BREAK_IMAGE
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
@@ -2538,6 +2540,7 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-floor.img",
     "boot-cwrelay-limit.img",
     "boot-cwrelay-hog.img",
+    "boot-cwrelay-fifo.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2559,6 +2562,7 @@ pub const IMAGES: &[&str] = &[
     "boot-aws-qemu.img",
     "boot-sporadic.img",
     "boot-sched-recipe.img",
+    "boot-sched-recipe-break.img",
     "boot-posix-procs.img",
     "boot-posix-procs-kept.img",
     "boot-posix-procs-free.img",
@@ -2972,7 +2976,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-sum.img"
         | "boot-cwrelay-floor.img"
         | "boot-cwrelay-limit.img"
-        | "boot-cwrelay-hog.img" => {
+        | "boot-cwrelay-hog.img"
+        | "boot-cwrelay-fifo.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -3468,6 +3473,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-clock.img"
         | "boot-sporadic.img"
         | "boot-sched-recipe.img"
+        | "boot-sched-recipe-break.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
         | "boot-posix-lock-rules.img"
@@ -3583,6 +3589,10 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-data-posix-crash.img"
         | "boot-data-posix-walk.img"
         | "boot-data-posix-walk-verify.img"
+        | "boot-data-posix-walk-lend.img"
+        | "boot-data-posix-stuck-lend.img"
+        | "boot-data-posix-grow-lend.img"
+        | "boot-data-posix-crash-lend.img"
         | "boot-data-posix-verify.img"
         | "boot-data-posix-restart.img"
         | "boot-data-posix-throughput.img"
@@ -4856,6 +4866,7 @@ mod tests {
                 "boot-cwrelay-floor.img" => crate::cwrelay_guest::programs(Kind::BreakFloor),
                 "boot-cwrelay-limit.img" => crate::cwrelay_guest::programs(Kind::BreakFirst),
                 "boot-cwrelay-hog.img" => crate::cwrelay_guest::programs(Kind::BreakHog),
+                "boot-cwrelay-fifo.img" => crate::cwrelay_guest::programs(Kind::Fifo),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),
@@ -4939,6 +4950,7 @@ mod tests {
                 }
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
                 "boot-sched-recipe.img" => &crate::SCHED_RECIPE_PROGRAMS,
+                "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
                 "boot-posix-math.img" => &crate::POSIX_MATH_PROGRAMS,
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-fifo.img" => &crate::POSIX_FIFO_PROGRAMS,

@@ -31,11 +31,12 @@
 //! driver as well: its connections are `display`, `input` (the keyboard) and
 //! `pointer` (the tablet).
 //!
-//! Levels (plan of M1, section 5): the manager runs at 22 under the ceiling 23, where
+//! Levels (plan of M1, section 5): the record stands at 30 under the ceiling 31, where
 //! the holders of the locks of the POSIX layer run, below the compositor (32), the
-//! display driver (33) and the input drivers (34), and below the POSIX services.
-//! The record has no budget: the image has no tasks of real time, and the manager
-//! is held back only by threads at its own level or below.
+//! display driver (33) and the input drivers (34). The manager sets itself SCHED_RR 24,
+//! level 23, and the programs it starts are ordinary ones, below it. The record has no
+//! budget: the image has no tasks of real time, and the manager is held back only by
+//! threads at its own level or above.
 
 use super::ramfs::{PIPE, POSIX, POSIX_ABI_TABLE, RAM_FIFO_CLOCKED};
 use super::{Record, Restart, comp, entropy, focus, input};
@@ -77,8 +78,8 @@ const ARGS: &[u8] = b"desk\0--trace\0--fixed-clock\0\
 --spawn\0beta,/bin/desk-client,beta,420,60,200,110,40A040\0\
 --spawn\0gamma,/bin/desk-client,gamma,100,230,180,100,4040C0,stubborn\0";
 
-/// The window manager: a process of POSIX at level 22, ceiling 23, restarted
-/// whenever it ends.
+/// The window manager: a process of POSIX whose top is 30 and which runs at level 23,
+/// restarted whenever it ends.
 pub const DESK: Record = Record {
     name: "desk",
     program: "desk",
@@ -252,7 +253,7 @@ mod tests {
         assert_eq!(named("gpu").connects, &["display", "input", "pointer"]);
         let desk = named("desk");
         assert!(desk.is_posix());
-        assert_eq!((desk.priority, desk.ceiling), (22, 23));
+        assert_eq!((desk.priority, desk.ceiling), (30, 31));
         assert!(desk.budgets.is_empty());
         assert!(desk.connects.contains(&"gpu"));
         let at = |name: &str| TABLE.iter().position(|r| r.name == name).unwrap();

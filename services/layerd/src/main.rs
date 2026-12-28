@@ -1985,7 +1985,9 @@ impl Layerd {
         let posted = self.core.volume.take_posted_levels();
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
-        wants.data = self.data_sticky;
+        // An order the build posted before a program came to wait for it goes on at that program's
+        // level too.
+        wants.data = layerd::lent::data(self.data_sticky, self.build_lent);
         wants.changes = self.changes_sticky;
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
@@ -2045,7 +2047,7 @@ impl Layerd {
     fn build_wants(&self) -> u8 {
         layerd::lent::build(
             self.core.state == State::Starting,
-            datathread::build_level(),
+            datathread::build_level(self.waiters.highest_level_of(copy::Event::Ready)),
         )
     }
 
@@ -3507,7 +3509,14 @@ impl Layerd {
         let t_w1 = layerd::stamps::begin();
         let now = rt::time::ticks_to_ns(rt::time::now()).max(1);
         let progressed = core::mem::take(&mut self.build_progress);
-        let looked = self.watch.look(self.core.building(), progressed, now);
+        let witness = if self.core.building() {
+            changethread::witness()
+        } else {
+            None
+        };
+        let looked = self
+            .watch
+            .look(self.core.building(), progressed, now, witness);
         layerd::stamps::end(15, t_w1);
         if looked {
             rt::println!(
@@ -3520,12 +3529,11 @@ impl Layerd {
         self.tell_walk();
         layerd::stamps::end(layerd::stamps::TELL, t_tell);
         // The reasons of a lend that appeared with no look of their own (`lent::Look`). With one
-        // CPU the threads stand below an ordinary program and wait for the lend. A change of level
-        // the kernel refused is made again in every step while it is pending (`rt::lend`). The
-        // break `break-layerd-posted-unlent` leaves a posted level where it is.
+        // CPU the threads stand level with the ordinary programs, and beside a busy program of a
+        // higher level they wait for the lend. A change of level the kernel refused is made again
+        // in every step while it is pending (`rt::lend`).
         let look = layerd::lent::Look {
-            posted: self.core.volume.posted_waits()
-                && !cfg!(feature = "break-layerd-posted-unlent"),
+            posted: self.core.volume.posted_waits(),
             pending: self.worker_lend.pending().is_some()
                 || self.hasher_lend.pending().is_some()
                 || self.data_lend.pending().is_some()
@@ -4994,7 +5002,8 @@ impl Service<0> for Layerd {
         }
         let started = rt::time::now();
         self.core.volume.inner.stats.begin_step();
-        self.core.volume.level = datathread::build_level();
+        self.core.volume.level =
+            datathread::build_level(self.waiters.highest_level_of(copy::Event::Ready));
         // The steps that empty `work/` call the data service as the start did (at most two calls a
         // step): they count under the kind of the start.
         if self.core.work_pending {

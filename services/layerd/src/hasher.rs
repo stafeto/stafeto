@@ -10,7 +10,7 @@
 //! makes, and a program that spins never holds the thread back; once the budget is spent it works
 //! at the level 1 with the rest. While a long operation of a client runs (a seal after a FREEZE, a
 //! check, a SQUASH, a REMOVE) the loop lends it the level of the request of that client
-//! (`rt::lend`, `lent`). A thread with no budget stands at the level 29, below the programs.
+//! (`rt::lend`, `lent`). A thread with no budget stands at the level 1, below the programs.
 //!
 //! The copies up and the writes of COMPOSITION are the other thread's (`worker.rs`), which has no
 //! budget: a write of COMPOSITION holds the lock of the changes for its data calls, and a thread

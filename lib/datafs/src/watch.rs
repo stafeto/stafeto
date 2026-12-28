@@ -21,6 +21,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// wait of the disk service on a failing one, so 20 s is far above the time of one call.
 pub const STUCK_NS: u64 = 20_000_000_000;
 
+/// The quiet after which the worker is raised to its ceiling until its next unit of work: with its base at
+/// the level of the programs a busy real-time thread keeps it off the CPU, and the look above would
+/// end a healthy service.
+pub const BOOST_NS: u64 = 5_000_000_000;
+
 /// The instant, in nanoseconds, of the last disk call or job the worker completed.
 pub struct Progress(AtomicU64);
 
@@ -80,6 +85,20 @@ pub fn must_exit(
     !stopping && stuck(now, since, progress, queued, limit)
 }
 
+/// Whether the request thread raises the worker at `now`: quiet for `BOOST_NS` with a job waiting.
+/// The break `break-datafs-worker-unboosted` never raises it.
+pub fn must_boost(
+    stopping: bool,
+    now: u64,
+    since: u64,
+    progress: u64,
+    queued: impl IntoIterator<Item = u64>,
+) -> bool {
+    !cfg!(feature = "break-datafs-worker-unboosted")
+        && !stopping
+        && stuck(now, since, progress, queued, BOOST_NS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +108,17 @@ mod tests {
         assert!(must_exit(false, 200, 0, 100, [0], 50));
         assert!(!must_exit(true, 200, 0, 100, [0], 50));
         assert!(!must_exit(false, 150, 0, 100, [0], 50));
+    }
+
+    #[test]
+    fn a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck() {
+        const S: u64 = 1_000_000_000;
+        assert!(!must_boost(false, 5 * S, 0, 0, [0]));
+        assert!(must_boost(false, 6 * S, 0, 0, [0]));
+        assert!(!must_boost(true, 6 * S, 0, 0, [0]));
+        assert!(!must_boost(false, 6 * S, 0, 2 * S, [0]));
+        assert!(!must_boost(false, 6 * S, 0, 0, []));
+        const _: () = assert!(BOOST_NS * 2 < STUCK_NS);
     }
 
     #[test]
