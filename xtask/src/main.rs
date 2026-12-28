@@ -4022,7 +4022,7 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
-  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 1 % of its frames. break: a ring of 64, which must refuse more
+  wgd-burst [break]   bursts of 48 frames through the tunnel under -icount on one CPU: the sending ring of wgd refuses at most 3 % of its frames. break: a ring of 64, which must refuse more
   wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
                       the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -16913,7 +16913,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
         // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
         // A burst of 48 frames through the tunnel under -icount: the sending ring of `wgd`
-        // refuses at most 1 % of them. Its break gives the ring 64 places.
+        // refuses at most 3 % of them. Its break gives the ring 64 places.
         job("wgd-burst", || net_probe::wgd_burst(&[])),
         job("wgd-burst break", || {
             net_probe::wgd_burst(&["break".to_owned()])

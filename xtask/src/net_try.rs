@@ -964,6 +964,11 @@ fn beside(fault: Option<&'static str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Says whether the listing of a login holds the file and at least one process of `/proc`.
+fn lists_both(listed: &str) -> bool {
+    listed.lines().any(|l| l == "/etc/passwd") && listed.lines().any(|l| l.parse::<u32>().is_ok())
+}
+
 fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
     // The command writes no file: a new name would start a write of COMPOSITION, and a layer
     // service that waits for that write looks at its reasons in every step.
@@ -984,9 +989,11 @@ fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
         std::thread::sleep(BESIDE_QUIET);
         let began = Instant::now();
         let mut ssh = client.command("user", Some(key), true);
-        ssh.arg("ls /proc /etc/passwd >/dev/null")
+        // `ls` ends with an error when a process ends between the reading of `/proc` and the look
+        // at its name, so the row judges what was listed and leaves the status of `ls` out.
+        ssh.arg("ls /proc /etc/passwd 2>/dev/null; true")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = ssh.spawn().map_err(|e| format!("ssh: {e}"))?;
         let mut ended = None;
@@ -996,7 +1003,18 @@ fn logins_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
         }
         let _ = child.kill();
         let _ = child.wait();
+        // The listing is some hundreds of bytes, which the pipe holds until the client ends.
+        let mut listed = String::new();
+        if let (Some(_), Some(mut out)) = (ended, child.stdout.take()) {
+            std::io::Read::read_to_string(&mut out, &mut listed)
+                .map_err(|e| format!("ssh: {e}"))?;
+        }
         match ended {
+            Some(code) if code.success() && !lists_both(&listed) => {
+                return Err(format!(
+                    "net-try beside: login {i} did not list /etc/passwd and the processes: {listed:?}"
+                ));
+            }
             Some(code) if code.success() => println!(
                 "net-try beside: login {i} came through in {} ms",
                 began.elapsed().as_millis()
