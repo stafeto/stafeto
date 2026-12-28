@@ -64,6 +64,14 @@ break-record-free = []
 # writes a line for each notification.
 break-overrun-ignore = []
 break-overrun-log-each = []
+# The breaks of the rule of long spells (init::overrun, `cargo xtask budget-breaks`): no spell
+# begins, every closed window writes a line, no spell ends.
+break-overrun-never-begins = []
+break-overrun-each-window = []
+break-overrun-never-ends = []
+# A line of the journal in each window of 10 s for a budget that goes on overrunning, for the
+# probes that read the counts over time. No image that ships has it.
+probe-overrun-lines = []
 break-bar-offset = []
 # A write-combined window is made over any BAR, prefetchable or not (`cargo xtask ena-breaks`).
 break-table-wc-any-bar = []
@@ -402,6 +410,14 @@ break-relay-write = []
 # counts no restart on the page (`cargo xtask net-cwrelay`, the run of the driver's restart).
 break-status-write = []
 break-restart-silent = []
+# Deliberate breaks of the page of the time budgets (#1723): `break-budgets-write` gives the
+# process service the right to write it (`cargo test -p init --lib --features break-budgets-write`
+# fails); `break-budgets-silent` never writes a total (`xtask proc-budgets breaks`).
+break-budgets-write = []
+break-budgets-silent = []
+# The client of the overrun probe in the shell's dialog image (`xtask proc-budgets`), for the
+# feature `table-busybox-dialog` alone.
+budgets-burner = []
 # Deliberate breaks of the share of `cwrelay` (#1301): back at level 1 with no share of a busy CPU,
 # and at level 32 with no budget.
 break-cwrelay-floor = []

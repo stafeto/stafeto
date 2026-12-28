@@ -130,6 +130,7 @@ mod htop_dialog;
 mod image;
 mod image_listing;
 mod image_variants;
+mod init_lines;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -215,6 +216,7 @@ mod posix_window;
 mod probe_ca;
 #[cfg(test)]
 mod probe_kernel_rule;
+mod proc_budgets;
 mod qemu;
 mod release;
 mod release_docs;
@@ -3915,6 +3917,7 @@ commands:
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
   script-exec [breaks]  start scripts on RAM and layered roots from ash and bash (#1131, #1147); with breaks: ignore the RAM interpreter line and check a script that faults
+  proc-budgets [breaks]  read /proc/budgets in an ash dialog in QEMU while a budget overruns for 80 s; with breaks: init writes no total, the process service may write the page
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -4897,6 +4900,10 @@ fn main() {
             .and_then(cpus_dialog::cpus_dialog),
         Some("script-exec") => script_exec::script_exec(args.get(1).is_some_and(|a| a == "breaks")),
         Some("ncdu-dialog") => ncdu_dialog::ncdu_dialog(),
+        Some("proc-budgets") if args.get(1).is_some_and(|a| a == "breaks") => {
+            proc_budgets::breaks()
+        }
+        Some("proc-budgets") => proc_budgets::proc_budgets(),
         Some("doom-headless") => qemu::machine(args.get(1)).and_then(doom::doom_headless),
         Some("doom-probe") => qemu::machine(args.get(1)).and_then(doom::doom_probe),
         Some("doom-measure") => qemu::machine(args.get(1)).and_then(doom::doom_measure),
@@ -14335,6 +14342,10 @@ fn ash_probe() -> Result<(), String> {
     let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
     qemu::expect_stopped_on(&output, ENDED)?;
     expect_ash_names(&output.lines)?;
+    // An ordinary set of commands is no long spell of overruns.
+    if let Some(line) = output.lines.iter().find(|l| init_lines::spell_line(l)) {
+        return Err(format!("init told of a spell of overruns: {line:?}"));
+    }
     println!("BusyBox ash builtin guest probe passed");
     Ok(())
 }
@@ -14368,7 +14379,7 @@ fn expect_ash_names(lines: &[String]) -> Result<(), String> {
                 &lines[lines.len().saturating_sub(8)..]
             )
         })?;
-    let got = &lines[at + 1..];
+    let got = init_lines::without(&lines[at + 1..]);
     if got.len() >= ASH_NAMES_OUTPUT.len()
         && got
             .iter()
@@ -16183,6 +16194,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("script-exec", || script_exec::script_exec(false)),
         job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
+        job("proc-budgets", proc_budgets::proc_budgets),
+        job("proc-budgets breaks", proc_budgets::breaks),
         job("doom-headless", || doom::doom_headless(&qemu::VIRT)),
         job("ash-shell-exit", ash_shell_exit),
         job("ramfs-room", || ramfs_room::ramfs_room(false)),

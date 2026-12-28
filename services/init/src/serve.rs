@@ -47,9 +47,10 @@ use core::mem;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use init::PAGE;
+use init::budgets::Cells;
 use init::feed;
 use init::labels::Labels;
-use init::overrun::Overruns;
+use init::overrun::{Overruns, Rule, SPELL_WINDOWS, What};
 use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
@@ -384,6 +385,18 @@ impl fmt::Display for End {
     }
 }
 
+/// A part of a line that stands only when there is a value for it.
+struct Part(
+    Option<u64>,
+    fn(&mut core::fmt::Formatter<'_>, u64) -> core::fmt::Result,
+);
+
+impl core::fmt::Display for Part {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.map_or(Ok(()), |value| (self.1)(f, value))
+    }
+}
+
 /// Now, in nanoseconds on the one scale of the system (spec 10).
 fn now() -> u64 {
     time::ticks_to_ns(time::now())
@@ -486,6 +499,9 @@ pub struct Init {
     overruns: &'static mut Overruns,
     /// The status page init writes for `cwrelay`; None if init could not make it.
     status: Option<&'static proto_init::status::Page>,
+    /// The page of the time budgets (`init::budgets`) and its cells.
+    shown: Option<&'static proto_init::status::budgets::Page>,
+    cells: Cells,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
@@ -565,6 +581,22 @@ fn status_page(own: &Handle<Process>) -> Option<&'static proto_init::status::Pag
     Some(page)
 }
 
+/// The page of the time budgets with the cells of the budgets init will make, or none with a line
+/// on the console.
+fn budgets_page(
+    own: &Handle<Process>,
+) -> (Option<&'static proto_init::status::budgets::Page>, Cells) {
+    let page = match crate::worker::budgets_page(own) {
+        Ok(page) => page,
+        Err(e) => {
+            println!("init: no page of the budgets: {e:?}");
+            return (None, Cells::NONE);
+        }
+    };
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    (Some(page), Cells::describe(page, table::table(), up))
+}
+
 impl Init {
     /// Init with its own process, its channel, the system resource, its
     /// worker, the count of labels the worker's own came from, and the
@@ -581,8 +613,11 @@ impl Init {
         let status = status_page(&own);
         let kept = PROGRAMS.take();
         *kept = programs;
+        let (shown, cells) = budgets_page(&own);
         Init {
             status,
+            shown,
+            cells,
             own,
             thread,
             channel: Handle::borrowed(channel.raw()),
@@ -597,6 +632,10 @@ impl Init {
             started: 0,
             overruns: {
                 let overruns = COUNTS.take();
+                for (place, record) in table::table().iter().enumerate() {
+                    overruns.set_periods(place, record.budgets.iter().map(|b| b.t_ns));
+                }
+                #[cfg(feature = "probe-overrun-lines")]
                 if let Some((place, record)) =
                     table::table().iter().enumerate().find(|(_, r)| r.log)
                 {
@@ -2810,12 +2849,19 @@ impl Init {
     }
 
     /// The notification of an overrun of a budget of the table (init::overrun):
-    /// counts it, and writes the journal's line when one is due, with the
-    /// record, the budget, the notifications' overruns since the last line and the total.
-    /// The work is a lookup and two additions, whatever the count is.
+    /// counts it, and writes the lines of the journal that are due.
+    /// The work is a lookup and a few additions, whatever the count is.
     fn overran(&mut self, n: Notice) {
-        if let Some(line) = self.overruns.note(n.label, n.count, now()) {
+        for line in self
+            .overruns
+            .note(n.label, n.count, now())
+            .into_iter()
+            .flatten()
+        {
             Self::write_line(line);
+        }
+        if let Some((place, index)) = init::overrun::decode(n.label) {
+            self.show(place, index);
         }
         if let (Some(page), Some((place, _))) = (self.status, init::overrun::decode(n.label))
             && let Some(record) = table::table().get(place)
@@ -2827,35 +2873,71 @@ impl Init {
         }
     }
 
-    /// The tail of the overruns of the budgets of the record at `place`
-    /// that no line told, once the window of the last line has passed
-    /// (`Overruns::flush`), at its heartbeat: one look at each of its budgets.
+    /// The lines that are due with no notification (`Overruns::flush`), at
+    /// the heartbeat of the record at `place`: under the rule of the probes
+    /// the tail of that record's budgets; under the rule of long spells, once
+    /// in each window, what the closed windows bring for any budget.
     fn flush_overruns(&mut self, place: usize) {
         let now = now();
-        for index in 0..table::table()[place].budgets.len() {
-            if let Some(line) = self.overruns.flush(place, index, now) {
-                Self::write_line(line);
+        if init::overrun::RULE == Rule::Windows {
+            self.flush_record(place, now);
+        } else if self.overruns.turned(now) {
+            for place in 0..table::table().len() {
+                self.flush_record(place, now);
             }
         }
     }
 
+    fn flush_record(&mut self, place: usize, now: u64) {
+        for index in 0..table::table()[place].budgets.len() {
+            for line in self.overruns.flush(place, index, now).into_iter().flatten() {
+                Self::write_line(line);
+            }
+            self.show(place, index);
+        }
+    }
+
+    /// The figures of budget `index` of the record at `place` on the page of the time budgets.
+    fn show(&self, place: usize, index: usize) {
+        let (Some(page), Some(cell)) = (self.shown, self.cells.of(place, index)) else {
+            return;
+        };
+        if !cfg!(feature = "break-budgets-silent") {
+            let total = self.overruns.total(place, index);
+            page.set(cell, total, self.overruns.spell_on(place, index));
+        }
+    }
+
     /// The line of the journal for `line`. The notifications give a lower
-    /// bound of the overruns ("at least"); the kernel's own count of the
-    /// latest budget of the record follows when init can read it.
+    /// bound of the overruns ("at least"); under the rule of the probes the
+    /// kernel's own count of the latest budget of the record follows when
+    /// init can read it. The forms are read by xtask (`init_lines`).
     fn write_line(line: init::overrun::Line) {
         let record = table::table().get(line.place);
         let budget = record.and_then(|r| r.budgets.get(line.index));
         let (Some(record), Some(budget)) = (record, budget) else {
             return;
         };
-        match crate::worker::kernel_overruns(line.place, line.index) {
-            Some(kernel) => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all, kernel counts {}",
-                record.name, budget.name, line.since, line.total, kernel
+        let (name, budget, total) = (record.name, budget.name, line.total);
+        match line.what {
+            What::Window { since } => {
+                // The kernel's own count, when init can read it.
+                let kernel = crate::worker::kernel_overruns(line.place, line.index);
+                println!(
+                    "init: {name} budget {budget}: at least {since} overruns, at least {total} in all{}",
+                    Part(kernel, |f, k| write!(f, ", kernel counts {k}")),
+                );
+            }
+            What::Began { overruns, untold } => println!(
+                "init: {name} budget {budget}: overrunning for {} s, at least {overruns} overruns in that time, {total} in all{}",
+                SPELL_WINDOWS * (init::overrun::WINDOW_NS / 1_000_000_000),
+                Part((untold > 0).then_some(untold), |f, k| write!(
+                    f,
+                    ", {k} earlier spells not reported"
+                )),
             ),
-            None => println!(
-                "init: {} budget {}: at least {} overruns, at least {} in all",
-                record.name, budget.name, line.since, line.total
+            What::Ended { seconds } => println!(
+                "init: {name} budget {budget}: overrun ended after {seconds} s, at least {total} in all"
             ),
         }
     }

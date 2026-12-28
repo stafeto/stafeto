@@ -90,6 +90,46 @@ pub fn status_page(own: &Handle<Process>) -> Result<&'static proto_init::status:
     Ok(unsafe { &*(STATUS_WINDOW as *const Page) })
 }
 
+/// The handle of the page of the time budgets (`proto_init::status::budgets`); 0 before init
+/// makes it.
+static BUDGETS: AtomicU64 = AtomicU64::new(0);
+
+/// Makes the page of the time budgets and maps it in init's space, where the main thread writes
+/// it. Once.
+pub fn budgets_page(
+    own: &Handle<Process>,
+) -> Result<&'static proto_init::status::budgets::Page, Error> {
+    use proto_init::status::budgets::{Page, SIZE};
+    let object = sys::mem_create(SIZE)?;
+    sys::mem_map(own, &object, 0, SIZE, BUDGETS_WINDOW, Access::ReadWrite)?;
+    BUDGETS.store(object.into_raw().0, Ordering::Release);
+    // SAFETY: the window maps the fresh page (zeros, a page not ready yet), aligned to a page,
+    // for as long as init lives; every field is an atomic.
+    Ok(unsafe { &*(BUDGETS_WINDOW as *const Page) })
+}
+
+/// Maps the page of the time budgets read-only in an instance of the process service. Without a
+/// page, or with one that could not be mapped as it should, the service runs and its file says
+/// that it has none.
+fn budgets_reader(process: &Handle<Process>) {
+    use proto_init::status::budgets::{AT, SIZE};
+    let raw = BUDGETS.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let access = init::budgets::reader_access();
+    if let Err(e) = loader::map_narrowed(process, &page, 0, SIZE, AT, access) {
+        rt::println!("init: the page of the budgets is not mapped: {e:?}");
+        return;
+    }
+    // SAFETY: validate the access ceiling before the reader can execute.
+    if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: writable page of the budgets");
+    }
+}
+
 /// Maps the status page read-only in `cwrelay`.
 pub fn status_reader(process: &Handle<Process>) -> Result<(), Error> {
     use proto_init::status::{AT, SIZE};
@@ -136,6 +176,8 @@ pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
 const QUIESCE_WINDOW: usize = 0x61_0000_0000;
 /// Where init's main thread writes the status page.
 const STATUS_WINDOW: usize = 0x67_0000_0000;
+/// Where init's main thread writes the page of the time budgets.
+const BUDGETS_WINDOW: usize = 0x68_0000_0000;
 const PAGE: u64 = 4096;
 /// The worker's message buffer, the page after that of init's main thread.
 const BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
@@ -1219,6 +1261,9 @@ fn start_data(
         }
     }
     budgets(record, cpus, &mut spawned.giver, &resource)?;
+    if record.name == PROCESS_SERVICE {
+        budgets_reader(&spawned.process);
+    }
     #[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]
     if record.name == table::net::WGD.name {
         vpn_config(&mut spawned.giver)?;

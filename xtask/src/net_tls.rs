@@ -343,9 +343,10 @@ fn captured_lines(text: &[String], begin: &str, end: &str) -> Result<Vec<String>
         .rposition(|l| l.trim_end().ends_with(end))
         .ok_or_else(|| format!("no {end} line"))?;
     // The lines of the counted steps of the service come at any time.
-    Ok(text
+    let between = text
         .get(first + 1..last)
-        .ok_or_else(|| format!("{end} came before {begin}"))?
+        .ok_or_else(|| format!("{end} came before {begin}"))?;
+    Ok(crate::init_lines::without(between)
         .iter()
         .filter(|l| !l.starts_with("service "))
         .cloned()

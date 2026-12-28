@@ -186,6 +186,8 @@ lane 0: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
+lane 2: proc-budgets
+lane 2: proc-budgets breaks
 lane 0: doom-headless
 lane 0: ash-shell-exit
 lane 0: ramfs-room

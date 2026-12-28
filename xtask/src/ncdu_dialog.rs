@@ -124,6 +124,12 @@ fn browse(run: &mut qemu::Run, command: &str, shown: &[&str]) -> Result<(String,
     Ok((screen, items))
 }
 
+/// The files of `/proc` itself, each a row of ncdu; the rows of the processes beside them are
+/// as many as the processes of the moment.
+const PROC_FILES: [&str; 7] = [
+    "uptime", "mounts", "stat", "meminfo", "loadavg", "cpuinfo", "budgets",
+];
+
 pub fn ncdu_dialog() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
@@ -178,14 +184,14 @@ pub fn ncdu_dialog() -> Result<(), String> {
         // The files of /proc are on a file system of their own (their device
         // number is not the one of `/proc` itself): with `-x` ncdu marks each
         // row `>` and counts no size; without it no row has the mark.
-        let (other, _) = browse(&mut run, "ncdu -x /proc", &["uptime", "Items: 9"])?;
+        let (other, _) = browse(&mut run, "ncdu -x /proc", &PROC_FILES)?;
         let marked = other.matches("> 0.0 B [").count();
         if marked < 5 {
             return Err(format!(
                 "ncdu -x /proc marks {marked} rows as another file system: {other:?}"
             ));
         }
-        let (same, _) = browse(&mut run, "ncdu /proc", &["uptime", "Items: 9"])?;
+        let (same, _) = browse(&mut run, "ncdu /proc", &PROC_FILES)?;
         if same.contains("> 0.0 B [") {
             return Err(format!(
                 "ncdu /proc marks rows as another file system: {same:?}"

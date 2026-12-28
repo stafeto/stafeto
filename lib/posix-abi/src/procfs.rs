@@ -58,6 +58,8 @@ enum Node {
     Meminfo,
     /// `/proc/loadavg`.
     Loadavg,
+    /// The time budgets of the services and their overruns (#1723).
+    Budgets,
     /// `/proc/mounts`.
     Mounts,
 }
@@ -88,6 +90,7 @@ impl Node {
             Node::Meminfo => (5, 0),
             Node::Loadavg => (6, 0),
             Node::Mounts => (7, 0),
+            Node::Budgets => (13, 0),
             Node::File(pid, file) => (8 + file as u32, pid),
             Node::TaskDir(pid) => (12, pid),
             Node::Task(pid, n) => (16 + n, pid),
@@ -103,6 +106,7 @@ impl Node {
             4 => Node::Cpuinfo,
             5 => Node::Meminfo,
             6 => Node::Loadavg,
+            13 => Node::Budgets,
             7 => Node::Mounts,
             8 => Node::File(pid, File::Stat),
             9 => Node::File(pid, File::Cmdline),
@@ -147,6 +151,9 @@ fn parse(path: &[u8]) -> Option<Node> {
     }
     if rest == b"loadavg" {
         return Some(Node::Loadavg);
+    }
+    if rest == b"budgets" {
+        return Some(Node::Budgets);
     }
     let (number, tail) = match rest.iter().position(|&b| b == b'/') {
         Some(at) => (&rest[..at], Some(&rest[at + 1..])),
@@ -486,10 +493,12 @@ fn render(text: &mut Text, l: &Listing, kind: File, tid: u32) {
 }
 
 /// The pages the text of `node` may take: the files with a part for each CPU
-/// pass one page from about 16 CPUs on.
+/// pass one page from about 16 CPUs on, and `/proc/budgets` with a full table of
+/// budgets passes one.
 fn pages_of(node: &Node) -> usize {
     match node {
         Node::SystemStat | Node::Cpuinfo => 4,
+        Node::Budgets => posix_fs::budgets::PAGES,
         _ => 1,
     }
 }
@@ -516,6 +525,21 @@ fn cpu_rows(
         idle: up.saturating_sub(busy),
     };
     &rows[..1]
+}
+
+/// The text of `/proc/budgets` (`posix_fs::budgets`), the rows in the order of the system's
+/// table.
+fn budgets_text(text: &mut Text<'_>) -> Result<(), i32> {
+    let _ = text.write_str(posix_fs::budgets::HEADER);
+    let mut cursor = Some(0);
+    while let Some(at) = cursor {
+        let (next, row) = crate::process::system_budget(at)?;
+        if let Some(b) = row {
+            let _ = posix_fs::budgets::line(text, &b);
+        }
+        cursor = next;
+    }
+    Ok(())
 }
 
 /// The text of `node` into `out`: its length.
@@ -593,6 +617,7 @@ fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
             }
             render(&mut text, &l, kind, l.pid + n);
         }
+        Node::Budgets => budgets_text(&mut text)?,
         Node::Mounts => {
             // The root of the image is the file service's; /proc is this.
             let _ = write!(text, "ramfs / ramfs rw 0 0\nproc /proc proc ro 0 0\n");
@@ -1007,6 +1032,7 @@ fn stat_node(node: &Node) -> Result<NodeInfo, i32> {
         Node::Cpuinfo => (2, 0o444, 0, 0, 8),
         Node::Meminfo => (2, 0o444, 0, 0, 6),
         Node::Loadavg => (2, 0o444, 0, 0, 7),
+        Node::Budgets => (2, 0o444, 0, 0, 9),
     };
     let now = Timestamp::ZERO;
     Ok(NodeInfo {
@@ -1049,7 +1075,7 @@ pub fn is_directory(info: &NodeInfo) -> bool {
 
 /// The entries of the listing of `/proc` in Linux's dirent64 records from
 /// `position`: ".", "..", "uptime", "mounts", "stat", "meminfo", "loadavg",
-/// "cpuinfo" and the live PIDs in ascending
+/// "cpuinfo", "budgets" and the live PIDs in ascending
 /// order; for the directory of a process (`pid`), ".", ".." and its four
 /// files. The offset after a PID is its number plus 4 (the fixed entries have
 /// 1 to 4), so a listing that goes on in several calls, while processes
@@ -1061,7 +1087,7 @@ pub fn entries(out: &mut [u8], position: u64, dir: Option<Dir>) -> Result<usize,
 /// `entries`, and the position after the last entry it gave.
 pub fn entries_from(out: &mut [u8], position: u64, dir: Option<Dir>) -> Result<(usize, u64), i32> {
     /// The entries before the PIDs of `/proc`.
-    const FIXED: u64 = 8;
+    const FIXED: u64 = 9;
     let mut list = [0u32; PROCESSES];
     let count = match dir {
         Some(_) => 0,
@@ -1158,7 +1184,8 @@ pub fn entries_from(out: &mut [u8], position: u64, dir: Option<Dir>) -> Result<(
                     4 => (b"stat", 8, 5),
                     5 => (b"meminfo", 8, 6),
                     6 => (b"loadavg", 8, 7),
-                    _ => (b"cpuinfo", 8, 8),
+                    7 => (b"cpuinfo", 8, 8),
+                    _ => (b"budgets", 8, 9),
                 };
                 name[..text.len()].copy_from_slice(text);
                 (text.len(), kind, inode, here + 1)

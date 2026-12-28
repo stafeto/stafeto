@@ -277,8 +277,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
         claim: "`init` keeps a journal of the overruns of the budgets.",
         probes: &[Probe {
             command: "cargo xtask budget-journal",
-            ci: false,
-            checks: "One line in each 10 s for a budget that overruns in every period, none for one that does not.",
+            ci: true,
+            checks: "On an image with `probe-overrun-lines`, one line in each 10 s for a budget that overruns in every period, none for one that does not; on the image as it ships, one line as a spell of 80 s begins and one as it ends.",
             anchor: ("xtask/src/budget_journal.rs", "pub fn run"),
         }],
         breaks: &[Break {
@@ -296,7 +296,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             from: From::Run("cargo xtask budget-journal"),
         }],
         failing: None,
-        note: "CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe.",
+        note: "CI runs the probe and its breaks (`budget-breaks`).",
     },
     Claim {
         id: "response-analysis",

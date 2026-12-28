@@ -158,6 +158,12 @@ const STEP_WITHIN: Duration = Duration::from_secs(300);
 /// when `stamps`.
 fn programs_of(broken: bool, stamps: Stamps) -> Vec<ImageProgram> {
     let mut list = crate::aws_qemu_program_list(true, false);
+    // The journal of the overruns in every window: the phase `aligned` reads its counts.
+    for p in list.iter_mut().filter(|p| p.1 == "init") {
+        let mut features = p.3.to_vec();
+        features.push("probe-overrun-lines");
+        p.3 = Box::leak(features.into_boxed_slice());
+    }
     let mut names: Vec<&'static str> = vec![FEATURE];
     if broken {
         names.push(BREAK_FEATURE);

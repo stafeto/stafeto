@@ -463,6 +463,11 @@ fn every_image_that_ships_arms_the_watchdog() {
         ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
     ];
     for (name, programs) in shipped {
+        // An image that ships tells of long spells of overruns alone.
+        assert!(
+            !init_features(programs).contains(&"probe-overrun-lines"),
+            "{name}"
+        );
         assert!(
             crate::armed::is_armed(&crate::armed::arm(programs)),
             "{name}: {:?}",

@@ -16,6 +16,9 @@ bench = false
 # sends no HEARTBEAT when it starts.
 [features]
 break-beat-at-start = ["rt/break-beat-at-start"]
+# The burner of the guest row of long spells (xtask `budget-journal`): it overruns for 80 s and is
+# then silent for long enough to end the spell.
+burner-spell = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }

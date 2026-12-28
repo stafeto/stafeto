@@ -61,6 +61,7 @@ use rt::{
 mod adopt;
 #[cfg(feature = "debug")]
 mod attach;
+mod budgets;
 mod calendar;
 mod ends;
 mod generations;
@@ -495,6 +496,8 @@ struct Processes {
     timer_armed: u64,
     /// CLOCK_REALTIME, for the timers armed in it.
     calendar: calendar::Calendar,
+    /// The page of the time budgets of the services, when init mapped one.
+    budgets: Option<&'static proto_init::status::budgets::Page>,
     /// How many starts of a child were refused, by reason (`REFUSED_*`),
     /// for the Pool probe.
     refused: [u64; proto_process::REFUSALS],
@@ -539,6 +542,7 @@ impl Processes {
             Terminals::initialize_at(addr_of_mut!((*at).terminals));
             addr_of_mut!((*at).timer_armed).write(u64::MAX);
             addr_of_mut!((*at).calendar).write(calendar::Calendar::default());
+            addr_of_mut!((*at).budgets).write(None);
         }
     }
 }
@@ -654,6 +658,7 @@ fn main(_: u64) -> u64 {
     if owner.lifetimes.make(&start.process).is_err() {
         return 7;
     }
+    owner.budgets = budgets::page(&start.process);
     // The notification of a step goes to the loop's own channel at its
     // level, so that a step waits in the queue with the requests.
     let Ok(step) = sys::handle_label(&channel, Rights::NOTIFY, STEP, level) else {
@@ -5374,6 +5379,7 @@ impl Service<0> for Processes {
                 Answer::Reply(Outgoing::new())
             }
             n if n == Method::List as u16 => self.list(index, r, body),
+            n if n == Method::SystemBudgets as u16 => budgets::answer(self.budgets, r, body),
             n if n == Method::GetLimit as u16 => {
                 let (Ok(resource), Ok(())) = (body.u32(), body.finish()) else {
                     return Answer::Status(Status::BadSize);
