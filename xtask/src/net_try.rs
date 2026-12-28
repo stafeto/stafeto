@@ -890,12 +890,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
     probe(machine)
 }
 
-/// The logins of `net-try beside`, and the time each may take.
+/// The logins of `net-try beside`, and the time each may take. A login beside the loop takes
+/// some 3 to 5 s on one CPU where a quiet one takes about 1 s under TCG (stafeto#1746); a starved
+/// one waits for minutes, until dropbear's limit for a login ends it.
 const BESIDE_LOGINS: u32 = 10;
 const BESIDE_QUIET: Duration = Duration::from_secs(5);
-const BESIDE_WITHIN: Duration = Duration::from_secs(10);
+const BESIDE_WITHIN: Duration = Duration::from_secs(20);
 /// How long the busy loop runs before it ends by itself: more than the logins take.
-const BESIDE_LOOP_SECS: u64 = 240;
+const BESIDE_LOOP_SECS: u64 = 360;
 /// The row runs on one CPU: with two the threads of the layer service have budgets and stand above
 /// ordinary programs. `efi::command` asks for two, and the last `-smp` wins.
 static ONE_CPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
