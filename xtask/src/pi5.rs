@@ -626,7 +626,6 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 /// The files of the load on `OBJ` (`cargo xtask pi5-obj-load`): the board's image with
 /// tests/obj-load and the kernel with `smp-measure`, at the fixed clock, ended by the power
 /// service after `OBJ_LOAD_LIMIT` seconds.
@@ -702,6 +701,7 @@ pub(crate) fn obj_load_programs(qemu: bool) -> &'static [ImageProgram] {
     })
 }
 
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;

@@ -119,11 +119,19 @@ fn judge(console: &str) -> Result<String, String> {
                 .iter()
                 .filter_map(|w| w.holds.get(&kind).map(|h| us(h.longest, w.hz)))
                 .fold(0.0, f64::max);
-            let counts = [2.0, 4.0, 8.0]
-                .map(|floor| of_heat.iter().map(|w| over(w, kind, floor)).sum::<u64>());
+            let counts = [2.0, 4.0, 8.0].map(|floor| {
+                let count: u64 = of_heat.iter().map(|w| over(w, kind, floor)).sum();
+                // The buckets are powers of two of ticks: the edge that was taken.
+                let edge = of_heat.first().map_or(floor, |w| {
+                    let ticks = (floor * w.hz as f64 / 1e6).ceil() as u64;
+                    us(ticks.next_power_of_two(), w.hz)
+                });
+                format!("from {edge:.2} us {count}")
+            });
             out += &format!(
-                "  {heat}: {} windows, takes {takes}, longest {longest:.2} us, holds in buckets from 2, 4 and 8 us up {counts:?}\n",
-                of_heat.len()
+                "  {heat}: {} windows, takes {takes}, longest {longest:.2} us, holds {}\n",
+                of_heat.len(),
+                counts.join(", ")
             );
             if heat == "warm" && takes < wanted {
                 short = true;
