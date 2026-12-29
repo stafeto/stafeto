@@ -645,7 +645,9 @@ impl Host {
             taken += 1;
             self.event(hw, now, sink, event);
         }
-        if taken > 0 && self.phase == Phase::Running {
+        // Also with no event taken: the busy bit that the interrupt set is
+        // cleared, or the next event brings none.
+        if self.phase == Phase::Running {
             let mut dequeue = hw.address(self.events.dequeue());
             if !cfg!(feature = "break-ehb-kept") {
                 // assume::EVENT_BUSY_HOLDS_THE_INTERRUPT

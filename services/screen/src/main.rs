@@ -22,6 +22,7 @@
 #![no_std]
 #![no_main]
 
+#[cfg_attr(not(feature = "shell"), path = "no_shell.rs")]
 mod shell;
 
 use abi::{Access, LOG_BATCH, LOG_SHOWN_AT, LogBatch, Rights};
@@ -213,7 +214,7 @@ impl Picture {
     fn take(&mut self, began: u64, mut more: bool) {
         // Once the terminal has spoken the log stays off the screen: its lines would break
         // what a program drew there.
-        let spoke = self.shell.as_ref().is_some_and(|s| s.spoke);
+        let spoke = self.shell.as_ref().is_some_and(Shell::spoke);
         if self.pending.is_empty() && !spoke {
             self.reader.read(&self.log, self.pending);
         }
@@ -331,6 +332,7 @@ impl core::fmt::Display for Why {
 }
 
 /// Whether the record's arguments ahead of the handoff say `shell`.
+#[cfg(feature = "shell")]
 fn wants_shell(args: &[u8]) -> bool {
     ServiceArgs::read(args)
         .ok()
@@ -397,8 +399,11 @@ fn picture(
         pending,
         timer,
         _view: view,
+        #[cfg(feature = "shell")]
         shell: wants_shell(s.args())
             .then(|| Shell::new(Handle::borrowed(s.parent.raw()), level, cols, rows)),
+        #[cfg(not(feature = "shell"))]
+        shell: None,
         channel: Handle::borrowed(channel.raw()),
         steps: 0,
         started: false,

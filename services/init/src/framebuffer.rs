@@ -286,6 +286,8 @@ fn check(
     if picture > size {
         return Err(Refusal::Size);
     }
+    // The rest of the last page is mapped with the picture, whatever `size` says of it: the service
+    // writes the picture alone.
     let len = picture.next_multiple_of(PAGE);
     let end = base.checked_add(len).ok_or(Refusal::Address)?;
     if !base.is_multiple_of(PAGE) || end > LIMIT {

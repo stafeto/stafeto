@@ -708,7 +708,12 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
 
 /// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
 /// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
-pub(crate) const XHCI_BREAKS: [HostBreak; 29] = [
+pub(crate) const XHCI_BREAKS: [HostBreak; 30] = [
+    (
+        "break-poll-leaves-events",
+        "tests::polled_events_past_a_step_come_at_once",
+        "a report waits for another poll",
+    ),
     (
         "break-reset-count-shared",
         "tests::a_device_that_hangs_and_reconnects_does_not_end_the_controller",
@@ -826,8 +831,8 @@ pub(crate) const XHCI_BREAKS: [HostBreak; 29] = [
     ),
     (
         "break-reset-forgets-ports",
-        "tests::a_device_that_hangs_its_address_does_not_end_the_controller",
-        "one device ended the controller",
+        "tests::a_device_that_hangs_and_reconnects_does_not_end_the_controller",
+        "resets, Some(700)",
     ),
     (
         "break-reset-change-kept",

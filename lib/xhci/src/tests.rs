@@ -595,6 +595,33 @@ fn without_interrupts_the_events_are_polled() {
     rig.sound();
 }
 
+/// More events than a step takes do not wait for the next poll.
+#[test]
+fn polled_events_past_a_step_come_at_once() {
+    let mut rig = Rig::new(false);
+    rig.model.faults.no_interrupts = true;
+    let mut paths = std::vec::Vec::new();
+    for root in [1, 2] {
+        rig.model.plug(&[root], Device::hub(Speed::High, 7));
+        rig.run(3000);
+        for port in 1..=3 {
+            rig.model.plug(&[root, port], Device::combined(Speed::Full));
+            paths.push([root, port]);
+        }
+    }
+    rig.run(20_000);
+    assert_eq!(rig.keyboards(), 6, "{:?}", rig.log.notes);
+    let before = rig.log.reports.len();
+    for path in &paths {
+        rig.type_key(path, 4);
+        rig.model.at(path).expect("a device").report(1, &[0, 1, 1]);
+    }
+    rig.run(10);
+    let heard = rig.log.reports.len() - before;
+    assert_eq!(heard, 12, "a report waits for another poll");
+    rig.sound();
+}
+
 #[test]
 fn the_busy_bit_is_cleared_so_that_interrupts_go_on() {
     let mut rig = Rig::new(false);

@@ -409,6 +409,8 @@ fn shell_screen_programs(screen: &'static [&'static str]) -> &'static [ImageProg
         INIT_STACK_SIZE,
         &["table-screen", "screen-shell"],
     );
+    // The shell's side of the service is in this image alone.
+    let screen = [screen, &["shell"]].concat().leak();
     list.push(("screen", "screen", SCREEN_STACK_SIZE, screen));
     list.push((
         "virtio-input",
@@ -805,8 +807,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [mode] if mode == "break" => {
             caught(
                 "break-screen-log-seen",
-                "the serial port lost",
-                counts("seen", &["break-screen-log-seen"]),
+                // Each line goes to one of the two readers, and whichever comes second lacks it.
+                "a line went to one reader",
+                counts("seen", &["break-screen-log-seen"]).map_err(|how| {
+                    if how.starts_with("the serial port lost") || how.starts_with(DIFFERS) {
+                        format!("a line went to one reader: {how}")
+                    } else {
+                        how
+                    }
+                }),
             )?;
             caught(
                 "break-screen-boot-twice",

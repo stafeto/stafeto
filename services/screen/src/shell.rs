@@ -69,7 +69,7 @@ pub struct Shell {
     /// The earliest time of the next request for a missing service.
     next: u64,
     /// The terminal has said something: the log stays off the screen from here on.
-    pub spoke: bool,
+    spoke: bool,
     /// The terminal went and the screen is not restored yet.
     lost: bool,
 }
@@ -222,8 +222,13 @@ impl Shell {
             lost = matches!(sent, Some(Err(_)));
             if let Some(Ok(reply)) = sent {
                 let (keys, typed, held) = (&mut self.keys, &mut self.typed, &mut self.held);
+                // With no terminal the keys go nowhere: the next shell gets none typed for the last.
+                let there = self.master.is_some();
                 let flags = read_events(reply.bytes(&mut buffer), |event| {
-                    push(typed, held, keys.event(event, now).as_slice());
+                    let bytes = keys.event(event, now);
+                    if there {
+                        push(typed, held, bytes.as_slice());
+                    }
                 });
                 if flags.is_ok_and(|flags| flags & LOST != 0) {
                     keys.release_all();
@@ -238,7 +243,9 @@ impl Shell {
             self.keys.release_all();
         }
         let bytes = self.keys.repeat(now);
-        push(&mut self.typed, &mut self.held, bytes.as_slice());
+        if self.master.is_some() {
+            push(&mut self.typed, &mut self.held, bytes.as_slice());
+        }
     }
 
     /// An answer of the terminal to a question the program on it asked: it goes to the
@@ -248,6 +255,10 @@ impl Shell {
         if self.spoke {
             push(&mut self.answers, &mut self.asked, bytes);
         }
+    }
+
+    pub fn spoke(&self) -> bool {
+        self.spoke
     }
 
     /// Whether an answer waits to be written, which the next step does at once.

@@ -3231,3 +3231,33 @@ fn the_files_of_spleen_have_the_digests_of_their_pin() {
         "third-party/spleen/PIN names each file of the font"
     );
 }
+
+/// The shell on the screen asks for no password. Its code is behind a feature of the service that
+/// the probe alone sets, and no table but the probe's gives the service its argument.
+#[test]
+fn no_image_for_a_machine_has_the_shell_on_the_screen() {
+    let dir = root().join("services/init/src/table");
+    let mut tables = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let has = text.contains("b\"shell\"") || text.contains("--screen\\0");
+        assert_eq!(has, path.ends_with("screen.rs"), "{}", path.display());
+        tables += 1;
+    }
+    assert!(tables > 10, "{tables}");
+    let mut images = 0;
+    for entry in std::fs::read_dir(root().join("xtask/src")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("screen_probe.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (at, _) in text.match_indices("\"screen\", \"screen\"") {
+            let row = &text[at..text[at..].find("));").map_or(text.len(), |n| at + n)];
+            assert!(row.trim_end().ends_with("&[]"), "{}: {row}", path.display());
+            images += 1;
+        }
+    }
+    assert!(images >= 1, "the board's image");
+}
