@@ -178,6 +178,22 @@ pub struct SchedParam {
     pub sched_ss_max_repl: c_int,
 }
 
+/// relibc's `pthread_barrier_t`.
+#[repr(C, align(8))]
+pub struct Barrier([u8; 32]);
+
+impl Barrier {
+    pub const fn new() -> Barrier {
+        Barrier([0; 32])
+    }
+}
+
+impl Default for Barrier {
+    fn default() -> Barrier {
+        Barrier::new()
+    }
+}
+
 unsafe extern "C" {
     pub fn pthread_setschedparam(
         thread: pthread_t,
@@ -190,6 +206,12 @@ unsafe extern "C" {
         start: Option<Start>,
         argument: *mut c_void,
     ) -> c_int;
+    pub fn pthread_barrier_init(
+        barrier: *mut Barrier,
+        attributes: *const c_void,
+        count: core::ffi::c_uint,
+    ) -> c_int;
+    pub fn pthread_barrier_wait(barrier: *mut Barrier) -> c_int;
     pub fn pthread_join(thread: pthread_t, value: *mut *mut c_void) -> c_int;
     pub fn pthread_detach(thread: pthread_t) -> c_int;
     pub fn pthread_exit(value: *mut c_void) -> !;

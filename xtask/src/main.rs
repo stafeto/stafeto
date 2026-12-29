@@ -10725,9 +10725,17 @@ fn posix_fifo_break() -> Result<(), String> {
         Some("init: posix-procs ended:"),
         &kernel.elf,
     )?;
-    let said = "posix-fifo: an open under 4000 signals gave errno 11";
-    qemu::expect_marker(&outcome, said)?;
-    println!("posix-fifo break: break-fifo-notices-kept is caught: {said}");
+    let said = "of 4000 with errno 11";
+    let ended = |l: &&String| l.contains("posix-fifo: an open ended at signal") && l.contains(said);
+    let line = outcome
+        .lines
+        .iter()
+        .find(ended)
+        .ok_or_else(|| format!("posix-fifo break: no open ended at a signal {said}"))?;
+    println!(
+        "posix-fifo break: break-fifo-notices-kept is caught: {}",
+        line.trim()
+    );
     Ok(())
 }
 

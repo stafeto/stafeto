@@ -7,19 +7,20 @@
 //! call ends with EMFILE.
 
 use super::*;
-use core::sync::atomic::AtomicBool;
 
 const THREADS: usize = 24;
 const CALLS: usize = 100;
 
-static GO: AtomicBool = AtomicBool::new(false);
+static START: Start = Start(core::cell::UnsafeCell::new(ffi::Barrier::new()));
+struct Start(core::cell::UnsafeCell<ffi::Barrier>);
+// SAFETY: the barrier is made before the threads, and its calls take it from any of them.
+unsafe impl Sync for Start {}
 static FAILED: AtomicUsize = AtomicUsize::new(0);
 static EMFILE_SEEN: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" fn storm(_: *mut c_void) -> *mut c_void {
-    while !GO.load(Ordering::Acquire) {
-        core::hint::spin_loop();
-    }
+    // Asleep until all are there: at main's level a thread that spins may keep main from making them.
+    unsafe { ffi::pthread_barrier_wait(START.0.get()) };
     let mut st = ffi::Stat::new();
     for _ in 0..CALLS {
         if unsafe { ffi::stat(c"/".as_ptr(), &mut st) } != 0 {
@@ -50,13 +51,15 @@ pub fn run() -> bool {
     if !policy(1, 1) {
         return failed(83);
     }
+    if unsafe { ffi::pthread_barrier_init(START.0.get(), ptr::null(), THREADS as u32) } != 0 {
+        return failed(85);
+    }
     let mut ids = [0; THREADS];
     for id in &mut ids {
         if unsafe { ffi::pthread_create(id, ptr::null(), Some(storm), ptr::null_mut()) } != 0 {
             return failed(80);
         }
     }
-    GO.store(true, Ordering::Release);
     for id in ids {
         let mut value = ptr::null_mut();
         if unsafe { ffi::pthread_join(id, &mut value) } != 0 {

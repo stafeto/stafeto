@@ -385,11 +385,12 @@ static void crowd(void) {
 
 /* The same number of opens with no partner: a handler without SA_RESTART ends some of them with
  * EINTR and a cancellation the others, those that found no place among the waiters as well. */
-static int alone_error[CROWD];
+static int alone_error[CROWD], alone_started;
 static void alone_handler(int signal) { (void)signal; }
 
 static void *alone_opener(void *index) {
     int i = (int)(intptr_t)index;
+    __atomic_add_fetch(&alone_started, 1, __ATOMIC_ACQ_REL);
     int fd = open("/tmp/fifo-e", O_WRONLY);
     alone_error[i] = fd < 0 ? errno : -1;
     return NULL;
@@ -405,6 +406,7 @@ static void crowd_alone(void) {
     for (int i = 0; i < CROWD; i++)
         CHECK(pthread_create(&threads[i], NULL, alone_opener, (void *)(intptr_t)i) == 0);
     struct timespec delay = {0, 100000000};
+    while (__atomic_load_n(&alone_started, __ATOMIC_ACQUIRE) < CROWD) nanosleep(&delay, NULL);
     nanosleep(&delay, NULL);
     /* The last ones have no place, and they end while the others still hold all of them. */
     for (int i = CROWD - 1; i >= 0; i--) {
@@ -484,7 +486,8 @@ static void storm(void) {
 }
 
 /* One open waits under many more signals than its channel has places, and then its partner comes. A
- * signal between the arming of the wait and its look at the handlers leaves a notice behind. */
+ * signal between the arming of the wait and its look at the handlers leaves a notice behind. The channel has 1024 places,
+ * so 4000 signals fill it when one in four lands there. */
 #define LONG_SIGNALS 4000
 static int long_fd, long_error, long_over;
 
@@ -503,14 +506,15 @@ static void long_wait(void) {
     struct timespec delay = {0, 20000000};
     nanosleep(&delay, NULL);
     delay.tv_nsec = 50000;
-    for (int i = 0; i < LONG_SIGNALS && !__atomic_load_n(&long_over, __ATOMIC_ACQUIRE); i++) {
+    int i = 0;
+    for (; i < LONG_SIGNALS && !__atomic_load_n(&long_over, __ATOMIC_ACQUIRE); i++) {
         sig_atomic_t before = storm_signals;
         if (pthread_kill(thread, SIGUSR2) != 0) break;
         for (int looks = 0; storm_signals == before && looks < 20000; looks++) nanosleep(&delay, NULL);
     }
     int writer = open("/tmp/fifo-l", O_WRONLY | O_NONBLOCK);
     CHECK(pthread_join(thread, NULL) == 0);
-    if (long_fd < 0) printf("posix-fifo: an open under %d signals gave errno %d\n", LONG_SIGNALS, long_error);
+    if (long_fd < 0) printf("posix-fifo: an open ended at signal %d of %d with errno %d\n", i, LONG_SIGNALS, long_error);
     CHECK(long_fd >= 0 && writer >= 0);
     if (writer >= 0) close(writer);
     if (long_fd >= 0) close(long_fd);
