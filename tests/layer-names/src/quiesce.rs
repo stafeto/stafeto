@@ -10,7 +10,7 @@
 //! requires the writers to go on: the count of their operations grows after READY. The service
 //! prints `a rollback holds new jobs` when it met jobs, which the host reads. Then a FREEZE goes the
 //! same way beside the same writers: it must be READY within the same bound, the writers go on, and
-//! the host reads `a freeze holds new jobs`.
+//! the host reads `a freeze holds new jobs`, once in the `FREEZES` of them.
 //!
 //! No wait here has a fixed length that decides the result: the probe polls counters and TAKE and
 //! ends each wait by a bound of guest time.
@@ -39,6 +39,8 @@ const FINDS: u32 = 400;
 /// The operations the writers make before the ROLLBACK is sent, and after READY.
 const WARM_OPS: u32 = 12;
 const MORE_OPS: u32 = 4;
+/// The FREEZEs sent beside the writers.
+const FREEZES: u32 = 3;
 /// The number of a layer that is none.
 const NO_LAYER: u32 = 98;
 
@@ -388,17 +390,24 @@ fn drive(target: u32, started: usize) -> Result<(), &'static str> {
     if !wait_for(READY_WITHIN_NS, || OPS.load(Relaxed) >= at + MORE_OPS) {
         return Err("the writers made no progress after the rollback");
     }
-    // The FREEZE is to meet the writers at work: each of them has made a step since the READY, so
-    // none sleeps out an answer STARTING of the rebuild.
+    // A FREEZE that comes in a moment with no plain change in flight has nothing to hold, so several
+    // go, and the host wants one of them to have held new jobs.
+    (0..FREEZES).try_for_each(|_| freeze_beside_the_writers(&order))
+}
+
+/// One FREEZE beside the writers: READY within the bound, and they go on after it.
+fn freeze_beside_the_writers(order: &Handle<Channel>) -> Result<(), &'static str> {
+    // It is to meet the writers at work: each of them has made a step since the READY before, so none
+    // sleeps out an answer STARTING of the rebuild.
     let ready: [u32; WRITERS] = core::array::from_fn(|i| ROUNDS[i].load(Relaxed));
     if !wait_for(READY_WITHIN_NS, || {
         (0..WRITERS).all(|i| ROUNDS[i].load(Relaxed) > ready[i])
     }) {
-        return Err("a writer made no progress after the rollback");
+        return Err("a writer made no progress before the freeze");
     }
     let began = now_ns();
-    let key = send_freeze(&order)?;
-    match take_until(&order, key, began)? {
+    let key = send_freeze(order)?;
+    match take_until(order, key, began)? {
         Taken::Ready => {}
         Taken::Refused(_) => return Err("the freeze beside the writers was refused"),
     }

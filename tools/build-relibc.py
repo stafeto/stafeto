@@ -296,7 +296,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-69e55d87.
 # An input stream with no buffer (setbuf with NULL) reads its file, a byte pushed back is part of the
 # line fgets and getline read, and the end of a file stays (#1704); tagged pin-b2cb668d.
-COMMIT = "b2cb668ddf55bca1b739f07d1bb028a1665cd351"
+# freopen leaves nothing of the input before, and ungetwc clears the end of a file; tagged pin-fe689b27.
+COMMIT = "fe689b273de3b1f178d1ec6805cdb7006e1da159"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
