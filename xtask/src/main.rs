@@ -2962,6 +2962,12 @@ enum Variant {
     CmdNoDeferTest,
     CmdStaysParkedTest,
     CmdNoDueTest,
+    /// A turn of the ordinary commands that leaves the time of the last drain
+    /// (`break-cmd-turn-unstamped`), lets a dying timer wait behind threads
+    /// (`break-cmd-timers-last`) or passes no quiescent point (`break-cmd-turn-unmarked`).
+    CmdUnstampedTest,
+    CmdTimersLastTest,
+    CmdUnmarkedTest,
     /// A review of the level keeps the record of the boost asked
     /// (`break-boost-keep-review`): the test of the record must catch it.
     BoostKeepReviewTest,
@@ -2983,7 +2989,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 250] = [
+    const ALL: [Variant; 253] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3227,6 +3233,9 @@ impl Variant {
         Variant::CmdNoDeferTest,
         Variant::CmdStaysParkedTest,
         Variant::CmdNoDueTest,
+        Variant::CmdUnstampedTest,
+        Variant::CmdTimersLastTest,
+        Variant::CmdUnmarkedTest,
         Variant::BoostKeepReviewTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
@@ -3459,6 +3468,9 @@ impl Variant {
             Variant::CmdNoDeferTest => Some("ktest,break-cmd-no-defer"),
             Variant::CmdStaysParkedTest => Some("ktest,break-cmd-stays-parked"),
             Variant::CmdNoDueTest => Some("ktest,break-cmd-no-due"),
+            Variant::CmdUnstampedTest => Some("ktest,break-cmd-turn-unstamped"),
+            Variant::CmdTimersLastTest => Some("ktest,break-cmd-timers-last"),
+            Variant::CmdUnmarkedTest => Some("ktest,break-cmd-turn-unmarked"),
             Variant::BoostKeepReviewTest => Some("ktest,break-boost-keep-review"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
@@ -3704,6 +3716,9 @@ impl Variant {
             Variant::CmdNoDeferTest => "stafeto-ktest-cmd-no-defer",
             Variant::CmdStaysParkedTest => "stafeto-ktest-cmd-stays-parked",
             Variant::CmdNoDueTest => "stafeto-ktest-cmd-no-due",
+            Variant::CmdUnstampedTest => "stafeto-ktest-cmd-turn-unstamped",
+            Variant::CmdTimersLastTest => "stafeto-ktest-cmd-timers-last",
+            Variant::CmdUnmarkedTest => "stafeto-ktest-cmd-turn-unmarked",
             Variant::BoostKeepReviewTest => "stafeto-ktest-boost-keep-review",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",

@@ -668,8 +668,22 @@ pub fn ordinary_turn() -> bool {
         return false;
     }
     if crate::sched::command_turn(waits, crate::cleanup::top_for_decide()) {
+        // A command that still stands after this turn was passed over: a reader of its thread's
+        // place is told that the CPU serves (abi::INFO_THREAD_PLACE).
+        if !cfg!(feature = "break-cmd-turn-unstamped") {
+            local().place.drains(crate::arch::timer::now_unordered());
+        }
         wait_copies(queue);
         serve_section(ORDINARY);
+        // The kernel stack is empty here. A stream of commands takes turn after turn and no way to
+        // EL0 between them, and the CPUs that wait for this one to pass a quiescent point do not
+        // wait for the end of the stream. What this CPU itself retired waits for its next choice.
+        if !cfg!(feature = "break-cmd-turn-unmarked")
+            && crate::qsbr::pending()
+            && crate::qsbr::wanted()
+        {
+            crate::qsbr::mark();
+        }
         return true;
     }
     if waits {
@@ -719,7 +733,8 @@ fn wait_copies(queue: &Queue) {
 /// The section of a drain: takes threads from the head of a queue to this
 /// CPU while their weights fit DRAIN_BATCH units (the first whatever it
 /// weighs), serves the flags of each, and, on the ordinary queue, reaps
-/// timers with the units left. A woken thread whose message is not yet copied
+/// timers with the units left, one at least: threads whose commands come without
+/// a pause leave none. A woken thread whose message is not yet copied
 /// ends the section and stays at the head. True when threads or timers are
 /// left.
 #[inline(never)]
@@ -751,7 +766,12 @@ pub fn serve_section(class: usize) -> bool {
             let flags = thread_cmds(t).swap(0, Ordering::AcqRel);
             serve(t, flags);
         }
-        class == ORDINARY && crate::timer::reap(left)
+        let timers = if cfg!(feature = "break-cmd-timers-last") {
+            left
+        } else {
+            left.max(1)
+        };
+        class == ORDINARY && crate::timer::reap(timers)
     };
     // The break: the CPU rings itself only for timers, and the threads left
     // wait for the next ring of another CPU. A position that is taken and not

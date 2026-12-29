@@ -99,6 +99,11 @@ cpu-on-refused = []
 break-cmd-no-defer = []
 # A CPU that stops deferring its ordinary commands stays marked.
 break-cmd-stays-parked = []
+# A turn of the ordinary commands leaves the time of the last drain as it was, reaps a dying timer only
+# with units the threads left, and passes no quiescent point.
+break-cmd-turn-unstamped = []
+break-cmd-timers-last = []
+break-cmd-turn-unmarked = []
 # The deferred commands have no deadline in the timer.
 break-cmd-no-due = []
 # Deliberate break of the queue of commands (xtask cmd-queue-break): the reader

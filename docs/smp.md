@@ -193,7 +193,10 @@ from the interrupt that brought such work until a turn finds none left, and a
 sender of ordinary commands alone does not ring a marked CPU. So under a busy
 service or a program at a service's level, the commands of other CPUs for ordinary
 programs take one section of at most 8 units in each 10 ms, and a command waits
-one such window for each section before its own. The rate of urgent commands has no bound.
+one such window for each section before its own. A section takes one dying timer at least beside the
+threads, so a stream of commands for threads holds no timer's memory for good, and the CPU passes a
+quiescent point after it for the CPUs that wait for one (`qsbr::mark`). The rate of urgent commands has
+no bound.
 
 Two waits follow from that. A direct hand-off of a message (`fast_send`) chooses
 its receiver with no look at the ordinary queue: when a thread at 32 or above

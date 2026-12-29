@@ -310,9 +310,10 @@ impl fmt::Display for Timers<'_> {
     }
 }
 
-/// The least time between the two readings that may call a wake-up lost, in microseconds
+/// The least time between the two readings that may call a wake-up lost, in microseconds: more than two
+/// of the windows in which a busy CPU serves a section of the commands for ordinary programs
 /// (abi::INFO_THREAD_PLACE).
-pub const STUCK_GAP_US: u64 = 10_000;
+pub const STUCK_GAP_US: u64 = 25_000;
 
 /// What the two readings of a thread's place say of a wake-up that did not arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,7 +346,7 @@ pub enum Picture {
 
 /// The rule for a wake-up that is lost (the description of abi::INFO_THREAD_PLACE, decision
 /// tasks/2026-11-20-thread-place-kernel-decision.md, M4): stuck only when two readings at least
-/// `min_gap_ticks` (10 ms) apart both give the wake standing, the same command flags, and the
+/// `min_gap_ticks` (25 ms) apart both give the wake standing, the same command flags, and the
 /// second reading's ticks since the CPU served its commands are at least the first's plus the time
 /// between them. Nothing else is called stuck: a single reading of the wake standing is the way
 /// every wake-up from another CPU passes.
@@ -361,7 +362,7 @@ pub fn judge(
     // the end of the first call and the start of the second is a time it certainly let pass.
     let gap = second.before.saturating_sub(first.after);
     if gap < min_gap_ticks {
-        return Verdict::Unjudged("the readings are less than 10 ms apart");
+        return Verdict::Unjudged("the readings are less than 25 ms apart");
     }
     let (a, b) = (&first.place, &second.place);
     let standing = a.state == Some(PlaceState::WakeStanding)
@@ -1055,7 +1056,7 @@ mod tests {
         assert_eq!(judge(Some(&waiting), Some(&stuck), GAP), Verdict::NotStuck);
     }
 
-    /// With the gap just short of 10 ms, or a reading missing, the rule is not applied at all.
+    /// With the gap just short of 25 ms, or a reading missing, the rule is not applied at all.
     #[test]
     fn the_rule_is_not_applied_to_readings_less_than_10_ms_apart_or_missing() {
         let first = reading(PlaceState::WakeStanding, 1, 1, PLACE_IDLE, 100, 1_000);

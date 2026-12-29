@@ -5330,7 +5330,33 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
     while timer::now() < began + window + window / 8 {
         core::hint::spin_loop();
     }
-    check(cmd::ordinary_turn(), "a window that passed took no section")?;
+    // A timer whose last reference went on another CPU waits beside a queue that fills a section, and
+    // another CPU waits for this one to pass a quiescent point.
+    let channel = owned_channel(low)?;
+    let timer = timers::create(low, channel, 0, 10).map_err(|_| "no timer")?;
+    timers::set(timer, timer::now() + 1_000_000_000, CAUSE).map_err(|_| "a timer was not armed")?;
+    {
+        let _section = obj::lock();
+        // SAFETY: the reference is the test's; the CPU named is none of the machine's timers'.
+        unsafe { crate::timer::release_on(timer, CAUSE, me + 1) };
+    }
+    check(crate::timer::reaps_waiting(), "the timer is in no chain")?;
+    crate::qsbr::begin_wait_in(1u32 << me);
+    let turned = cmd::ordinary_turn();
+    let asked = crate::qsbr::wanted();
+    crate::qsbr::mark();
+    crate::qsbr::end_wait_in();
+    check(turned, "a window that passed took no section")?;
+    check(!asked, "a turn of the commands passed no quiescent point")?;
+    check(
+        !crate::timer::reaps_waiting(),
+        "a dying timer waits behind the commands of threads",
+    )?;
+    let (_, drained, _) = crate::local::local().place.read(timer::now);
+    check(
+        drained < window / 2,
+        "a turn that served commands left the time of the last drain",
+    )?;
     check(cmd::is_parked(), "a due section took the mark down")?;
     check(
         !cmd::ordinary_turn() && queued() == (N - cmd::DRAIN_BATCH) as u64,
