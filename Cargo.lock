@@ -786,6 +786,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpio-bank"
+version = "0.1.0"
+
+[[package]]
 name = "gpt"
 version = "0.1.0"
 

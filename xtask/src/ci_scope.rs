@@ -229,6 +229,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/tty/", SERVICE),
     ("services/uart/", SERVICE),
     ("services/screen/", SERVICE),
+    ("lib/gpio-bank/", SERVICE),
     ("services/wdog/", SERVICE),
     ("services/rp1/", SERVICE),
     ("lib/gem-hw/", SERVICE),
