@@ -761,7 +761,7 @@ fn plain(
     run.expect("# ", DIALOG_STEP)?;
     let conf4 = std::env::var_os("FAST_SWITCH_ONE").is_none();
     start(run, if conf4 { CONF4 } else { CONF1 })?;
-    let (_, workers) = all_workers(run, if conf4 { 4 } else { 1 })?;
+    all_workers(run, if conf4 { 4 } else { 1 })?;
     requests("nginx-fast /tiny.txt", nginx, "/tiny.txt", TINY, REQUESTS)?;
     requests(
         "httpd /index.html",
