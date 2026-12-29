@@ -44,6 +44,8 @@ const NOT_REGISTERED: u64 = 3;
 const BUDGET: u64 = 4;
 const STOPPED: u64 = 5;
 const STUCK: u64 = 6;
+/// The disk refused a commit: a new instance mounts the volume again.
+const REFUSED_COMMIT: u64 = 7;
 
 /// Under the feature `steps`, at each heartbeat in which the loop's budget overran again: the CPU
 /// the loop's budget has charged since the last line, the time since it, and the overruns the kernel
@@ -1054,6 +1056,12 @@ impl Service<0> for Datafs {
             self.tell_walkers();
             // The worker may have ended a raise with no job done (a step of the walk).
             self.relend();
+            if REFUSED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
+                rt::println!(
+                    "datafs: the disk refused a commit, the service ends to mount the volume again"
+                );
+                sys::process_exit(REFUSED_COMMIT);
+            }
             // The worker put the volume away and every reply it made has gone: the service ends.
             if UNMOUNTED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
                 rt::println!("datafs: stopped, {} jobs finished", STOP_JOBS.load(Acquire));

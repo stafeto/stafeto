@@ -112,12 +112,30 @@ fn a_flush_that_failed_for_another_file_is_told() {
     told_once(&mut w);
 }
 
+/// The flush of a commit fails: the volume takes no further change, so each holder hears it at every call
+/// that would need one.
 #[test]
 fn a_flush_that_failed_for_a_mkdir_is_told() {
     let mut w = world();
     fail_next_flush(&mut w.rig);
     assert!(w.rig.mkdir(OTHER, b"/d/x", 0o755).is_err());
-    told_once(&mut w);
+    assert!(w.rig.fs.commit_failed());
+    for _ in 0..2 {
+        assert_eq!(fsync(&mut w.rig, OWNER, w.f), IO, "the loss is not told");
+        assert_eq!(fsync(&mut w.rig, OTHER, w.f2), IO, "the second holder");
+    }
+    assert!(w.rig.mkdir(OTHER, b"/d/y", 0o755).is_err());
+}
+
+/// The flush before the commit of a third file fails.
+fn fail_elsewhere(rig: &mut Rig) {
+    let z = rig
+        .open(ROOT, b"/d/z", p::WRITE | p::CREATE, 0o666)
+        .unwrap();
+    rig.call(ROOT, |w| p::pwrite(z, 0, b"z", w)).unwrap();
+    fail_next_flush(rig);
+    assert_eq!(fsync(rig, ROOT, z), IO);
+    assert!(!rig.fs.commit_failed());
 }
 
 #[test]
@@ -134,8 +152,7 @@ fn the_fsync_of_one_holder_that_fails_is_told_to_the_other() {
 fn a_synced_file_and_a_later_description_hear_nothing() {
     let mut w = world();
     assert_eq!(fsync(&mut w.rig, OTHER, w.g), 0);
-    fail_next_flush(&mut w.rig);
-    assert!(w.rig.mkdir(OTHER, b"/d/x", 0o755).is_err());
+    fail_elsewhere(&mut w.rig);
     assert_eq!(
         fsync(&mut w.rig, OTHER, w.g),
         0,
@@ -154,8 +171,7 @@ fn a_synced_file_and_a_later_description_hear_nothing() {
 fn a_write_with_sync_tells_the_loss() {
     let mut w = world();
     let s = w.rig.open(OWNER, b"/d/f", p::WRITE | p::SYNC, 0).unwrap();
-    fail_next_flush(&mut w.rig);
-    assert!(w.rig.mkdir(OTHER, b"/d/x", 0o755).is_err());
+    fail_elsewhere(&mut w.rig);
     let done = w
         .rig
         .call(OWNER, |r| p::pwrite(s, 0, b"two", r))
@@ -184,8 +200,7 @@ fn the_close_of_one_description_tells_it_though_another_keeps_the_file() {
     // With and without an open in between, which counts the failure on the node by itself.
     for noted in [false, true] {
         let mut w = world();
-        fail_next_flush(&mut w.rig);
-        assert!(w.rig.mkdir(OTHER, b"/d/x", 0o755).is_err());
+        fail_elsewhere(&mut w.rig);
         if noted {
             w.rig.open(OWNER, b"/d/f", p::READ, 0).unwrap();
         }

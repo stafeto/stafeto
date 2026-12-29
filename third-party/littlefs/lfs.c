@@ -192,6 +192,7 @@ static int lfs_bd_flush(lfs_t *lfs,
     if (pcache->block != LFS_BLOCK_NULL && pcache->block != LFS_BLOCK_INLINE) {
         LFS_ASSERT(pcache->block < lfs->block_count);
         lfs_size_t diff = lfs_alignup(pcache->size, lfs->cfg->prog_size);
+        lfs->programs += 1;
         int err = lfs->cfg->prog(lfs->cfg, pcache->block,
                 pcache->off, pcache->buffer, diff);
         LFS_ASSERT(err <= 0);
@@ -297,6 +298,7 @@ static int lfs_bd_prog(lfs_t *lfs,
 #ifndef LFS_READONLY
 static int lfs_bd_erase(lfs_t *lfs, lfs_block_t block) {
     LFS_ASSERT(block < lfs->block_count);
+    lfs->programs += 1;
     int err = lfs->cfg->erase(lfs->cfg, block);
     LFS_ASSERT(err <= 0);
     return err;
@@ -2803,14 +2805,31 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
         lfs_mdir_t *pdir) {
     lfs_block_t po[2] = {pair[0], pair[1]};
     lfs_block_t to[2] = {dir->tail[0], dir->tail[1]};
+    // stafeto: the device refused a part of a commit. What the disk has of the
+    // commit, of the move in the global state and of the ids of the entries is
+    // known only to the next mount, which finds what a loss of the power
+    // leaves, so nothing is committed on top of it.
+    if (lfs->commit_failed) {
+        return LFS_ERR_IO;
+    }
+    lfs_gstate_t gdisk = lfs->gdisk;
+    uint32_t programs = lfs->programs;
     int state = lfs_dir_relocatingcommit_(lfs, dir, pair, attrs, attrcount, pdir);
     if (state < 0) {
         lfs_pred_failed(lfs);
-        // stafeto: what the device refused stays in the program cache, and
-        // the next flush would write a commit whose failure was told
-#ifndef LFS_COMMIT_KEPT_BREAK
-        lfs_cache_zero(lfs, &lfs->pcache);
+#ifndef LFS_COMMIT_AGAIN_BREAK
+        if (state != LFS_ERR_NOSPC && lfs->programs != programs) {
+            lfs->commit_failed = true;
+        }
 #endif
+        // the first half of a split may have been told as written, and its
+        // tail is in no list; the state a drop took over is taken again by the
+        // next one
+        lfs->gdisk = gdisk;
+        lfs->gdelta = (lfs_gstate_t){0};
+        // what the device refused stays in the program cache, and the next
+        // flush would write a commit whose failure was told
+        lfs_cache_zero(lfs, &lfs->pcache);
         return state;
     }
     if (state != LFS_OK_DROPPED) {
@@ -4738,18 +4757,16 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 #endif
 
 #ifndef LFS_READONLY
-// stafeto: a commit of a move failed: what the next commit of any pair would
-// write of the move has to be what the disk has of it. A move prepared and not
-// written would hide the old entry, and one written and not finished would
-// leave both.
+// stafeto: a commit of a move failed for want of room: what the next commit of
+// any pair would write of the move has to be what the disk has of it. A move
+// prepared and not written would hide the old entry, and one written and not
+// finished would leave both. (After an error of the device no commit follows.)
 static void lfs_fs_undomove(lfs_t *lfs) {
-#ifndef LFS_MOVE_KEPT_BREAK
     if (lfs_gstate_hasmove(&lfs->gdisk)) {
         lfs_fs_prepmove(lfs, lfs_tag_id(lfs->gdisk.tag), lfs->gdisk.pair);
     } else {
         lfs_fs_prepmove(lfs, 0x3ff, NULL);
     }
-#endif
 }
 #endif
 
@@ -4870,15 +4887,7 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
         if (err) {
-            // stafeto: the first commit made the move, and the old entry is
-            // hidden: the next call that changes the tree takes it away
-            // (lfs_fs_demove), as the next mount would. A directory that was
-            // replaced is still in the list, and the caller is told.
             lfs_fs_undomove(lfs);
-            if (!lfs_gstate_hasorphans(&lfs->gstate)) {
-                lfs->mlist = prevdir.next;
-                return 0;
-            }
             lfs->mlist = prevdir.next;
             return err;
         }
@@ -5180,6 +5189,8 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->gdisk = (lfs_gstate_t){0};
     lfs->gstate = (lfs_gstate_t){0};
     lfs->gdelta = (lfs_gstate_t){0};
+    lfs->programs = 0;
+    lfs->commit_failed = false;
 #ifdef LFS_MIGRATE
     lfs->lfs1 = NULL;
 #endif

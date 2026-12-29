@@ -521,6 +521,11 @@ typedef struct lfs {
     lfs_gstate_t gdisk;
     lfs_gstate_t gdelta;
 
+    // A change of stafeto: how many programs and erases were asked of the device, and whether one
+    // of them, or the sync after them, failed inside a commit. Nothing is committed after that.
+    uint32_t programs;
+    bool commit_failed;
+
     struct lfs_lookahead {
         lfs_block_t start;
         lfs_block_t size;

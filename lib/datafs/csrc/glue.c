@@ -915,6 +915,9 @@ int datafs_mount(struct datafs *d, void *ctx)
     return err;
 }
 
+// Whether the device refused a part of a commit since the mount: nothing is committed after it.
+int datafs_commit_failed(const struct datafs *d) { return d->lfs.commit_failed; }
+
 int datafs_unmount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;

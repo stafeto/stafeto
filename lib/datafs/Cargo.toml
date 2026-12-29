@@ -165,11 +165,8 @@ break-datafs-pred-reset = []
 break-datafs-pred-insert = []
 break-datafs-pred-error = []
 break-datafs-pred-tail = []
-# A move between two directories that failed stays in the state the next commit writes
-# (`break-datafs-move-kept`); a commit the device refused is written by the next flush
-# (`break-datafs-commit-kept`).
-break-datafs-move-kept = []
-break-datafs-commit-kept = []
+# After a commit the device refused the volume takes further ones (`break-datafs-commit-again`).
+break-datafs-commit-again = []
 # The reads of a step of the worker (issue #749, `tests_reads`): `break-datafs-step-uncapped` gives the
 # steps of a walk of a deep path no budget of reads, so that one step walks the whole path;
 # `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a

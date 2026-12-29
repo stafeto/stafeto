@@ -150,6 +150,7 @@ impl Mode {
                 "current directory reopened",
                 "first write after a clean stop",
                 "first write after a stop that was not clean",
+                "a commit the disk refuses",
             ],
             Mode::Throughput => &["dd 64 MiB there and back"],
             Mode::Fast => &[

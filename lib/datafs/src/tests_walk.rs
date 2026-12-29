@@ -434,7 +434,7 @@ fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
         ("mkdir", |fs| fs.mkdir(b"/b/new")),
     ];
     let device = small_volume();
-    let (mut wrote, mut kept, mut repaired) = (0, 0, 0);
+    let (mut wrote, mut kept, mut stopped) = (0, 0, 0);
     for (name, op) in ops {
         for (fail, now) in (1..=12u64).flat_map(|f| [(f, false), (f, true)]) {
             let mut fs = Fs::new(
@@ -452,9 +452,9 @@ fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
             fs.walk().unwrap();
             fs.device().writes = 0;
             fs.device().fail_at = Some(fail);
-            // A move whose second commit fails has moved the file and answers so; the repair is left.
+            // A commit the device refused is the last one: the repair of the walk writes nothing then.
             let _ = op(&mut fs);
-            let failed = fs.device().writes >= fail;
+            let refused = fs.commit_failed();
             fs.device().fail_at = None;
             let before = (fs.window_state(), fs.window_free());
             let programs = fs.device().inner.programs;
@@ -481,8 +481,13 @@ fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
                     "{name} {fail}: the window changed with no write"
                 );
             }
-            if failed && wrote_in_walk {
-                repaired += 1;
+            if refused {
+                assert!(
+                    !wrote_in_walk,
+                    "{name} {fail}: a write after a refused commit"
+                );
+                stopped += 1;
+                continue;
             }
             // No block is handed out twice: the volume takes new files and reads them all back
             // after a remount.
@@ -527,13 +532,10 @@ fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
         }
     }
     std::println!(
-        "walks stopped after a write {wrote} (after a failed commit {repaired}), with no write {kept}"
+        "walks stopped after a write {wrote}, with no write {kept}, after a refused commit {stopped}"
     );
     assert!(kept > 0, "no case left the window to be given back");
-    assert!(
-        repaired > 0,
-        "no failed commit left a repair for the walk to write"
-    );
+    assert!(stopped > 0, "no commit was refused");
 }
 
 /// A window the allocator filled in the middle of a request is shorter than the volume

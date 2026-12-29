@@ -98,8 +98,7 @@ fn main() {
         ("BREAK_DATAFS_PRED_ERROR", "LFS_PRED_BREAK_ERROR"),
         ("BREAK_DATAFS_PRED_TAIL", "LFS_PRED_BREAK_TAIL"),
         ("BREAK_DATAFS_PRED_INSERT", "LFS_PRED_BREAK_INSERT"),
-        ("BREAK_DATAFS_MOVE_KEPT", "LFS_MOVE_KEPT_BREAK"),
-        ("BREAK_DATAFS_COMMIT_KEPT", "LFS_COMMIT_KEPT_BREAK"),
+        ("BREAK_DATAFS_COMMIT_AGAIN", "LFS_COMMIT_AGAIN_BREAK"),
     ] {
         if env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
             build.define(define, None);

@@ -2021,6 +2021,32 @@ static int restart_first_write_unclean(void) {
     return restart_first_write("/data/.die", "/data/after-unclean");
 }
 
+/* The disk refuses a commit: the call says so, the service ends to mount the volume again, and what was
+ * synced is whole. A descriptor from before is stale. */
+static int restart_after_a_refused_commit(void) {
+    int fd = open("/data/kept", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0 && write_pattern(fd, 9000, 15) == 0 && fsync(fd) == 0);
+    DATA_CHECK(open("/data/.refuse", O_RDONLY) == -1 && errno == ENOENT);
+    DATA_CHECK(mkdir("/data/refused", 0755) == -1 && errno == EIO);
+    struct stat st;
+    int up = 0;
+    for (int i = 0; i < 120 && !up; i++) {
+        up = stat("/data/kept", &st) == 0;
+        if (!up) pause_ms(100);
+    }
+    DATA_CHECK(up && file_is_pattern("/data/kept", 9000, 15));
+    errno = 0;
+    DATA_CHECK(pwrite(fd, "x", 1, 0) == -1 && errno == EIO);
+    close(fd);
+    int made = -1;
+    for (int i = 0; i < 400 && made != 0; i++) {
+        made = mkdir("/data/after-refused", 0755);
+        if (made != 0) pause_ms(50);
+    }
+    DATA_CHECK(made == 0);
+    return 0;
+}
+
 static int restart_run(void) {
     run_check("stale descriptor EIO", restart_stale_descriptor);
     run_check("close of a stale descriptor", restart_close_of_a_stale_descriptor);
@@ -2028,6 +2054,7 @@ static int restart_run(void) {
     run_check("current directory reopened", restart_current_directory);
     run_check("first write after a clean stop", restart_first_write_clean);
     run_check("first write after a stop that was not clean", restart_first_write_unclean);
+    run_check("a commit the disk refuses", restart_after_a_refused_commit);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

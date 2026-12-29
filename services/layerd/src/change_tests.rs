@@ -6823,7 +6823,7 @@ mod walk_hold_tests {
         let v = who(0);
         let c = Client { owner: 40, who: &v };
         let flags = f::WRITE_ONLY | f::CREATE | f::TRUNCATE;
-        let mut run = |core: &mut C<'_>, path: &str| {
+        let run = |core: &mut C<'_>, path: &str| {
             let mut job = J::new();
             job.start_create(0, flags, path.as_bytes(), false).unwrap();
             for _ in 0..1000 {

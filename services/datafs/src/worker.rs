@@ -955,6 +955,10 @@ impl Device for Disk {
 
     fn flush(&mut self) -> Result<(), DeviceError> {
         self.flushes += 1;
+        #[cfg(feature = "probe-restart")]
+        if REFUSE_FLUSH.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            return Err(DeviceError);
+        }
         #[cfg(feature = "steps")]
         stretch::end();
         let done = self.request(Blk::Flush, 0, 0);
@@ -1323,6 +1327,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         loop {
             #[cfg(feature = "read-cost")]
             let cost_next = readcost::now();
+            if volume.as_ref().is_some_and(|fs| fs.commit_failed()) && !STOPPING.load(Acquire) {
+                break;
+            }
             let Some(i) = next_job(server, &mut volume) else {
                 break;
             };
@@ -1490,6 +1497,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                             "datafs: probe-restart: the service ends with the exit code 1"
                         );
                         sys::process_exit(1);
+                    }
+                    // The next flush of the disk fails, which is that of the next commit.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.refuse")
+                    {
+                        REFUSE_FLUSH.store(true, Release);
                     }
                     // The probe of a clean stop: the volume is put away as at the stop of init (the
                     // window is saved and the volume unmounted) and the service ends with the exit
@@ -1804,6 +1819,15 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         // waits: a lapse is seen within a beat.)
         if let (Some(timer), Some(at)) = (&lease_timer, server.next_lease_expiry()) {
             let _ = sys::timer_set(timer, at.max(now_ns() + 1));
+        }
+        // A refused commit was the last one: nothing more runs here, and the main thread ends the process
+        // once it has sent the replies.
+        if volume.as_ref().is_some_and(|fs| fs.commit_failed()) && !STOPPING.load(Acquire) {
+            REFUSED.store(true, Release);
+            let _ = sys::notify(wake, 1);
+            loop {
+                let _ = sys::receive(&kicks);
+            }
         }
         if STOPPING.load(Acquire) {
             put_away(server, &mut volume);
@@ -2495,6 +2519,10 @@ fn stop_decision() -> Drain {
     };
     datafs::stop::drain(queued, rt::time::ticks_to_ns(since))
 }
+
+/// The next flush of the disk fails (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static REFUSE_FLUSH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The first change of the mount has told its reads (`probe-restart`).
 #[cfg(feature = "probe-restart")]
