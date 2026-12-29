@@ -44,8 +44,6 @@ const NOT_REGISTERED: u64 = 3;
 const BUDGET: u64 = 4;
 const STOPPED: u64 = 5;
 const STUCK: u64 = 6;
-/// The disk refused a commit: a new instance mounts the volume again.
-const REFUSED_COMMIT: u64 = 7;
 
 /// Under the feature `steps`, at each heartbeat in which the loop's budget overran again: the CPU
 /// the loop's budget has charged since the last line, the time since it, and the overruns the kernel

@@ -615,7 +615,8 @@ pub const DATAFS_BUDGETS: &[Budget] = &[
 /// at 512 pages. It connects to the disk service and restarts: a new
 /// instance mounts the volume again, and a client opens its files again. A service that ends twice in a
 /// row with the stuck exit (6, no disk call and no job completed for 20 s with a job waiting) is marked broken: a
-/// restart would mount the same volume again and wait on it again, for ever (stafeto#443).
+/// restart would mount the same volume again and wait on it again, for ever (stafeto#443). A disk that
+/// refuses a commit ends it with 7, and it starts again however often that is: the disk may be well later.
 pub const DATAFS: Record = Record {
     name: "datafs",
     program: "datafsd",
@@ -659,7 +660,7 @@ pub const DATAFS: Record = Record {
     // only with a reboot, so it is no more eager than the general window.
     broken_after: Some((6, 2, crate::restart::WINDOW_NS)),
     safe: crate::table::Safety::No,
-    follows_exit: None,
+    follows_exit: Some(7),
     calls_at: 0,
     band_calls: None,
     mac_alias: None,

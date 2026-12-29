@@ -167,6 +167,11 @@ break-datafs-pred-error = []
 break-datafs-pred-tail = []
 # After a commit the device refused the volume takes further ones (`break-datafs-commit-again`).
 break-datafs-commit-again = []
+# A move whose second commit failed before it wrote stays half made in a volume that goes on
+# (`break-datafs-move-half`); a disk that fails at the mount makes the volume a damaged one
+# (`break-datafs-mount-once`).
+break-datafs-move-half = []
+break-datafs-mount-once = []
 # The reads of a step of the worker (issue #749, `tests_reads`): `break-datafs-step-uncapped` gives the
 # steps of a walk of a deep path no budget of reads, so that one step walks the whole path;
 # `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a

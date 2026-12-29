@@ -1208,6 +1208,41 @@ mod volumes {
         assert_eq!(disk.medium(), &before[..]);
     }
 
+    /// A move that stopped between its two commits is finished by the mount, and the disk refuses that as
+    /// well: the volume is not damaged, and the next try mounts it.
+    #[test]
+    fn a_disk_that_refuses_the_repair_of_the_mount_is_tried_again() {
+        let mut waited = 0;
+        for at in 0..40 {
+            let mut state = storage();
+            let (mut fs, ..) = volume::open(MemDevice::new(131_072), &mut state, 5).unwrap();
+            for dir in [&b"/a"[..], b"/b", b"/a/x"] {
+                fs.mkdir(dir).unwrap();
+            }
+            fs.device().device.fail_write_after(Some(at));
+            let _ = fs.rename(b"/a/x", b"/b/x");
+            let refused = fs.commit_failed();
+            let mut disk = fs.into_device().device;
+            if !refused {
+                break;
+            }
+            disk.fail_write_after(Some(0));
+            let mut state = storage();
+            if let Err(refusal) = volume::open(&mut disk, &mut state, 1) {
+                assert_eq!(refusal, Refusal::Failing, "write {at}");
+                waited += 1;
+            }
+            disk.fail_write_after(None);
+            let mut state = storage();
+            let (mut fs, ..) = volume::open(&mut disk, &mut state, 1).unwrap();
+            assert!(
+                fs.stat(b"/a/x").is_ok() != fs.stat(b"/b/x").is_ok(),
+                "write {at}"
+            );
+        }
+        assert!(waited > 0, "no mount met a repair");
+    }
+
     #[test]
     fn a_formatted_partition_that_does_not_mount_is_not_formatted_again() {
         let mut state = storage();

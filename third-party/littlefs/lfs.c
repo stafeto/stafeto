@@ -4757,16 +4757,12 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 #endif
 
 #ifndef LFS_READONLY
-// stafeto: a commit of a move failed for want of room: what the next commit of
-// any pair would write of the move has to be what the disk has of it. A move
-// prepared and not written would hide the old entry, and one written and not
-// finished would leave both. (After an error of the device no commit follows.)
+// stafeto: the first commit of a move failed and wrote nothing that counts (no
+// room, or a read before it): the move leaves the state in memory, or the next
+// commit of any pair would write it and hide the old entry. (No move stands on
+// the disk while the volume takes commits.)
 static void lfs_fs_undomove(lfs_t *lfs) {
-    if (lfs_gstate_hasmove(&lfs->gdisk)) {
-        lfs_fs_prepmove(lfs, lfs_tag_id(lfs->gdisk.tag), lfs->gdisk.pair);
-    } else {
-        lfs_fs_prepmove(lfs, 0x3ff, NULL);
-    }
+    lfs_fs_prepmove(lfs, 0x3ff, NULL);
 }
 #endif
 
@@ -4887,7 +4883,12 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
         if (err) {
-            lfs_fs_undomove(lfs);
+            // stafeto: the move is on the disk and not finished, and beside
+            // it the ids of the old directory are shifted: whatever failed,
+            // the next mount finishes it
+#ifndef LFS_MOVE_HALF_BREAK
+            lfs->commit_failed = true;
+#endif
             lfs->mlist = prevdir.next;
             return err;
         }
@@ -6391,7 +6392,6 @@ static int lfs_fs_demove(lfs_t *lfs) {
     err = lfs_dir_commit(lfs, &movedir, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_DELETE, moveid, 0), NULL}));
     if (err) {
-        lfs_fs_undomove(lfs);
         return err;
     }
 

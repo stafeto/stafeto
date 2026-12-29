@@ -1120,20 +1120,16 @@
  #ifndef LFS_READONLY
  static int lfs_remove_(lfs_t *lfs, const char *path) {
      // deorphan if we haven't yet, needed at most once after poweron
-@@ -3966,6 +4757,20 @@
+@@ -3966,6 +4757,16 @@
  #endif
  
  #ifndef LFS_READONLY
-+// stafeto: a commit of a move failed for want of room: what the next commit of
-+// any pair would write of the move has to be what the disk has of it. A move
-+// prepared and not written would hide the old entry, and one written and not
-+// finished would leave both. (After an error of the device no commit follows.)
++// stafeto: the first commit of a move failed and wrote nothing that counts (no
++// room, or a read before it): the move leaves the state in memory, or the next
++// commit of any pair would write it and hide the old entry. (No move stands on
++// the disk while the volume takes commits.)
 +static void lfs_fs_undomove(lfs_t *lfs) {
-+    if (lfs_gstate_hasmove(&lfs->gdisk)) {
-+        lfs_fs_prepmove(lfs, lfs_tag_id(lfs->gdisk.tag), lfs->gdisk.pair);
-+    } else {
-+        lfs_fs_prepmove(lfs, 0x3ff, NULL);
-+    }
++    lfs_fs_prepmove(lfs, 0x3ff, NULL);
 +}
 +#endif
 +
@@ -1141,7 +1137,7 @@
  static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
      // deorphan if we haven't yet, needed at most once after poweron
      int err = lfs_fs_forceconsistency(lfs);
-@@ -4069,6 +4874,7 @@
+@@ -4069,6 +4870,7 @@
              {LFS_MKTAG_IF(samepair,
                  LFS_TYPE_DELETE, newoldid, 0), NULL}));
      if (err) {
@@ -1149,15 +1145,20 @@
          lfs->mlist = prevdir.next;
          return err;
      }
-@@ -4081,6 +4887,7 @@
+@@ -4081,6 +4883,12 @@
          err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                  {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
          if (err) {
-+            lfs_fs_undomove(lfs);
++            // stafeto: the move is on the disk and not finished, and beside
++            // it the ids of the old directory are shifted: whatever failed,
++            // the next mount finishes it
++#ifndef LFS_MOVE_HALF_BREAK
++            lfs->commit_failed = true;
++#endif
              lfs->mlist = prevdir.next;
              return err;
          }
-@@ -4362,9 +5169,28 @@
+@@ -4362,9 +5170,28 @@
      lfs->root[1] = LFS_BLOCK_NULL;
      lfs->mlist = NULL;
      lfs->seed = 0;
@@ -1186,7 +1187,7 @@
  #ifdef LFS_MIGRATE
      lfs->lfs1 = NULL;
  #endif
-@@ -4494,6 +5320,9 @@
+@@ -4494,6 +5321,9 @@
      }
  
      // scan directory blocks for superblock and any global updates
@@ -1196,7 +1197,7 @@
      lfs_mdir_t dir = {.tail = {0, 1}};
      struct lfs_tortoise_t tortoise = {
          .pair = {LFS_BLOCK_NULL, LFS_BLOCK_NULL},
-@@ -4628,6 +5457,13 @@
+@@ -4628,6 +5458,13 @@
          if (err) {
              goto cleanup;
          }
@@ -1210,7 +1211,7 @@
      }
  
      // update littlefs with gstate
-@@ -4801,8 +5637,340 @@
+@@ -4801,8 +5638,340 @@
      return 0;
  }
  
@@ -1552,7 +1553,7 @@
          const lfs_block_t pair[2], lfs_mdir_t *pdir) {
      // iterate over all directory directory entries
      pdir->tail[0] = 0;
-@@ -4834,6 +6002,46 @@
+@@ -4834,6 +6003,46 @@
  #endif
  
  #ifndef LFS_READONLY
@@ -1599,7 +1600,7 @@
  struct lfs_fs_parent_match {
      lfs_t *lfs;
      const lfs_block_t pair[2];
-@@ -4894,6 +6102,200 @@
+@@ -4894,6 +6103,200 @@
  }
  #endif
  
@@ -1800,14 +1801,6 @@
  static void lfs_fs_prepsuperblock(lfs_t *lfs, bool needssuperblock) {
      lfs->gstate.tag = (lfs->gstate.tag & ~LFS_MKTAG(0, 0, 0x200))
              | (uint32_t)needssuperblock << 9;
-@@ -4989,6 +6391,7 @@
-     err = lfs_dir_commit(lfs, &movedir, LFS_MKATTRS(
-             {LFS_MKTAG(LFS_TYPE_DELETE, moveid, 0), NULL}));
-     if (err) {
-+        lfs_fs_undomove(lfs);
-         return err;
-     }
- 
 @@ -5010,6 +6413,13 @@
      // references to full-orphans, effectively hiding them from the deorphan
      // search.

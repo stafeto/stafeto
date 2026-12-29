@@ -14,7 +14,7 @@
 
 use crate::fs::{BLOCKS_MAX, Fs, Storage};
 use crate::gpt::{self, Class, FORMATTED, Found, Partition, TYPE_DATA};
-use crate::{BLOCK_SECTORS, BLOCKS_MIN, Device, Window};
+use crate::{BLOCK_SECTORS, BLOCKS_MIN, Device, Error, Window};
 
 /// Why no volume was opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +33,8 @@ pub enum Refusal {
     Damaged,
     /// The disk is too small for a table, or failed.
     Device,
+    /// A call of the disk failed while the file system mounted: another try may find it well.
+    Failing,
 }
 
 impl Refusal {
@@ -48,6 +50,7 @@ impl Refusal {
             }
             Self::Damaged => "the data volume does not mount, left alone",
             Self::Device => "the disk failed or is too small",
+            Self::Failing => "the disk failed at the mount, another try follows",
         }
     }
 }
@@ -116,7 +119,10 @@ pub fn open<D: Device>(
             did = Did::Formatted;
         }
     } else {
-        fs.mount().map_err(|_| Refusal::Damaged)?;
+        fs.mount().map_err(|e| match e {
+            Error::Io if !cfg!(feature = "break-datafs-mount-once") => Refusal::Failing,
+            _ => Refusal::Damaged,
+        })?;
     }
     // A table of ours (it has our data partition) on a volume that grew gets its backup copy moved,
     // once the volume is known to be one that is used: a volume that is refused is not written. A

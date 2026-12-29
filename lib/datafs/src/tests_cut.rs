@@ -220,16 +220,28 @@ fn a_cut_at_every_sector_of_a_move_of_an_open_file_leaves_the_old_name_or_the_ne
     }
 }
 
-/// The names of a move between two directories, with neighbours on both sides of the entry that goes, and
-/// with a target directory so full that the new name splits its pair.
+/// Where the names of a move between two directories stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// Neighbours on both sides of the entry that goes.
+    Beside,
+    /// The target directory is so full that the new name splits its pair.
+    Split,
+    /// The entry that goes is alone in the last pair of its directory, which goes with it, and every read
+    /// is the device's.
+    Last,
+}
+
 struct Move<'a> {
     rig: Rig<'a>,
     h: u32,
     other: u32,
     neighbours: Vec<(Vec<u8>, u32)>,
+    /// The name that goes.
+    from: &'static [u8],
 }
 
-fn before_a_move<'a>(state: &'a mut Storage, full: bool, open: bool) -> Move<'a> {
+fn before_a_move<'a>(state: &'a mut Storage, layout: Layout, open: bool) -> Move<'a> {
     let mut rig = Rig {
         server: Server::with_epoch(1),
         fs: Fs::new(MemDevice::new(SECTORS), state).unwrap(),
@@ -241,17 +253,31 @@ fn before_a_move<'a>(state: &'a mut Storage, full: bool, open: bool) -> Move<'a>
         rig.fs.mkdir(dir).unwrap();
     }
     let mut neighbours = Vec::new();
+    let long = |k: usize| std::format!("/d/t{k:02}{}", "x".repeat(200));
+    let last = layout == Layout::Last;
+    for k in (0..16).filter(|_| last) {
+        let h = rig.put(B, long(k).as_bytes(), b"e");
+        rig.call(B, |w| p::handle_call(p::Method::Close, h, w))
+            .unwrap();
+    }
     let names = (0..3).map(|k| std::format!("/d/g{k}"));
-    let fillers =
-        (0..if full { 14 } else { 1 }).map(|k| std::format!("/d/sub/{k:02}{}", "x".repeat(200)));
+    let fillers = (0..if layout == Layout::Split { 14 } else { 1 })
+        .map(|k| std::format!("/d/sub/{k:02}{}", "x".repeat(200)));
     for (k, name) in names.chain(fillers).enumerate() {
         let h = rig.put(B, name.as_bytes(), &pattern(100 + k, 3));
         rig.call(B, |w| p::handle_call(p::Method::Close, h, w))
             .unwrap();
         neighbours.push((name.into_bytes(), 100 + k as u32));
     }
-    let h = rig.put(A, b"/d/f", &old());
+    let from: &[u8] = if last { b"/d/z" } else { b"/d/f" };
+    let h = rig.put(A, from, &old());
     let other = rig.put(B, b"/other", b"o");
+    if last {
+        for k in 0..16 {
+            rig.fs.remove(long(k).as_bytes()).unwrap();
+        }
+        rig.fs.set_cache(false);
+    }
     if !open {
         rig.call(A, |w| p::handle_call(p::Method::Close, h, w))
             .unwrap();
@@ -262,6 +288,7 @@ fn before_a_move<'a>(state: &'a mut Storage, full: bool, open: bool) -> Move<'a>
         h,
         other,
         neighbours,
+        from,
     }
 }
 
@@ -279,22 +306,30 @@ fn a_failed_call_of_the_device_in_a_move_leaves_one_name() {
         ("read", MemDevice::fail_read_after),
     ];
     for (kind, fail) in kinds {
-        for (full, open, survive) in [
-            (false, false, Survive::All),
-            (false, true, Survive::None),
-            (true, false, Survive::None),
-            (true, true, Survive::All),
+        for (layout, open, survive) in [
+            (Layout::Beside, false, Survive::All),
+            (Layout::Beside, true, Survive::None),
+            (Layout::Split, false, Survive::None),
+            (Layout::Split, true, Survive::All),
+            (Layout::Last, false, Survive::All),
+            (Layout::Last, true, Survive::None),
         ] {
             let mut stopped = 0;
             for at in 0..200 {
-                let what = std::format!("{kind} {at}, full {full}, open {open}");
+                let what = std::format!("{kind} {at}, {layout:?}, open {open}");
                 let mut state = Storage::boxed();
-                let mut m = before_a_move(&mut state, full, open);
+                let mut m = before_a_move(&mut state, layout, open);
+                let from = m.from;
                 fail(m.rig.fs.device(), Some(at));
-                let moved = m.rig.call(B, |w| p::rename(b"/d/f", TO, w));
+                let moved = m.rig.call(B, |w| p::rename(from, TO, w));
                 fail(m.rig.fs.device(), None);
                 let refused = m.rig.fs.commit_failed();
                 stopped += u32::from(refused);
+                // The volume that goes on shows every neighbour before anything else is changed.
+                for (name, bytes) in m.neighbours.iter().filter(|_| !refused) {
+                    let found = m.rig.fs.stat(name).map(|i| i.size);
+                    assert_eq!(found, Ok(*bytes), "{what}: a neighbour in memory");
+                }
                 let sync = |m: &mut Move<'_>, who, h, bytes: &[u8]| {
                     m.rig
                         .call(who, |w| p::write(h, bytes, w))
@@ -319,7 +354,7 @@ fn a_failed_call_of_the_device_in_a_move_leaves_one_name() {
                 fs.mount().unwrap();
                 server::recover_orphans(&mut fs).unwrap();
                 fs.mkdir(b"/after").unwrap();
-                let names = [&b"/d/f"[..], TO].map(|n| fs.stat(n).ok().map(|i| i.size));
+                let names = [from, TO].map(|n| fs.stat(n).ok().map(|i| i.size));
                 assert!(
                     names == [Some(size), None] || names == [None, Some(size)],
                     "{what}: {moved:?}, refused {refused}: {names:?}"
@@ -337,7 +372,7 @@ fn a_failed_call_of_the_device_in_a_move_leaves_one_name() {
                 }
             }
             // Most reads of a move come before its first program, and the move is simply not made.
-            assert!(stopped > 0 || kind == "read", "{kind}, full {full}");
+            assert!(stopped > 0 || kind == "read", "{kind}, {layout:?}");
         }
     }
 }

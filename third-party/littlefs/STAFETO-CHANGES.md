@@ -240,9 +240,9 @@ block, and 258 programs) and 131 reads with the change (0.51 for each block, the
 
 A program, an erase or a sync that fails inside a commit leaves the release with a state in memory that the disk may or may not have, and it goes on. Host tests of the data service (`a_failed_call_of_the_device_in_a_move_leaves_one_name` in `lib/datafs/src/tests_cut.rs`) lost and doubled names that way: `lfs_rename` between two directories writes the move into the global state with its first commit and clears it with its second, so the next commit of any file wrote the move of a failed first commit (the old name was hidden and then deleted, with no new one) or cleared that of a failed second one (two names). A split of the target directory told the move as written when only its tail was, a drop of a pair counted the state of the pair twice, and the refused commit stayed in the program cache, where the next flush wrote it.
 
-- `struct lfs` has `programs`, a count of the programs and erases, and `commit_failed`. `lfs_dir_relocatingcommit`, through which every commit goes, sets the second when a commit fails for another reason than room after the device was asked to write, and then refuses every later commit with `LFS_ERR_IO` until the next `lfs_mount`. The mount finds what a loss of the power would leave, which the release handles. The caller has to mount again before it trusts what it reads: the ids of the entries beside a half made move are shifted in memory.
+- `struct lfs` has `programs`, a count of the programs and erases, and `commit_failed`. `lfs_dir_relocatingcommit`, through which every commit goes, sets the second when a commit fails for another reason than room after the device was asked to write, and then refuses every later commit with `LFS_ERR_IO` until the next `lfs_mount`. A failure of the second commit of a move sets it whatever the reason, since the first one is on the disk. The mount finds what a loss of the power would leave, which the release handles. The caller has to mount again before it trusts what it reads: the ids of the entries beside a half made move are shifted in memory.
 - After any failed commit `gdisk` is what it was before, `gdelta` is zero and the program cache is empty.
-- A commit that finds no room (`LFS_ERR_NOSPC`) has written nothing that counts, and the volume goes on: `lfs_fs_undomove` sets the move in memory to what the disk has, in `lfs_rename_` and in `lfs_fs_demove`.
+- A commit that finds no room (`LFS_ERR_NOSPC`), or whose reads fail before it writes, has left nothing on the disk, and the volume goes on. `lfs_fs_undomove` takes the move of such a first commit out of the state in memory.
 
 ## An open file follows its name
 
@@ -302,7 +302,7 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 0cb4ff1daf5fdc1359c6a6ee3116092f08fc100c9d58b1b77ab17bfd801f856d  LICENSE.md
 6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0  SPEC.md
 2a8b3459d74b9fa8bdd947738522c46331739405b1fc3d70f057f636a1dea768  DESIGN.md
-4184622067fcf5f2149b24b618163602cba42670578b3795645e9cc0a13c2ea2  lfs.c (with the change)
+3c47ec6061c78e2f1205d92ca76dbe37e12b93d1ab659ea85df742742a60f1d9  lfs.c (with the change)
 864c9b558b04ed6370d4598f26135c698b86c909af9e7b52098b99a9bc896e5e  lfs.h (with the change)
 ```
 

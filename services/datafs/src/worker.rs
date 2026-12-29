@@ -1165,6 +1165,11 @@ fn open_volume(disk: Disk) -> Option<Volume> {
                 say_foreign(&found);
             }
             rt::println!("datafs: {}", refusal.text());
+            // What a refused commit left waits for a mount, and the disk refuses again: init starts the
+            // next try after a pause.
+            if refusal == Refusal::Failing {
+                sys::process_exit(REFUSED_COMMIT);
+            }
             None
         }
     }
@@ -1452,6 +1457,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         job.reply[..bytes.len()].copy_from_slice(&bytes);
                         job.reply_len = bytes.len();
                     }
+                }
+                // After a refused commit the tree in memory is not to be trusted: at the stop, which goes
+                // on to its end, the jobs left get the status of every request after the notice.
+                (Some(fs), REQUEST) if fs.commit_failed() => {
+                    let bytes = proto_wire::reply(Status::Kernel(abi::Error::BadState));
+                    job.reply[..bytes.len()].copy_from_slice(&bytes);
+                    job.reply_len = bytes.len();
                 }
                 // At the stop a job that would take blocks from an empty window would walk the
                 // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
