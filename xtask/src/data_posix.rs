@@ -632,10 +632,7 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
         if !output.lines.iter().any(|l| l.contains(row.passed)) {
             break;
         }
-        println!(
-            "data-posix {} break: no job waited beside the loop, once more",
-            row.role
-        );
+        println!("data-posix {} break: the row passed, once more", row.role);
         output = boot()?;
     }
     let said = |what: &str| output.lines.iter().any(|l| l.contains(what));
@@ -685,11 +682,15 @@ fn short_of_memory(lines: &[String]) -> Option<String> {
                 .strip_suffix(" pages")
         })
         .filter_map(|n| n.parse::<u64>().ok())
+        .filter(|n| *n != 0)
         .max();
     let Some(used) = used else {
         return Some("the probe did not say what memory it uses".to_owned());
     };
-    println!("data-posix: the probe uses {used} of {QUOTA_PAGES} pages");
+    println!(
+        "data-posix: the probe uses {used} of {QUOTA_PAGES} pages, {} are free",
+        QUOTA_PAGES.saturating_sub(used)
+    );
     (used * 10 > QUOTA_PAGES * 9).then(|| {
         format!("the probe uses {used} of {QUOTA_PAGES} pages: raise its quota (DATA_POSIX_QUOTA)")
     })
@@ -1963,7 +1964,7 @@ mod tests {
     fn a_probe_near_its_quota_is_told() {
         let line = |n: u64| vec![format!("posix-data: memory: {n} pages")];
         assert_eq!(short_of_memory(&line(QUOTA_PAGES * 9 / 10)), None);
-        assert!(short_of_memory(&[]).is_some());
+        assert!(short_of_memory(&[]).is_some() && short_of_memory(&line(0)).is_some());
         assert!(short_of_memory(&line(QUOTA_PAGES * 9 / 10 + 1)).is_some());
         let record = init::table::ramfs::DATA_POSIX_TABLE;
         let probe = record.iter().find(|r| r.name == "posix-data").unwrap();

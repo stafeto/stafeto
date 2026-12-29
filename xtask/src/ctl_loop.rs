@@ -194,8 +194,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
         println!("{line}");
     }
     if mode == "kept" {
-        let said = "ctl-loop: no pins: ";
-        qemu::expect_marker(&outcome, said)?;
+        qemu::expect_marker(&outcome, "ctl-loop: phase 1: ")?;
+        qemu::expect_marker(&outcome, "ctl-loop: no pins: ")?;
+        let back = "ctl-loop: the pins went back and came again";
+        if outcome.lines.iter().any(|l| l.contains(back)) {
+            return Err("ctl-loop kept: the pins came back".into());
+        }
         println!("ctl-loop kept: break-gpio-band-kept is caught: the pins did not come back");
         return Ok(());
     }

@@ -4212,10 +4212,11 @@ static void *stuck_lend_body(void *unused) {
     while (monotonic_ms() < end) {
     }
     LEND_CHECK(take_fifo(20) == 0);
+    /* The reader has its stack, its file and the pages of its cache. */
+    memory_line();
     stuck_stop = 1;
     void *bad = NULL;
     LEND_CHECK(pthread_join(reader, &bad) == 0 && bad == NULL && stuck_reads > 0);
-    memory_line();
     printf("posix-data: %s passed, %d reads\n", crash_role ? "crash-lend" : "stuck-lend", stuck_reads);
     return NULL;
 }

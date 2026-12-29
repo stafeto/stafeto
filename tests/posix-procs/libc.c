@@ -163,6 +163,33 @@ static void *lc_keeps_a_lock(void *arg) {
     lc_in_line = 1;
     for (;;) pause();
 }
+/* A thread that calls exit and waits for the lock of an empty stream is asked to end: the process ends all
+ * the same, and by that exit. */
+static void *lc_exits(void *arg) {
+    (void)arg;
+    exit(0);
+}
+static int lc_exit_is_not_cancelled(void) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        pthread_t keeper, leaver;
+        FILE *held = fopen("/tmp/exit-kept", "w");
+        lc_in_line = 0;
+        if (!held || pthread_create(&keeper, NULL, lc_keeps_a_lock, held)) _exit(2);
+        while (!lc_in_line) lc_nap(1);
+        if (pthread_create(&leaver, NULL, lc_exits, NULL)) _exit(3);
+        lc_nap(300);
+        pthread_cancel(leaver);
+        pthread_join(leaver, NULL);
+        exit(4);
+    }
+    if (lc_wait(child, 8000) != 0) {
+        printf("posix-procs: libc: a thread in exit was cancelled\n");
+        return 5;
+    }
+    return unlink("/tmp/exit-kept") == 0 ? 0 : 6;
+}
 static int lc_exit_past_a_dead_lock(void) {
     pid_t child = fork();
     if (child < 0) return 1;
@@ -558,6 +585,7 @@ static int libc_role(void) {
     lc_child("exit does not wait for a thread that reads a stream for reading and writing", lc_exit_with_reader);
     lc_child("exit sends the end of a line a thread is inside of", lc_exit_inside_a_line);
     lc_child("exit does not wait for the lock a cancelled thread left on an empty stream", lc_exit_past_a_dead_lock);
+    lc_child("a thread in exit is not cancelled", lc_exit_is_not_cancelled);
     lc_child("the child of a threaded parent exits after locks of streams were held", lc_fork_exit);
     lc_child("stdatomic.h in Clang", lc_atomics);
     lc_child("streams over memory use no descriptor", lc_memory_streams);

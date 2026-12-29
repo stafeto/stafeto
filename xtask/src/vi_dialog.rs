@@ -87,15 +87,15 @@ fn size(run: &mut qemu::Run) -> Result<(), String> {
     save_and_quit(run)
 }
 
-/// A terminal whose size changes without a pause while `vi` edits: each `yyp` takes memory for the line
-/// it keeps and for its undo, and the change must not wait for the allocator the edit holds
+/// A terminal whose size changes 600 times without a pause while `vi` edits: each `yyp` takes memory for the line
+/// it keeps and for the text, and the change must not wait for the allocator the edit holds
 /// (stafeto#1787). `vi` keeps every line.
 fn storm(run: &mut qemu::Run) -> Result<(), String> {
     const EDITS: usize = 300;
     // A small terminal, so that the drawings do not fill the console.
     run.send("echo line >/data/s.txt; stty cols 60")?;
     run.expect("# ", DIALOG_STEP)?;
-    run.send("(trap '' TTOU; while [ ! -e /tmp/calm ]; do stty rows 5 </dev/tty; stty rows 6 </dev/tty; done) &")?;
+    run.send("(trap '' TTOU; i=0; while [ $i -lt 300 ]; do stty rows 5 </dev/tty; stty rows 6 </dev/tty; i=$((i+1)); done) &")?;
     run.expect("# ", DIALOG_STEP)?;
     run.send("vi /data/s.txt")?;
     run.expect(&status_row(6), DIALOG_STEP)?;
@@ -103,10 +103,40 @@ fn storm(run: &mut qemu::Run) -> Result<(), String> {
         run.type_raw(&b"yyp".repeat(20))?;
         std::thread::sleep(Duration::from_millis(100));
     }
-    save_and_quit(run).map_err(|e| format!("vi beside changes of the size: {e}"))?;
-    run.send("touch /tmp/calm; wait; stty rows 24 cols 80; wc -l /data/s.txt")?;
+    // `vi` draws for longer than the keys take to come. An escape it reads together with the key after it
+    // would be a sequence it does not know, so the escape waits for the last line.
+    run.expect(&format!(" {}/", EDITS + 1), DIALOG_STEP * 3)
+        .and_then(|()| save_and_quit(run))
+        .map_err(|e| format!("vi beside changes of the size: {e}"))?;
+    run.send("wait; stty rows 24 cols 80; wc -l /data/s.txt")?;
     let want = format!("{} /data/s.txt", EDITS + 1);
     run.expect_line("the lines of the storm", |l| l.trim() == want, DIALOG_STEP)?;
+    run.expect("# ", DIALOG_STEP)
+}
+
+/// Control-C ends an insertion and keeps the text; Control-Z stops `vi`, and after a new size of the
+/// terminal it goes on with it.
+fn signals(run: &mut qemu::Run) -> Result<(), String> {
+    run.send("rm -f /data/k.txt; vi /data/k.txt")?;
+    run.expect(&status_row(24), DIALOG_STEP)?;
+    // An interrupt throws away what the program has not read yet.
+    run.type_raw(b"ikept")?;
+    run.expect("kept", DIALOG_STEP)?;
+    std::thread::sleep(Duration::from_millis(300));
+    run.type_raw(b"\x03")?;
+    std::thread::sleep(Duration::from_millis(500));
+    // In the command mode: a line below, typed after a stop and a new size.
+    run.type_raw(b"\x1a")?;
+    run.expect("Stopped", DIALOG_STEP)?;
+    run.expect("# ", DIALOG_STEP)?;
+    run.send("stty rows 20; fg")?;
+    run.expect(&status_row(20), DIALOG_STEP)?;
+    run.type_raw(b"oand more")?;
+    save_and_quit(run)?;
+    run.send("stty rows 24; cat /data/k.txt; wc -l /data/k.txt")?;
+    for line in ["kept", "and more", "2 /data/k.txt"] {
+        run.expect_line(line, |l| l.trim() == line, DIALOG_STEP)?;
+    }
     run.expect("# ", DIALOG_STEP)
 }
 
@@ -188,7 +218,8 @@ pub fn vi_dialog() -> Result<(), String> {
             save_and_quit(run)?;
             cat(run, &LINES)?;
             size(run)?;
-            storm(run)
+            storm(run)?;
+            signals(run)
         })?;
         // The second boot of the same disk: the volume is mounted and the file is there.
         let lines = boot(&kernel, &image, &disk, |run| cat(run, &LINES))?;

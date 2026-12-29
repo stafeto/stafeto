@@ -408,54 +408,75 @@ def run(*args: str, cwd: Path | None = None) -> None:
 
 
 # The handlers of vi only note the signal, and the wait for a key does the work: the handler of a new
-# size took memory, and that of an interrupt jumped out of whatever ran, so one that came inside malloc
-# left vi waiting for its own lock and its text unsaved (stafeto#1787). Outside the wait both stand
-# until the next key is asked for; ppoll lets them in and looks for a key in one step.
-VI_READ = "\tfflush_all();\n\n\t// Wait for input."
-VI_READ_WAIT = """\tfflush_all();
-#if ENABLE_FEATURE_VI_USE_SIGNALS
-\t{
-\t\tsigset_t held, before;
-\t\tsigemptyset(&held);
-\t\tsigaddset(&held, SIGWINCH);
-\t\tsigaddset(&held, SIGINT);
-\t\tsigprocmask(SIG_BLOCK, &held, &before);
-\t\tfor (;;) {
-\t\t\tstruct pollfd key = { .fd = STDIN_FILENO, .events = POLLIN };
-\t\t\tif (vi_interrupted) {
-\t\t\t\tvi_interrupted = 0;
-\t\t\t\tsiglongjmp(restart, SIGINT);
-\t\t\t}
-\t\t\tif (vi_resized) {
-\t\t\t\tvi_resized = 0;
-\t\t\t\tquery_screen_dimensions();
-\t\t\t\tnew_screen(rows, columns);
-\t\t\t\tredraw(TRUE);
-\t\t\t\tfflush_all();
-\t\t\t\t// Sizes that come faster than a drawing leave the keys their turn.
-\t\t\t\tif (poll(&key, 1, 0) > 0)
-\t\t\t\t\tbreak;
-\t\t\t}
-\t\t\tif (readbuffer[0] > 0)
-\t\t\t\tbreak;
-\t\t\tif (ppoll(&key, 1, NULL, &before) >= 0 || errno != EINTR)
+# size and that of a stop took memory for the drawing, and that of an interrupt jumped out of whatever
+# ran, so one that came inside malloc left vi waiting for its own lock and its text unsaved
+# (stafeto#1787). Outside the wait the three stand until the next key is asked for; ppoll lets them in
+# and looks for a key in one step.
+VI_WAIT = """#if ENABLE_FEATURE_VI_USE_SIGNALS
+static volatile sig_atomic_t vi_resized, vi_interrupted, vi_stopped;
+static void redraw(int full_screen);
+static void vi_stop(void);
+// Returns when a key, the end of the input or an error waits, with the signals held: each of them would
+// stretch the time in which a key after an escape makes one sequence with it.
+static void wait_for_key(sigset_t *before)
+{
+\tstruct pollfd key = { .fd = STDIN_FILENO, .events = POLLIN };
+\tsigset_t held;
+
+\tsigemptyset(&held);
+\tsigaddset(&held, SIGWINCH);
+\tsigaddset(&held, SIGINT);
+\tsigaddset(&held, SIGTSTP);
+\tsigprocmask(SIG_BLOCK, &held, before);
+\tfor (;;) {
+\t\tif (vi_interrupted) {
+\t\t\tvi_interrupted = 0;
+\t\t\tsiglongjmp(restart, SIGINT);
+\t\t}
+\t\tif (vi_stopped) {
+\t\t\tvi_stopped = 0;
+\t\t\tvi_stop();
+\t\t\tfflush_all();
+\t\t}
+\t\tif (vi_resized) {
+\t\t\tvi_resized = 0;
+\t\t\tquery_screen_dimensions();
+\t\t\tnew_screen(rows, columns);
+\t\t\tredraw(TRUE);
+\t\t\tfflush_all();
+\t\t\t// Sizes that come faster than a drawing leave the keys their turn.
+\t\t\tif (poll(&key, 1, 0) > 0)
 \t\t\t\tbreak;
 \t\t}
-\t\tsigprocmask(SIG_SETMASK, &before, NULL);
+\t\tif (readbuffer[0] > 0)
+\t\t\tbreak;
+\t\tif (ppoll(&key, 1, NULL, before) >= 0 || errno != EINTR)
+\t\t\tbreak;
 \t}
+}
 #endif
-
-\t// Wait for input."""
+"""
 
 
 def patch_vi(path: Path) -> None:
-    replace(path, "static int readit(void) // read (maybe cursor) key from stdin\n",
+    head = "static int readit(void) // read (maybe cursor) key from stdin\n"
+    replace(path, head, VI_WAIT + head)
+    # A sequence of keys that means nothing ends the look with EAGAIN, and the wait begins anew.
+    replace(path, " again:\n\tc = safe_read_key(STDIN_FILENO, readbuffer, /*timeout:*/ -1);\n",
+            " again:\n"
             "#if ENABLE_FEATURE_VI_USE_SIGNALS\n"
-            "static volatile sig_atomic_t vi_resized, vi_interrupted;\n"
-            "static void redraw(int full_screen);\n"
-            "#endif\n"
-            "static int readit(void) // read (maybe cursor) key from stdin\n")
-    replace(path, VI_READ, VI_READ_WAIT)
+            "\t{\n"
+            "\t\tsigset_t before;\n"
+            "\t\tint error;\n"
+            "\t\twait_for_key(&before);\n"
+            "\t\tc = safe_read_key(STDIN_FILENO, readbuffer, /*timeout:*/ 0);\n"
+            "\t\terror = errno;\n"
+            "\t\tsigprocmask(SIG_SETMASK, &before, NULL);\n"
+            "\t\terrno = error;\n"
+            "\t}\n"
+            "#else\n"
+            "\tc = safe_read_key(STDIN_FILENO, readbuffer, /*timeout:*/ -1);\n"
+            "#endif\n")
     # The size is asked for at each drawing too, which may come before the wait has seen the signal.
     replace(path, "#if ENABLE_FEATURE_VI_USE_SIGNALS\n\t\tfull_screen |= (c - columns) | (r - rows);\n#else\n",
             "")
@@ -469,8 +490,14 @@ def patch_vi(path: Path) -> None:
             "\tredraw(TRUE);\t\t// re-draw the screen\n"
             "\terrno = save_errno;\n",
             "\tvi_resized = 1;\n")
+    replace(path, "static void tstp_handler(int sig UNUSED_PARAM)\n{\n",
+            "static void tstp_handler(int sig UNUSED_PARAM)\n{\n\tvi_stopped = 1;\n}\n"
+            "static void vi_stop(void)\n{\n")
     replace(path, "\tsignal(SIGINT, int_handler);\n\tsiglongjmp(restart, sig);\n", "\tvi_interrupted = 1;\n")
     replace(path, "static void int_handler(int sig)\n", "static void int_handler(int sig UNUSED_PARAM)\n")
+    # An open of a FIFO nobody has at its other end is given up.
+    replace(path, "\tsignal(SIGINT, int_handler);\n#endif\n",
+            "\tsignal_no_SA_RESTART_empty_mask(SIGINT, int_handler);\n#endif\n")
 
 
 def replace(path: Path, old: str, new: str) -> None:
