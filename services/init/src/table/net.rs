@@ -189,6 +189,7 @@ pub const NETD: Record = Record {
     // The first thread and the stack call the RAM file service and the entropy service; the
     // switch calls none.
     calls_at: levels::NETD_STACK0.level,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -669,6 +670,7 @@ pub const PROBE: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };

@@ -833,6 +833,14 @@ fn load(
     quota: u64,
     instance: u32,
 ) -> Loaded {
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    if !init::table::band_starts(record, up) {
+        rt::println!(
+            "init: {} is not started: the CPU of its budget is not up",
+            record.name
+        );
+        return Err(Error::BadState);
+    }
     // A device a stop turned off comes back before its next instance runs.
     if !init::device::start(record, &mut Hw) {
         return Err(Error::BadState);

@@ -165,6 +165,7 @@ pub const BLK: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -567,6 +568,7 @@ pub const BLK_PROBE: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -656,6 +658,7 @@ pub const DATAFS: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -786,6 +789,7 @@ pub const LAYERD: Record = Record {
     // instance of this one that fails by itself); the pause still doubles.
     follows_exit: Some(6),
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -840,6 +844,7 @@ pub const DATA_PROBE: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -921,6 +926,7 @@ pub const DATAKEY: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -1017,6 +1023,7 @@ pub const PKGD: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };

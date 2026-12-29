@@ -67,6 +67,9 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "init/break-fb-stride",
         "framebuffer::tests::a_node_that_passes_gives_its_buffer",
         "stride: 3840, format: R5g6b5",
+        "init/break-band-no-budget",
+        "table::tests::a_record_of_the_band_keeps_its_rules",
+        "assertion `left == right` failed: row 0",
     ),
     (
         "init/break-identity-keep",
