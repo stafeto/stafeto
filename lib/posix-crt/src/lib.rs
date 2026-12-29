@@ -32,6 +32,8 @@ use rt::handle::{Budget, Channel, Handle, Process, Resource, Thread};
 #[cfg(feature = "shared")]
 mod display_c;
 mod fast_c;
+// The C functions of the pins of the header (`<stafeto/gpio.h>`), which libc.so exports.
+mod gpio_c;
 // The C functions of the windows of the composition service, for a statically
 // linked program (`<stafeto/window.h>`); libc.so leaves them out.
 #[cfg(feature = "window")]

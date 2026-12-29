@@ -46,6 +46,7 @@ test = false
 bench = false
 
 [dependencies]
+proto-gpio = { path = "../../proto/gpio" }
 abi = { path = "../../lib/abi" }
 gem = { path = "../../lib/gem" }
 kboot = { path = "../../kboot" }

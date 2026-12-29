@@ -75,6 +75,8 @@ tail step: pi5-rp1 beat fifo
 tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: gpio-probe
+tail step: gpio-probe break
 tail step: pi5-fb
 tail step: pi5-fb break
 tail step: screen-probe

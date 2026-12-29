@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "gpio-bank"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Bank 0 of the pins of the RP1 (Raspberry Pi 5): function, pad, level, edges; with a model of the bank for tests"
+
+[lib]
+bench = false
+
+[features]
+# The model of the bank, for the probe of the service on QEMU, which has no RP1.
+model = []
+# The deliberate breaks of the host tests (`cargo xtask crate-breaks`).
+break-gpio-edge-wiped = []
+break-gpio-line-kept = []
+break-gpio-output-kept = []
+break-gpio-function-first = []
+break-gpio-enable-first = []
+break-gpio-pad-kept = []
+break-gpio-storm = []
+break-gpio-no-look = []
+
+[dependencies]

@@ -133,7 +133,7 @@ pub fn needs(table: &[Record]) -> bool {
     table.iter().any(|r| {
         r.windows
             .iter()
-            .any(|w| !matches!(w.at, At::Fixed | At::Framebuffer))
+            .any(|w| !matches!(w.at, At::Fixed | At::Kept | At::Framebuffer))
             || r.bindings.iter().any(|b| b.of.is_some())
     })
 }
@@ -353,7 +353,7 @@ fn place_in(
     let w_from = *w_at;
     for w in r.windows {
         let found = match w.at {
-            At::Fixed | At::MsixFound | At::Framebuffer => *w,
+            At::Fixed | At::Kept | At::MsixFound | At::Framebuffer => *w,
             At::MsixTable { id, index } | At::MsixPba { id, index } => {
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;

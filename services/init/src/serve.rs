@@ -3153,7 +3153,7 @@ impl Init {
                 w.name
             );
         }
-        let own = || record.windows.iter().filter(|w| !table::is_start_window(w));
+        let own = || record.windows.iter().filter(|w| table::is_in_reply(w));
         // The checks of the table keep the names within one reply.
         let mut names = reply.names.iter_mut();
         let mut named = |name: &str| {

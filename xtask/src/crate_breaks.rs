@@ -52,7 +52,59 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a_sum_that_wraps_leaves_no_offset",
         "assertion `left == right` failed\n  left: (Some(16), Some(16))",
     ),
+    // gpio-bank
+    (
+        "gpio-bank/break-gpio-edge-wiped",
+        "tests::an_edge_at_any_moment_is_told",
+        "the last level",
+    ),
+    (
+        "gpio-bank/break-gpio-line-kept",
+        "tests::a_watch_within_a_pause_waits_for_its_end",
+        "a message within the pause",
+    ),
+    (
+        "gpio-bank/break-gpio-output-kept",
+        "tests::a_release_turns_the_drive_off_and_leaves_the_pull",
+        "the output is kept",
+    ),
+    (
+        "gpio-bank/break-gpio-function-first",
+        "tests::a_pin_an_earlier_owner_drove_is_quiet_from_the_start",
+        "a pin drove",
+    ),
+    (
+        "gpio-bank/break-gpio-enable-first",
+        "tests::an_output_starts_at_the_level_it_was_given",
+        "a level nobody gave",
+    ),
+    (
+        "gpio-bank/break-gpio-pad-kept",
+        "tests::a_pin_at_rest_is_an_input_with_its_pull",
+        "assertion",
+    ),
+    (
+        "gpio-bank/break-gpio-storm",
+        "tests::a_storm_is_served_once_a_pause_and_then_slower",
+        "takes in 100 ms",
+    ),
+    (
+        "gpio-bank/break-gpio-no-look",
+        "tests::a_message_that_is_lost_is_looked_for",
+        "the edge waits for ever",
+    ),
+    // gpio
+    (
+        "gpio/break-gpio-foreign-pin",
+        "tests::a_session_reaches_its_own_pins_alone",
+        "another's pin",
+    ),
     // init
+    (
+        "init/break-gpio-stop-blind",
+        "table::pi5::tests::the_end_of_the_pin_service_turns_every_output_off_while_the_link_is_up",
+        "with the link up: false",
+    ),
     (
         "init/break-fb-in-ram",
         "framebuffer::tests::a_range_in_memory_is_refused",

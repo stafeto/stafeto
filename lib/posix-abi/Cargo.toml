@@ -324,6 +324,7 @@ proto-tty = { path = "../../proto/tty" }
 posix-random = { path = "../posix-random" }
 proto-entropy = { path = "../../proto/entropy" }
 proto-gpu = { path = "../../proto/gpu" }
+proto-gpio = { path = "../../proto/gpio" }
 proto-input = { path = "../../proto/input" }
 comp-client = { path = "../comp-client", optional = true }
 proto-comp = { path = "../../proto/comp", optional = true }

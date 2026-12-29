@@ -825,8 +825,9 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
-        // Its image is a measurement and stands in no maximum (`band`).
-        if name == levels::WAKE_LATENCY.name {
+        // The image of the first is a measurement and stands in no maximum (`band`); that of the second
+        // is the board's, and the page reads the images of QEMU and EC2.
+        if [levels::WAKE_LATENCY.name, levels::GPIO.name].contains(&name) {
             continue;
         }
         let r = worst

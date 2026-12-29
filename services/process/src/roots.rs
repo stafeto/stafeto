@@ -9,7 +9,8 @@
 //! replaces the old.
 
 use proto_process::{
-    ABSENT, PERMISSION, ROOT_DATA, ROOT_LAYER, ROOT_TERMINAL, ROOTS, UNREGISTERED, root_of,
+    ABSENT, PERMISSION, ROOT_DATA, ROOT_GPIO, ROOT_LAYER, ROOT_TERMINAL, ROOTS, UNREGISTERED,
+    root_of,
 };
 
 /// What a Register through a notary session asks, by the label and the
@@ -46,7 +47,7 @@ pub const fn registration(label: u64, handles: usize) -> Registration {
 /// service and of the layer service. The other roots go to the loaders of set-ID programs (LoaderRoot) and to no
 /// process, because a session taken from them would carry no identity of the process's own.
 pub const fn takeable(which: u32) -> bool {
-    which == ROOT_DATA || which == ROOT_LAYER
+    matches!(which, ROOT_DATA | ROOT_LAYER | ROOT_GPIO)
 }
 
 /// The rights of the copy of the root TakeRoot gives: SEND to send the root its two requests, and
@@ -159,11 +160,11 @@ mod tests {
         );
     }
 
-    /// TakeRoot gives the roots of the data file service and of the layer service and refuses
+    /// TakeRoot gives the roots of the data file, the layer and the pin service and refuses
     /// every other root, whether or not its service registered one. (The planted fault: `takeable`
     /// true for `ROOT_NET`.)
     #[test]
-    fn take_root_gives_the_data_and_layer_roots_and_no_other() {
+    fn take_root_gives_the_data_layer_and_pin_roots_and_no_other() {
         let mut roots = Roots::<u32>::new();
         for which in 0..ROOTS as u32 {
             roots.register(which, 100 + which);
@@ -173,6 +174,8 @@ mod tests {
                 assert_eq!(roots.taken(which), Ok(&104));
             } else if which == ROOT_LAYER {
                 assert_eq!(roots.taken(which), Ok(&106));
+            } else if which == ROOT_GPIO {
+                assert_eq!(roots.taken(which), Ok(&107));
             } else {
                 assert_eq!(roots.taken(which), Err(PERMISSION), "root {which}");
             }
