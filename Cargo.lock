@@ -884,6 +884,7 @@ dependencies = [
  "bootimg",
  "console-line",
  "kboot",
+ "kcore",
  "levels",
  "netd",
  "nvme",

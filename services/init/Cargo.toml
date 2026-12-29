@@ -667,6 +667,8 @@ rt = { path = "../../lib/rt" }
 # The tests compare the PCI numbers of the network records with the service's
 # (netd::pci).
 [dev-dependencies]
+# The window in which a busy CPU serves the commands of others, for the rule of a lost wake.
+kcore = { path = "../../kcore" }
 # The tests of the reader of the device tree write trees of their own.
 kboot = { path = "../../kboot", features = ["builder"] }
 # The tests of the safe mode write boot images of their own.

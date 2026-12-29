@@ -298,7 +298,7 @@ impl Queue {
 /// handled, the ordinary one as work below the services' levels
 /// (`ordinary_turn`).
 pub const URGENT: usize = 0;
-const ORDINARY: usize = 1;
+pub const ORDINARY: usize = 1;
 
 /// The queues of commands, by the CPU that reads them.
 static QUEUES: [[Queue; 2]; MAX_CPUS] = [const { [const { Queue::new() }; 2] }; MAX_CPUS];
@@ -669,8 +669,9 @@ pub fn ordinary_turn() -> bool {
     }
     if crate::sched::command_turn(waits, crate::cleanup::top_for_decide()) {
         // A command that still stands after this turn was passed over: a reader of its thread's
-        // place is told that the CPU serves (abi::INFO_THREAD_PLACE).
-        if !cfg!(feature = "break-cmd-turn-unstamped") {
+        // place is told that the CPU serves (abi::INFO_THREAD_PLACE). Not while an urgent command
+        // stands: this turn does not look at those, and one whose SGI was lost has to show.
+        if QUEUES[me][URGENT].is_empty() && !cfg!(feature = "break-cmd-turn-unstamped") {
             local().place.drains(crate::arch::timer::now_unordered());
         }
         wait_copies(queue);

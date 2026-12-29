@@ -315,6 +315,9 @@ impl fmt::Display for Timers<'_> {
 /// (abi::INFO_THREAD_PLACE).
 pub const STUCK_GAP_US: u64 = 25_000;
 
+/// The time a timer has to be overdue before the line of a silent service calls it so.
+pub const OVERDUE_US: u64 = 10_000;
+
 /// What the two readings of a thread's place say of a wake-up that did not arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -1056,9 +1059,47 @@ mod tests {
         assert_eq!(judge(Some(&waiting), Some(&stuck), GAP), Verdict::NotStuck);
     }
 
+    /// On a busy CPU a command for an ordinary program stands while the sections of the windows serve
+    /// others: each starts the ticks since the last service anew. The gap is over two such windows, so
+    /// two readings hold at least one section. A command that no section passes over is lost.
+    #[test]
+    fn a_command_deferred_over_windows_is_no_lost_wake() {
+        const WINDOW_US: u64 = kcore::cmdgate::WINDOW_NS / 1000;
+        const { assert!(STUCK_GAP_US > 2 * WINDOW_US) };
+        let at = |us: u64, drained: u64| PlaceReading {
+            before: us,
+            after: us,
+            place: ThreadPlace {
+                cpu: 1,
+                state: Some(PlaceState::WakeStanding),
+                cmds: 1,
+                level: 40,
+                cpu_flags: 0,
+                drained_ticks: drained,
+                stint_ticks: us,
+                queued: 9,
+            },
+        };
+        for gap in [STUCK_GAP_US, 100_000, 250_000] {
+            for phase in 0..WINDOW_US / 1000 {
+                let since = |us: u64| (us + phase * 1000) % WINDOW_US;
+                let (first, second) = (at(0, since(0)), at(gap, since(gap)));
+                assert_eq!(
+                    judge(Some(&first), Some(&second), STUCK_GAP_US),
+                    Verdict::NotStuck
+                );
+            }
+            let (first, second) = (at(0, 3), at(gap, 3 + gap));
+            assert!(matches!(
+                judge(Some(&first), Some(&second), STUCK_GAP_US),
+                Verdict::Stuck(_)
+            ));
+        }
+    }
+
     /// With the gap just short of 25 ms, or a reading missing, the rule is not applied at all.
     #[test]
-    fn the_rule_is_not_applied_to_readings_less_than_10_ms_apart_or_missing() {
+    fn the_rule_is_not_applied_to_readings_less_than_the_gap_apart_or_missing() {
         let first = reading(PlaceState::WakeStanding, 1, 1, PLACE_IDLE, 100, 1_000);
         let close = reading(
             PlaceState::WakeStanding,

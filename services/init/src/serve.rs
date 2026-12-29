@@ -56,8 +56,8 @@ use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
 use init::silent::{
-    Beat, BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, PlaceLook,
-    PlaceReading, STUCK_GAP_US, ThreadLook, TimersLook, TimersReading,
+    Beat, BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, OVERDUE_US,
+    PlaceLook, PlaceReading, STUCK_GAP_US, ThreadLook, TimersLook, TimersReading,
 };
 use init::stamps::{self, Kind as Stamp, Stamps};
 use init::table::{self, At, MAX_RECORDS, Record, Restart};
@@ -2436,7 +2436,7 @@ impl Init {
                             .zip(channel)
                             .map(|(t, c)| t.state == ThreadState::Receiving && c.queued == 0),
                         refused,
-                        min_age: time::ns_to_ticks(STUCK_GAP_US * 1000),
+                        min_age: time::ns_to_ticks(OVERDUE_US * 1000),
                     },
                     to_us: |ticks| time::ticks_to_ns(ticks) / 1000,
                 })

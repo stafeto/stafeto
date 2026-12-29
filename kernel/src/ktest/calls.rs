@@ -17962,6 +17962,35 @@ fn drain_sections_by_weight(_: &Boot) -> Result<(), &'static str> {
             "a lift did not reach the whole chain",
         )
     })?;
+    // A section of the ordinary queue takes one timer beside the threads whatever they weigh: the ticks
+    // of an empty one and of one with a timer, whose difference stands on top of the rows above.
+    {
+        let section = || {
+            let began = timer::now();
+            let left = cmd::serve_section(cmd::ORDINARY);
+            (timer::now() - began, left)
+        };
+        let p = process::create_root(QUOTA, 4, 20).map_err(|_| "no process")?;
+        let channel = owned_channel(p)?;
+        let t = timers::create(p, channel, 0, 10).map_err(|_| "no timer")?;
+        timers::set(t, timer::now() + 1_000_000_000, CAUSE).map_err(|_| "no arming")?;
+        let (empty, _) = section();
+        {
+            let _section = obj::lock();
+            // SAFETY: the reference is the test's; the CPU named holds no timer.
+            unsafe { timers::release_on(t, CAUSE, me + 1) };
+        }
+        let (one, left) = section();
+        kprintln!("drain sections ticks: no_timer={empty} one_timer={one}");
+        check(
+            !left && !timers::reaps_waiting(),
+            "a section left the one timer",
+        )?;
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+        cleanup::drain();
+        take_command_sgi()?;
+    }
     // A woken thread whose message is not copied yet stays at the head.
     Chains::with(|w| {
         let t = w.running(w.client, 20)?;

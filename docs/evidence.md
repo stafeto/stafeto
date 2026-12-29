@@ -60,7 +60,7 @@ On several CPUs a kernel call blocks for at most its own longest stretch plus th
 - Claimed in: [docs/non-preemptible-paths.md](non-preemptible-paths.md), "The lock OBJ (SMP stage 3)"; [docs/smp.md](smp.md), "Limits".
 - Probe (CI): `cargo xtask kernel-test 512M icount`. Under -icount, fails B_4 above B4_MAX and a hold of OBJ above OBJ_HOLD_MAX.
 - Break: `break-map-lazy-portion` (`cargo xtask map-hold`). The longest hold passes OBJ_HOLD_MAX and the run fails.
-- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,839 instructions, 161 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).
+- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,839 instructions (#1302), and a dying timer beside them adds 52, which leaves 109 under OBJ_HOLD_MAX. The wait for a message copy is not measured (docs/smp.md).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
