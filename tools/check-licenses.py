@@ -80,7 +80,7 @@ UNLABELLED_SHA256 = {
 # names BSD, ISC, MIT, FDLIBM (SunPro) and public-domain code. Its LGPL
 # tests must never enter the selected Linux/AArch64 archive sources.
 OPENLIBM = ("openlibm/LICENSE.md",
-            "b1843fbf5b03f519a5f0a44fce751bdd1022ae7148614923f9d6293e17a18b17",
+            "2138298d8d231518b2aa7303a31200901764a5307ee92632ce36d1d1440236a0",
             "BSD-2-Clause AND ISC AND MIT AND SunPro AND LicenseRef-public-domain")
 
 # The copyright line of the Rust project's standard library (its
