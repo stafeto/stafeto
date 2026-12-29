@@ -22033,6 +22033,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
     "netd/break-census-counted-early",
+    "netd/break-census-wakes-each",
     "netd/census-count",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",

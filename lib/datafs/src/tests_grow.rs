@@ -498,6 +498,42 @@ fn a_request_answered_with_an_error_after_its_growth_leaves_the_old_size() {
     assert_eq!(size(&mut rig, b"/d/f"), 3);
 }
 
+/// A part under a lease that no longer goes on is answered with status 0, `LAPSED` and no bytes:
+/// nothing was written, and the growth made for it goes (stafeto#1779).
+#[test]
+fn a_part_that_lapsed_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    let part = |offset: u64, lease: u32| p::Part {
+        handle: f,
+        count: 4,
+        offset,
+        cell: p::INLINE,
+        flags: p::MORE,
+        lease,
+    };
+    let reply = |bytes: &[u8]| {
+        let r = p::read_part_reply(proto_wire::Reader::new(bytes), false).unwrap();
+        (r.count, r.flags, r.lease)
+    };
+    let first = rig.ok(OWNER, |w| p::pwrite_from(&part(0, 0), b"abcd", w));
+    let lease = reply(&first).2;
+    assert_ne!(lease, 0, "the call has a lease");
+    // The short parts a call may have.
+    for n in 1..u64::from(crate::server::LEASE_SHORT_PARTS) {
+        rig.ok(OWNER, |w| p::pwrite_from(&part(4 * n, lease), b"abcd", w));
+    }
+    let before = size(&mut rig, b"/d/f");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite_from(&part(MIB, lease), b"abcd", w));
+    let log = q.drain(&mut rig);
+    assert!(log.len() > 2, "the part grew the file in steps");
+    let answer = log.last().unwrap().answer.clone().unwrap().unwrap();
+    let (count, flags, _) = reply(&answer);
+    assert_eq!((count, flags & p::LAPSED), (0, p::LAPSED));
+    assert_eq!(size(&mut rig, b"/d/f"), before, "the growth was kept");
+}
+
 /// A file closed with no commit has no file of littlefs any more, and the next file opened gets
 /// its slot: an open of the old name reaches the old file.
 #[test]

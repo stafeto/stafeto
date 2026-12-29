@@ -1000,6 +1000,11 @@ fn a_native_client_has_no_file_size_limit_and_a_bound_one_stops_short_at_its_lim
         rig.call(41, |w| p::truncate(h, 2000, w)),
         Err(p::code(p::FILE_SIZE_LIMIT))
     );
+    // Past the largest file too: the limit of the process comes first, as in a write.
+    assert_eq!(
+        rig.call(41, |w| p::truncate(h, 3 << 30, w)),
+        Err(p::code(p::FILE_SIZE_LIMIT))
+    );
     rig.ok(41, |w| p::truncate(h, 10, w));
     // A native client writes what it likes up to FILE_MAX.
     let big = rig
