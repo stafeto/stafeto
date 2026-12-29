@@ -46,6 +46,7 @@ break-neighbour-waits = []
 break-reset-count-shared = []
 break-abort-once = []
 break-ports-in-a-row = []
+break-poll-leaves-events = []
 
 [dependencies]
 usb = { path = "../usb" }

@@ -46,6 +46,17 @@ const WORDS: usize = 5;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Set([u64; WORDS]);
 
+const MODIFIERS: Set = {
+    let mut set = [0; WORDS];
+    let mut i = 0;
+    while i < keys::MODIFIERS.len() {
+        let code = keys::MODIFIERS[i] as usize;
+        set[code / 64] |= 1 << (code % 64);
+        i += 1;
+    }
+    Set(set)
+};
+
 impl Set {
     fn add(&mut self, code: u16) {
         if let Some(word) = self.0.get_mut(usize::from(code / 64)) {
@@ -56,12 +67,12 @@ impl Set {
     /// The lowest code of `self` without `other`, among the modifiers or among
     /// the rest.
     fn first_beyond(&self, other: &Set, modifiers: bool) -> Option<u16> {
-        let mut mask = Set::default();
-        for code in keys::MODIFIERS {
-            mask.add(code.into());
-        }
         (0..WORDS).find_map(|i| {
-            let kind = if modifiers { mask.0[i] } else { !mask.0[i] };
+            let kind = if modifiers {
+                MODIFIERS.0[i]
+            } else {
+                !MODIFIERS.0[i]
+            };
             let bits = self.0[i] & !other.0[i] & kind;
             (bits != 0).then(|| (i * 64) as u16 + bits.trailing_zeros() as u16)
         })
@@ -210,6 +221,11 @@ impl Held {
         let (word, bit) = (usize::from(change.code / 64), 1 << (change.code % 64));
         self.told.0[word] ^= bit;
         Some(change)
+    }
+
+    /// Whether the last reports of both hold the same keys down.
+    pub fn same_keys(&self, other: &Held) -> bool {
+        self.reported == other.reported
     }
 
     /// Whether a press or a release went unseen since the last call.

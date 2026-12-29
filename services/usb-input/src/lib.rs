@@ -137,7 +137,9 @@ impl Inputs {
     ) -> bool {
         let mut pushed = false;
         let mut short = false;
+        let mut moved_alone = false;
         if let Some(Some(part)) = self.part(controller, device, interface) {
+            let before = part.held;
             match part.boot {
                 Boot::Keyboard => short = part.held.keyboard(bytes).is_err(),
                 Boot::Mouse => match part.held.mouse(bytes) {
@@ -155,12 +157,16 @@ impl Inputs {
                     Err(_) => short = true,
                 },
             }
+            moved_alone = part.held.same_keys(&before);
         }
         if short {
             self.short = self.short.saturating_add(1);
             return false;
         }
-        self.merge();
+        // Most reports of a mouse change no key: the merge over every device is left out.
+        if !moved_alone {
+            self.merge();
+        }
         pushed | self.feed(focus)
     }
 

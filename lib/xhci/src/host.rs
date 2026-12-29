@@ -20,8 +20,10 @@ pub(crate) const ROOT_PORTS: usize = 8;
 pub(crate) const HUB_PORTS: usize = usb::hub::PORTS as usize;
 /// The hub of a port of the root.
 pub(crate) const ROOT: u8 = 0xff;
-/// The most events one call takes.
-const EVENTS_A_STEP: usize = 16;
+/// The most events one call takes: a controller may end a transfer at its
+/// doorbell, so each event may bring the work of the next step of a job with
+/// it, and the report of a keyboard costs the service up to a third of a step.
+const EVENTS_A_STEP: usize = 4;
 /// The heartbeat: the status register and a missed interrupt.
 const BEAT_MS: u64 = 250;
 /// The period of polling when the interrupt is missing.
@@ -600,7 +602,7 @@ impl Host {
 
     // ------------------------------------------------------------- the calls
 
-    /// An interrupt: at most sixteen events. A register is read for a port
+    /// An interrupt: at most `EVENTS_A_STEP` events. A register is read for a port
     /// event, its status, and for what the worker begins. True: more events
     /// wait; the caller acknowledges the interrupt and calls again.
     pub fn interrupt<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) -> bool {
@@ -845,8 +847,10 @@ impl Host {
         if now >= self.beat {
             self.heartbeat(hw, now, sink);
         } else if self.poll != 0 && now >= self.poll {
-            self.poll = now + POLL_MS;
             self.take_events(hw, now, sink);
+            // What is left in the ring comes in the next step at once.
+            let left = self.events.waiting(hw) && !cfg!(feature = "break-poll-leaves-events");
+            self.poll = if left { now } else { now + POLL_MS };
         }
         if self.phase != Phase::Running {
             return;
