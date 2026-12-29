@@ -21757,6 +21757,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-gate-window-blind",
     "gpio/measure",
     "gpio/break-gpio-foreign-pin",
+    "gpio/break-gpio-band-freed-early",
     "gpio/break-gpio-output-kept",
     "screen/break-screen-winsize",
     "tty/break-tty-master-any",

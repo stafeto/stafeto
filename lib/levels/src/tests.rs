@@ -163,7 +163,8 @@ fn a_driver_stands_above_the_service_it_serves() {
         if r.name != "uart" && r.ceiling > UART.level {
             assert!(
                 r.name.starts_with("netd-")
-                    || [INIT.name, INIT_WORKER.name, WAKE_LATENCY.name].contains(&r.name),
+                    || [INIT.name, INIT_WORKER.name].contains(&r.name)
+                    || BAND.contains(&r.name),
                 "{} stands above the console",
                 r.name
             );
@@ -201,7 +202,7 @@ fn the_switch_stands_above_every_service_but_init() {
             "netd-switch" | "netd-switch-frame" | "netd-switch-vpn" | "netd-stack0" | "netd-stack1"
         ) || r.name.starts_with("netd-stack");
         // The band is above it by its rule (`init::table::check_band`).
-        if own || [INIT.name, WAKE_LATENCY.name].contains(&r.name) {
+        if own || r.name == INIT.name || BAND.contains(&r.name) {
             continue;
         }
         assert!(
@@ -335,12 +336,16 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
     }
 }
 
+/// The rows whose record has its ceiling in the band: the measurement of the wake-ups, and the pin
+/// service of the Raspberry Pi 5 with its one thread there, whose main thread init holds at 31.
+const BAND: [&str; 3] = [WAKE_LATENCY.name, GPIO.name, GPIO_BAND.name];
+
 /// The band stands above every service, whose threads end at the switch, and below init's.
 #[test]
-fn no_service_stands_in_the_band_of_the_real_time_programs() {
+fn the_band_of_the_real_time_programs_has_the_named_rows_alone() {
     for r in TABLE.iter().filter(|r| r.ceiling >= BAND_LOW) {
         assert!(
-            [INIT.name, WAKE_LATENCY.name].contains(&r.name),
+            r.name == INIT.name || BAND.contains(&r.name),
             "{} stands in the band",
             r.name
         );

@@ -197,12 +197,6 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
             "{name}: require 0 < cost <= budget <= period, positive deadline or none, jitter < period, burst <= 16 periods and a source"
         ));
     }
-    if u64::from(b.cpu) >= CPUS {
-        return Err(format!(
-            "{name}: a server on CPU {} and a model of {CPUS} CPUs",
-            b.cpu
-        ));
-    }
     let level = if row.how == How::WithBudget {
         row.other
     } else {
@@ -628,6 +622,7 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 ("input", "serve") => "usb-input",
                 (name, "serve") => name,
                 (_, "wake") => levels::WAKE_LATENCY.name,
+                ("gpio", "band") => levels::GPIO_BAND.name,
                 ("layerd", "work") => "layerd-hasher",
                 ("layerd", "copy") => "layerd-worker",
                 ("layerd", "data") => "layerd-data",
@@ -651,6 +646,12 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 _ => return Err(format!("unknown budget {}/{}", r.name, b.name)),
             };
             let urgent = r.ceiling >= kcore::cmdgate::URGENT_CEILING;
+            if u64::from(b.cpu) >= CPUS {
+                return Err(format!(
+                    "{role}: a server on CPU {} and a model of {CPUS} CPUs",
+                    b.cpu
+                ));
+            }
             if levels::find(role).and_then(|row| row.budget) != Some(budget)
                 || names.insert(role, urgent).is_some()
             {
@@ -794,6 +795,14 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         }
     }
     out.push_str(&band(&contracts)?);
+    for task in contracts.values().filter(|t| u64::from(t.cpu) >= CPUS) {
+        writeln!(
+            out,
+            "\nOutside the model of {CPUS} CPUs: {} level {} CPU {}, {} of {} ns: no bound",
+            task.name, task.level, task.cpu, task.budget, task.period
+        )
+        .unwrap();
+    }
     out.push_str("\nUnbounded here (no server contract):\n");
     for row in levels::TABLE
         .iter()

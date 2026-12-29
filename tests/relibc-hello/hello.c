@@ -835,6 +835,21 @@ static int pushed_back(void) {
     int fd = open("/tmp/hello-lines", O_WRONLY | O_APPEND);
     if (fd < 0 || write(fd, "more", 4) != 4 || close(fd) || fgetc(f) != EOF) return 89;
     if (ungetc('x', f) != 'x' || feof(f) || fgetc(f) != 'x' || fgetc(f) != 'm') return 90;
+    /* fgets with nothing left leaves the array alone; one byte of room holds the empty string. */
+    while (fgetc(f) != EOF) {}
+    strcpy(line, "kept");
+    if (fgets(line, sizeof line, f) || strcmp(line, "kept")) return 95;
+    if (fseek(f, 0, SEEK_SET) || !fgets(line, 1, f) || line[0]) return 96;
+    /* Another file under the same stream: nothing of the first is left, the end of it neither. */
+    FILE *other = fopen("/tmp/hello-other", "w");
+    if (!other || fputs("other\n", other) < 0 || fclose(other)) return 97;
+    if (fgetc(f) != '1' || ungetc('Q', f) != 'Q' || !freopen("/tmp/hello-other", "r", f)) return 98;
+    if (!fgets(line, sizeof line, f) || strcmp(line, "other\n")) {
+        printf("relibc-hello: FAIL after freopen the first line is \"%s\"\n", line);
+        return 99;
+    }
+    if (fgetc(f) != EOF || !freopen("/tmp/hello-other", "r", f) || feof(f) || fgetc(f) != 'o') return 100;
+    if (!freopen(NULL, "r", f) || fgetc(f) != 't' || unlink("/tmp/hello-other")) return 101;
     if (fclose(f)) return 91;
     /* The standard input: after a getline it is still no stream of the heap. */
     if (!freopen("/tmp/hello-lines", "r", stdin) || getline(&grown, &room, stdin) != 3) return 92;

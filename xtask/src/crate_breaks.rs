@@ -93,7 +93,22 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::a_message_that_is_lost_is_looked_for",
         "the edge waits for ever",
     ),
+    (
+        "gpio-bank/break-gpio-band-foreign",
+        "tests::the_band_reaches_the_outputs_lent_to_it_alone",
+        "another's pin",
+    ),
+    (
+        "gpio-bank/break-gpio-band-stale-out",
+        "tests::an_output_after_the_band_starts_at_the_level_it_was_given",
+        "a level the band left behind",
+    ),
     // gpio
+    (
+        "gpio/break-gpio-band-freed-early",
+        "tests::the_pins_of_the_band_are_nobodys_while_it_lives",
+        "the band drives on",
+    ),
     (
         "gpio/break-gpio-foreign-pin",
         "tests::a_session_reaches_its_own_pins_alone",

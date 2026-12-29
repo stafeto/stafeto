@@ -41,7 +41,7 @@
 
 use proto_wire::{Header, Reader, Status, Writer};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The name of the service in init's tables.
 pub const NAME: &str = "gpio";
