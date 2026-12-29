@@ -557,42 +557,46 @@ fn measure(device: &mut Device) {
     unsafe impl Sync for Times {}
     // SAFETY: as above.
     let times = unsafe { &mut *TIMES.0.get() };
-    let mut round = |what: &str, pause: bool, work: &mut dyn FnMut()| {
+    rt::println!("gpio: measure: the counter has {} Hz", time::frequency());
+    let mut round = |what: &str, samples: usize, rest_ns: u64, work: &mut dyn FnMut()| {
+        let times = &mut times[..samples];
         for time in times.iter_mut() {
+            let until = time::now() + time::ns_to_ticks(rest_ns);
+            while time::now() < until {
+                core::hint::spin_loop();
+            }
             let from = time::now();
             work();
             *time = time::now().wrapping_sub(from) as u32;
-            if pause {
-                let until = time::now() + time::ns_to_ticks(20_000);
-                while time::now() < until {
-                    core::hint::spin_loop();
-                }
-            }
         }
         times.sort_unstable();
         let ns = |at: usize| time::ticks_to_ns(times[at].into());
         rt::println!(
-            "gpio: measure: {what} ns: least {} p50 {} p99 {} most {}, {SAMPLES} samples",
+            "gpio: measure: {what} ns: least {} p50 {} p99 {} most {}, {samples} samples",
             ns(0),
-            ns(SAMPLES / 2),
-            ns(SAMPLES * 99 / 100),
-            ns(SAMPLES - 1)
+            ns(samples / 2),
+            ns(samples * 99 / 100),
+            ns(samples - 1)
         );
     };
     let device = core::cell::RefCell::new(device);
     let read = || {
         core::hint::black_box(gpio_bank::idle_read(*device.borrow_mut()));
+        // The counter is read only when the value is there.
+        // SAFETY: a barrier has no other effect.
+        unsafe { core::arch::asm!("dsb ld", options(nostack, preserves_flags)) };
     };
     let write = || gpio_bank::idle_write(*device.borrow_mut());
-    round("a read after a read", false, &mut || read());
-    round("a read after 20 us of rest", true, &mut || read());
-    round("a write and its read", false, &mut || {
+    round("a read after a read", SAMPLES, 0, &mut || read());
+    round("a read after 20 us", SAMPLES, 20_000, &mut || read());
+    round("a read after 2 ms", 500, 2_000_000, &mut || read());
+    round("a write and its read", SAMPLES, 0, &mut || {
         write();
         read();
     });
-    // The pause lets each write leave before the next one.
+    // The rest lets each write leave before the next one.
     #[cfg(not(feature = "model"))]
-    round("a write alone", true, &mut || write());
+    round("a write handed over", SAMPLES, 20_000, &mut || write());
 }
 
 /// The thread that gives the root to the process service.

@@ -178,7 +178,7 @@ fn measure() -> Result<(), String> {
     let outcome = run.stop();
     driven?;
     let lines = |word: &str| outcome.lines.iter().filter(|l| l.contains(word)).count();
-    if lines("gpio: measure: ") != 3 || lines(" samples") != 7 {
+    if lines("gpio: measure: ") != 5 || lines(" samples") != 8 {
         return Err("gpio-probe measure: a row of times is missing".into());
     }
     println!("gpio-probe measure: every row of times is there");

@@ -9,11 +9,14 @@
  *
  *   read, write        a call of the service with one read or one write of a register
  *   edge to service    from before the call to the look of the service (`time_ns` of the event)
- *   edge to program    from before the call to the return of the wait
- *   pairs              a second edge 0 to 2 ms after the first: the last level has to come each time
+ *   edge to thread     from before the call to the return of the wait in a thread that slept in it
+ *   pairs              a second write 0 to 2 ms after the first: the last level has to come each time.
+ *                      The service makes both writes, so no edge falls between two steps of its look.
  */
 
 #include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,11 +62,11 @@ static void say(const char *what, uint64_t *of, int count)
 	       (unsigned long long)of[count * 99L / 100], (unsigned long long)of[count - 1], count);
 }
 
-/* Waits until the level of `bit` was told to be `level`; the time of the last look, or 0 after 100 ms. */
+/* Waits until the level of `bit` was told to be `level`; the time of the last look, or 0 after 250 ms. */
 static uint64_t told(int set, uint32_t bit, int level, int *events)
 {
 	struct stafeto_gpio_event list[STAFETO_GPIO_EVENTS];
-	uint64_t end = now() + 100000000, seen = 0;
+	uint64_t end = now() + 250000000, seen = 0;
 	int last = !level;
 	while (now() < end) {
 		if (stafeto_gpio_wait(set, 20000000) != 0 && errno != ETIMEDOUT)
@@ -80,6 +83,37 @@ static uint64_t told(int set, uint32_t bit, int level, int *events)
 			return seen;
 	}
 	return 0;
+}
+
+static struct {
+	int set, edges, events;
+	uint32_t bit;
+	uint64_t from;
+	sem_t told;
+} shared;
+
+/* Sleeps until each edge, and notes the look of the service and its own return. */
+static void *waiter(void *none)
+{
+	struct stafeto_gpio_event list[STAFETO_GPIO_EVENTS];
+	for (int i = 0; i < shared.edges;) {
+		if (stafeto_gpio_wait(shared.set, UINT64_MAX) != 0 && errno != EINTR)
+			die("wait");
+		uint64_t back = now();
+		int n = stafeto_gpio_events(shared.set, list, NULL);
+		if (n < 0)
+			die("events");
+		if (n == 0)
+			continue;
+		shared.events += n;
+		if (((list[n - 1].levels & shared.bit) != 0) != !(i % 2))
+			die("the level of an edge");
+		samples[0][i] = list[n - 1].time_ns - shared.from;
+		samples[1][i] = back - shared.from;
+		i++;
+		sem_post(&shared.told);
+	}
+	return none;
 }
 
 int main(int argc, char **argv)
@@ -107,23 +141,31 @@ int main(int argc, char **argv)
 	say("write", samples[1], edges);
 	if (stafeto_gpio_write(set, bit, 0) != 0 || stafeto_gpio_watch(set, bit, bit, &levels) != 0)
 		die("watch");
-	rest(5000000);
+	pthread_t thread;
+	shared.set = set;
+	shared.edges = edges;
+	shared.bit = bit;
+	if (sem_init(&shared.told, 0, 0) != 0 || pthread_create(&thread, NULL, waiter, NULL) != 0)
+		die("the waiting thread");
 	for (int i = 0; i < edges; i++) {
-		int level = !(i % 2);
-		uint64_t from = now();
-		if (stafeto_gpio_write(set, bit, level ? bit : 0) != 0)
-			die("write");
-		uint64_t look = told(set, bit, level, &events), back = now();
-		if (look == 0)
-			die("an edge that was never told");
-		samples[0][i] = look - from;
-		samples[1][i] = back - from;
-		/* Out of step with the timer of the system. */
+		/* Out of step with the timer of the system; the thread is asleep by then. */
 		rest(4500000 + (i * 7919L) % 1000000);
+		shared.from = now();
+		if (stafeto_gpio_write(set, bit, i % 2 ? 0 : bit) != 0)
+			die("write");
+		struct timespec end;
+		clock_gettime(CLOCK_REALTIME, &end);
+		end.tv_sec += 1;
+		while (sem_timedwait(&shared.told, &end) != 0)
+			if (errno != EINTR)
+				die("an edge that was never told");
 	}
+	pthread_join(thread, NULL);
 	say("edge to service", samples[0], edges);
-	say("edge to program", samples[1], edges);
-	printf("gpio-measure: %d events for %d edges\n", events, edges);
+	say("edge to thread", samples[1], edges);
+	printf("gpio-measure: %d events for %d edges\n", shared.events, edges);
+	if (edges % 2 && stafeto_gpio_write(set, bit, 0) != 0)
+		die("write");
 	int lost = 0;
 	for (int i = 0; i < PAIRS; i++) {
 		if (stafeto_gpio_write(set, bit, bit) != 0)
