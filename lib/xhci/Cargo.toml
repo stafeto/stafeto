@@ -47,6 +47,7 @@ break-reset-count-shared = []
 break-abort-once = []
 break-ports-in-a-row = []
 break-poll-leaves-events = []
+break-remove-names-no-port = []
 
 [dependencies]
 usb = { path = "../usb" }

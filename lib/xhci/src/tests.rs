@@ -911,6 +911,29 @@ fn a_device_that_hangs_and_reconnects_does_not_end_the_controller() {
     }
 }
 
+/// The removal of a device that needs a reset each time counts against its
+/// port, and the port is muted.
+#[test]
+fn a_removal_that_hangs_counts_against_its_port() {
+    let mut rig = with_keyboard();
+    rig.model.faults.no_abort = true;
+    for _ in 0..3 {
+        rig.model.plug(&[2], Device::keyboard(Speed::Full));
+        rig.run(2_000);
+        rig.model.faults.ignore_command = Some((TYPE_DISABLE_SLOT, 1));
+        rig.model.unplug(&[2]);
+        rig.run(4_000);
+    }
+    assert!(
+        rig.log.notes.contains(&Note::Muted { port: 2 }),
+        "no port is named: {:?}",
+        rig.log.notes
+    );
+    assert!(!rig.host.dead());
+    assert_eq!(rig.keyboards(), 1);
+    rig.sound();
+}
+
 /// A hub full of devices that answer late holds a keyboard on another root
 /// port for one of them at most.
 #[test]

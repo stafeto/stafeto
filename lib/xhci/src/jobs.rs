@@ -208,7 +208,6 @@ impl Job {
         self.place.filter(|&p| p as u8 != self.at.hub)
     }
 
-    /// The port of the device this job makes out.
     /// The port of the device the job is about.
     pub(crate) fn at_port(&self) -> Option<PortRef> {
         (self.kind != Kind::Probe).then_some(self.at)
@@ -296,6 +295,10 @@ impl Host {
             if slot.state == SlotState::Used && slot.doomed && leaf {
                 let mut job = Job::new(Kind::Remove, Step::Stop, now);
                 job.place = Some(place);
+                // A reset meanwhile counts against the port of the device.
+                if !cfg!(feature = "break-remove-names-no-port") {
+                    job.at = self.slots[place].port;
+                }
                 return Some(job);
             }
         }

@@ -9369,7 +9369,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:458: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:461: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -21721,6 +21721,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "screen/shell",
     "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",
     "fb-probe/paint",

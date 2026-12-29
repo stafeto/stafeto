@@ -708,7 +708,12 @@ pub(crate) const USB_BREAKS: [HostBreak; 16] = [
 
 /// The deliberate breaks of the xHCI library (`cargo xtask xhci-breaks`): each is a feature of
 /// `lib/xhci` that makes the driver do one wrong thing to the controller of its model.
-pub(crate) const XHCI_BREAKS: [HostBreak; 30] = [
+pub(crate) const XHCI_BREAKS: [HostBreak; 31] = [
+    (
+        "break-remove-names-no-port",
+        "tests::a_removal_that_hangs_counts_against_its_port",
+        "no port is named",
+    ),
     (
         "break-poll-leaves-events",
         "tests::polled_events_past_a_step_come_at_once",
