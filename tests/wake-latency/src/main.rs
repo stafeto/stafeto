@@ -335,6 +335,8 @@ struct Phase {
     /// microseconds since the phase began and the lateness in microseconds.
     late_n: u64,
     late: [(u64, u64); LATE],
+    /// How often the budget ran out.
+    spent: u64,
 }
 
 /// One phase of `secs` seconds of periodic wake-ups at `level`.
@@ -347,6 +349,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         n: 0,
         missed: 0,
         over: 0,
+        spent: 0,
         min: u64::MAX,
         max: 0,
         sum: 0,
@@ -398,7 +401,6 @@ fn write_record(
     at: usize,
     s: &Spec,
     p: &Phase,
-    spent: u64,
     cpus: usize,
     rounds: (u64, u64),
     talked: u64,
@@ -418,7 +420,7 @@ fn write_record(
     let _ = writeln!(b, "cpus={cpus}");
     let _ = writeln!(b, "n={}", p.n);
     let _ = writeln!(b, "missed={}", p.missed);
-    let _ = writeln!(b, "spent={spent}");
+    let _ = writeln!(b, "spent={}", p.spent);
     let _ = writeln!(b, "min_ns={}", if p.n == 0 { 0 } else { p.min });
     let _ = writeln!(b, "max_ns={}", p.max);
     let _ = writeln!(b, "sum_ns={}", p.sum);
@@ -572,8 +574,8 @@ fn main(_: u64) -> u64 {
             let _ = sys::notify(gate, 1);
         }
         let spent_before = spent();
-        let p = measure(work, s.secs, s.level);
-        let spent = spent() - spent_before;
+        let mut p = measure(work, s.secs, s.level);
+        p.spent = spent() - spent_before;
         RUN.store(false, Ordering::Release);
         TALK.store(false, Ordering::Release);
         let after = rounds();
@@ -585,7 +587,6 @@ fn main(_: u64) -> u64 {
             i,
             s,
             &p,
-            spent,
             cpus,
             (after.0 - before.0, after.1 - before.1),
             talked,
@@ -593,7 +594,7 @@ fn main(_: u64) -> u64 {
         let file = FILES[i];
         lens[i] = (len, file);
         println!(
-            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {} spent {spent}",
+            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {} spent {}",
             s.name,
             s.level,
             p.n,
@@ -605,7 +606,8 @@ fn main(_: u64) -> u64 {
             after.0 - before.0,
             after.1 - before.1,
             talked,
-            CHURN_FAILED.load(Ordering::Relaxed)
+            CHURN_FAILED.load(Ordering::Relaxed),
+            p.spent
         );
         emit(work, i, file, len, (&pace_channel, &pace_timer));
         sleep(&pace_channel, &pace_timer, GAP_NS);
