@@ -87,6 +87,29 @@ fn size(run: &mut qemu::Run) -> Result<(), String> {
     save_and_quit(run)
 }
 
+/// A terminal whose size changes without a pause while `vi` edits: each `yyp` takes memory for the line
+/// it keeps and for its undo, and the change must not wait for the allocator the edit holds
+/// (stafeto#1787). `vi` keeps every line.
+fn storm(run: &mut qemu::Run) -> Result<(), String> {
+    const EDITS: usize = 300;
+    // A small terminal, so that the drawings do not fill the console.
+    run.send("echo line >/data/s.txt; stty cols 60")?;
+    run.expect("# ", DIALOG_STEP)?;
+    run.send("(trap '' TTOU; while [ ! -e /tmp/calm ]; do stty rows 5 </dev/tty; stty rows 6 </dev/tty; done) &")?;
+    run.expect("# ", DIALOG_STEP)?;
+    run.send("vi /data/s.txt")?;
+    run.expect(&status_row(6), DIALOG_STEP)?;
+    for _ in 0..EDITS / 20 {
+        run.type_raw(&b"yyp".repeat(20))?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    save_and_quit(run).map_err(|e| format!("vi beside changes of the size: {e}"))?;
+    run.send("touch /tmp/calm; wait; stty rows 24 cols 80; wc -l /data/s.txt")?;
+    let want = format!("{} /data/s.txt", EDITS + 1);
+    run.expect_line("the lines of the storm", |l| l.trim() == want, DIALOG_STEP)?;
+    run.expect("# ", DIALOG_STEP)
+}
+
 /// Escape, `:wq` and Enter; the prompt of ash comes back.
 fn save_and_quit(run: &mut qemu::Run) -> Result<(), String> {
     run.type_raw(ESC)?;
@@ -164,7 +187,8 @@ pub fn vi_dialog() -> Result<(), String> {
             run.type_raw(CYRILLIC.as_bytes())?;
             save_and_quit(run)?;
             cat(run, &LINES)?;
-            size(run)
+            size(run)?;
+            storm(run)
         })?;
         // The second boot of the same disk: the volume is mounted and the file is there.
         let lines = boot(&kernel, &image, &disk, |run| cat(run, &LINES))?;

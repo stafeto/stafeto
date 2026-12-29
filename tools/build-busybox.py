@@ -407,6 +407,72 @@ def run(*args: str, cwd: Path | None = None) -> None:
         raise SystemExit(f"command failed: {' '.join(args)}")
 
 
+# The handlers of vi only note the signal, and the wait for a key does the work: the handler of a new
+# size took memory, and that of an interrupt jumped out of whatever ran, so one that came inside malloc
+# left vi waiting for its own lock and its text unsaved (stafeto#1787). Outside the wait both stand
+# until the next key is asked for; ppoll lets them in and looks for a key in one step.
+VI_READ = "\tfflush_all();\n\n\t// Wait for input."
+VI_READ_WAIT = """\tfflush_all();
+#if ENABLE_FEATURE_VI_USE_SIGNALS
+\t{
+\t\tsigset_t held, before;
+\t\tsigemptyset(&held);
+\t\tsigaddset(&held, SIGWINCH);
+\t\tsigaddset(&held, SIGINT);
+\t\tsigprocmask(SIG_BLOCK, &held, &before);
+\t\tfor (;;) {
+\t\t\tstruct pollfd key = { .fd = STDIN_FILENO, .events = POLLIN };
+\t\t\tif (vi_interrupted) {
+\t\t\t\tvi_interrupted = 0;
+\t\t\t\tsiglongjmp(restart, SIGINT);
+\t\t\t}
+\t\t\tif (vi_resized) {
+\t\t\t\tvi_resized = 0;
+\t\t\t\tquery_screen_dimensions();
+\t\t\t\tnew_screen(rows, columns);
+\t\t\t\tredraw(TRUE);
+\t\t\t\tfflush_all();
+\t\t\t\t// Sizes that come faster than a drawing leave the keys their turn.
+\t\t\t\tif (poll(&key, 1, 0) > 0)
+\t\t\t\t\tbreak;
+\t\t\t}
+\t\t\tif (readbuffer[0] > 0)
+\t\t\t\tbreak;
+\t\t\tif (ppoll(&key, 1, NULL, &before) >= 0 || errno != EINTR)
+\t\t\t\tbreak;
+\t\t}
+\t\tsigprocmask(SIG_SETMASK, &before, NULL);
+\t}
+#endif
+
+\t// Wait for input."""
+
+
+def patch_vi(path: Path) -> None:
+    replace(path, "static int readit(void) // read (maybe cursor) key from stdin\n",
+            "#if ENABLE_FEATURE_VI_USE_SIGNALS\n"
+            "static volatile sig_atomic_t vi_resized, vi_interrupted;\n"
+            "static void redraw(int full_screen);\n"
+            "#endif\n"
+            "static int readit(void) // read (maybe cursor) key from stdin\n")
+    replace(path, VI_READ, VI_READ_WAIT)
+    # The size is asked for at each drawing too, which may come before the wait has seen the signal.
+    replace(path, "#if ENABLE_FEATURE_VI_USE_SIGNALS\n\t\tfull_screen |= (c - columns) | (r - rows);\n#else\n",
+            "")
+    replace(path, "\t\t\tnew_screen(rows, columns);\n\t\t}\n#endif\n", "\t\t\tnew_screen(rows, columns);\n\t\t}\n")
+    replace(path,
+            "\tint save_errno = errno;\n"
+            "\t// FIXME: do it in main loop!!!\n"
+            "\tsignal(SIGWINCH, winch_handler);\n"
+            "\tquery_screen_dimensions();\n"
+            "\tnew_screen(rows, columns);\t// get memory for virtual screen\n"
+            "\tredraw(TRUE);\t\t// re-draw the screen\n"
+            "\terrno = save_errno;\n",
+            "\tvi_resized = 1;\n")
+    replace(path, "\tsignal(SIGINT, int_handler);\n\tsiglongjmp(restart, sig);\n", "\tvi_interrupted = 1;\n")
+    replace(path, "static void int_handler(int sig)\n", "static void int_handler(int sig UNUSED_PARAM)\n")
+
+
 def replace(path: Path, old: str, new: str) -> None:
     content = path.read_text()
     if content.count(old) != 1:
@@ -676,6 +742,8 @@ def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
         # no resolv.h for the small variant.
         replace(SOURCE / "networking/nslookup.c",
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
+    if "VI" in names:
+        patch_vi(SOURCE / "editors/vi.c")
     if "NTPD" in names:
         patch_ntpd(SOURCE / "networking/ntpd.c", broken)
     run("make", "allnoconfig", cwd=SOURCE)
