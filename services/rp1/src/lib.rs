@@ -83,7 +83,10 @@ pub fn allowed(offset: u32) -> bool {
     matches!(
         offset,
         CLK_ETH_CTRL | CLK_ETH_TSU_CTRL | PIN_32_CTRL | RIO_OUT | RIO_OE | PIN_32_PAD
-    ) || offset == gem::msix::PAGE + gem::msix::CFG_SET as u32
+    ) || irq::INPUTS
+        .iter()
+        .any(|&input| offset == gem::msix::PAGE + gem::msix::cfg_set(input) as u32)
+        || offset == gem::msix::PAGE + gem::msix::cfg_clr(gem::msix::PINS_INPUT) as u32
         || [gem::NETCTL, gem::NETCFG, gem::PHYMNTNC]
             .iter()
             .any(|&r| offset == GEM + r as u32)
@@ -292,6 +295,36 @@ fn shut_usb_window<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) {
     }
 }
 
+/// Sets up the path of the pins' interrupt, ahead of the PHY: a fault of the network leaves the pins
+/// their edges.
+fn pins_path<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) {
+    let input = gem::msix::PINS_INPUT;
+    if cfg!(feature = "read-only") || irq::stands(a, input) {
+        return;
+    }
+    let _ = match irq::setup(a, input) {
+        Ok(()) => writeln!(a.out, "rp1: interrupt of the pins on INTID 160"),
+        Err(why) => writeln!(a.out, "rp1: the pins have no interrupt ({why:?})"),
+    };
+}
+
+/// What STATE tells: whether the RP1 may be reached now, and whether the interrupt of the pins
+/// stands. Only the bridge is read while the PCIe link is down.
+pub fn state<H: Hw>(hw: &mut H) -> u32 {
+    let mut none = Lines::new(|_: &str| {});
+    match arm(hw, &mut none) {
+        Ok(a) if irq::stands(&a, gem::msix::PINS_INPUT) => REACHABLE | PINS_INTERRUPT,
+        Ok(_) => REACHABLE,
+        Err(_) => 0,
+    }
+}
+
+/// The one method of the service: the header alone, answered by the status and a word of the bits
+/// below.
+pub const STATE: u16 = 1;
+pub const REACHABLE: u32 = 1 << 0;
+pub const PINS_INTERRUPT: u32 = 1 << 1;
+
 /// Prints the state of the blocks the writes touch.
 fn show<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) {
     let r = |a: &Armed<'_, H, W>, o: u32| a.read(o);
@@ -434,6 +467,7 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
     };
     // Before anything else: the USB controllers the firmware left running lose their way to RAM.
     shut_usb_window(&mut a);
+    pins_path(&mut a);
     // A restart of this service finds the driver's controller at work: the PHY and the management
     // port are the driver's then, and only the interrupt's path is looked at.
     if in_use(a.hw) && !cfg!(feature = "break-rp1-live") {
@@ -441,9 +475,9 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
             a.out,
             "rp1: the controller is in use, the PHY is left alone"
         );
-        if irq::stands(&a) {
+        if irq::stands(&a, gem::msix::INPUT) {
             let _ = writeln!(a.out, "rp1: the interrupt's path stands");
-        } else if let Err(why) = irq::setup(&mut a) {
+        } else if let Err(why) = irq::setup(&mut a, gem::msix::INPUT) {
             let _ = writeln!(a.out, "rp1: no interrupt ({why:?}), the driver polls");
         }
         let _ = writeln!(a.out, "rp1: {} writes made", a.writes);
@@ -491,7 +525,7 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
             return Outcome::NoPhy(id);
         }
     }
-    match irq::setup(&mut a) {
+    match irq::setup(&mut a, gem::msix::INPUT) {
         Ok(()) => {
             let _ = writeln!(a.out, "rp1: interrupt of input 6 on INTID 166");
         }
@@ -711,6 +745,13 @@ mod tests {
         fn write(&mut self, offset: u32, value: u32) {
             self.writes.push((offset, value));
             self.regs.insert(offset, value);
+            // The aliases of `MSIX_CFG_n` that set and clear bits.
+            for (from, sets) in [(0x10_8808, true), (0x10_8c08, false)] {
+                if let Some(at) = offset.checked_sub(from).filter(|at| *at < 0x100) {
+                    let cfg = self.regs.entry(0x10_8008 + at).or_insert(0);
+                    *cfg = if sets { *cfg | value } else { *cfg & !value };
+                }
+            }
             if offset == GEM + gem::PHYMNTNC as u32 {
                 let reg = (value >> gem::PHYMNTNC_REG_SHIFT & 0x1f) as usize;
                 let enabled = self
@@ -798,6 +839,10 @@ mod tests {
     fn the_writes_are_the_listed_ones_in_order() {
         let mut b = Board::new();
         go(&mut b);
+        // The path of the pins' interrupt comes first.
+        assert_eq!(b.writes[0].0, 0x10_8c08);
+        assert_eq!(b.writes[1].0, 0x10_8808);
+        b.writes.drain(..2);
         let offsets: Vec<u32> = b.writes.iter().map(|w| w.0).collect();
         // clk_eth is off and gets its bit; clk_eth_tsu is on and is left; the pad (input off in
         // the model) gets it; the pin is set to GPIO only when it differs; then the pulse.
@@ -870,15 +915,16 @@ mod tests {
             (Area::Bridge, 0x4034),
             (Area::Bridge, WIN0_LO),
             (Area::Mip, 0x0),
-            (Area::Table, 0),
-            (Area::Table, irq::ENTRY + 16),
+            (Area::Table, irq::entry(1)),
+            (Area::Table, irq::entry(5)),
+            (Area::Table, irq::entry(6) + 16),
             (Area::Config, 4),
             (Area::Config, 0x10),
         ] {
             assert!(!allowed(area, offset), "{area:?} {offset:#x}");
         }
         assert!(allowed(Area::Bridge, irq::WIN2_BAR_LO));
-        assert!(allowed(Area::Table, irq::ENTRY + 12));
+        assert!(allowed(Area::Table, irq::entry(6) + 12));
     }
 
     #[test]
@@ -916,7 +962,7 @@ mod tests {
         assert!(outcome.ready());
         assert_eq!((b.writes.len(), b.areas.len()), (writes, areas), "{text}");
         // A path that no longer stands is set up again, still without the PHY.
-        b.table.insert(irq::ENTRY + 12, 1);
+        b.table.insert(irq::entry(6) + 12, 1);
         let mut text = String::new();
         assert_eq!(run(&mut b, &mut text), Outcome::InUse);
         assert!(b.areas.len() > areas);
@@ -1067,22 +1113,56 @@ mod tests {
         assert_eq!(board.bridge[&0x40c0], 0x10);
         assert_eq!(board.bridge[&0x403c], 0xffff_f01c);
         assert_eq!(board.bridge[&0x4040], 0xff);
-        // Vector 6 alone changes; the other bits stay.
+        // Vectors 0 and 6 alone change; the other bits stay.
         assert_eq!(board.mip[&0x20], 0x41);
-        assert_eq!(board.mip[&0x40], 0xbf);
-        assert_eq!(board.mip[&0x60], 0x40);
+        assert_eq!(board.mip[&0x40], 0xbe);
+        assert_eq!(board.mip[&0x60], 0x41);
         assert_eq!(
             [0x60, 0x64, 0x68, 0x6c].map(|at| board.table[&at]),
             [0xffff_f000, 0xff, 6, 0]
         );
         assert_eq!(board.cfg[&0x50], 0x803c_0011);
         assert_eq!(board.regs[&0x10_8820], 0x9);
+        assert_eq!(
+            [0x0, 0x4, 0x8, 0xc].map(|at| board.table[&at]),
+            [0xffff_f000, 0xff, 0, 0]
+        );
+        assert_eq!(board.regs[&0x10_8008], 0x1, "no acknowledgement");
         assert!(
             board
                 .areas
                 .iter()
                 .all(|w| w.0 != Area::Config || w.1 == 0x50)
         );
+    }
+
+    /// A fault of the PHY ends the run; the pins have their interrupt by then.
+    #[test]
+    fn the_pins_have_their_path_without_the_phy() {
+        let mut board = Board::new();
+        // Bits an earlier owner left.
+        board.regs.insert(0x10_8008, 0xf);
+        board.phy[2] = 0;
+        assert!(!go(&mut board).0.ready());
+        assert_eq!(state(&mut board), REACHABLE | PINS_INTERRUPT);
+        assert_eq!(board.regs[&0x10_8008] & 0xb, 0x1);
+        board.regs.insert(0x10_8008, 0x9);
+        assert_eq!(
+            state(&mut board),
+            REACHABLE,
+            "a vector that waits for an IACK"
+        );
+        let writes = board.writes.len();
+        board.bridge.insert(PCIE_STATUS, 0x10);
+        assert_eq!(state(&mut board), 0);
+        assert_eq!(board.writes.len(), writes);
+    }
+
+    #[test]
+    fn the_bank_of_the_header_is_never_written() {
+        for block in [0xd_0000, 0xe_0000, 0xf_0000] {
+            assert!((0..0x4000).step_by(4).all(|at| !allowed(block + at)));
+        }
     }
 
     #[test]

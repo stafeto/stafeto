@@ -23,7 +23,7 @@ use abi::{Access, Rights, Source};
 use proto_wire::Status;
 use rp1::Hw;
 use rp1::irq::Area;
-use rt::handle::{Channel, Memory, Resource, Timer};
+use rt::handle::{Channel, Memory, Outgoing, Resource, Timer};
 use rt::service::{Answer, Config as ServiceConfig, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, mmio, sys, time};
 
@@ -185,7 +185,7 @@ fn main(_: u64) -> u64 {
 }
 
 /// The service after its run: it beats for init until init stops it. A stop ends it at once
-/// (the default of `Service::stop`): after its run it touches no register, and the driver of the
+/// (the default of `Service::stop`): after its run it writes no register, and the driver of the
 /// controller uses nothing of it. Work for this service after its start would have to end after
 /// the driver's: init stops it before.
 struct Stay {
@@ -225,11 +225,19 @@ impl Stay {
 
 impl Service<0> for Stay {
     const VERSION: u16 = 1;
-    const METHODS: &'static [u16] = &[];
+    const METHODS: &'static [u16] = &[rp1::STATE];
     type Data = ();
 
-    fn request(&mut self, _: &mut Session<(), 0>, _: &mut Request<'_>) -> Answer {
-        Answer::Status(Status::UnknownMethod)
+    fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+        if r.body().finish().is_err() || !r.handles.is_empty() {
+            return Answer::Status(Status::BadSize);
+        }
+        let state = rp1::state(&mut Board);
+        let mut reply = r.reply();
+        match reply.u32(Status::Ok.code()).and_then(|()| reply.u32(state)) {
+            Ok(()) => Answer::Reply(Outgoing::new()),
+            Err(status) => Answer::Status(status),
+        }
     }
 
     fn notification(&mut self, n: Notice) {
