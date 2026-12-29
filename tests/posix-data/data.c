@@ -4093,6 +4093,13 @@ static int take_fifo(int priority) {
     return pthread_setschedparam(pthread_self(), SCHED_FIFO, &level);
 }
 
+/* The pages charged to the program now (src/main.rs), for the harness, which knows its quota
+ * (stafeto#1791). */
+extern unsigned long posix_data_pages(void);
+static void memory_line(void) {
+    printf("posix-data: memory: %lu pages\n", posix_data_pages());
+}
+
 /* A thread with a small stack. A thread that goes to a policy of real time takes the frames of
  * its whole stack first, and the quota of the program does not hold those of the main stack. */
 static int small_thread(pthread_t *t, void *(*body)(void *), void *arg) {
@@ -4208,6 +4215,7 @@ static void *stuck_lend_body(void *unused) {
     stuck_stop = 1;
     void *bad = NULL;
     LEND_CHECK(pthread_join(reader, &bad) == 0 && bad == NULL && stuck_reads > 0);
+    memory_line();
     printf("posix-data: %s passed, %d reads\n", crash_role ? "crash-lend" : "stuck-lend", stuck_reads);
     return NULL;
 }

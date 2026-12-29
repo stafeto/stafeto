@@ -25,3 +25,5 @@ break-posix-cache-exec = ["posix-crt/break-posix-cache-exec"]
 # the first check of the probe is that the process service says ABSENT and the layer client does
 # not wait.
 posix-crt = { path = "../../lib/posix-crt", features = ["data", "layer", "trace"] }
+posix-abi = { path = "../../lib/posix-abi" }
+rt = { path = "../../lib/rt" }
