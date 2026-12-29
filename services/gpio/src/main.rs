@@ -419,11 +419,15 @@ impl Server {
             },
             _ => return Answer::Status(code(INVALID)),
         };
+        let idle = !self.pins.bank().watched();
         let watched = self.pins.watch(&mut self.device, at, rises, falls);
         if watched.is_ok() {
             self.wakers[at] = waker;
-            self.look_at = now_ns() + LOOK_NS;
-            self.suspect = false;
+            if idle {
+                // The look goes on for the holders there are: a WATCH does not put it off.
+                self.look_at = now_ns() + LOOK_NS;
+                self.suspect = false;
+            }
         }
         levels(r, watched)
     }

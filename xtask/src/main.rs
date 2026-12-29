@@ -21732,6 +21732,12 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "init/break-band-no-budget",
+    "init/break-gpio-stop-blind",
+    "gpio/break-gpio-foreign-pin",
+    "gpio/break-gpio-output-kept",
+    "screen/break-screen-winsize",
+    "tty/break-tty-master-any",
     "screen/shell",
     "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",

@@ -78,9 +78,10 @@ int stafeto_gpio_exchange(int set, uint32_t pins, uint32_t levels, uint32_t *aft
 int stafeto_gpio_watch(int set, uint32_t rises, uint32_t falls, uint32_t *levels);
 /* Waits for an event, `timeout_ns` nanoseconds at most, or without a limit for
  * UINT64_MAX: ETIMEDOUT, EINTR when a signal was handled, EBUSY while another
- * thread waits on the set. It may return with no event left to read, and it
- * does so when the service ended: the next call gives EIO. A signal handler
- * has to return: one that leaves the wait by siglongjmp leaves the set busy. */
+ * thread waits on the set, sets its watch or closes it. It may return with no
+ * event left to read, and it does so when the service ended: the next call
+ * gives EIO. A signal handler has to return: one that leaves the wait by
+ * siglongjmp leaves the set busy. */
 int stafeto_gpio_wait(int set, uint64_t timeout_ns);
 /* Takes the events, at most STAFETO_GPIO_EVENTS of them, and gives their
  * number. `*lost`, unless it is null, is 1 when older events went. */

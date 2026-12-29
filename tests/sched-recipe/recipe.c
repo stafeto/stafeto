@@ -417,8 +417,10 @@ static int ceiling_child(void) {
     printf("recipe: ceiling: a SCHED_FIFO 32 thread waited %lld us at most for a lock of the layer, %d waits over the limit, longest stop of a spin %lld us\n",
            ceiling_longest / 1000, ceiling_over, ceiling_stall / 1000);
     /* On one CPU the clock is QEMU's own and no wait may pass the limit. On more it is the host's, which
-     * may stop the CPU of the holder once; a holder below the busy thread waits at each of its spins. */
-    return ceiling_over <= (sysconf(_SC_NPROCESSORS_ONLN) > 1 ? 1 : 0) ? 0 : 1;
+     * may stop the CPU of the three threads: one long wait is let pass when the busy thread stood still
+     * for half of it at least. A holder below the busy thread waits while that one runs. */
+    int stopped = sysconf(_SC_NPROCESSORS_ONLN) > 1 && ceiling_over == 1 && ceiling_stall >= ceiling_longest / 2;
+    return ceiling_over == 0 || stopped ? 0 : 1;
 }
 
 /* Runs the row ceiling; whether it passed. */
