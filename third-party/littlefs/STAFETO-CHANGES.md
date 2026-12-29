@@ -236,6 +236,12 @@ block, and 258 programs) and 131 reads with the change (0.51 for each block, the
 - With `LFS_PRED_CHECK` defined (the dev profile of the host tests, and the feature `pred-check` of `lib/datafs`) and `lfs->pred.check` set, the map is compared with a walk of the list after every commit and a difference fails the commit with `LFS_ERR_CORRUPT`; a lookup also compares its answer with the walk's. The check adds reads, so it is off by default in the tests that count reads (`DATAFS_PRED_CHECK=1` turns it on for all of them). The macros `LFS_PRED_BREAK_RESET`, `LFS_PRED_BREAK_INSERT`, `LFS_PRED_BREAK_ERROR` and `LFS_PRED_BREAK_TAIL` are the deliberate breaks of the map (a removal keeps the key of the pair it took out; a new pair is not put in the map; a failed commit does not invalidate; a lookup does not check the tail), which `cargo xtask datafs-breaks` shows the host tests catch. The state `lfs->pred.builds` counts the walks that built the map again after an invalid state.
 - The data service gives the map 48 KiB (4,096 cells), `PRED_CELLS` in `lib/datafs/csrc/glue.c`, and the memory of the service grows by that much (`STORAGE_BYTES`, `DATAFS_STATICS_PAGES` in `services/init/src/table/aws.rs`). Measured on the host (`scale_pred` in `lib/datafs/src/tests_pred.rs`, `DATAFS_PRED_MAP=0` for the walk of the release) at 2,048 pairs: `rmdir` 6,033 reads against 26, a rename over a directory 6,063 against 62, the dearest of 400 unlinks 2,720 against 48; `rm -rf` of 1,010 directories 2,967,201 against 2,369.
 
+## An open file follows its name
+
+`lfs_rename` moves the entry of a file with two tags in one commit, or in two commits for two directories, and the one that deletes the old entry sets the pair of every open handle of it to null: no later sync of the handle commits anything. A caller that wants the handle at the new name has to sync, close and open again, and a file that is being grown has a size that must not be committed (stafeto#1702).
+
+- `lfs_file_attach(lfs, file, path)` in `lfs.h` and `lfs.c` looks the entry at `path` up and gives its pair and its id to the open handle. It writes nothing, and the list, the buffer and the flags of the handle stay as they are. After an error the handle has no entry. It relies on the handle standing in `lfs->mlist` (every later commit then moves its pair and its id) and on `lfs_file_sync_` naming the entry by `m` and `id` alone.
+
 ## A change to the flush of a file: the copy of the tail in steps
 
 `lfs_file_flush` of the release, run by the first seek, read, sync or close after a write in the middle of a file, copies everything the file has past the last byte written from the old list of blocks to the new one in one call. The cost is the size of the tail (about a second per MiB on QEMU, bounded only by `LFS_FILE_MAX`), and the data service runs it inside the job of whoever came next, which stalls the jobs of other files too (issue #626).
@@ -288,8 +294,8 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 0cb4ff1daf5fdc1359c6a6ee3116092f08fc100c9d58b1b77ab17bfd801f856d  LICENSE.md
 6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0  SPEC.md
 2a8b3459d74b9fa8bdd947738522c46331739405b1fc3d70f057f636a1dea768  DESIGN.md
-2ff515d8ce69c7faf05a732a341db351f6571480994b69496e9ae752cb446b4c  lfs.c (with the change)
-bd327b4f1133365bee426076d7618dd58075c8417f96f7e6e600b17d3f2cd480  lfs.h (with the change)
+07ebbbce970ae0548d558df5b1421ac84f365465f78441c808ee0531261b03a4  lfs.c (with the change)
+b729b9556f326ee7d78a8aab4a35a8d9adcaa3321e5e4a0fa61c55f9f8287270  lfs.h (with the change)
 ```
 
 `tools/check-littlefs.py` (run by `cargo xtask ci` as "littlefs sources") fails when a file of the

@@ -1133,6 +1133,16 @@ int datafs_discard(struct datafs *d, void *ctx, int slot)
     return datafs_close(d, ctx, slot);
 }
 
+// The open file takes the entry at `path`, where a rename put it (see lfs_file_attach).
+int datafs_attach(struct datafs *d, void *ctx, int slot, const char *path)
+{
+    d->ctx = ctx;
+    if (!file_ok(d, slot)) {
+        return LFS_ERR_BADF;
+    }
+    return lfs_file_attach(&d->lfs, &d->file[slot], path);
+}
+
 int datafs_flush_step(struct datafs *d, void *ctx, int slot, uint32_t blocks)
 {
     d->ctx = ctx;

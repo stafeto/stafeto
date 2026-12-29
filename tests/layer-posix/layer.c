@@ -1758,6 +1758,14 @@ static int small_call(const char *path) {
     return unlink(path) != 0 || bad ? -1 : 0;
 }
 
+/* The rounds in which the name of the growing file changes (stafeto#1702): it is renamed, a program opens
+ * it with O_TRUNC, which waits for the growth and is killed, and it is unlinked. Every change of a name
+ * and every open of the layered root goes through one thread each, and none may wait with them. */
+#define ROUND_RENAME 2
+#define ROUND_TRUNCATE 4
+#define ROUND_KILL 16
+#define ROUND_UNLINK 18
+
 static int growth_beside_other_programs(void) {
     struct rlimit unlimited = {RLIM_INFINITY, RLIM_INFINITY};
     LP_CHECK(setrlimit(RLIMIT_FSIZE, &unlimited) == 0);
@@ -1782,11 +1790,13 @@ static int growth_beside_other_programs(void) {
     if (pid == 0) _exit(grower());
     long data = 0, root = 0, stats = 0, rounds = 0;
     long began = now_ms();
-    int status = 0;
+    int status = 0, changes = 0;
+    const char *name = "/grow/big";
+    pid_t cutter = -1;
     for (;;) {
         struct stat st;
         long asked = now_ms();
-        if (stat("/grow/big", &st) == 0) {
+        if (stat(name, &st) == 0) {
             LP_CHECK(st.st_size == 0 || st.st_size == (off_t)GROWTH_BYTES);
         }
         long at = now_ms();
@@ -1794,6 +1804,25 @@ static int growth_beside_other_programs(void) {
         LP_CHECK(small_call("/data/grow/beside") == 0);
         long between = now_ms();
         LP_CHECK(small_call("/etc/growth-beside") == 0);
+        if (rounds == ROUND_RENAME) {
+            LP_CHECK(rename("/grow/big", "/etc/grown") == 0);
+            LP_CHECK(stat("/grow/big", &st) == -1 && errno == ENOENT);
+            name = "/etc/grown";
+            changes++;
+        } else if (rounds == ROUND_TRUNCATE) {
+            cutter = fork();
+            LP_CHECK(cutter >= 0);
+            if (cutter == 0) _exit(open(name, O_WRONLY | O_TRUNC) >= 0 ? 0 : 1);
+        } else if (rounds == ROUND_KILL) {
+            int end;
+            LP_CHECK(kill(cutter, SIGKILL) == 0 && waitpid(cutter, &end, 0) == cutter);
+            LP_CHECK(WIFSIGNALED(end));
+            changes++;
+        } else if (rounds == ROUND_UNLINK) {
+            LP_CHECK(unlink(name) == 0);
+            LP_CHECK(stat(name, &st) == -1 && errno == ENOENT);
+            changes++;
+        }
         long after = now_ms();
         if (between - at > data) data = between - at;
         if (after - between > root) root = after - between;
@@ -1807,11 +1836,13 @@ static int growth_beside_other_programs(void) {
     long took = now_ms() - began;
     printf("layer-posix: growth: %ld rounds in %ld ms, longest call on /data %ld ms, on the layered root %ld ms\n",
            rounds, took, data, root);
-    LP_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    LP_CHECK(rounds > 1);
     printf("layer-posix: growth: longest stat of the growing file %ld ms\n", stats);
+    LP_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    printf("layer-posix: growth: %d of 3 changes of its name while it grew\n", changes);
+    LP_CHECK(rounds > 1);
     LP_CHECK(data * GROWTH_WAIT_PART < took && root * GROWTH_WAIT_PART < took &&
              stats * GROWTH_WAIT_PART < took);
+    LP_CHECK(changes == 3);
     return 0;
 }
 

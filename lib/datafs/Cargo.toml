@@ -88,6 +88,13 @@ break-grow-walk-syncs = []
 # `break-datafs-broken-open`: an open takes the node of a file that was closed with no commit.
 break-grow-kept = []
 break-grow-discard-silent = []
+# An unlink or a rename of a growing file (stafeto#1702) waits for its growth (`break-grow-move-held`),
+# commits the size it has by then (`break-grow-move-syncs`), or leaves a handle with no entry in use
+# (`break-grow-attach-kept`); an open with truncation for a program waits (`break-grow-trunc-held`).
+break-grow-move-held = []
+break-grow-move-syncs = []
+break-grow-attach-kept = []
+break-grow-trunc-held = []
 break-datafs-broken-open = []
 # `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
 break-datafs-walk-file-whole = []

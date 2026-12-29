@@ -3812,6 +3812,25 @@ static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
 }
 #endif
 
+// stafeto: a rename moves the entry of an open file, and the commit that takes
+// the old entry away leaves the handle with no entry (its pair is null, so no
+// sync commits it). This gives it the entry at path, with nothing written and
+// what the handle holds uncommitted left as it is.
+static int lfs_file_attach_(lfs_t *lfs, lfs_file_t *file, const char *path) {
+    lfs_mdir_t dir;
+    lfs_stag_t tag = lfs_dir_find(lfs, &dir, &path, NULL);
+    if (tag < 0) {
+        return tag;
+    }
+    if (lfs_tag_type3(tag) != LFS_TYPE_REG) {
+        return LFS_ERR_ISDIR;
+    }
+
+    file->m = dir;
+    file->id = lfs_tag_id(tag);
+    return 0;
+}
+
 static int lfs_file_close_(lfs_t *lfs, lfs_file_t *file) {
     int err = 0;
 #ifndef LFS_READONLY
@@ -7658,6 +7677,22 @@ lfs_ssize_t lfs_file_tail(lfs_t *lfs, lfs_file_t *file) {
     LFS_TRACE("lfs_file_tail -> %"PRId32, res);
     LFS_UNLOCK(lfs->cfg);
     return res;
+}
+
+int lfs_file_attach(lfs_t *lfs, lfs_file_t *file, const char *path) {
+    int err = LFS_LOCK(lfs->cfg);
+    if (err) {
+        return err;
+    }
+    LFS_TRACE("lfs_file_attach(%p, %p, \"%s\")",
+            (void*)lfs, (void*)file, path);
+    LFS_ASSERT(lfs_mlist_isopen(lfs->mlist, (struct lfs_mlist*)file));
+
+    err = lfs_file_attach_(lfs, file, path);
+
+    LFS_TRACE("lfs_file_attach -> %d", err);
+    LFS_UNLOCK(lfs->cfg);
+    return err;
 }
 
 int lfs_file_flush_step(lfs_t *lfs, lfs_file_t *file, lfs_size_t blocks) {

@@ -1161,7 +1161,8 @@ impl Server {
     /// The open file `ni` is synced (what the descriptions wrote reaches the volume; a failure
     /// here leaves the node as it was), closed, moved by the volume to `to` and opened again there.
     /// When the move happened the call is Ok and the node has its new path, whether or not it could
-    /// be opened again: if it could not, it is broken and answers IO. With `home`, the file carries
+    /// be opened again: if it could not, it is broken and answers IO. A file that grows is neither synced nor
+    /// closed: its handle follows the name, and the volume keeps the old size under it. With `home`, the file carries
     /// a mark (the `token` and the home name) from before the move, for the recovery at the next
     /// mount (`recover_orphans`).
     fn move_node<D: Device>(
@@ -1174,6 +1175,33 @@ impl Server {
         let node = self.nodes[ni];
         if node.broken {
             return Err(p::code(p::IO));
+        }
+        // A file that grows keeps its handle: a sync, or a close, would commit the size it has by now.
+        if node.grow.is_some() && !cfg!(feature = "break-grow-move-syncs") {
+            if !cfg!(feature = "break-generation-move") {
+                self.invalidate(ni);
+            }
+            let moved = Self::rename_marked(fs, node.path.get(), to, home);
+            if moved.is_ok() {
+                let n = &mut self.nodes[ni];
+                n.path.set(to);
+                n.orphan = hidden(to);
+            }
+            // The entry left the handle with the first commit of the move, also when a later one
+            // failed: it is looked up again under the name the file has now.
+            #[cfg(test)]
+            let lost = self.fail_reopen;
+            #[cfg(not(test))]
+            let lost = false;
+            if (lost
+                || fs
+                    .attach(File(node.slot), self.nodes[ni].path.get())
+                    .is_err())
+                && !cfg!(feature = "break-grow-attach-kept")
+            {
+                self.grow_lose(fs, ni);
+            }
+            return volume(moved);
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
         let done = fs.sync(File(node.slot));
@@ -1188,16 +1216,7 @@ impl Server {
         }
         self.nodes[ni].broken = true;
         volume(fs.close(File(node.slot)))?;
-        let moved = match home {
-            Some((token, home)) => {
-                let mut mark = [0u8; 8 + MAX_PATH];
-                mark[..8].copy_from_slice(&token.to_le_bytes());
-                mark[8..8 + home.len()].copy_from_slice(home);
-                fs.setattr(node.path.get(), ATTR_HOME, &mark[..8 + home.len()])
-                    .and_then(|()| fs.rename(node.path.get(), to))
-            }
-            None => fs.rename(node.path.get(), to),
-        };
+        let moved = Self::rename_marked(fs, node.path.get(), to, home);
         let n = &mut self.nodes[ni];
         if moved.is_ok() {
             n.path.set(to);
@@ -1222,6 +1241,22 @@ impl Server {
             Err(_) => {}
         }
         volume(moved)
+    }
+
+    /// Renames the file at `from` to `to`, with the mark of its home (`move_node`) set before it.
+    fn rename_marked<D: Device>(
+        fs: &mut Fs<'_, D>,
+        from: &[u8],
+        to: &[u8],
+        home: Option<(u64, &[u8])>,
+    ) -> Result<(), Error> {
+        if let Some((token, home)) = home {
+            let mut mark = [0u8; 8 + MAX_PATH];
+            mark[..8].copy_from_slice(&token.to_le_bytes());
+            mark[8..8 + home.len()].copy_from_slice(home);
+            fs.setattr(from, ATTR_HOME, &mark[..8 + home.len()])?;
+        }
+        fs.rename(from, to)
     }
 
     /// A token for a new orphan: the epoch of the instance and a count, which no earlier instance

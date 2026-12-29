@@ -10,9 +10,13 @@
 //! `GROW_SLICE` bytes of zeros and puts it at the end of the queue, and the jobs that came meanwhile
 //! run between. When the gap is left to at most nothing, the job runs as any other.
 //!
-//! While a file grows, every other job on it waits (a read, a write, a sync, the last close, an
-//! unlink, a rename), and a STAT or FSTAT answers the old size, so no program sees a size in
-//! between, and nothing commits one: after a kill of the service or a cut of the power the file has
+//! While a file grows, every other job on it waits (a read, a write, a sync, the last close), and a
+//! STAT or FSTAT answers the old size, so no program sees a size in between. An unlink and a rename of
+//! the file, or over it, run between two steps (stafeto#1702): the layer service makes every change of a
+//! name one at a time, and one that waited would hold all of them. The handle of the file follows its name
+//! (`move_node`). An open with truncation that the layer service makes for a program is told to come
+//! again, since the thread that sends it serves every program (`grow_refuses`). Nothing commits a size in
+//! between: after a kill of the service or a cut of the power the file has
 //! its old size. A growth that cannot go
 //! on (no room left, the device failed, the session went, the service stops) cuts the file back to
 //! its old size, and so does an error of the request that runs after the last step (`grow_end`).
@@ -66,6 +70,9 @@ impl Server {
         job: usize,
         stopping: bool,
     ) -> Growth {
+        if self.grow_refuses(owner, request, job) {
+            return Growth::Refused(p::code(p::WALKING));
+        }
         if cfg!(feature = "break-grow-whole") {
             return Growth::Run;
         }
@@ -186,17 +193,49 @@ impl Server {
         self.nodes[ni].at = None;
         self.mark_unsynced(fs, ni);
         if fs.truncate(File(self.nodes[ni].slot), grow.from).is_err() {
-            // The old size cannot be had back: the file is closed with no commit, and the node
-            // answers IO.
-            let _ = fs.discard(File(self.nodes[ni].slot));
-            self.nodes[ni].broken = true;
-            // It has no handle that could hold a tail, for which a walk would wait.
-            self.tail_done(ni);
-            // What its windows show of the writes since the last sync is gone with them.
-            self.invalidate(ni);
-            // The writes before the growth go with the file's uncommitted state.
-            self.nodes[ni].discarded = grow.dirty && !cfg!(feature = "break-grow-discard-silent");
+            // The old size cannot be had back.
+            self.give_up(fs, ni, grow);
         }
+    }
+
+    /// The growing file `ni` lost its entry (`move_node`).
+    pub(super) fn grow_lose<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
+        if let Some(grow) = self.nodes[ni].grow.take() {
+            self.give_up(fs, ni, grow);
+        }
+    }
+
+    /// The file is closed with no commit, and the node answers IO.
+    fn give_up<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize, grow: Grow) {
+        self.nodes[ni].at = None;
+        let _ = fs.discard(File(self.nodes[ni].slot));
+        self.nodes[ni].broken = true;
+        // It has no handle that could hold a tail, for which a walk would wait.
+        self.tail_done(ni);
+        // What its windows show of the writes since the last sync is gone with them.
+        self.invalidate(ni);
+        // The writes before the growth go with the file's uncommitted state.
+        self.nodes[ni].discarded = grow.dirty && !cfg!(feature = "break-grow-discard-silent");
+    }
+
+    /// Whether `request` is an open with truncation, made for a program by the layer service, of a file
+    /// that another job grows. It is told WALKING, which the program's layer answers by asking again after
+    /// a pause; no walk is owed for it.
+    pub(super) fn grow_refuses(&self, owner: u64, request: &[u8], job: usize) -> bool {
+        if cfg!(feature = "break-grow-trunc-held") {
+            return false;
+        }
+        let mut r = Reader::new(request);
+        let open = Header::read(&mut r)
+            .is_ok_and(|h| h.version == p::VERSION && h.method == Method::Open.number());
+        const OF_A_PROGRAM: u32 = p::TRUNCATE | p::FOR_PROGRAM;
+        if !open || !p::read_open(r).is_ok_and(|(f, _, _)| f & OF_A_PROGRAM == OF_A_PROGRAM) {
+            return false;
+        }
+        self.flush_of(owner, request)
+            .into_iter()
+            .flatten()
+            .any(|(ni, _)| self.nodes[ni].grow.is_some_and(|g| g.job != job))
     }
 
     /// The request of `job` was answered with `reply`: after an error the growth made for it is

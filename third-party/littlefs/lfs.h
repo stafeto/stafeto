@@ -857,6 +857,12 @@ lfs_ssize_t lfs_file_tail(lfs_t *lfs, lfs_file_t *file);
 // error. Any other call on the file finishes a flush that is half done.
 int lfs_file_flush_step(lfs_t *lfs, lfs_file_t *file, lfs_size_t blocks);
 
+// stafeto: gives an open file the entry at path, after lfs_rename moved the
+// entry it was opened at. Nothing is written, and what was written to the file
+// since its last sync stays uncommitted. A negative error code on failure: the
+// file then has no entry, and only a close is left.
+int lfs_file_attach(lfs_t *lfs, lfs_file_t *file, const char *path);
+
 // Read data from file
 //
 // Takes a buffer and size indicating where to store the read data.

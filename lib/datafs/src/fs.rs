@@ -91,6 +91,7 @@ unsafe extern "C" {
     ) -> i64;
     fn datafs_tail(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_flush_step(d: *mut c_void, ctx: *mut c_void, slot: c_int, blocks: u32) -> c_int;
+    fn datafs_attach(d: *mut c_void, ctx: *mut c_void, slot: c_int, path: *const c_char) -> c_int;
     fn datafs_truncate(d: *mut c_void, ctx: *mut c_void, slot: c_int, size: u32) -> c_int;
     fn datafs_size(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_mkdir(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
@@ -1481,6 +1482,19 @@ impl<'a, D: Device> Fs<'a, D> {
             self.walk_entries_moved();
         }
         self.after_change(check(r).map(drop))
+    }
+
+    /// The open file takes the entry at `path`, where `rename` moved the one it was opened at: nothing
+    /// is written, and what the file holds since its last sync stays uncommitted. After an error it has
+    /// no entry, and `discard` is all that is left for it.
+    pub fn attach(&mut self, file: File, path: &[u8]) -> Res<()> {
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        // SAFETY: as above.
+        let r =
+            self.call(|d, ctx| unsafe { datafs_attach(d, ctx, c_int::from(file.0), path.ptr()) });
+        self.unhint();
+        check(r).map(drop)
     }
 
     pub fn stat(&mut self, path: &[u8]) -> Res<Info> {
