@@ -10,8 +10,9 @@
 //!
 //! The phases (`PHASES`) run at two levels. Level 30 is the highest level of a program the
 //! tables of init allow and stands below every service (`lib/levels`: the console's driver at
-//! 60, the network service at 48 and 58, the disk and file services at 33 to 39); level 61 is
-//! the highest ceiling a record of init may have, above all of them, the place of SCHED_FIFO 80
+//! 56, the network service at 48 and 58, the disk and file services at 33 to 39); level 61 is
+//! the highest ceiling a record of init may have (the band of the real-time programs), under a budget of 100 us
+//! of each ms, whose overruns each phase tells (`spent`), above all of them, the place of SCHED_FIFO 80
 //! on Linux, which only a few kernel threads outrank. `boot` starts as soon as init starts the program, while the
 //! services still come up (the idle phase of the first sessions); `idle` follows the boot by a
 //! minute; `console` runs a talker thread at level 5 that writes a line to the console every
@@ -527,13 +528,11 @@ fn main(_: u64) -> u64 {
     // under a budget alone; without one the kernel holds it at 30.
     let budget = rt::budget::take(&mut start, "wake");
     let me: &Handle<Thread> = &start.thread;
-    if !matches!(
-        rt::budget::bind("wake", "the measuring thread", budget, me),
-        Ok(Some(_))
-    ) {
+    let Ok(Some(budget)) = rt::budget::bind("wake", "the measuring thread", budget, me) else {
         println!("wake: the measuring thread has no budget");
         return 2;
-    }
+    };
+    let spent = || sys::budget_info(&budget).map_or(0, |info| info.overruns);
     let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
     let (least, mean, most) = cpu_mhz();
     println!("wake cpu-mhz least {least} mean {mean} greatest {most} (dependent addition chain)");
@@ -570,7 +569,9 @@ fn main(_: u64) -> u64 {
         {
             let _ = sys::notify(gate, 1);
         }
+        let spent_before = spent();
         let p = measure(work, s.secs, s.level);
+        let spent = spent() - spent_before;
         RUN.store(false, Ordering::Release);
         TALK.store(false, Ordering::Release);
         let after = rounds();
@@ -589,7 +590,7 @@ fn main(_: u64) -> u64 {
         let file = FILES[i];
         lens[i] = (len, file);
         println!(
-            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {}",
+            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {} spent {spent}",
             s.name,
             s.level,
             p.n,

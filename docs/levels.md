@@ -10,11 +10,13 @@ This page records the levels as the code writes them. The first change of the ne
 
 Levels 59 to 61 are for programs and services that need a bounded wake-up beside the work of the services. The highest thread of a service, the switch of the network service, stands at 58. Above the band are init (63), the kernel's interrupt entry and the expiry of its timers; level 62 stays free. A ceiling in the band is allowed to a record of init's tables under these rules, which `init::table::check` holds it to (`BandRule`):
 
+- Its base priority is in the band too: the event that gives a budget back stands at the base level.
 - It has a budget, and `free` from 1 to 31. The kernel holds a thread with no budget at `free`, so a thread of the record cannot take a CPU from the services.
-- `low` is at most 31 for a program and 32 for a service: a thread that spent its budget leaves the band.
+- `low` is at most 31 for a program and 32 for a service: a thread that spent its budget leaves the band. A service that holds a request keeps the level of its client until the reply.
 - `calls_at` is from 1 to 31. The kernel lends a service the level of its caller up to the service's ceiling, so a call from the band to a service below it waits for every level between the two. The program lowers itself to `calls_at` first.
-- One service may be called from the band, named in `band_calls`. Its thread stands in the band at the caller's level or above, with the same CPUs and its budget on the same CPU.
-- Its budget is on a CPU without the switch of the network service, which has a deadline of 1 ms there. The image of the wake-up latency measurement is the one exception.
+- One service may be called from the band by a program, named in `band_calls`. Its base is in the band at the caller's ceiling or above, on the same CPU. A service of the band calls none from there.
+- Its one CPU is that of its budget. A thread of a service that hangs in the band then holds down the thread that sends the heartbeats, and init ends the service.
+- That CPU is another one than the switch of the network service has (0), whose deadline is 1 ms. The image of the wake-up latency measurement is the one exception to this rule and the one before.
 - It is no POSIX program. `pthread_setschedparam` ends at the ceiling 31.
 
 Init starts such a record only when the CPU of its budget is up, and says so when it is not. The table has one thread in the band, that of the wake-up latency measurement. `cargo xtask rta` counts its budget above the switch on CPU 0 in that image. No bound for a program of the band is claimed: that needs the longest masked time and the longest holds of a lock measured on the processor in question.
