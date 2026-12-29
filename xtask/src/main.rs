@@ -86,6 +86,7 @@ mod console_lines;
 mod core_dump;
 mod cpus_dialog;
 mod crate_breaks;
+mod ctl_loop;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
@@ -4364,6 +4365,8 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
+  ctl-loop [break | smp] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
+            a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
   usb-breaks  the deliberate breaks of lib/usb fail its host tests
@@ -4516,6 +4519,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
+        Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
@@ -21708,6 +21712,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pc-capture",
     "obj-watch",
     "wake-latency",
+    "ctl-loop",
     "rp1-probe",
     "fb-probe",
     "screen",

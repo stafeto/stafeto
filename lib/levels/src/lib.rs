@@ -752,6 +752,17 @@ pub const WAKE_LATENCY: Row = row(
     How::Fixed,
     "services/init/src/table/aws.rs",
 );
+/// The control loop of the Raspberry Pi 5 (tests/ctl-loop): a step of 1 ms that calls `gpio-band`. Once
+/// its budget is spent it stands under the pin service's main thread, so the heartbeat goes on.
+pub const CTL_LOOP: Row = row(
+    "ctl-loop",
+    BAND_LOW,
+    BAND_LOW,
+    0,
+    budget(3, 100, T1, 30),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
 /// A POSIX program.
 pub const POSIX_PROGRAM: Row = row(
     "posix-program",
@@ -818,6 +829,7 @@ pub const TABLE: &[Row] = &[
     DESK,
     GPIO,
     GPIO_BAND,
+    CTL_LOOP,
     WAKE_LATENCY,
     POSIX_PROGRAM,
 ];

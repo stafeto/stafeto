@@ -270,11 +270,65 @@ pub const GPIO: Record = Record {
         deadline_ms: 40_000,
     }],
     args: &[],
-    budgets: &[crate::table::Budget::of("band", levels::GPIO_BAND.budget())],
+    budgets: &[on_band_cpu(levels::GPIO_BAND.budget())],
     free: levels::GPIO.level,
     calls_at: levels::GPIO.level,
-    cpus: 1 << levels::GPIO_BAND.budget().cpu,
+    cpus: 1 << BAND_CPU,
     ..super::aws::CONSOLE
+};
+
+/// The CPU of the band's records: 3, but for the probe on a machine of one CPU.
+#[cfg(feature = "pi5-gpio")]
+const BAND_CPU: u8 = if cfg!(feature = "pi5-ctl-one") {
+    0
+} else {
+    levels::GPIO_BAND.budget().cpu
+};
+
+#[cfg(feature = "pi5-gpio")]
+const fn on_band_cpu(budget: levels::Budget) -> super::Budget {
+    // An instruction takes 16 ns on that machine, some ten times what it takes on the board.
+    let share = if cfg!(feature = "pi5-ctl-one") { 2 } else { 1 };
+    super::Budget {
+        cpu: BAND_CPU,
+        c_ns: share * budget.c_ns,
+        ..super::Budget::of("band", budget)
+    }
+}
+
+/// The control loop of 1 ms (tests/ctl-loop, stafeto#1778): a client of the pin service that calls its
+/// thread in the band from there. It opens its pins and prints at 30.
+#[cfg(feature = "pi5-ctl")]
+pub const CTL_LOOP: Record = Record {
+    name: "ctl-loop",
+    program: "ctl-loop",
+    connects: &[super::PIN_SERVICE],
+    quota: 96 * crate::PAGE,
+    handle_limit: 24,
+    cpus: 1 << BAND_CPU,
+    log: false,
+    priority: levels::CTL_LOOP.level,
+    ceiling: levels::CTL_LOOP.ceiling,
+    free: levels::CTL_LOOP.budget().low,
+    calls_at: levels::CTL_LOOP.budget().low,
+    band_calls: Some(super::PIN_SERVICE),
+    budgets: &[on_band_cpu(levels::CTL_LOOP.budget())],
+    ..super::pc_probe::PROBE
+};
+
+/// The load of the probe on one CPU: a thread at the level of the process service that runs 3 ms of each
+/// 10 ms. A loop outside the band is late behind it.
+#[cfg(feature = "pi5-ctl-one")]
+const RIVAL: Record = Record {
+    name: "ctl-rival",
+    program: "ctl-loop",
+    args: b"rival",
+    quota: 96 * crate::PAGE,
+    cpus: 1,
+    log: false,
+    priority: levels::POSIX.level,
+    ceiling: levels::POSIX.level,
+    ..super::pc_probe::PROBE
 };
 
 /// The shell image of the board with the pin service; on the board `rp1` stands beside it.
@@ -282,7 +336,8 @@ pub const GPIO: Record = Record {
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     const RP1: usize = cfg!(not(feature = "pi5-qemu")) as usize;
-    let mut out = [BASE_TABLE[0]; N + 1 + RP1];
+    const LOOP: usize = cfg!(feature = "pi5-ctl") as usize + cfg!(feature = "pi5-ctl-one") as usize;
+    let mut out = [BASE_TABLE[0]; N + 1 + RP1 + LOOP];
     let mut at = 0;
     while at < N {
         out[at] = BASE_TABLE[at];
@@ -293,6 +348,14 @@ pub const TABLE: &[Record] = &{
         out[N] = RP1_SERVICE;
     }
     out[N + RP1] = GPIO;
+    #[cfg(feature = "pi5-ctl")]
+    {
+        out[N + RP1 + 1] = CTL_LOOP;
+    }
+    #[cfg(feature = "pi5-ctl-one")]
+    {
+        out[N + RP1 + 2] = RIVAL;
+    }
     out
 };
 

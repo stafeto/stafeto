@@ -231,6 +231,10 @@ pi5-screen = ["table-pi5"]
 # The shell image with the pins of the header for programs (`cargo xtask pi5 --gpio`); with `pi5-qemu` a
 # model of the bank stands in the service (`cargo xtask gpio-probe`).
 pi5-gpio = ["pi5-rp1-phy"]
+# That image with a control loop of 1 ms on GPIO17 and GPIO27 (tests/ctl-loop, `cargo xtask pi5 --ctl-loop`).
+pi5-ctl = ["pi5-gpio"]
+# The same on CPU 0 beside a rival above the services, for a machine of one CPU (`cargo xtask ctl-loop`).
+pi5-ctl-one = ["pi5-ctl", "pi5-qemu"]
 # Init stops the pins behind a dead link too (`cargo xtask crate-breaks`).
 break-gpio-stop-blind = []
 # Init stops a device behind a bridge whose window leads elsewhere (`cargo xtask crate-breaks`).

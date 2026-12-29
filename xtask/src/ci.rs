@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 21] = [
+pub(crate) const OWN_STEPS: [&[&str]; 24] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
@@ -293,6 +293,9 @@ pub(crate) const OWN_STEPS: [&[&str]; 21] = [
     &["gpio-probe"],
     &["gpio-probe", "break"],
     &["gpio-probe", "measure"],
+    &["ctl-loop"],
+    &["ctl-loop", "break"],
+    &["ctl-loop", "smp"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
     &["screen-probe"],
@@ -2553,6 +2556,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
                 || n.starts_with("gpio-probe")
+                || n.starts_with("ctl-loop")
                 || n.starts_with("posix-so tls-") =>
         {
             Stage::Tail

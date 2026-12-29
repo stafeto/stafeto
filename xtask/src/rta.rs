@@ -623,6 +623,7 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 (name, "serve") => name,
                 (_, "wake") => levels::WAKE_LATENCY.name,
                 ("gpio", "band") => levels::GPIO_BAND.name,
+                ("ctl-loop", "band") => levels::CTL_LOOP.name,
                 ("layerd", "work") => "layerd-hasher",
                 ("layerd", "copy") => "layerd-worker",
                 ("layerd", "data") => "layerd-data",
@@ -834,9 +835,9 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
-        // The image of the first is a measurement and stands in no maximum (`band`); that of the second
-        // is the board's, and the page reads the images of QEMU and EC2.
-        if [levels::WAKE_LATENCY.name, levels::GPIO_BAND.name].contains(&name) {
+        // The image of the first is a measurement and stands in no maximum (`band`); the others
+        // are the board's, and the page reads the images of QEMU and EC2.
+        if task.name == levels::WAKE_LATENCY.name || u64::from(task.cpu) >= CPUS {
             continue;
         }
         let r = worst

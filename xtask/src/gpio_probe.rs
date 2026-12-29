@@ -19,13 +19,18 @@ pub const IMAGE: &str = "boot-pi5-gpio-probe.img";
 pub const BREAK_IMAGE: &str = "boot-pi5-gpio-break.img";
 pub const MEASURE_IMAGE: &str = "boot-pi5-gpio-measure-probe.img";
 /// The images with the pins, the board's among them.
-pub const IMAGES: [&str; 5] = [
+const IMAGES: [&str; 5] = [
     pi5::GPIO_IMAGE,
     pi5::GPIO_MEASURE_IMAGE,
     IMAGE,
     BREAK_IMAGE,
     MEASURE_IMAGE,
 ];
+
+/// Whether `image` has the pin service, and so its file.
+pub fn has_pins(image: &str) -> bool {
+    IMAGES.contains(&image) || crate::ctl_loop::IMAGES.contains(&image) || image == pi5::CTL_IMAGE
+}
 
 /// `/etc/gpio.conf` of those images: the wires of the bench (docs/pi5-gpio.md).
 pub const CONF: &[u8] = b"# GPIO, what a program may make of it, the resistor at rest\n17 out down\n27 in down\n18 both up\n";

@@ -1071,7 +1071,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::SCREEN_IMAGE
-        || crate::gpio_probe::IMAGES.contains(&name)
+        || crate::gpio_probe::has_pins(name)
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE
@@ -1163,7 +1163,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
         || image == crate::debug_image::IMAGE
         || image == crate::debug_image::PI5_IMAGE
         || image == crate::screen_probe::SHELL_IMAGE
-        || crate::gpio_probe::IMAGES.contains(&image)
+        || crate::gpio_probe::has_pins(image)
     {
         image
     } else {
@@ -3989,7 +3989,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     // The images with the pins of the header: the command, the pins they give and the group whose
     // members may open them.
-    if crate::gpio_probe::IMAGES.contains(&image) {
+    if crate::gpio_probe::has_pins(image) {
         files.push(file("/bin/gpio", 0o755, ROOT, "gpio-cli"));
         files.push(of(
             "/etc/gpio.conf",
@@ -4023,7 +4023,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         for f in files.iter_mut().filter(|f| f.path == "/etc/group") {
             f.source = Some(Source::Bytes(
                 "group",
-                if crate::gpio_probe::IMAGES.contains(&image) {
+                if crate::gpio_probe::has_pins(image) {
                     GROUP_WITH_PINS
                 } else {
                     GROUP_WITH_WHEEL

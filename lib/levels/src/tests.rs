@@ -322,7 +322,7 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
                 "a registrar waits for one call and stands with the highest programs"
             } else if r.name == DESK.name {
                 "the manager of the desk sets itself lower and starts its programs below it"
-            } else if r.name == WAKE_LATENCY.name {
+            } else if [WAKE_LATENCY.name, CTL_LOOP.name].contains(&r.name) {
                 "a program of the band stays above the programs when its budget is spent"
             } else {
                 ""
@@ -337,8 +337,9 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
 }
 
 /// The rows whose record has its ceiling in the band: the measurement of the wake-ups, and the pin
-/// service of the Raspberry Pi 5 with its one thread there, whose main thread init holds at 31.
-const BAND: [&str; 3] = [WAKE_LATENCY.name, GPIO.name, GPIO_BAND.name];
+/// service of the Raspberry Pi 5 with its one thread there, whose main thread init holds at 31, and
+/// the control loop that calls it.
+const BAND: [&str; 4] = [WAKE_LATENCY.name, GPIO.name, GPIO_BAND.name, CTL_LOOP.name];
 
 /// The band stands above every service, whose threads end at the switch, and below init's.
 #[test]

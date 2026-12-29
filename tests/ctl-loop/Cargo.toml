@@ -1,0 +1,27 @@
+[package]
+name = "ctl-loop"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "A 1 ms control loop on two pins of the Raspberry Pi 5, in the band of the real-time programs (stafeto#1778)"
+
+[[bin]]
+name = "ctl-loop"
+test = false
+bench = false
+
+[features]
+# The probe on QEMU (`cargo xtask ctl-loop`): two phases of 2000 steps, then the end.
+check = []
+# A break for the probe: the loop stays at the level of an ordinary client, under the rival.
+break-loop-low = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
+proto-gpio = { path = "../../proto/gpio" }
+proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }
