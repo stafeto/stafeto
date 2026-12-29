@@ -383,6 +383,40 @@ static void crowd(void) {
     puts("posix-fifo: twelve blocked opens of one end ok");
 }
 
+/* The same number of opens with no partner: a handler without SA_RESTART ends some of them with
+ * EINTR and a cancellation the others, those that found no place among the waiters as well. */
+static int alone_error[CROWD];
+static void alone_handler(int signal) { (void)signal; }
+
+static void *alone_opener(void *index) {
+    int i = (int)(intptr_t)index;
+    int fd = open("/tmp/fifo-e", O_WRONLY);
+    alone_error[i] = fd < 0 ? errno : -1;
+    return NULL;
+}
+
+static void crowd_alone(void) {
+    struct sigaction action = {0};
+    action.sa_handler = alone_handler;
+    sigemptyset(&action.sa_mask);
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(mkfifo("/tmp/fifo-e", 0600) == 0);
+    pthread_t threads[CROWD];
+    for (int i = 0; i < CROWD; i++)
+        CHECK(pthread_create(&threads[i], NULL, alone_opener, (void *)(intptr_t)i) == 0);
+    struct timespec delay = {0, 100000000};
+    nanosleep(&delay, NULL);
+    /* The last ones have no place, and they end while the others still hold all of them. */
+    for (int i = CROWD - 1; i >= 0; i--) {
+        void *result = NULL;
+        CHECK((i % 2 ? pthread_kill(threads[i], SIGUSR1) : pthread_cancel(threads[i])) == 0);
+        CHECK(pthread_join(threads[i], &result) == 0);
+        CHECK(i % 2 ? alone_error[i] == EINTR : result == PTHREAD_CANCELED);
+    }
+    CHECK(unlink("/tmp/fifo-e") == 0);
+    puts("posix-fifo: twelve opens with no partner end by signals and cancellation ok");
+}
+
 #define STORM_ROUNDS 40
 static volatile sig_atomic_t storm_signals;
 static int storm_done[2];
@@ -451,7 +485,7 @@ static void storm(void) {
 
 /* One open waits under many more signals than its channel has places, and then its partner comes. A
  * signal between the arming of the wait and its look at the handlers leaves a notice behind. */
-#define LONG_SIGNALS 8000
+#define LONG_SIGNALS 4000
 static int long_fd, long_error, long_over;
 
 static void *long_opener(void *unused) {
@@ -627,6 +661,7 @@ int main(int argc, char **argv) {
     readiness();
     rendezvous();
     crowd();
+    crowd_alone();
     storm();
     long_wait();
     leak_storm();

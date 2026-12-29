@@ -644,6 +644,9 @@ fn fifo_open(
             ) {
                 Ok(attached) => {
                     full = attached.state.phase == NamedPhase::Grant;
+                    if ended && full {
+                        return Err(EINTR);
+                    }
                     continue;
                 }
                 Err(Status::Kernel(rt::abi::Error::Interrupted)) => continue,

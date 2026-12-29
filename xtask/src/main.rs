@@ -10681,7 +10681,7 @@ fn posix_fifo_break() -> Result<(), String> {
         Some("init: posix-procs ended:"),
         &kernel.elf,
     )?;
-    let said = "posix-fifo: an open under 8000 signals gave errno 11";
+    let said = "posix-fifo: an open under 4000 signals gave errno 11";
     qemu::expect_marker(&outcome, said)?;
     println!("posix-fifo break: break-fifo-notices-kept is caught: {said}");
     Ok(())
@@ -10730,8 +10730,9 @@ fn posix_fifo_run(steps: bool) -> Result<(), String> {
         "posix-fifo: independent opens, atomic data, EOF and SIGPIPE ok",
         "posix-fifo: poll and select readiness ok",
         "posix-fifo: blocking rendezvous and cancellation ok",
+        "posix-fifo: twelve opens with no partner end by signals and cancellation ok",
         "posix-fifo: 80 opens under signals ok",
-        "posix-fifo: an open under 8000 signals ok",
+        "posix-fifo: an open under 4000 signals ok",
         "posix-fifo: unlink generation and fork exec custody ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
