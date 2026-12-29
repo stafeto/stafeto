@@ -1055,6 +1055,8 @@ fn child() -> Result<(), &'static str> {
         // The child's session with the display service is the clone the
         // parent made; it has no owner session and no display piece.
         crate::display::after_fork(handle(raw(Slot::Display)));
+        // It has none of the parent's pins.
+        crate::gpio::after_fork();
         // It has no window of the composition service either: the parent's
         // handles of it are forgotten.
         #[cfg(feature = "window")]

@@ -18,7 +18,18 @@ break-gpio-foreign-pin = []
 [lib]
 bench = false
 
+[[bin]]
+name = "gpio"
+test = false
+bench = false
+
 [dependencies]
+abi = { path = "../../lib/abi" }
+posix-fs = { path = "../../lib/posix-fs" }
+proto-fs = { path = "../../proto/fs" }
+proto-init = { path = "../../proto/init" }
+proto-process = { path = "../../proto/process" }
+rt = { path = "../../lib/rt" }
 gpio-bank = { path = "../../lib/gpio-bank" }
 proto-gpio = { path = "../../proto/gpio" }
 proto-wire = { path = "../../proto/wire" }

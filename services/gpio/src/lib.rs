@@ -72,6 +72,11 @@ struct Holder {
     ring: Ring,
 }
 
+/// Whether a process with these effective identifiers may open pins: root and the group of the pins.
+pub fn may_open(euid: u32, egid: u32, groups: &[u32]) -> bool {
+    euid == 0 || egid == proto_gpio::GROUP || groups.contains(&proto_gpio::GROUP)
+}
+
 /// The bank and its holders.
 pub struct Pins {
     bank: Bank,
@@ -92,6 +97,11 @@ impl Pins {
             holders: [None; HOLDERS],
             edges,
         }
+    }
+
+    /// The interrupt does not come: WATCH is refused from here on.
+    pub fn no_edges(&mut self) {
+        self.edges = false;
     }
 
     pub fn bank(&mut self) -> &mut Bank {

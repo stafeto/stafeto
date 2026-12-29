@@ -172,3 +172,11 @@ fn a_label_names_its_place() {
     }
     assert_eq!((place(0), place(label(HOLDERS))), (None, None));
 }
+
+#[test]
+fn root_and_the_group_of_the_pins_may_open_them() {
+    let group = proto_gpio::GROUP;
+    assert!(may_open(0, 0, &[]) && may_open(1000, group, &[]));
+    assert!(may_open(1000, 100, &[10, group]));
+    assert!(!may_open(1000, 100, &[10]) && !may_open(1000, 0, &[0]));
+}

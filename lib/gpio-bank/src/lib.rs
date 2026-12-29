@@ -426,6 +426,11 @@ impl Bank {
         edges
     }
 
+    /// Whether anyone wants an edge.
+    pub fn watched(&self) -> bool {
+        self.wanted() != 0
+    }
+
     /// The time at which [`Bank::arm`] has something to do.
     pub fn due(&self) -> Option<u64> {
         let quiet = self.wanted() & !self.noisy;

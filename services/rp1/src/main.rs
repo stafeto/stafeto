@@ -233,7 +233,7 @@ impl Service<0> for Stay {
             return Answer::Status(Status::BadSize);
         }
         let state = rp1::state(&mut Board);
-        let mut reply = r.reply();
+        let reply = r.reply();
         match reply.u32(Status::Ok.code()).and_then(|()| reply.u32(state)) {
             Ok(()) => Answer::Reply(Outgoing::new()),
             Err(status) => Answer::Status(status),

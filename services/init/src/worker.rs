@@ -1884,7 +1884,14 @@ impl init::device::Regs for Hw {
         let value = unsafe { mmio::read32(QUIESCE_WINDOW + (g.offset - page) as usize) };
         // SAFETY: only the worker maps and uses QUIESCE_WINDOW.
         let _ = unsafe { sys::mem_unmap(&own, QUIESCE_WINDOW, PAGE) };
-        value & g.bits != 0
+        let open = value & g.bits != 0;
+        if !open && w.at == At::Kept {
+            rt::println!(
+                "init: {} is out of reach, a write that stops its device is left out",
+                record.name
+            );
+        }
+        open
     }
 }
 

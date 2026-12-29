@@ -719,6 +719,17 @@ pub const DESK: Row = row(
     How::Fixed,
     "services/init/src/table/desk.rs",
 );
+/// The pin service of the Raspberry Pi 5: at the top of the programs, whose requests it serves, and
+/// with a hundredth of CPU 0 there.
+pub const GPIO: Row = row(
+    "gpio",
+    POSIX_CEILING,
+    POSIX_CEILING,
+    0,
+    budget(0, 100, T10, ORDINARY),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
 /// The measuring thread of the wake-up latency program (`cargo xtask aws image --wake`), the
 /// highest thread a table may name. Its budget is spent only by a fault; then it stands at the top
 /// of the programs, above its own load.
@@ -795,6 +806,7 @@ pub const TABLE: &[Row] = &[
     COMPOSITOR,
     COMPOSITOR_PREP,
     DESK,
+    GPIO,
     WAKE_LATENCY,
     POSIX_PROGRAM,
 ];

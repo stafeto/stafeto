@@ -319,11 +319,7 @@ pub fn state<H: Hw>(hw: &mut H) -> u32 {
     }
 }
 
-/// The one method of the service: the header alone, answered by the status and a word of the bits
-/// below.
-pub const STATE: u16 = 1;
-pub const REACHABLE: u32 = 1 << 0;
-pub const PINS_INTERRUPT: u32 = 1 << 1;
+pub use proto_gpio::rp1::{PINS_INTERRUPT, REACHABLE, STATE};
 
 /// Prints the state of the blocks the writes touch.
 fn show<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) {

@@ -1274,6 +1274,15 @@ stafeto_fast_register
 stafeto_fast_take_pending
 stafeto_fast_wait
 stafeto_fast_wake_counts
+stafeto_gpio_close
+stafeto_gpio_events
+stafeto_gpio_exchange
+stafeto_gpio_open
+stafeto_gpio_read
+stafeto_gpio_setup
+stafeto_gpio_wait
+stafeto_gpio_watch
+stafeto_gpio_write
 stafeto_input_read
 stafeto_layer_client
 stafeto_manager_close

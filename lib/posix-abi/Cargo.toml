@@ -214,6 +214,8 @@ break-signalfd-foreign-read = []
 fifo-probe = []
 # The wait of a blocking open of a FIFO leaves the notices of its earlier rounds on the thread's channel.
 break-fifo-notices-kept = []
+# A forked child keeps the numbers of its parent's sets of pins (`cargo xtask gpio-probe break`).
+break-gpio-kept-on-fork = []
 # threads::set_level, the levels of rtbench 2's threads (tests/rtbench-posix).
 rtbench = []
 # What the thread probes look at and steer from outside the layer: a
@@ -324,6 +326,7 @@ proto-tty = { path = "../../proto/tty" }
 posix-random = { path = "../posix-random" }
 proto-entropy = { path = "../../proto/entropy" }
 proto-gpu = { path = "../../proto/gpu" }
+proto-gpio = { path = "../../proto/gpio" }
 proto-input = { path = "../../proto/input" }
 comp-client = { path = "../comp-client", optional = true }
 proto-comp = { path = "../../proto/comp", optional = true }

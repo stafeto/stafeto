@@ -64,6 +64,21 @@ pub const WRONG_SESSION: u32 = 1408;
 /// The device does not answer as described.
 pub const DEVICE: u32 = 1409;
 
+/// The group whose processes may open pins, besides root (`gpio` in `/etc/group` of the board's
+/// images).
+pub const GROUP: u32 = 986;
+
+/// The one method of the RP1's service (services/rp1), which the pin service asks before it touches
+/// a register: the header alone, answered by the status and a word of the bits below.
+pub mod rp1 {
+    pub const VERSION: u16 = 1;
+    pub const STATE: u16 = 1;
+    /// The PCIe link is up and the RP1 stands where it is expected.
+    pub const REACHABLE: u32 = 1 << 0;
+    /// The path of the pins' interrupt stands.
+    pub const PINS_INTERRUPT: u32 = 1 << 1;
+}
+
 pub const fn code(code: u32) -> Status {
     Status::Unknown(code)
 }

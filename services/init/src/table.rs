@@ -65,6 +65,11 @@ pub fn is_start_window(w: &Window) -> bool {
         )
 }
 
+/// Whether the window goes to the instance in the reply to REGISTER.
+pub fn is_in_reply(w: &Window) -> bool {
+    !is_start_window(w) && w.at != At::Kept
+}
+
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
 /// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
@@ -316,6 +321,7 @@ pub const VOUCHERS: &[&str] = &[
     PACKAGE_SERVICE,
     DATA_SERVICE,
     LAYER_SERVICE,
+    PIN_SERVICE,
 ];
 /// The vouchers whose notary session may tell the process service that a
 /// file is set-ID (proto_process SetId, spec 2, 3.2): the file services.
@@ -324,6 +330,8 @@ pub const SET_ID_VOUCHERS: &[&str] = &[RAM_SERVICE];
 /// service, asks the process service who a client is (a notary session), and gets the boot
 /// image to read the packages the image holds.
 pub const PACKAGE_SERVICE: &str = "pkgd";
+/// The service of the pins of the Raspberry Pi 5's header (services/gpio).
+pub const PIN_SERVICE: &str = "gpio";
 /// The name of the terminal service (5f): its notary session may send
 /// TtySignal, SetCtty and DropCtty (proto_process::TERMINAL).
 pub const TERMINAL_SERVICE: &str = "tty";
@@ -339,6 +347,7 @@ pub const ROOT_SERVICES: &[(&str, u64)] = &[
     (DATA_SERVICE, proto_process::DATAFS),
     (PACKAGE_SERVICE, proto_process::PKG),
     (LAYER_SERVICE, proto_process::LAYER),
+    (PIN_SERVICE, proto_process::GPIO),
 ];
 
 /// The label mark of the notary session of the voucher `name`: NOTARY, with
@@ -413,6 +422,11 @@ pub struct Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
     Fixed,
+    /// A fixed window that init keeps: the instance is given none, and it takes no room in the reply
+    /// to REGISTER. The gates and the confirmations of the record's writes read through it
+    /// (`Gate`, `Confirm`): a service is not handed the registers of a bridge to know that its device
+    /// may be reached.
+    Kept,
     /// `base` is the offset in BAR `bar` of the function; the window is
     /// `base` bytes past the BAR as the firmware set it, plus the platform's
     /// shift for the kind of the BAR.
@@ -1866,7 +1880,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             }
         }
     }
-    let count = r.windows.iter().filter(|w| !is_start_window(w)).count() + r.bindings.len();
+    let count = r.windows.iter().filter(|w| is_in_reply(w)).count() + r.bindings.len();
     if count > START_NAMES {
         return Err(TableError::Objects { record, count });
     }
@@ -1991,7 +2005,10 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             // A write-combined window is written only by the service that holds it: init's
             // writes to a device go through windows of the ordinary kind.
             && window.is_some_and(|w| {
-                !w.write_combine && q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len
+                !w.write_combine
+                    && w.at != At::Kept
+                    && q.offset.is_multiple_of(bytes)
+                    && q.offset + bytes <= w.len
             });
         if !within {
             return Err(TableError::Quiesce {

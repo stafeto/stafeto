@@ -789,9 +789,15 @@ dependencies = [
 name = "gpio"
 version = "0.12.0-pre.0"
 dependencies = [
+ "abi",
  "gpio-bank",
+ "posix-fs",
+ "proto-fs",
  "proto-gpio",
+ "proto-init",
+ "proto-process",
  "proto-wire",
+ "rt",
 ]
 
 [[package]]
@@ -1449,6 +1455,7 @@ dependencies = [
  "proto-data",
  "proto-entropy",
  "proto-fs",
+ "proto-gpio",
  "proto-gpu",
  "proto-input",
  "proto-loader",
@@ -2260,6 +2267,7 @@ dependencies = [
  "abi",
  "gem",
  "kboot",
+ "proto-gpio",
  "proto-init",
  "proto-wire",
  "rt",

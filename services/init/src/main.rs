@@ -478,7 +478,7 @@ fn print_places(named: &[Record], found: &[Record]) {
             continue;
         };
         for (was, now) in r.windows.iter().zip(placed.windows) {
-            if !matches!(was.at, At::Fixed | At::Framebuffer) {
+            if !matches!(was.at, At::Fixed | At::Kept | At::Framebuffer) {
                 println!(
                     "init: {} {} at {:#x} len {:#x}",
                     r.name, now.name, now.base, now.len
