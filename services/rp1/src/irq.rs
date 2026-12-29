@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The path of the Ethernet controller's interrupt (stafeto#1230, step 4). The controller drives
-//! input 6 of the RP1; the RP1 writes an MSI-X message to the PCI address 0xff_ffff_f000; the
+//! The path of the interrupts of the RP1: the Ethernet controller's (stafeto#1230, step 4) and that
+//! of the pins (stafeto#1774), each set up and looked at for itself. The controller drives input 6 of the RP1; the RP1 writes an MSI-X message to the PCI address 0xff_ffff_f000; the
 //! bridge's inbound window 2 sends that address to the MIP, and the MIP raises SPI 128 + 6, the
 //! edge interrupt 166 of the GIC, which `netd` binds.
 //!
@@ -48,9 +48,12 @@ pub const SIZE_4K: u32 = 0x1c;
 pub const MIP_CFGL_HOST: usize = 0x20;
 pub const MIP_MASKL_HOST: usize = 0x40;
 pub const MIP_MASKL_VPU: usize = 0x60;
-const VECTOR: u32 = 1 << msix::INPUT;
-/// The entry of the vector in the table (16 bytes each).
-pub const ENTRY: usize = 16 * msix::INPUT as usize;
+/// The inputs with a path: the pins and the Ethernet controller.
+pub const INPUTS: [u32; 2] = [msix::PINS_INPUT, msix::INPUT];
+/// The entry of the vector of `input` in the table (16 bytes each).
+pub const fn entry(input: u32) -> usize {
+    16 * input as usize
+}
 const CFG_COMMAND: usize = 4;
 const CFG_BAR0: usize = 0x10;
 const CFG_CAPABILITIES: usize = 0x34;
@@ -70,7 +73,9 @@ pub fn allowed(area: Area, offset: usize) -> bool {
             }
             Area::Config => (0x40..0x100).contains(&offset),
             Area::Mip => [MIP_CFGL_HOST, MIP_MASKL_HOST, MIP_MASKL_VPU].contains(&offset),
-            Area::Table => (ENTRY..ENTRY + 16).contains(&offset),
+            Area::Table => INPUTS
+                .iter()
+                .any(|&input| (entry(input)..entry(input) + 16).contains(&offset)),
         }
 }
 
@@ -113,7 +118,9 @@ fn msix_capability<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> Option<usize> {
 /// Whether the path stands as `setup` leaves it, as far as the registers show: the window of the
 /// messages, this vector's words of the MIP, the entry and the function's MSI-X. A restarted
 /// service then writes nothing under a running driver.
-pub fn stands<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> bool {
+pub fn stands<H: Hw, W: Write>(a: &Armed<'_, H, W>, input: u32) -> bool {
+    let vector = 1 << input;
+    let entry = entry(input);
     let Some(cap) = msix_capability(a) else {
         return false;
     };
@@ -122,17 +129,24 @@ pub fn stands<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> bool {
         && a.area(Area::Bridge, WIN2_BAR_HI) == (MSI_PCI >> 32) as u32
         && a.area(Area::Bridge, WIN2_REMAP_LO) == MIP_PA as u32 | 1
         && a.area(Area::Bridge, WIN2_REMAP_HI) == (MIP_PA >> 32) as u32
-        && a.area(Area::Mip, MIP_CFGL_HOST) & VECTOR != 0
-        && a.area(Area::Mip, MIP_MASKL_HOST) & VECTOR == 0
-        && a.area(Area::Table, ENTRY) == MSI_PCI as u32
-        && a.area(Area::Table, ENTRY + 4) == (MSI_PCI >> 32) as u32
-        && a.area(Area::Table, ENTRY + 8) == msix::INPUT
-        && a.area(Area::Table, ENTRY + 12) & 1 == 0
+        && a.area(Area::Mip, MIP_CFGL_HOST) & vector != 0
+        && a.area(Area::Mip, MIP_MASKL_HOST) & vector == 0
+        && a.area(Area::Table, entry) == MSI_PCI as u32
+        && a.area(Area::Table, entry + 4) == (MSI_PCI >> 32) as u32
+        && a.area(Area::Table, entry + 8) == input
+        && a.area(Area::Table, entry + 12) & 1 == 0
         && a.area(Area::Config, cap) & (MSIX_ENABLE | MSIX_FUNCTION_MASK) == MSIX_ENABLE
+        && (input != msix::PINS_INPUT
+            || a.read(msix::PAGE + msix::cfg(input) as u32) & PLAIN == msix::ENABLE)
 }
 
-/// Sets the path up. Everything it depends on is read and checked before the first write.
-pub fn setup<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) -> Result<(), Refused> {
+/// The bits that tell how the messages of a vector flow.
+const PLAIN: u32 = msix::ENABLE | msix::TEST | msix::IACK_EN;
+
+/// Sets the path of `input` up. Everything it depends on is read and checked before the first write.
+pub fn setup<H: Hw, W: Write>(a: &mut Armed<'_, H, W>, input: u32) -> Result<(), Refused> {
+    let vector = 1 << input;
+    let entry = entry(input);
     let id = a.area(Area::Config, 0);
     if id != RP1_ID {
         return Err(Refused::NotTheFunction(id));
@@ -174,23 +188,31 @@ pub fn setup<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) -> Result<(), Refused> {
         (MIP_MASKL_HOST, false),
     ] {
         let was = a.area(Area::Mip, reg);
-        let now = if set { was | VECTOR } else { was & !VECTOR };
+        let now = if set { was | vector } else { was & !vector };
         a.area_write(Area::Mip, reg, now);
     }
     // The entry, unmasked last; then the function's MSI-X.
-    a.area_write(Area::Table, ENTRY, MSI_PCI as u32);
-    a.area_write(Area::Table, ENTRY + 4, (MSI_PCI >> 32) as u32);
-    a.area_write(Area::Table, ENTRY + 8, msix::INPUT);
-    a.area_write(Area::Table, ENTRY + 12, 0);
+    a.area_write(Area::Table, entry, MSI_PCI as u32);
+    a.area_write(Area::Table, entry + 4, (MSI_PCI >> 32) as u32);
+    a.area_write(Area::Table, entry + 8, input);
+    a.area_write(Area::Table, entry + 12, 0);
     let word = a.area(Area::Config, cap);
     a.area_write(
         Area::Config,
         cap,
         (word | MSIX_ENABLE) & !MSIX_FUNCTION_MASK,
     );
-    a.write(
-        msix::PAGE + msix::CFG_SET as u32,
-        msix::ENABLE | msix::IACK_EN,
-    );
+    // The latches of the pins are cleared one by one and their line falls by the enables of the bank
+    // (`lib/gpio-bank`): it needs no acknowledgement, and a bit left from before would wait for one.
+    let set = if input == msix::PINS_INPUT {
+        a.write(
+            msix::PAGE + msix::cfg_clr(input) as u32,
+            msix::IACK_EN | msix::TEST,
+        );
+        msix::ENABLE
+    } else {
+        msix::ENABLE | msix::IACK_EN
+    };
+    a.write(msix::PAGE + msix::cfg_set(input) as u32, set);
     Ok(())
 }

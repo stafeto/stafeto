@@ -364,7 +364,8 @@ static int alone_loop(int priority, int periods, int cpu) {
 #define CEILING_SPIN_NS 50000000LL
 #define CEILING_WAIT_NS 20000000LL
 
-static volatile long long ceiling_end, ceiling_longest;
+static volatile long long ceiling_end, ceiling_longest, ceiling_stall;
+static volatile int ceiling_over;
 
 static void lock_the_table(void) {
     int copy = dup(1);
@@ -374,7 +375,11 @@ static void lock_the_table(void) {
 static void *ceiling_busy(void *arg) {
     while (now() < ceiling_end) {
         sleep_until(now() + 2 * PERIOD_NS);
-        for (long long until = now() + CEILING_SPIN_NS; now() < until;) {}
+        /* The longest time between two looks at the clock: more than a few milliseconds is a stop of
+         * the CPU itself, for nothing above this thread runs that long. */
+        long long last = now();
+        for (long long until = last + CEILING_SPIN_NS, t; (t = now()) < until; last = t)
+            if (t - last > ceiling_stall) ceiling_stall = t - last;
     }
     return arg;
 }
@@ -386,6 +391,7 @@ static void *ceiling_urgent(void *arg) {
         lock_the_table();
         long long took = now() - from;
         if (took > ceiling_longest) ceiling_longest = took;
+        if (took >= CEILING_WAIT_NS) ceiling_over++;
     }
     return arg;
 }
@@ -408,9 +414,13 @@ static int ceiling_child(void) {
     pthread_t urgent = fifo_thread(ceiling_urgent, 32), busy = fifo_thread(ceiling_busy, 10);
     while (now() < ceiling_end) lock_the_table();
     CHECK(pthread_join(urgent, NULL) == 0 && pthread_join(busy, NULL) == 0);
-    printf("recipe: ceiling: a SCHED_FIFO 32 thread waited %lld us at most for a lock of the layer\n",
-           ceiling_longest / 1000);
-    return ceiling_longest < CEILING_WAIT_NS ? 0 : 1;
+    printf("recipe: ceiling: a SCHED_FIFO 32 thread waited %lld us at most for a lock of the layer, %d waits over the limit, longest stop of a spin %lld us\n",
+           ceiling_longest / 1000, ceiling_over, ceiling_stall / 1000);
+    /* On one CPU the clock is QEMU's own and no wait may pass the limit. On more it is the host's, which
+     * may stop the CPU of the three threads: one long wait is let pass when the busy thread stood still
+     * for half of it at least. A holder below the busy thread waits while that one runs. */
+    int stopped = sysconf(_SC_NPROCESSORS_ONLN) > 1 && ceiling_over == 1 && ceiling_stall >= ceiling_longest / 2;
+    return ceiling_over == 0 || stopped ? 0 : 1;
 }
 
 /* Runs the row ceiling; whether it passed. */

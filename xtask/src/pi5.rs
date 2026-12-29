@@ -23,6 +23,10 @@
 
 use super::*;
 
+mod fb;
+pub use fb::qemu_double as fb_qemu;
+pub(crate) use fb::{rgb_of, with_framebuffer};
+
 /// The image of the board's shell.
 pub const IMAGE: &str = "boot-pi5.img";
 
@@ -646,6 +650,93 @@ pub fn programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The shell image with the console on the screen (`--hdmi`, stafeto#1620).
+pub const SCREEN_IMAGE: &str = "boot-pi5-hdmi.img";
+
+/// The programs of that image: those of the shell image, the service and its table.
+pub fn screen_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-screen"],
+        );
+        programs.push(("screen", "screen", SCREEN_STACK_SIZE, &[]));
+        programs
+    })
+}
+
+/// The time limit of the image of the probe `name`, set once in a run of xtask.
+pub fn probe_limit(name: &str) -> Result<(), String> {
+    let limit = limit_bytes(DEFAULT_LIMIT);
+    if *LIMIT_FILE.get_or_init(|| limit) == limit {
+        Ok(())
+    } else {
+        Err(format!("{name}: another limit is set"))
+    }
+}
+
+/// The shell image with the pins of the header (`--gpio`, stafeto#1774).
+pub const GPIO_IMAGE: &str = "boot-pi5-gpio.img";
+
+/// The same with a service that times the registers and the program `gpio-measure` (`--gpio-measure`).
+pub const GPIO_MEASURE_IMAGE: &str = "boot-pi5-gpio-measure.img";
+
+pub fn gpio_measure_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = gpio_programs().to_vec();
+        for p in programs.iter_mut().filter(|p| p.1 == "gpio") {
+            p.3 = &["measure"];
+        }
+        programs
+    })
+}
+
+/// The programs of that image: those of the shell image, the RP1's service and the pin service.
+pub fn gpio_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-gpio"]);
+        programs.push(("rp1", "rp1", SVC_STACK_SIZE, &[]));
+        programs.push(("gpio", "gpio", crate::gpio_probe::GPIO_STACK_SIZE, &[]));
+        programs
+    })
+}
+
+/// The programs of that image on QEMU's double of the board.
+pub fn screen_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = screen_programs().to_vec();
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-screen", "pi5-qemu"],
+        );
+        programs
+    })
+}
+
+/// The kernel and the boot image of the double, with the services the shell needs built first.
+pub fn screen_qemu_images() -> Result<(Artifacts, PathBuf), String> {
+    LIMIT_FILE
+        .set(limit_bytes(DEFAULT_LIMIT))
+        .map_err(|_| "screen-probe: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let kernel = probe_kernel(screen_qemu_programs())?;
+    let image = build_boot_image(SCREEN_IMAGE, screen_qemu_programs(), BOOT_PROFILE)?;
+    Ok((kernel, image))
+}
+
 /// The images with a planted fault, for the proof that a hung init and a hung power service each
 /// end in a reset within the limit (`--break-init-hang`, `--break-power-hang`, one of them): init
 /// blocks in a call and answers no heartbeat after 40 s of the boot, or the power service spins
@@ -701,13 +792,16 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
+    let mut with_screen = false;
+    let mut with_pins = false;
+    let mut pins_measured = false;
     let mut rp1 = false;
     let mut rp1_phy = false;
     let mut gem_probe = false;
@@ -720,6 +814,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut break_power = false;
     if args.iter().any(|a| a == "--debug") {
         return debug(args);
+    }
+    if args.iter().any(|a| a == "--fb-probe" || a == "--fb-paint") {
+        return fb::board(args);
     }
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
@@ -752,6 +849,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--wake" => wake = true,
+            "--hdmi" => with_screen = true,
+            "--gpio" => with_pins = true,
+            "--gpio-measure" => (with_pins, pins_measured) = (true, true),
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -780,7 +880,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio | --gpio-measure] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -799,6 +899,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
     }
+    if with_pins
+        && (with_screen
+            || wake
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --gpio is an image of its own".into());
+    }
+    if with_screen && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net)
+    {
+        return Err("pi5: --hdmi stands alone: it is the shell image with the screen".into());
+    }
     if gem_variant.is_some() && !gem_net {
         return Err("pi5: the probes of the driver go with --gem-net".into());
     }
@@ -813,7 +929,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // SAFETY: no other thread of this process reads the environment.
         unsafe { std::env::set_var("STAFETO_PI5_MAC", mac) };
     }
-    let rp1_any = rp1 || rp1_phy || gem_probe || gem_net;
+    let rp1_any = rp1 || rp1_phy || gem_probe || gem_net || with_pins;
     if break_init && break_power {
         return Err(
             "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
@@ -829,13 +945,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
+            _ if with_screen => "pi5-hdmi",
+            _ if pins_measured => "pi5-gpio-measure",
+            _ if with_pins => "pi5-gpio",
             _ => "pi5",
         })
     });
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake {
         WAKE_LIMIT
-    } else if rp1_any {
+    } else if rp1_any && !with_pins {
         RP1_LIMIT
     } else {
         DEFAULT_LIMIT
@@ -875,6 +994,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(GEM_IMAGE, programs, BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
+    } else if with_screen {
+        build_boot_image(SCREEN_IMAGE, screen_programs(), BOOT_PROFILE)?
+    } else if pins_measured {
+        build_boot_image(GPIO_MEASURE_IMAGE, gpio_measure_programs(), BOOT_PROFILE)?
+    } else if with_pins {
+        build_boot_image(GPIO_IMAGE, gpio_programs(), BOOT_PROFILE)?
     } else {
         build_boot_image(IMAGE, programs(), BOOT_PROFILE)?
     };
@@ -891,6 +1016,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         tryboot_txt(watchdog, fixed_clock || wake, rp1_any),
     )
     .map_err(|e| format!("{}: {e}", tryboot.display()))?;
+    if with_screen {
+        fb::add_screen(&out)?;
+        println!("pi5: copy overlays/ of the directory to the card too");
+    }
     println!("pi5: files in {}", out.display());
     println!(
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"

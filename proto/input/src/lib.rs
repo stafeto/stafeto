@@ -35,14 +35,21 @@
 //! stays open: the kernel has no call that closes the service's side of
 //! one label, so the service refuses with a code of its own.
 //!
+//! A holder that gets REVOKED, or whose channel closes, lets go of every key
+//! and button it was told of: the service clears its ring and sends it no
+//! releases. A new holder is told nothing of the keys already down (a
+//! service that keeps the state of its devices, `lib/input-focus`, keeps
+//! them from it; virtio-input passes on the later release of such a key).
+//!
 //! The event is the `struct virtio_input_event` of Virtio 1.2, 5.8.6, and
 //! Linux's `struct input_event` without the time: `type`, `code`, `value`.
 //! The service passes `EV_KEY` events whose value is 0 (release) or 1
 //! (press), which are the keys of a keyboard and the buttons of a pointer
 //! (BTN_LEFT, 0x110, and the others), and the two axes of an absolute
 //! pointer (`EV_ABS`, `ABS_X` 0 and `ABS_Y` 1, a place from 0 to 32 767
-//! across the screen: a tablet), and drops the rest, repeats (value 2)
-//! among them. The codes are those of Linux's `input-event-codes.h`.
+//! across the screen: a tablet), and the two movements of a mouse (`EV_REL`,
+//! `REL_X` 0 and `REL_Y` 1, a signed step), and drops the rest, repeats
+//! (value 2) among them. The codes are those of Linux's `input-event-codes.h`.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -102,6 +109,14 @@ pub const EV_ABS: u16 = 3;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
 pub const ABS_MAX: i32 = 32_767;
+/// The type of a relative movement (Linux's EV_REL) and its two axes.
+pub const EV_REL: u16 = 2;
+pub const REL_X: u16 = 0;
+pub const REL_Y: u16 = 1;
+/// The first code of the buttons of a pointer (`BTN_LEFT`): a key event of a
+/// code from here on is a button, one below it a key, whichever service sent
+/// it.
+pub const BTN_LEFT: u16 = 0x110;
 /// The values of a key's event: released, pressed. Linux's 2 is a repeat.
 pub const RELEASE: i32 = 0;
 pub const PRESS: i32 = 1;
@@ -143,11 +158,12 @@ impl Event {
     }
 
     /// Whether the service passes the event on: a key or a button pressed
-    /// or released, or a place on an absolute axis. Repeats,
-    /// synchronisation, LEDs and the rest go.
+    /// or released, a place on an absolute axis, or a movement along a
+    /// relative one. Repeats, synchronisation, LEDs and the rest go.
     pub const fn passes(self) -> bool {
         (self.kind == EV_KEY && (self.value == RELEASE || self.value == PRESS))
             || (self.kind == EV_ABS && (self.code == ABS_X || self.code == ABS_Y))
+            || (self.kind == EV_REL && (self.code == REL_X || self.code == REL_Y))
     }
 }
 
@@ -284,6 +300,18 @@ mod tests {
         }
         // A button of the pointer is a key's event.
         assert!(Event::key(0x110, true).passes());
+    }
+
+    #[test]
+    fn the_two_axes_of_a_mouse_pass_and_no_other_movement() {
+        let moved = |code| Event {
+            kind: EV_REL,
+            code,
+            value: -3,
+        };
+        assert!(moved(REL_X).passes() && moved(REL_Y).passes());
+        // The wheel of a mouse.
+        assert!(!moved(8).passes());
     }
 
     #[test]

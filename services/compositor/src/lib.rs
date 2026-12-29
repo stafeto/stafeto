@@ -447,6 +447,151 @@ pub const KEY_TAB: u16 = 15;
 pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
 
+/// Where an event of an input service goes. Its type and code decide,
+/// whichever service sent it: a keyboard service may move the pointer and
+/// hold buttons too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Key {
+        code: u16,
+        pressed: bool,
+    },
+    Button {
+        code: u16,
+        pressed: bool,
+    },
+    /// The absolute place on an axis, 0 to `ABS_MAX`.
+    Place {
+        y: bool,
+        value: i32,
+    },
+    /// A movement in pixels.
+    Move {
+        y: bool,
+        value: i32,
+    },
+}
+
+/// The codes of buttons: from `BTN_LEFT` up to Linux's `KEY_OK`, where the
+/// codes of keys begin again.
+const BUTTONS: core::ops::Range<u16> = proto_input::BTN_LEFT..0x160;
+
+pub fn input(e: proto_input::Event) -> Option<Input> {
+    use proto_input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, PRESS, REL_X, REL_Y};
+    let (code, pressed, value) = (e.code, e.value == PRESS, e.value);
+    Some(match (e.kind, code) {
+        (EV_KEY, _) if BUTTONS.contains(&code) => Input::Button { code, pressed },
+        (EV_KEY, _) => Input::Key { code, pressed },
+        (EV_ABS, ABS_X | ABS_Y) => Input::Place {
+            y: code == ABS_Y,
+            value,
+        },
+        (EV_REL, REL_X | REL_Y) => Input::Move {
+            y: code == REL_Y,
+            value,
+        },
+        _ => return None,
+    })
+}
+
+/// What the axes said since the pointer last went there.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Motion {
+    place: [Option<i32>; 2],
+    moved: [i32; 2],
+}
+
+impl Motion {
+    pub fn place(&mut self, y: bool, value: i32) {
+        let axis = usize::from(y);
+        // A place takes the movements before it.
+        self.place[axis] = Some(value);
+        self.moved[axis] = 0;
+    }
+
+    pub fn move_by(&mut self, y: bool, value: i32) {
+        let axis = usize::from(y);
+        self.moved[axis] = self.moved[axis].saturating_add(value);
+    }
+
+    /// Where the pointer goes on a screen of `width` by `height`, within it,
+    /// when the axes said something since the last call. A pointer not seen
+    /// yet moves from the middle; a place of one axis alone leaves the other
+    /// at 0.
+    pub fn take(&mut self, at: Option<(i32, i32)>, width: u32, height: u32) -> Option<(i32, i32)> {
+        let said = core::mem::take(self);
+        if said.place == [None; 2] && said.moved == [0; 2] {
+            return None;
+        }
+        let along = |axis: usize, at: Option<i32>, size: u32| {
+            let from = match said.place[axis] {
+                Some(v) => {
+                    let v = i64::from(v.clamp(0, proto_input::ABS_MAX));
+                    (v * i64::from(size) / (i64::from(proto_input::ABS_MAX) + 1)) as i32
+                }
+                None => at.unwrap_or(if said.moved == [0; 2] {
+                    0
+                } else {
+                    size as i32 / 2
+                }),
+            };
+            from.saturating_add(said.moved[axis])
+                .clamp(0, size as i32 - 1)
+        };
+        Some((
+            along(0, at.map(|p| p.0), width),
+            along(1, at.map(|p| p.1), height),
+        ))
+    }
+}
+
+/// The codes of the keys and buttons of Linux end below this.
+const DOWN_CODES: usize = 768;
+
+/// The keys and buttons an input service reported down and not up: what the
+/// compositor lets go of when the service is lost.
+#[derive(Clone, Copy, Debug)]
+pub struct Down([u64; DOWN_CODES / 64]);
+
+impl Default for Down {
+    fn default() -> Down {
+        Down::new()
+    }
+}
+
+impl Down {
+    pub const fn new() -> Down {
+        Down([0; DOWN_CODES / 64])
+    }
+
+    pub fn set(&mut self, code: u16, pressed: bool) {
+        if let Some(word) = self.0.get_mut(usize::from(code / 64)) {
+            let bit = 1 << (code % 64);
+            *word = if pressed { *word | bit } else { *word & !bit };
+        }
+    }
+
+    /// Releases to `scene` whatever is down, the buttons first: a key and a
+    /// button each go the way of its press.
+    pub fn release(&mut self, scene: &mut Scene) {
+        if cfg!(feature = "break-lost-keeps-keys") {
+            return;
+        }
+        for i in (0..self.0.len()).rev() {
+            let mut word = core::mem::take(&mut self.0[i]);
+            while word != 0 {
+                let code = (i * 64) as u16 + word.trailing_zeros() as u16;
+                word &= word - 1;
+                if BUTTONS.contains(&code) {
+                    scene.button(code, false);
+                } else {
+                    scene.key(code, false);
+                }
+            }
+        }
+    }
+}
+
 /// The key codes whose presses are followed (Linux's keyboard codes are
 /// below 256), and what the owner of a press can be: nobody yet, a window
 /// (its place plus 1), the manager, or none (the press was dropped, or its
@@ -5537,6 +5682,88 @@ mod tests {
         s.button(0x110, true);
         assert_eq!(s.focus(), Some(a));
         assert!(events(&mut s, a).is_empty() && events(&mut s, b).is_empty());
+    }
+
+    fn event(kind: u16, code: u16, value: i32) -> proto_input::Event {
+        proto_input::Event { kind, code, value }
+    }
+
+    #[test]
+    fn the_type_and_code_of_an_event_decide_where_it_goes() {
+        assert_eq!(
+            input(event(1, 30, 1)),
+            Some(Input::Key {
+                code: 30,
+                pressed: true
+            })
+        );
+        assert_eq!(
+            input(event(1, 0x110, 0)),
+            Some(Input::Button {
+                code: 0x110,
+                pressed: false
+            })
+        );
+        assert_eq!(
+            input(event(3, 1, 7)),
+            Some(Input::Place { y: true, value: 7 })
+        );
+        assert_eq!(
+            input(event(2, 0, -7)),
+            Some(Input::Move {
+                y: false,
+                value: -7
+            })
+        );
+        assert_eq!(input(event(2, 8, 1)), None);
+        // Linux's keys from KEY_OK on are keys again.
+        assert!(matches!(input(event(1, 0x160, 1)), Some(Input::Key { .. })));
+    }
+
+    #[test]
+    fn movements_move_the_pointer_and_stay_on_the_screen() {
+        let mut m = Motion::default();
+        assert_eq!(m.take(Some((10, 10)), 640, 400), None);
+        m.move_by(false, 5);
+        m.move_by(false, 5);
+        m.move_by(true, -3);
+        assert_eq!(m.take(Some((10, 10)), 640, 400), Some((20, 7)));
+        m.move_by(false, i32::MIN);
+        m.move_by(true, i32::MAX);
+        assert_eq!(m.take(Some((10, 10)), 640, 400), Some((0, 399)));
+        // Not seen yet: from the middle.
+        m.move_by(false, 1);
+        assert_eq!(m.take(None, 640, 400), Some((321, 200)));
+        // A place, then a movement from it.
+        m.move_by(false, 100);
+        m.place(false, 16_384);
+        m.move_by(false, 2);
+        assert_eq!(m.take(Some((0, 9)), 640, 400), Some((322, 9)));
+    }
+
+    #[test]
+    fn the_keys_and_buttons_of_a_lost_service_are_released() {
+        let mut s = Scene::new();
+        let (a, _) = two(&mut s);
+        let mut down = Down::new();
+        s.pointer_to(10, 10);
+        s.button(0x110, true);
+        down.set(0x110, true);
+        s.key(30, true);
+        down.set(30, true);
+        s.key(31, true);
+        down.set(31, true);
+        s.key(31, false);
+        down.set(31, false);
+        events(&mut s, a);
+        down.release(&mut s);
+        assert_eq!(
+            events(&mut s, a),
+            [Event::at(BUTTON, 0x110, 0, 10, 10), Event::new(KEY, 30, 0)],
+            "the keys of the lost service"
+        );
+        down.release(&mut s);
+        assert!(events(&mut s, a).is_empty());
     }
 
     #[test]

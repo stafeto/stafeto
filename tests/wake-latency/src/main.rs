@@ -10,8 +10,9 @@
 //!
 //! The phases (`PHASES`) run at two levels. Level 30 is the highest level of a program the
 //! tables of init allow and stands below every service (`lib/levels`: the console's driver at
-//! 60, the network service at 48 and 58, the disk and file services at 33 to 39); level 61 is
-//! the highest ceiling a record of init may have, above all of them, the place of SCHED_FIFO 80
+//! 56, the network service at 48 and 58, the disk and file services at 33 to 39); level 61 is
+//! the highest ceiling a record of init may have (the band of the real-time programs), under a budget of 100 us
+//! of each ms, whose overruns each phase tells (`spent`), above all of them, the place of SCHED_FIFO 80
 //! on Linux, which only a few kernel threads outrank. `boot` starts as soon as init starts the program, while the
 //! services still come up (the idle phase of the first sessions); `idle` follows the boot by a
 //! minute; `console` runs a talker thread at level 5 that writes a line to the console every
@@ -334,6 +335,8 @@ struct Phase {
     /// microseconds since the phase began and the lateness in microseconds.
     late_n: u64,
     late: [(u64, u64); LATE],
+    /// How often the budget ran out.
+    spent: u64,
 }
 
 /// One phase of `secs` seconds of periodic wake-ups at `level`.
@@ -346,6 +349,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         n: 0,
         missed: 0,
         over: 0,
+        spent: 0,
         min: u64::MAX,
         max: 0,
         sum: 0,
@@ -416,6 +420,7 @@ fn write_record(
     let _ = writeln!(b, "cpus={cpus}");
     let _ = writeln!(b, "n={}", p.n);
     let _ = writeln!(b, "missed={}", p.missed);
+    let _ = writeln!(b, "spent={}", p.spent);
     let _ = writeln!(b, "min_ns={}", if p.n == 0 { 0 } else { p.min });
     let _ = writeln!(b, "max_ns={}", p.max);
     let _ = writeln!(b, "sum_ns={}", p.sum);
@@ -523,7 +528,15 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The levels of the later phases are in the band of the real-time programs, where a thread runs
+    // under a budget alone; without one the kernel holds it at 30.
+    let budget = rt::budget::take(&mut start, "wake");
     let me: &Handle<Thread> = &start.thread;
+    let Ok(Some(budget)) = rt::budget::bind("wake", "the measuring thread", budget, me) else {
+        println!("wake: the measuring thread has no budget");
+        return 2;
+    };
+    let spent = || sys::budget_info(&budget).map_or(0, |info| info.overruns);
     let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
     let (least, mean, most) = cpu_mhz();
     println!("wake cpu-mhz least {least} mean {mean} greatest {most} (dependent addition chain)");
@@ -560,7 +573,9 @@ fn main(_: u64) -> u64 {
         {
             let _ = sys::notify(gate, 1);
         }
-        let p = measure(work, s.secs, s.level);
+        let spent_before = spent();
+        let mut p = measure(work, s.secs, s.level);
+        p.spent = spent() - spent_before;
         RUN.store(false, Ordering::Release);
         TALK.store(false, Ordering::Release);
         let after = rounds();
@@ -579,7 +594,7 @@ fn main(_: u64) -> u64 {
         let file = FILES[i];
         lens[i] = (len, file);
         println!(
-            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {}",
+            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {} spent {}",
             s.name,
             s.level,
             p.n,
@@ -591,7 +606,8 @@ fn main(_: u64) -> u64 {
             after.0 - before.0,
             after.1 - before.1,
             talked,
-            CHURN_FAILED.load(Ordering::Relaxed)
+            CHURN_FAILED.load(Ordering::Relaxed),
+            p.spent
         );
         emit(work, i, file, len, (&pace_channel, &pace_timer));
         sleep(&pace_channel, &pace_timer, GAP_NS);

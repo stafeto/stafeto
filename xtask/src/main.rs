@@ -10,6 +10,7 @@ mod pi5;
 mod pi5_ssh;
 mod ramfs_room;
 mod reboot;
+mod screen_probe;
 mod step_line;
 
 mod caught;
@@ -125,6 +126,7 @@ mod fstack_probe;
 mod gles_pbuffer;
 mod gles_probe;
 mod gles_window;
+mod gpio_probe;
 mod gpu_probe;
 mod guards;
 mod host_breaks;
@@ -247,6 +249,7 @@ mod switch_response;
 mod switch_stamps;
 mod symbolize;
 mod untag;
+mod usb_input_probe;
 mod users;
 mod vi_dialog;
 mod vpn_boot_data;
@@ -265,7 +268,10 @@ mod window_so;
 mod wl_pair;
 mod workflows;
 
-pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, nvme_breaks};
+pub(crate) use host_breaks::{
+    DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, input_focus_breaks, keymap_breaks,
+    nvme_breaks, usb_breaks, xhci_breaks,
+};
 #[cfg(test)]
 use host_breaks::{
     DATAFS_DEEP_BREAKS, DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs,
@@ -297,6 +303,10 @@ const RAMFS_PROBE_STACK_SIZE: u32 = 32 * 1024;
 const POSIX_STACK_SIZE: u32 = 64 * 1024;
 /// The stack of a test service (tests/svc), which init's loader maps.
 const SVC_STACK_SIZE: u32 = 16 * 1024;
+
+/// The stack of the screen service: its frames of start, step and write to the terminal take
+/// 16 KiB between them.
+const SCREEN_STACK_SIZE: u32 = 32 * 1024;
 /// The stack of the RAM file service: its start reads the table of the boot
 /// image (services/ramfs/src/tree.rs) on top of the start data, and its
 /// loop holds the table of its sessions.
@@ -2737,6 +2747,9 @@ enum Variant {
     /// console-strip-break`: the init tests on it must fail the check that
     /// the normal kernel strips the headers.
     KeepPieces,
+    /// `KeepPieces` with the lines of the teardown of a large process (kernel feature
+    /// `teardown-trace`): `cargo xtask gles-probe teardown-trace`.
+    KeepPiecesTeardownTrace,
     /// The normal kernel with one deliberate break of the time budgets each
     /// (kernel features `break-budget-*`, `cargo xtask budget-breaks`): a bind
     /// that binds nothing, a boost of a notification slot that survives the
@@ -2969,7 +2982,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 249] = [
+    const ALL: [Variant; 250] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3145,6 +3158,7 @@ impl Variant {
         Variant::TreeCopyEarly,
         Variant::BootLogBreak,
         Variant::KeepPieces,
+        Variant::KeepPiecesTeardownTrace,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
         Variant::BudgetRefill,
@@ -3374,6 +3388,7 @@ impl Variant {
             Variant::TreeCopyEarly => Some("break-tree-copy-early"),
             Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
+            Variant::KeepPiecesTeardownTrace => Some("keep-pieces,teardown-trace"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
             Variant::BudgetRefill => Some("break-budget-refill"),
@@ -3621,6 +3636,7 @@ impl Variant {
             Variant::TreeCopyEarly => "stafeto-tree-copy-early",
             Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
+            Variant::KeepPiecesTeardownTrace => "stafeto-keep-pieces-teardown-trace",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
             Variant::BudgetRefill => "stafeto-budget-refill",
@@ -3819,11 +3835,13 @@ commands:
             platform of EGL (the format, the handles, a second surface, a swap in a forked child,
             two threads), six frames swapped into a window of 160 by 160, QEMU's screenshot
             compared with the CRC the program prints at two of them
-  gles-probe [pbuffer|scene|steps|load [--hvf]] the probe of the graphics of Mesa (ci runs it): the cube into a
+  gles-probe [pbuffer|scene|steps|load [--hvf]|teardown-trace] the probe of the graphics of Mesa (ci runs it): the cube into a
             pbuffer; then the scene (apps/wfc-demo --gles) that shows the cube of EGL and the field
             of 64 instanced cubes of OpenGL ES 3 in windows, with QEMU's screenshots compared with the
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
+            `teardown-trace` runs that scene on the kernel with the lines of the teardown of a
+            large process, so that a pool that stays short after a killed client shows the holder
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   smp-speedup [--gate] time one compute work on one thread and on one per CPU, on 1 and 2 CPUs (stafeto#1289)
   smp-speedup-efi CPUS the same on CPUS CPUs from the disk of the EFI loader, as EC2 boots it
@@ -4346,9 +4364,15 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
+  gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
+            gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
+  usb-breaks  the deliberate breaks of lib/usb fail its host tests
+  xhci-breaks  the deliberate breaks of lib/xhci fail its host tests
+  keymap-breaks the deliberate breaks of lib/keymap fail its host tests
   data-image <path> [--size 2G] [--fill] the data volume of the image of EC2 made offline: a sparse file with the table and an empty file system, made by the code of the first boot of datafs
   datafs-breaks [FEATURE...] the deliberate breaks of lib/datafs fail its host tests (all, or the ones named)
   nvme-persist [breaks|lba4096|mdts1|steps|upgrade|key [nodisk|wrongdisk [breaks]|foreign|image [grown]]|blk-probe|shutdown|stop-handlers [breaks]] the package service on an NVMe disk under QEMU with edk2: the store probe, QEMU killed, the machine again on the same disk file; breaks: the service that writes one sector off must be caught; upgrade: a data volume made as the 0.5.1 image leaves it (no attribute on any entry, the key under /ssh) converted at the first mount of this tree, the modes root 0755, /ssh 0700, key 0600 and the key fingerprint the same on two boots; key: the host key service on the NVMe data volume, the same key fingerprint on two boots of one volume; key nodisk: no data controller, the shell comes up and the key is new on each boot; key foreign: the serial the record wants over a file shaped like a fresh volume of EC2 (the first and last 4 KiB zero, bytes between), datafs says where the first non-zero byte is, prints no byte of the disk and leaves it alone, the key is new on each boot; key image [grown]: the data image of the AMI (`data-image`) as the data disk, mounted on the first boot with no formatting, the key saved and restored (grown: the file 1 GiB longer, the backup of the table moves to the end first); key wrongdisk [blank]: a controller with another serial number is left alone and its file keeps its SHA-256 (breaks: the check of the identity always passes and the case must fail); blk-probe: the probe of the disk service over NVMe with a restart of the service; shutdown: init stops the system (SHUTDOWN) with the NVMe controller stopped and the machine off; stop-handlers [breaks]: the same with two POSIX programs and a file on /data, the stop handlers of the process service and datafs, and the file read back whole on the next boot
+  input-focus-breaks  the deliberate breaks of the input services' focus and of the compositor's side fail their host tests
   ena-breaks  the deliberate breaks of lib/pci, lib/ena and the places of init's table fail their host tests
   entropy-seed run the entropy service on QEMU with no driver, from the boot seed alone: keys at once, a key again after the service is crashed and restarted; the service that ignores the page must be caught
   random-breaks run the probe of getentropy in C with a loader that gives AT_RANDOM as zeros: the probe must fail
@@ -4491,7 +4515,10 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
+        Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
+        Some("screen-probe") => screen_probe::run(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
@@ -4500,8 +4527,12 @@ fn main() {
         Some("efi-ladder") => efi_ladder::run(&args[1..]),
         Some("safe-mode") => safe_mode::run(&args[1..]),
         Some("ena-breaks") => ena_breaks(),
+        Some("input-focus-breaks") => input_focus_breaks(),
         Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
+        Some("usb-breaks") => usb_breaks(),
+        Some("xhci-breaks") => xhci_breaks(),
+        Some("keymap-breaks") => keymap_breaks(),
         Some("datafs-breaks") => datafs_breaks(&args[1..]),
         Some("cache-generation-breaks") => cache_generation_breaks(),
         Some("data-image") => data_image::run(&args[1..]),
@@ -5107,6 +5138,8 @@ fn main() {
         }
         Some("fstack-probe") => fstack_probe::command(&args[1..]),
         Some("fast-probe") => fast_probe::command(&args[1..]),
+        Some("usb-input-probe") => usb_input_probe::probe(),
+        Some("usb-input-breaks") => usb_input_probe::breaks(),
         Some("input-probe") => match args.get(1).map(String::as_str) {
             None => input_probe::probe(&qemu::VIRT),
             Some("--hvf") => hvf_host().and_then(|()| {
@@ -5307,9 +5340,11 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
     ),
     ("vpn", &["vpn_userdata"]),
     ("debug", &["gdb_session"]),
+    ("usb", &["usb_descriptors", "hid_reports", "usb_session"]),
+    ("screen", &["textscreen"]),
 ];
 
-/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn`, `debug`, `usb` and `screen`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -5326,11 +5361,16 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "sd_card" => 1024,
         "vpn_userdata" => 17 << 10,
         "gdb_session" => 16 << 10,
+        // Above the 512 bytes of a configuration the host reads; a script of reports.
+        "usb_descriptors" => 1024,
+        "hid_reports" => 4096,
+        "usb_session" => 1024,
+        "textscreen" => 4096,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn`, `debug`, `usb` and `screen`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -5344,13 +5384,17 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-gdb-page", "gdb_session"),
     ("break-sd-window", "sd_window"),
     ("break-sd-card-pointer", "sd_card"),
+    ("break-usb-endpoint-shared", "usb_descriptors"),
+    ("break-usb-short-report", "hid_reports"),
+    ("break-xhci-slot-reused-early", "usb_session"),
+    ("break-text-split", "textscreen"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn`, `debug`, `usb` and `screen` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -9329,7 +9373,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:458: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:461: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -16317,6 +16361,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
+        job("gles-probe teardown-trace", || {
+            gles_probe::teardown_trace(&qemu::VIRT_1G)
+        }),
         job("deqp-smoke", || {
             deqp::smoke(&qemu::VIRT_1G, &deqp::Module::ALL)
         }),
@@ -17167,6 +17214,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The input service on virtio-input: keys from the monitor reach
         // the focus, then its steps under -icount.
         job("input-probe", || input_probe::probe(&qemu::VIRT)),
+        // The input service on two qemu-xhci controllers: hot plug, hubs,
+        // the ends of the service, then its steps under -icount and the
+        // breaks of the probe.
+        job("usb-input-probe", usb_input_probe::probe),
+        job("usb-input-breaks", usb_input_probe::breaks),
         // The network service on virtio-net and QEMU's user network: the
         // address by DHCP and by file, 300 pings of the gateway, a restart,
         // then its steps under -icount. A boot named `net-` runs in the
@@ -17602,6 +17654,20 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "gdbproto",
         "--package",
+        "usb",
+        "--package",
+        "gpio-bank",
+        "--package",
+        "proto-gpio",
+        "--package",
+        "gpio",
+        "--package",
+        "xhci",
+        "--package",
+        "usb-input",
+        "--package",
+        "keymap",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -17645,6 +17711,8 @@ fn host_tests() -> Result<(), String> {
         "elfcore",
         "--package",
         "console-line",
+        "--package",
+        "textscreen",
         "--package",
         "rtc",
         "--package",
@@ -17745,6 +17813,8 @@ fn host_tests() -> Result<(), String> {
         "frame-load",
         "--package",
         "proto-input",
+        "--package",
+        "input-focus",
         "--package",
         "virtio-input",
         "--package",
@@ -21619,6 +21689,9 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "obj-watch",
     "wake-latency",
     "rp1-probe",
+    "fb-probe",
+    "screen",
+    "gpio",
     "rp1",
     "gem",
     "gem-hw",
@@ -21633,6 +21706,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "focus-probe",
     "virtio-input",
     "input-probe",
+    "usb-input",
+    "usb-input-probe",
     "netd",
     "net-probe",
     "pci-walk",
@@ -21657,8 +21732,26 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "init/break-band-no-budget",
+    "init/break-gpio-stop-blind",
+    "gpio/break-gpio-foreign-pin",
+    "gpio/break-gpio-output-kept",
+    "screen/break-screen-winsize",
+    "tty/break-tty-master-any",
+    "screen/shell",
     "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",
+    "fb-probe/paint",
+    "screen/probe-cpu",
+    "screen/probe-crash",
+    "screen/probe-discard",
+    "screen/break-screen-draw-per-line",
+    "virtio-input/probe-crash",
+    "tty/probe-crash",
+    "screen/break-screen-log-seen",
+    "screen/break-screen-needs-fb",
+    "screen/break-screen-no-redraw",
+    "screen/break-screen-boot-twice",
     "rp1/break-ungated",
     "rp1/no-cycle",
     "rp1/break-ready-always",
@@ -21718,6 +21811,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-vpn-fresh-key",
     "init/break-no-start-watch",
     "init/break-status-write",
+    "init/break-fb-stride",
+    "init/break-fb-in-ram",
+    "init/break-fb-reserved",
     "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
@@ -21748,6 +21844,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "comp-probe/quick",
     "focus-probe/quick",
     "virtio-input/steps",
+    "usb-input/crash",
+    "usb-input/steps",
     "input-probe/quick",
     "netd/probe",
     "netd/break-udp-close-drop",
@@ -21960,6 +22058,20 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "gdbproto",
         "--package",
+        "usb",
+        "--package",
+        "gpio-bank",
+        "--package",
+        "proto-gpio",
+        "--package",
+        "gpio",
+        "--package",
+        "xhci",
+        "--package",
+        "usb-input",
+        "--package",
+        "keymap",
+        "--package",
         "pbw",
         "--package",
         "abi",
@@ -22001,6 +22113,8 @@ fn ci_lints() -> Result<(), String> {
         "elfcore",
         "--package",
         "console-line",
+        "--package",
+        "textscreen",
         "--package",
         "rtc",
         "--package",
@@ -22067,6 +22181,8 @@ fn ci_lints() -> Result<(), String> {
         "proto-comp",
         "--package",
         "proto-input",
+        "--package",
+        "input-focus",
         "--package",
         "proto-net",
         "--package",

@@ -34,6 +34,37 @@ pub const fn allowed(label: u64, method: Method) -> bool {
     }
 }
 
+/// A device that tells its state: a keyboard that reports the keys down. The
+/// service keeps what each reader was told, hands out the differences one by
+/// one and keeps the rest while the ring is full, so a press that reaches the
+/// reader is followed by its release.
+pub trait Source {
+    /// The next difference between the state and what the reader was told,
+    /// marked as told.
+    fn take(&mut self) -> Option<Event>;
+    /// Another reader takes over: it was told of nothing, the keys down
+    /// now are kept from it, and a loss not yet taken is forgotten.
+    fn new_reader(&mut self);
+    /// Whether a change went unseen since the last call.
+    fn take_lost(&mut self) -> bool;
+}
+
+/// The focus a source last served. It comes from [`Focus::reader`] when the
+/// source appears, so a device plugged in under a holder tells that holder
+/// its first key.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reader(u64);
+
+/// What [`Focus::feed`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fed {
+    /// The holder has something to read.
+    pub pushed: bool,
+    /// The source owes nothing more. A device that was pulled out is kept
+    /// until this is true, so that its releases reach the holder.
+    pub drained: bool,
+}
+
 /// The focus and its events.
 #[derive(Debug)]
 pub struct Focus {
@@ -113,6 +144,55 @@ impl Focus {
         }
     }
 
+    /// What a source that appears now keeps for [`Focus::feed`].
+    pub const fn reader(&self) -> Reader {
+        if cfg!(feature = "break-new-source-muted") {
+            Reader(0)
+        } else {
+            Reader(self.given)
+        }
+    }
+
+    /// Moves the changes of `source` into the ring while it has room. The
+    /// service calls this after GRANT, after each report of the device and
+    /// after each READ, so that a new holder is told nothing of the keys
+    /// down at its GRANT. For a report with a movement and a button the
+    /// movement goes first, through [`Focus::event`], and `feed` after it:
+    /// the button is then pressed at the new place. A source that was pulled
+    /// out releases its keys and is fed until it is drained; with no holder
+    /// it is drained at once.
+    pub fn feed(&mut self, source: &mut impl Source, reader: &mut Reader) -> Fed {
+        let mut fed = Fed {
+            pushed: false,
+            drained: true,
+        };
+        if self.current.is_none() {
+            return fed;
+        }
+        if reader.0 != self.given {
+            reader.0 = self.given;
+            if !cfg!(feature = "break-reader-kept") {
+                source.new_reader();
+            }
+        }
+        loop {
+            if self.ring.room() == 0 && !cfg!(feature = "break-told-forgotten") {
+                fed.drained = cfg!(feature = "break-drained-early");
+                break;
+            }
+            let Some(event) = source.take() else {
+                break;
+            };
+            self.ring.push(event);
+            fed.pushed = true;
+        }
+        if source.take_lost() && !cfg!(feature = "break-loss-unsaid") {
+            self.ring.mark_lost();
+            fed.pushed = true;
+        }
+        fed
+    }
+
     /// READ by the session `label`: up to `out.len()` events and whether
     /// LOST is set; Revoked unless `label` is the focus.
     pub fn read(&mut self, label: u64, out: &mut [Event]) -> Result<(usize, bool), Refusal> {
@@ -127,6 +207,155 @@ impl Focus {
 mod tests {
     use super::*;
     use proto_input::RING;
+
+    /// A source of state for the tests: the keys down and the keys told.
+    #[derive(Default)]
+    struct Keys {
+        down: Vec<u16>,
+        told: Vec<u16>,
+        muted: Vec<u16>,
+        lost: bool,
+    }
+
+    impl Keys {
+        fn set(&mut self, down: &[u16]) {
+            self.down = down.to_vec();
+            self.muted.retain(|c| down.contains(c));
+        }
+    }
+
+    impl Source for Keys {
+        fn take(&mut self) -> Option<Event> {
+            if let Some(i) = self.told.iter().position(|c| !self.down.contains(c)) {
+                return Some(Event::key(self.told.remove(i), false));
+            }
+            let code = *self
+                .down
+                .iter()
+                .find(|c| !self.told.contains(c) && !self.muted.contains(c))?;
+            self.told.push(code);
+            Some(Event::key(code, true))
+        }
+
+        fn new_reader(&mut self) {
+            self.told.clear();
+            self.muted = self.down.clone();
+            self.lost = false;
+        }
+
+        fn take_lost(&mut self) -> bool {
+            core::mem::take(&mut self.lost)
+        }
+    }
+
+    fn read_all(f: &mut Focus, label: u64) -> (Vec<Event>, bool) {
+        let mut out = [Event::default(); RING];
+        let (n, lost) = f.read(label, &mut out).expect("the focus");
+        (out[..n].to_vec(), lost)
+    }
+
+    #[test]
+    fn a_full_ring_keeps_the_changes_of_a_source_for_later() {
+        let mut f = Focus::new();
+        let label = f.grant();
+        let (mut keys, mut reader) = (Keys::default(), f.reader());
+        f.feed(&mut keys, &mut reader);
+        for c in 0..RING as u16 {
+            f.event(Event::key(200 + c, true));
+        }
+        keys.set(&[30]);
+        assert!(
+            !f.feed(&mut keys, &mut reader).pushed,
+            "the full ring took a change"
+        );
+        let (events, lost) = read_all(&mut f, label);
+        assert_eq!((events.len(), lost), (RING, false));
+        assert!(f.feed(&mut keys, &mut reader).pushed);
+        assert_eq!(read_all(&mut f, label).0, [Event::key(30, true)]);
+        keys.set(&[]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, label).0, [Event::key(30, false)]);
+    }
+
+    #[test]
+    fn a_new_holder_is_told_nothing_of_the_keys_already_down() {
+        let mut f = Focus::new();
+        let (mut keys, mut reader) = (Keys::default(), f.reader());
+        keys.set(&[30]);
+        assert!(!f.feed(&mut keys, &mut reader).pushed);
+        let first = f.grant();
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(
+            read_all(&mut f, first).0,
+            [],
+            "a key from before the holder"
+        );
+        keys.set(&[30, 31]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, first).0, [Event::key(31, true)]);
+        let second = f.grant();
+        f.feed(&mut keys, &mut reader);
+        keys.set(&[]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, second).0, []);
+    }
+
+    #[test]
+    fn a_source_plugged_in_under_a_holder_tells_its_first_key() {
+        let mut f = Focus::new();
+        let label = f.grant();
+        let (mut keys, mut reader) = (Keys::default(), f.reader());
+        keys.set(&[30]);
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(
+            read_all(&mut f, label).0,
+            [Event::key(30, true)],
+            "the first key of a new device"
+        );
+    }
+
+    #[test]
+    fn a_source_pulled_out_over_a_full_ring_is_drained_after_a_read() {
+        let mut f = Focus::new();
+        let (mut keys, mut reader) = (Keys::default(), f.reader());
+        assert!(f.feed(&mut keys, &mut reader).drained);
+        let label = f.grant();
+        f.feed(&mut keys, &mut reader);
+        keys.set(&[30]);
+        assert!(f.feed(&mut keys, &mut reader).drained);
+        for c in 1..RING as u16 {
+            f.event(Event::key(200 + c, true));
+        }
+        keys.set(&[]);
+        assert!(
+            !f.feed(&mut keys, &mut reader).drained,
+            "the release is owed and the source was let go"
+        );
+        read_all(&mut f, label);
+        let fed = f.feed(&mut keys, &mut reader);
+        assert_eq!((fed.pushed, fed.drained), (true, true));
+        assert_eq!(read_all(&mut f, label).0, [Event::key(30, false)]);
+    }
+
+    #[test]
+    fn a_loss_of_a_source_reaches_the_holder_once() {
+        let mut f = Focus::new();
+        let (mut keys, mut reader) = (Keys::default(), f.reader());
+        let first = f.grant();
+        f.feed(&mut keys, &mut reader);
+        keys.lost = true;
+        assert!(
+            f.feed(&mut keys, &mut reader).pushed,
+            "the loss of the source went unsaid"
+        );
+        assert_eq!(read_all(&mut f, first), (vec![], true));
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, first), (vec![], false));
+        keys.lost = true;
+        let second = f.grant();
+        f.feed(&mut keys, &mut reader);
+        assert_eq!(read_all(&mut f, second), (vec![], false));
+    }
 
     #[test]
     fn only_the_display_service_grants_and_only_the_focus_reads() {

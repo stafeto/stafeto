@@ -6,6 +6,21 @@ The table is the table of the crate `lib/levels`. The records of `services/init`
 
 This page records the levels as the code writes them. The first change of the new map (#752) is in them: the switch of the network service stands above the services (section "The first change of the map"). Where the page says "today", it means the tree it stands in.
 
+## The band of the real-time programs
+
+Levels 59 to 61 are for programs and services that need a bounded wake-up beside the work of the services. The highest thread of a service, the switch of the network service, stands at 58. Above the band are init (63), the kernel's interrupt entry and the expiry of its timers; level 62 stays free. A ceiling in the band is allowed to a record of init's tables under these rules, which `init::table::check` holds it to (`BandRule`):
+
+- Its base priority is in the band too: the event that gives a budget back stands at the base level.
+- It has a budget, and `free` from 1 to 31. The kernel holds a thread with no budget at `free`, so a thread of the record cannot take a CPU from the services.
+- `low` is at most 31 for a program and 32 for a service: a thread that spent its budget leaves the band. A service that holds a request keeps the level of its client until the reply.
+- `calls_at` is from 1 to 31. The kernel lends a service the level of its caller up to the service's ceiling, so a call from the band to a service below it waits for every level between the two. The program lowers itself to `calls_at` first.
+- One service may be called from the band by a program, named in `band_calls`. Its base is in the band at the caller's ceiling or above, on the same CPU. A service of the band calls none from there.
+- Its one CPU is that of its budget. A thread of a service that hangs in the band then holds down the thread that sends the heartbeats, and init ends the service.
+- That CPU is another one than the switch of the network service has (0), whose deadline is 1 ms. The image of the wake-up latency measurement is the one exception to this rule and the one before.
+- It is no POSIX program. `pthread_setschedparam` ends at the ceiling 31.
+
+Init starts such a record only when the CPU of its budget is up, and says so when it is not. The table has one thread in the band, that of the wake-up latency measurement. `cargo xtask rta` counts its budget above the switch on CPU 0 in that image. No bound for a program of the band is claimed: that needs the longest masked time and the longest holds of a lock measured on the processor in question.
+
 ## The table of today's levels
 
 The columns:
@@ -62,11 +77,17 @@ The columns:
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 2 | 30 | - | - | - | - | - | base level, lent the level of the highest request it serves | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
+| `usb-input` | 34 | 34 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/usb.rs |
 | `display` | 33 | 33 | - | - | - | - | - | fixed | services/init/src/table/gpu.rs |
+| `screen` | 33 | 33 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/screen.rs |
 | `compositor` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/comp.rs |
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |
 | `desk` | 30 | 31 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
+| `gpio` | 31 | 31 | - | 100 | 10000 | 2 | 0 | fixed | services/init/src/table/pi5.rs |
+| `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
+
+`screen`, the console on the screen, stands on CPU 1, beside `uart` on a machine of two CPUs or more. At its own level, 56, `uart` is above it. With its budget spent (150 us of 10 ms) `uart` works at 32, under the 33 of `screen`, which then holds it back by 1 ms at most, about 2 ms when two allowances of `screen` meet. The response table below places `uart` on CPU 0, so its figure for `screen` leaves `uart` out. Under a flood the service asks for up to about a fifth of its CPU, a tenth for the text and a tenth for the picture; its budget gives it a tenth at 33 and the rest at 1. A program on that CPU can then hold it back for up to 10 ms, while the terminal's buffer fills and its writer waits.
 
 The levels of the programs are 1 to 31 (the shell's top is 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
 
@@ -168,9 +189,11 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `nvme` | 0 | 11262560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44052560 |
 | `pipe` | 0 | 9926560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34854560 |
 | `ramfs` | 0 | 7800560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23945560 |
+| `screen` | 1 | 1502560 | - | - | no deadline | 0 | - | - | 1799560 |
 | `traced` | 0 | 11914560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51921560 |
 | `tty` | 0 | 2151560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3045560 |
 | `uart` | 0 | 2076560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2937560 |
+| `usb-input` | 0 | 602560 | - | - | no deadline | 0 | - | - | 734560 |
 | `wgd-data` | 0 | 2174560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3122560 |
 | `wgd-shake` | 0 | 21098560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35080560 |
 

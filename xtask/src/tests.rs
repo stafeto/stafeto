@@ -3205,3 +3205,77 @@ fn a_timer_at_the_ceiling_stands_on_a_wait_channel() {
         ["jobs"]
     );
 }
+
+/// The vendored font is the files its PIN names (third-party/spleen).
+#[test]
+fn the_files_of_spleen_have_the_digests_of_their_pin() {
+    let dir = root().join("third-party/spleen");
+    let pin = std::fs::read_to_string(dir.join("PIN")).unwrap();
+    let mut checked = Vec::new();
+    for line in pin.lines() {
+        let Some((digest, file)) = line
+            .strip_prefix("sha256 ")
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let mut buf = [0; 64];
+        let found = pkgfmt::sha::hex(&pkgfmt::sha::sha256(&bytes), &mut buf).to_string();
+        assert_eq!(found, digest, "{file}");
+        checked.push(file);
+    }
+    assert_eq!(
+        checked,
+        ["LICENSE", "spleen-12x24.bdf", "spleen-8x16.bdf"],
+        "third-party/spleen/PIN names each file of the font"
+    );
+}
+
+/// The shell on the screen asks for no password. Its code is behind a feature of the service that
+/// the probe alone sets, and no table but the probe's gives the service its argument.
+#[test]
+fn no_image_for_a_machine_has_the_shell_on_the_screen() {
+    fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Without white space a row says the same on one line and on several.
+                out.push((path, text.split_whitespace().collect()));
+            }
+        }
+    }
+    let mut tables = Vec::new();
+    sources(&root().join("services/init/src/table"), &mut tables);
+    let whole = root().join("services/init/src/table.rs");
+    let text = std::fs::read_to_string(&whole).unwrap();
+    tables.push((whole, text.split_whitespace().collect()));
+    assert!(tables.len() > 10, "{}", tables.len());
+    for (path, text) in tables {
+        let has = text.contains("b\"shell\"") || text.contains("--screen\\0");
+        assert_eq!(has, path.ends_with("table/screen.rs"), "{}", path.display());
+    }
+    let mut programs = Vec::new();
+    sources(&root().join("xtask/src"), &mut programs);
+    let mut images = 0;
+    let program = concat!("\"screen\",", "\"screen\",");
+    for (path, text) in programs {
+        if path.ends_with("screen_probe.rs") {
+            continue;
+        }
+        for (at, _) in text.match_indices(program) {
+            let row = &text[at..];
+            let row = &row[..row.find(')').unwrap_or(row.len())];
+            assert!(
+                row.trim_end_matches(',').ends_with("&[]"),
+                "{}: {row}",
+                path.display()
+            );
+            images += 1;
+        }
+    }
+    assert!(images >= 1, "the board's image");
+}

@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -16,11 +17,18 @@ int applets_main(int argc, char **argv);
 
 /* The first argument of the getty that ash-launcher spawns: a session of its
  * own, the console as its controlling terminal on 0, 1 and 2, then
- * `/bin/ash -i`; 126 when a step fails, 127 when the exec does. */
-static int getty(void) {
+ * `/bin/ash -i`; 126 when a step fails, 127 when the exec does. With a
+ * terminal named (the screen's, stafeto#1620) that one takes the place of the
+ * console; its service opens and unlocks it, so the open is tried for a
+ * minute. */
+static int getty(const char *terminal) {
     char *argv[] = {"ash", "-i", NULL};
     if (setsid() < 0) _exit(126);
-    int console = open("/dev/console", O_RDWR);
+    int console = open(terminal ? terminal : "/dev/console", O_RDWR);
+    for (int tries = terminal ? 600 : 0; console < 0 && tries > 0; tries--) {
+        nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+        console = open(terminal, O_RDWR);
+    }
     if (console < 0) _exit(126);
     for (int fd = 0; fd < 3; fd++)
         if (dup2(console, fd) < 0) _exit(126);
@@ -32,7 +40,7 @@ static int getty(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 0 && strcmp(argv[0], "ash-getty") == 0) return getty();
+    if (argc > 0 && strcmp(argv[0], "ash-getty") == 0) return getty(argc > 1 ? argv[1] : NULL);
     /* The configuration has no applet named `sh` (the shell is `ash`), and
      * `system`, `popen` and `wordexp` start `/bin/sh` with the name `sh`. */
     if (argc > 0 && (strcmp(argv[0], "sh") == 0 || strcmp(argv[0], "/bin/sh") == 0))

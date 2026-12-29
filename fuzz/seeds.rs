@@ -4,11 +4,13 @@
 //! Writes the seed corpus of every target into `fuzz/seeds/<target>/`: the frames the probes of
 //! the network use (`rawframe`: ARP request and reply, SYN, ACK, FIN and RST segments), a UDP
 //! datagram, an ICMP echo, a DHCP discover, offer and ack, a frame of the segmentation offload,
-//! the files of `netd.conf` the host tests use. `cargo run --release --bin seeds` from `fuzz/`.
+//! the files of `netd.conf` the host tests use; the descriptors and boot reports of USB. `cargo run --release --bin seeds` from `fuzz/`.
 
 use rawframe::{ACK, FIN, RST, SYN, Segment, arp_reply, arp_request};
 #[path = "seeds_formats.rs"]
 mod formats;
+#[path = "seeds_usb.rs"]
+mod usb_seeds;
 use std::fs;
 use std::path::Path;
 
@@ -92,8 +94,26 @@ fn entry(op: u8, f: &[u8]) -> Vec<u8> {
     [&[op][..], &(f.len() as u16).to_le_bytes(), f].concat()
 }
 
+/// The streams of the screen console: the recordings of the host tests of textscreen, each
+/// after a header that picks a shape, a cut and a bound.
+fn textscreen(root: &Path) {
+    let dir = root.join("textscreen");
+    fs::create_dir_all(&dir).unwrap();
+    let recordings: [(&str, &[u8]); 3] = [
+        ("vi", include_bytes!("../lib/textscreen/recordings/vi.bin")),
+        ("less", include_bytes!("../lib/textscreen/recordings/less.bin")),
+        ("top", include_bytes!("../lib/textscreen/recordings/top.bin")),
+    ];
+    for (n, (name, bytes)) in recordings.into_iter().enumerate() {
+        let n = n as u8;
+        let head = [n, 180, 40, n, 100, 1, 0, 8];
+        fs::write(dir.join(name), [&head[..], bytes].concat()).unwrap();
+    }
+}
+
 fn main() {
     let root = Path::new("seeds");
+    textscreen(root);
     let seg = |s, d, sp, dp, flags| {
         Segment {
             src_mac: s,
@@ -262,5 +282,6 @@ fn main() {
         put(root, "vpn_userdata", name, file);
     }
     println!("seeds written to {}", root.display());
+    usb_seeds::write(root, put);
     formats::write_all(root);
 }

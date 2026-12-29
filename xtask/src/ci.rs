@@ -189,9 +189,13 @@ const NIGHTLY_BOOTS_WHEN_PRESENT: [&str; 2] = ["comp-probe 1024x768", "frame-pro
 /// breaks that boot a guest and are jobs of a request (`efi breaks`, `its breaks`,
 /// `budget-breaks`, `layer-steps break ...`, `layer-posix ... breaks` and the others in the lists
 /// of the groups) stay there.
-const NIGHTLY_BREAKS: [&str; 5] = [
+const NIGHTLY_BREAKS: [&str; 9] = [
     "ena-breaks",
     "nvme-breaks",
+    "usb-breaks",
+    "xhci-breaks",
+    "input-focus-breaks",
+    "keymap-breaks",
     "uart-breaks",
     "layer-load breaks",
     "net-try restart breaks",
@@ -204,6 +208,7 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("interleave", &["interleave"]),
     ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
     ("fuzz formats", &["fuzz", "formats", "--seconds", "120"]),
+    ("fuzz usb", &["fuzz", "usb", "--seconds", "300"]),
     ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
@@ -257,6 +262,10 @@ pub fn deep(args: &[String]) -> Result<(), String> {
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
+            super::usb_breaks()?;
+            super::xhci_breaks()?;
+            super::input_focus_breaks()?;
+            super::keymap_breaks()?;
             super::uart_breaks()?;
             super::crate_breaks::run(&[])
         }
@@ -267,10 +276,10 @@ pub fn deep(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
+/// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 12] = [
+pub(crate) const OWN_STEPS: [&[&str]; 21] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
@@ -281,6 +290,15 @@ pub(crate) const OWN_STEPS: [&[&str]; 12] = [
     &["pi5-rp1", "beat", "fifo", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
+    &["gpio-probe"],
+    &["gpio-probe", "break"],
+    &["gpio-probe", "measure"],
+    &["pi5-fb"],
+    &["pi5-fb", "break"],
+    &["screen-probe"],
+    &["screen-probe", "break"],
+    &["screen-probe", "shell"],
+    &["screen-probe", "shell", "break"],
     &["posix-so", "tls-break"],
     &["posix-so", "tls-mark"],
 ];
@@ -516,6 +534,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
+    ("gles-probe teardown-trace", 60),
     ("deqp-smoke", 251),
     ("posix-files", 52),
     ("posix-files steps", 62),
@@ -699,6 +718,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("pkg-slot breaks", 30),
     ("gpu-probe", 34),
     ("input-probe", 37),
+    ("usb-input-probe", 80),
+    ("usb-input-breaks", 150),
     ("posix-random", 54),
     ("posix-random-steps", 55),
     ("posix-random-net", 32),
@@ -2346,6 +2367,25 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[],
         super::nvme_breaks,
     ));
+    steps.push(step("nightly-breaks", "usb-breaks", &[], super::usb_breaks));
+    steps.push(step(
+        "nightly-breaks",
+        "xhci-breaks",
+        &[],
+        super::xhci_breaks,
+    ));
+    steps.push(step(
+        "nightly-breaks",
+        "input-focus-breaks",
+        &[],
+        super::input_focus_breaks,
+    ));
+    steps.push(step(
+        "nightly-breaks",
+        "keymap-breaks",
+        &[],
+        super::keymap_breaks,
+    ));
     for part in 0..NIGHTLY_DATAFS_PARTS {
         let group = format!("nightly-datafs-{}", part + 1);
         let step_name = format!("datafs-breaks part {}", part + 1);
@@ -2509,7 +2549,14 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             Stage::Probes
         }
         (_, "timing boots") => Stage::Quiet,
-        (_, n) if n.starts_with("pi5-") || n.starts_with("posix-so tls-") => Stage::Tail,
+        (_, n)
+            if n.starts_with("pi5-")
+                || n.starts_with("screen-probe")
+                || n.starts_with("gpio-probe")
+                || n.starts_with("posix-so tls-") =>
+        {
+            Stage::Tail
+        }
         (_, "trace plugin" | "wcet bound" | "measures") => Stage::Tail,
         ("os-test", _) => Stage::Pool,
         (g, _) if g.starts_with("open-posix-") => Stage::Pool,

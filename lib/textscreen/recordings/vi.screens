@@ -1,0 +1,80 @@
+== 534 0 0
+line 1 of the file, word1
+line 2 of the file, word2
+line 3 of the file, word3
+line 4 of the file, word4
+line 5 of the file, word5
+line 6 of the file, word6
+line 7 of the file, word7
+line 8 of the file, word8
+line 9 of the file, word9
+line 10 of the file, word10
+line 11 of the file, word11
+line 12 of the file, word12
+line 13 of the file, word13
+line 14 of the file, word14
+- work.txt 1/40 2%
+== 1233 6 15
+line 1 of the file, word1
+line 2 of the file, word2
+line 3 of the file, word3
+line 4 of the file, word4
+line 5 of the file, word5
+line 7 of the file, word7
+an inserted line
+line 8 of the file, word8
+line 9 of the file, word9
+line 10 of the file, word10
+line 11 of the file, word11
+line 12 of the file, word12
+line 13 of the file, word13
+line 14 of the file, word14
+- work.txt [Modified] 7/40 17%
+== 1844 7 37
+line 33 of the file, word33
+line 34 of the file, word34
+line 35 of the file, word35
+line 36 of the file, word36
+line 37 of the file, word37
+line 38 of the file, word38
+line 39 of the file, word39
+line 40 of the file, word40 and a tail
+~
+~
+~
+~
+~
+~
+- work.txt [Modified] 40/40 100%
+== 2396 0 7
+line 1 f the file, word1
+line 2 of the file, word2
+line 3 of the file, word3
+line 4 of the file, word4
+line 5 of the file, word5
+line 7 of the file, word7
+an inserted line
+line 8 of the file, word8
+line 9 of the file, word9
+line 10 of the file, word10
+line 11 of the file, word11
+line 12 of the file, word12
+line 13 of the file, word13
+line 14 of the file, word14
+- work.txt [Modified] 1/40 2%
+== 2491 2 0
+$ busybox vi work.txt
+done
+
+
+
+
+
+
+
+
+
+
+
+
+

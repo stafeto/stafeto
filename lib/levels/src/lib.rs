@@ -33,6 +33,14 @@ pub const POSIX_CEILING: u8 = 31;
 /// which no job of init may hold back. A job for a record with a higher ceiling (the network
 /// service's 58) is done at this level.
 pub const WORKER_MAX: u8 = 57;
+/// The band of the real-time programs: above every service and below init (level 62 stays free).
+/// Every thread that runs in it has a budget, and calls from it go to one service at most, whose
+/// thread stands in the band on the same CPU (`init::table::check_band`).
+pub const BAND_LOW: u8 = 59;
+pub const BAND_TOP: u8 = 61;
+/// The most the `low` of a budget in the band may be: a program's is among the programs, a
+/// service's at `SERVICE_LOW`, where commands of the other CPUs still have a bound.
+pub const BAND_PROGRAM_LOW: u8 = POSIX_CEILING;
 /// The level of the worker thread of init with no job.
 pub const WORKER_IDLE: u8 = 1;
 /// How far below its level the process service works for the walks of the terminal.
@@ -650,6 +658,27 @@ pub const INPUT: Row = row(
     How::Fixed,
     "services/init/src/table/input.rs",
 );
+/// The input service over USB (`services/usb-input`), with a budget: a
+/// controller and its devices decide how often it works.
+pub const USB_INPUT: Row = row(
+    "usb-input",
+    34,
+    34,
+    0,
+    budget(0, 100, T10, SERVICE_LOW),
+    How::Fixed,
+    "services/init/src/table/usb.rs",
+);
+/// The console on the screen.
+pub const SCREEN: Row = row(
+    "screen",
+    33,
+    33,
+    0,
+    budget(1, 1_000, T10, 1),
+    How::Fixed,
+    "services/init/src/table/screen.rs",
+);
 /// The driver of the display.
 pub const DISPLAY: Row = row(
     "display",
@@ -690,6 +719,29 @@ pub const DESK: Row = row(
     How::Fixed,
     "services/init/src/table/desk.rs",
 );
+/// The pin service of the Raspberry Pi 5: at the top of the programs, whose requests it serves, and
+/// with a hundredth of CPU 0 there.
+pub const GPIO: Row = row(
+    "gpio",
+    POSIX_CEILING,
+    POSIX_CEILING,
+    0,
+    budget(0, 100, T10, ORDINARY),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
+/// The measuring thread of the wake-up latency program (`cargo xtask aws image --wake`), the
+/// highest thread a table may name. Its budget is spent only by a fault; then it stands at the top
+/// of the programs, above its own load.
+pub const WAKE_LATENCY: Row = row(
+    "wake-latency",
+    BAND_TOP,
+    BAND_TOP,
+    0,
+    budget(0, 100, T1, 30),
+    How::Fixed,
+    "services/init/src/table/aws.rs",
+);
 /// A POSIX program.
 pub const POSIX_PROGRAM: Row = row(
     "posix-program",
@@ -721,6 +773,7 @@ pub const TABLE: &[Row] = &[
     POWER_POLL,
     BLK,
     NVME,
+    USB_INPUT,
     RNG,
     NETD_SWITCH,
     NETD_STACK0,
@@ -749,9 +802,12 @@ pub const TABLE: &[Row] = &[
     PKGD_WORKER,
     INPUT,
     DISPLAY,
+    SCREEN,
     COMPOSITOR,
     COMPOSITOR_PREP,
     DESK,
+    GPIO,
+    WAKE_LATENCY,
     POSIX_PROGRAM,
 ];
 

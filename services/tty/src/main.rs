@@ -43,6 +43,7 @@ use tty::discipline::{self, Signal, Terminal};
 use tty::endpoints::{Endpoint, Endpoints, Failure, Holds, Side, TERMINALS};
 use tty::holdsets::{HoldSet, HoldSets};
 use tty::jobs::{self, Caller, Departed, Departures, Jobs};
+use tty::screen::{Asks, needs_no_identity};
 use tty::{Driver, Pump, Pumped, Waiter, Waiters};
 
 rt::entry!(main);
@@ -674,11 +675,17 @@ impl Tty {
         if request.flags & !(3 | tty::endpoints::NONBLOCK) != 0 || request.flags & 3 == 3 {
             return status(INVALID);
         }
+        let flags = request.flags & (3 | 0o4000);
+        if request.kind == proto_tty::OPEN_MASTER && needs_no_identity(s.label(), Asks::OpenMaster)
+        {
+            let holds = &mut self.holdsets[s.data.holding].holds;
+            let result = self.endpoints.open_screen_master(holds, flags);
+            return self.opened(s, r, result, true);
+        }
         let (caller, who) = match self.caller_identity(s, r) {
             Ok(identity) => identity,
             Err(code) => return status(code),
         };
-        let flags = request.flags & (3 | 0o4000);
         let result = match request.kind {
             // The console is root's (mode 0620, which keeps `write` working; only a process of root opens it): its input carries what the operator types,
             // passwords among it, so a process of an ordinary account may not open it.
@@ -686,19 +693,9 @@ impl Tty {
             proto_tty::OPEN_CONSOLE => self
                 .endpoints
                 .open_console(&mut self.holdsets[s.data.holding].holds, flags),
-            proto_tty::OPEN_MASTER => {
-                let result = self
-                    .endpoints
-                    .open_master(&mut self.holdsets[s.data.holding].holds, flags);
-                if let Ok(id) = result {
-                    let e = self
-                        .endpoints
-                        .resolve(&self.holdsets[s.data.holding].holds, id)
-                        .expect("fresh description");
-                    self.devices[e.terminal] = Device::new();
-                }
-                result
-            }
+            proto_tty::OPEN_MASTER => self
+                .endpoints
+                .open_master(&mut self.holdsets[s.data.holding].holds, flags),
             proto_tty::OPEN_SLAVE => {
                 if who.euid != 0
                     && let Some(instance) = self.endpoints.instance(request.number as usize + 1)
@@ -749,8 +746,27 @@ impl Tty {
             }
             _ => return status(INVALID),
         };
+        let master = request.kind == proto_tty::OPEN_MASTER;
+        self.opened(s, r, result, master)
+    }
+
+    /// The reply of an OPEN; a new master starts its terminal afresh.
+    fn opened(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+        result: Result<u32, Failure>,
+        master: bool,
+    ) -> Answer {
         match result {
             Ok(id) => {
+                if master {
+                    let e = self
+                        .endpoints
+                        .resolve(&self.holdsets[s.data.holding].holds, id)
+                        .expect("fresh description");
+                    self.devices[e.terminal] = Device::new();
+                }
                 let w = r.reply();
                 let _ = w.u32(0);
                 let _ = w.u32(id);
@@ -1914,6 +1930,11 @@ impl Tty {
             return status(proto_tty::IO_ERROR);
         }
         let part = &write.bytes[..write.bytes.len().min(WRITE_STEP)];
+        // A planted end for the probe of the screen's shell: Ctrl-] typed on the screen.
+        #[cfg(feature = "probe-crash")]
+        if s.label() & proto_tty::SCREEN != 0 && part.contains(&0x1d) {
+            panic!("tty: the probe's Ctrl-]");
+        }
         let n = self.devices[self.active].console.input_some(part, now());
         if n == 0 {
             if endpoint.flags & tty::endpoints::NONBLOCK != 0 {
@@ -2380,14 +2401,17 @@ impl Tty {
             Ok(endpoint) => endpoint,
             Err(code) => return status(code),
         };
-        let caller = match self.caller(s, r) {
-            Ok(caller) => caller,
-            Err(code) => return status(code),
-        };
-        if endpoint.side == Side::Slave
-            && let Err(code) = self.background(caller, proto_tty::CHANGE_ACCESS, set.blocked)
-        {
-            return status(code);
+        let master = endpoint.side == Side::Master;
+        if !needs_no_identity(s.label(), Asks::SetWinsize { master }) {
+            let caller = match self.caller(s, r) {
+                Ok(caller) => caller,
+                Err(code) => return status(code),
+            };
+            if !master
+                && let Err(code) = self.background(caller, proto_tty::CHANGE_ACCESS, set.blocked)
+            {
+                return status(code);
+            }
         }
         match self.change_winsize(set.size) {
             Ok(()) => Answer::Status(Status::Ok),

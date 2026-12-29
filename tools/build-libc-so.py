@@ -823,7 +823,9 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "so-tls", "so-tbss"]
+GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "gpio-probe", "gpio-measure", "gpio-cli", "so-tls", "so-tbss"]
+# The good programs that are commands of the system, with their sources.
+COMMANDS = {"gpio-cli": ROOT / "apps" / "gpio" / "gpio.c"}
 # Rust programs with std, built by rustc and linked against libc.so.
 RUST = ["so-tls-rs"]
 # The good programs with a PT_TLS of their own and the alignment it has at
@@ -979,7 +981,7 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
 
 
 def probes_stamp() -> str:
-    sources = sorted(SOURCES.glob("*.c")) + sorted(SOURCES.glob("*.rs"))
+    sources = sorted(SOURCES.glob("*.c")) + sorted(SOURCES.glob("*.rs")) + sorted(COMMANDS.values())
     return "\n".join((digest(SYSROOT / "lib" / "libc.so"), digest(PROBE_LIB),
                       digest(SYSROOT / "lib" / "crt1.o"),
                       digest(Path(__file__)), digest(VNET), digest(VNET_INCLUDE / "vnet.h"),
@@ -1004,7 +1006,7 @@ def build_probes() -> list:
     for name in GOOD:
         # Atomics in line: the programs link libc.so alone, which has none of
         # the helpers clang calls on a Linux host.
-        compile_c(SOURCES / f"{name}.c", work / f"{name}.o", "-mno-outline-atomics")
+        compile_c(COMMANDS.get(name, SOURCES / f"{name}.c"), work / f"{name}.o", "-mno-outline-atomics")
         # so-hello exports so_exported, which its dl mode looks up by name.
         link_program(PROBES / name, [work / f"{name}.o"],
                      ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None,

@@ -216,6 +216,9 @@ static int files(void) {
     errno = 0;
     CHECK(select(41, &many, NULL, NULL, &none) == -1 && errno == EBADF);
     volatile double two = 2.0, ten = 10.0, zero = 0.0;
+    /* Two neighbours the cbrt of openlibm had in the wrong order (#1656). */
+    volatile double before = 0x1.5c13ab122e36bp+0, after = 0x1.5c13ab122e36cp+0;
+    CHECK(cbrt(before) <= cbrt(after) && cbrt(-27.0) == -3.0);
     CHECK(fabs(sqrt(two) - 1.41421356) < 1e-6 && pow(two, ten) == 1024.0 && sin(zero) == 0.0);
     printf("relibc-hello: directories, stat, descriptors, mmap, math\n");
     return 0;

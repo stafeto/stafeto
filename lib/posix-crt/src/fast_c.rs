@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn __errno_location() -> *mut c_int;
 }
 
-fn fail(errno: i32) -> c_int {
+pub(crate) fn fail(errno: i32) -> c_int {
     // SAFETY: relibc's errno of this thread.
     unsafe { *__errno_location() = errno };
     -1

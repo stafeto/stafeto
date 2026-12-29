@@ -28,10 +28,11 @@ use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::ethernet::ADDRESS_LEN;
+use init::framebuffer;
 use init::overrun;
 use init::ssh_key;
 use init::table::{
-    self, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, MAX_RECORDS,
+    self, At, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, MAX_RECORDS,
     PACKAGE_SERVICE, PROCESS_SERVICE, RAM_SERVICE, Record, SEED, Write,
 };
 use init::work::{WORKER_IDLE, WORKER_MAX};
@@ -41,6 +42,7 @@ use rt::handle::{Budget, Channel, Memory, MsiDevice, Process, Resource, Thread};
 use rt::loader::{self, SpawnParams, Spawned};
 use rt::startup::Giver;
 use rt::{GuardedStack, Handle, mmio, sys};
+use textscreen::handoff::{HANDOFF_LEN, Handoff, Refusal};
 
 /// Where the worker maps the objects of a program it loads, in init's
 /// space: a window only the loader uses (rt::loader::load).
@@ -831,6 +833,14 @@ fn load(
     quota: u64,
     instance: u32,
 ) -> Loaded {
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    if !init::table::band_starts(record, up) {
+        rt::println!(
+            "init: {} is not started: the CPU of its budget is not up",
+            record.name
+        );
+        return Err(Error::BadState);
+    }
     // A device a stop turned off comes back before its next instance runs.
     if !init::device::start(record, &mut Hw) {
         return Err(Error::BadState);
@@ -1310,6 +1320,7 @@ fn start_data(
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
     msix_windows(record, &mut spawned.giver, &resource);
+    framebuffer_window(record, &mut spawned.giver, &resource);
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
     // The process service has the line of the roots its table registers (`table::roots_mask`).
     let mut roots = [0; proto_init::ROOTS_LINE_MAX];
@@ -1395,6 +1406,28 @@ fn msix_windows(record: &Record, giver: &mut Giver, resource: &Handle<Resource>)
             let _ = giver.give(w.name, only.erase());
             Ok(())
         });
+        if let Err(e) = made {
+            rt::println!("init: {} {}: no window: {e:?}", record.name, w.name);
+        }
+    }
+}
+
+/// The window of `record` over the frame buffer (`At::Framebuffer`), write-combined, under its
+/// name, when the device tree named one (`set_framebuffer`). A window the kernel refuses costs
+/// one line: the service finds no window and goes without the screen.
+fn framebuffer_window(record: &Record, giver: &mut Giver, resource: &Handle<Resource>) {
+    let Handoff::Buffer { base, layout } = framebuffer_handoff() else {
+        return;
+    };
+    for w in record.windows.iter().filter(|w| w.at == At::Framebuffer) {
+        let len = framebuffer::window_len(&layout);
+        let made = sys::device_window_create(resource, base, len, abi::WINDOW_WRITE_COMBINE)
+            .and_then(|window| {
+                let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
+                let only = sys::handle_duplicate(&window, rights)?;
+                let _ = giver.give(w.name, only.erase());
+                Ok(())
+            });
         if let Err(e) = made {
             rt::println!("init: {} {}: no window: {e:?}", record.name, w.name);
         }
@@ -1627,6 +1660,27 @@ pub fn set_address(place: usize, address: [u8; ADDRESS_LEN]) {
     ADDRESSES[place].store(u64::from_le_bytes(word), Ordering::Release);
 }
 
+/// What the device tree said of the frame buffer, as `textscreen::handoff` writes it; zeros,
+/// which read as nothing, until `set_framebuffer`. Written once, before the worker starts.
+static FRAMEBUFFER: [AtomicU64; HANDOFF_LEN / 8] = [const { AtomicU64::new(0) }; HANDOFF_LEN / 8];
+
+pub fn set_framebuffer(handoff: Handoff) {
+    for (to, from) in FRAMEBUFFER
+        .iter()
+        .zip(handoff.to_bytes().as_chunks::<8>().0)
+    {
+        to.store(u64::from_le_bytes(*from), Ordering::Release);
+    }
+}
+
+fn framebuffer_handoff() -> Handoff {
+    let mut bytes = [0; HANDOFF_LEN];
+    for (to, from) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(&FRAMEBUFFER) {
+        *to = from.load(Ordering::Acquire).to_le_bytes();
+    }
+    Handoff::from_bytes(&bytes).unwrap_or(Handoff::None(Refusal::Tree))
+}
+
 /// The line of the public key of the user (`ssh_key`), for the records that ask for it.
 /// `set_key` writes it once, before the worker starts, and `KEY_SET` publishes it.
 static KEY: [AtomicU8; ssh_key::LINE_LEN] = [const { AtomicU8::new(0) }; ssh_key::LINE_LEN];
@@ -1642,8 +1696,8 @@ pub fn set_key(line: &[u8; ssh_key::LINE_LEN]) {
 /// The arguments of `record` in `giver`: ServiceArgs with the heartbeat
 /// and watchdog of a service (0 for a client), the `instance` (the count of
 /// restarts of the record) and the own arguments, `first`, then the
-/// record's, then the Ethernet address of a record with a `mac_alias` and the key of a record
-/// with `ssh_key`.
+/// record's, then the Ethernet address of a record with a `mac_alias`, the key of a record
+/// with `ssh_key` and what the tree said of the frame buffer for one with its window.
 pub fn set_args(
     record: &Record,
     instance: u32,
@@ -1669,6 +1723,10 @@ pub fn set_args(
         }
         // The zero byte that ends the argument: `own` is zeros.
         end += 1;
+    }
+    if record.windows.iter().any(|w| w.at == At::Framebuffer) {
+        own[end..end + HANDOFF_LEN].copy_from_slice(&framebuffer_handoff().to_bytes());
+        end += HANDOFF_LEN;
     }
     let watch = record.watch();
     let args = ServiceArgs {
@@ -1826,16 +1884,26 @@ impl init::device::Regs for Hw {
         let value = unsafe { mmio::read32(QUIESCE_WINDOW + (g.offset - page) as usize) };
         // SAFETY: only the worker maps and uses QUIESCE_WINDOW.
         let _ = unsafe { sys::mem_unmap(&own, QUIESCE_WINDOW, PAGE) };
-        value & g.bits != 0
+        let open = value & g.bits != 0;
+        if !open && w.at == At::Kept {
+            rt::println!(
+                "init: {} is out of reach, a write that stops its device is left out",
+                record.name
+            );
+        }
+        open
     }
 }
 
 /// Where the worker maps a DMA object it watches (`watch`).
 #[cfg(feature = "dma-watch")]
 const WATCH_WINDOW: usize = 0x62_0000_0000;
-/// How long `watch` watches.
-#[cfg(feature = "dma-watch")]
+/// How long `watch` watches. The longer watch is for a probe whose input
+/// reaches the device through the emulator's monitor, at no exact time.
+#[cfg(all(feature = "dma-watch", not(feature = "dma-watch-long")))]
 const WATCH_NS: u64 = 300_000_000;
+#[cfg(feature = "dma-watch-long")]
+const WATCH_NS: u64 = 1_500_000_000;
 
 /// The probe of a stop (feature `dma-watch`, console-restart-vz): with the
 /// device stopped, the first DMA object of `gone` is read whole, then again
@@ -1860,6 +1928,8 @@ fn watch(record: &Record, gone: &Instance) {
         })
     };
     let before = sum();
+    // A probe that types at the device types after this line.
+    rt::println!("init: {} watches its DMA memory", record.name);
     let deadline = rt::time::ticks_to_ns(rt::time::now()).saturating_add(WATCH_NS);
     if let Ok(channel) = sys::channel_create(1)
         && let Ok(waiter) = rt::wait::Waiter::new(&channel, 0, 1)
@@ -1875,8 +1945,9 @@ fn watch(record: &Record, gone: &Instance) {
         "written"
     };
     rt::println!(
-        "init: {} DMA memory {what} for 300 ms after its stop",
-        record.name
+        "init: {} DMA memory {what} for {} ms after its stop",
+        record.name,
+        WATCH_NS / 1_000_000
     );
 }
 

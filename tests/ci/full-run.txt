@@ -75,6 +75,15 @@ tail step: pi5-rp1 beat fifo
 tail step: pi5-rp1 beat fifo break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: gpio-probe
+tail step: gpio-probe break
+tail step: gpio-probe measure
+tail step: pi5-fb
+tail step: pi5-fb break
+tail step: screen-probe
+tail step: screen-probe break
+tail step: screen-probe shell
+tail step: screen-probe shell break
 tail step: posix-so tls-break
 tail step: posix-so tls-mark
 tail step: trace plugin
@@ -110,6 +119,7 @@ lane 0: sched-recipe break
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
+lane 0: gles-probe teardown-trace
 lane 0: deqp-smoke
 lane 0: posix-files
 lane 0: posix-files steps
@@ -470,6 +480,8 @@ lane 2: frame-probe
 lane 0: focus-probe
 lane 2: lvgl-probe
 lane 0: input-probe
+lane 0: usb-input-probe
+lane 0: usb-input-breaks
 lane 1: net-probe
 lane 0: net-curl
 lane 0: net-curl break-udp-close

@@ -65,10 +65,17 @@ pub fn is_start_window(w: &Window) -> bool {
         )
 }
 
+/// Whether the window goes to the instance in the reply to REGISTER.
+pub fn is_in_reply(w: &Window) -> bool {
+    !is_start_window(w) && w.at != At::Kept
+}
+
 /// Whether init gives `r` its MSI device in the start data: a record that holds a
 /// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(|w| w.write_combine)
+    r.windows
+        .iter()
+        .any(|w| w.write_combine && w.at != At::Framebuffer)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -145,7 +152,8 @@ pub const ENTROPY_SERVICE: &str = "entropy";
 /// The clients init gives the RAM file service's boot profile
 /// (proto_fs::BOOT_PROFILE): the diagnostic client of the RAM service and
 /// the network service, which reads `/etc/netd.conf` as the boot root, and the power service of the
-/// Raspberry Pi 5, which reads `/etc/wdog-limit` and looks for `/run/reboot`.
+/// Raspberry Pi 5, which reads `/etc/wdog-limit` and looks for `/run/reboot`, and its pin service, which
+/// reads `/etc/gpio.conf`.
 pub const BOOT_PROFILE_CLIENTS: &[&str] = &[
     POWER_SERVICE,
     "ramfs-probe",
@@ -154,6 +162,7 @@ pub const BOOT_PROFILE_CLIENTS: &[&str] = &[
     "datakey",
     "datakey-probe",
     LAYER_SERVICE,
+    PIN_SERVICE,
 ];
 
 /// The data file service's name (services/datafs).
@@ -238,6 +247,17 @@ pub const COMP_INJECTORS: &[&str] = &["focus-inject", "wm-inject", "lvgl-inject"
 /// compositor's CLONE), and `exec` moves the session as it is.
 pub const COMP_SCENES: &[&str] = &["comp-probe-s", "wfc-demo"];
 
+/// The mark of the terminal service's session that `client` gets by asking for `service`: the
+/// screen's service, a program of init's with no identity of the process service, may open the
+/// screen's terminal with it (`proto_tty::SCREEN`).
+pub fn screen_mark(client: &Record, service: &[u8]) -> Option<u64> {
+    (client.name == "screen"
+        && client.program == "screen"
+        && !client.is_posix()
+        && service == b"tty")
+        .then_some(proto_tty::SCREEN)
+}
+
 /// The mark of the compositor's session that `client` gets by asking for
 /// `service`: the scene's, the manager's, the input's, or none. A record of
 /// POSIX has the scene's mark by `COMP_SCENES` and the manager's by
@@ -303,6 +323,7 @@ pub const VOUCHERS: &[&str] = &[
     PACKAGE_SERVICE,
     DATA_SERVICE,
     LAYER_SERVICE,
+    PIN_SERVICE,
 ];
 /// The vouchers whose notary session may tell the process service that a
 /// file is set-ID (proto_process SetId, spec 2, 3.2): the file services.
@@ -311,6 +332,8 @@ pub const SET_ID_VOUCHERS: &[&str] = &[RAM_SERVICE];
 /// service, asks the process service who a client is (a notary session), and gets the boot
 /// image to read the packages the image holds.
 pub const PACKAGE_SERVICE: &str = "pkgd";
+/// The service of the pins of the Raspberry Pi 5's header (services/gpio).
+pub const PIN_SERVICE: &str = "gpio";
 /// The name of the terminal service (5f): its notary session may send
 /// TtySignal, SetCtty and DropCtty (proto_process::TERMINAL).
 pub const TERMINAL_SERVICE: &str = "tty";
@@ -326,6 +349,7 @@ pub const ROOT_SERVICES: &[(&str, u64)] = &[
     (DATA_SERVICE, proto_process::DATAFS),
     (PACKAGE_SERVICE, proto_process::PKG),
     (LAYER_SERVICE, proto_process::LAYER),
+    (PIN_SERVICE, proto_process::GPIO),
 ];
 
 /// The label mark of the notary session of the voucher `name`: NOTARY, with
@@ -400,6 +424,11 @@ pub struct Window {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
     Fixed,
+    /// A fixed window that init keeps: the instance is given none, and it takes no room in the reply
+    /// to REGISTER. The gates and the confirmations of the record's writes read through it
+    /// (`Gate`, `Confirm`): a service is not handed the registers of a bridge to know that its device
+    /// may be reached.
+    Kept,
     /// `base` is the offset in BAR `bar` of the function; the window is
     /// `base` bytes past the BAR as the firmware set it, plus the platform's
     /// shift for the kind of the BAR.
@@ -437,6 +466,11 @@ pub enum At {
     },
     /// What `resolve` makes of the two above: `base` and `len` are the pages it found.
     MsixFound,
+    /// The frame buffer the device tree names (`init::framebuffer`); `base` and `len` are 0 and
+    /// the window is write-combined. Init makes it for the start data, in the length the
+    /// picture takes, and puts what it read in the arguments of the record
+    /// (`textscreen::handoff`). The record has no such window when the tree names no buffer.
+    Framebuffer,
 }
 
 impl Window {
@@ -822,6 +856,10 @@ pub struct Record {
     /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
     /// calls a service.
     pub calls_at: u8,
+    /// The one service the threads of a record in the band of the real-time programs call from their
+    /// levels there; its other services they call at `calls_at`, 31 at most. `None` for a record
+    /// that makes no call from the band.
+    pub band_calls: Option<&'static str>,
     /// The alias of the device tree that names the Ethernet controller of the record, `ethernet0`
     /// for one: init appends the 6 bytes of its address (`ethernet::address`) to the arguments
     /// of each instance, after `args`, zeros when the tree gives none. `None` for a record that
@@ -936,6 +974,7 @@ impl Record {
         safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
+        band_calls: None,
         mac_alias: None,
         ssh_key: false,
     };
@@ -1139,10 +1178,59 @@ pub enum TableError<'a> {
     Free {
         record: &'static str,
     },
+    /// A record with a ceiling in the band of the real-time programs breaks one of its rules.
+    Band {
+        record: &'static str,
+        rule: BandRule,
+    },
     /// The record named POWER_SERVICE is a client or a POSIX process.
     Power {
         record: &'static str,
     },
+}
+
+/// The rules of a record whose ceiling is in the band (levels 59 to 61).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandRule {
+    /// It is no POSIX program: their ceiling is `levels::POSIX_CEILING`.
+    Posix,
+    /// It has a budget: a thread that runs there without one takes the CPU from the services.
+    Budget,
+    /// Its base is in the band: the event that gives a budget back stands at the base level.
+    Base,
+    /// `free` is 1 to 31: a thread with no budget stays among the programs.
+    Free,
+    /// `low` is 31 at most for a client and 32 for a service.
+    Low,
+    /// `calls_at` is 1 to 31: a call from the band waits for every level between the service and
+    /// the band, since the kernel lends a service a level up to its ceiling alone.
+    CallsAt,
+    /// Its one CPU is that of its budgets: a thread of a service that hangs in the band holds down
+    /// the thread beside it that sends the heartbeats, and init ends the service.
+    Cpu,
+    /// `band_calls` is a client's of the band and names a service it connects to, whose base is not
+    /// below the client's ceiling and whose CPU is the client's.
+    Service,
+    /// Its CPU is not that of the network service's switch, which has 1 ms for each period.
+    Switch,
+}
+
+impl BandRule {
+    const fn words(self) -> &'static str {
+        match self {
+            BandRule::Posix => "it is a POSIX program",
+            BandRule::Budget => "it has no budget",
+            BandRule::Base => "its base priority is below them",
+            BandRule::Free => "its `free` is not from 1 to 31",
+            BandRule::Low => "the `low` of a budget is above 31, or above 32 for a service",
+            BandRule::CallsAt => "its `calls_at` is not from 1 to 31",
+            BandRule::Cpu => "its CPUs are more than the one of its budget",
+            BandRule::Service => {
+                "calls from there: they are a client's of the band, to one service of the band at its level or above on its CPU"
+            }
+            BandRule::Switch => "its budget is on the CPU of the network service's switch",
+        }
+    }
 }
 
 impl fmt::Display for TableError<'_> {
@@ -1284,6 +1372,13 @@ impl fmt::Display for TableError<'_> {
                 f,
                 "the budgets of the records at levels 2 to 32 on CPU {cpu} take {ppm} parts per million of it, at most {LOW_BUDGET_SHARE_MAX_PPM}"
             ),
+            TableError::Band { record, rule } => write!(
+                f,
+                "{record} has a ceiling in the band of the real-time programs ({} to {}) and {}",
+                levels::BAND_LOW,
+                levels::BAND_TOP,
+                rule.words()
+            ),
             TableError::Free { record } => write!(
                 f,
                 "{record} has a `free` above its ceiling, or one that is set with budgets and not below its priority"
@@ -1378,6 +1473,7 @@ pub fn check(table: &[Record]) -> Result<Order, TableError<'_>> {
     check_waits(table)?;
     check_budgets(table)?;
     check_free(table)?;
+    check_band(table)?;
     check_power(table)?;
     Ok(order(table))
 }
@@ -1506,6 +1602,94 @@ fn check_free(table: &[Record]) -> Result<(), TableError<'static>> {
             r.free <= r.ceiling && (r.free == 0 || (!r.budgets.is_empty() && r.free < r.priority));
         if !fine {
             return Err(TableError::Free { record: r.name });
+        }
+    }
+    Ok(())
+}
+
+/// Whether threads of `r` may run in the band of the real-time programs.
+pub fn in_band(r: &Record) -> bool {
+    r.ceiling >= levels::BAND_LOW
+}
+
+/// Whether `r` may start with the CPUs of the mask `up`: a record in the band needs the CPU of each
+/// of its budgets, since on another CPU it would run with none.
+pub fn band_starts(r: &Record, up: u64) -> bool {
+    !in_band(r) || r.budgets.iter().all(|b| r.cpus & up & 1 << b.cpu != 0)
+}
+
+/// The records of the wake-up latency measurement, in the images made for it alone: their load
+/// runs on every CPU, and they may stand beside the switch.
+const BAND_MEASUREMENT: &[&str] = if cfg!(any(feature = "wake-latency", feature = "pi5-wake")) {
+    &["pc-capture", "pc-probe"]
+} else {
+    &[]
+};
+
+/// The rules of the records in the band (`BandRule`).
+fn check_band(table: &[Record]) -> Result<(), TableError<'static>> {
+    check_band_but(table, BAND_MEASUREMENT)
+}
+
+/// `check_band` with the records of `measured` free of the rules `Cpu` and `Switch`.
+fn check_band_but(table: &[Record], measured: &[&str]) -> Result<(), TableError<'static>> {
+    let switch = levels::NETD_SWITCH.budget().cpu;
+    let switched = find(table, NET_SERVICE.as_bytes()).is_some();
+    let among_programs = |level: u8| (1..=levels::POSIX_CEILING).contains(&level);
+    for r in table {
+        let refused = |rule| {
+            Err(TableError::Band {
+                record: r.name,
+                rule,
+            })
+        };
+        if !in_band(r) {
+            if r.band_calls.is_some() {
+                return refused(BandRule::Service);
+            }
+            continue;
+        }
+        let free_of_cpus = measured.contains(&r.name);
+        let low = if r.is_client() {
+            levels::BAND_PROGRAM_LOW
+        } else {
+            levels::SERVICE_LOW
+        };
+        let unbudgeted = cfg!(feature = "break-band-no-budget");
+        let mut budgets = r.budgets.iter();
+        let serves = |s: &Record| {
+            in_band(s) && !s.is_client() && s.priority >= r.ceiling && s.cpus == r.cpus
+        };
+        if r.is_posix() {
+            return refused(BandRule::Posix);
+        }
+        if r.priority < levels::BAND_LOW {
+            return refused(BandRule::Base);
+        }
+        if r.budgets.is_empty() && !unbudgeted {
+            return refused(BandRule::Budget);
+        }
+        if !among_programs(r.free) && !unbudgeted {
+            return refused(BandRule::Free);
+        }
+        if r.budgets.iter().any(|b| b.low > low) {
+            return refused(BandRule::Low);
+        }
+        if !among_programs(r.calls_at) {
+            return refused(BandRule::CallsAt);
+        }
+        if !free_of_cpus && r.budgets.iter().any(|b| r.cpus != 1 << b.cpu) {
+            return refused(BandRule::Cpu);
+        }
+        if r.band_calls.is_some_and(|name| {
+            !r.is_client()
+                || !r.connects.contains(&name)
+                || find(table, name.as_bytes()).is_none_or(|s| !serves(&table[s]))
+        }) {
+            return refused(BandRule::Service);
+        }
+        if !free_of_cpus && switched && budgets.any(|b| b.cpu == switch) {
+            return refused(BandRule::Switch);
         }
     }
     Ok(())
@@ -1676,7 +1860,9 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             ceiling: r.ceiling,
         });
     }
-    if r.calls_at != 0 && !(r.priority..=r.ceiling).contains(&r.calls_at) {
+    // The threads of a record in the band go down among the programs for their calls (`check_band`).
+    let least = if in_band(r) { 1 } else { r.priority };
+    if r.calls_at != 0 && !(least..=r.ceiling).contains(&r.calls_at) {
         return Err(TableError::CallsAt {
             record,
             calls_at: r.calls_at,
@@ -1696,7 +1882,7 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             }
         }
     }
-    let count = r.windows.iter().filter(|w| !is_start_window(w)).count() + r.bindings.len();
+    let count = r.windows.iter().filter(|w| is_in_reply(w)).count() + r.bindings.len();
     if count > START_NAMES {
         return Err(TableError::Objects { record, count });
     }
@@ -1720,11 +1906,21 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     }
     for w in r.windows {
         // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
-        // from a prefetchable BAR alone), and it travels to no one else.
+        // from a prefetchable BAR alone) or over the frame buffer, and it travels to no one
+        // else.
         let combined_ok = !w.write_combine
-            || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::BarWhole { .. } | At::Fixed));
-        if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
-        {
+            || (!w.duplicate
+                && matches!(
+                    w.at,
+                    At::Bar { .. } | At::BarWhole { .. } | At::Fixed | At::Framebuffer
+                ));
+        // The frame buffer's place is the device tree's: the table names none.
+        let placed = if w.at == At::Framebuffer {
+            w.base == 0 && w.len == 0 && w.write_combine
+        } else {
+            w.len != 0 && w.base.is_multiple_of(PAGE) && w.len.is_multiple_of(PAGE)
+        };
+        if !placed || !combined_ok {
             return Err(TableError::Window {
                 record,
                 name: w.name,
@@ -1751,7 +1947,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key;
+    let buffer = if r.windows.iter().any(|w| w.at == At::Framebuffer) {
+        textscreen::handoff::HANDOFF_LEN
+    } else {
+        0
+    };
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key + buffer;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -1806,7 +2007,10 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             // A write-combined window is written only by the service that holds it: init's
             // writes to a device go through windows of the ordinary kind.
             && window.is_some_and(|w| {
-                !w.write_combine && q.offset.is_multiple_of(bytes) && q.offset + bytes <= w.len
+                !w.write_combine
+                    && w.at != At::Kept
+                    && q.offset.is_multiple_of(bytes)
+                    && q.offset + bytes <= w.len
             });
         if !within {
             return Err(TableError::Quiesce {
@@ -1922,6 +2126,7 @@ pub mod cycle;
 pub mod desk;
 pub mod doom;
 pub mod entropy;
+mod fb_qemu;
 pub mod focus;
 pub mod frame;
 pub mod fstack;
@@ -1942,8 +2147,10 @@ pub mod pc_probe;
 pub mod pi5;
 pub mod pkg;
 pub mod ramfs;
+pub mod screen;
 pub mod shutdown;
 pub mod test;
+pub mod usb;
 pub mod vz;
 pub mod watch_slow;
 pub mod wayland;
@@ -2008,6 +2215,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-tty") as usize
     + cfg!(feature = "table-console-lines") as usize
     + cfg!(feature = "table-console-flood") as usize
+    + cfg!(feature = "table-screen") as usize
     + cfg!(feature = "table-pc-probe") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
@@ -2050,6 +2258,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-probe-two") as usize
     + cfg!(feature = "table-net-two") as usize
     + cfg!(feature = "table-input") as usize
+    + cfg!(feature = "table-usb-input") as usize
+    + cfg!(feature = "table-usb-compositor") as usize
     + cfg!(feature = "table-posix-random") as usize
     + cfg!(feature = "table-posix-random-restart") as usize
     + cfg!(feature = "table-posix-random-rejoin") as usize
@@ -2170,6 +2380,7 @@ const _: () = assert!(
     feature = "table-tty",
     feature = "table-console-lines",
     feature = "table-console-flood",
+    feature = "table-screen",
     feature = "table-pc-probe",
     feature = "table-tty-vz",
     feature = "table-tty-steps",
@@ -2212,6 +2423,8 @@ const _: () = assert!(
     feature = "table-net-probe-two",
     feature = "table-net-two",
     feature = "table-input",
+    feature = "table-usb-input",
+    feature = "table-usb-compositor",
     feature = "table-posix-random",
     feature = "table-posix-random-restart",
     feature = "table-posix-random-rejoin",
@@ -2442,6 +2655,8 @@ pub const TABLE: &[Record] = ramfs::TTY_TABLE;
 pub const TABLE: &[Record] = console_lines::TABLE;
 #[cfg(feature = "table-console-flood")]
 pub const TABLE: &[Record] = console_flood::TABLE;
+#[cfg(feature = "table-screen")]
+pub const TABLE: &[Record] = screen::TABLE;
 #[cfg(feature = "table-pc-probe")]
 pub const TABLE: &[Record] = pc_probe::TABLE;
 #[cfg(feature = "table-tty-vz")]
@@ -2536,6 +2751,10 @@ pub const TABLE: &[Record] = pkg::INIT_WAIT_TABLE;
 pub const TABLE: &[Record] = pkg::PKG_SLOT_TABLE;
 #[cfg(feature = "table-input")]
 pub const TABLE: &[Record] = input::TABLE;
+#[cfg(feature = "table-usb-input")]
+pub const TABLE: &[Record] = usb::TABLE;
+#[cfg(feature = "table-usb-compositor")]
+pub const TABLE: &[Record] = usb::COMPOSITOR_TABLE;
 #[cfg(feature = "table-posix-random")]
 pub const TABLE: &[Record] = ramfs::POSIX_RANDOM_TABLE;
 #[cfg(feature = "table-posix-random-restart")]
@@ -2654,10 +2873,13 @@ pub const ALL_TABLES: &[&[Record]] = &[
     desk::SIXTEEN_TABLE,
     desk::MANUAL_TABLE,
     input::TABLE,
+    usb::TABLE,
+    usb::COMPOSITOR_TABLE,
     entropy::TABLE,
     entropy::VZ_TABLE,
     console_lines::TABLE,
     console_flood::TABLE,
+    screen::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,
@@ -3178,6 +3400,7 @@ mod tests {
             safe: crate::table::Safety::No,
             follows_exit: None,
             calls_at: 0,
+            band_calls: None,
             mac_alias: None,
             ssh_key: false,
         }
@@ -3674,8 +3897,8 @@ mod tests {
 
     #[test]
     fn levels_leave_room_for_the_worker() {
-        assert!(check(&[service("top", 61, 61)]).is_ok());
-        assert!(check(&[service("low", 1, 61)]).is_ok());
+        assert!(check(&[service("top", 58, 58)]).is_ok());
+        assert!(check(&[service("low", 1, 58)]).is_ok());
         assert_eq!(
             refused(&[service("top", 61, 62)]),
             "top has priority 61 and ceiling 62: 1 <= priority <= ceiling <= 61"
@@ -5356,6 +5579,20 @@ mod tests {
         assert_eq!(COMP_SCENE_MARK & (COMP_MANAGER_MARK | COMP_INPUT_MARK), 0);
     }
 
+    /// The terminal service's mark goes to the screen's service alone, and to its session with
+    /// that service alone.
+    #[test]
+    fn the_screen_mark_goes_to_the_screen_alone() {
+        let screen = &screen::SCREEN;
+        assert_eq!(screen_mark(screen, b"tty"), Some(proto_tty::SCREEN));
+        assert_eq!(screen_mark(screen, b"uart"), None);
+        for table in ALL_TABLES {
+            for record in table.iter().filter(|r| r.name != "screen") {
+                assert_eq!(screen_mark(record, b"tty"), None, "{}", record.name);
+            }
+        }
+    }
+
     /// The scene's mark goes to the records `COMP_SCENES` names, by the name of
     /// the compositor, and to no other, a record of POSIX included (the scene
     /// holder may be a process of POSIX); a record of POSIX that no table names
@@ -5840,14 +6077,15 @@ mod tests {
     /// that names the write-combined window `llq` is refused (kernel decision llq, 2026-12-18):
     /// init maps its windows of writes as device memory and never as write-combined.
     /// No record of the static tables holds a fixed write-combined window: the one `resolve`
-    /// makes from a prefetchable BAR is the only kind there is.
+    /// makes from a prefetchable BAR and the frame buffer of the device tree are the kinds
+    /// there are.
     #[test]
     fn no_static_record_has_a_fixed_write_combined_window() {
         for r in TABLE.iter().chain(aws::TABLE.iter()) {
             assert!(
                 r.windows
                     .iter()
-                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. })),
+                    .all(|w| !w.write_combine || matches!(w.at, At::Bar { .. } | At::Framebuffer)),
                 "{}",
                 r.name
             );
@@ -6268,6 +6506,170 @@ mod tests {
         assert_eq!(free_of(&ramfs::PIPE), 31);
         assert_eq!(free_of(&ramfs::TTY), 31);
         assert_eq!(free_of(&net::NETD), 0);
+    }
+
+    /// A control loop of the band, the service of its pins, the file service and the switch, as the
+    /// decision note of the band has them.
+    fn band() -> [Record; 4] {
+        static PINS: [Budget; 1] = [Budget {
+            low: 32,
+            ..budget("band", 3, 50_000, 1_000_000)
+        }];
+        static LOOP: [Budget; 1] = [Budget {
+            low: 30,
+            ..budget("band", 3, 100_000, 1_000_000)
+        }];
+        [
+            Record {
+                free: 31,
+                calls_at: 31,
+                cpus: 1 << 3,
+                budgets: &PINS,
+                ..service("pins", 60, 60)
+            },
+            service("files", 48, 48),
+            service(NET_SERVICE, 48, levels::NETD_SWITCH.level),
+            Record {
+                free: 30,
+                calls_at: 30,
+                band_calls: Some("pins"),
+                cpus: 1 << 3,
+                budgets: &LOOP,
+                ..client("loop", 59, 59, &["pins", "files"])
+            },
+        ]
+    }
+
+    /// A budget on CPU 1 of the network service is a stack's: a record of the band may share it.
+    #[test]
+    fn a_record_of_the_band_may_share_a_cpu_with_a_stack_of_the_network_service() {
+        static ONE: [Budget; 1] = [Budget {
+            low: 30,
+            ..budget("band", 1, 100_000, 1_000_000)
+        }];
+        let [_, _, net, control] = band();
+        let near = Record {
+            connects: &[],
+            band_calls: None,
+            cpus: 1 << 1,
+            budgets: &ONE,
+            ..control
+        };
+        assert_eq!(check(&[net, near]).map(|_| ()), Ok(()));
+    }
+
+    /// The image of the wake-up latency on EC2: refused but for its exception.
+    #[test]
+    fn the_wake_up_latency_stands_beside_the_switch_by_its_exception_alone() {
+        let refused = |rule| {
+            Err(TableError::Band {
+                record: "pc-capture",
+                rule,
+            })
+        };
+        assert_eq!(check_band_but(aws::TABLE_WAKE, &[]), refused(BandRule::Cpu));
+        assert_eq!(check_band_but(aws::TABLE_WAKE, &["pc-capture"]), Ok(()));
+        let one = aws::TABLE_WAKE.iter().map(|r| Record {
+            cpus: if in_band(r) { 1 } else { r.cpus },
+            ..*r
+        });
+        let one: Vec<Record> = one.collect();
+        assert_eq!(check_band_but(&one, &[]), refused(BandRule::Switch));
+        assert_eq!(
+            BAND_MEASUREMENT.contains(&"pc-capture"),
+            cfg!(any(feature = "wake-latency", feature = "pi5-wake"))
+        );
+    }
+
+    #[test]
+    fn a_posix_program_is_refused_in_the_band() {
+        let [pins, _, _, control] = band();
+        let table = [
+            Record {
+                name: PROCESS_SERVICE,
+                ..pins
+            },
+            Record {
+                connects: &[PROCESS_SERVICE],
+                band_calls: None,
+                ..control
+            },
+        ];
+        assert_eq!(
+            check(&table).map(|_| ()),
+            Err(TableError::Band {
+                record: "loop",
+                rule: BandRule::Posix
+            })
+        );
+    }
+
+    #[test]
+    fn a_record_of_the_band_starts_on_the_cpu_of_its_budget_alone() {
+        let [pins, files, _, control] = band();
+        for r in [&pins, &control] {
+            assert!(band_starts(r, 0b1111));
+            assert!(!band_starts(r, 0b0011), "{}", r.name);
+        }
+        assert!(band_starts(&files, 0b0001));
+    }
+
+    #[test]
+    fn a_record_of_the_band_keeps_its_rules() {
+        assert_eq!(check(&band()).map(|_| ()), Ok(()));
+        static NEAR: [Budget; 1] = [Budget {
+            low: 30,
+            ..budget("band", 0, 100_000, 1_000_000)
+        }];
+        static HIGH: [Budget; 1] = [Budget {
+            low: 32,
+            ..budget("band", 3, 100_000, 1_000_000)
+        }];
+        const PINS: usize = 0;
+        const FILES: usize = 1;
+        const LOOP: usize = 3;
+        type Change = fn(&mut Record);
+        let rows: [(usize, BandRule, Change); 17] = [
+            (LOOP, BandRule::Budget, |r| (r.budgets, r.free) = (&[], 0)),
+            (LOOP, BandRule::Free, |r| r.free = 0),
+            (LOOP, BandRule::Free, |r| r.free = 32),
+            (LOOP, BandRule::Low, |r| r.budgets = &HIGH),
+            (LOOP, BandRule::CallsAt, |r| r.calls_at = 32),
+            (LOOP, BandRule::CallsAt, |r| r.calls_at = 58),
+            (LOOP, BandRule::CallsAt, |r| {
+                (r.calls_at, r.connects) = (0, &["pins"]);
+            }),
+            // A service under the band, one that is no connection, and one on another CPU.
+            (LOOP, BandRule::Service, |r| r.band_calls = Some("files")),
+            (LOOP, BandRule::Service, |r| {
+                r.band_calls = Some(NET_SERVICE)
+            }),
+            (LOOP, BandRule::Service, |r| r.ceiling = 61),
+            (PINS, BandRule::Service, |r| r.band_calls = Some("files")),
+            (FILES, BandRule::Service, |r| r.band_calls = Some("pins")),
+            (LOOP, BandRule::Cpu, |r| r.cpus = 1 << 2),
+            (PINS, BandRule::Cpu, |r| r.cpus = 0b1111),
+            // The ceiling alone in the band.
+            (PINS, BandRule::Base, |r| r.priority = 33),
+            (PINS, BandRule::Budget, |r| (r.budgets, r.free) = (&[], 0)),
+            (LOOP, BandRule::Switch, |r| {
+                (r.budgets, r.band_calls, r.cpus) = (&NEAR, None, 1);
+            }),
+        ];
+        for (n, (place, rule, change)) in rows.into_iter().enumerate() {
+            let mut table = band();
+            change(&mut table[place]);
+            // A `calls_at` of the band puts the file service below its client first.
+            if rule == BandRule::CallsAt && table[place].calls_at > 48 {
+                table[place].connects = &["pins"];
+            }
+            let record = table[place].name;
+            assert_eq!(
+                check(&table).map(|_| ()),
+                Err(TableError::Band { record, rule }),
+                "row {n}"
+            );
+        }
     }
 
     #[test]

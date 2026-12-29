@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "gpio"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The pin service: the pins of the 40-pin header of a Raspberry Pi 5 for programs"
+
+[features]
+# The model of the bank in the place of the registers, with GPIO17 wired to GPIO27: the probe on QEMU.
+model = ["gpio-bank/model"]
+# OPEN of the word 0xffffffff ends the service, for the probe of its restart.
+crash = []
+# The end of a holder leaves its outputs on (`cargo xtask gpio-probe break`).
+break-gpio-output-kept = ["gpio-bank/break-gpio-output-kept"]
+# A session may name a pin of another (`cargo xtask crate-breaks`).
+break-gpio-foreign-pin = []
+
+# The service times the registers of the bank before it serves (`cargo xtask pi5 --gpio-measure`).
+measure = []
+
+[lib]
+bench = false
+
+[[bin]]
+name = "gpio"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+posix-fs = { path = "../../lib/posix-fs" }
+proto-fs = { path = "../../proto/fs" }
+proto-init = { path = "../../proto/init" }
+proto-process = { path = "../../proto/process" }
+rt = { path = "../../lib/rt" }
+gpio-bank = { path = "../../lib/gpio-bank" }
+proto-gpio = { path = "../../proto/gpio" }
+proto-wire = { path = "../../proto/wire" }
+
+[dev-dependencies]
+gpio-bank = { path = "../../lib/gpio-bank", features = ["model"] }

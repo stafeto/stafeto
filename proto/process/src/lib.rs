@@ -176,7 +176,7 @@
 //! the root VerifySession. PERMISSION for a session with no such mark.
 //!
 //! TakeRoot (number 44), through the session of any record: body `LoaderRoot` (the root asked
-//! for, here `ROOT_DATA` and `ROOT_LAYER`), no handles. The reply is the status and a copy of the registered
+//! for, here `ROOT_DATA`, `ROOT_LAYER` and `ROOT_GPIO`), no handles. The reply is the status and a copy of the registered
 //! root of the data file service with SEND and TRANSFER (the kernel refuses a reply that carries a
 //! handle without TRANSFER; there is no DUPLICATE), so that the process can send the root its two
 //! requests (SESSION and VERIFY_SESSION) and cannot copy it. The root hands out only sessions whose
@@ -247,7 +247,8 @@ pub mod sporadic;
 /// its root with Register. Version 21: the deadline of a timer armed with
 /// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
 /// gone. Version 22: the CPU set of Create is a last word of 64 bits. Version 23:
-/// SystemBudgets (128) reads the time budgets of the services.
+/// SystemBudgets (128) reads the time budgets of the services. The mark GPIO and the root
+/// `ROOT_GPIO` of the pin service came with no step: `ROOTS` is 8, and no body changed.
 pub const VERSION: u16 = 23;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
@@ -959,6 +960,9 @@ pub const PKG: u64 = 1 << 55;
 /// The mark of the notary session of the layer service: bit 54, with NOTARY, which init gives only
 /// to the entry of its table that is that service.
 pub const LAYER: u64 = 1 << 54;
+/// The mark of the pin service (services/gpio), which init gives to the entry of its table that is
+/// that service.
+pub const GPIO: u64 = 1 << 53;
 
 /// The roots the process service keeps for the loaders, by the slot they
 /// are the root of: a loader asks for one with LoaderRoot and sends it
@@ -970,10 +974,11 @@ pub const ROOT_ENTROPY: u32 = 3;
 pub const ROOT_DATA: u32 = 4;
 pub const ROOT_PKG: u32 = 5;
 pub const ROOT_LAYER: u32 = 6;
-pub const ROOTS: usize = 7;
+pub const ROOT_GPIO: u32 = 7;
+pub const ROOTS: usize = 8;
 
 /// The marks of the roots, in the order of the roots.
-pub const ROOT_MARKS: [u64; ROOTS] = [TERMINAL, PIPE, NET, ENTROPY, DATAFS, PKG, LAYER];
+pub const ROOT_MARKS: [u64; ROOTS] = [TERMINAL, PIPE, NET, ENTROPY, DATAFS, PKG, LAYER, GPIO];
 
 /// The root a notary label may register: the one whose mark it has, and
 /// none for a label with no mark or with two (init gives one at most).
@@ -995,7 +1000,8 @@ pub const fn root_of(label: u64) -> Option<u32> {
     found
 }
 
-/// The request of TakeRoot for `root` (`ROOT_DATA` and `ROOT_LAYER` are given): the header of method 44 and
+/// The request of TakeRoot for `root` (`ROOT_DATA`, `ROOT_LAYER` and `ROOT_GPIO` are
+/// given): the header of method 44 and
 /// the body of LoaderRoot. The layer builds it with this, and the service's handler reads it with
 /// `LoaderRoot::read` after the header.
 pub fn take_root(root: u32, w: &mut Writer) -> Result<(), Status> {
@@ -1026,9 +1032,9 @@ impl LoaderRoot {
     }
 }
 
-/// The terminals of the terminal service: the console and 8
-/// pseudo-terminals.
-pub const TERMINALS: usize = 9;
+/// The terminals of the terminal service: the console, 8 pseudo-terminals
+/// and the one of the screen's shell.
+pub const TERMINALS: usize = 10;
 /// Pending departures per terminal, including the active link's reserve.
 pub const CTTY_EVENTS: usize = 8;
 
@@ -2631,7 +2637,11 @@ mod tests {
     /// of the gap at 44, below the step log, in the list of the methods.
     #[test]
     fn the_data_service_has_its_root_and_take_root_its_number() {
-        assert_eq!((ROOT_DATA, ROOT_PKG, ROOT_LAYER, ROOTS), (4, 5, 6, 7));
+        assert_eq!(
+            (ROOT_DATA, ROOT_PKG, ROOT_LAYER, ROOT_GPIO, ROOTS),
+            (4, 5, 6, 7, 8)
+        );
+        assert_eq!(root_of(NOTARY | GPIO | 3), Some(ROOT_GPIO));
         assert_eq!(LAYER, 1 << 54);
         assert_eq!(ROOT_MARKS[ROOT_LAYER as usize], LAYER);
         assert_eq!(root_of(NOTARY | LAYER | 3), Some(ROOT_LAYER));

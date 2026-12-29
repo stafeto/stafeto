@@ -15,6 +15,18 @@ pub const PAGE: u32 = 0x10_8000;
 pub const CFG: usize = 0x008 + 4 * INPUT as usize;
 pub const CFG_SET: usize = CFG + 0x800;
 pub const CFG_CLR: usize = CFG + 0xc00;
+/// The input the pins of bank 0 drive (`services/gpio`), and its vector.
+pub const PINS_INPUT: u32 = 0;
+pub const fn cfg(input: u32) -> usize {
+    0x008 + 4 * input as usize
+}
+/// The aliases of `MSIX_CFG_n` in the page that set and clear bits.
+pub const fn cfg_set(input: u32) -> usize {
+    0x808 + 4 * input as usize
+}
+pub const fn cfg_clr(input: u32) -> usize {
+    0xc08 + 4 * input as usize
+}
 pub const ENABLE: u32 = 1 << 0;
 /// Sends a message as if the line rose, while it is set.
 pub const TEST: u32 = 1 << 1;

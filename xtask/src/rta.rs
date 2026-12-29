@@ -197,6 +197,12 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
             "{name}: require 0 < cost <= budget <= period, positive deadline or none, jitter < period, burst <= 16 periods and a source"
         ));
     }
+    if u64::from(b.cpu) >= CPUS {
+        return Err(format!(
+            "{name}: a server on CPU {} and a model of {CPUS} CPUs",
+            b.cpu
+        ));
+    }
     let level = if row.how == How::WithBudget {
         row.other
     } else {
@@ -464,6 +470,13 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
             .iter()
             .map(|&i| response(i, tasks, blocking, false))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some((i, _)) = tasks
+            .iter()
+            .zip(&times)
+            .find(|&(_, &r)| r > RESPONSE_LIMIT_NS)
+        {
+            return Err(format!("{}: no response within 10 s", i.name));
+        }
         let mut stable = true;
         for (i, &r) in tasks.iter_mut().zip(&times) {
             let jitter = r - i.cost;
@@ -610,7 +623,11 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 // Diagnostic spinners run in separate control phases.
                 ("ramfs-probe", "ctl-ramfs" | "ctl-pipe") => continue,
                 ("blk" | "datadisk", "serve") => "nvme",
+                // The USB service takes the name `input`; the row of that name
+                // is the Virtio driver's.
+                ("input", "serve") => "usb-input",
                 (name, "serve") => name,
+                (_, "wake") => levels::WAKE_LATENCY.name,
                 ("layerd", "work") => "layerd-hasher",
                 ("layerd", "copy") => "layerd-worker",
                 ("layerd", "data") => "layerd-data",
@@ -642,6 +659,41 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
         }
     }
     Ok(names.into_iter().collect())
+}
+
+/// The servers of the image of the wake-up latency measurement, with the budget of the thread in
+/// the band above the switch. The image is no part of the maxima: the measurement runs alone.
+fn band(contracts: &BTreeMap<&'static str, Task>) -> Result<String, String> {
+    let mut tasks: Vec<_> = service_set(table::aws::TABLE_WAKE)?
+        .into_iter()
+        .map(|(n, urgent)| Task {
+            urgent,
+            ..contracts[n]
+        })
+        .collect();
+    tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
+    let mut out = "\nImage of the wake-up latency (a thread in the band), left out of the maxima: CPU level role C T R (ns)\n".to_owned();
+    match solve(&mut tasks, BLOCK_NS) {
+        Ok(times) => {
+            for (i, r) in tasks.iter().zip(times) {
+                let said = match (i.evidence.has_burst(), i.deadline) {
+                    (true, _) => r.to_string(),
+                    (false, Some(d)) => {
+                        format!("no bound; {r} if it wakes once a period, with D = {d}")
+                    }
+                    (false, None) => format!("no bound; {r} if it wakes once a period"),
+                };
+                writeln!(
+                    out,
+                    "wake image: {} {} {} {} {} {said}",
+                    i.cpu, i.level, i.name, i.cost, i.period
+                )
+                .unwrap();
+            }
+        }
+        Err(why) => writeln!(out, "no bound: {why}").unwrap(),
+    }
+    Ok(out)
 }
 
 pub(crate) fn report(text: &str) -> Result<String, String> {
@@ -741,6 +793,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .unwrap();
         }
     }
+    out.push_str(&band(&contracts)?);
     out.push_str("\nUnbounded here (no server contract):\n");
     for row in levels::TABLE
         .iter()
@@ -772,6 +825,11 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
+        // The image of the first is a measurement and stands in no maximum (`band`); that of the second
+        // is the board's, and the page reads the images of QEMU and EC2.
+        if [levels::WAKE_LATENCY.name, levels::GPIO.name].contains(&name) {
+            continue;
+        }
         let r = worst
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;
@@ -1083,6 +1141,12 @@ mod tests {
                 .filter(|l| l.starts_with("0 48 netd-stack0 "))
                 .all(|l| l.contains("no deadline: worst response"))
         );
+        // The band beside the switch: the reason why the tables keep them on two CPUs.
+        assert!(out.contains("wake image: 0 61 wake-latency 100000 1000000 "));
+        let switch = "wake image: 0 58 netd-switch 400000 1000000 no bound; ";
+        let line = out.lines().find_map(|l| l.strip_prefix(switch)).unwrap();
+        let r: u64 = line.split(' ').next().unwrap().parse().unwrap();
+        assert!(r > 1_000_000 && line.ends_with("D = 1000000"), "{line}");
         let page = include_str!("../../docs/levels.md");
         fn section(s: &str) -> &str {
             s.split_once("<!-- rta:start -->")

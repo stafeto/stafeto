@@ -131,7 +131,10 @@ impl Store {
 /// Whether `table` names any place by function.
 pub fn needs(table: &[Record]) -> bool {
     table.iter().any(|r| {
-        r.windows.iter().any(|w| w.at != At::Fixed) || r.bindings.iter().any(|b| b.of.is_some())
+        r.windows
+            .iter()
+            .any(|w| !matches!(w.at, At::Fixed | At::Kept | At::Framebuffer))
+            || r.bindings.iter().any(|b| b.of.is_some())
     })
 }
 
@@ -350,7 +353,7 @@ fn place_in(
     let w_from = *w_at;
     for w in r.windows {
         let found = match w.at {
-            At::Fixed | At::MsixFound => *w,
+            At::Fixed | At::Kept | At::MsixFound | At::Framebuffer => *w,
             At::MsixTable { id, index } | At::MsixPba { id, index } => {
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;

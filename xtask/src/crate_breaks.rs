@@ -52,7 +52,79 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a_sum_that_wraps_leaves_no_offset",
         "assertion `left == right` failed\n  left: (Some(16), Some(16))",
     ),
+    // gpio-bank
+    (
+        "gpio-bank/break-gpio-edge-wiped",
+        "tests::an_edge_at_any_moment_is_told",
+        "the last level",
+    ),
+    (
+        "gpio-bank/break-gpio-line-kept",
+        "tests::a_watch_within_a_pause_waits_for_its_end",
+        "a message within the pause",
+    ),
+    (
+        "gpio-bank/break-gpio-output-kept",
+        "tests::a_release_turns_the_drive_off_and_leaves_the_pull",
+        "the output is kept",
+    ),
+    (
+        "gpio-bank/break-gpio-function-first",
+        "tests::a_pin_an_earlier_owner_drove_is_quiet_from_the_start",
+        "a pin drove",
+    ),
+    (
+        "gpio-bank/break-gpio-enable-first",
+        "tests::an_output_starts_at_the_level_it_was_given",
+        "a level nobody gave",
+    ),
+    (
+        "gpio-bank/break-gpio-pad-kept",
+        "tests::a_pin_at_rest_is_an_input_with_its_pull",
+        "assertion",
+    ),
+    (
+        "gpio-bank/break-gpio-storm",
+        "tests::a_storm_is_served_once_a_pause_and_then_slower",
+        "takes in 100 ms",
+    ),
+    (
+        "gpio-bank/break-gpio-no-look",
+        "tests::a_message_that_is_lost_is_looked_for",
+        "the edge waits for ever",
+    ),
+    // gpio
+    (
+        "gpio/break-gpio-foreign-pin",
+        "tests::a_session_reaches_its_own_pins_alone",
+        "another's pin",
+    ),
     // init
+    (
+        "init/break-gpio-stop-blind",
+        "table::pi5::tests::the_end_of_the_pin_service_turns_every_output_off_while_the_link_is_up",
+        "with the link up: false",
+    ),
+    (
+        "init/break-fb-in-ram",
+        "framebuffer::tests::a_range_in_memory_is_refused",
+        "right: None(InMemory)",
+    ),
+    (
+        "init/break-fb-reserved",
+        "framebuffer::tests::a_range_the_firmware_keeps_is_refused",
+        "right: None(Reserved)",
+    ),
+    (
+        "init/break-fb-stride",
+        "framebuffer::tests::a_node_that_passes_gives_its_buffer",
+        "stride: 3840, format: R5g6b5",
+    ),
+    (
+        "init/break-band-no-budget",
+        "table::tests::a_record_of_the_band_keeps_its_rules",
+        "assertion `left == right` failed: row 0",
+    ),
     (
         "init/break-identity-keep",
         "identity::tests::the_key_bytes_are_wiped_after_the_read_and_the_rest_stays",
@@ -615,6 +687,74 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "sdhci/break-write-unchecked",
         "tests::a_write_whose_programming_failed_is_written_again",
         "an answered write is not on the card",
+    ),
+    // tty
+    (
+        "tty/break-tty-master-any",
+        "screen::tests::a_session_without_the_mark_and_a_clone_are_refused",
+        "assertion failed: !needs_no_identity(label, Asks::OpenMaster)",
+    ),
+    // screen
+    (
+        "screen/break-screen-draw-per-line",
+        "tests::slow_drawing_does_not_delay_intake",
+        "intake waits for the picture",
+    ),
+    // textscreen
+    (
+        "textscreen/break-text-alpha",
+        "tests::the_pixels_of_each_format_have_their_order_and_an_opaque_top_byte",
+        "assertion `left == right` failed\n  left: 16744456",
+    ),
+    (
+        "textscreen/break-text-alt",
+        "tests::the_second_screen_leaves_the_first_one_and_its_cursor",
+        "assertion `left == right` failed\n  left: (\"shell$\", (2, 6))",
+    ),
+    (
+        "textscreen/break-text-budget",
+        "tests::a_step_writes_about_its_budget_and_the_steps_finish",
+        "step 0 wrote 81920 bytes",
+    ),
+    (
+        "textscreen/break-text-cursor-clamp",
+        "tests::a_parameter_past_the_screen_stops_at_its_edge",
+        "assertion `left == right` failed\n  left: (998, 998)",
+    ),
+    (
+        "textscreen/break-text-cursor-trail",
+        "tests::a_cursor_whose_pixels_were_there_already_leaves_no_trail",
+        "a cursor stayed on the screen",
+    ),
+    (
+        "textscreen/break-text-feed-budget",
+        "tests::feed_stops_at_its_bound_of_cells_and_goes_on_from_there",
+        "resets in one call",
+    ),
+    (
+        "textscreen/break-text-scroll-region",
+        "tests::a_scroll_region_keeps_the_rows_outside_it",
+        "assertion `left == right` failed\n  left: [\"b2\", \"c3\", \"d4\", \"e5\", \"\"]",
+    ),
+    (
+        "textscreen/break-text-shown",
+        "tests::only_cells_that_differ_from_the_pixels_are_written",
+        "assertion `left == right` failed: 0 0",
+    ),
+    (
+        "textscreen/break-text-split",
+        "tests::a_stream_cut_anywhere_gives_the_same_cells",
+        "assertion `left == right` failed: cut at",
+    ),
+    (
+        "textscreen/break-text-stride",
+        "tests::a_stride_shorter_than_a_row_is_refused",
+        "assertion `left == right` failed\n  left: Some(Layout { width: 64, height: 64, stride: 252",
+    ),
+    (
+        "textscreen/break-text-utf8",
+        "tests::an_overlong_form_is_refused",
+        "assertion `left == right` failed\n  left: \"/x\"",
     ),
     // tpm-wire
     (

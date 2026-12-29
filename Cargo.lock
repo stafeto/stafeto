@@ -635,6 +635,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fb-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "rt",
+ "textscreen",
+]
+
+[[package]]
 name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -776,6 +786,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpio"
+version = "0.12.0-pre.0"
+dependencies = [
+ "abi",
+ "gpio-bank",
+ "posix-fs",
+ "proto-fs",
+ "proto-gpio",
+ "proto-init",
+ "proto-process",
+ "proto-wire",
+ "rt",
+]
+
+[[package]]
+name = "gpio-bank"
+version = "0.1.0"
+
+[[package]]
 name = "gpt"
 version = "0.1.0"
 
@@ -856,8 +885,10 @@ dependencies = [
  "proto-net",
  "proto-pipe",
  "proto-process",
+ "proto-tty",
  "proto-wire",
  "rt",
+ "textscreen",
  "trace",
  "uart",
  "virtio-pci",
@@ -871,6 +902,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "input-focus"
+version = "0.1.0"
+dependencies = [
+ "proto-input",
 ]
 
 [[package]]
@@ -920,6 +958,13 @@ dependencies = [
  "karch",
  "kboot",
  "kcore",
+]
+
+[[package]]
+name = "keymap"
+version = "0.1.0"
+dependencies = [
+ "proto-input",
 ]
 
 [[package]]
@@ -1410,6 +1455,7 @@ dependencies = [
  "proto-data",
  "proto-entropy",
  "proto-fs",
+ "proto-gpio",
  "proto-gpu",
  "proto-input",
  "proto-loader",
@@ -1956,6 +2002,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "proto-gpio"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-wire",
+]
+
+[[package]]
 name = "proto-gpu"
 version = "0.1.0"
 dependencies = [
@@ -2213,6 +2267,7 @@ dependencies = [
  "abi",
  "gem",
  "kboot",
+ "proto-gpio",
  "proto-init",
  "proto-wire",
  "rt",
@@ -2323,6 +2378,22 @@ name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
+name = "screen"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "console-line",
+ "keymap",
+ "proto-init",
+ "proto-input",
+ "proto-tty",
+ "proto-wire",
+ "rt",
+ "textscreen",
+ "uart",
+]
 
 [[package]]
 name = "sd-blk"
@@ -2532,6 +2603,10 @@ dependencies = [
  "proto-wire",
  "rt",
 ]
+
+[[package]]
+name = "textscreen"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"
@@ -2754,6 +2829,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "usb"
+version = "0.1.0"
+
+[[package]]
+name = "usb-input"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "input-focus",
+ "proto-init",
+ "proto-input",
+ "proto-wire",
+ "rt",
+ "usb",
+ "xhci",
+]
+
+[[package]]
+name = "usb-input-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-input",
+ "proto-wire",
+ "rt",
+]
+
+[[package]]
 name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2827,6 +2931,7 @@ name = "virtio-input"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "input-focus",
  "proto-init",
  "proto-input",
  "proto-wire",
@@ -3050,6 +3155,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xhci"
+version = "0.1.0"
+dependencies = [
+ "usb",
+]
+
+[[package]]
 name = "xtask"
 version = "0.12.0-pre.0"
 dependencies = [
@@ -3062,6 +3174,7 @@ dependencies = [
  "elfcore",
  "entries",
  "fatfs",
+ "fb-probe",
  "firmware-tree",
  "frame-load",
  "fscommon",
@@ -3095,9 +3208,11 @@ dependencies = [
  "quote",
  "rawframe",
  "rtc",
+ "screen",
  "sd-window",
  "sha2",
  "syn 2.0.119",
+ "textscreen",
  "trace",
  "uart",
  "virtio-pci",

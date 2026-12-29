@@ -28,6 +28,7 @@ pub mod constants;
 pub mod coredump;
 mod fifo_io;
 pub mod fork;
+pub mod gpio;
 mod handlers;
 pub mod loader_probe;
 mod lock_call;

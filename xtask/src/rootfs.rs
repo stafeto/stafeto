@@ -296,6 +296,10 @@ pub const DOAS_CONF: &[u8] = b"permit nopass :wheel\n";
 const GROUP_WITH_WHEEL: &[u8] =
     b"root:x:0:root\nwheel:x:10:user\nuser:x:100:user\nnobody:x:65534:nobody\n";
 
+/// The group file of the images with the pins of the header: `gpio` is `proto_gpio::GROUP`.
+const GROUP_WITH_PINS: &[u8] =
+    b"root:x:0:root\nwheel:x:10:user\nuser:x:100:user\ngpio:x:986:user\nnobody:x:65534:nobody\n";
+
 /// Account databases are ordinary root-owned files in each shipped image.
 fn accounts() -> [RootFile; 4] {
     [
@@ -639,7 +643,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 24] = [
+pub const SHARED: [(&str, &str); 27] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -662,6 +666,9 @@ pub const SHARED: [(&str, &str); 24] = [
     ("net-dns", "probes/net-dns"),
     ("posix-net", "probes/posix-net"),
     ("ntp-watch", "probes/ntp-watch"),
+    ("gpio-probe", "probes/gpio-probe"),
+    ("gpio-measure", "probes/gpio-measure"),
+    ("gpio-cli", "probes/gpio-cli"),
     ("fast-echo", "probes/fast-echo"),
     ("switch-probe", "probes/switch-probe"),
 ];
@@ -686,10 +693,12 @@ fn shared_files() -> Vec<RootFile> {
     let mut files = Vec::new();
     // The owner of the second network device goes into the image of its
     // probe alone (fast_probe.rs).
-    for (name, _) in SHARED[1..]
-        .iter()
-        .filter(|(n, _)| !matches!(*n, "fast-echo" | "switch-probe" | "core-so"))
-    {
+    for (name, _) in SHARED[1..].iter().filter(|(n, _)| {
+        !matches!(
+            *n,
+            "fast-echo" | "switch-probe" | "core-so" | "gpio-cli" | "gpio-probe" | "gpio-measure"
+        )
+    }) {
         let path: &'static str = match *name {
             "so-hello" => "/bin/so-hello",
             "so-image" => "/bin/so-image",
@@ -1043,6 +1052,10 @@ pub fn twin(name: &str) -> &str {
     if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
         return crate::net::IMAGE;
     }
+    // The image with the shell on the screen has the files of the shell's.
+    if name == crate::screen_probe::SHELL_IMAGE {
+        return "boot-ash-dialog.img";
+    }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
         || name == crate::pi5::RP1_IMAGE
@@ -1057,6 +1070,8 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::GEM_PROBE_IMAGE
         || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
+        || name == crate::pi5::SCREEN_IMAGE
+        || crate::gpio_probe::IMAGES.contains(&name)
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE
@@ -1147,6 +1162,8 @@ pub fn layered(name: &str) -> Result<Layered, String> {
         || image == crate::pi5::GEM_IMAGE
         || image == crate::debug_image::IMAGE
         || image == crate::debug_image::PI5_IMAGE
+        || image == crate::screen_probe::SHELL_IMAGE
+        || crate::gpio_probe::IMAGES.contains(&image)
     {
         image
     } else {
@@ -3961,6 +3978,30 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
+    // The probe of the shell on the screen runs a boot script beside its two shells.
+    if image == crate::screen_probe::SHELL_IMAGE {
+        files.push(of(
+            "/etc/rc",
+            0o755,
+            ROOT,
+            Source::Bytes("rc-screen", b"echo screen-rc >/dev/console\n"),
+        ));
+    }
+    // The images with the pins of the header: the command, the pins they give and the group whose
+    // members may open them.
+    if crate::gpio_probe::IMAGES.contains(&image) {
+        files.push(file("/bin/gpio", 0o755, ROOT, "gpio-cli"));
+        files.push(of(
+            "/etc/gpio.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("gpio.conf", crate::gpio_probe::CONF),
+        ));
+        if image != crate::pi5::GPIO_IMAGE {
+            files.push(file("/bin/gpio-probe", 0o755, ROOT, "gpio-probe"));
+            files.push(file("/bin/gpio-measure", 0o755, ROOT, "gpio-measure"));
+        }
+    }
     // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.
     if image == crate::pi5::GEM_IMAGE {
         files.push(of(
@@ -3980,7 +4021,14 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     // An image that holds `doas` has the group `wheel` its rule names.
     if files.iter().any(|f| f.path == "/bin/doas") {
         for f in files.iter_mut().filter(|f| f.path == "/etc/group") {
-            f.source = Some(Source::Bytes("group", GROUP_WITH_WHEEL));
+            f.source = Some(Source::Bytes(
+                "group",
+                if crate::gpio_probe::IMAGES.contains(&image) {
+                    GROUP_WITH_PINS
+                } else {
+                    GROUP_WITH_WHEEL
+                },
+            ));
         }
     }
     if name == "boot-ssh-probe.img" {

@@ -8,9 +8,13 @@
 //! driver: its source is the boot seed, which the firmware may not give; the
 //! services that need a key then wait, and the shell does not.
 
-use super::aws::named;
 #[cfg(not(feature = "pi5-qemu"))]
-use super::{Binding, Window};
+use super::Binding;
+#[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-fb-probe"))]
+use super::Window;
+use super::aws::named;
+#[cfg(all(feature = "pi5-fb-probe", feature = "pi5-qemu"))]
+use super::fb_qemu;
 use super::{Record, Restart};
 #[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-gem-net"))]
 use crate::PAGE as PAGE_BYTES;
@@ -104,6 +108,7 @@ pub const POWER: Record = Record {
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 #[cfg(not(feature = "pi5-shell-net"))]
+#[cfg_attr(feature = "pi5-fb-probe", allow(dead_code))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -130,8 +135,163 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
+#[cfg(not(any(
+    feature = "pi5-wake",
+    feature = "pi5-rp1",
+    feature = "pi5-rp1-phy",
+    feature = "pi5-fb-probe",
+    feature = "pi5-screen",
+    feature = "pi5-gpio"
+)))]
 pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The offset of the link's state in the page of the bridge from 0x4000, and the bit that says the
+/// PCIe link carries data.
+#[cfg(any(test, feature = "pi5-gpio"))]
+const LINK_STATUS: u64 = 0x68;
+#[cfg(any(test, feature = "pi5-gpio"))]
+const LINK_ACTIVE: u32 = 1 << 5;
+
+/// What turns the pins off once an instance of the pin service ended: the enables of all outputs of
+/// the bank first, read back, then the interrupts. A write behind a link that is down stops the
+/// machine (stafeto#1627), so each goes while the link carries data.
+#[cfg(any(test, feature = "pi5-gpio"))]
+const PINS_OFF: [super::Write; 2] = [
+    pins_write("rio", 0x4, ALL_PINS),
+    pins_write("io", 0x11c, ALL_PINS),
+];
+#[cfg(any(test, feature = "pi5-gpio"))]
+const ALL_PINS: u32 = (1 << 28) - 1;
+
+#[cfg(any(test, feature = "pi5-gpio"))]
+const fn pins_write(window: &'static str, offset: u64, settled: u32) -> super::Write {
+    super::Write {
+        window,
+        offset,
+        bits: 32,
+        value: 0,
+        settled,
+        only_if: if cfg!(feature = "break-gpio-stop-blind") {
+            None
+        } else {
+            Some(super::Gate {
+                window: "link",
+                offset: LINK_STATUS,
+                bits: LINK_ACTIVE,
+            })
+        },
+        confirm: None,
+    }
+}
+
+/// The exit code of `gpio` that says the bank cannot be used: a new start would find the same.
+#[cfg(feature = "pi5-gpio")]
+const GPIO_NO_BANK: u64 = 5;
+
+/// The pin service (services/gpio, `cargo xtask pi5 --gpio`, stafeto#1774): the three blocks of bank 0
+/// of the RP1 and its interrupt. Init keeps the page with the state of the PCIe link for itself. It
+/// starts after `rp1` said READY or ended for good, or at its deadline of 40 s when the PHY of the
+/// network does not answer, and asks it whether the RP1 may be reached.
+/// On QEMU it has no window and serves a model of the bank.
+#[cfg(feature = "pi5-gpio")]
+pub const GPIO: Record = Record {
+    name: super::PIN_SERVICE,
+    program: "gpio",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 6_000_000_000,
+    }),
+    priority: levels::GPIO.level,
+    ceiling: levels::GPIO.ceiling,
+    quota: 96 * crate::PAGE,
+    handle_limit: 48,
+    restart: Restart::Always,
+    broken_after: Some((GPIO_NO_BANK, 1, crate::restart::WINDOW_NS)),
+    console: true,
+    log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    connects: &["ramfs", "rp1"],
+    #[cfg(feature = "pi5-qemu")]
+    connects: &["ramfs"],
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window::fixed("io", RP1_BAR1_PA + 0xd_0000, 0x4000, false),
+        Window::fixed("rio", RP1_BAR1_PA + 0xe_0000, 0x4000, false),
+        Window::fixed("pads", RP1_BAR1_PA + 0xf_0000, 0x4000, false),
+        Window {
+            at: super::At::Kept,
+            ..Window::fixed("link", BRIDGE_PAGE_PA, PAGE_BYTES, false)
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
+    // SPI 128 + 0: the message of input 0 of the RP1 through the MIP (`rp1::irq`).
+    #[cfg(not(feature = "pi5-qemu"))]
+    bindings: &[Binding {
+        name: "irq",
+        line: 32 + 128,
+        edge: true,
+        of: None,
+    }],
+    #[cfg(feature = "pi5-qemu")]
+    bindings: &[],
+    #[cfg(not(feature = "pi5-qemu"))]
+    release: &PINS_OFF,
+    #[cfg(not(feature = "pi5-qemu"))]
+    waits: &[super::Wait {
+        service: "rp1",
+        deadline_ms: 40_000,
+    }],
+    args: &[],
+    budgets: &[crate::table::Budget::of("serve", levels::GPIO.budget())],
+    free: levels::ORDINARY,
+    ..super::aws::CONSOLE
+};
+
+/// The shell image of the board with the pin service; on the board `rp1` stands beside it.
+#[cfg(feature = "pi5-gpio")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    const RP1: usize = cfg!(not(feature = "pi5-qemu")) as usize;
+    let mut out = [BASE_TABLE[0]; N + 1 + RP1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    #[cfg(not(feature = "pi5-qemu"))]
+    {
+        out[N] = RP1_SERVICE;
+    }
+    out[N + RP1] = GPIO;
+    out
+};
+
+/// The console on the screen (services/screen, `cargo xtask pi5 --hdmi`, stafeto#1620): the
+/// shell image with the service that shows the kernel log on the monitor. It takes no input. The
+/// firmware has set its buffer up, so init writes no register; on QEMU's double it sets up
+/// `bochs-display` as the probe of the service does.
+#[cfg(feature = "pi5-screen")]
+pub const SCREEN: Record = Record {
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[super::screen::BUFFER],
+    #[cfg(not(feature = "pi5-qemu"))]
+    start: &[],
+    ..super::screen::SCREEN
+};
+
+#[cfg(feature = "pi5-screen")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = SCREEN;
+    out
+};
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
 /// with the console, a thread at level 30, later 61, that sleeps to deadlines, and hogs, churn
@@ -147,7 +307,10 @@ pub const WAKE: Record = Record {
     handle_limit: 64,
     cpus: super::ALL_CPUS,
     log: false,
-    ceiling: super::MAX_CEILING,
+    priority: levels::WAKE_LATENCY.level,
+    ceiling: levels::WAKE_LATENCY.ceiling,
+    free: levels::WAKE_LATENCY.budget().low,
+    budgets: super::aws::WAKE_BUDGETS,
     calls_at: 30,
     mac_alias: None,
     ssh_key: false,
@@ -166,6 +329,57 @@ pub const TABLE: &[Record] = &{
     out[N] = WAKE;
     out
 };
+
+/// The probe of the frame buffer (tests/fb-probe, `cargo xtask pi5 --fb-probe`, stafeto#1620
+/// step 1): a client of init with the console and the window over the buffer the device tree
+/// names (`super::At::Framebuffer`). It ends by itself and is never restarted.
+/// Its quota holds the tables of the pages of a window of 64 MiB.
+#[cfg(feature = "pi5-fb-probe")]
+pub const FB_PROBE: Record = Record {
+    name: "fb-probe",
+    program: "fb-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 128 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    windows: &[
+        Window {
+            name: "fb",
+            base: 0,
+            len: 0,
+            duplicate: false,
+            write_combine: true,
+            at: super::At::Framebuffer,
+        },
+        // The display of QEMU's virt machine, `-device bochs-display,addr=05.0`: the page of
+        // its configuration and its registers, which init sets up as the firmware of the board
+        // sets up its buffer.
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbconfig", fb_qemu::CONFIG, crate::PAGE, false),
+        #[cfg(feature = "pi5-qemu")]
+        Window::fixed("fbregs", fb_qemu::REGISTERS, crate::PAGE, false),
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    start: &fb_qemu::START,
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+/// The probe's image holds the console and the probe: nothing feeds the watchdog, so the board
+/// is back in its own system by itself after it.
+#[cfg(feature = "pi5-fb-probe")]
+pub const TABLE: &[Record] = &[CONSOLE, FB_PROBE];
 
 /// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
 #[cfg(feature = "pi5-rp1")]
@@ -405,7 +619,7 @@ pub const RP1_SERVICE: Record = Record {
 
 #[cfg(all(
     feature = "pi5-rp1-phy",
-    not(any(feature = "pi5-gem", feature = "pi5-gem-net"))
+    not(any(feature = "pi5-gem", feature = "pi5-gem-net", feature = "pi5-gpio"))
 ))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
@@ -990,6 +1204,60 @@ mod tests {
         };
         let held = crate::device::stop(&record, &mut model);
         (held, model)
+    }
+
+    /// The pins behind the bridge: what init wrote, with the PCIe link up or down.
+    struct Pins {
+        link: bool,
+        writes: Vec<(&'static str, u64, u32, u32)>,
+    }
+
+    impl crate::device::Regs for Pins {
+        fn write(&mut self, _: &Record, q: &Write) -> bool {
+            self.writes.push((q.window, q.offset, q.value, q.settled));
+            true
+        }
+        fn confirmed(&mut self, _: &Record, _: Confirm) -> bool {
+            false
+        }
+        fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
+            assert_eq!((g.window, g.offset, g.bits), ("link", 0x68, 1 << 5));
+            self.link
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_pin_service_turns_every_output_off_while_the_link_is_up() {
+        let record = Record {
+            release: &PINS_OFF,
+            ..crate::table::aws::CONSOLE
+        };
+        for link in [true, false] {
+            let mut pins = Pins {
+                link,
+                writes: Vec::new(),
+            };
+            assert!(crate::device::stop(&record, &mut pins));
+            // The outputs go first, and the write is read back.
+            let off = [("rio", 0x4, 0, 0xfff_ffff), ("io", 0x11c, 0, 0xfff_ffff)];
+            let want: &[_] = if link { &off } else { &[] };
+            assert_eq!(pins.writes, want, "with the link up: {link}");
+        }
+    }
+
+    /// The instance gets the three blocks and the interrupt; the bridge stays with init.
+    #[cfg(all(feature = "pi5-gpio", not(feature = "pi5-qemu")))]
+    #[test]
+    fn the_pin_service_gets_no_window_of_the_bridge() {
+        let given: Vec<_> = GPIO
+            .windows
+            .iter()
+            .filter(|w| crate::table::is_in_reply(w))
+            .map(|w| w.name)
+            .collect();
+        assert_eq!(given, ["io", "rio", "pads"]);
+        assert!(!GPIO.trusted);
+        crate::table::check(TABLE).unwrap();
     }
 
     /// The tables of the board pass init's checks: init refuses a bad table at boot.

@@ -31,6 +31,7 @@ use abi::{Access, Rights, Source};
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::ManuallyDrop;
 use core::slice;
+use input_focus::focus::{self, Focus, Refusal};
 use proto_init::ServiceArgs;
 use proto_input::{
     EVENT_LEN, Event, INVALID, MAX_READ, Method, NOT_ALLOWED, REVOKED, VERSION, code, read_max,
@@ -45,7 +46,6 @@ use virtio_drivers::transport::Transport;
 use virtio_drivers::transport::mmio::MmioTransport;
 use virtio_input::config;
 use virtio_input::dma::{BUFFER_PAGE, PAGE, PAGES, QUEUE_PAGES, QUEUE_SIZE, buffer_at};
-use virtio_input::focus::{self, Focus, Refusal};
 use virtio_mmio::{DmaHal, Isr, OpenError, StartError};
 
 rt::entry!(main);
@@ -361,7 +361,13 @@ impl Driver {
             if len as usize >= EVENT_LEN {
                 // SAFETY: as above; read before the buffer goes back.
                 let bytes = unsafe { *(buffer(slot) as *const [u8; EVENT_LEN]) };
-                pushed |= self.focus.event(Event::from_bytes(bytes));
+                let event = Event::from_bytes(bytes);
+                // A planted end for the probe of the screen's shell: the F12 key (code 88).
+                #[cfg(feature = "probe-crash")]
+                if event.kind == proto_input::EV_KEY && event.code == 88 && event.value == 1 {
+                    panic!("virtio-input: the probe's F12");
+                }
+                pushed |= self.focus.event(event);
             }
             if !self.offer(slot) {
                 rt::println!("virtio-input: buffer {slot} could not go back to the queue");

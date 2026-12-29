@@ -30,6 +30,7 @@ use abi::{Access, Rights};
 use bootimg::{BootImage, Program};
 use core::cell::UnsafeCell;
 use init::ethernet;
+use init::framebuffer;
 use init::labels::Labels;
 use init::resolve::{self, Store};
 use init::ssh_key;
@@ -306,11 +307,14 @@ const TREE_WINDOW: usize = 0x65_0000_0000;
 /// What the records of `table` take from the copy of the device tree, kept for the arguments of
 /// their instances: the Ethernet address of a record that names an alias (`Record::mac_alias`,
 /// `init::ethernet`; zeros when the alias gives none) and the public key of the user from the
-/// command line for a record with `Record::ssh_key` (`init::ssh_key`). Then the copy goes:
+/// command line for a record with `Record::ssh_key` (`init::ssh_key`), and the frame buffer for a
+/// record with an `At::Framebuffer` window (`init::framebuffer`). Then the copy goes:
 /// unmapped and its handle closed. A line for each says what came of it, with no byte of the
 /// address, the key or the command line.
 fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
-    if !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
+    let windows = || table.iter().flat_map(|r| r.windows);
+    let buffer = windows().any(|w| w.at == At::Framebuffer);
+    if !buffer && !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
         return drop(tree);
     }
     let size = sys::memory_info(&tree).map_or(0, |info| info.size);
@@ -322,6 +326,13 @@ fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) 
     } else {
         &[]
     };
+    if buffer {
+        // The buffer may lie in no memory and in no range a record of the table holds.
+        let devices = windows().filter(|w| w.len != 0).map(|w| (w.base, w.len));
+        #[cfg(feature = "pi5-fb-probe")]
+        framebuffer::report(bytes, &mut |line| println!("{line}"));
+        worker::set_framebuffer(framebuffer::find(bytes, devices));
+    }
     for (place, r) in table.iter().enumerate() {
         if let Some(alias) = r.mac_alias {
             match ethernet::address(bytes, alias) {
@@ -467,7 +478,7 @@ fn print_places(named: &[Record], found: &[Record]) {
             continue;
         };
         for (was, now) in r.windows.iter().zip(placed.windows) {
-            if was.at != At::Fixed {
+            if !matches!(was.at, At::Fixed | At::Kept | At::Framebuffer) {
                 println!(
                     "init: {} {} at {:#x} len {:#x}",
                     r.name, now.name, now.base, now.len

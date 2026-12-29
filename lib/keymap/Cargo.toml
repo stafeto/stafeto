@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "keymap"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Key events of the input protocol turned into the bytes of an xterm terminal: the layouts us and ru, modifiers and repeat; no_std, no allocation, no call of the kernel"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests (`cargo xtask keymap-breaks`): each
+# makes the library do one wrong thing a test catches.
+break-ctrl-map = []
+break-repeat-after-release = []
+break-toggle-after-key = []
+break-caps-on-digits = []
+break-cursor-mode = []
+
+[dependencies]
+proto-input = { path = "../../proto/input" }

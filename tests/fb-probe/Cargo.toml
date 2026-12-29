@@ -1,0 +1,27 @@
+[package]
+name = "fb-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Looks for the frame buffer the firmware left and, with the feature paint, draws a test picture in it (stafeto#1620, step 1)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "fb-probe"
+test = false
+bench = false
+
+[features]
+# The second part of the probe (`cargo xtask pi5 --fb-paint`): the program writes into the
+# window over the buffer.
+paint = []
+
+[dependencies]
+textscreen = { path = "../../lib/textscreen" }
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }

@@ -160,6 +160,15 @@ pub mod qemu {
     pub const SD_FUNCTION: u64 = function(SD_DEVICE);
     pub const SD_LINE: u32 = intx(SD_DEVICE, 1);
 
+    /// The two USB host controllers of the input service's probe (QEMU's
+    /// `qemu-xhci`): devices 4 and 6, INTA, on lines of their own, BAR 0 of
+    /// 16 KiB each, side by side past the BARs of the other devices.
+    pub const USB_DEVICES: [u64; 2] = [4, 6];
+    pub const USB_BAR: u64 = MMIO32 + 0x4_0000;
+    pub const USB_BAR_LEN: u64 = 0x4000;
+    pub const USB_FUNCTIONS: [u64; 2] = [function(4), function(6)];
+    pub const USB_LINES: [u32; 2] = [intx(4, 1), intx(6, 1)];
+
     /// The network device of the machine with an ITS (xtask's `VIRT_ITS`):
     /// device 2, modern virtio-net-pci with MSI-X. BAR 4 of 16 KiB lies past
     /// the disk's, and BAR 1, the 4 KiB of the MSI-X table and its pending
@@ -187,6 +196,8 @@ pub mod qemu {
         assert!(NET.bar >= DISK.bar + DISK.len && NET.bar.is_multiple_of(NET.len));
         assert!(NET_MSIX.is_multiple_of(NET_MSIX_LEN));
         assert!(NET_MSIX + NET_MSIX_LEN <= MMIO32 + MMIO32_LEN);
+        assert!(USB_BAR >= NET_MSIX + NET_MSIX_LEN && USB_BAR.is_multiple_of(USB_BAR_LEN));
+        assert!(USB_FUNCTIONS[1] + PAGE <= ECAM + ECAM_LEN && USB_LINES[0] != USB_LINES[1]);
     };
 }
 
