@@ -4157,6 +4157,8 @@ static void *walk_lend_body(void *unused) {
 static int crash_role;
 static volatile int stuck_reads;
 static volatile int stuck_stop;
+/* The reader is past the first part of the file, with the rest of it to ask for. */
+static volatile int stuck_reading;
 
 /* Reads the file over and over, as an ordinary thread. */
 static void *reads_ordinary(void *unused) {
@@ -4165,9 +4167,14 @@ static void *reads_ordinary(void *unused) {
     while (!stuck_stop) {
         int fd = open("/data/big", O_RDONLY);
         if (fd < 0) return (void *)1;
+        /* The disk service of the crash role goes at the first read, and comes back beside the loop. */
+        if (crash_role) stuck_reading = 1;
         unsigned long total = 0;
         ssize_t n;
-        while ((n = read(fd, buf, sizeof buf)) > 0) total += (unsigned long)n;
+        while ((n = read(fd, buf, sizeof buf)) > 0) {
+            total += (unsigned long)n;
+            stuck_reading = 1;
+        }
         if (close(fd) != 0 || n != 0 || total != STUCK_LEND_BYTES) return (void *)2;
         stuck_reads++;
     }
@@ -4188,7 +4195,11 @@ static void *stuck_lend_body(void *unused) {
     pthread_t reader;
     if (crash_role) LEND_CHECK(open("/data/.disk-die", O_RDONLY) < 0);
     LEND_CHECK(small_thread(&reader, reads_ordinary, NULL) == 0);
-    pause_ms(20);
+    /* The loop starts while the first reading is under way: a reader that was through with it would ask
+     * the service for nothing during the loop. */
+    for (int i = 0; i < 5000 && !stuck_reading; i++) pause_ms(1);
+    if (crash_role) pause_ms(20);
+    LEND_CHECK(stuck_reading && (crash_role || stuck_reads == 0));
     LEND_CHECK(take_fifo(10) == 0);
     long end = monotonic_ms() + STUCK_LEND_BUSY_MS;
     while (monotonic_ms() < end) {
