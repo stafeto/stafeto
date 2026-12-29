@@ -1892,8 +1892,8 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
             Some(b) => Box::leak(vec!["probe-restart", "probe-slow-check", b].into_boxed_slice()),
             None => &["probe-restart"],
         };
-        let disk = building_disk()?;
         let boot = || {
+            let disk = building_disk()?;
             boot_until(
                 machine,
                 Build {
@@ -1917,14 +1917,21 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
         };
         // The check of the service begins at a quiet moment: on a slow host the ROLLBACK may come
         // before it, and such a boot says nothing of a check that holds.
-        for _ in 0..2 {
-            let checked = output
+        let in_work = |output: &crate::qemu::Outcome| {
+            output
                 .lines
                 .iter()
-                .any(|l| l.contains("layerd: layer 00 checked"));
-            if layerd_break.is_none() || checked || output.timed_out {
-                break;
+                .any(|l| l.contains("layerd: layer 00 checked"))
+        };
+        let mut boots = 1;
+        while layerd_break.is_some() && !in_work(&output) {
+            if boots == 3 {
+                return Err(
+                    "layer-posix restartloop breaks: no check was in work at the rollback in three boots"
+                        .into(),
+                );
             }
+            boots += 1;
             println!(
                 "layer-posix restartloop breaks: no check was in work at the rollback, once more"
             );

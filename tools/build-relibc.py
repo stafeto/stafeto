@@ -298,7 +298,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # line fgets and getline read, and the end of a file stays (#1704); tagged pin-b2cb668d.
 # freopen leaves nothing of the input before, and ungetwc clears the end of a file; tagged pin-fe689b27.
 # exit waits for the end of a line a thread is inside of; tagged pin-7d18606f.
-COMMIT = "7d18606f0a464838260a7bcd56bbba39d06ba5c7"
+# exit waits two seconds at most for a stream with nothing buffered; tagged pin-9e4772f2.
+COMMIT = "9e4772f2281f20c6ce142a8f3d5e1ff4df6ac646"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

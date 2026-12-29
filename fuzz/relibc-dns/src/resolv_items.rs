@@ -1,4 +1,4 @@
-// Copied from stafeto/relibc at commit 7d18606f0a464838260a7bcd56bbba39d06ba5c7 (tag pin-7d18606f), file src/header/netdb/linux.rs.
+// Copied from stafeto/relibc at commit 9e4772f2281f20c6ce142a8f3d5e1ff4df6ac646 (tag pin-9e4772f2), file src/header/netdb/linux.rs.
 // The text below the marker is items of that file, in order, one blank line between them, byte for byte; check-pin.py compares it with the
 // source of the pin, and a pin that moves needs the copy refreshed (docs/fuzzing.md).
 // ---- relibc source below ----

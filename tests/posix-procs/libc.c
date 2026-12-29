@@ -152,6 +152,40 @@ static int lc_exit_inside_a_line(void) {
     return unlink("/tmp/exit-line") == 0 ? 0 : 6;
 }
 
+/* A thread is cancelled in a large write to a full pipe and leaves the lock of a stream with nothing in
+ * its buffer; another waits for ever with such a lock. Neither holds exit. */
+static void *lc_fills_a_pipe(void *arg) {
+    static char block[65536];
+    for (;;) fwrite(block, 1, sizeof block, arg);
+}
+static void *lc_keeps_a_lock(void *arg) {
+    flockfile(arg);
+    lc_in_line = 1;
+    for (;;) pause();
+}
+static int lc_exit_past_a_dead_lock(void) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        int p[2];
+        pthread_t writer, keeper;
+        if (pipe(p)) _exit(2);
+        FILE *out = fdopen(p[1], "w"), *held = fopen("/tmp/exit-held", "w");
+        if (!out || !held || pthread_create(&writer, NULL, lc_fills_a_pipe, out)) _exit(3);
+        lc_nap(100);
+        if (pthread_cancel(writer) || pthread_join(writer, NULL)) _exit(4);
+        lc_in_line = 0;
+        if (pthread_create(&keeper, NULL, lc_keeps_a_lock, held)) _exit(5);
+        while (!lc_in_line) lc_nap(1);
+        exit(0);
+    }
+    if (lc_wait(child, 8000) != 0) {
+        printf("posix-procs: libc: exit waits for the lock of a stream with nothing to write\n");
+        return 6;
+    }
+    return unlink("/tmp/exit-held") == 0 ? 0 : 7;
+}
+
 /* ---- #327: fclose of a stream whose write failed, and fflush(NULL) ---- */
 static volatile int lc_stop, lc_foreign;
 static void *lc_flusher(void *arg) {
@@ -523,6 +557,7 @@ static int libc_role(void) {
     lc_child("a prepare handler of the program calls timer_gettime and aio_error", lc_prepare_handler);
     lc_child("exit does not wait for a thread that reads a stream for reading and writing", lc_exit_with_reader);
     lc_child("exit sends the end of a line a thread is inside of", lc_exit_inside_a_line);
+    lc_child("exit does not wait for the lock a cancelled thread left on an empty stream", lc_exit_past_a_dead_lock);
     lc_child("the child of a threaded parent exits after locks of streams were held", lc_fork_exit);
     lc_child("stdatomic.h in Clang", lc_atomics);
     lc_child("streams over memory use no descriptor", lc_memory_streams);

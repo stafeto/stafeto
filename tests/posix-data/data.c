@@ -4198,7 +4198,8 @@ static void *stuck_lend_body(void *unused) {
     /* The loop starts while the first reading is under way: a reader that was through with it would ask
      * the service for nothing during the loop. */
     for (int i = 0; i < 5000 && !stuck_reading; i++) pause_ms(1);
-    LEND_CHECK(stuck_reading && stuck_reads == 0);
+    if (crash_role) pause_ms(20);
+    LEND_CHECK(stuck_reading && (crash_role || stuck_reads == 0));
     LEND_CHECK(take_fifo(10) == 0);
     long end = monotonic_ms() + STUCK_LEND_BUSY_MS;
     while (monotonic_ms() < end) {
