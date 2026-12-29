@@ -60,7 +60,7 @@ fn programs() -> Vec<crate::ImageProgram> {
 }
 
 /// The program of `sched-recipe`, stripped.
-fn loop_program() -> Result<Vec<u8>, String> {
+pub(super) fn loop_program(features: &[&str]) -> Result<Vec<u8>, String> {
     let mut cmd = crate::cargo();
     cmd.arg("build").args(BOOT_PROFILE.args());
     cmd.args([
@@ -69,6 +69,9 @@ fn loop_program() -> Result<Vec<u8>, String> {
         "--package",
         "sched-recipe",
     ]);
+    if !features.is_empty() {
+        cmd.args(["--features", &features.join(",")]);
+    }
     crate::run_cmd(&mut cmd)?;
     let built = crate::cargo_output(
         &crate::target_dir(),
@@ -84,7 +87,7 @@ fn loop_program() -> Result<Vec<u8>, String> {
 
 /// Writes `bytes` to `path` of the guest through `head`, which ends at their count: the input of
 /// `run_for` stays open for as long as the session lasts.
-fn put(client: &Client, key: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn put(client: &Client, key: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
     let mut ssh = client.command("user", Some(key), true);
     ssh.arg(format!(
         "head -c {} > {path} && chmod 755 {path}",
@@ -227,7 +230,7 @@ fn run_on(cpus: u32, only_pauses: bool) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
-    let program = loop_program()?;
+    let program = loop_program(&[])?;
     let kernel = probe_kernel(&programs())?;
     let ca = probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
@@ -287,7 +290,7 @@ fn run_on(cpus: u32, only_pauses: bool) -> Result<(), String> {
 /// Everything a run builds, with no guest: run apart, so that a measurement holds the machine
 /// only while its guest runs.
 fn build() -> Result<(), String> {
-    loop_program()?;
+    loop_program(&[])?;
     probe_kernel(&programs())?;
     pkg_probe::make_repository(
         &crate::target_dir().join("sched-load-repository"),

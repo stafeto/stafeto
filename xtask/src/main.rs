@@ -4300,6 +4300,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
+  net-try rt-lend [break]: a loop and a reader of 32 files, both at SCHED_RR 1, on the layered image on one CPU; the reads come while the loop runs; `break` builds the layer service that lends nothing for a posted order, and the first read then comes after the loop
   net-try beside: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s
   net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
@@ -17430,6 +17431,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the orders it posts (stafeto#1754).
         job("net-try beside", || {
             net_try::command(&["beside".to_owned()])
+        }),
+        // A real-time reader beside a real-time loop of its level on one CPU: it gets its files
+        // through the lend of the layer service (stafeto#1758).
+        job("net-try rt-lend", || {
+            net_try::command(&["rt-lend".to_owned()])
+        }),
+        job("net-try rt-lend break", || {
+            net_try::command(&["rt-lend".to_owned(), "break".to_owned()])
         }),
         // The stamps of a start of that image through the EFI loader, to the first command over
         // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).

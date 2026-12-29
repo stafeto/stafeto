@@ -441,6 +441,8 @@
 1	smp 4 GICv3
 269	net-try walk
 150	net-try beside
+150	net-try rt-lend
+150	net-try rt-lend break
 136	net-boot-timeline
 179	lpi gate
 266	net-ntp
