@@ -786,6 +786,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpio"
+version = "0.12.0-pre.0"
+dependencies = [
+ "gpio-bank",
+ "proto-gpio",
+ "proto-wire",
+]
+
+[[package]]
 name = "gpio-bank"
 version = "0.1.0"
 
@@ -1979,6 +1988,14 @@ dependencies = [
 
 [[package]]
 name = "proto-fs"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "proto-wire",
+]
+
+[[package]]
+name = "proto-gpio"
 version = "0.1.0"
 dependencies = [
  "abi",

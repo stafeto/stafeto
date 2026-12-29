@@ -277,25 +277,26 @@ impl Bank {
         }
     }
 
-    /// Makes the pins of `mask` outputs at `levels`: the level first, the enable last.
+    /// Makes the pins of `mask` outputs at `levels`: the level first, the enable last. With no
+    /// `pull` each has that of the configuration.
     pub fn drive(
         &mut self,
         bus: &mut impl Bus,
         mask: u32,
         levels: u32,
-        pull: Pull,
+        pull: Option<Pull>,
     ) -> Result<(), Refused> {
         let mask = mask & self.config.outputs;
         if cfg!(feature = "break-gpio-enable-first") {
             for pin in pins(mask) {
-                self.pad(bus, pin, pull, true)?;
+                self.pad(bus, pin, pull.unwrap_or(self.config.pulls[pin]), true)?;
             }
             bus.write(Block::Rio, SET + OE, mask);
             bus.read(Block::Rio, OE);
         }
         self.write(bus, mask, levels);
         for pin in pins(mask) {
-            self.pad(bus, pin, pull, true)?;
+            self.pad(bus, pin, pull.unwrap_or(self.config.pulls[pin]), true)?;
         }
         bus.write(Block::Rio, SET + OE, mask);
         self.driven |= mask;
@@ -303,11 +304,16 @@ impl Bank {
     }
 
     /// Makes the pins of `mask` inputs: the drive goes first.
-    pub fn listen(&mut self, bus: &mut impl Bus, mask: u32, pull: Pull) -> Result<(), Refused> {
+    pub fn listen(
+        &mut self,
+        bus: &mut impl Bus,
+        mask: u32,
+        pull: Option<Pull>,
+    ) -> Result<(), Refused> {
         let mask = mask & self.config.inputs;
         self.stop_driving(bus, mask);
         for pin in pins(mask) {
-            self.pad(bus, pin, pull, false)?;
+            self.pad(bus, pin, pull.unwrap_or(self.config.pulls[pin]), false)?;
         }
         Ok(())
     }

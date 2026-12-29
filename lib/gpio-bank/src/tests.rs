@@ -55,7 +55,8 @@ fn only_the_named_registers_are_written() {
     assert!(!allowed(Block::Io, status(3)) && allowed(Block::Io, ctrl(PINS - 1)));
     assert!(!allowed(Block::Io, ctrl(PINS)) && !allowed(Block::Pads, pad(PINS)));
     let (mut model, mut bank) = started();
-    bank.drive(&mut model, bit(A), bit(A), Pull::None).unwrap();
+    bank.drive(&mut model, bit(A), bit(A), Some(Pull::None))
+        .unwrap();
     bank.watch(&mut model, bit(B), bit(B), bit(B));
     let mut now = 0;
     serve(&mut model, &mut bank, &mut now, &mut 0);
@@ -96,12 +97,14 @@ fn a_pin_at_rest_is_an_input_with_its_pull() {
 #[test]
 fn an_output_starts_at_the_level_it_was_given() {
     let (mut model, mut bank) = started();
-    bank.drive(&mut model, bit(A), bit(A), Pull::None).unwrap();
+    bank.drive(&mut model, bit(A), bit(A), Some(Pull::None))
+        .unwrap();
     assert_eq!(model.drives_now(A), Some(true), "the pad lets it out");
     bank.write(&mut model, bit(A), 0);
     bank.release(&mut model, bit(A)).unwrap();
     // The level behind a pin at rest is low now.
-    bank.drive(&mut model, bit(A), bit(A), Pull::None).unwrap();
+    bank.drive(&mut model, bit(A), bit(A), Some(Pull::None))
+        .unwrap();
     model.level(A);
     let drives: Vec<_> = model.drives.iter().collect();
     assert_eq!(
@@ -115,7 +118,7 @@ fn an_output_starts_at_the_level_it_was_given() {
 fn a_pin_out_of_the_configuration_is_never_touched() {
     let (mut model, mut bank) = started();
     let before = model.accesses;
-    bank.drive(&mut model, bit(4) | bit(B), ALL, Pull::Up)
+    bank.drive(&mut model, bit(4) | bit(B), ALL, Some(Pull::Up))
         .unwrap();
     bank.write(&mut model, bit(4) | bit(B), ALL);
     assert_eq!(model.drives_now(4), None);
@@ -127,7 +130,7 @@ fn a_pin_out_of_the_configuration_is_never_touched() {
 #[test]
 fn a_release_turns_the_drive_off_and_leaves_the_pull() {
     let (mut model, mut bank) = started();
-    bank.drive(&mut model, bit(A) | bit(C), bit(A), Pull::None)
+    bank.drive(&mut model, bit(A) | bit(C), bit(A), Some(Pull::None))
         .unwrap();
     assert!(model.level(A) && !model.level(C));
     bank.release(&mut model, bit(A) | bit(C)).unwrap();
@@ -140,7 +143,8 @@ fn a_release_turns_the_drive_off_and_leaves_the_pull() {
 fn levels_of_one_write_change_together() {
     let (mut model, mut bank) = started();
     let both = bit(A) | bit(C);
-    bank.drive(&mut model, both, bit(A), Pull::None).unwrap();
+    bank.drive(&mut model, both, bit(A), Some(Pull::None))
+        .unwrap();
     model.level(A);
     let before = model.accesses;
     bank.write(&mut model, both, bit(C));
@@ -312,6 +316,7 @@ fn a_forced_line_sends_one_message_and_moves_no_pin() {
 fn a_wire_carries_the_level_of_an_output() {
     let (mut model, mut bank) = started();
     model.wires.push((A, B));
-    bank.drive(&mut model, bit(A), bit(A), Pull::None).unwrap();
+    bank.drive(&mut model, bit(A), bit(A), Some(Pull::None))
+        .unwrap();
     assert_ne!(bank.read(&mut model) & bit(B), 0);
 }
