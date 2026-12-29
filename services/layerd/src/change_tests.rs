@@ -6812,6 +6812,47 @@ mod walk_hold_tests {
         assert!(again.unwrap().1.is_some());
     }
 
+    /// Two programs create one name, and the file of the first grows when the second gets its turn: its
+    /// open is told WALKING once, and the job does not ask again by itself.
+    #[test]
+    fn a_creating_open_of_a_file_made_meanwhile_hands_walking_on() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let flags = f::WRITE_ONLY | f::CREATE | f::TRUNCATE;
+        let mut run = |core: &mut C<'_>, path: &str| {
+            let mut job = J::new();
+            job.start_create(0, flags, path.as_bytes(), false).unwrap();
+            for _ in 0..1000 {
+                match core.change_step(&c, &mut job, &mut Writer::new()) {
+                    ChangeStep::Walking => panic!("the job asks again by itself"),
+                    ChangeStep::More | ChangeStep::Posted => {}
+                    ChangeStep::Wait => panic!("the lock is free"),
+                    ChangeStep::Done(r) => return r.map(drop),
+                }
+            }
+            panic!("the job did not end");
+        };
+        core.volume.walking_for = 1;
+        assert_eq!(
+            run(&mut core, "/etc/own.conf"),
+            Err(st(proto_layer::WALKING))
+        );
+        assert_eq!((core.volume.walking_for, core.open_writers), (0, 0));
+        assert_eq!(run(&mut core, "/etc/own.conf"), Ok(()));
+        assert_ne!(core.volume.opens.last().unwrap().1 & d::TRUNCATE, 0);
+        // A file the job makes is empty: its open asks for no cut.
+        // The first try only asks for a number.
+        if run(&mut core, "/etc/fresh").is_err() {
+            assert!(ino_settle(&mut core));
+            assert_eq!(run(&mut core, "/etc/fresh"), Ok(()));
+        }
+        assert_eq!(core.volume.opens.last().unwrap().1 & d::TRUNCATE, 0);
+    }
+
     #[test]
     fn the_open_of_a_job_that_meets_the_walk_answers_walking_and_leaves_no_description() {
         let mut world = World::new();

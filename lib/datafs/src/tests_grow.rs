@@ -446,7 +446,7 @@ fn a_growing_file_keeps_its_entry_through_splits() {
     let Rig { fs, .. } = rig;
     let mut fs = again(fs.into_device(), Survive::All);
     let file = fs.open(&name, crate::fs::Open::READ).unwrap();
-    assert_eq!(fs.size(file).unwrap() as u64, 8 * MIB);
+    assert_eq!(fs.size(file).unwrap(), 8 * MIB);
 }
 
 /// The volume after a loss of the power.
@@ -496,6 +496,32 @@ fn a_cut_in_the_change_of_a_growing_name_leaves_one_name_and_the_old_size() {
             }
         }
     }
+}
+
+/// The rename over a growing file fails after the file went under the orphans: it comes back to its name,
+/// and the growth ends there.
+#[test]
+fn a_growing_file_comes_back_when_the_rename_over_it_fails() {
+    let (mut rig, f, mut q) = growing_with(true);
+    rig.server.fail_second = true;
+    q.add(2, crate::tests_perm::ROOT, |w| {
+        p::rename(b"/d/n", b"/d/f", w)
+    });
+    let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();
+    assert!(
+        log.iter()
+            .any(|r| r.id == 2 && matches!(r.answer, Some(Err(_))))
+    );
+    rig.server.fail_second = false;
+    assert_eq!((size(&mut rig, b"/d/f"), size(&mut rig, b"/d/n")), (3, 5));
+    for r in q.drain(&mut rig) {
+        assert!(!matches!(r.answer, Some(Err(_))), "the growth");
+    }
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    let Rig { fs, .. } = rig;
+    let mut fs = again(fs.into_device(), Survive::All);
+    assert_eq!(u64::from(fs.stat(b"/d/f").unwrap().size), 4 * MIB);
 }
 
 /// The entry of the moved file is not found again: the rename holds, the file is given up, and its

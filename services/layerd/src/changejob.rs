@@ -40,7 +40,7 @@ use crate::change::{
 use crate::index::{BELOW, Fields, Kind, NAME_MAX, OPAQUE, Room, UNSCANNED};
 use crate::listing::LOWER_PER_STEP;
 use crate::lookup::{Hidden, Outcome, STEP, Step, Walk, normalize_dots};
-use crate::names::{Client, Core, Done, attr_of, from_volume, st};
+use crate::names::{Client, Core, Done, attr_of, from_volume, open_from_volume, st};
 use crate::scan::{LINK_PREFIX, OPAQUE_NAME, WHITEOUT_PREFIX};
 use crate::starting::{self, Cause};
 use crate::volume::{Lower, LowerStat, R, Volume};
@@ -3818,10 +3818,17 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
             0 | 10 => {
                 let mut path = [0u8; 512];
                 let n = self.leg_vpath(&job.a, job.a.parts.len, false, &mut path)?;
-                job.handle = self
-                    .volume
-                    .open(&path[..n], Self::wire_flags(job.flags), 0)
-                    .map_err(from_volume)?;
+                // A file this job made is empty, and an open with no cut waits for nobody who writes
+                // to it by now. The one that was there answers WALKING to the program, which asks again
+                // after a pause: the job would ask at once for as long as the file grows (#1702).
+                let mut flags = Self::wire_flags(job.flags);
+                let refused = if job.dsub == 10 {
+                    open_from_volume
+                } else {
+                    flags &= !proto_data::TRUNCATE;
+                    from_volume
+                };
+                job.handle = self.volume.open(&path[..n], flags, 0).map_err(refused)?;
                 job.err = None;
                 job.dsub = 1;
                 Ok(Flow::Call)

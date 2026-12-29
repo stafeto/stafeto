@@ -452,7 +452,9 @@ fn a_walk_that_wrote_before_it_was_stopped_does_not_give_the_old_window_back() {
             fs.walk().unwrap();
             fs.device().writes = 0;
             fs.device().fail_at = Some(fail);
-            let failed = op(&mut fs).is_err();
+            // A move whose second commit fails has moved the file and answers so; the repair is left.
+            let _ = op(&mut fs);
+            let failed = fs.device().writes >= fail;
             fs.device().fail_at = None;
             let before = (fs.window_state(), fs.window_free());
             let programs = fs.device().inner.programs;

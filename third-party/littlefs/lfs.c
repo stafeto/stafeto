@@ -2806,6 +2806,11 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
     int state = lfs_dir_relocatingcommit_(lfs, dir, pair, attrs, attrcount, pdir);
     if (state < 0) {
         lfs_pred_failed(lfs);
+        // stafeto: what the device refused stays in the program cache, and
+        // the next flush would write a commit whose failure was told
+#ifndef LFS_COMMIT_KEPT_BREAK
+        lfs_cache_zero(lfs, &lfs->pcache);
+#endif
         return state;
     }
     if (state != LFS_OK_DROPPED) {
@@ -3817,6 +3822,9 @@ static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
 // sync commits it). This gives it the entry at path, with nothing written and
 // what the handle holds uncommitted left as it is.
 static int lfs_file_attach_(lfs_t *lfs, lfs_file_t *file, const char *path) {
+    file->m.pair[0] = LFS_BLOCK_NULL;
+    file->m.pair[1] = LFS_BLOCK_NULL;
+
     lfs_mdir_t dir;
     lfs_stag_t tag = lfs_dir_find(lfs, &dir, &path, NULL);
     if (tag < 0) {
@@ -4730,6 +4738,22 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 #endif
 
 #ifndef LFS_READONLY
+// stafeto: a commit of a move failed: what the next commit of any pair would
+// write of the move has to be what the disk has of it. A move prepared and not
+// written would hide the old entry, and one written and not finished would
+// leave both.
+static void lfs_fs_undomove(lfs_t *lfs) {
+#ifndef LFS_MOVE_KEPT_BREAK
+    if (lfs_gstate_hasmove(&lfs->gdisk)) {
+        lfs_fs_prepmove(lfs, lfs_tag_id(lfs->gdisk.tag), lfs->gdisk.pair);
+    } else {
+        lfs_fs_prepmove(lfs, 0x3ff, NULL);
+    }
+#endif
+}
+#endif
+
+#ifndef LFS_READONLY
 static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
     // deorphan if we haven't yet, needed at most once after poweron
     int err = lfs_fs_forceconsistency(lfs);
@@ -4833,6 +4857,7 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
             {LFS_MKTAG_IF(samepair,
                 LFS_TYPE_DELETE, newoldid, 0), NULL}));
     if (err) {
+        lfs_fs_undomove(lfs);
         lfs->mlist = prevdir.next;
         return err;
     }
@@ -4845,6 +4870,15 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
         if (err) {
+            // stafeto: the first commit made the move, and the old entry is
+            // hidden: the next call that changes the tree takes it away
+            // (lfs_fs_demove), as the next mount would. A directory that was
+            // replaced is still in the list, and the caller is told.
+            lfs_fs_undomove(lfs);
+            if (!lfs_gstate_hasorphans(&lfs->gstate)) {
+                lfs->mlist = prevdir.next;
+                return 0;
+            }
             lfs->mlist = prevdir.next;
             return err;
         }
@@ -6346,6 +6380,7 @@ static int lfs_fs_demove(lfs_t *lfs) {
     err = lfs_dir_commit(lfs, &movedir, LFS_MKATTRS(
             {LFS_MKTAG(LFS_TYPE_DELETE, moveid, 0), NULL}));
     if (err) {
+        lfs_fs_undomove(lfs);
         return err;
     }
 

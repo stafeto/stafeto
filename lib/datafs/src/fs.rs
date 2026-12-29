@@ -1479,8 +1479,9 @@ impl<'a, D: Device> Fs<'a, D> {
         if r >= 0 {
             self.cut_chains(from_bytes);
             self.cut_chains(to_bytes);
-            self.walk_entries_moved();
         }
+        // A move that failed half way has its entry at the new place as well.
+        self.walk_entries_moved();
         self.after_change(check(r).map(drop))
     }
 

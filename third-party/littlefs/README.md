@@ -30,7 +30,7 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 With the change (`lfs.c` and `lfs.h` as they stand in this directory):
 
 ```
-07ebbbce970ae0548d558df5b1421ac84f365465f78441c808ee0531261b03a4  lfs.c
+90a5e573dd015d3136a7d5f57d530985e5222dc3d730e1ae733a7a7098c8b904  lfs.c
 b729b9556f326ee7d78a8aab4a35a8d9adcaa3321e5e4a0fa61c55f9f8287270  lfs.h
 ```
 

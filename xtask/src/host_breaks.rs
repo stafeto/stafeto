@@ -1093,6 +1093,16 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 44] = [
         "mkdir, flush 1: the calls differ",
     ),
     (
+        "break-datafs-move-kept",
+        "tests_cut::a_failed_write_of_a_move_between_directories_leaves_one_name",
+        "open false, write 0",
+    ),
+    (
+        "break-datafs-commit-kept",
+        "tests_cut::a_failed_write_of_a_move_between_directories_leaves_one_name",
+        "open false, write 0",
+    ),
+    (
         "break-datafs-pred-tail",
         "tests_pred::a_map_that_is_wrong_is_found_out_by_the_check_of_the_tail",
         "assertion failed: t1 == t2 && d1 == d2",

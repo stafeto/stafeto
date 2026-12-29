@@ -220,6 +220,72 @@ fn a_cut_at_every_sector_of_a_move_of_an_open_file_leaves_the_old_name_or_the_ne
     }
 }
 
+/// One write of a move between two directories fails and the device goes on: the move is made of two
+/// commits, and what is left between them must reach neither the names nor the disk. Whatever call comes
+/// next, and after the next mount, there is one name with the whole file, and an open description of the
+/// file writes to that name.
+#[test]
+fn a_failed_write_of_a_move_between_directories_leaves_one_name() {
+    let names = |fs: &mut Fs<'_, MemDevice>| [b"/d/f", b"/e/n"].map(|n| fs.stat(n).is_ok());
+    let mut failures = 0;
+    for open in [false, true] {
+        for at in 0.. {
+            let mut state = Storage::boxed();
+            let mut rig = Rig {
+                server: Server::with_epoch(1),
+                fs: Fs::new(MemDevice::new(SECTORS), &mut state).unwrap(),
+            };
+            rig.fs.format().unwrap();
+            rig.fs.mount().unwrap();
+            server::ensure_orphans(&mut rig.fs).unwrap();
+            rig.fs.mkdir(b"/d").unwrap();
+            rig.fs.mkdir(b"/e").unwrap();
+            let h = rig.put(A, b"/d/f", &old());
+            let other = rig.put(B, b"/other", b"o");
+            if !open {
+                rig.call(A, |w| p::handle_call(p::Method::Close, h, w))
+                    .unwrap();
+            }
+            let before = rig.fs.device().programs;
+            rig.fs.device().fail_write_after(Some(at));
+            let moved = rig.call(B, |w| p::rename(b"/d/f", b"/e/n", w));
+            let passed = rig.fs.device().programs - before <= at;
+            rig.fs.device().fail_write_after(None);
+            failures += u32::from(moved.is_err());
+            // A commit of another file: the state of the move that a failure left would go with it.
+            rig.call(B, |w| p::write(other, b"more", w)).unwrap();
+            rig.call(B, |w| p::handle_call(p::Method::Fsync, other, w))
+                .unwrap();
+            let now = names(&mut rig.fs);
+            assert_eq!(
+                now,
+                [moved.is_err(), moved.is_ok()],
+                "open {open}, write {at}, {moved:?}"
+            );
+            if open {
+                rig.call(A, |w| p::write(h, b"tail", w)).unwrap();
+                rig.call(A, |w| p::handle_call(p::Method::Fsync, h, w))
+                    .unwrap();
+            }
+            // A change of the tree puts right what a half made move left.
+            rig.fs.mkdir(b"/later").unwrap();
+            let mut device = rig.fs.into_device();
+            device.power_cycle(Survive::All);
+            let mut state = Storage::boxed();
+            let mut fs = Fs::new(device, &mut state).unwrap();
+            fs.mount().unwrap();
+            assert_eq!(names(&mut fs), now, "open {open}, write {at}: the mount");
+            let name: &[u8] = if now[0] { b"/d/f" } else { b"/e/n" };
+            let size = fs.stat(name).unwrap().size;
+            assert_eq!(size, 9000 + if open { 4 } else { 0 });
+            if passed {
+                break;
+            }
+        }
+    }
+    assert!(failures > 0, "no write of the moves failed");
+}
+
 /// The recovery is itself cut at each sector: a marked file whose home is free goes back, an
 /// unmarked one goes, and a second pass after the next start finishes what the first began.
 #[test]

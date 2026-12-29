@@ -236,11 +236,22 @@ block, and 258 programs) and 131 reads with the change (0.51 for each block, the
 - With `LFS_PRED_CHECK` defined (the dev profile of the host tests, and the feature `pred-check` of `lib/datafs`) and `lfs->pred.check` set, the map is compared with a walk of the list after every commit and a difference fails the commit with `LFS_ERR_CORRUPT`; a lookup also compares its answer with the walk's. The check adds reads, so it is off by default in the tests that count reads (`DATAFS_PRED_CHECK=1` turns it on for all of them). The macros `LFS_PRED_BREAK_RESET`, `LFS_PRED_BREAK_INSERT`, `LFS_PRED_BREAK_ERROR` and `LFS_PRED_BREAK_TAIL` are the deliberate breaks of the map (a removal keeps the key of the pair it took out; a new pair is not put in the map; a failed commit does not invalidate; a lookup does not check the tail), which `cargo xtask datafs-breaks` shows the host tests catch. The state `lfs->pred.builds` counts the walks that built the map again after an invalid state.
 - The data service gives the map 48 KiB (4,096 cells), `PRED_CELLS` in `lib/datafs/csrc/glue.c`, and the memory of the service grows by that much (`STORAGE_BYTES`, `DATAFS_STATICS_PAGES` in `services/init/src/table/aws.rs`). Measured on the host (`scale_pred` in `lib/datafs/src/tests_pred.rs`, `DATAFS_PRED_MAP=0` for the walk of the release) at 2,048 pairs: `rmdir` 6,033 reads against 26, a rename over a directory 6,063 against 62, the dearest of 400 unlinks 2,720 against 48; `rm -rf` of 1,010 directories 2,967,201 against 2,369.
 
+## A move whose commit the device refuses
+
+`lfs_rename` between two directories is two commits. The first makes the new entry and writes into the global state that the old one moves away, the second takes the old one out and clears that. In the release a failed write between them loses or doubles the name, when the device goes on after it (`a_failed_write_of_a_move_between_directories_leaves_one_name` in `lib/datafs/src/tests_cut.rs`):
+
+- After a failure of the first commit the state in memory still names the move. The next commit of any pair writes it, the old entry is hidden and then deleted, and there is no new one.
+- After a failure of the second commit the state in memory has no move, and the next commit clears it on the disk: both entries stand.
+
+`lfs_fs_undomove` sets the move in memory to what the disk has after each such failure, in `lfs_rename_` and in `lfs_fs_demove`. When the second commit failed the move is on the disk and holds (a mount would finish it, and so does the next call that changes the tree), so `lfs_rename` answers success, except where a directory was replaced, whose pair is still in the list.
+
+A third fault met by the same test: a commit that the device refused stays in the program cache, and the next `lfs_bd_flush` writes it, so an entry whose making had failed appeared later. `lfs_dir_relocatingcommit` drops the program cache after a failed commit.
+
 ## An open file follows its name
 
 `lfs_rename` moves the entry of a file with two tags in one commit, or in two commits for two directories, and the one that deletes the old entry sets the pair of every open handle of it to null: no later sync of the handle commits anything. A caller that wants the handle at the new name has to sync, close and open again, and a file that is being grown has a size that must not be committed (stafeto#1702).
 
-- `lfs_file_attach(lfs, file, path)` in `lfs.h` and `lfs.c` looks the entry at `path` up and gives its pair and its id to the open handle. It writes nothing, and the list, the buffer and the flags of the handle stay as they are. After an error the handle has no entry. It relies on the handle standing in `lfs->mlist` (every later commit then moves its pair and its id) and on `lfs_file_sync_` naming the entry by `m` and `id` alone.
+- `lfs_file_attach(lfs, file, path)` in `lfs.h` and `lfs.c` looks the entry at `path` up and gives its pair and its id to the open handle. It writes nothing, and the list, the buffer and the flags of the handle stay as they are. After an error the handle has no entry (its pair is null). It relies on the handle standing in `lfs->mlist` (every later commit then moves its pair and its id) and on `lfs_file_sync_` naming the entry by `m` and `id` alone.
 
 ## A change to the flush of a file: the copy of the tail in steps
 
@@ -294,7 +305,7 @@ f2fbde533670560434bd9f5a547174cc7c5a4670a02c47b4bd85180dced8b2ec  lfs_util.c
 0cb4ff1daf5fdc1359c6a6ee3116092f08fc100c9d58b1b77ab17bfd801f856d  LICENSE.md
 6dd74dfc58ac93589f8e002bb73c0830a59206912cfe8c951c07eb2bd5fccad0  SPEC.md
 2a8b3459d74b9fa8bdd947738522c46331739405b1fc3d70f057f636a1dea768  DESIGN.md
-07ebbbce970ae0548d558df5b1421ac84f365465f78441c808ee0531261b03a4  lfs.c (with the change)
+90a5e573dd015d3136a7d5f57d530985e5222dc3d730e1ae733a7a7098c8b904  lfs.c (with the change)
 b729b9556f326ee7d78a8aab4a35a8d9adcaa3321e5e4a0fa61c55f9f8287270  lfs.h (with the change)
 ```
 
