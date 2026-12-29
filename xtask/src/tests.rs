@@ -3236,26 +3236,44 @@ fn the_files_of_spleen_have_the_digests_of_their_pin() {
 /// the probe alone sets, and no table but the probe's gives the service its argument.
 #[test]
 fn no_image_for_a_machine_has_the_shell_on_the_screen() {
-    let dir = root().join("services/init/src/table");
-    let mut tables = 0;
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let has = text.contains("b\"shell\"") || text.contains("--screen\\0");
-        assert_eq!(has, path.ends_with("screen.rs"), "{}", path.display());
-        tables += 1;
+    fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Without white space a row says the same on one line and on several.
+                out.push((path, text.split_whitespace().collect()));
+            }
+        }
     }
-    assert!(tables > 10, "{tables}");
+    let mut tables = Vec::new();
+    sources(&root().join("services/init/src/table"), &mut tables);
+    let whole = root().join("services/init/src/table.rs");
+    let text = std::fs::read_to_string(&whole).unwrap();
+    tables.push((whole, text.split_whitespace().collect()));
+    assert!(tables.len() > 10, "{}", tables.len());
+    for (path, text) in tables {
+        let has = text.contains("b\"shell\"") || text.contains("--screen\\0");
+        assert_eq!(has, path.ends_with("table/screen.rs"), "{}", path.display());
+    }
+    let mut programs = Vec::new();
+    sources(&root().join("xtask/src"), &mut programs);
     let mut images = 0;
-    for entry in std::fs::read_dir(root().join("xtask/src")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("screen_probe.rs") {
+    let program = concat!("\"screen\",", "\"screen\",");
+    for (path, text) in programs {
+        if path.ends_with("screen_probe.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        for (at, _) in text.match_indices("\"screen\", \"screen\"") {
-            let row = &text[at..text[at..].find("));").map_or(text.len(), |n| at + n)];
-            assert!(row.trim_end().ends_with("&[]"), "{}: {row}", path.display());
+        for (at, _) in text.match_indices(program) {
+            let row = &text[at..];
+            let row = &row[..row.find(')').unwrap_or(row.len())];
+            assert!(
+                row.trim_end_matches(',').ends_with("&[]"),
+                "{}: {row}",
+                path.display()
+            );
             images += 1;
         }
     }

@@ -237,4 +237,4 @@ A USB device is trusted by nobody, and `lib/usb` reads what it answers. `cargo x
 
 The seeds (`seeds/usb_descriptors`, `seeds/hid_reports`, `seeds/usb_session`) come from `seeds_usb.rs`: a keyboard, a mouse, a combined device, a hub and short scripts of reports, written from USB 2.0, chapters 9 and 11, and HID 1.11, appendix B.
 
-First run, 27 December 2026, both targets side by side for 570 seconds each on an Apple M-series Mac: `usb_descriptors` 242 933 987 runs (425 453 exec/s, 358 edges, 664 MiB), `hid_reports` 1 817 669 runs (3 183 exec/s, 709 edges, 772 MiB), no crash, timeout or out-of-memory.
+First run, 27 December 2026, the first two targets side by side for 570 seconds each on an Apple M-series Mac: `usb_descriptors` 242 933 987 runs (425 453 exec/s, 358 edges, 664 MiB), `hid_reports` 1 817 669 runs (3 183 exec/s, 709 edges, 772 MiB), no crash, timeout or out-of-memory. `usb_session` has no recorded run of its own yet.
