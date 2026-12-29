@@ -2184,6 +2184,9 @@ static void a_held_caller_reads_at_most_an_interval(void) {
     left = at.it_value.tv_sec * 1000000000LL + at.it_value.tv_nsec;
     if (left <= 0 || left > 100000000LL)
         FAIL("a held timer_settime gave back %lld ns of an interval of 100 ms", left);
+    CHECK(timer_gettime(timer, &at) == 0);
+    if (at.it_value.tv_sec || at.it_value.tv_nsec || at.it_interval.tv_sec || at.it_interval.tv_nsec)
+        FAIL("a timer taken off still shows a setting: interval %lld ns", at.it_interval.tv_sec * 1000000000LL + at.it_interval.tv_nsec);
     CHECK(timer_delete(timer) == 0);
     sleep_ms(30);
     printf("relibc-threads: a held caller reads at most one interval ok\n");
