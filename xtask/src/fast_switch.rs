@@ -673,7 +673,7 @@ fn txfull(
     ))?;
     run.expect("# ", DIALOG_STEP)?;
     start(run, CONF1)?;
-    let (_, workers) = fast_nginx::master_and_workers(run, "w", false)?;
+    let (_, workers) = all_workers(run, 1)?;
     let worker = *workers.first().ok_or("no worker")?;
     // 40 answers of three segments fit in the ring; 200 of twelve do not.
     let rounds = [
@@ -761,10 +761,7 @@ fn plain(
     run.expect("# ", DIALOG_STEP)?;
     let conf4 = std::env::var_os("FAST_SWITCH_ONE").is_none();
     start(run, if conf4 { CONF4 } else { CONF1 })?;
-    let (_, workers) = fast_nginx::master_and_workers(run, "w", false)?;
-    if workers.len() != if conf4 { 4 } else { 1 } {
-        return Err(format!("{} workers, wanted 4", workers.len()));
-    }
+    let (_, workers) = all_workers(run, if conf4 { 4 } else { 1 })?;
     requests("nginx-fast /tiny.txt", nginx, "/tiny.txt", TINY, REQUESTS)?;
     requests(
         "httpd /index.html",
