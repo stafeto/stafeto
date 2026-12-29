@@ -818,6 +818,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         let cpu = match (row.name, mask) {
             ("init" | "init-worker", _) => "0 (boot assumption)",
             ("posix-program", _) => "0 or 1 (placement)",
+            ("gpio", _) => "3 (the Raspberry Pi 5)",
             (_, 1) => "0",
             (_, 2) => "1",
             (_, 3) => "0 or 1 (record masks)",

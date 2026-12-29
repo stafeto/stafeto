@@ -287,8 +287,8 @@ const BAND_CPU: u8 = if cfg!(feature = "pi5-ctl-one") {
 
 #[cfg(feature = "pi5-gpio")]
 const fn on_band_cpu(budget: levels::Budget) -> super::Budget {
-    // An instruction takes 16 ns on that machine, some ten times what it takes on the board.
-    let share = if cfg!(feature = "pi5-ctl-one") { 2 } else { 1 };
+    // An instruction takes 16 ns on that machine, by an estimate some ten times what it takes on the board.
+    let share = if cfg!(feature = "pi5-ctl-one") { 3 } else { 1 };
     super::Budget {
         cpu: BAND_CPU,
         c_ns: share * budget.c_ns,

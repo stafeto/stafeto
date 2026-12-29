@@ -704,6 +704,9 @@ pub fn ctl_programs() -> &'static [ImageProgram] {
     LIST.get_or_init(|| {
         let mut programs = gpio_programs().to_vec();
         programs[0].3 = &["table-pi5", "pi5-ctl"];
+        for p in programs.iter_mut().filter(|p| p.1 == "gpio") {
+            p.3 = &["count"];
+        }
         programs.push(("ctl-loop", "ctl-loop", SVC_STACK_SIZE, &[]));
         programs
     })

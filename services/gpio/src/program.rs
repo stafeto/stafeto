@@ -137,8 +137,41 @@ static LENT: Place = Place::new();
 /// band, on a channel of its own.
 struct Band {
     lent: Option<Lent>,
+    #[cfg(feature = "count")]
+    cost: Cost,
     /// The main thread's channel, with a label of its own.
     main: Handle<Channel>,
+}
+
+/// The time the thread of the band ran for its calls: its count at the last one, what that one took, and
+/// the most two in a row took, which bounds what a loop of one call a millisecond asks of it in any
+/// millisecond.
+#[cfg(feature = "count")]
+#[derive(Default)]
+struct Cost {
+    ran: u64,
+    last: u64,
+}
+
+#[cfg(feature = "count")]
+static PAIR_MOST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "count")]
+impl Cost {
+    fn note(&mut self) {
+        let thread = Handle::<rt::handle::Thread>::borrowed(abi::Handle(
+            HANDLES[4].load(core::sync::atomic::Ordering::Acquire),
+        ));
+        let Ok(ran) = sys::thread_ran(&thread) else {
+            return;
+        };
+        let took = ran - self.ran;
+        if self.ran != 0 && self.last != 0 {
+            PAIR_MOST.fetch_max(took + self.last, core::sync::atomic::Ordering::Relaxed);
+        }
+        self.last = if self.ran == 0 { 0 } else { took };
+        self.ran = ran;
+    }
 }
 
 impl Band {
@@ -196,6 +229,8 @@ impl Service<0> for Band {
         let Some(method) = Method::from_number(r.method()) else {
             return Answer::Status(Status::UnknownMethod);
         };
+        #[cfg(feature = "count")]
+        self.cost.note();
         match self.answer(method, r) {
             Ok(None) => Answer::Status(Status::Ok),
             Ok(Some(word)) => levels(r, Ok(word)),
@@ -214,6 +249,9 @@ impl Service<0> for Band {
         {
             sys::process_exit(NO_REST);
         }
+        if cfg!(feature = "break-gpio-band-kept") {
+            return;
+        }
         LENT.done();
         let _ = sys::notify(&self.main, 1);
     }
@@ -229,6 +267,8 @@ extern "C" fn band(_: u64) -> ! {
     let [main, channel] = [2, 3].map(|n| abi::Handle(HANDLES[n].load(Acquire)));
     let mut band = Band {
         lent: None,
+        #[cfg(feature = "count")]
+        cost: Cost::default(),
         main: ManuallyDrop::into_inner(Handle::borrowed(main)),
     };
     let config = Config {
@@ -269,11 +309,10 @@ fn start_band(
         )
     }?;
     match rt::budget::bind("gpio", "the thread of the band", budget, &thread)? {
-        Some(budget) => {
-            let _ = budget.into_raw();
-        }
+        Some(budget) => HANDLES[5].store(budget.into_raw().0, Release),
         None => return Err(Error::BadState),
     }
+    HANDLES[4].store(thread.raw().0, Release);
     sys::thread_start(&thread)?;
     core::mem::forget(thread);
     Ok(own)
@@ -389,6 +428,8 @@ struct Server {
     /// The last look found an edge, and its message has not come since.
     suspect: bool,
     late: u32,
+    /// How often the budget of the band's thread had run out when its pins last came back.
+    spent: u64,
     #[cfg(feature = "model")]
     messages: u32,
 }
@@ -666,7 +707,21 @@ impl Server {
     /// Takes the pins of the band back, if its thread is through with them.
     fn take_back(&mut self) {
         let back = self.pins.take_back(&mut self.device, &LENT);
-        self.rested(back);
+        if matches!(back, Ok(true)) {
+            use core::sync::atomic::Ordering::Acquire;
+            let budget =
+                Handle::<rt::handle::Budget>::borrowed(abi::Handle(HANDLES[5].load(Acquire)));
+            let spent = sys::budget_info(&budget).map_or(0, |info| info.overruns);
+            let new = spent - self.spent;
+            self.spent = spent;
+            rt::println!("gpio: the pins of the band are back; its budget ran out {new} times");
+            #[cfg(feature = "count")]
+            rt::println!(
+                "gpio: two calls of the band in a row took {} ns of its CPU at most",
+                time::ticks_to_ns(PAIR_MOST.swap(0, core::sync::atomic::Ordering::Relaxed))
+            );
+        }
+        self.rested(back.map(drop));
     }
 
     fn rested(&self, done: Result<(), Status>) {
@@ -791,8 +846,8 @@ fn measure(device: &mut Device) {
 /// The thread that gives the root to the process service.
 static REGISTRAR: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
-static HANDLES: [core::sync::atomic::AtomicU64; 4] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+static HANDLES: [core::sync::atomic::AtomicU64; 6] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 6];
 
 extern "C" fn registrar(level: u64) -> ! {
     use core::sync::atomic::Ordering::Acquire;
@@ -931,6 +986,7 @@ fn main(_: u64) -> u64 {
         look_at: now + LOOK_NS,
         suspect: false,
         late: 0,
+        spent: 0,
         #[cfg(feature = "model")]
         messages: 0,
     };

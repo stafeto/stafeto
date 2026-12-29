@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask ctl-loop [break | smp | hang | hang-break]`: the control loop of 1 ms (tests/ctl-loop, stafeto#1778) on the
+//! `cargo xtask ctl-loop [break | kept | smp | hang | hang-break]`: the control loop of 1 ms (tests/ctl-loop, stafeto#1778) on the
 //! model of the pins in QEMU.
 //!
 //! With no word: one CPU that counts its instructions (`-icount`), so the host has no part in the times,
-//! and a rival above the services that runs 3 ms of each 10 ms. No step may end a period late. `break`
+//! and a rival above the services that runs 3 ms of each 10 ms. No step may end later than `DONE_MOST_NS`
+//! after it was due, and neither budget may run out. `kept`: the service never says that the pins of the
+//! band are back, and the loop has to end without them. `break`
 //! leaves the loop at the level of an ordinary client, and the rival has to make it late. `smp`: four CPUs,
 //! the place of the board's image; the steps and their reads are judged, their times only printed.
 //! `hang`: the same machine, and the thread of the service stops inside a call: init has to end the service
@@ -19,13 +21,18 @@ use std::time::Duration;
 
 const ONE: &str = "boot-ctl-loop.img";
 const LOW: &str = "boot-ctl-loop-break.img";
+const KEPT: &str = "boot-ctl-loop-kept.img";
 const SMP: &str = "boot-ctl-loop-smp.img";
 const HANG: &str = "boot-ctl-loop-hang.img";
 const HANG_BREAK: &str = "boot-ctl-loop-hang-break.img";
 /// The images that need `/etc/gpio.conf`.
-pub const IMAGES: [&str; 5] = [ONE, LOW, SMP, HANG, HANG_BREAK];
+pub const IMAGES: [&str; 6] = [ONE, LOW, KEPT, SMP, HANG, HANG_BREAK];
 
 const PHASES: usize = 2;
+/// The end of a step after it was due, on the machine that counts instructions: 191 us at most were seen.
+const DONE_MOST_NS: u64 = 400_000;
+/// The late steps the rival has to make of a loop below it: 500 of 4000 were seen.
+const LATE_LEAST: u64 = 100;
 
 fn programs(
     init: &'static [&'static str],
@@ -40,12 +47,12 @@ fn programs(
 }
 
 fn list(mode: &str) -> &'static [ImageProgram] {
-    static LISTS: std::sync::OnceLock<[Vec<ImageProgram>; 5]> = std::sync::OnceLock::new();
+    static LISTS: std::sync::OnceLock<[Vec<ImageProgram>; 6]> = std::sync::OnceLock::new();
     const BOARD: &[&str] = &["table-pi5", "pi5-ctl", "pi5-qemu"];
     const ONE_CPU: &[&str] = &["table-pi5", "pi5-ctl-one"];
     let lists = LISTS.get_or_init(|| {
         [
-            programs(ONE_CPU, &["model"], &["check"]),
+            programs(ONE_CPU, &["model", "count"], &["check"]),
             programs(ONE_CPU, &["model"], &["check", "break-loop-low"]),
             programs(BOARD, &["model"], &["check"]),
             programs(BOARD, &["model", "hang"], &["check"]),
@@ -59,6 +66,7 @@ fn list(mode: &str) -> &'static [ImageProgram] {
                 &["model", "hang"],
                 &["check"],
             ),
+            programs(ONE_CPU, &["model", "break-gpio-band-kept"], &["check"]),
         ]
     });
     match mode {
@@ -66,6 +74,7 @@ fn list(mode: &str) -> &'static [ImageProgram] {
         "smp" => &lists[2],
         "hang" => &lists[3],
         "hang-break" => &lists[4],
+        "kept" => &lists[5],
         _ => &lists[0],
     }
 }
@@ -75,8 +84,10 @@ fn list(mode: &str) -> &'static [ImageProgram] {
 struct Sums {
     late: u64,
     wrong: u64,
-    /// How often the loop's budget ran out.
+    /// How often the loop's budget and that of the service's thread ran out.
     spent: u64,
+    /// The latest end of a step.
+    done_most: u64,
 }
 
 fn verdict(lines: &[String]) -> Result<Sums, String> {
@@ -91,6 +102,7 @@ fn verdict(lines: &[String]) -> Result<Sums, String> {
         late: 0,
         wrong: 0,
         spent: 0,
+        done_most: 0,
     };
     for line in phases {
         let number = |before: &str, after: &str| {
@@ -105,16 +117,41 @@ fn verdict(lines: &[String]) -> Result<Sums, String> {
         sums.wrong += number("", " wrong reads")?;
         sums.spent += number("budget spent ", " times")?;
     }
+    let last = |line: &String| line.split(' ').next_back()?.parse::<u64>().ok();
+    let done: Vec<u64> = lines
+        .iter()
+        .filter(|l| l.starts_with("ctl-loop: done ns: "))
+        .filter_map(last)
+        .collect();
+    let band: Vec<u64> = lines
+        .iter()
+        .filter_map(|l| {
+            let rest =
+                l.strip_prefix("gpio: the pins of the band are back; its budget ran out ")?;
+            rest.strip_suffix(" times")?.parse().ok()
+        })
+        .collect();
+    // The pins come back twice after each phase.
+    if done.len() != PHASES || band.len() < 2 * PHASES {
+        return Err(format!(
+            "{} lines of the ends and {} of pins that came back",
+            done.len(),
+            band.len()
+        ));
+    }
+    sums.done_most = done.into_iter().max().unwrap_or(0);
+    sums.spent += band.iter().sum::<u64>();
     Ok(sums)
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
     let mode = match args {
         [] => "",
-        [mode] if ["break", "smp", "hang", "hang-break"].contains(&mode.as_str()) => mode,
+        [mode] if ["break", "kept", "smp", "hang", "hang-break"].contains(&mode.as_str()) => mode,
         _ => {
             return Err(
-                "ctl-loop: usage: cargo xtask ctl-loop [break | smp | hang | hang-break]".into(),
+                "ctl-loop: usage: cargo xtask ctl-loop [break | kept | smp | hang | hang-break]"
+                    .into(),
             );
         }
     };
@@ -128,6 +165,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let name = match mode {
         "break" => LOW,
+        "kept" => KEPT,
         "smp" => SMP,
         "hang" => HANG,
         "hang-break" => HANG_BREAK,
@@ -143,63 +181,82 @@ pub fn command(args: &[String]) -> Result<(), String> {
     } else {
         cmd.args(qemu::ICOUNT);
     }
+    if hangs {
+        return hang(cmd, mode == "hang-break");
+    }
     let outcome = run_until(
         cmd,
         Duration::from_secs(240),
-        Some(if hangs {
-            "ctl-loop: the pin service is gone"
-        } else {
-            "init: ctl-loop ended:"
-        }),
+        Some("init: ctl-loop ended:"),
         &kernel.elf,
     )?;
     for line in outcome.lines.iter().filter(|l| l.starts_with("ctl-loop: ")) {
         println!("{line}");
     }
-    if hangs {
-        qemu::expect_marker(&outcome, "gpio: probe: hanging in a call")?;
-        let more = "init: gpio missed its heartbeat while others held its CPUs";
-        let excused = outcome.lines.iter().any(|l| l.contains(more));
-        return match (mode, excused) {
-            ("hang", false) => {
-                println!("ctl-loop hang: the service was ended and the loop let go");
-                Ok(())
-            }
-            ("hang", true) => Err("ctl-loop hang: the service's own thread was an excuse".into()),
-            (_, true) => {
-                println!("ctl-loop hang-break: break-watch-band-thread is caught");
-                Ok(())
-            }
-            _ => Err("ctl-loop hang-break: the check passed".into()),
-        };
+    if mode == "kept" {
+        let said = "ctl-loop: no pins: ";
+        qemu::expect_marker(&outcome, said)?;
+        println!("ctl-loop kept: break-gpio-band-kept is caught: the pins did not come back");
+        return Ok(());
     }
-    qemu::expect_marker(&outcome, "ctl-loop: GPIO17 drives, GPIO27 follows it")?;
     if one_cpu {
         qemu::expect_marker(&outcome, "ctl-loop: the rival runs")?;
     }
-    let Sums { late, wrong, spent } =
-        verdict(&outcome.lines).map_err(|e| format!("ctl-loop {mode}: {e}"))?;
+    let Sums {
+        late,
+        wrong,
+        spent,
+        done_most,
+    } = verdict(&outcome.lines).map_err(|e| format!("ctl-loop {mode}: {e}"))?;
     if wrong != 0 {
         return Err(format!(
             "ctl-loop {mode}: {wrong} reads differ from what was written"
         ));
     }
     match mode {
-        "break" if late == 0 => {
-            Err("ctl-loop break: the loop under the rival was never late".into())
-        }
+        "break" if late < LATE_LEAST => Err(format!(
+            "ctl-loop break: {late} steps of the loop under the rival were late"
+        )),
         "break" => {
             println!("ctl-loop break: break-loop-low is caught: {late} steps late");
             Ok(())
         }
         "smp" => Ok(()),
-        _ if late != 0 || spent != 0 => Err(format!(
-            "ctl-loop: {late} steps ended a period late, and the budget ran out {spent} times"
+        _ if done_most > DONE_MOST_NS || spent != 0 => Err(format!(
+            "ctl-loop: a step ended {done_most} ns after it was due, and a budget ran out {spent} times"
         )),
         _ => {
             println!("ctl-loop: no step late beside a rival above the services");
             Ok(())
         }
+    }
+}
+
+/// The thread of the service stops in a call; the loop works again with the next instance.
+fn hang(cmd: std::process::Command, planted: bool) -> Result<(), String> {
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let step = Duration::from_secs(90);
+    let seen = [
+        "gpio: probe: hanging in a call",
+        "ctl-loop: the pin service is gone",
+        "ctl-loop: GPIO17 drives, GPIO27 follows it",
+    ]
+    .iter()
+    .try_for_each(|line| run.expect(line, step));
+    let outcome = run.stop();
+    seen?;
+    let more = "init: gpio missed its heartbeat while others held its CPUs";
+    match (planted, outcome.lines.iter().any(|l| l.contains(more))) {
+        (false, false) => {
+            println!("ctl-loop hang: the service was ended, and the loop works with the next one");
+            Ok(())
+        }
+        (false, true) => Err("ctl-loop hang: the service's own thread was an excuse".into()),
+        (true, true) => {
+            println!("ctl-loop hang-break: break-watch-band-thread is caught");
+            Ok(())
+        }
+        (true, false) => Err("ctl-loop hang-break: the check passed".into()),
     }
 }
 
@@ -214,16 +271,22 @@ mod tests {
                 "ctl-loop: phase {n}: 2000 steps, {late} late, 0 periods missed, {wrong} wrong reads, budget spent 0 times, 9 ns of it a step"
             )
         };
-        assert_eq!(
-            verdict(&[line(1, 0, 0), line(2, 3, 1)]),
-            Ok(Sums {
-                late: 3,
-                wrong: 1,
-                spent: 0
-            })
-        );
-        assert!(verdict(&[line(1, 0, 0)]).is_err(), "a phase is missing");
-        let cut = "ctl-loop: phase 2: 2000 steps".to_owned();
-        assert!(verdict(&[line(1, 0, 0), cut]).is_err());
+        let done = |most: u64| format!("ctl-loop: done ns: p50 1 p99 2 p99.9 3 most {most}");
+        let back =
+            |n: u64| format!("gpio: the pins of the band are back; its budget ran out {n} times");
+        let mut lines = vec![line(1, 0, 0), done(7), line(2, 3, 1), done(5)];
+        lines.extend([0, 2, 0, 0].map(back));
+        let sums = Sums {
+            late: 3,
+            wrong: 1,
+            spent: 2,
+            done_most: 7,
+        };
+        assert_eq!(verdict(&lines), Ok(sums));
+        for missing in 0..lines.len() {
+            let mut cut = lines.clone();
+            cut.remove(missing);
+            assert!(verdict(&cut).is_err(), "without {:?}", lines[missing]);
+        }
     }
 }

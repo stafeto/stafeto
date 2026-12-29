@@ -14,6 +14,9 @@
 //!   call    the call that writes and reads the pins
 //!   done    from the time a step was due to the end of its call
 //!
+//! After each phase it gives its pins back and takes them again, once the session of the band alone and once
+//! both, so the way of the pins through the service is part of each run.
+//!
 //! With the word `rival` in its record's arguments the program is the load of the probe: a thread above
 //! the services that runs 3 ms of each 10 ms.
 
@@ -160,14 +163,43 @@ fn setup(session: &Handle<Channel>, pins: u32, output: bool) -> Result<(), Statu
     }
 }
 
+/// The session of the band on the pins of `session`, set up anew.
+fn band_of(session: &Handle<Channel>) -> Result<Handle<Channel>, Status> {
+    setup(session, IN, false)?;
+    setup(session, OUT, true)?;
+    session_of(session, Method::Band, &[])
+}
+
 /// The session of the pins and that of the band.
-fn pins(parent: &Handle<Channel>) -> Result<[Handle<Channel>; 2], Status> {
-    let service = rt::service::connect(parent, "gpio")?;
-    let session = session_of(&service, Method::Open, &[OUT | IN])?;
-    setup(&session, IN, false)?;
-    setup(&session, OUT, true)?;
-    let band = session_of(&session, Method::Band, &[])?;
+fn pins(service: &Handle<Channel>) -> Result<[Handle<Channel>; 2], Status> {
+    let session = session_of(service, Method::Open, &[OUT | IN])?;
+    let band = band_of(&session)?;
     Ok([session, band])
+}
+
+/// `ask` until it is not told that the pins are another's: the end of a session is told to the service
+/// after the call that closed it returned.
+fn once_back<T>(
+    pace: (&Handle<Channel>, &Handle<Timer>),
+    mut ask: impl FnMut() -> Result<T, Status>,
+) -> Result<T, Status> {
+    let mut tries = 0;
+    loop {
+        match ask() {
+            Err(status) if status == proto_gpio::code(proto_gpio::BUSY) && tries < 100 => {
+                tries += 1;
+                rest(pace)?;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Three periods without a step.
+fn rest((channel, timer): (&Handle<Channel>, &Handle<Timer>)) -> Result<(), Status> {
+    sys::timer_set(timer, now_ns() + 3 * PERIOD_NS)?;
+    sys::receive(channel)?;
+    Ok(())
 }
 
 /// The load of the probe: 3 ms of each 10 ms at the level of its record.
@@ -197,10 +229,15 @@ struct Phase {
     late_steps: u64,
     missed: u64,
     wrong: u64,
+    /// The step that ended latest, and when it was due.
+    worst: (u64, u64),
+    /// The most two steps in a row took of the CPU: more than that no window of a period holds.
+    pair: u64,
 }
 
 /// One phase of steps at the level of the band.
 fn phase(
+    me: &Handle<Thread>,
     band: &Handle<Channel>,
     (channel, timer): (&Handle<Channel>, &Handle<Timer>),
     seen: u32,
@@ -210,7 +247,10 @@ fn phase(
         late_steps: 0,
         missed: 0,
         wrong: 0,
+        worst: (0, 0),
+        pair: 0,
     };
+    let (mut ran, mut took) = (sys::thread_ran(me)?, 0);
     let mut due = now_ns() + PERIOD_NS;
     for step in 0..STEPS {
         sys::timer_set(timer, due)?;
@@ -223,7 +263,14 @@ fn phase(
         p.wrong += u64::from(read & seen != wanted);
         late.note(woken.saturating_sub(due));
         call.note(end - woken);
+        if end.saturating_sub(due) > done.most {
+            p.worst = (step, due);
+        }
         done.note(end.saturating_sub(due));
+        let now = sys::thread_ran(me)?;
+        let step_took = now - ran;
+        p.pair = p.pair.max(step_took + took);
+        (ran, took) = (now, step_took);
         let behind = end.saturating_sub(due) / PERIOD_NS;
         p.late_steps += u64::from(behind > 0);
         p.missed += behind;
@@ -252,12 +299,21 @@ fn main(_: u64) -> u64 {
     if lower().is_err() {
         return NO_BUDGET;
     }
-    let [session, band] = match pins(&start.parent) {
-        Ok(sessions) => sessions,
-        Err(status) => {
-            println!("ctl-loop: no pins: {status:?}");
-            return NO_PINS;
+    let no_pins = |status| {
+        println!("ctl-loop: no pins: {status:?}");
+        if status == Status::Kernel(abi::Error::PeerClosed) {
+            SERVICE_GONE
+        } else {
+            NO_PINS
         }
+    };
+    let service = match rt::service::connect(&start.parent, "gpio") {
+        Ok(service) => service,
+        Err(status) => return no_pins(status),
+    };
+    let [mut session, mut band] = match pins(&service) {
+        Ok(sessions) => sessions,
+        Err(status) => return no_pins(status),
     };
     // The pin reads its own level; the wire is there when GPIO27 follows it.
     let wired = levels_of(&band, Method::Exchange, &[OUT, OUT]).is_ok_and(|l| l & IN != 0)
@@ -279,14 +335,13 @@ fn main(_: u64) -> u64 {
     for n in 1..=PHASES {
         times.iter_mut().for_each(Times::clear);
         // What the lines before took of the budget comes back first.
-        if sys::timer_set(&timer, now_ns() + 3 * PERIOD_NS).is_err()
-            || sys::receive(&channel).is_err()
+        if rest((&channel, &timer)).is_err()
             || sys::thread_set_priority(&me, LEVEL, Policy::Fifo).is_err()
         {
             return NO_BUDGET;
         }
         let before = sys::budget_info(&budget);
-        let ended = phase(&band, (&channel, &timer), seen, times);
+        let ended = phase(&me, &band, (&channel, &timer), seen, times);
         let after = sys::budget_info(&budget);
         let _ = lower();
         let p = match ended {
@@ -310,6 +365,31 @@ fn main(_: u64) -> u64 {
         times[0].say("late");
         times[1].say("call");
         times[2].say("done");
+        println!(
+            "ctl-loop: the step that ended latest was {} of the phase, due at {} us; two steps in a row took {} ns at most",
+            p.worst.0,
+            p.worst.1 / 1000,
+            time::ticks_to_ns(p.pair)
+        );
+        // The session of the band goes, and the first one gives another.
+        drop(band);
+        band = match once_back((&channel, &timer), || band_of(&session)) {
+            Ok(band) => band,
+            Err(status) => return no_pins(status),
+        };
+        // The first goes, then that of the band: the pins are free only after both.
+        drop(session);
+        let early = session_of(&service, Method::Open, &[OUT | IN]);
+        if early.is_ok() {
+            println!("ctl-loop: FAIL the pins were given twice");
+            return NO_PINS;
+        }
+        drop(band);
+        [session, band] = match once_back((&channel, &timer), || pins(&service)) {
+            Ok(sessions) => sessions,
+            Err(status) => return no_pins(status),
+        };
+        println!("ctl-loop: the pins went back and came again");
     }
     println!("ctl-loop: done");
     // The session of the band goes first or last: the pins come to rest either way.

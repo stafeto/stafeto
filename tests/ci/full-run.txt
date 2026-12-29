@@ -80,6 +80,7 @@ tail step: gpio-probe break
 tail step: gpio-probe measure
 tail step: ctl-loop
 tail step: ctl-loop break
+tail step: ctl-loop kept
 tail step: ctl-loop smp
 tail step: ctl-loop hang
 tail step: ctl-loop hang-break

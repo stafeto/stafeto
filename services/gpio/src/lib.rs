@@ -187,22 +187,23 @@ impl Pins {
     }
 
     /// Takes the pins back once the thread of the band is through with them: before each request, and
-    /// when that thread says so. They come to rest; a session with no handle of its own ends.
-    pub fn take_back(&mut self, bus: &mut impl Bus, lend: &band::Place) -> Result<(), Status> {
+    /// when that thread says so. They come to rest; a session with no handle of its own ends. Whether
+    /// pins came back.
+    pub fn take_back(&mut self, bus: &mut impl Bus, lend: &band::Place) -> Result<bool, Status> {
         if !lend.back() {
-            return Ok(());
+            return Ok(false);
         }
         let Some(place) = self.band.take() else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(holder) = self.holders[place] else {
-            return Ok(());
+            return Ok(false);
         };
         self.bank.returned(bus, holder.pins).map_err(device)?;
         if holder.left {
             self.closed(bus, place)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn setup(&mut self, bus: &mut impl Bus, place: usize, setup: Setup) -> Result<(), Status> {
