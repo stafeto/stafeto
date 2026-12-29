@@ -15,7 +15,7 @@ What is shown so far: the library and the service on a model of the bank, on the
 18 both up
 ```
 
-A pin that two lines name, or one of a line that does not read, is given to nobody, and the service prints the number of the line. The file is read when the service starts. With no file no pin is given.
+A pin that two lines name, or one of a line that does not read, is given to nobody, and the service prints the number of the line. A file of 2048 bytes or more gives no pin. The file is read when the service starts. With no file no pin is given.
 
 ## Who may use them
 
@@ -38,6 +38,8 @@ A holder that ends, and a service that ends, leave the outputs off. In these cas
 
 `cargo xtask pi5 --gpio` writes the shell image with the service to `target/pi5-gpio`. Start it as the other images of the board (docs/pi5-boot.md); its `tryboot.txt` has `pciex4_reset=0`.
 
+The board resets 600 s after the boot (`--limit SECONDS` changes it); `touch /run/reboot` ends the run earlier. Keep the USB ports empty.
+
 Take the power off before you touch a wire. Contacts 2 and 4 of the header carry 5 V: check contacts 11 and 13 with a meter first. The wires of the bench:
 
 | Pin | Contact | Goes to |
@@ -47,12 +49,12 @@ Take the power off before you touch a wire. Contacts 2 and 4 of the header carry
 | GPIO18 | 12 | channel 3 of the analyzer |
 | ground | 9 | ground of the analyzer |
 
-The wire from contact 11 to contact 13 is not there yet. The pins of the analyzer stay inputs.
+The wire from contact 11 to contact 13 is not there yet. The pins of the analyzer stay inputs. Set its trigger on channel 1 before the boot.
 
-Steps, each with what it should show:
+Steps, each with what it should show. Steps 1, 2, 3 and 5 can run without the wire.
 
-1. Boot. The log has `rp1: interrupt of the pins on INTID 160`, then `gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000, edges and levels`. A line `levels alone` means that the test message did not come: stop at step 3.
-2. `gpio get 17 27 18` shows 0, 0 and 1. The analyzer shows no pulse since the power came on that the firmware did not make.
-3. `gpio set 17 1 -- gpio get 27` shows `27 1`. Channels 1 and 2 are high for the time of the command and low after it.
+1. Boot. The log has `rp1: interrupt of the pins on INTID 160`, the lines `gpio: found` with what the firmware left (voltage 0), `gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000`, and `gpio: the interrupt of the pins came in N us: edges and levels`. The line `levels alone` means that the test message did not come: leave step 4 out.
+2. `gpio get 17 27 18` shows 0, 0 and 1. GPIO18 rests on the weak pull-up of its pin: when it shows 0, measure contact 12 or take channel 3 off before you look for a fault in the service.
+3. `gpio set 17 1 -- gpio get 27` shows `27 1` with the wire and `27 0` without it. Channel 1 is high for the time of the command and low after it.
 4. `gpio watch 27 2 & sleep 1; gpio set 17 1 -- sleep 1; wait` shows a rise and a fall about a second apart.
 5. `gpio set 17 1 &`, then `kill -9 $!`. Channel 1 goes low.

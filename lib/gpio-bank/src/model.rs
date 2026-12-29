@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! A model of bank 0 with the values of a reset, for the tests and for the service on QEMU. A
-//! write arrives at the next read, as over PCIe at the latest; a message goes out when the line
+//! write arrives at the next read of its block, as over PCIe at the latest; a message goes out when the line
 //! rises; one reset clears both latches of a pin; the level of every pin is worked out after every
 //! write.
 
@@ -76,6 +76,9 @@ pub struct Model {
     pub messages: u32,
     /// The next message is lost.
     pub lose_message: bool,
+    /// The reset of the latches is done only after the next read of the pin's status.
+    pub slow_reset: bool,
+    resetting: u32,
     waiting: Few<(Block, u32, u32), 64>,
     pub accesses: usize,
     pub changes: Few<Change, 4>,
@@ -110,6 +113,8 @@ impl Model {
             line: false,
             messages: 0,
             lose_message: false,
+            slow_reset: false,
+            resetting: 0,
             waiting: Few::new(),
             accesses: 0,
             changes: Few::new(),
@@ -208,10 +213,21 @@ impl Model {
         self.rise & masked(MASK_RISE) | self.fall & masked(MASK_FALL)
     }
 
-    fn arrive(&mut self) {
+    /// Everything written has arrived, as it does by itself after a moment.
+    pub fn arrive(&mut self) {
+        for block in [Block::Io, Block::Rio, Block::Pads] {
+            self.arrive_in(block);
+        }
+    }
+
+    fn arrive_in(&mut self, only: Block) {
         let waiting = self.waiting;
         self.waiting.clear();
         for (block, offset, value) in waiting.iter() {
+            if block != only {
+                self.waiting.push((block, offset, value));
+                continue;
+            }
             let (alias, at) = (offset & 0x3000, offset & 0xfff);
             let apply = |old: u32| match alias {
                 0 => value,
@@ -226,7 +242,9 @@ impl Model {
                     let pin = (at / 8) as usize;
                     let word = apply(self.ctrl[pin]);
                     self.ctrl[pin] = word & !IRQ_RESET;
-                    if word & IRQ_RESET != 0 {
+                    if word & IRQ_RESET != 0 && self.slow_reset {
+                        self.resetting |= 1 << pin;
+                    } else if word & IRQ_RESET != 0 {
                         self.rise &= !(1 << pin);
                         self.fall &= !(1 << pin);
                     }
@@ -259,7 +277,7 @@ impl Model {
 impl Bus for Model {
     fn read(&mut self, block: Block, offset: u32) -> u32 {
         self.access();
-        self.arrive();
+        self.arrive_in(block);
         match (block, offset) {
             (Block::Io, INTR) => self.raw(),
             (Block::Io, PCIE_INTE) => self.inte,
@@ -270,9 +288,13 @@ impl Bus for Model {
                     return self.ctrl[pin];
                 }
                 let bit = |mask: u32, to: u32| if mask >> pin & 1 != 0 { to } else { 0 };
-                bit(self.seen, STATUS_LEVEL)
-                    | bit(self.rise, STATUS_RISE)
-                    | bit(self.fall, STATUS_FALL)
+                let (rise, fall) = (self.rise, self.fall);
+                let reset = self.resetting & 1 << pin;
+                self.resetting &= !reset;
+                self.rise &= !reset;
+                self.fall &= !reset;
+                self.settle();
+                bit(self.seen, STATUS_LEVEL) | bit(rise, STATUS_RISE) | bit(fall, STATUS_FALL)
             }
             (Block::Rio, OUT) => self.out,
             (Block::Rio, OE) => self.oe,

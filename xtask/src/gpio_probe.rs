@@ -122,7 +122,8 @@ fn probe() -> Result<(), String> {
     let outcome = run.stop();
     driven?;
     for line in [
-        "gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000, edges and levels",
+        "gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000",
+        "gpio-probe: a wait ends with the service ok",
         "gpio-probe: refusals ok",
         "gpio-probe: edges ok",
         "gpio-probe: a signal ends a wait ok",
@@ -132,6 +133,13 @@ fn probe() -> Result<(), String> {
         if !outcome.lines.iter().any(|l| l.trim_end() == line) {
             return Err(format!("gpio-probe: no line {line:?}"));
         }
+    }
+    if !outcome
+        .lines
+        .iter()
+        .any(|l| l.contains("the interrupt of the pins came in"))
+    {
+        return Err("gpio-probe: the test of the interrupt did not end".into());
     }
     for bad in [
         "does not come",

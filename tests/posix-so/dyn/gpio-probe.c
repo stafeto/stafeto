@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <grp.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,17 +211,39 @@ static void processes(void)
 	CHECK(read(up[0], &c, 1) == 1 && level_of(B) == B);
 	CHECK(kill(pid, SIGKILL) == 0 && waitpid(pid, NULL, 0) == pid);
 	CHECK(level_of(B) == 0);
-	/* The next program has none of the pins, and may take them: `27 0`. */
+	/* A program that runs another lets its pins go: `27 0`. */
 	CHECK(child(runs_another, 0) == 0);
 	CHECK(child(as_user, 0) == 20);
 	CHECK(child(as_user, GROUP) == 10);
 	puts("gpio-probe: processes ok");
 }
 
+static void *waits(void *word)
+{
+	int set = *(int *)word;
+	struct stafeto_gpio_event events[STAFETO_GPIO_EVENTS];
+	/* A wait may end with no event; the end of the service ends it for good. */
+	for (;;) {
+		if (stafeto_gpio_wait(set, UINT64_MAX) != 0)
+			return (void *)(long)errno;
+		if (stafeto_gpio_events(set, events, NULL) < 0)
+			return (void *)(long)errno;
+	}
+}
+
 static void restart(void)
 {
-	int set = drive(A);
+	int set = drive(A), watched = stafeto_gpio_open(B);
+	pthread_t waiter;
+	void *how = NULL;
+	CHECK(stafeto_gpio_watch(watched, B, B, NULL) == 0);
+	CHECK(pthread_create(&waiter, NULL, waits, &watched) == 0);
+	struct timespec asleep = {0, 100000000};
+	nanosleep(&asleep, NULL);
 	REFUSED(stafeto_gpio_open(~0u), EIO);
+	CHECK(pthread_join(waiter, &how) == 0 && (long)how == EIO);
+	puts("gpio-probe: a wait ends with the service ok");
+	CHECK(stafeto_gpio_close(watched) == 0);
 	REFUSED(stafeto_gpio_write(set, A, 0), EIO);
 	CHECK(stafeto_gpio_close(set) == 0);
 	int again = -1;

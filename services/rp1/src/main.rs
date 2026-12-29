@@ -174,11 +174,12 @@ fn main(_: u64) -> u64 {
     rt::println!("rp1: done, {outcome:?}");
     // The probe of the beat (`probe-stay`, QEMU): the link of the stand is down, and the
     // service stays all the same.
-    if !outcome.ready() && !cfg!(feature = "probe-stay") {
+    if !outcome.stays() && !cfg!(feature = "probe-stay") {
         return NOT_READY;
     }
     // The records that wait for this one start once the PHY is as the run left it.
-    if rt::service::ready(&s.parent).is_err() {
+    // Without the PHY they start at their deadline.
+    if (outcome.ready() || cfg!(feature = "probe-stay")) && rt::service::ready(&s.parent).is_err() {
         rt::println!("rp1: READY was refused");
     }
     stay(&s, &channel)

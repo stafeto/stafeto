@@ -18,8 +18,11 @@
  * one that has a holder, EPERM for a pin outside the set, EACCES for a
  * process that may not open pins, EBADF for a number that is no set, EINVAL
  * for a wrong word, ENOTSUP for edges where the interrupt does not work,
- * EIO when the service ended: its pins came to rest then, and the set has
- * to be opened again.
+ * EMFILE when this process or the service has no room for another set (8
+ * each), EIO when the service ended: its pins came to rest then, and the set
+ * has to be closed and opened again. While the service starts, open may give
+ * EIO, and right after an exec EBUSY for a pin the program before it held:
+ * try again.
  */
 #ifndef _STAFETO_GPIO_H
 #define _STAFETO_GPIO_H
@@ -75,7 +78,9 @@ int stafeto_gpio_exchange(int set, uint32_t pins, uint32_t levels, uint32_t *aft
 int stafeto_gpio_watch(int set, uint32_t rises, uint32_t falls, uint32_t *levels);
 /* Waits for an event, `timeout_ns` nanoseconds at most, or without a limit for
  * UINT64_MAX: ETIMEDOUT, EINTR when a signal was handled, EBUSY while another
- * thread waits on the set. It may return with no event left to read. */
+ * thread waits on the set. It may return with no event left to read, and it
+ * does so when the service ended: the next call gives EIO. A signal handler
+ * has to return: one that leaves the wait by siglongjmp leaves the set busy. */
 int stafeto_gpio_wait(int set, uint64_t timeout_ns);
 /* Takes the events, at most STAFETO_GPIO_EVENTS of them, and gives their
  * number. `*lost`, unless it is null, is 1 when older events went. */

@@ -68,6 +68,8 @@ const SYNC_IN: u32 = 0xc;
 const VOLTAGE_SELECT: u32 = 0;
 
 const FUNCTION_RIO: u32 = 5;
+/// The filter's time constant as a reset leaves it: the edges used here are the unfiltered ones.
+const FILTER: u32 = 4 << 5;
 const MASK_FALL: u32 = 1 << 20;
 const MASK_RISE: u32 = 1 << 21;
 const IRQ_RESET: u32 = 1 << 28;
@@ -205,6 +207,23 @@ fn pins(mask: u32) -> impl Iterator<Item = usize> {
     (0..PINS).filter(move |&n| mask >> n & 1 != 0)
 }
 
+/// What stands in the bank before a [`Bank`] starts: the voltage, the enables and the levels.
+pub fn found(bus: &mut impl Bus) -> [u32; 3] {
+    [
+        bus.read(Block::Pads, VOLTAGE_SELECT),
+        bus.read(Block::Rio, OE),
+        bus.read(Block::Rio, OUT),
+    ]
+}
+
+/// The pad and the function of `pin` then.
+pub fn found_pin(bus: &mut impl Bus, pin: usize) -> [u32; 2] {
+    [
+        bus.read(Block::Pads, pad(pin)),
+        bus.read(Block::Io, ctrl(pin)),
+    ]
+}
+
 impl Bank {
     /// Brings the configured pins to rest. Nothing drives while a pin changes its function.
     pub fn start(bus: &mut impl Bus, config: Config) -> Result<Bank, Refused> {
@@ -232,15 +251,21 @@ impl Bank {
             for pin in pins(all) {
                 bus.write(Block::Io, ctrl(pin), FUNCTION_RIO);
             }
+            bus.read(Block::Io, PCIE_INTE);
+        }
+        // The pads shut the outputs whatever the alias of OE does, which is tried here first.
+        for pin in pins(all) {
+            bank.rest_pad(bus, pin)?;
         }
         bus.write(Block::Rio, CLEAR + OE, all);
         if bus.read(Block::Rio, OE) & all != 0 {
             return Err(Refused::Aliases);
         }
         for pin in pins(all) {
-            bank.rest_pad(bus, pin)?;
-            bus.write(Block::Io, ctrl(pin), FUNCTION_RIO | IRQ_RESET);
+            bus.write(Block::Io, ctrl(pin), FUNCTION_RIO | FILTER | IRQ_RESET);
         }
+        // The functions are chosen before anything drives: the enables are in another block.
+        bus.read(Block::Io, PCIE_INTE);
         // The outputs are off twice, by OE and by the pads: the levels behind them may move.
         for (alias, want) in [(CLEAR, 0), (SET, all), (FLIP, 0)] {
             bus.write(Block::Rio, alias + OUT, all);
@@ -338,6 +363,13 @@ impl Bank {
         bus.read(Block::Rio, SYNC_IN) & self.config.pins()
     }
 
+    /// The levels a moment after the last write: the first read lets it pass the synchroniser of the
+    /// inputs.
+    pub fn read_after_write(&self, bus: &mut impl Bus) -> u32 {
+        self.read(bus);
+        self.read(bus)
+    }
+
     /// The pins that drive now.
     pub fn driven(&self) -> u32 {
         self.driven
@@ -363,7 +395,8 @@ impl Bank {
     }
 
     /// Clears the latches of `pin` and gives its level at that moment. An edge after it is latched
-    /// again: one of them says that the pin stood at the other level before, two that it came back.
+    /// again: one of them says that the pin stood at the other level before. With both the level read
+    /// is told, and the latches bring the next look.
     fn reset(&self, bus: &mut impl Bus, pin: usize) -> u32 {
         // Both edges are latched for a pin that wants one: the level told has to stay right.
         let masks = if self.wanted() >> pin & 1 != 0 {
@@ -371,10 +404,18 @@ impl Bank {
         } else {
             0
         };
-        bus.write(Block::Io, ctrl(pin), FUNCTION_RIO | masks | IRQ_RESET);
-        let after = bus.read(Block::Io, status(pin));
-        let one = (after & STATUS_RISE != 0) != (after & STATUS_FALL != 0);
-        u32::from((after & STATUS_LEVEL != 0) != one)
+        bus.write(
+            Block::Io,
+            ctrl(pin),
+            FUNCTION_RIO | FILTER | masks | IRQ_RESET,
+        );
+        let one = |status: u32| (status & STATUS_RISE != 0) != (status & STATUS_FALL != 0);
+        let mut after = bus.read(Block::Io, status(pin));
+        if one(after) {
+            // The time of the reset is not documented: the latch may still be the old one.
+            after = bus.read(Block::Io, status(pin));
+        }
+        u32::from((after & STATUS_LEVEL != 0) != one(after))
     }
 
     /// Takes the latched edges at `now`, the time read before anything else.
@@ -401,11 +442,18 @@ impl Bank {
                 rise |= level;
                 fall |= !level;
             } else if rise != fall {
-                (rise, fall) = (true, true);
+                // One latch and the level as told: the pin came back within the reset. A latch in the
+                // direction of that level came after the level was read, and is told already.
+                let back = rise != before;
+                (rise, fall) = (back, back);
             }
             self.told = self.told & !bit | u32::from(level) << pin;
             edges.rises |= u32::from(rise) << pin;
             edges.falls |= u32::from(fall) << pin;
+        }
+        if now > self.pause_until + PAUSE_NS {
+            // The bank was quiet for a while: edges this far apart are a signal and no noise.
+            self.takes = [0; PINS];
         }
         for (pin, takes) in self.takes.iter_mut().enumerate() {
             *takes = if latched >> pin & 1 != 0 {

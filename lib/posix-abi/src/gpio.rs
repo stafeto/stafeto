@@ -26,6 +26,9 @@ const SETS: usize = 8;
 const TRIES: u32 = 1000;
 /// The label of the timer of a wait on the set's channel.
 const TIMED: u64 = 1;
+/// The label of the copy the service holds: its end, with the service's or with the next WATCH, is told
+/// to the channel and ends a wait.
+const HELD: u64 = 2;
 
 /// A set of pins: the session, and the channel its events and the timer of a wait come to.
 struct Set {
@@ -176,6 +179,11 @@ pub fn close(number: i32) -> Result<(), i32> {
     if set.waiting.swap(true, Ordering::AcqRel) {
         return Err(EBUSY);
     }
+    // Another thread closed the set meanwhile, and its place may be a new set's.
+    if set.session.load(Ordering::Acquire) == 0 {
+        set.waiting.store(false, Ordering::Release);
+        return Err(EBADF);
+    }
     for word in [&set.session, &set.timer, &set.channel] {
         let raw = word.swap(0, Ordering::AcqRel);
         if raw != 0 {
@@ -244,7 +252,8 @@ pub fn watch(number: i32, rises: u32, falls: u32) -> Result<u32, i32> {
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(set.channel.load(Ordering::Acquire)));
     levels(number, &words(Method::Watch, &[rises, falls])?, || {
         let rights = Rights::NOTIFY | Rights::TRANSFER;
-        sys::handle_duplicate(&channel, rights)
+        let level = threads::own_block().base_level.load(Ordering::Relaxed) as u8;
+        sys::handle_label(&channel, rights, HELD, level)
             .map(|copy| Some(copy.erase()))
             .map_err(|_| EIO)
     })
@@ -305,6 +314,8 @@ fn waited(set: &Set, timeout_ns: u64) -> Result<(), i32> {
                 }
             }
             Ok(_) => break Ok(()),
+            // A stop for a fork or an exec of another thread ran no handler.
+            Err(Error::Interrupted) if block.handled.load(Ordering::SeqCst) == handled => {}
             Err(Error::Interrupted) => break Err(EINTR),
             Err(_) => break Err(EIO),
         }

@@ -937,7 +937,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake {
         WAKE_LIMIT
-    } else if rp1_any {
+    } else if rp1_any && !with_pins {
         RP1_LIMIT
     } else {
         DEFAULT_LIMIT

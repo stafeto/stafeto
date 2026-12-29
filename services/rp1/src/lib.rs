@@ -139,6 +139,14 @@ impl Outcome {
     }
 }
 
+impl Outcome {
+    /// Whether the service stays after its run and answers STATE. With no PHY it says no READY, but
+    /// the RP1 is there, and so is the path of the pins' interrupt.
+    pub fn stays(&self) -> bool {
+        self.ready() || matches!(self, Outcome::NoPhy(_))
+    }
+}
+
 /// The proof that the PCIe link is up and the RP1 answers, and the only way to write to it.
 pub struct Armed<'a, H: Hw, W: Write> {
     hw: &'a mut H,
@@ -1139,7 +1147,9 @@ mod tests {
         // Bits an earlier owner left.
         board.regs.insert(0x10_8008, 0xf);
         board.phy[2] = 0;
-        assert!(!go(&mut board).0.ready());
+        let outcome = go(&mut board).0;
+        assert!(!outcome.ready() && outcome.stays());
+        assert!(!Outcome::LinkDown.stays() && !Outcome::ReadOnly.stays());
         assert_eq!(state(&mut board), REACHABLE | PINS_INTERRUPT);
         assert_eq!(board.regs[&0x10_8008] & 0xb, 0x1);
         board.regs.insert(0x10_8008, 0x9);

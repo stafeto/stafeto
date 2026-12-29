@@ -194,6 +194,19 @@ impl Pins {
         Ok(self.bank.read(bus) & pins)
     }
 
+    /// EXCHANGE: `write`, and the levels after it.
+    pub fn exchange(
+        &mut self,
+        bus: &mut impl Bus,
+        place: usize,
+        pins: u32,
+        levels: u32,
+    ) -> Result<u32, Status> {
+        self.write(bus, place, pins, levels)?;
+        let held = self.held(place, 0)?;
+        Ok(self.bank.read_after_write(bus) & held)
+    }
+
     pub fn watch(
         &mut self,
         bus: &mut impl Bus,

@@ -55,6 +55,8 @@ const TIMER_LABEL: u64 = 1 << 34;
 /// The least time between two looks for an edge whose message was lost, and the longest the test
 /// of the interrupt waits.
 const LOOK_NS: u64 = 100_000_000;
+/// The time a message gets to come after a look found its edge.
+const SURE_NS: u64 = 2_000_000;
 
 const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
@@ -70,6 +72,9 @@ const STOPPED: u64 = 6;
 const CRASHED: u64 = 8;
 /// A pin did not come to rest: init turns the outputs off and starts the service again.
 const NO_REST: u64 = 7;
+/// `rp1` gave no answer: init starts the service again.
+#[cfg(not(feature = "model"))]
+const NO_ANSWER: u64 = 9;
 
 #[cfg(not(feature = "model"))]
 mod registers {
@@ -161,9 +166,8 @@ fn read_file(parent: &Handle<Channel>) -> Result<gpio_bank::Config, FsError> {
             }
             files.close(fd)?;
             if len == bytes.len() {
-                rt::println!(
-                    "gpio: /etc/gpio.conf is longer than {len} bytes: the rest is left out"
-                );
+                rt::println!("gpio: /etc/gpio.conf has {len} bytes or more: no pin is given");
+                len = 0;
             }
         }
         Err(FsError::NoEntry) => rt::println!("gpio: no /etc/gpio.conf: no pin is given"),
@@ -201,8 +205,13 @@ fn now_ns() -> u64 {
 /// How far the test of the interrupt went.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tested {
-    /// The line was raised by force; the message is awaited until this time.
-    Until(u64),
+    /// The line was raised by force at `from`; the message is awaited until `end`. It has to come
+    /// twice: the second shows that the acknowledgement let the next one through.
+    Until {
+        from: u64,
+        end: u64,
+        again: bool,
+    },
     Done,
 }
 
@@ -219,6 +228,8 @@ struct Server {
     wakers: [Option<Handle<Channel>>; HOLDERS],
     tested: Tested,
     look_at: u64,
+    /// The last look found an edge, and its message has not come since.
+    suspect: bool,
     late: u32,
     #[cfg(feature = "model")]
     messages: u32,
@@ -237,12 +248,14 @@ impl Server {
             }
         }
         self.look_at = now + LOOK_NS;
+        self.suspect = false;
     }
 
     /// The interrupt of the bank.
     fn interrupt(&mut self) {
         let now = now_ns();
-        if self.tested != Tested::Done {
+        let tested = self.tested;
+        if tested != Tested::Done {
             self.pins.bank().force(&mut self.device, false);
             self.tested = Tested::Done;
         }
@@ -252,12 +265,31 @@ impl Server {
         if let Some(irq) = &self.irq {
             let _ = sys::irq_ack(irq);
         }
+        if let Tested::Until { from, again, .. } = tested {
+            if again {
+                let us = now.saturating_sub(from) / 1000;
+                rt::println!("gpio: the interrupt of the pins came in {us} us: edges and levels");
+            } else {
+                self.test(true);
+            }
+        }
+    }
+
+    /// Raises the line by force: the way of the message is tested and no pin moves.
+    fn test(&mut self, again: bool) {
+        let from = now_ns();
+        self.tested = Tested::Until {
+            from,
+            end: from + LOOK_NS,
+            again,
+        };
+        self.pins.bank().force(&mut self.device, true);
     }
 
     /// The test of the interrupt, the look for a lost message, and the enables that are due.
     fn tick(&mut self) {
         let now = now_ns();
-        if let Tested::Until(end) = self.tested
+        if let Tested::Until { end, .. } = self.tested
             && now >= end
         {
             self.pins.bank().force(&mut self.device, false);
@@ -266,6 +298,13 @@ impl Server {
             rt::println!("gpio: the interrupt of the pins does not come: levels alone");
         }
         if now >= self.look_at && self.pins.bank().overdue(&mut self.device) {
+            if !self.suspect {
+                // The message of an edge of this moment may be on its way.
+                self.suspect = true;
+                self.look_at = now + SURE_NS;
+                self.pins.bank().arm(&mut self.device, now);
+                return;
+            }
             self.late = self.late.saturating_add(1);
             if self.late == 1 {
                 rt::println!("gpio: an edge came without its interrupt");
@@ -273,6 +312,7 @@ impl Server {
             self.take(now);
         } else if now >= self.look_at {
             self.look_at = now + LOOK_NS;
+            self.suspect = false;
         }
         self.pins.bank().arm(&mut self.device, now);
     }
@@ -281,17 +321,17 @@ impl Server {
     fn settle(&mut self) {
         #[cfg(feature = "model")]
         {
-            self.pins.bank().read(&mut self.device);
+            self.device.arrive();
             while self.device.messages != self.messages {
                 self.messages = self.device.messages;
                 self.interrupt();
-                self.pins.bank().read(&mut self.device);
+                self.device.arrive();
             }
         }
         let bank = self.pins.bank();
         let look = bank.watched().then_some(self.look_at);
         let test = match self.tested {
-            Tested::Until(end) => Some(end),
+            Tested::Until { end, .. } => Some(end),
             Tested::Done => None,
         };
         if let Some(at) = bank.due().into_iter().chain(look).chain(test).min() {
@@ -407,10 +447,8 @@ impl Server {
                 levels(r, read)
             }
             Method::Exchange => {
-                let read = body_words(r.body()).and_then(|[pins, word]| {
-                    self.pins.write(device, at, pins, word)?;
-                    self.pins.read(device, at)
-                });
+                let read = body_words(r.body())
+                    .and_then(|[pins, word]| self.pins.exchange(device, at, pins, word));
                 levels(r, read)
             }
             Method::Watch => self.watch(at, r),
@@ -563,9 +601,13 @@ fn main(_: u64) -> u64 {
     #[cfg(not(feature = "model"))]
     let vector = match state(&s.parent) {
         Some((true, vector)) => vector,
-        other => {
-            rt::println!("gpio: the RP1 cannot be reached ({other:?}): no pins");
+        Some((false, _)) => {
+            rt::println!("gpio: the RP1 cannot be reached: no pins");
             return NO_BANK;
+        }
+        None => {
+            rt::println!("gpio: rp1 does not say whether the RP1 can be reached, the service ends");
+            return NO_ANSWER;
         }
     };
     #[cfg(feature = "model")]
@@ -590,6 +632,13 @@ fn main(_: u64) -> u64 {
     };
     let irq = got.take::<Interrupt>("irq").ok();
     let edges = vector && (irq.is_some() || cfg!(feature = "model"));
+    // What the firmware or an earlier instance left, before the first write.
+    let [voltage, enables, levels] = gpio_bank::found(&mut device);
+    rt::println!("gpio: found voltage {voltage}, enables {enables:#010x}, levels {levels:#010x}");
+    for pin in (0..gpio_bank::PINS).filter(|pin| config.pins() >> pin & 1 != 0) {
+        let [pad, control] = gpio_bank::found_pin(&mut device, pin);
+        rt::println!("gpio: found GPIO{pin} pad {pad:#04x} control {control:#010x}");
+    }
     let bank = match Bank::start(&mut device, config) {
         Ok(bank) => bank,
         Err(why) => {
@@ -607,15 +656,11 @@ fn main(_: u64) -> u64 {
     }
     let given = config.pins();
     rt::println!(
-        "gpio: {} pins given, inputs {:#010x}, outputs {:#010x}, {}",
+        "gpio: {} pins given, inputs {:#010x}, outputs {:#010x}{}",
         given.count_ones(),
         config.inputs,
         config.outputs,
-        if edges {
-            "edges and levels"
-        } else {
-            "levels alone"
-        }
+        if edges { "" } else { ", levels alone" }
     );
     let now = now_ns();
     let mut server = Server {
@@ -628,19 +673,15 @@ fn main(_: u64) -> u64 {
         irq,
         level,
         wakers: [const { None }; HOLDERS],
-        tested: if edges {
-            Tested::Until(now + LOOK_NS)
-        } else {
-            Tested::Done
-        },
+        tested: Tested::Done,
         look_at: now + LOOK_NS,
+        suspect: false,
         late: 0,
         #[cfg(feature = "model")]
         messages: 0,
     };
     if edges {
-        // The line rises by force once: the way of the message is tested and no pin moves.
-        server.pins.bank().force(&mut server.device, true);
+        server.test(false);
     }
     server.settle();
     let config = Config {

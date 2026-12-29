@@ -40,8 +40,7 @@ fn serve(model: &mut Model, bank: &mut Bank, now: &mut u64, answered: &mut u32) 
         }
         *now += PAUSE_NS;
         bank.arm(model, *now);
-        // The write of the enables arrives.
-        bank.read(model);
+        overtaken(model);
     }
     told
 }
@@ -180,8 +179,8 @@ fn an_edge_wakes_and_says_its_direction() {
 /// change is told once and in its direction, and no edge comes that was not there.
 #[test]
 fn an_edge_at_any_moment_is_told() {
-    for first in 0..14 {
-        for second in first..14 {
+    for first in 0..16 {
+        for second in first..16 {
             for twice in [false, true] {
                 let (mut model, mut bank) = started();
                 let (mut now, mut answered) = (0, 0);
@@ -255,7 +254,7 @@ fn a_storm_is_served_once_a_pause_and_then_slower() {
         if bank.due().is_some_and(|at| at <= now) {
             bank.arm(&mut model, now);
         }
-        bank.read(&mut model);
+        overtaken(&mut model);
     }
     assert!(
         takes.windows(2).all(|w| w[1] - w[0] >= PAUSE_NS),
@@ -276,7 +275,7 @@ fn a_watch_within_a_pause_waits_for_its_end() {
     bank.watch(&mut model, bit(B), bit(B), bit(B));
     bank.arm(&mut model, 0);
     model.outside(B, Some(true));
-    bank.read(&mut model);
+    overtaken(&mut model);
     assert_eq!(model.messages, 1);
     answered += 1;
     bank.take(&mut model, 5_000);
@@ -284,10 +283,10 @@ fn a_watch_within_a_pause_waits_for_its_end() {
     assert_eq!(bank.due(), Some(5_000 + PAUSE_NS));
     bank.arm(&mut model, 6_000);
     model.outside(B, Some(false));
-    bank.read(&mut model);
+    overtaken(&mut model);
     assert_eq!(model.messages, answered, "a message within the pause");
     bank.arm(&mut model, 5_000 + PAUSE_NS);
-    bank.read(&mut model);
+    overtaken(&mut model);
     assert_eq!(model.messages, answered + 1);
     assert_eq!(bank.due(), None);
 }
@@ -319,4 +318,55 @@ fn a_wire_carries_the_level_of_an_output() {
     bank.drive(&mut model, bit(A), bit(A), Some(Pull::None))
         .unwrap();
     assert_ne!(bank.read(&mut model) & bit(B), 0);
+}
+
+#[test]
+fn a_reset_that_takes_its_time_leaves_the_level_right() {
+    let (mut model, mut bank) = started();
+    let (mut now, mut answered) = (0, 0);
+    bank.watch(&mut model, bit(B), bit(B), bit(B));
+    serve(&mut model, &mut bank, &mut now, &mut answered);
+    model.slow_reset = true;
+    for up in [true, false, true] {
+        model.outside(B, Some(up));
+        let told = serve(&mut model, &mut bank, &mut now, &mut answered);
+        let mask = |yes: bool| if yes { bit(B) } else { 0 };
+        let want = Edges {
+            rises: mask(up),
+            falls: mask(!up),
+            levels: mask(up),
+        };
+        assert_eq!(
+            told,
+            [want],
+            "a latch not yet cleared was taken for an edge"
+        );
+    }
+}
+
+/// Edges 5 ms apart are a signal: each is told by itself, within one pause.
+#[test]
+fn a_slow_signal_is_never_noise() {
+    let (mut model, mut bank) = started();
+    bank.watch(&mut model, bit(B), bit(B), bit(B));
+    bank.arm(&mut model, 0);
+    let mut answered = 0;
+    for n in 1..=100u64 {
+        let now = n * 5_000_000;
+        model.outside(B, Some(n % 2 == 1));
+        overtaken(&mut model);
+        assert_eq!(model.messages, answered + 1, "edge {n} sent no message");
+        answered = model.messages;
+        let edges = bank.take(&mut model, now);
+        assert_eq!(edges.rises != 0, n % 2 == 1);
+        assert_eq!(edges.falls != 0, n % 2 == 0);
+        bank.arm(&mut model, now + PAUSE_NS);
+        assert_eq!(bank.due(), None, "edge {n} shut the pin");
+        overtaken(&mut model);
+    }
+}
+
+/// The write of the enables arrives.
+fn overtaken(model: &mut Model) {
+    model.read(Block::Io, PCIE_INTE);
 }
