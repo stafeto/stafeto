@@ -105,12 +105,23 @@ fn storm(run: &mut qemu::Run) -> Result<(), String> {
     }
     // `vi` draws for longer than the keys take to come. An escape it reads together with the key after it
     // would be a sequence it does not know, so the escape waits for the last line.
-    run.expect(&format!(" {}/", EDITS + 1), DIALOG_STEP * 3)
-        .and_then(|()| save_and_quit(run))
-        .map_err(|e| format!("vi beside changes of the size: {e}"))?;
+    // The changes of the size take as long as the host makes them, and every key waits behind drawings.
+    let quit = |run: &mut qemu::Run| {
+        run.expect(&format!(" {}/", EDITS + 1), DIALOG_STEP * 6)?;
+        run.type_raw(ESC)?;
+        std::thread::sleep(Duration::from_millis(300));
+        run.type_raw(b":wq\r")?;
+        run.expect(&format!("' {}L, ", EDITS + 1), DIALOG_STEP * 6)?;
+        run.expect("# ", DIALOG_STEP * 6)
+    };
+    quit(run).map_err(|e| format!("vi beside changes of the size: {e}"))?;
     run.send("wait; stty rows 24 cols 80; wc -l /data/s.txt")?;
     let want = format!("{} /data/s.txt", EDITS + 1);
-    run.expect_line("the lines of the storm", |l| l.trim() == want, DIALOG_STEP)?;
+    run.expect_line(
+        "the lines of the storm",
+        |l| l.trim() == want,
+        DIALOG_STEP * 6,
+    )?;
     run.expect("# ", DIALOG_STEP)
 }
 
