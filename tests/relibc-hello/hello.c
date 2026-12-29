@@ -808,6 +808,36 @@ static int small_calls(void) {
     return 0;
 }
 
+/* An input stream with no buffer reads its file and takes no more of it than it gives. */
+static int unbuffered_input(void) {
+    static const char text[] = "abcdef\nsecond line\nend";
+    char got[32] = {0};
+    FILE *f = fopen("/tmp/hello-unbuffered", "w");
+    if (!f || fwrite(text, 1, sizeof text - 1, f) != sizeof text - 1 || fclose(f)) return 60;
+    f = fopen("/tmp/hello-unbuffered", "r");
+    if (!f) return 61;
+    setbuf(f, NULL);
+    size_t n = fread(got, 1, 3, f);
+    if (n != 3 || memcmp(got, "abc", 3) || lseek(fileno(f), 0, SEEK_CUR) != 3) {
+        printf("relibc-hello: FAIL an unbuffered fread gave %zu bytes\n", n);
+        return 62;
+    }
+    if (fgetc(f) != 'd' || ungetc('D', f) != 'D' || fgetc(f) != 'D') return 63;
+    if (!fgets(got, sizeof got, f) || strcmp(got, "ef\n") || lseek(fileno(f), 0, SEEK_CUR) != 7) return 64;
+    char word[8];
+    if (fscanf(f, "%7s", word) != 1 || strcmp(word, "second")) return 65;
+    /* A buffer given later starts empty: what follows comes from the file. */
+    if (setvbuf(f, NULL, _IOFBF, 16)) return 66;
+    n = fread(got, 1, sizeof got, f);
+    if (n != 9 || memcmp(got + n - 3, "end", 3) || !feof(f) || ferror(f)) {
+        printf("relibc-hello: FAIL %zu bytes after a new buffer\n", n);
+        return 67;
+    }
+    if (fclose(f) || unlink("/tmp/hello-unbuffered")) return 68;
+    printf("relibc-hello: an input stream with no buffer ok\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return end_badly(argv[1]);
     printf("relibc-hello: printf argc=%d argv0=%s pi=%.3f\n", argc, argv[0], 3.14159);
@@ -846,7 +876,9 @@ int main(int argc, char **argv) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return 8;
     printf("relibc-hello: monotonic %lld.%09ld\n", (long long)now.tv_sec, now.tv_nsec);
-    int status = small_calls();
+    int status = unbuffered_input();
+    if (status) return status;
+    status = small_calls();
     if (status) return status;
     status = files();
     if (status) return status;

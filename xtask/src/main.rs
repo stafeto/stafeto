@@ -9360,6 +9360,7 @@ fn relibc_hello_probe() -> Result<(), String> {
             qemu::cpus()
         ),
         "relibc-hello: constants: _POSIX_VERSION 202405, _POSIX_SUBPROFILE 1, 28 options claimed, timers 202405",
+        "relibc-hello: an input stream with no buffer ok",
         "relibc-hello: getentropy gives bytes from the service",
         "relibc-hello: ok",
         "RELIBC PANIC: ",
@@ -14865,6 +14866,16 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
     (
         r#"dd if=/dev/urandom bs=1 count=5 2>/dev/null | wc -c; printf 'ab' | od -An -tx1"#,
         &[r#"=5"#, r#"=61 62"#],
+    ),
+    // `od -N` takes the buffer of its input away (#1704).
+    (
+        r#"printf ABCDEFGHIJKLMNOP > /tmp/od; od -An -tu4 -j8 -N8 /tmp/od; od -tx1 -N3 /tmp/od; head -c 5 /tmp/od | od -An -to2 -N4"#,
+        &[
+            r#"=1280002633 1347374669"#,
+            r#"=0000000 41 42 43"#,
+            r#"=0000003"#,
+            r#"=041101 042103"#,
+        ],
     ),
     (
         r#"uname -s; id -u; id -un"#,
