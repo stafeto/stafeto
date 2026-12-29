@@ -76,10 +76,12 @@ pub mod op {
     /// before.
     pub const MQ_SETATTR: u32 = 6;
     /// mq_notify: w0 descriptor, w1 1 to register or 0 to remove. EBUSY
-    /// when another descriptor holds the registration.
+    /// when another descriptor holds the registration. => w0 the number of
+    /// the registration, for its wait.
     pub const MQ_NOTIFY: u32 = 7;
-    /// The wait of the registration (long): w0 descriptor. => w0 1 when a
-    /// message came to the empty queue, 2 when the registration went.
+    /// The wait of the registration (long): w0 descriptor, w1 its number. =>
+    /// w0 1 when a message came to the empty queue, 2 when the registration
+    /// went.
     pub const MQ_NOTIFY_WAIT: u32 = 8;
 
     /// msgget: w0 key, w1 flags (IPC_CREAT, IPC_EXCL, the mode), cred. =>

@@ -4616,7 +4616,10 @@ static void *storm_stat(void *arg) {
     struct stat st;
     /* Half of the threads stat a name of the lower set, half a name of the layer (a job). */
     const char *name = storm_layer_names && at % 2 != 0 ? "/etc" : "/bin/layer-posix";
-    while (!storm_go) {}
+    while (!storm_go) {
+        struct timespec p = {0, 1000000};
+        nanosleep(&p, NULL);
+    }
     for (int k = 0; k < storm_calls; k++) {
         long t0 = mono_ms();
         if (stat(name, &st) != 0) {
@@ -4632,12 +4635,21 @@ static void *storm_stat(void *arg) {
 
 static int statstorm_round(long calls, long *emfile, long *eio, long *other, long *longest) {
     pthread_t id[STORM_THREADS];
+    /* SCHED_FIFO: the answer to a call puts such a thread behind the others of its level, so their
+     * calls are under way together. A thread of SCHED_OTHER keeps its slice and ends call after
+     * call alone on one CPU. */
+    pthread_attr_t attr;
+    struct sched_param level = {.sched_priority = 1};
+    LP_CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 65536) == 0);
+    LP_CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    LP_CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0 && pthread_attr_setschedparam(&attr, &level) == 0);
     storm_calls = calls;
     storm_go = 0;
     for (long k = 0; k < STORM_THREADS; k++) {
         storm_emfile[k] = storm_eio[k] = storm_other[k] = storm_longest[k] = 0;
-        LP_CHECK(pthread_create(&id[k], NULL, storm_stat, (void *)(intptr_t)k) == 0);
+        LP_CHECK(pthread_create(&id[k], &attr, storm_stat, (void *)(intptr_t)k) == 0);
     }
+    pthread_attr_destroy(&attr);
     struct timespec p = {0, 200000000};
     nanosleep(&p, NULL);
     storm_go = 1;

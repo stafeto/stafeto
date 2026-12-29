@@ -18,6 +18,8 @@ pub(super) struct Description {
     flags: u32,
     root: u64,
     attached: bool,
+    /// The opens of the other end when this one attached.
+    met: u32,
     ticket: NamedTicket,
     owner: u64,
 }
@@ -29,6 +31,7 @@ impl Description {
         flags: 0,
         root: 0,
         attached: false,
+        met: 0,
         ticket: NamedTicket {
             slot: 0,
             generation: 0,
@@ -147,6 +150,7 @@ impl Pipes {
             flags,
             root,
             attached: false,
+            met: 0,
             ticket: NamedTicket {
                 slot: 0,
                 generation: 0,
@@ -166,19 +170,24 @@ impl Pipes {
                 return Err(NO_READER);
             }
             self.named_descriptions[endpoint.slot()].attached = true;
+            self.named_descriptions[endpoint.slot()].met = self.pipes[index].ends[1 - end].opens;
             self.pipes[index].grants -= 1;
             self.pipes[index].ends[end].refs += 1;
+            self.pipes[index].ends[end].opens = self.pipes[index].ends[end].opens.wrapping_add(1);
             wakes.list = self.pipes[index].ends[1 - end].waiters;
         }
         Ok((end == 0 && record.flags & NONBLOCK != 0) || self.pipes[index].ends[1 - end].refs != 0)
     }
 
+    /// Whether the open of `endpoint` is over: the other end is open, or was
+    /// opened since this one attached and is closed again (its bytes may wait).
     pub fn named_ready(&self, endpoint: Endpoint) -> Result<bool, u32> {
         let record = self.named_description(endpoint)?;
         let end = usize::from(record.flags & WRITE_END != 0);
+        let other = &self.pipes[usize::from(record.ring)].ends[1 - end];
+        let came = other.opens != record.met && !cfg!(feature = "break-fifo-partner-gone");
         Ok(record.attached
-            && ((end == 0 && record.flags & NONBLOCK != 0)
-                || self.pipes[usize::from(record.ring)].ends[1 - end].refs != 0))
+            && ((end == 0 && record.flags & NONBLOCK != 0) || other.refs != 0 || came))
     }
 
     /// Publish the reservation once; replay is handled by its paid receipt.
@@ -561,6 +570,31 @@ mod tests {
         p.close_endpoint(&mut held, read, &mut w).unwrap();
         p.close_endpoint(&mut held, other, &mut w).unwrap();
         assert_eq!(p.live(), 0);
+    }
+
+    /// A writer that opened, wrote and closed while the reader still waited in
+    /// its open ends that open, and its bytes are there.
+    #[test]
+    fn an_open_that_waits_sees_a_partner_that_came_and_went() {
+        let mut p = Box::new(Pipes::new());
+        let mut w = Wakes::default();
+        let mut held = Held::default();
+        let read = p.reserve_named(key(), 1, 1, 0).unwrap();
+        assert!(!p.attach_named(read, &mut w).unwrap());
+        let write = p.reserve_named(key(), 2, 1, WRITE_END).unwrap();
+        assert!(p.attach_named(write, &mut w).unwrap());
+        p.take_named(&mut held, write).unwrap();
+        assert_eq!(p.write_endpoint(&held, write, b"abc", &mut w), Ok(Some(3)));
+        p.close_endpoint(&mut held, write, &mut w).unwrap();
+        assert!(p.named_ready(read).unwrap(), "the open waits for ever");
+        p.take_named(&mut held, read).unwrap();
+        let mut out = [0; 4];
+        assert_eq!(p.read_endpoint(&held, read, &mut out, &mut w), Ok(Some(3)));
+        assert_eq!(p.read_endpoint(&held, read, &mut out, &mut w), Ok(Some(0)));
+        // The next open waits for a new partner.
+        let again = p.reserve_named(key(), 3, 1, 0).unwrap();
+        assert!(!p.attach_named(again, &mut w).unwrap());
+        assert!(!p.named_ready(again).unwrap());
     }
 
     #[test]

@@ -1143,14 +1143,29 @@ impl Gap {
     }
 }
 
+/// The master and its `count` workers: it makes one after another, and the first may serve before
+/// the last is made.
+fn all_workers(run: &mut qemu::Run, count: usize) -> Result<(u32, Vec<u32>), String> {
+    let until = Instant::now() + Duration::from_secs(20);
+    for look in 0.. {
+        let tag = format!("k{count}-{look}");
+        let (master, workers) = fast_nginx::master_and_workers(run, &tag, false)?;
+        if workers.len() == count {
+            return Ok((master, workers));
+        }
+        if Instant::now() > until {
+            return Err(format!("{} workers, wanted {count}", workers.len()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    unreachable!("the loop returns")
+}
+
 fn kill(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Result<(), String> {
     booted(run)?;
     for (conf, count) in [(CONF1, 1usize), (CONF4, 4)] {
         start(run, conf)?;
-        let (m, workers) = fast_nginx::master_and_workers(run, &format!("k{count}"), false)?;
-        if workers.len() != count {
-            return Err(format!("{} workers, wanted {count}", workers.len()));
-        }
+        let (m, workers) = all_workers(run, count)?;
         requests("before the kill", nginx, "/tiny.txt", TINY, 10)?;
         let stream = Stream::start(nginx);
         let until = Instant::now() + Duration::from_secs(60);

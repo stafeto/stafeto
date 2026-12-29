@@ -343,6 +343,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // pipe
     (
+        "pipe/break-fifo-partner-gone",
+        "named::tests::an_open_that_waits_sees_a_partner_that_came_and_went",
+        "the open waits for ever",
+    ),
+    (
+        "pipe/break-mq-notify-slot",
+        "ipc::tests::the_wait_of_a_removed_registration_takes_no_notice_of_the_next",
+        "the old wait took the new registration",
+    ),
+    (
         "pipe/break-split-write",
         "named::tests::named_atomic_write_refusal_preserves_data_and_other_writer_reference",
         "assertion `left == right` failed\n  left: Ok(Some(4095))",

@@ -672,6 +672,13 @@ fn fifo_open(
         let channel =
             Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
         let handled = block.handled.load(Ordering::SeqCst);
+        // A round that a signal ended left the notice of its handle here, and each one holds one of
+        // the channel's places. The query below tells what an earlier notice would.
+        for _ in 0..rt::abi::MAX_SLOTS {
+            if crate::fast::try_receive(&channel).is_err() {
+                break;
+            }
+        }
         let arm = {
             let _short = crate::long::ShortScope::enter(true)?;
             let _masked = Masked::enter();

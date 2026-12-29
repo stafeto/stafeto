@@ -392,9 +392,15 @@ static void storm_handler(int signal) {
     ++storm_signals;
 }
 
+static int storm_round[2];
+
 static void *storm_opener(void *index) {
     int side = (int)(intptr_t)index;
     for (int round = 0; round < STORM_ROUNDS; round++) {
+        /* A round begins once the other side ended the one before: the open of one reader answers
+         * any number of writers, and a side that ran ahead would leave the other without a partner. */
+        struct timespec delay = {0, 100000};
+        while (__atomic_load_n(&storm_round[1 - side], __ATOMIC_ACQUIRE) < round) nanosleep(&delay, NULL);
         int fd;
         do {
             fd = open("/tmp/fifo-d", side == 0 ? O_RDONLY : O_WRONLY);
@@ -404,6 +410,7 @@ static void *storm_opener(void *index) {
             break;
         }
         close(fd);
+        __atomic_store_n(&storm_round[side], round + 1, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&storm_done[side], 1, __ATOMIC_RELEASE);
     return NULL;
