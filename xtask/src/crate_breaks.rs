@@ -8,6 +8,12 @@ use super::caught;
 
 /// The feature as `crate/feature`, the test and the words, the rows of a crate together.
 const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // compositor
+    (
+        "compositor/break-link-raises",
+        "top_tests::a_link_keeps_the_depth_of_the_window",
+        "the window rose with its new frame",
+    ),
     // console-line
     (
         "console-line/break-line-assembly",
@@ -336,6 +342,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "the switch is above the stack",
     ),
     // pipe
+    (
+        "pipe/break-fifo-partner-gone",
+        "named::tests::an_open_that_waits_sees_a_partner_that_came_and_went",
+        "the open waits for ever",
+    ),
+    (
+        "pipe/break-mq-notify-slot",
+        "ipc::tests::the_wait_of_a_removed_registration_takes_no_notice_of_the_next",
+        "assertion `left == right` failed: op 8",
+    ),
     (
         "pipe/break-split-write",
         "named::tests::named_atomic_write_refusal_preserves_data_and_other_writer_reference",

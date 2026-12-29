@@ -136,6 +136,7 @@ lane 0: posix-math
 lane 0: posix-park
 lane 0: posix-fifo
 lane 0: posix-fifo steps
+lane 0: posix-fifo break
 lane 0: posix-lifetimes
 lane 0: posix-lock-ring
 lane 0: posix-lock-core

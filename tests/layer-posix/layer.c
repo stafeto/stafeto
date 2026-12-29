@@ -4605,10 +4605,10 @@ static int restartloop_first(void) {
 
 #define STORM_THREADS 24
 #define STORM_CALLS 200
-static volatile int storm_go;
 static long storm_calls;
 static int storm_layer_names;
 static long storm_emfile[STORM_THREADS], storm_eio[STORM_THREADS], storm_other[STORM_THREADS];
+static pthread_barrier_t storm_start;
 static long storm_longest[STORM_THREADS];
 
 static void *storm_stat(void *arg) {
@@ -4616,7 +4616,7 @@ static void *storm_stat(void *arg) {
     struct stat st;
     /* Half of the threads stat a name of the lower set, half a name of the layer (a job). */
     const char *name = storm_layer_names && at % 2 != 0 ? "/etc" : "/bin/layer-posix";
-    while (!storm_go) {}
+    pthread_barrier_wait(&storm_start);
     for (int k = 0; k < storm_calls; k++) {
         long t0 = mono_ms();
         if (stat(name, &st) != 0) {
@@ -4630,17 +4630,24 @@ static void *storm_stat(void *arg) {
     return NULL;
 }
 
-static int statstorm_round(long calls, long *emfile, long *eio, long *other, long *longest) {
+static int statstorm_round(long calls, int policy, long *emfile, long *eio, long *other, long *longest) {
     pthread_t id[STORM_THREADS];
+    /* SCHED_FIFO: the answer to a call puts such a thread behind the others of its level, so their
+     * calls are under way together. A thread of SCHED_OTHER keeps its slice and ends call after
+     * call alone on one CPU. */
+    pthread_attr_t attr;
+    struct sched_param level = {.sched_priority = policy == SCHED_FIFO};
+    LP_CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 65536) == 0);
+    LP_CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    LP_CHECK(pthread_attr_setschedpolicy(&attr, policy) == 0 && pthread_attr_setschedparam(&attr, &level) == 0);
     storm_calls = calls;
-    storm_go = 0;
+    LP_CHECK(pthread_barrier_init(&storm_start, NULL, STORM_THREADS + 1) == 0);
     for (long k = 0; k < STORM_THREADS; k++) {
         storm_emfile[k] = storm_eio[k] = storm_other[k] = storm_longest[k] = 0;
-        LP_CHECK(pthread_create(&id[k], NULL, storm_stat, (void *)(intptr_t)k) == 0);
+        LP_CHECK(pthread_create(&id[k], &attr, storm_stat, (void *)(intptr_t)k) == 0);
     }
-    struct timespec p = {0, 200000000};
-    nanosleep(&p, NULL);
-    storm_go = 1;
+    pthread_attr_destroy(&attr);
+    pthread_barrier_wait(&storm_start);
     for (long k = 0; k < STORM_THREADS; k++) {
         LP_CHECK(pthread_join(id[k], NULL) == 0);
         *emfile += storm_emfile[k];
@@ -4648,6 +4655,7 @@ static int statstorm_round(long calls, long *emfile, long *eio, long *other, lon
         *other += storm_other[k];
         if (storm_longest[k] > *longest) *longest = storm_longest[k];
     }
+    LP_CHECK(pthread_barrier_destroy(&storm_start) == 0);
     return 0;
 }
 
@@ -4657,11 +4665,11 @@ static int statstorm_first(void) {
     long emfile = 0, eio = 0, other = 0, longest = 0, calls = 0;
     for (int round = 0; round < 6; round++) {
         storm_layer_names = round >= 3;
-        LP_CHECK(statstorm_round(1, &emfile, &eio, &other, &longest) == 0);
+        LP_CHECK(statstorm_round(1, SCHED_FIFO, &emfile, &eio, &other, &longest) == 0);
         calls += STORM_THREADS;
     }
     storm_layer_names = 1;
-    LP_CHECK(statstorm_round(STORM_CALLS, &emfile, &eio, &other, &longest) == 0);
+    LP_CHECK(statstorm_round(STORM_CALLS, SCHED_OTHER, &emfile, &eio, &other, &longest) == 0);
     calls += (long)STORM_THREADS * STORM_CALLS;
     printf("layer-posix: statstorm: %ld calls, %ld EMFILE, %ld EIO, %ld other failures, longest %ld ms, %u retries of the client\n",
            calls, emfile, eio, other, longest, lp_retries());

@@ -745,16 +745,16 @@ why = "a message carries up to four handles: the loops go over them (and over th
 
 [[loop]]
 function = "kernel::channel::message::reply_on"
-key = "aa0a01fb23512d585e5a11ace5adf912"
-review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1061 kernel/src/channel/message.rs:908 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x3ff;guard:tbnz:0x3e;init:add:0x8"
+key = "0a07c55ed1cc8f5085df0f2dd5bd16df"
+review = "core/src/ops/index_range.rs:131 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1075 kernel/src/channel/message.rs:1106 | add:0x1;add:0x18;call:kernel::object::release;cmn:0x1;cmn:0x2;cmp:0x4;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x2;guard:cmp:0x3ff;guard:tbnz:0x0;guard:tbnz:0x3e;init:add:0x8"
 basis = "MESSAGE_HANDLES"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::channel::message::reply_on"
-key = "7a0e955a42fec5e3ef4693c8340886fe"
-review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:360 kernel/src/thread.rs:942 kernel/src/channel/message.rs:896 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x3ff;guard:tbnz:0x3e"
+key = "592485fcf7f0cb62befc21d8669e4fe1"
+review = "core/src/ptr/mod.rs:1731 core/src/ptr/const_ptr.rs:1153 core/src/mem/maybe_uninit.rs:799 core/src/array/iter/iter_inner.rs:219 core/src/option.rs:1163 core/src/array/iter/iter_inner.rs:212 core/src/array/iter.rs:243 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/object.rs:379 kernel/src/thread.rs:1075 kernel/src/channel/message.rs:1106 | add:0x1;add:0x18;cmn:0x1;cmp:0x4;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x2;guard:cmp:0x3ff;guard:tbnz:0x0;guard:tbnz:0x3e"
 basis = "MESSAGE_HANDLES"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"

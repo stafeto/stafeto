@@ -230,6 +230,9 @@ impl Wakes {
 struct End {
     /// The sessions that hold it, the births of Clone among them.
     refs: u16,
+    /// The opens of this end of a named pipe so far, wrapping: an open that
+    /// waits for the other end sees one that came and went.
+    opens: u32,
     nonblock: bool,
     waiters: [Option<Waiter>; WAITERS],
     /// Exactly the occupied FIFO prefix; all remaining places are free.
@@ -300,6 +303,7 @@ impl End {
 
     const NONE: End = End {
         refs: 0,
+        opens: 0,
         nonblock: false,
         waiters: [None; WAITERS],
         count: 0,
@@ -432,6 +436,7 @@ impl Pipes {
         let nonblock = flags & NONBLOCK != 0;
         let end = End {
             refs: 1,
+            opens: 0,
             nonblock,
             waiters: [None; WAITERS],
             count: 0,

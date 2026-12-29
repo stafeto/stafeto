@@ -1008,8 +1008,9 @@ unsafe fn end_notice(t: NonNull<Thread>) {
 /// another process; nothing else happens then. PEER_CLOSED when its client
 /// ended while it waited (Table::mark_dead, spec 6.8), each time it is
 /// tried, and the handles go. Otherwise the token is used up: the client
-/// leaves the queue of accepted requests and becomes ready at the tail of
-/// its level with a new quantum, its registers holding the message with
+/// leaves the queue of accepted requests and becomes ready, at the head of
+/// its level with the rest of its quantum or at the tail with a new one
+/// (`sched::wake_replied`), its registers holding the message with
 /// its handles (`deliver`) once they have room in the client's table
 /// (process::reserve_handles); with no room the reply and the client's
 /// send both fail with LIMIT_REACHED or NO_MEMORY, in x0 alone, and the
@@ -1088,10 +1089,15 @@ pub fn reply_on(
             process::accepted(p, k.s).remove(thread::slot(client));
             (*client.as_ptr()).waits = None;
             match fit {
-                Ok(()) => deliver(client, t, desc),
-                Err(e) => syscall::set_result(client, Err(e)),
+                Ok(()) => {
+                    deliver(client, t, desc);
+                    sched::wake_replied(k, client);
+                }
+                Err(e) => {
+                    syscall::set_result(client, Err(e));
+                    sched::wake(k, client, abi::WAKE_REPLY);
+                }
             }
-            sched::wake(k, client, abi::WAKE_REPLY);
         }
     });
     if fit.is_err() {

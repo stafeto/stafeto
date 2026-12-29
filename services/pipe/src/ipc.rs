@@ -285,11 +285,19 @@ impl Msg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Notify {
     None,
-    /// Registered by the description in the slot.
-    Armed(u8),
-    /// A message came to the empty queue, for the description in the slot.
-    Fired(u8),
+    /// Registered by the description in the slot, under a number of its own.
+    Armed(u8, u32),
 }
+
+impl Notify {
+    /// Whether the description in slot `i` made the registration.
+    fn is_of(self, i: usize) -> bool {
+        matches!(self, Notify::Armed(d, _) if usize::from(d) == i)
+    }
+}
+
+/// The notices of one queue that were sent and wait for their threads.
+const FIRED: usize = 4;
 
 #[derive(Clone, Copy)]
 struct Queue {
@@ -316,6 +324,9 @@ struct Queue {
     lrpid: u32,
     waiters: End,
     notify: Notify,
+    /// The registrations a message ended, by slot and number (0: none): the
+    /// next one may be made at once.
+    fired: [(u8, u32); FIRED],
     root: u64,
 }
 
@@ -343,6 +354,7 @@ impl Queue {
         lrpid: 0,
         waiters: End::NONE,
         notify: Notify::None,
+        fired: [(0, 0); FIRED],
         root: 0,
     };
 
@@ -541,6 +553,8 @@ pub struct Ipc {
     removals_len: u8,
     /// A job was made with nobody to call the file service for it.
     notify_due: bool,
+    /// The number of the last registration for a queue's notice.
+    registrations: u32,
     dying: u16,
 }
 
@@ -635,6 +649,7 @@ impl Ipc {
             removals: [(0, 0); REAP_MAX],
             removals_len: 0,
             notify_due: false,
+            registrations: 0,
             dying: 0,
         }
     }
@@ -2433,8 +2448,13 @@ impl Pipes {
         };
         let x = &mut self.ipc.queues[q];
         x.opens = x.opens.saturating_sub(1);
-        if matches!(x.notify, Notify::Armed(d) | Notify::Fired(d) if usize::from(d) == slot) {
+        if x.notify.is_of(slot) {
             x.notify = Notify::None;
+        }
+        for f in &mut x.fired {
+            if usize::from(f.0) == slot {
+                *f = (0, 0);
+            }
         }
         if x.unlinked && x.opens == 0 {
             let waiters = self.ipc.queue_free(q);
@@ -2540,9 +2560,11 @@ impl Pipes {
                     if x.notify != Notify::None {
                         return Err(fail(EBUSY));
                     }
-                    x.notify = Notify::Armed(i as u8);
-                } else if matches!(x.notify, Notify::Armed(d) | Notify::Fired(d) if usize::from(d) == i)
-                {
+                    self.ipc.registrations = self.ipc.registrations.wrapping_add(1).max(1);
+                    let number = self.ipc.registrations;
+                    self.ipc.queues[q].notify = Notify::Armed(i as u8, number);
+                    out.word(u64::from(number));
+                } else if x.notify.is_of(i) {
                     x.notify = Notify::None;
                     Ipc::wake(x.waiters.waiters, wakes);
                 }
@@ -2552,14 +2574,25 @@ impl Pipes {
                 need(1)?;
                 let (i, queue, _, _) = self.mq_slot(held, Endpoint::socket(slot_of(w[0])))?;
                 let q = self.ipc.mq_queue(queue)?;
+                // A program of an earlier series asks with no number and gets the
+                // registration that stands.
+                let asked = w
+                    .get(1)
+                    .copied()
+                    .filter(|_| !cfg!(feature = "break-mq-notify-slot"));
+                let same = |n: u32| asked.is_none_or(|a| a == u64::from(n));
                 let x = &mut self.ipc.queues[q];
+                if let Some(f) = x
+                    .fired
+                    .iter_mut()
+                    .rfind(|f| f.1 != 0 && usize::from(f.0) == i && same(f.1))
+                {
+                    *f = (0, 0);
+                    out.word(1);
+                    return Ok(Flow::Done);
+                }
                 match x.notify {
-                    Notify::Fired(d) if usize::from(d) == i => {
-                        x.notify = Notify::None;
-                        out.word(1);
-                        Ok(Flow::Done)
-                    }
-                    Notify::Armed(d) if usize::from(d) == i => Ok(Flow::Wait {
+                    Notify::Armed(d, n) if usize::from(d) == i && same(n) => Ok(Flow::Wait {
                         queue: Ipc::queue_number(q),
                         block: Block::Plain,
                     }),
@@ -2830,9 +2863,13 @@ impl Pipes {
         x.stime = c.now;
         if was_empty
             && !recv_waiting
-            && let Notify::Armed(d) = x.notify
+            && let Notify::Armed(d, n) = x.notify
         {
-            x.notify = Notify::Fired(d);
+            x.notify = Notify::None;
+            // With every place taken the oldest notice goes: its thread is not
+            // coming, or four more were sent before it ran.
+            x.fired.rotate_right(1);
+            x.fired[0] = (d, n);
             // The send tells that it fired the registration, so that a
             // sender of the registering process waits for the notice.
             out.word(1);
@@ -3273,6 +3310,48 @@ mod tests {
         r.ok(&mut p, op::MQ_SEND, &with_cred(&[d, 0, 0]), b"c");
         let (flow, _) = r.call(&mut p, 1, op::MQ_NOTIFY_WAIT, &[d], b"", None);
         assert!(matches!(flow, Ok(Flow::Wait { .. })), "still armed");
+    }
+
+    /// A wait that comes late for a registration that was removed leaves the
+    /// next one of the same descriptor alone.
+    #[test]
+    fn the_wait_of_a_removed_registration_takes_no_notice_of_the_next() {
+        let (mut p, mut r) = (pipes(), Run::new());
+        let d = open(&mut r, &mut p, b"/q", O_CREAT | 2, 2, 1);
+        let old = r.ok(&mut p, op::MQ_NOTIFY, &[d, 1], b"").words[0];
+        r.ok(&mut p, op::MQ_NOTIFY, &[d, 0], b"");
+        let new = r.ok(&mut p, op::MQ_NOTIFY, &[d, 1], b"").words[0];
+        assert_ne!(old, new);
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, old], b"");
+        assert_eq!(out.words[0], 2, "the old wait took the new registration");
+        let (flow, _) = r.call(&mut p, 1, op::MQ_NOTIFY_WAIT, &[d, new], b"", None);
+        assert!(matches!(flow, Ok(Flow::Wait { .. })));
+        r.ok(&mut p, op::MQ_SEND, &with_cred(&[d, 0, 0]), b"a");
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, old], b"");
+        assert_eq!(out.words[0], 2);
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, new], b"");
+        assert_eq!(out.words[0], 1);
+    }
+
+    /// A message ends the registration at once: the next one is made before the
+    /// thread of the first ran, and a removal takes no notice back.
+    #[test]
+    fn a_notice_that_was_sent_leaves_the_place_free() {
+        let (mut p, mut r) = (pipes(), Run::new());
+        let d = open(&mut r, &mut p, b"/q", O_CREAT | 2, 4, 1);
+        let first = r.ok(&mut p, op::MQ_NOTIFY, &[d, 1], b"").words[0];
+        r.ok(&mut p, op::MQ_SEND, &with_cred(&[d, 0, 0]), b"a");
+        let second = r.ok(&mut p, op::MQ_NOTIFY, &[d, 1], b"").words[0];
+        r.ok(&mut p, op::MQ_NOTIFY, &[d, 0], b"");
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, first], b"");
+        assert_eq!(
+            out.words[0], 1,
+            "a removal took back a notice that was sent"
+        );
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, second], b"");
+        assert_eq!(out.words[0], 2);
+        let out = r.ok(&mut p, op::MQ_NOTIFY_WAIT, &[d, first], b"");
+        assert_eq!(out.words[0], 2, "a notice came twice");
     }
 
     #[test]

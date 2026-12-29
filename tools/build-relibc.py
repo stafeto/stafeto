@@ -288,7 +288,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # tagged pin-612fc17d.
 # The thread timers have one lock, taken in a section, and the time left is read
 # after it (#1657, #1650); tagged pin-56826e38.
-COMMIT = "56826e3821c9332bbc0428430c6abcca505fc69d"
+# The thread that waits for a queue's notice waits for its own registration (#1794);
+# tagged pin-608925bb.
+COMMIT = "608925bbbd235dca0333385f30b66bb914e0f607"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

@@ -33,11 +33,18 @@
  *          thread asks for the same lock. A holder of a lock of the layer
  *          stands above both, so the thread at 32 waits for no busy thread.
  *
+ * calls:   an ordinary thread makes 1000 short calls of the file
+ *          service alone and beside a busy ordinary thread on its CPU, then
+ *          calls without end beside it. The answer to a call leaves the
+ *          caller its slice, so the calls cost no slice of the other each,
+ *          and the other keeps its share (stafeto#1746).
+ *
  * With the arguments `loop PRIORITY PERIODS CPU` the program is that loop
  * alone, at SCHED_FIFO PRIORITY on CPU, and prints one line (cargo xtask
  * sched-load). */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <spawn.h>
@@ -45,6 +52,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -77,8 +85,9 @@ static void sleep_until(long long when) {
 }
 
 struct busy {
-    long long start, end;
-    unsigned long turns;
+    long long start;
+    volatile long long end;
+    volatile unsigned long turns;
     unsigned level;
     int cpu;
 };
@@ -415,6 +424,67 @@ static int ceiling_row(char *self) {
     return WEXITSTATUS(status) == 0;
 }
 
+#define CALLS 1000
+
+static long long calls_ns(int fd, int count) {
+    struct stat st;
+    long long begin = now();
+    for (int i = 0; i < count; i++) CHECK(fstat(fd, &st) == 0);
+    return now() - begin;
+}
+
+/* The calls of `calls_row`, in a thread of its own: a thread stays on the CPU it started on. */
+struct caller {
+    int fd, cpu;
+    long long quiet, beside, share;
+};
+
+static void *caller_thread(void *arg) {
+    struct caller *c = arg;
+    CHECK(sched_getcpu() == c->cpu);
+    calls_ns(c->fd, CALLS);
+    c->quiet = calls_ns(c->fd, CALLS);
+    pthread_t t;
+    struct busy b = {.start = now() + 5000000};
+    b.end = b.start + 10 * CALLS * 1000000LL;
+    CHECK(pthread_create(&t, NULL, busy_thread, &b) == 0);
+    sleep_until(b.start + 1000000);
+    c->beside = calls_ns(c->fd, CALLS);
+    CHECK(b.cpu == c->cpu);
+    /* Calls without end for a while, then the busy thread has the CPU for as long. */
+    const long long part = 400000000LL;
+    unsigned long turns = b.turns;
+    long long from = now();
+    while (now() - from < part) calls_ns(c->fd, 1);
+    unsigned long shared = b.turns - turns;
+    turns = b.turns;
+    from = now();
+    sleep_until(from + part);
+    unsigned long alone = b.turns - turns;
+    b.end = 0;
+    CHECK(pthread_join(t, NULL) == 0);
+    c->share = (long long)(shared * 100 / (alone ? alone : 1));
+    return NULL;
+}
+
+/* The caller and the busy thread on `cpu`; the file service stands on CPU 0. */
+static void calls_row(int cpu, int cpus) {
+    struct caller c = {.fd = open("/tmp/recipe-calls", O_RDWR | O_CREAT, 0600), .cpu = cpu};
+    CHECK(c.fd >= 0);
+    use_cpus(cpu, cpu);
+    pthread_t t;
+    CHECK(pthread_create(&t, NULL, caller_thread, &c) == 0);
+    CHECK(pthread_join(t, NULL) == 0);
+    use_cpus(0, cpus - 1);
+    printf("recipe: calls: on cpu %d of %d: %d calls take %lld us alone and %lld us beside a busy thread, which keeps %lld%% beside calls without end\n",
+           cpu, cpus, CALLS, c.quiet / 1000, c.beside / 1000, c.share);
+    CHECK(close(c.fd) == 0 && unlink("/tmp/recipe-calls") == 0);
+    if (cpus == 1) {
+        CHECK(c.beside <= 3 * c.quiet + 20000000);
+        CHECK(c.share >= 40);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "ceiling") == 0) return ceiling_child();
     if (argc > 4 && strcmp(argv[1], "loop") == 0) return alone_loop(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
@@ -496,6 +566,7 @@ int main(int argc, char **argv) {
     /* The mutex is taken as SCHED_OTHER: a real-time thread is not asked who it is. */
     struct sched_param other_policy = {0};
     CHECK(sched_setscheduler(0, SCHED_OTHER, &other_policy) == SCHED_RR);
+    for (int cpu = 0; cpu < cpus; cpu++) calls_row(cpu, cpus);
     unsigned as_root = protected_level();
     printf("recipe: a mutex of ceiling 32 held by root: level %u\n", as_root);
     CHECK(as_root == 30);

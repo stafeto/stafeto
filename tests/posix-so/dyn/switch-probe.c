@@ -38,7 +38,8 @@
  *   switch-probe saturate-paced SECS [PER_WAKE]
  *                                the same, but when TX is full, or PER_WAKE entries (256 when
  *                                none is given) are written since the last pause, the program
- *                                sleeps a millisecond and does not spin: the switch finds a full
+ *                                sleeps a millisecond and does not spin (at SCHED_FIFO 1, above
+ *                                the ordinary programs): the switch finds a full
  *                                ring every millisecond and the program leaves the processor to
  *                                the others (a spinning program on the CPU of the switch keeps
  *                                the switch off the processor at the low level it falls to when
@@ -319,6 +320,13 @@ static void saturate(unsigned secs, int paced, unsigned per_wake)
 	uint8_t f[64];
 
 	memset(f, 0, sizeof f);
+	/* Above the programs of a load beside it: one of its own level that calls services keeps its
+	 * slice of 4 ms, and the consumer would wake that seldom. */
+	if (paced) {
+		struct sched_param above = {.sched_priority = 1};
+		if (sched_setscheduler(0, SCHED_FIFO, &above) == -1)
+			fail("sched_setscheduler");
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (;;) {
 		uint32_t tail = __atomic_load_n(word(TX_TAIL_AT), __ATOMIC_ACQUIRE);

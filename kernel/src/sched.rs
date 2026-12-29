@@ -500,6 +500,26 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
     }
 }
 
+/// `wake` by the reply to `t`'s own call: a round-robin thread goes to the
+/// head of its level with the rest of its quantum
+/// (Scheduler::wake_replied). A thread of another CPU wakes as by any other
+/// command, at the tail with a new quantum: a thread of its level may run
+/// there meanwhile, and the end of the caller's quantum would then pass at the
+/// head of the queue and cost it a second round (stafeto#1746).
+///
+/// # Safety
+/// As for `Scheduler::wake`.
+#[inline(always)]
+pub unsafe fn wake_replied(k: &mut Locked<'_>, t: NonNull<Thread>) {
+    crate::stamps::ready(t, abi::WAKE_REPLY);
+    if is_local(t) {
+        // SAFETY: the caller's promise.
+        unsafe { k.s.wake_replied(t, timer::now()) };
+    } else {
+        crate::cmd::post(t, crate::cmd::WAKE);
+    }
+}
+
 /// `wake_units` of the sections of 32 units: the stage Replies and the
 /// continuation of a process.
 pub const CROWD_UNITS: [usize; 3] = [1, 2, 11];

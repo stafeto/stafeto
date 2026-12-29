@@ -635,7 +635,8 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
         run.send("printf 'name.test 10.0.2.2\\n' > /tmp/dnsd.conf")?;
         run.expect("# ", DIALOG_STEP)?;
         run.send("dnsd -c /tmp/dnsd.conf -i 127.0.0.1 -p 53 & D=$!")?;
-        run.expect("# ", DIALOG_STEP)?;
+        // Its line comes when it runs; it would cut the marker of a later command.
+        run.expect("dnsd: accepting UDP packets", DIALOG_STEP)?;
         run.send("printf 'nameserver 127.0.0.1\\n' > /etc/resolv.conf")?;
         run.expect("# ", DIALOG_STEP)?;
         let found = capture(&mut run, "nslookup name.test", "ns", DIALOG_STEP)?;

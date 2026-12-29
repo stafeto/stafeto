@@ -27,13 +27,14 @@ fn ladder_lines(lines: &[String]) -> Vec<String> {
 }
 
 fn run_to(
+    name: &str,
     disk: &Path,
     vars: Option<&Path>,
     marker: &str,
     limit: u64,
 ) -> Result<Vec<String>, String> {
     let fw = firmware()?;
-    let cmd = command(&EFI, &fw, disk, true, "ladder")?;
+    let cmd = command(&EFI, &fw, disk, true, name)?;
     if let Some(kept) = vars {
         std::fs::copy(kept, vars_path()).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
@@ -41,13 +42,17 @@ fn run_to(
     Ok(ladder_lines(&outcome.lines))
 }
 
-/// The variables of the run named `ladder` (`efi::command`).
+/// The disk and the variables of the probe (`efi::command`).
+const NAME: &str = "ladder";
+
+/// The variables of the run `NAME`.
 fn vars_path() -> PathBuf {
     crate::target_dir().join("efi-vars-ladder.fd")
 }
 
-/// The disk with the loader of `features` and an init that resets the machine.
-fn disk(features: &[&str]) -> Result<PathBuf, String> {
+/// The disk with the loader of `features` and an init that resets the machine, a file of its own for
+/// each `name`: the probe and its break run side by side.
+fn disk(name: &str, features: &[&str]) -> Result<PathBuf, String> {
     let kernel = probe_kernel(&END_RESET_PROGRAMS)?;
     let boot_image = crate::build_boot_image(
         "boot-efi-ladder.img",
@@ -59,7 +64,7 @@ fn disk(features: &[&str]) -> Result<PathBuf, String> {
         ..kernel
     };
     let loader = build_loader(features)?;
-    let disk = crate::target_dir().join("efi-disk-ladder.raw");
+    let disk = crate::target_dir().join(format!("efi-disk-{name}.raw"));
     make_disk(&loader, &a, &disk)?;
     Ok(disk)
 }
@@ -96,8 +101,8 @@ fn expected() -> Vec<String> {
 }
 
 fn climb() -> Result<(), String> {
-    let disk = disk(&["short-ladder"])?;
-    let got = run_to(&disk, None, "start 10 in a row, mode", 600)?;
+    let disk = disk(NAME, &["short-ladder"])?;
+    let got = run_to(NAME, &disk, None, "start 10 in a row, mode", 600)?;
     let want = expected();
     if got != want {
         return Err(format!(
@@ -110,7 +115,7 @@ fn climb() -> Result<(), String> {
     // Another process of QEMU with the variables of the first: the count goes on.
     let kept = crate::target_dir().join("efi-vars-ladder-kept.fd");
     std::fs::copy(vars_path(), &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
-    let got = run_to(&disk, Some(&kept), "in a row, mode", 120)?;
+    let got = run_to(NAME, &disk, Some(&kept), "in a row, mode", 120)?;
     let at_once = got.iter().find(|l| l.contains("mode")).cloned();
     let goes_on = got
         .iter()
@@ -122,7 +127,7 @@ fn climb() -> Result<(), String> {
     }
     println!("efi-ladder: the count is kept between two runs of QEMU");
     std::thread::sleep(WINDOW + Duration::from_secs(5));
-    let got = run_to(&disk, Some(&kept), "in a row, mode", 120)?;
+    let got = run_to(NAME, &disk, Some(&kept), "in a row, mode", 120)?;
     if got.first().map(String::as_str) != Some("start 1 in a row, mode normal") {
         return Err(format!(
             "efi-ladder: after a break longer than the window the starts said {got:?}"
@@ -135,9 +140,9 @@ fn climb() -> Result<(), String> {
 /// A store of variables that takes no more: the write of the count is refused, and the system
 /// starts all the same, twice over.
 fn full_store() -> Result<(), String> {
-    let disk = disk(&["short-ladder", "probe-fill-store"])?;
+    let disk = disk(NAME, &["short-ladder", "probe-fill-store"])?;
     let fw = firmware()?;
-    let cmd = command(&EFI, &fw, &disk, true, "ladder")?;
+    let cmd = command(&EFI, &fw, &disk, true, NAME)?;
     let outcome = qemu::run_until(cmd, Duration::from_secs(120), Some("start 2 in a row"))?;
     let said = |text: &str| outcome.lines.iter().filter(|l| l.contains(text)).count();
     if said("the count of starts is not written") < 2
@@ -186,8 +191,8 @@ fn broken() -> Result<(), String> {
         crate::caught::host_break(&args, test, words)?;
         println!("efi-ladder break: {feature} is caught by the host test {test}");
     }
-    let disk = disk(&["short-ladder", "break-count-not-written"])?;
-    let got = run_to(&disk, None, "start 2 in a row", 90)?;
+    let disk = disk("ladder-break", &["short-ladder", "break-count-not-written"])?;
+    let got = run_to("ladder-break", &disk, None, "start 2 in a row", 90)?;
     let firsts = got.iter().filter(|l| l.starts_with("start 1 ")).count();
     if got.iter().any(|l| l.starts_with("start 2 ")) || firsts < 2 {
         return Err(format!(

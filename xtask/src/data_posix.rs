@@ -515,7 +515,7 @@ struct Lend {
     features: &'static [&'static str],
     brk: &'static str,
     passed: &'static str,
-    caught: &'static str,
+    caught: &'static [&'static str],
 }
 
 /// A SCHED_FIFO 20 program changes the volume during the walk after an unclean end, beside a busy
@@ -526,7 +526,7 @@ const WALK_LEND: Lend = Lend {
     features: &["probe-restart", "probe-slow-walk"],
     brk: "break-datafs-walk-waiter-unlent",
     passed: "posix-data: walk-lend passed",
-    caught: "took < WALK_LEND_LIMIT_MS",
+    caught: &["took < WALK_LEND_LIMIT_MS"],
 };
 
 /// An ordinary program reads a file while a SCHED_FIFO 10 thread is busy for 45 s.
@@ -536,7 +536,7 @@ const STUCK_LEND: Lend = Lend {
     features: &[],
     brk: "break-datafs-worker-unboosted",
     passed: "posix-data: stuck-lend passed",
-    caught: "no disk call and no job completed in 20 s with a job waiting",
+    caught: &["no disk call and no job completed in 20 s with a job waiting"],
 };
 
 /// An ordinary program grows a file by a long gap while a SCHED_FIFO 10 thread is busy for 45 s: each
@@ -547,7 +547,12 @@ const GROW_LEND: Lend = Lend {
     features: &[],
     brk: "break-datafs-raise-kept",
     passed: "posix-data: grow-lend passed",
-    caught: "longest_gap < GROW_LEND_GAP_MS",
+    // The worker that keeps its raise works beside the busy thread for all of the 45 s: it holds the
+    // thread back, and on a host where the steps come apart it ends the growth meanwhile.
+    caught: &[
+        "longest_gap < GROW_LEND_GAP_MS",
+        "fstat(fd, &st) == 0 && st.st_size == 0",
+    ],
 };
 
 /// `STUCK_LEND` with the disk service crashed at the first read of the reader beside the busy thread.
@@ -557,7 +562,7 @@ const CRASH_LEND: Lend = Lend {
     features: &["probe-disk-crash-stop"],
     brk: "break-datafs-disk-timer-low",
     passed: "posix-data: crash-lend passed",
-    caught: "no disk call and no job completed in 20 s with a job waiting",
+    caught: &["no disk call and no job completed in 20 s with a job waiting"],
 };
 
 pub fn walk_lend(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
@@ -620,7 +625,7 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
     let output = run_until(cmd, limit, Some(ENDS), &kernel.elf)?;
     let said = |what: &str| output.lines.iter().any(|l| l.contains(what));
     if brk {
-        if said(row.passed) || !said(row.caught) {
+        if said(row.passed) || !row.caught.iter().any(|what| said(what)) {
             return Err(format!(
                 "data-posix {}: {} is not caught: {:?}",
                 row.role,

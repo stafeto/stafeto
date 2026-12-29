@@ -308,6 +308,35 @@ fn a_link_ties_a_frame_to_its_window_and_only_the_manager_s_windows_may_be_frame
     s.link(c, Some(g)).unwrap();
 }
 
+/// A frame made again for a window that lies under others (its buffers came
+/// late) leaves the window where it is, the frame directly under it.
+#[test]
+fn a_link_keeps_the_depth_of_the_window() {
+    let mut s = Scene::new();
+    let (c, f) = pair(&mut s);
+    let o = big(&mut s, 3, 1, rect(120, 120, 50, 50), false);
+    shown(&mut s, o);
+    s.focus_on(o).unwrap();
+    s.destroy(f);
+    let g = big(&mut s, 4, 2, rect(96, 76, 208, 178), true);
+    shown(&mut s, g);
+    s.begin();
+    s.end(true);
+    s.link(c, Some(g)).unwrap();
+    let (order, n) = s.by_depth();
+    let order: Vec<usize> = order[..n].iter().map(|&i| usize::from(i)).collect();
+    assert_eq!(order, [g, c, o], "the window rose with its new frame");
+    assert_eq!(s.hit(130, 130), Some(o));
+    // The frame is drawn at its new place.
+    assert!(s.begin().is_some());
+    s.end(true);
+    // The pair rises as one from there.
+    s.raise(c).unwrap();
+    let (order, n) = s.by_depth();
+    let order: Vec<usize> = order[..n].iter().map(|&i| usize::from(i)).collect();
+    assert_eq!(order, [o, g, c]);
+}
+
 #[test]
 fn a_move_of_the_window_moves_its_frame_in_the_same_call() {
     let mut s = Scene::new();

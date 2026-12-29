@@ -2696,6 +2696,8 @@ impl Driver<'_> {
         switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
         // Every phase of the probe then holds a renewal, at a place the report knows.
         self.neighbours_at = now_ns().saturating_add(netd::renewal::AFTER_REPORT_NS);
+        // The timer may stand at a later deadline, and nothing else wakes an idle main thread.
+        self.arm(now_ns());
     }
 
     /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the

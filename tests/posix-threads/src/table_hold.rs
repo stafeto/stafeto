@@ -83,6 +83,14 @@ pub(super) fn run() -> bool {
                 return failed(1906);
             }
         }
+        // The signals of the later children took earlier ones out of their wait, and they run their
+        // handlers after this thread's slice: every one waits again before the first wake.
+        for child in &children {
+            let native = unsafe { threads::probe_native(*child) }.expect("table-hold native");
+            if !crate::capacity::receiving(&native) {
+                return failed(1908);
+            }
+        }
         for _ in &children {
             sys::notify(&release, 1).expect("table-hold release one");
         }

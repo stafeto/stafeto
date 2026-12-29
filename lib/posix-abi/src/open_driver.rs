@@ -581,7 +581,10 @@ fn fifo_open(
             // pause and the check below decides about it.
             let _ = crate::threads::sleep::pause(1_000_000);
         }
-        if crate::long::ending(&block.flags, true) {
+        // A partner that came before the signal ends the open as well: the service is asked once more,
+        // since its bytes would go with a cancelled ticket.
+        let ended = crate::long::ending(&block.flags, true);
+        if ended && !brokered {
             return Err(EINTR);
         }
         let _short = crate::long::ShortScope::enter(true)?;
@@ -641,6 +644,9 @@ fn fifo_open(
             ) {
                 Ok(attached) => {
                     full = attached.state.phase == NamedPhase::Grant;
+                    if ended && full {
+                        return Err(EINTR);
+                    }
                     continue;
                 }
                 Err(Status::Kernel(rt::abi::Error::Interrupted)) => continue,
@@ -649,6 +655,14 @@ fn fifo_open(
         }
         let response = response.state;
         match response.phase {
+            NamedPhase::Witness
+            | NamedPhase::Preparing
+            | NamedPhase::Grant
+            | NamedPhase::Waiting
+                if ended =>
+            {
+                return Err(EINTR);
+            }
             NamedPhase::Witness | NamedPhase::Preparing | NamedPhase::Grant => {
                 continue;
             }
@@ -672,6 +686,15 @@ fn fifo_open(
         let channel =
             Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
         let handled = block.handled.load(Ordering::SeqCst);
+        // A round that a signal ended left the notice of its handle here, and each one holds one of
+        // the channel's places. The query below tells what an earlier notice would.
+        for _ in 0..rt::abi::MAX_SLOTS {
+            if cfg!(feature = "break-fifo-notices-kept")
+                || crate::fast::try_receive(&channel).is_err()
+            {
+                break;
+            }
+        }
         let arm = {
             let _short = crate::long::ShortScope::enter(true)?;
             let _masked = Masked::enter();

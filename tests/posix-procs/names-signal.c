@@ -3,9 +3,8 @@
 /* A real signal in the middle of a long operation on names (spec 2, 3.3 and
  * table 2.4): a rename of a name at the end of a chain of 40
  * directories takes more than eighty steps of the service (a step for each
- * component of the two paths), and a thread that sleeps for a part of that time
- * sends SIGALRM to the thread that renames (the timers of POSIX are not in
- * the layer yet). The handler is installed without SA_RESTART. Three runs:
+ * component of the two paths), and a timer sends SIGALRM after a part of that
+ * time. The handler is installed without SA_RESTART. Three runs:
  *   a. the handler makes operations of its own (mkdir, rmdir): the rename
  *      still ends with 0, never with EINTR, and the handler ran in it;
  *   b. the handler leaves by siglongjmp out of the middle of the rename: the
@@ -116,7 +115,17 @@ static long sg_now_us(void) {
     return now.tv_sec * 1000000L + now.tv_nsec / 1000;
 }
 
-/* One rename with a sender that signals after `delay_us`. Returns the result
+static timer_t sg_timer;
+
+static int sg_alarm(long delay_us) {
+    struct itimerspec at = {{0, 0}, {delay_us / 1000000, (delay_us % 1000000) * 1000}};
+    return timer_settime(sg_timer, 0, &at, NULL);
+}
+
+/* One rename with a signal after `delay_us`: of a timer, whose signal the process service sends from
+ * above this thread, or for a queued request of a sender that waits for it. (A thread of
+ * this level would get the CPU at the end of this one's slice, since the reply to a call leaves the
+ * caller its slice, and a rename may fit in that.) Returns the result
  * of the rename, or 0 with *left set when the handler left the operation.
  * The sender is joined before the return. */
 static int sg_try(long delay_us, int *left, int from_new) {
@@ -129,7 +138,8 @@ static int sg_try(long delay_us, int *left, int from_new) {
     pthread_attr_setstacksize(&attr, 20480);
     int result = -2;
     *left = 0;
-    if (pthread_create(&thread, &attr, sg_send, &sender) != 0) return -3;
+    if (sg_queued && pthread_create(&thread, &attr, sg_send, &sender) != 0) return -3;
+    if (!sg_queued && sg_alarm(delay_us) != 0) return -3;
     if (sg_queued == 1 && files_names_pause() != 0) {
         __atomic_store_n(&sender.abort, 1, __ATOMIC_RELEASE);
         pthread_join(thread, NULL);
@@ -155,7 +165,8 @@ static int sg_try(long delay_us, int *left, int from_new) {
     }
     if (sg_queued == 2 && __atomic_load_n(&sg_entered, __ATOMIC_ACQUIRE) < 2)
         __atomic_store_n(&sender.abort, 1, __ATOMIC_RELEASE);
-    pthread_join(thread, NULL);
+    if (sg_queued) pthread_join(thread, NULL);
+    else if (sg_alarm(0) != 0) return -6;
     if (sg_queued == 2) files_names_step_pause(0);
     pthread_attr_destroy(&attr);
     if (__atomic_load_n(&sg_pause_bad, __ATOMIC_ACQUIRE)) return -5;
@@ -197,6 +208,8 @@ static int names_signals(void) {
     action.sa_handler = sg_handler;
     sigemptyset(&action.sa_mask);
     SG_CHECK(sigaction(SIGALRM, &action, NULL) == 0);
+    struct sigevent event = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGALRM};
+    SG_CHECK(timer_create(CLOCK_MONOTONIC, &event, &sg_timer) == 0);
     SG_CHECK(sg_build() == 0);
     /* How long a rename takes alone: the calls to lstat are left out. */
     long spent = 0;
@@ -313,6 +326,7 @@ static int names_signals(void) {
     sg_leaves = 0;
     for (int i = 0; i < 20; i++) SG_CHECK(sg_plain() == 0);
     SG_CHECK(sg_remove() == 0);
+    SG_CHECK(timer_delete(sg_timer) == 0);
     printf("posix-procs: names signal ok, %d exits by siglongjmp\n", (int)sg_jumps);
     return 0;
 }
