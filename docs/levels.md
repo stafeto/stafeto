@@ -84,7 +84,7 @@ The columns:
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |
 | `desk` | 30 | 31 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
 | `gpio` | 31 | 60 | - | - | - | - | - | fixed | services/init/src/table/pi5.rs |
-| `gpio-band` | 60 | 60 | - | 50 | 1000 | 32 | 3 | fixed | services/init/src/table/pi5.rs |
+| `gpio-band` | 60 | 60 | - | 100 | 1000 | 32 | 3 | fixed | services/init/src/table/pi5.rs |
 | `ctl-loop` | 59 | 59 | - | 100 | 1000 | 30 | 3 | fixed | services/init/src/table/pi5.rs |
 | `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |

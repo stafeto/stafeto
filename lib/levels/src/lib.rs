@@ -730,13 +730,14 @@ pub const GPIO: Row = row(
     How::Fixed,
     "services/init/src/table/pi5.rs",
 );
-/// Its thread in the band, which a control loop at 59 calls: a write and two reads of the pins.
+/// Its thread in the band, which a control loop at 59 calls: a write and two reads of the pins. The budget
+/// is more than twice what two calls in a row took on a board beside programs that start and end.
 pub const GPIO_BAND: Row = row(
     "gpio-band",
     BAND_LOW + 1,
     BAND_LOW + 1,
     0,
-    budget(3, 50, T1, SERVICE_LOW),
+    budget(3, 100, T1, SERVICE_LOW),
     How::Fixed,
     "services/init/src/table/pi5.rs",
 );
