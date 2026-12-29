@@ -2,7 +2,7 @@
 
 The service `gpio` (services/gpio) gives programs the pins GPIO0 to GPIO27 of the 40-pin header. It has the three blocks of bank 0 of the RP1 and nothing else: the pins of the board itself are in banks 1 and 2, and the bridge stays with init and `rp1`. The source of the registers is "RP1 Peripherals" by Raspberry Pi Ltd, sections 2.4, 3.1, 3.3 and 6.2.
 
-What is shown so far: the library and the service on a model of the bank, on the host and in QEMU (`cargo xtask gpio-probe`). Nothing here has run on a board yet, and no time below is measured.
+What is shown so far: the library and the service on a model of the bank, on the host and in QEMU (`cargo xtask gpio-probe`), and on one board the start, the levels, the interrupt, edges of a pin the program drives itself, and the end of a holder by its exit and by `kill -9`. Not tried on a board: an edge over a wire between two pins (step 4), and the outputs at a panic, a hang or a reset by the watchdog. No figure of the board is published.
 
 ## Which pins
 
