@@ -5,8 +5,10 @@
 //! its own places a portion at a step and publishes its counts when a walk is complete; STATS
 //! adds up what the instances published and asks each of them for a new walk. A walk starts
 //! only when STATS was asked since the last start, once in `EVERY_NS` at most, so a service
-//! that nobody asks walks nothing. The counts of a reply are those of the walk that the STATS
-//! before it asked for, and a reply says that nothing is counted until every instance has
+//! that nobody asks walks nothing. STATS wakes the instances for it once in `WAKE_EVERY_NS`: a
+//! STATS that comes sooner leaves its walk to an instance that is awake, and to the first STATS
+//! after that time. So the counts of a reply are those of the last walk, which a program that asks
+//! every 1.1 s or less often finds to be the one of its last STATS. A reply says that nothing is counted until every instance has
 //! walked once. Counts and states only: no address and no port.
 
 use crate::switchlogic::tables::MAX_INSTANCES;

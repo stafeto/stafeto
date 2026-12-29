@@ -548,6 +548,10 @@ impl Server {
             allowed: gaps_allowed(l.parts),
             stalled: l.stalled_sum.saturating_add(stalled),
         });
+        if l.write {
+            // The growth for a part that is not to run goes before the sync could commit it.
+            self.grow_abort(fs, usize::from(l.node));
+        }
         if l.sync && l.write {
             let _ = self.sync_node(fs, usize::from(l.node));
         }

@@ -4362,6 +4362,33 @@ mod tests {
                 }),
                 ..STOP
             },
+            // A word beside the gate on another page, and one that is no word.
+            Write {
+                only_if: Some(Gate {
+                    window: "rtc",
+                    offset: 4,
+                    bits: 2,
+                    stands: &[Stands {
+                        offset: PAGE,
+                        mask: 1,
+                        value: 0,
+                    }],
+                }),
+                ..STOP
+            },
+            Write {
+                only_if: Some(Gate {
+                    window: "rtc",
+                    offset: 4,
+                    bits: 2,
+                    stands: &[Stands {
+                        offset: 6,
+                        mask: 1,
+                        value: 0,
+                    }],
+                }),
+                ..STOP
+            },
         ] {
             let quiesce: &'static [Write] = Box::leak(Box::new([stop]));
             let r = Record {

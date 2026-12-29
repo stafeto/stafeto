@@ -779,7 +779,8 @@ const GEM_DMA: &[super::Dma] = &[
 /// Stops the controller when the instance that drives it ends, before init takes the DMA objects
 /// back (design of the driver, section 12.2, finding 2): receiving and sending off (the management
 /// port stays), then the wait until the transmitter is idle (TXSR.TXGO = 0). Both only while the
-/// PCIe link is up: a register of the RP1 behind a dead link must not be touched.
+/// PCIe link is up and the bridge leads to the RP1 (`RP1_WINDOW`): a register behind a dead link must
+/// not be touched, and another address is not this device's.
 #[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
 const GEM_STOP: [super::Write; 1] = [super::Write {
     window: "gem",
@@ -809,7 +810,7 @@ const BRIDGE_STATUS: u64 = 0x68;
 const BRIDGE_DL_ACTIVE: u32 = 1 << 5;
 
 /// The stop of the network service's controller: its interrupts off (IDR, and `ENABLE` of the
-/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only over a live link.
+/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only while its gate is open.
 #[cfg(any(test, feature = "pi5-gem-net"))]
 const GEM_NET_STOP: [super::Write; 3] = [
     live_write("gem", 0x2c, 0xffff_ffff),

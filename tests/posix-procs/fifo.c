@@ -486,8 +486,8 @@ static void storm(void) {
 }
 
 /* One open waits under many more signals than its channel has places, and then its partner comes. A
- * signal between the arming of the wait and its look at the handlers leaves a notice behind. The channel has 1024 places,
- * so 4000 signals fill it when one in four lands there. */
+ * signal between the arming of the wait and its look at the handlers leaves a notice behind. The channel
+ * has 1024 places, and about one signal in two was seen to land there: 4000 fill it with room to spare. */
 #define LONG_SIGNALS 4000
 static int long_fd, long_error, long_over;
 
