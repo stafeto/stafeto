@@ -831,6 +831,12 @@ impl Flood {
     }
 }
 
+/// The number the shell printed for the reporter. The console may break the echo of the typed line
+/// with a line of its own, so the word alone is not enough.
+fn reporter_pid(line: &str) -> Option<u32> {
+    line.split("swr-pid-").nth(1)?.trim().parse().ok()
+}
+
 /// A request for the report and the report the service says after it: whole, the one report of this ask.
 fn ask_report(run: &mut qemu::Run, reporter: u32) -> Result<Report, String> {
     let from = run.lines().len();
@@ -1053,13 +1059,10 @@ fn run_phases(
         run.send("switch-probe reporter & echo swr-pid-$!")?;
         let pid_line = run.expect_line(
             "the number of the reporter",
-            |l| l.contains("swr-pid-") && !l.contains("$!"),
+            |l| reporter_pid(l).is_some(),
             STEP_WITHIN,
         )?;
-        let reporter: u32 = pid_line
-            .split("swr-pid-")
-            .nth(1)
-            .and_then(|n| n.trim().parse().ok())
+        let reporter = reporter_pid(&pid_line)
             .ok_or_else(|| format!("no number of the reporter in {pid_line:?}"))?;
         run.expect_line(
             "the reporter ready",
@@ -1821,6 +1824,17 @@ pub fn command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_echo_is_no_number_of_the_reporter() {
+        assert_eq!(reporter_pid("swr-pid-17\r"), Some(17));
+        for line in [
+            "switch-probe reporter & echo swr-pid-$!",
+            "switch-probe reporter & echo swr-pid-rc: stamp accounts 1.72",
+        ] {
+            assert_eq!(reporter_pid(line), None);
+        }
+    }
 
     /// The lines of one report as the service says them (the text of `netd::response`), the
     /// steps with none.

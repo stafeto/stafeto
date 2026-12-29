@@ -3483,7 +3483,12 @@ impl Layerd {
                     None
                 };
                 let room = self.core.copies.room();
-                match copy::wait_place(&mut self.waiters, room, label, r.level(), waiter) {
+                let wait = copy::wait_place(&mut self.waiters, room, label, r.level(), waiter);
+                // A waiter that was told and finds the place taken has answered: it is told again.
+                if matches!(wait, copy::PlaceWait::Held) {
+                    self.note_resend(label);
+                }
+                match wait {
                     copy::PlaceWait::Over(_) => Answer::Status(Status::Ok),
                     copy::PlaceWait::Held => match n::write_copying(event.ticket(), r.reply()) {
                         Ok(()) => Answer::Reply(rt::handle::Outgoing::new()),
@@ -3804,7 +3809,7 @@ impl Layerd {
         }
     }
 
-    /// A request of the session `owner` that is no WAIT: the resend of a waiter that was told that a
+    /// A request of the session `owner` that is no WAIT, or a WAIT that is held again: the answer of a waiter that was told that a
     /// place is free. The time since it was told is the gap the probe reads (the worst of them is in
     /// the STARTING line).
     fn note_resend(&mut self, owner: u64) {
