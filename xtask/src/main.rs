@@ -2981,7 +2981,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 249] = [
+    const ALL: [Variant; 250] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
