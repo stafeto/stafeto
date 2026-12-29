@@ -1054,6 +1054,11 @@ const POSIX_FIFO_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["fifo-probe"];
     programs
 };
+const POSIX_FIFO_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FIFO_PROGRAMS;
+    programs[5].3 = &["break-fifo-notices-kept"];
+    programs
+};
 const POSIX_FIFO_STEPS_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_FIFO_PROGRAMS;
     // `fifo-steps` makes the probe wait idle for three seconds after its last check.
@@ -3858,7 +3863,7 @@ commands:
   posix-resources verify account files, limits, groups and descriptor exec
   posix-math   verify scalar math, binary128 and thread floating-point state
   posix-park verify that waits survive a park for the stop of a fork
-  posix-fifo verify named FIFO creation, rendezvous, independent opens and inheritance
+  posix-fifo [break] verify named FIFO creation, rendezvous, independent opens and inheritance; with `break` an open that keeps its old notices must fail
   posix-fifo-steps measure named FIFO service dispatches under icount
   posix-sync verify RAM synchronization, descriptor types and cancellation
   posix-spawn-churn verify 1100 consecutive spawn/reap operations in a small image
@@ -4801,6 +4806,7 @@ fn main() {
         Some("posix-data-steps") => posix_files_run_profile(true, true),
         Some("posix-math") => posix_math_probe(),
         Some("posix-park") => posix_park_probe(),
+        Some("posix-fifo") if args.get(1).is_some_and(|a| a == "break") => posix_fifo_break(),
         Some("posix-fifo") => posix_fifo_probe(),
         Some("posix-fifo-steps") => posix_fifo_run(true),
         Some("posix-spawn-churn") => posix_spawn_churn_probe(&qemu::VIRT),
@@ -10688,6 +10694,31 @@ fn posix_fifo_probe() -> Result<(), String> {
     posix_fifo_run(false)
 }
 
+/// The wait of an open that never takes the notices of its earlier rounds uses up the places of its
+/// thread's channel under signals: the open fails.
+fn posix_fifo_break() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    let kernel = probe_kernel(&POSIX_FIFO_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-fifo-break.img",
+        &POSIX_FIFO_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(60),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    let said = "posix-fifo: an open under 4000 signals gave errno 11";
+    qemu::expect_marker(&outcome, said)?;
+    println!("posix-fifo break: break-fifo-notices-kept is caught: {said}");
+    Ok(())
+}
+
 fn posix_fifo_run(steps: bool) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
@@ -10731,7 +10762,9 @@ fn posix_fifo_run(steps: bool) -> Result<(), String> {
         "posix-fifo: independent opens, atomic data, EOF and SIGPIPE ok",
         "posix-fifo: poll and select readiness ok",
         "posix-fifo: blocking rendezvous and cancellation ok",
+        "posix-fifo: twelve opens with no partner end by signals and cancellation ok",
         "posix-fifo: 80 opens under signals ok",
+        "posix-fifo: an open under 4000 signals ok",
         "posix-fifo: unlink generation and fork exec custody ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
@@ -16360,6 +16393,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-park", posix_park_probe),
         job("posix-fifo", posix_fifo_probe),
         job("posix-fifo steps", || posix_fifo_run(true)),
+        job("posix-fifo break", posix_fifo_break),
         job("posix-lifetimes", || posix_lifetimes_probe(&qemu::VIRT)),
         job("posix-lock-ring", || posix_lock_ring_probe(&qemu::VIRT)),
         job("posix-lock-core", || {
@@ -21777,6 +21811,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "compositor/break-compositor-map-on-step",
     "compositor/break-compositor-unmap-early",
     "compositor/break-compositor-status",
+    "compositor/break-link-raises",
     "comp-probe/quick",
     "focus-probe/quick",
     "virtio-input/steps",

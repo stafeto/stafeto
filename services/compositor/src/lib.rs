@@ -2864,8 +2864,8 @@ impl Scene {
 
     /// LINK: the window `follower` of the manager follows window `leader` (None:
     /// `leader` has no follower any more). Moving, raising, hiding and showing the
-    /// leader do the same for the follower in one step; the two are raised
-    /// together now. Invalid when the follower is no window of the manager's
+    /// leader do the same for the follower in one step. The follower goes
+    /// directly under its leader, which keeps its depth. Invalid when the follower is no window of the manager's
     /// session, the leader is one, either is in a link already, or they are one.
     pub fn link(&mut self, leader: usize, follower: Option<usize>) -> Result<(), Refusal> {
         self.window(leader).ok_or(Refusal::Invalid)?;
@@ -2898,14 +2898,42 @@ impl Scene {
         // The frame shows when its window does.
         let visible = self.window(leader).is_some_and(|w| w.visible);
         self.set_visible_one(f, visible);
-        // The pair lies together at the top, the follower directly under.
         if self.focus == Some(f) {
             self.focus = None;
             if let Some(top) = self.focus_top(None) {
                 self.set_focus(top);
             }
         }
-        self.raise(leader)
+        self.lie_under(f, leader);
+        Ok(())
+    }
+
+    /// Window `f` goes directly under window `leader`: it takes that window's
+    /// number, and the windows from there up go one higher.
+    fn lie_under(&mut self, f: usize, leader: usize) {
+        if cfg!(feature = "break-link-raises") {
+            let _ = self.raise(leader);
+            return;
+        }
+        let Some(at) = self.window(leader).map(|w| w.seq) else {
+            return;
+        };
+        for (k, w) in self.windows.iter_mut().enumerate() {
+            if let Some(w) = w
+                && k != f
+                && w.seq >= at
+            {
+                w.seq = w.seq.wrapping_add(1);
+            }
+        }
+        self.seq = self.seq.wrapping_add(1);
+        if let Some(Some(w)) = self.windows.get_mut(f) {
+            w.seq = at;
+            if Scene::shown(w) {
+                let r = w.rect;
+                self.add_damage(r);
+            }
+        }
     }
 
     // ------------------------------------------------------------ the frame

@@ -25,6 +25,10 @@ break-budget-unbound = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): a MAP_MODE_ZERO grant of a memfd starts at the
 # page that holds the end of the file, so a write seal does not keep the bytes of that page.
 break-memfd-zero-floor = []
+# The wait for a queue's notice takes the registration of the slot, whatever its number.
+break-mq-notify-slot = []
+# An open of a FIFO that waits sees only a partner that is still open.
+break-fifo-partner-gone = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): a write to an eventfd leaves its write sequence
 # as it was, so an edge-triggered watch is not told of a write that finds the counter not 0.
 break-eventfd-no-sequence = []

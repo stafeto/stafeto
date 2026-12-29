@@ -297,6 +297,7 @@ static void responder(int rd, int wr, int s53, int s5353)
 			} else {
 				scenario = c;
 				count = 0;
+				write(wr, &c, 1);
 				/* The refusal check runs before the first TCP scenario. */
 				if (listener < 0 && c == S_COUNT) {
 					struct sockaddr_in a = at(LOOPBACK, 53);
@@ -495,6 +496,9 @@ static void scenario(int s)
 {
 	char c = (char)s;
 	REQUIRE(write(to_child, &c, 1) == 1);
+	/* The child looks at the pipe before the socket in one poll: a question sent before it took
+	 * the scenario could get the answer of the one before. */
+	REQUIRE(read(from_child, &c, 1) == 1 && c == (char)s);
 }
 
 static int queries(void)

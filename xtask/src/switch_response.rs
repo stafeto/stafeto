@@ -80,7 +80,7 @@ const PHASE_SECS: u64 = 20;
 const PACE_US: u32 = 100;
 /// The least periods of the switch a phase of 20 s holds, and the least steps a phase must show for
 /// its numbers to say anything. The consumer of the mode `one`, calibrated to 4 entries, wakes
-/// about 6 600 times in a phase of load (the one of M1 with 32 entries woke 36 000 times).
+/// about 17 000 times in a phase of load (the one of M1 with 32 entries woke 36 000 times).
 const MIN_PERIODS: u64 = 5_000;
 const MIN_STEPS: u64 = 5_000;
 /// Consumers that keep the switch busy.

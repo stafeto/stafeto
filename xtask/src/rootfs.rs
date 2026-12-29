@@ -2588,6 +2588,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-park.img",
     "boot-posix-fifo.img",
     "boot-posix-fifo-steps.img",
+    "boot-posix-fifo-break.img",
     "boot-posix-resources.img",
     "boot-posix-map.img",
     "boot-posix-map-big.img",
@@ -3492,6 +3493,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-park.img"
         | "boot-posix-fifo.img"
         | "boot-posix-fifo-steps.img"
+        | "boot-posix-fifo-break.img"
         | "boot-posix-resources.img"
         | "boot-posix-map.img"
         | "boot-posix-map-big.img"
@@ -4970,6 +4972,7 @@ mod tests {
                 "boot-posix-park.img" => &crate::POSIX_PARK_PROGRAMS,
                 "boot-posix-fifo.img" => &crate::POSIX_FIFO_PROGRAMS,
                 "boot-posix-fifo-steps.img" => &crate::POSIX_FIFO_STEPS_PROGRAMS,
+                "boot-posix-fifo-break.img" => &crate::POSIX_FIFO_BREAK_PROGRAMS,
                 "boot-posix-lifetimes.img" => &crate::POSIX_LIFETIMES_PROGRAMS,
                 "boot-posix-lock-rules.img" => &crate::POSIX_LOCK_LIFECYCLE_PROGRAMS,
                 "boot-posix-lock-core.img" => &crate::POSIX_LOCK_CORE_PROGRAMS,

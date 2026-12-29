@@ -383,6 +383,40 @@ static void crowd(void) {
     puts("posix-fifo: twelve blocked opens of one end ok");
 }
 
+/* The same number of opens with no partner: a handler without SA_RESTART ends some of them with
+ * EINTR and a cancellation the others, those that found no place among the waiters as well. */
+static int alone_error[CROWD];
+static void alone_handler(int signal) { (void)signal; }
+
+static void *alone_opener(void *index) {
+    int i = (int)(intptr_t)index;
+    int fd = open("/tmp/fifo-e", O_WRONLY);
+    alone_error[i] = fd < 0 ? errno : -1;
+    return NULL;
+}
+
+static void crowd_alone(void) {
+    struct sigaction action = {0};
+    action.sa_handler = alone_handler;
+    sigemptyset(&action.sa_mask);
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    CHECK(mkfifo("/tmp/fifo-e", 0600) == 0);
+    pthread_t threads[CROWD];
+    for (int i = 0; i < CROWD; i++)
+        CHECK(pthread_create(&threads[i], NULL, alone_opener, (void *)(intptr_t)i) == 0);
+    struct timespec delay = {0, 100000000};
+    nanosleep(&delay, NULL);
+    /* The last ones have no place, and they end while the others still hold all of them. */
+    for (int i = CROWD - 1; i >= 0; i--) {
+        void *result = NULL;
+        CHECK((i % 2 ? pthread_kill(threads[i], SIGUSR1) : pthread_cancel(threads[i])) == 0);
+        CHECK(pthread_join(threads[i], &result) == 0);
+        CHECK(i % 2 ? alone_error[i] == EINTR : result == PTHREAD_CANCELED);
+    }
+    CHECK(unlink("/tmp/fifo-e") == 0);
+    puts("posix-fifo: twelve opens with no partner end by signals and cancellation ok");
+}
+
 #define STORM_ROUNDS 40
 static volatile sig_atomic_t storm_signals;
 static int storm_done[2];
@@ -392,9 +426,15 @@ static void storm_handler(int signal) {
     ++storm_signals;
 }
 
+static int storm_round[2];
+
 static void *storm_opener(void *index) {
     int side = (int)(intptr_t)index;
     for (int round = 0; round < STORM_ROUNDS; round++) {
+        /* A round begins once the other side ended the one before: the open of one reader answers
+         * any number of writers, and a side that ran ahead would leave the other without a partner. */
+        struct timespec delay = {0, 100000};
+        while (__atomic_load_n(&storm_round[1 - side], __ATOMIC_ACQUIRE) < round) nanosleep(&delay, NULL);
         int fd;
         do {
             fd = open("/tmp/fifo-d", side == 0 ? O_RDONLY : O_WRONLY);
@@ -404,6 +444,7 @@ static void *storm_opener(void *index) {
             break;
         }
         close(fd);
+        __atomic_store_n(&storm_round[side], round + 1, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&storm_done[side], 1, __ATOMIC_RELEASE);
     return NULL;
@@ -440,6 +481,41 @@ static void storm(void) {
     CHECK(storm_failed == 0);
     CHECK(unlink("/tmp/fifo-d") == 0);
     printf("posix-fifo: %d opens under signals ok\n", 2 * STORM_ROUNDS);
+}
+
+/* One open waits under many more signals than its channel has places, and then its partner comes. A
+ * signal between the arming of the wait and its look at the handlers leaves a notice behind. */
+#define LONG_SIGNALS 4000
+static int long_fd, long_error, long_over;
+
+static void *long_opener(void *unused) {
+    (void)unused;
+    long_fd = open("/tmp/fifo-l", O_RDONLY);
+    long_error = errno;
+    __atomic_store_n(&long_over, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void long_wait(void) {
+    CHECK(mkfifo("/tmp/fifo-l", 0600) == 0);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, long_opener, NULL) == 0);
+    struct timespec delay = {0, 20000000};
+    nanosleep(&delay, NULL);
+    delay.tv_nsec = 50000;
+    for (int i = 0; i < LONG_SIGNALS && !__atomic_load_n(&long_over, __ATOMIC_ACQUIRE); i++) {
+        sig_atomic_t before = storm_signals;
+        if (pthread_kill(thread, SIGUSR2) != 0) break;
+        for (int looks = 0; storm_signals == before && looks < 20000; looks++) nanosleep(&delay, NULL);
+    }
+    int writer = open("/tmp/fifo-l", O_WRONLY | O_NONBLOCK);
+    CHECK(pthread_join(thread, NULL) == 0);
+    if (long_fd < 0) printf("posix-fifo: an open under %d signals gave errno %d\n", LONG_SIGNALS, long_error);
+    CHECK(long_fd >= 0 && writer >= 0);
+    if (writer >= 0) close(writer);
+    if (long_fd >= 0) close(long_fd);
+    CHECK(unlink("/tmp/fifo-l") == 0);
+    printf("posix-fifo: an open under %d signals ok\n", LONG_SIGNALS);
 }
 
 static int leak_reader_fd;
@@ -585,7 +661,9 @@ int main(int argc, char **argv) {
     readiness();
     rendezvous();
     crowd();
+    crowd_alone();
     storm();
+    long_wait();
     leak_storm();
     custody();
     memory("complete");

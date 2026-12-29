@@ -1143,14 +1143,31 @@ impl Gap {
     }
 }
 
+/// The master and its `count` workers: it makes one after another, and the first may serve before
+/// the last is made.
+fn all_workers(run: &mut qemu::Run, count: usize) -> Result<(u32, Vec<u32>), String> {
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut look = 0;
+    loop {
+        // A worker just made still has the user of the master: that look is no verdict either.
+        let why = match fast_nginx::master_and_workers(run, &format!("k{count}-{look}"), false) {
+            Ok((master, workers)) if workers.len() == count => return Ok((master, workers)),
+            Ok((_, workers)) => format!("{} workers, wanted {count}", workers.len()),
+            Err(why) => why,
+        };
+        if Instant::now() > until {
+            return Err(why);
+        }
+        look += 1;
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn kill(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Result<(), String> {
     booted(run)?;
     for (conf, count) in [(CONF1, 1usize), (CONF4, 4)] {
         start(run, conf)?;
-        let (m, workers) = fast_nginx::master_and_workers(run, &format!("k{count}"), false)?;
-        if workers.len() != count {
-            return Err(format!("{} workers, wanted {count}", workers.len()));
-        }
+        let (m, workers) = all_workers(run, count)?;
         requests("before the kill", nginx, "/tiny.txt", TINY, 10)?;
         let stream = Stream::start(nginx);
         let until = Instant::now() + Duration::from_secs(60);
