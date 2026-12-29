@@ -827,7 +827,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     for (&name, task) in &contracts {
         // The image of the first is a measurement and stands in no maximum (`band`); that of the second
         // is the board's, and the page reads the images of QEMU and EC2.
-        if [levels::WAKE_LATENCY.name, levels::GPIO.name].contains(&name) {
+        if [levels::WAKE_LATENCY.name, levels::GPIO_BAND.name].contains(&name) {
             continue;
         }
         let r = worst

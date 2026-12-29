@@ -39,4 +39,4 @@ cwrelay = ["budget", "none", "0", "0", "levels.md: The CloudWatch reporter, 2% o
 wgd_data = ["budget", "none", "0", "0", "design/vpn.md: tunnel data worker"]
 wgd_shake = ["budget", "none", "0", "0", "design/vpn.md: tunnel handshake worker"]
 wake_latency = ["budget", "none", "0", "0", "levels.md: The band of the real-time programs; one wake a period, its demand is not measured"]
-gpio = ["budget", "none", "0", "0", "levels.md: the pin service of the Raspberry Pi 5, 1% of CPU 0; not measured"]
+gpio-band = ["budget", "none", "0", "0", "levels.md: the thread of the pin service in the band, on CPU 3 of the Raspberry Pi 5; not measured"]

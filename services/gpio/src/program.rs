@@ -8,13 +8,14 @@ use abi::Access;
 use abi::{Error, MESSAGE_MAX, Rights, Source};
 use core::cell::UnsafeCell;
 use core::mem::{ManuallyDrop, MaybeUninit};
-use gpio::{HOLDERS, Pins, label, place};
+use gpio::{BAND, HOLDERS, Pins, label, place};
 use gpio_bank::Bank;
+use gpio_bank::band::{Lent, Place};
 #[cfg(not(feature = "model"))]
 use gpio_bank::{Block, Bus};
 use posix_fs::{FsError, PosixFs, StartupFiles};
 use proto_gpio::{
-    INVALID, Method, NOT_ALLOWED, Setup, VERSION, WAKE, WRONG_SESSION, body_words, code,
+    FOREIGN, INVALID, Method, NOT_ALLOWED, Setup, VERSION, WAKE, WRONG_SESSION, body_words, code,
     write_events,
 };
 use proto_init::ServiceArgs;
@@ -115,6 +116,162 @@ type Device = registers::Registers;
 #[cfg(feature = "model")]
 type Device = gpio_bank::model::Model;
 
+/// The words of the model both threads reach, with GPIO17 wired to GPIO27.
+#[cfg(feature = "model")]
+static SHARED: gpio_bank::model::Shared = gpio_bank::model::Shared::new((17, 27));
+
+/// The levels as the thread of the band reaches them.
+#[cfg(not(feature = "model"))]
+fn band_device() -> registers::Registers {
+    registers::Registers
+}
+#[cfg(feature = "model")]
+fn band_device() -> &'static gpio_bank::model::Shared {
+    &SHARED
+}
+
+/// The pins the thread of the band has.
+static LENT: Place = Place::new();
+
+/// The thread in the band of the real-time programs: WRITE, READ and EXCHANGE of the one session of the
+/// band, on a channel of its own.
+struct Band {
+    lent: Option<Lent>,
+    /// The main thread's channel, with a label of its own.
+    main: Handle<Channel>,
+}
+
+impl Band {
+    fn answer(&mut self, method: Method, r: &mut Request<'_>) -> Result<Option<u32>, Status> {
+        if !r.handles.is_empty() {
+            return Err(code(INVALID));
+        }
+        let lent = match &mut self.lent {
+            Some(lent) => lent,
+            none => none.insert(LENT.take().ok_or(code(FOREIGN))?),
+        };
+        let mut device = band_device();
+        let mut write = |r: &Request<'_>, lent: &mut Lent| {
+            let [pins, levels] = body_words(r.body())?;
+            if pins & !lent.pins != 0 {
+                return Err(code(FOREIGN));
+            }
+            if !lent.write(&mut device, pins, levels) {
+                return Err(code(INVALID));
+            }
+            Ok(())
+        };
+        match method {
+            Method::Write => write(r, lent).map(|()| None),
+            Method::Exchange => {
+                write(r, lent)?;
+                Ok(Some(lent.read_after_write(&mut band_device())))
+            }
+            Method::Read => {
+                r.body().finish()?;
+                Ok(Some(lent.read(&mut band_device())))
+            }
+            _ => Err(code(WRONG_SESSION)),
+        }
+    }
+}
+
+impl Service<0> for Band {
+    const VERSION: u16 = VERSION;
+    const METHODS: &'static [u16] = &[1, 2, 3, 4, 5, 6, 7, 8];
+    type Data = ();
+
+    fn request(&mut self, _: &mut Session<(), 0>, r: &mut Request<'_>) -> Answer {
+        let Some(method) = Method::from_number(r.method()) else {
+            return Answer::Status(Status::UnknownMethod);
+        };
+        match self.answer(method, r) {
+            Ok(None) => Answer::Status(Status::Ok),
+            Ok(Some(word)) => levels(r, Ok(word)),
+            Err(status) => Answer::Status(status),
+        }
+    }
+
+    /// The session's last handle is gone, and every request of it was answered before: the outputs go
+    /// off here, above every other thread of this CPU, and the main thread takes the pins back.
+    fn closed(&mut self, label: u64) {
+        if label != BAND {
+            return;
+        }
+        if let Some(lent) = self.lent.take().or_else(|| LENT.take())
+            && !lent.end(&mut band_device())
+        {
+            sys::process_exit(NO_REST);
+        }
+        LENT.done();
+        let _ = sys::notify(&self.main, 1);
+    }
+
+    fn notification(&mut self, _: Notice) {}
+}
+
+static BAND_STACK: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
+const BAND_BUFFER: usize = abi::INIT_MSGBUF as usize + 2 * 4096;
+
+extern "C" fn band(_: u64) -> ! {
+    use core::sync::atomic::Ordering::Acquire;
+    let [main, channel] = [2, 3].map(|n| abi::Handle(HANDLES[n].load(Acquire)));
+    let mut band = Band {
+        lent: None,
+        main: ManuallyDrop::into_inner(Handle::borrowed(main)),
+    };
+    let config = Config {
+        issued: 0,
+        heartbeat: None,
+    };
+    let channel = Handle::<Channel>::borrowed(channel);
+    let _ = rt::service::run::<Band, 2, 0>(&channel, &mut band, config);
+    // The main thread's heartbeats go on, but the pins of the band have nobody: init starts anew.
+    sys::process_exit(STOPPED)
+}
+
+/// Starts the thread of the band under `budget` and gives its channel. It runs under the budget from its
+/// first instruction.
+fn start_band(
+    s: &rt::startup::Startup,
+    channel: &Handle<Channel>,
+    budget: Option<Handle<rt::handle::Budget>>,
+) -> Result<ManuallyDrop<Handle<Channel>>, Error> {
+    use core::sync::atomic::Ordering::Release;
+    let level = levels::GPIO_BAND.level;
+    let own = sys::channel_create(level)?;
+    let main = sys::handle_label(channel, Rights::NOTIFY, BAND, LEVEL)?;
+    let own = Handle::<Channel>::borrowed(own.into_raw());
+    HANDLES[2].store(main.into_raw().0, Release);
+    HANDLES[3].store(own.raw().0, Release);
+    // SAFETY: the stack is this thread's alone and the third page of message buffers is its own; both
+    // live as long as the process.
+    let thread = unsafe {
+        sys::thread_create(
+            &s.process,
+            band,
+            BAND_STACK.guard(&s.process)?,
+            0,
+            level,
+            abi::Policy::Fifo,
+            BAND_BUFFER,
+        )
+    }?;
+    match rt::budget::bind("gpio", "the thread of the band", budget, &thread)? {
+        Some(budget) => {
+            let _ = budget.into_raw();
+        }
+        None => return Err(Error::BadState),
+    }
+    sys::thread_start(&thread)?;
+    core::mem::forget(thread);
+    Ok(own)
+}
+
+/// The level of the main thread, of its timers and of its sessions: the record's `free`, below the band
+/// its base stands in. A place at the base would put each of its timers above the program at 59.
+const LEVEL: u8 = levels::GPIO.level;
+
 struct Files(UnsafeCell<MaybeUninit<PosixFs>>);
 
 // SAFETY: the table is reached from the one thread that reads the file.
@@ -208,12 +365,13 @@ struct Server {
     pins: Pins,
     device: Device,
     channel: ManuallyDrop<Handle<Channel>>,
+    /// The channel of the thread of the band.
+    band: ManuallyDrop<Handle<Channel>>,
     parent: ManuallyDrop<Handle<Channel>>,
     /// The notary session of the process service, asked of init when a process first opens pins.
     notary: Option<Handle<Channel>>,
     timer: Handle<Timer>,
     irq: Option<Handle<Interrupt>>,
-    level: u8,
     wakers: [Option<Handle<Channel>>; HOLDERS],
     tested: Tested,
     look_at: u64,
@@ -369,12 +527,12 @@ impl Server {
         } else if !r.handles.is_empty() {
             return Answer::Status(code(INVALID));
         }
-        let at = match self.pins.open(pins) {
+        let at = match self.pins.open(pins, r.label() == ROOT) {
             Ok(at) => at,
             Err(status) => return Answer::Status(status),
         };
         let rights = Rights::SEND | Rights::TRANSFER;
-        let session = sys::handle_label(&self.channel, rights, label(at), self.level);
+        let session = sys::handle_label(&self.channel, rights, label(at), LEVEL);
         match session {
             Ok(session) if r.reply().u32(Status::Ok.code()).is_ok() => {
                 Answer::Reply([session.erase()].into())
@@ -446,6 +604,7 @@ impl Server {
                 levels(r, read)
             }
             Method::Watch => self.watch(at, r),
+            Method::Band => self.lend(at, r),
             Method::Events => {
                 if let Err(status) = r.body().finish() {
                     return Answer::Status(status);
@@ -465,9 +624,42 @@ impl Server {
         }
     }
 
+    /// BAND: the session of the band for the pins of the session at `at`.
+    fn lend(&mut self, at: usize, r: &mut Request<'_>) -> Answer {
+        if let Err(status) = r.body().finish() {
+            return Answer::Status(status);
+        }
+        if let Err(status) = r.reply().u32(Status::Ok.code()) {
+            return Answer::Status(status);
+        }
+        if let Err(status) = self.pins.lend(at, &LENT) {
+            return Answer::Status(status);
+        }
+        let rights = Rights::SEND | Rights::TRANSFER;
+        // Once the handle is made its end alone, told to the thread of the band, brings the pins back.
+        match sys::handle_label(&self.band, rights, BAND, levels::GPIO_BAND.level) {
+            Ok(session) => Answer::Reply([session.erase()].into()),
+            Err(error) => {
+                self.pins.unlend(&LENT);
+                Answer::Status(Status::Kernel(error))
+            }
+        }
+    }
+
     fn close(&mut self, at: usize) {
         self.wakers[at] = None;
-        if self.pins.closed(&mut self.device, at).is_err() {
+        let closed = self.pins.closed(&mut self.device, at);
+        self.rested(closed);
+    }
+
+    /// Takes the pins of the band back, if its thread is through with them.
+    fn take_back(&mut self) {
+        let back = self.pins.take_back(&mut self.device, &LENT);
+        self.rested(back);
+    }
+
+    fn rested(&self, done: Result<(), Status>) {
+        if done.is_err() {
             rt::println!("gpio: a pin did not come to rest, the service ends");
             sys::process_exit(NO_REST);
         }
@@ -493,7 +685,7 @@ impl Service<1> for Server {
     const VERSION: u16 = VERSION;
     /// The first places are those of the sessions of pins.
     const PLACED: usize = HOLDERS;
-    const METHODS: &'static [u16] = &[1, 2, 3, 4, 5, 6, 7];
+    const METHODS: &'static [u16] = &[1, 2, 3, 4, 5, 6, 7, 8];
     type Data = ();
 
     fn place(&self, label: u64) -> Option<usize> {
@@ -504,6 +696,7 @@ impl Service<1> for Server {
         let Some(method) = Method::from_number(r.method()) else {
             return Answer::Status(Status::UnknownMethod);
         };
+        self.take_back();
         let answer = match place(r.label()) {
             Some(at) => self.pins_request(at, method, r),
             None if method == Method::Open => self.open(r),
@@ -524,6 +717,7 @@ impl Service<1> for Server {
         match n.source {
             Source::Interrupt => self.interrupt(),
             Source::Timer if n.label == TIMER_LABEL => self.tick(),
+            _ if n.label == BAND => self.take_back(),
             _ => return,
         }
         self.settle();
@@ -586,8 +780,8 @@ fn measure(device: &mut Device) {
 /// The thread that gives the root to the process service.
 static REGISTRAR: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
-static HANDLES: [core::sync::atomic::AtomicU64; 2] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+static HANDLES: [core::sync::atomic::AtomicU64; 4] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 4];
 
 extern "C" fn registrar(level: u64) -> ! {
     use core::sync::atomic::Ordering::Acquire;
@@ -601,11 +795,7 @@ extern "C" fn registrar(level: u64) -> ! {
     )
 }
 
-fn start_registrar(
-    s: &rt::startup::Startup,
-    channel: &Handle<Channel>,
-    level: u8,
-) -> Result<(), Error> {
+fn start_registrar(s: &rt::startup::Startup, channel: &Handle<Channel>) -> Result<(), Error> {
     use core::sync::atomic::Ordering::Release;
     HANDLES[0].store(s.parent.raw().0, Release);
     HANDLES[1].store(channel.raw().0, Release);
@@ -616,8 +806,8 @@ fn start_registrar(
             &s.process,
             registrar,
             REGISTRAR.guard(&s.process)?,
-            level.into(),
-            level,
+            LEVEL.into(),
+            LEVEL,
             abi::Policy::Fifo,
             REGISTRAR_BUFFER,
         )
@@ -633,11 +823,7 @@ fn main(_: u64) -> u64 {
         rt::console::set(console);
     }
     let period_ns = ServiceArgs::read(s.args()).map_or(0, |a| a.period_ns);
-    let budget = rt::budget::take(&mut s, rt::budget::SERVE);
-    if rt::budget::bind("gpio", rt::budget::SERVE, budget, &s.thread).is_err() {
-        return NOT_REGISTERED;
-    }
-    let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
+    let budget = rt::budget::take(&mut s, "band");
     let config = match read_file(&s.parent) {
         Ok(config) => config,
         Err(error) => {
@@ -675,6 +861,7 @@ fn main(_: u64) -> u64 {
     let mut device = {
         let mut model = gpio_bank::model::Model::new();
         model.wires.push((17, 27));
+        model.shared = Some(&SHARED);
         model
     };
     let irq = got.take::<Interrupt>("irq").ok();
@@ -695,14 +882,21 @@ fn main(_: u64) -> u64 {
     };
     #[cfg(feature = "measure")]
     measure(&mut device);
-    let timer = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level)
-        .and_then(|view| sys::timer_create(&view, level));
+    let timer = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, LEVEL)
+        .and_then(|view| sys::timer_create(&view, LEVEL));
     let Ok(timer) = timer else {
         return NOT_REGISTERED;
     };
-    if start_registrar(&s, &channel, level).is_err() {
+    if start_registrar(&s, &channel).is_err() {
         return NOT_REGISTERED;
     }
+    let band = match start_band(&s, &channel, budget) {
+        Ok(band) => band,
+        Err(error) => {
+            rt::println!("gpio: no thread in the band ({error:?}), the service ends");
+            return NOT_REGISTERED;
+        }
+    };
     let given = config.pins();
     rt::println!(
         "gpio: {} pins given, inputs {:#010x}, outputs {:#010x}{}",
@@ -716,11 +910,11 @@ fn main(_: u64) -> u64 {
         pins: Pins::new(bank, edges),
         device,
         channel: Handle::borrowed(channel.raw()),
+        band,
         parent: Handle::borrowed(s.parent.raw()),
         notary: None,
         timer,
         irq,
-        level,
         wakers: [const { None }; HOLDERS],
         tested: Tested::Done,
         look_at: now + LOOK_NS,
@@ -738,7 +932,7 @@ fn main(_: u64) -> u64 {
         heartbeat: Some(Heartbeat {
             to: &s.parent,
             period_ns,
-            priority: level,
+            priority: LEVEL,
         }),
     };
     let _ = rt::service::run::<Server, PLACES, 1>(&channel, &mut server, config);

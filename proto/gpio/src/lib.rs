@@ -14,11 +14,19 @@
 //! | EXCHANGE (5) | pins | as WRITE | status, `levels` (u32) after the write |
 //! | WATCH (6) | pins | `rises`, `falls` (u32 each), with or without one handle: a channel with NOTIFY and TRANSFER | status, `levels` (u32) |
 //! | EVENTS (7) | pins | the header alone | status, `count`, `flags` (u32 each: bit 0 is LOST), then `count` events of 20 bytes |
+//! | BAND (8) | pins | the header alone | status and one handle, the session of the band |
 //!
 //! A session holds the pins of its OPEN and no other: a request that names one more pin gets
 //! FOREIGN and changes nothing. A pin has one session at a time. The last handle of the session
 //! gone, its pins come to rest: the output off, the pull of the configuration. The session has no
 //! right to be duplicated, so its holder is one process at a time, and a child has none.
+//!
+//! The session of the band has the same pins, answers WRITE, READ and EXCHANGE alone, and is served
+//! by a thread in the band of the real-time programs: a program of init's in that band may call it
+//! from there (init's `band_calls`). One is given at a time. While it lives, SETUP, WRITE and EXCHANGE
+//! on the session it came from get BUSY. When its last handle goes, the pins come to rest and stay
+//! with the first session, which sets them up anew; a holder of the band's session alone keeps the
+//! pins too. A process of the process service gets NOT_ALLOWED: its threads are never in the band.
 //!
 //! WRITE changes the levels of all its pins in one write to the device. The levels of an output are
 //! given before its driver is on.
@@ -57,7 +65,7 @@ pub const INVALID: u32 = 1404;
 pub const FULL: u32 = 1405;
 /// The interrupt of the pins does not work: levels do, edges do not.
 pub const NO_EDGES: u32 = 1406;
-/// The process is neither root nor in the group of the pins.
+/// The process is neither root nor in the group of the pins, or asks for the session of the band.
 pub const NOT_ALLOWED: u32 = 1407;
 /// The session has no such method: OPEN on a session of pins, or another on the service's.
 pub const WRONG_SESSION: u32 = 1408;
@@ -92,10 +100,11 @@ pub enum Method {
     Exchange = 5,
     Watch = 6,
     Events = 7,
+    Band = 8,
 }
 
 impl Method {
-    pub const ALL: [Method; 7] = [
+    pub const ALL: [Method; 8] = [
         Method::Open,
         Method::Setup,
         Method::Write,
@@ -103,6 +112,7 @@ impl Method {
         Method::Exchange,
         Method::Watch,
         Method::Events,
+        Method::Band,
     ];
 
     pub const fn number(self) -> u16 {
@@ -260,12 +270,12 @@ mod tests {
     #[test]
     fn the_methods_and_the_codes_keep_their_numbers() {
         let numbers: Vec<_> = Method::ALL.iter().map(|m| m.number()).collect();
-        assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 8]);
         for m in Method::ALL {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(
-            (Method::from_number(0), Method::from_number(8)),
+            (Method::from_number(0), Method::from_number(9)),
             (None, None)
         );
         let codes = [

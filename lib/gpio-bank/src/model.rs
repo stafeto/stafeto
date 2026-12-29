@@ -7,6 +7,64 @@
 //! write.
 
 use super::*;
+use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+/// The levels of the bank as the thread of the band reaches them while the model belongs to the main
+/// thread of the service: words of their own, for a lock between the two levels would hang the CPU.
+/// The band's writes take effect at once, and their edges are latched when the model next looks.
+pub struct Shared {
+    out: AtomicU32,
+    oe: AtomicU32,
+    seen: AtomicU32,
+    /// The wire: what the first pin drives the second sees.
+    wire: (usize, usize),
+}
+
+impl Shared {
+    pub const fn new(wire: (usize, usize)) -> Shared {
+        Shared {
+            out: AtomicU32::new(0),
+            oe: AtomicU32::new(0),
+            seen: AtomicU32::new(0),
+            wire,
+        }
+    }
+
+    fn change(word: &AtomicU32, alias: u32, value: u32) {
+        match alias {
+            FLIP => word.fetch_xor(value, SeqCst),
+            SET => word.fetch_or(value, SeqCst),
+            CLEAR => word.fetch_and(!value, SeqCst),
+            _ => word.swap(value, SeqCst),
+        };
+    }
+}
+
+impl Bus for &Shared {
+    fn read(&mut self, block: Block, offset: u32) -> u32 {
+        let (out, oe) = (self.out.load(SeqCst), self.oe.load(SeqCst));
+        match (block, offset) {
+            (Block::Rio, OUT) => out,
+            (Block::Rio, OE) => oe,
+            (Block::Rio, SYNC_IN) => {
+                let (from, to) = self.wire;
+                let through = oe >> from & 1;
+                let seen = self.seen.load(SeqCst) & !oe & !(through << to);
+                seen | out & oe | (through & out >> from & 1) << to
+            }
+            _ => 0,
+        }
+    }
+
+    fn write(&mut self, block: Block, offset: u32, value: u32) {
+        let (alias, at) = (offset & 0x3000, offset & 0xfff);
+        match (block, at) {
+            (Block::Rio, OUT) => Shared::change(&self.out, alias, value),
+            (Block::Rio, OE) => Shared::change(&self.oe, alias, value),
+            _ => {}
+        }
+    }
+}
 
 /// A list of at most `N`; more are left out.
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +130,8 @@ pub struct Model {
     outside: [Option<bool>; PINS],
     /// Pairs of pins with a wire between them.
     pub wires: Few<(usize, usize), 4>,
+    /// The words the thread of the band reaches.
+    pub shared: Option<&'static Shared>,
     line: bool,
     pub messages: u32,
     /// The next message is lost.
@@ -110,6 +170,7 @@ impl Model {
             seen: 0,
             outside: [None; PINS],
             wires: Few::new(),
+            shared: None,
             line: false,
             messages: 0,
             lose_message: false,
@@ -162,6 +223,10 @@ impl Model {
     }
 
     fn settle(&mut self) {
+        if let Some(shared) = self.shared {
+            self.out = shared.out.load(SeqCst);
+            self.oe = shared.oe.load(SeqCst);
+        }
         for pin in 0..PINS {
             let across = self.wires.iter().find_map(|(a, b)| {
                 let other = if a == pin {
@@ -195,6 +260,9 @@ impl Model {
                 self.seen ^= bit;
             }
         }
+        if let Some(shared) = self.shared {
+            shared.seen.store(self.seen, SeqCst);
+        }
         let line = self.raw() & self.inte | self.intf != 0;
         if line && !self.line {
             if self.lose_message {
@@ -217,6 +285,9 @@ impl Model {
     pub fn arrive(&mut self) {
         for block in [Block::Io, Block::Rio, Block::Pads] {
             self.arrive_in(block);
+        }
+        if self.shared.is_some() {
+            self.settle();
         }
     }
 
@@ -249,8 +320,14 @@ impl Model {
                         self.fall &= !(1 << pin);
                     }
                 }
-                (Block::Rio, OUT) => self.out = apply(self.out),
-                (Block::Rio, OE) => self.oe = apply(self.oe),
+                (Block::Rio, OUT) => match self.shared {
+                    Some(shared) => Shared::change(&shared.out, alias, value),
+                    None => self.out = apply(self.out),
+                },
+                (Block::Rio, OE) => match self.shared {
+                    Some(shared) => Shared::change(&shared.oe, alias, value),
+                    None => self.oe = apply(self.oe),
+                },
                 (Block::Pads, VOLTAGE_SELECT) => self.voltage = apply(self.voltage),
                 (Block::Pads, _) if at <= pad(PINS - 1) => {
                     let pin = at as usize / 4 - 1;
@@ -278,6 +355,9 @@ impl Bus for Model {
     fn read(&mut self, block: Block, offset: u32) -> u32 {
         self.access();
         self.arrive_in(block);
+        if self.shared.is_some() {
+            self.settle();
+        }
         match (block, offset) {
             (Block::Io, INTR) => self.raw(),
             (Block::Io, PCIE_INTE) => self.inte,

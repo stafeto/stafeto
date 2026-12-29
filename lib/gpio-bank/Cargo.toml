@@ -24,5 +24,7 @@ break-gpio-enable-first = []
 break-gpio-pad-kept = []
 break-gpio-storm = []
 break-gpio-no-look = []
+break-gpio-band-foreign = []
+break-gpio-band-stale-out = []
 
 [dependencies]

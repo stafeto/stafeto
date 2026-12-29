@@ -77,6 +77,8 @@ fn boot(name: &'static str, programs: &'static [ImageProgram]) -> Result<qemu::R
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
+    // The service stands on CPU 3.
+    cmd.args(["-smp", "4"]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let up = run
         .expect("gpio: root registered with the process service", BOOT)

@@ -19,6 +19,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod band;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 #[cfg(test)]
@@ -378,6 +379,29 @@ impl Bank {
     pub fn read_after_write(&self, bus: &mut impl Bus) -> u32 {
         self.read(bus);
         self.read(bus)
+    }
+
+    /// What the thread of the band gets of the pins of `mask`. Until they are back
+    /// ([`Bank::returned`]) nothing here writes their levels or their enables.
+    pub fn lent(&self, mask: u32) -> band::Lent {
+        let pins = mask & self.config.pins();
+        band::Lent {
+            pins,
+            driven: self.driven & pins,
+            out: self.out & pins,
+        }
+    }
+
+    /// The pins of `mask` are back from the thread of the band, their outputs off. The levels it left
+    /// behind them go: the next output starts from the level it is given. Edges stay wanted.
+    pub fn returned(&mut self, bus: &mut impl Bus, mask: u32) -> Result<(), Refused> {
+        let mask = mask & self.config.pins();
+        self.stop_driving(bus, mask);
+        if !cfg!(feature = "break-gpio-band-stale-out") {
+            bus.write(Block::Rio, CLEAR + OUT, mask);
+            self.out &= !mask;
+        }
+        pins(mask).try_for_each(|pin| self.rest_pad(bus, pin))
     }
 
     /// The pins that drive now.

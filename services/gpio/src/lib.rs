@@ -8,9 +8,10 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-use gpio_bank::{ALL, Bank, Bus, Edges, PINS, Pull, Refused};
+use gpio_bank::{ALL, Bank, Bus, Edges, PINS, Pull, Refused, band};
 use proto_gpio::{
-    BUSY, DEVICE, Event, FOREIGN, FULL, INVALID, NO_EDGES, NOT_CONFIGURED, RING, Setup, code,
+    BUSY, DEVICE, Event, FOREIGN, FULL, INVALID, NO_EDGES, NOT_ALLOWED, NOT_CONFIGURED, RING,
+    Setup, code,
 };
 use proto_wire::Status;
 
@@ -21,6 +22,10 @@ pub const HOLDERS: usize = 8;
 /// The labels of the sessions of pins: `HOLDER` and the place above it. A label is given again only
 /// after its session is gone.
 pub const HOLDER: u64 = 1 << 32;
+
+/// The label of the session of the band on the channel of its thread, and of what that thread tells
+/// the main one.
+pub const BAND: u64 = 1 << 35;
 
 /// The label of the session at `place`.
 pub const fn label(place: usize) -> u64 {
@@ -70,6 +75,10 @@ impl Ring {
 struct Holder {
     pins: u32,
     ring: Ring,
+    /// It came through the root of the process service.
+    rooted: bool,
+    /// Its own handle is gone, and the session of the band keeps its pins.
+    left: bool,
 }
 
 /// Whether a process with these effective identifiers may open pins: root and the group of the pins.
@@ -83,6 +92,8 @@ pub struct Pins {
     holders: [Option<Holder>; HOLDERS],
     /// The interrupt of the bank works.
     edges: bool,
+    /// The session whose pins the thread of the band has.
+    band: Option<usize>,
 }
 
 fn device(refused: Refused) -> Status {
@@ -96,6 +107,7 @@ impl Pins {
             bank,
             holders: [None; HOLDERS],
             edges,
+            band: None,
         }
     }
 
@@ -108,8 +120,9 @@ impl Pins {
         &mut self.bank
     }
 
-    /// OPEN: the place of a new session that holds `pins`.
-    pub fn open(&mut self, pins: u32) -> Result<usize, Status> {
+    /// OPEN: the place of a new session that holds `pins`; `rooted` for a process of the process
+    /// service.
+    pub fn open(&mut self, pins: u32, rooted: bool) -> Result<usize, Status> {
         if pins == 0 || pins & !ALL != 0 {
             return Err(code(INVALID));
         }
@@ -127,6 +140,8 @@ impl Pins {
         self.holders[place] = Some(Holder {
             pins,
             ring: Ring::EMPTY,
+            rooted,
+            left: false,
         });
         Ok(place)
     }
@@ -144,8 +159,55 @@ impl Pins {
         Ok(holder.pins)
     }
 
+    /// The levels and the enables of the session at `place` are not the band's now.
+    fn own(&self, place: usize) -> Result<(), Status> {
+        if self.band == Some(place) {
+            return Err(code(BUSY));
+        }
+        Ok(())
+    }
+
+    /// BAND: the pins of the session at `place` for the thread of the band, through `lend`.
+    pub fn lend(&mut self, place: usize, lend: &band::Place) -> Result<(), Status> {
+        let pins = self.held(place, 0)?;
+        if self.holders[place].as_ref().is_some_and(|h| h.rooted) {
+            return Err(code(NOT_ALLOWED));
+        }
+        if self.band.is_some() || !lend.lend(self.bank.lent(pins)) {
+            return Err(code(BUSY));
+        }
+        self.band = Some(place);
+        Ok(())
+    }
+
+    /// The handle to what was lent was never made.
+    pub fn unlend(&mut self, lend: &band::Place) {
+        lend.undo();
+        self.band = None;
+    }
+
+    /// Takes the pins back once the thread of the band is through with them: before each request, and
+    /// when that thread says so. They come to rest; a session with no handle of its own ends.
+    pub fn take_back(&mut self, bus: &mut impl Bus, lend: &band::Place) -> Result<(), Status> {
+        if !lend.back() {
+            return Ok(());
+        }
+        let Some(place) = self.band.take() else {
+            return Ok(());
+        };
+        let Some(holder) = self.holders[place] else {
+            return Ok(());
+        };
+        self.bank.returned(bus, holder.pins).map_err(device)?;
+        if holder.left {
+            self.closed(bus, place)?;
+        }
+        Ok(())
+    }
+
     pub fn setup(&mut self, bus: &mut impl Bus, place: usize, setup: Setup) -> Result<(), Status> {
         self.held(place, setup.pins)?;
+        self.own(place)?;
         let config = *self.bank.config();
         let given = if setup.output {
             config.outputs
@@ -181,6 +243,7 @@ impl Pins {
         levels: u32,
     ) -> Result<(), Status> {
         self.held(place, pins)?;
+        self.own(place)?;
         // A pin that drives nothing takes no level: the next SETUP gives its own.
         if pins & !self.bank.driven() != 0 {
             return Err(code(INVALID));
@@ -263,8 +326,17 @@ impl Pins {
         }
     }
 
-    /// The last handle of the session is gone: its pins come to rest.
+    /// The last handle of the session is gone: its pins come to rest, or stay with the session of the
+    /// band until that one goes.
     pub fn closed(&mut self, bus: &mut impl Bus, place: usize) -> Result<(), Status> {
+        if self.band == Some(place) && !cfg!(feature = "break-gpio-band-freed-early") {
+            if let Some(Some(holder)) = self.holders.get_mut(place) {
+                holder.left = true;
+                let pins = holder.pins;
+                self.bank.watch(bus, pins, 0, 0);
+            }
+            return Ok(());
+        }
         let Some(holder) = self.holders.get_mut(place).and_then(Option::take) else {
             return Ok(());
         };

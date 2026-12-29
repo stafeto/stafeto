@@ -791,6 +791,7 @@ version = "0.12.0-pre.0"
 dependencies = [
  "abi",
  "gpio-bank",
+ "levels",
  "posix-fs",
  "proto-fs",
  "proto-gpio",

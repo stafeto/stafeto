@@ -216,6 +216,10 @@ const GPIO_NO_BANK: u64 = 5;
 /// starts after `rp1` said READY or ended for good, or at its deadline of 40 s when the PHY of the
 /// network does not answer, and asks it whether the RP1 may be reached.
 /// On QEMU it has no window and serves a model of the bank.
+///
+/// Its base stands in the band of the real-time programs for its one thread there, which has the budget
+/// and serves a control loop at 59. The main thread has none, so `free` holds it at 31. Both are on CPU 3:
+/// with fewer CPUs init does not start the service.
 #[cfg(feature = "pi5-gpio")]
 pub const GPIO: Record = Record {
     name: super::PIN_SERVICE,
@@ -224,8 +228,8 @@ pub const GPIO: Record = Record {
         period_ns: 2_000_000_000,
         deadline_ns: 6_000_000_000,
     }),
-    priority: levels::GPIO.level,
-    ceiling: levels::GPIO.ceiling,
+    priority: levels::GPIO_BAND.level,
+    ceiling: levels::GPIO_BAND.ceiling,
     quota: 96 * crate::PAGE,
     handle_limit: 48,
     restart: Restart::Always,
@@ -266,8 +270,10 @@ pub const GPIO: Record = Record {
         deadline_ms: 40_000,
     }],
     args: &[],
-    budgets: &[crate::table::Budget::of("serve", levels::GPIO.budget())],
-    free: levels::ORDINARY,
+    budgets: &[crate::table::Budget::of("band", levels::GPIO_BAND.budget())],
+    free: levels::GPIO.level,
+    calls_at: levels::GPIO.level,
+    cpus: 1 << levels::GPIO_BAND.budget().cpu,
     ..super::aws::CONSOLE
 };
 
