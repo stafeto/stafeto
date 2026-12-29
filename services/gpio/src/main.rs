@@ -183,7 +183,12 @@ fn read_file(parent: &Handle<Channel>) -> Result<gpio_bank::Config, FsError> {
 /// Asks `rp1` whether the RP1 may be reached and the interrupt of the pins stands.
 #[cfg(not(feature = "model"))]
 fn state(parent: &Handle<Channel>) -> Option<(bool, bool)> {
-    let rp1 = rt::service::connect(parent, "rp1").ok()?;
+    let rp1 = match rt::service::connect(parent, "rp1") {
+        Ok(rp1) => rp1,
+        // It ended for good: it could not reach the RP1 either.
+        Err(Status::Kernel(Error::PeerClosed)) => return Some((false, false)),
+        Err(_) => return None,
+    };
     let request = Header::new(proto_gpio::rp1::STATE, proto_gpio::rp1::VERSION).bytes();
     let reply = sys::send(&rp1, &request).ok()?;
     let mut buffer = [0; MESSAGE_MAX];
@@ -418,6 +423,7 @@ impl Server {
         if watched.is_ok() {
             self.wakers[at] = waker;
             self.look_at = now_ns() + LOOK_NS;
+            self.suspect = false;
         }
         levels(r, watched)
     }

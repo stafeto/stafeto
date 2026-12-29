@@ -124,7 +124,7 @@ const RAW: [(&str, usize); 9] = [
     ("lib/posix-abi/src/wfd.rs", 3),
     ("lib/posix-abi/src/wfc.rs", 2),
     // The channel of a set of pins.
-    ("lib/posix-abi/src/gpio.rs", 1),
+    ("lib/posix-abi/src/gpio.rs", 2),
 ];
 
 /// The number of raw receives in the code of a text: a call of

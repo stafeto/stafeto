@@ -250,6 +250,19 @@ pub fn exchange(number: i32, pins: u32, word: u32) -> Result<u32, i32> {
 pub fn watch(number: i32, rises: u32, falls: u32) -> Result<u32, i32> {
     let set = set(number)?;
     let channel = Handle::<Channel>::borrowed(rt::abi::Handle(set.channel.load(Ordering::Acquire)));
+    // Each earlier copy left word of its end on the channel, which has room for about a thousand. One
+    // wake stands for all that is taken off.
+    if !set.waiting.swap(true, Ordering::AcqRel) {
+        let mut told = false;
+        while let Ok(got) = sys::try_receive(&channel) {
+            // The timer's word, and that of the handle it was made with, wake nobody.
+            told |= !matches!(got, sys::Received::Notification { label: TIMED, .. });
+        }
+        if told {
+            let _ = sys::notify(&channel, p::WAKE);
+        }
+        set.waiting.store(false, Ordering::Release);
+    }
     levels(number, &words(Method::Watch, &[rises, falls])?, || {
         let rights = Rights::NOTIFY | Rights::TRANSFER;
         let level = threads::own_block().base_level.load(Ordering::Relaxed) as u8;

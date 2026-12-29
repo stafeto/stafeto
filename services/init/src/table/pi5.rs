@@ -190,7 +190,8 @@ const GPIO_NO_BANK: u64 = 5;
 
 /// The pin service (services/gpio, `cargo xtask pi5 --gpio`, stafeto#1774): the three blocks of bank 0
 /// of the RP1 and its interrupt. Init keeps the page with the state of the PCIe link for itself. It
-/// starts after `rp1` said READY, or ended for good, and asks it whether the RP1 may be reached.
+/// starts after `rp1` said READY or ended for good, or at its deadline of 40 s when the PHY of the
+/// network does not answer, and asks it whether the RP1 may be reached.
 /// On QEMU it has no window and serves a model of the bank.
 #[cfg(feature = "pi5-gpio")]
 pub const GPIO: Record = Record {

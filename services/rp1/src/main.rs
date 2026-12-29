@@ -46,7 +46,7 @@ const NOT_REGISTERED: u64 = 2;
 const NO_WINDOW: u64 = 3;
 const NOT_MAPPED: u64 = 4;
 /// The end of a run that stopped early: the record is marked broken at once, so the records that
-/// wait for READY start.
+/// wait for READY start. A run with no PHY does not end: they start at their deadline then.
 const NOT_READY: u64 = 5;
 /// The loop of the service ended with an error.
 const STOPPED: u64 = 7;

@@ -53,7 +53,7 @@ The wire from contact 11 to contact 13 is not there yet. The pins of the analyze
 
 Steps, each with what it should show. Steps 1, 2, 3 and 5 can run without the wire.
 
-1. Boot. The log has `rp1: interrupt of the pins on INTID 160`, the lines `gpio: found` with what the firmware left (voltage 0), `gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000`, and `gpio: the interrupt of the pins came in N us: edges and levels`. The line `levels alone` means that the test message did not come: leave step 4 out.
+1. Boot. The log has `rp1: interrupt of the pins on INTID 160`, the lines `gpio: found` with what the firmware left (voltage 0), `gpio: 3 pins given, inputs 0x08040000, outputs 0x00060000`, and `gpio: the interrupt of the pins came in N us: edges and levels`. When the PHY of the network does not answer, the lines of `gpio` come 40 s later. The line `levels alone` means that the test message did not come: leave step 4 out.
 2. `gpio get 17 27 18` shows 0, 0 and 1. GPIO18 rests on the weak pull-up of its pin: when it shows 0, measure contact 12 or take channel 3 off before you look for a fault in the service.
 3. `gpio set 17 1 -- gpio get 27` shows `27 1` with the wire and `27 0` without it. Channel 1 is high for the time of the command and low after it.
 4. `gpio watch 27 2 & sleep 1; gpio set 17 1 -- sleep 1; wait` shows a rise and a fall about a second apart.

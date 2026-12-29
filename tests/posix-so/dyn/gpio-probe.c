@@ -108,7 +108,14 @@ static void edges(void)
 	int set = stafeto_gpio_open(A | B);
 	CHECK(stafeto_gpio_setup(set, A, STAFETO_GPIO_OUT, 0, STAFETO_GPIO_PULL_DEFAULT) == 0);
 	CHECK(stafeto_gpio_watch(set, B, B, &levels) == 0 && (levels & B) == 0);
+	/* More watches than the channel of the set has room for words of their ends. */
+	for (int i = 0; i < 1500; i++)
+		CHECK(stafeto_gpio_watch(set, B, B, NULL) == 0);
 	CHECK(stafeto_gpio_events(set, events, &lost) == 0 && lost == 0);
+	/* They leave two wakes at most: the one that stands for them and the last end. */
+	for (int i = 0; i < 2; i++)
+		if (stafeto_gpio_wait(set, 1000000) != 0)
+			break;
 	uint64_t from = now();
 	REFUSED(stafeto_gpio_wait(set, 20000000), ETIMEDOUT);
 	CHECK(now() - from >= 20000000);
