@@ -233,6 +233,8 @@ pi5-screen = ["table-pi5"]
 pi5-gpio = ["pi5-rp1-phy"]
 # Init stops the pins behind a dead link too (`cargo xtask crate-breaks`).
 break-gpio-stop-blind = []
+# Init stops a device behind a bridge whose window leads elsewhere (`cargo xtask crate-breaks`).
+break-gate-window-blind = []
 # The modes of the double of the probe on QEMU (`cargo xtask pi5-fb`); without them the
 # mode is 1920x1080 in 16 bits with lines of 1984 pixels.
 pi5-fb-mode-32 = ["pi5-fb-probe"]

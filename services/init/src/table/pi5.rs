@@ -145,6 +145,28 @@ const BASE_TABLE: &[Record] = &[
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
+/// Where the bridge's outbound window has to lie for the addresses of this table to reach the RP1:
+/// 0x1c_0000_0000, as `rp1` checks before its first write (`rp1::arm`): the low bits of the base in
+/// the word 0x4070, the high ones in 0x4080.
+#[cfg(any(
+    test,
+    feature = "pi5-gpio",
+    feature = "pi5-gem",
+    feature = "pi5-gem-net"
+))]
+const RP1_WINDOW: [super::Stands; 2] = [
+    super::Stands {
+        offset: 0x70,
+        mask: 0xfff0,
+        value: 0,
+    },
+    super::Stands {
+        offset: 0x80,
+        mask: u32::MAX,
+        value: 0x1c,
+    },
+];
+
 /// The offset of the link's state in the page of the bridge from 0x4000, and the bit that says the
 /// PCIe link carries data.
 #[cfg(any(test, feature = "pi5-gpio"))]
@@ -178,6 +200,7 @@ const fn pins_write(window: &'static str, offset: u64, settled: u32) -> super::W
                 window: "link",
                 offset: LINK_STATUS,
                 bits: LINK_ACTIVE,
+                stands: &RP1_WINDOW,
             })
         },
         confirm: None,
@@ -768,6 +791,7 @@ const GEM_STOP: [super::Write; 1] = [super::Write {
         window: "bridge",
         offset: BRIDGE_STATUS,
         bits: BRIDGE_DL_ACTIVE,
+        stands: &RP1_WINDOW,
     }),
     confirm: Some(super::Confirm {
         window: "gem",
@@ -1168,10 +1192,22 @@ mod tests {
         assert!(RP1_SERVICE.trusted);
     }
 
+    /// The bridge's words: the link's state and the place of the outbound window (`window`, the high
+    /// word of its base).
+    fn bridge(at: u64, link: bool, window: u32) -> u32 {
+        match at {
+            0x68 => u32::from(link) << 5 | 1 << 4,
+            0x70 => 0x3ff0_0000,
+            0x80 => window,
+            _ => panic!("the gate read {at:#x}"),
+        }
+    }
+
     /// A controller behind the bridge: whether the link is up and the transmitter still busy, and
     /// what init wrote.
     struct Model {
         link: bool,
+        window: u32,
         busy: bool,
         writes: Vec<(&'static str, u64, u32)>,
     }
@@ -1186,12 +1222,16 @@ mod tests {
             !self.busy
         }
         fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
-            assert_eq!((g.window, g.offset, g.bits), ("bridge", 0x68, 1 << 5));
-            self.link
+            assert_eq!(g.window, "bridge");
+            g.open(|at| bridge(at, self.link, self.window))
         }
     }
 
     fn stop(link: bool, busy: bool) -> (bool, Model) {
+        stop_at(link, 0x1c, busy)
+    }
+
+    fn stop_at(link: bool, window: u32, busy: bool) -> (bool, Model) {
         let record = Record {
             quiesce: &GEM_NET_STOP,
             release: &GEM_CLOSE,
@@ -1199,6 +1239,7 @@ mod tests {
         };
         let mut model = Model {
             link,
+            window,
             busy,
             writes: Vec::new(),
         };
@@ -1209,6 +1250,7 @@ mod tests {
     /// The pins behind the bridge: what init wrote, with the PCIe link up or down.
     struct Pins {
         link: bool,
+        window: u32,
         writes: Vec<(&'static str, u64, u32, u32)>,
     }
 
@@ -1221,8 +1263,8 @@ mod tests {
             false
         }
         fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
-            assert_eq!((g.window, g.offset, g.bits), ("link", 0x68, 1 << 5));
-            self.link
+            assert_eq!(g.window, "link");
+            g.open(|at| bridge(at, self.link, self.window))
         }
     }
 
@@ -1232,16 +1274,20 @@ mod tests {
             release: &PINS_OFF,
             ..crate::table::aws::CONSOLE
         };
-        for link in [true, false] {
+        for (link, window) in [(true, 0x1c), (false, 0x1c), (true, 0x1f)] {
             let mut pins = Pins {
                 link,
+                window,
                 writes: Vec::new(),
             };
             assert!(crate::device::stop(&record, &mut pins));
             // The outputs go first, and the write is read back.
             let off = [("rio", 0x4, 0, 0xfff_ffff), ("io", 0x11c, 0, 0xfff_ffff)];
-            let want: &[_] = if link { &off } else { &[] };
-            assert_eq!(pins.writes, want, "with the link up: {link}");
+            let want: &[_] = if link && window == 0x1c { &off } else { &[] };
+            assert_eq!(
+                pins.writes, want,
+                "with the link up: {link}, the window at {window:#x}"
+            );
         }
     }
 
@@ -1322,6 +1368,14 @@ mod tests {
         let (held, model) = stop(true, true);
         assert!(!held);
         assert_eq!(model.writes[3..], CLOSE);
+    }
+
+    /// The window of the bridge itself is closed all the same: that write stays on this side of it.
+    #[test]
+    fn a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone() {
+        let (held, model) = stop_at(true, 0x1f, true);
+        assert_eq!(model.writes[..], CLOSE, "a write went through the window");
+        assert!(held);
     }
 
     #[test]

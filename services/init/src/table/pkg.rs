@@ -139,6 +139,7 @@ pub const BLK: Record = Record {
                 window: "ecam",
                 offset: COMMAND,
                 bits: MEMORY,
+                stands: &[],
             }),
             confirm: None,
         },
@@ -226,6 +227,7 @@ static NVME_STOP: [Write; 2] = [
             window: "bar",
             offset: NVME_CSTS,
             bits: NVME_RDY,
+            stands: &[],
         }),
         confirm: Some(Confirm {
             window: "bar",
@@ -428,6 +430,7 @@ const fn sd_reset(bit: u32) -> Write {
             window: "ecam",
             offset: COMMAND,
             bits: MEMORY,
+            stands: &[],
         }),
         confirm: Some(Confirm {
             window: "bar",

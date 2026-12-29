@@ -101,6 +101,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-gate-window-blind",
+        "table::pi5::tests::a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone",
+        "a write went through the window",
+    ),
+    (
         "init/break-gpio-stop-blind",
         "table::pi5::tests::the_end_of_the_pin_service_turns_every_output_off_while_the_link_is_up",
         "with the link up: false",
