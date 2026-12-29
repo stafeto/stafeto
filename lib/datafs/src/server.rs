@@ -2288,6 +2288,8 @@ impl Server {
                     // layer returns their sum and no later part will.
                     if self.leases[slot].sync && self.leases[slot].write {
                         let ni = usize::from(self.leases[slot].node);
+                        // Without the growth made for the part that failed.
+                        self.grow_abort(fs, ni);
                         let _ = self.sync_node(fs, ni);
                     }
                     self.lease_end(fs, slot);

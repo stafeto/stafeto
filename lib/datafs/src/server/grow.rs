@@ -35,8 +35,6 @@ pub(super) struct Grow {
     pub dirty: bool,
     /// The last step ran: the request the growth was for is next, and sees the size it has now.
     pub done: bool,
-    /// The request is a part of a call, whose answer has flags.
-    pub part: bool,
 }
 
 /// What `Server::grow_step` leaves to the caller.
@@ -56,7 +54,6 @@ struct Target {
     to: u64,
     /// The bytes of the block the request writes there first, 0 for a truncation.
     bytes: u64,
-    part: bool,
 }
 
 impl Server {
@@ -145,7 +142,6 @@ impl Server {
                 from,
                 dirty,
                 done: false,
-                part: t.part,
             });
         }
         if let Err(status) = self.grow_slice(fs, t.ni, from, t.to) {
@@ -204,8 +200,8 @@ impl Server {
     }
 
     /// The request of `job` was answered with `reply`: after an error the growth made for it is
-    /// given up, so that a request that failed leaves the old size. A part answered `LAPSED` wrote
-    /// nothing, and counts as one.
+    /// given up, so that a request that failed leaves the old size.
+    /// The end of the lease of a call gives it up by itself, before its `SYNC` (`lease_lapse`).
     pub fn grow_end<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,
@@ -216,11 +212,7 @@ impl Server {
         let Some(ni) = self.grown_for(owner, job) else {
             return;
         };
-        let lapsed = self.nodes[ni].grow.is_some_and(|g| g.part)
-            && p::reply(reply)
-                .and_then(|body| p::read_part_reply(body, false))
-                .is_ok_and(|r| r.flags & p::LAPSED != 0);
-        if reply.starts_with(&[0; 4]) && !lapsed || cfg!(feature = "break-grow-kept") {
+        if reply.starts_with(&[0; 4]) || cfg!(feature = "break-grow-kept") {
             self.nodes[ni].grow = None;
         } else {
             self.grow_abort(fs, ni);
@@ -351,7 +343,6 @@ impl Server {
             caller,
             to,
             bytes: bytes.min(BLOCK) as u64,
-            part: matches!(method, Method::WriteFrom | Method::PwriteFrom),
         })
     }
 }

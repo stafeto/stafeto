@@ -294,8 +294,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # the wrong order (#1656); tagged pin-03405082.
 # A thread timer that is taken off loses its interval in the one hold of the lock (#1786, #1666);
 # tagged pin-69e55d87.
-# An input stream with no buffer (setbuf with NULL) reads its file (#1704); tagged pin-baacd2ad.
-COMMIT = "baacd2ad1497cd845a730c4adc4d607313437724"
+# An input stream with no buffer (setbuf with NULL) reads its file, a byte pushed back is part of the
+# line fgets and getline read, and the end of a file stays (#1704); tagged pin-b2cb668d.
+COMMIT = "b2cb668ddf55bca1b739f07d1bb028a1665cd351"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
