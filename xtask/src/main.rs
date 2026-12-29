@@ -4365,8 +4365,9 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
-  ctl-loop [break | smp] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
-            a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times
+  ctl-loop [break | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
+            a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
+            hang stops the service inside a call, and init has to end it
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
   usb-breaks  the deliberate breaks of lib/usb fail its host tests
@@ -21760,6 +21761,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
     "init/break-gpio-stop-blind",
     "init/break-gate-window-blind",
+    "init/break-watch-band-thread",
+    "gpio/hang",
+    "ctl-loop/check",
+    "ctl-loop/break-loop-low",
     "gpio/measure",
     "gpio/break-gpio-foreign-pin",
     "gpio/break-gpio-band-freed-early",

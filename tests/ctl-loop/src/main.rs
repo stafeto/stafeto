@@ -32,7 +32,12 @@ rt::entry!(main);
 const OUT: u32 = 1 << 17;
 const IN: u32 = 1 << 27;
 const PERIOD_NS: u64 = 1_000_000;
-const LEVEL: u8 = levels::CTL_LOOP.level;
+/// The level of the steps and of the timer's place, which lends it to the thread it wakes.
+const LEVEL: u8 = if cfg!(feature = "break-loop-low") {
+    LOW
+} else {
+    levels::CTL_LOOP.level
+};
 /// The level of the calls to the other services and of the console.
 const LOW: u8 = levels::CTL_LOOP.budget().low;
 const STEPS: u64 = if cfg!(feature = "check") {
@@ -273,12 +278,14 @@ fn main(_: u64) -> u64 {
     let times = unsafe { &mut *TIMES.0.get() };
     for n in 1..=PHASES {
         times.iter_mut().for_each(Times::clear);
-        let before = sys::budget_info(&budget);
-        if !cfg!(feature = "break-loop-low")
-            && sys::thread_set_priority(&me, LEVEL, Policy::Fifo).is_err()
+        // What the lines before took of the budget comes back first.
+        if sys::timer_set(&timer, now_ns() + 3 * PERIOD_NS).is_err()
+            || sys::receive(&channel).is_err()
+            || sys::thread_set_priority(&me, LEVEL, Policy::Fifo).is_err()
         {
             return NO_BUDGET;
         }
+        let before = sys::budget_info(&budget);
         let ended = phase(&band, (&channel, &timer), seen, times);
         let after = sys::budget_info(&budget);
         let _ = lower();

@@ -165,6 +165,17 @@ impl Band {
             Method::Write => write(r, lent).map(|()| None),
             Method::Exchange => {
                 write(r, lent)?;
+                #[cfg(feature = "hang")]
+                {
+                    static CALLS: core::sync::atomic::AtomicU32 =
+                        core::sync::atomic::AtomicU32::new(0);
+                    if CALLS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) == 1000 {
+                        rt::println!("gpio: probe: hanging in a call");
+                        loop {
+                            core::hint::spin_loop();
+                        }
+                    }
+                }
                 Ok(Some(lent.read_after_write(&mut band_device())))
             }
             Method::Read => {

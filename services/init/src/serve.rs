@@ -2820,7 +2820,17 @@ impl Init {
                 cpu
             }
         };
-        let ran = sys::thread_ran(thread).ok().map(time::ticks_to_ns);
+        // Every thread of a record in the band stands on the one CPU of its budget: what another of
+        // them took of it, the service had, so one that hangs there is no reason to wait longer.
+        let whole =
+            table::in_band(&table::table()[place]) && !cfg!(feature = "break-watch-band-thread");
+        let ran = if whole {
+            sys::process_time(&instance.process)
+        } else {
+            sys::thread_ran(thread)
+        }
+        .ok()
+        .map(time::ticks_to_ns);
         let here = sys::cpu_info(cpu).ok()?;
         let init = if here.current == cpu {
             time::ticks_to_ns(sys::thread_ran(&self.thread).ok()?)

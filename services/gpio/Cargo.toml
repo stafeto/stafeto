@@ -24,6 +24,9 @@ break-gpio-band-freed-early = []
 # The service times the registers of the bank before it serves (`cargo xtask pi5 --gpio-measure`).
 measure = []
 
+# The thread of the band stops for good inside its call number 1000 (`cargo xtask ctl-loop hang`).
+hang = []
+
 [lib]
 bench = false
 

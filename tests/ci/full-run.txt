@@ -81,6 +81,8 @@ tail step: gpio-probe measure
 tail step: ctl-loop
 tail step: ctl-loop break
 tail step: ctl-loop smp
+tail step: ctl-loop hang
+tail step: ctl-loop hang-break
 tail step: pi5-fb
 tail step: pi5-fb break
 tail step: screen-probe

@@ -312,6 +312,9 @@ pub const CTL_LOOP: Record = Record {
     free: levels::CTL_LOOP.budget().low,
     calls_at: levels::CTL_LOOP.budget().low,
     band_calls: Some(super::PIN_SERVICE),
+    // The end of the pin service under it is that service's failure.
+    restart: Restart::Always,
+    follows_exit: Some(4),
     budgets: &[on_band_cpu(levels::CTL_LOOP.budget())],
     ..super::pc_probe::PROBE
 };

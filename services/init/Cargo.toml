@@ -237,6 +237,8 @@ pi5-ctl = ["pi5-gpio"]
 pi5-ctl-one = ["pi5-ctl", "pi5-qemu"]
 # Init stops the pins behind a dead link too (`cargo xtask crate-breaks`).
 break-gpio-stop-blind = []
+# A thread of a service in the band that hangs is taken for a busy machine (`cargo xtask ctl-loop hang-break`).
+break-watch-band-thread = []
 # Init stops a device behind a bridge whose window leads elsewhere (`cargo xtask crate-breaks`).
 break-gate-window-blind = []
 # The modes of the double of the probe on QEMU (`cargo xtask pi5-fb`); without them the

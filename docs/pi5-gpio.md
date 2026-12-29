@@ -2,7 +2,7 @@
 
 The service `gpio` (services/gpio) gives programs the pins GPIO0 to GPIO27 of the 40-pin header. It has the three blocks of bank 0 of the RP1 and nothing else: the pins of the board itself are in banks 1 and 2, and the bridge stays with init and `rp1`. The source of the registers is "RP1 Peripherals" by Raspberry Pi Ltd, sections 2.4, 3.1, 3.3 and 6.2.
 
-What is shown so far: the library and the service on a model of the bank, on the host and in QEMU (`cargo xtask gpio-probe`), and on one board the start, the levels, the interrupt, edges of a pin the program drives itself, and the end of a holder by its exit and by `kill -9`. Not tried on a board: an edge over a wire between two pins (step 4), and the outputs at a panic, a hang or a reset by the watchdog. No figure of the board is published.
+What is shown so far: the library and the service on a model of the bank, on the host and in QEMU (`cargo xtask gpio-probe`), and on one board the start, the levels, the interrupt, edges of a pin the program drives itself, and the end of a holder by its exit and by `kill -9`. Not tried on a board: an edge over a wire between two pins (step 4), and the outputs at a panic, a hang or a reset by the watchdog. No figure of the board is published. The control loop of 1 ms has run in QEMU alone.
 
 ## Which pins
 
@@ -30,9 +30,21 @@ gpio watch 27                  a line for each edge
 
 An event says which pins rose and fell in one look of the service, the levels after it, and the time of the look. The last level is always told, and so is each change of the level that a look can see. A pulse shorter than one look may go unseen. The service looks once a millisecond at most, and a pin with edges in eight looks in a row is looked at every 10 ms until it is quiet.
 
+## A control loop
+
+The service has a second thread in the band of the real-time programs (docs/levels.md), at level 60 on CPU 3 with 50 us of each millisecond. A program of init's table with a record in the band, at 59 on the same CPU, asks for it with BAND on its session of pins and gets a second session, which answers WRITE, READ and EXCHANGE. A call of it from the band waits for no service. One program has it at a time, and a process of the process service never gets it: its threads end at level 31.
+
+While the session of the band lives, the first one still reads and waits for edges, and its changes are refused. When the session of the band goes, its outputs go off, and the first session has to set the pins up again.
+
+`cargo xtask pi5 --ctl-loop` writes the shell image with such a program (tests/ctl-loop) to `target/pi5-ctl-loop`. From the boot on it drives GPIO17 with a square wave of 500 Hz, so take nothing else to contact 11 but the wires of the bench; the commands above get `Device or resource busy` for GPIO17 and GPIO27. Each minute it prints the steps that ended a period late, the reads that differ from what was written, how often its budget ran out, and the times from the moment a step was due to its wake-up and to the end of its call. With the wire from contact 11 to contact 13 it checks GPIO27 as well.
+
+`cargo xtask ctl-loop` shows on one CPU of QEMU, which counts instructions, that no step is late beside a thread above the services that takes 3 ms of each 10 ms. It says nothing of the time on the board.
+
+The service needs CPU 3: a board where it does not start has no pins. The main thread of the service has no budget, so members of the group `gpio` who call it without a pause can take CPU 3 from the ordinary programs there. The loop stands above that.
+
 ## What a circuit must not rely on
 
-A holder that ends, and a service that ends, leave the outputs off. In these cases an output may keep its last level: a service that hangs (init ends it after 6 s), a PCIe link that is down, a panic of the kernel, a hang of init, and the time until the watchdog resets the board. A circuit that switches power needs a resistor of its own and a separate enable or cut-off. The resistor inside a pin is weak. GPIO2 and GPIO3 are expected to have pull-ups on the board, which `down` does not hold low.
+A holder that ends, and a service that ends, leave the outputs off. In these cases an output may keep its last level: a service that hangs (init ends it after 8 s, and after 14 s at most when other work holds its CPU), a PCIe link that is down, a panic of the kernel, a hang of init, and the time until the watchdog resets the board. A circuit that switches power needs a resistor of its own and a separate enable or cut-off. The resistor inside a pin is weak. GPIO2 and GPIO3 are expected to have pull-ups on the board, which `down` does not hold low.
 
 ## The image and the bench
 
@@ -68,4 +80,4 @@ Steps, each with what it should show. Steps 1, 2, 3 and 5 can run without the wi
 
 The service makes every write of these runs itself, so no edge falls between two steps of its own look: the time a reset of the latches takes needs a source outside, such as a PWM output. The state of the PCIe link's power saving is not printed.
 
-The service has 100 us of each 10 ms at its level and goes on at the level of the ordinary programs after them. The rows of the registers and of the calls use that up at once, so most of their samples come from the lower level, and the longest times hold what else the CPU did. `cargo xtask gpio-probe measure` runs the same on the model in QEMU, where the times say nothing of the board.
+The service answers these calls at level 31, above the ordinary programs, and the longest times hold what the services above it did. `cargo xtask gpio-probe measure` runs the same on the model in QEMU, where the times say nothing of the board.

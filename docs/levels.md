@@ -19,7 +19,7 @@ Levels 59 to 61 are for programs and services that need a bounded wake-up beside
 - That CPU is another one than the switch of the network service has (0), whose deadline is 1 ms. The image of the wake-up latency measurement is the one exception to this rule and the one before.
 - It is no POSIX program. `pthread_setschedparam` ends at the ceiling 31.
 
-Init starts such a record only when the CPU of its budget is up, and says so when it is not. The table has one thread in the band, that of the wake-up latency measurement. `cargo xtask rta` counts its budget above the switch on CPU 0 in that image. No bound for a program of the band is claimed: that needs the longest masked time and the longest holds of a lock measured on the processor in question.
+Init starts such a record only when the CPU of its budget is up, and says so when it is not. The table has three threads in the band: that of the wake-up latency measurement, that of the pin service of the Raspberry Pi 5 (`gpio-band`) and the control loop that calls it (`ctl-loop`), the last two on CPU 3. The main thread of the pin service has no budget and stands at its `free`, 31: calls without a pause from the group `gpio` can take that CPU from the programs below. Init counts the time of every thread of a service in the band when it judges a missing heartbeat, so a thread that hangs there is no reason to wait longer. `cargo xtask rta` counts the budget of the measurement above the switch on CPU 0 in its image; its model has two CPUs, and it names the two of CPU 3 with no bound. No bound for a program of the band is claimed: that needs the longest masked time and the longest holds of a lock measured on the processor in question.
 
 ## The table of today's levels
 
