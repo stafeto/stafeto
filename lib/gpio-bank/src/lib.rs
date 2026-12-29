@@ -224,6 +224,16 @@ pub fn found_pin(bus: &mut impl Bus, pin: usize) -> [u32; 2] {
     ]
 }
 
+/// A write that changes nothing (no bit of the alias that sets), and a read of the same block: what
+/// the measuring build times.
+pub fn idle_write(bus: &mut impl Bus) {
+    bus.write(Block::Rio, SET + OUT, 0);
+}
+
+pub fn idle_read(bus: &mut impl Bus) -> u32 {
+    bus.read(Block::Rio, SYNC_IN)
+}
+
 impl Bank {
     /// Brings the configured pins to rest. Nothing drives while a pin changes its function.
     pub fn start(bus: &mut impl Bus, config: Config) -> Result<Bank, Refused> {

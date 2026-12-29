@@ -643,7 +643,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 26] = [
+pub const SHARED: [(&str, &str); 27] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -667,6 +667,7 @@ pub const SHARED: [(&str, &str); 26] = [
     ("posix-net", "probes/posix-net"),
     ("ntp-watch", "probes/ntp-watch"),
     ("gpio-probe", "probes/gpio-probe"),
+    ("gpio-measure", "probes/gpio-measure"),
     ("gpio-cli", "probes/gpio-cli"),
     ("fast-echo", "probes/fast-echo"),
     ("switch-probe", "probes/switch-probe"),
@@ -695,7 +696,7 @@ fn shared_files() -> Vec<RootFile> {
     for (name, _) in SHARED[1..].iter().filter(|(n, _)| {
         !matches!(
             *n,
-            "fast-echo" | "switch-probe" | "core-so" | "gpio-cli" | "gpio-probe"
+            "fast-echo" | "switch-probe" | "core-so" | "gpio-cli" | "gpio-probe" | "gpio-measure"
         )
     }) {
         let path: &'static str = match *name {
@@ -3998,6 +3999,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         ));
         if image != crate::pi5::GPIO_IMAGE {
             files.push(file("/bin/gpio-probe", 0o755, ROOT, "gpio-probe"));
+            files.push(file("/bin/gpio-measure", 0o755, ROOT, "gpio-measure"));
         }
     }
     // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.

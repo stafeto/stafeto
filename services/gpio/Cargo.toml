@@ -19,6 +19,9 @@ break-gpio-output-kept = ["gpio-bank/break-gpio-output-kept"]
 # A session may name a pin of another (`cargo xtask crate-breaks`).
 break-gpio-foreign-pin = []
 
+# The service times the registers of the bank before it serves (`cargo xtask pi5 --gpio-measure`).
+measure = []
+
 [lib]
 bench = false
 

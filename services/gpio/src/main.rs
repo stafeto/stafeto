@@ -546,6 +546,55 @@ impl Service<1> for Server {
     }
 }
 
+/// The times of the registers, in ticks of the counter turned to nanoseconds: one read, one write
+/// alone (it is posted: the time to hand it over), and a write with the read that waits for it.
+#[cfg(feature = "measure")]
+fn measure(device: &mut Device) {
+    const SAMPLES: usize = 10_000;
+    static TIMES: Times = Times(UnsafeCell::new([0; SAMPLES]));
+    struct Times(UnsafeCell<[u32; SAMPLES]>);
+    // SAFETY: `measure` runs once, in the one thread there is then.
+    unsafe impl Sync for Times {}
+    // SAFETY: as above.
+    let times = unsafe { &mut *TIMES.0.get() };
+    let mut round = |what: &str, pause: bool, work: &mut dyn FnMut()| {
+        for time in times.iter_mut() {
+            let from = time::now();
+            work();
+            *time = time::now().wrapping_sub(from) as u32;
+            if pause {
+                let until = time::now() + time::ns_to_ticks(20_000);
+                while time::now() < until {
+                    core::hint::spin_loop();
+                }
+            }
+        }
+        times.sort_unstable();
+        let ns = |at: usize| time::ticks_to_ns(times[at].into());
+        rt::println!(
+            "gpio: measure: {what} ns: least {} p50 {} p99 {} most {}, {SAMPLES} samples",
+            ns(0),
+            ns(SAMPLES / 2),
+            ns(SAMPLES * 99 / 100),
+            ns(SAMPLES - 1)
+        );
+    };
+    let device = core::cell::RefCell::new(device);
+    let read = || {
+        core::hint::black_box(gpio_bank::idle_read(*device.borrow_mut()));
+    };
+    let write = || gpio_bank::idle_write(*device.borrow_mut());
+    round("a read after a read", false, &mut || read());
+    round("a read after 20 us of rest", true, &mut || read());
+    round("a write and its read", false, &mut || {
+        write();
+        read();
+    });
+    // The pause lets each write leave before the next one.
+    #[cfg(not(feature = "model"))]
+    round("a write alone", true, &mut || write());
+}
+
 /// The thread that gives the root to the process service.
 static REGISTRAR: rt::GuardedStack<{ 16 * 1024 }> = rt::GuardedStack::new();
 const REGISTRAR_BUFFER: usize = abi::INIT_MSGBUF as usize + 4096;
@@ -656,6 +705,8 @@ fn main(_: u64) -> u64 {
             return NO_BANK;
         }
     };
+    #[cfg(feature = "measure")]
+    measure(&mut device);
     let timer = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, level)
         .and_then(|view| sys::timer_create(&view, level));
     let Ok(timer) = timer else {

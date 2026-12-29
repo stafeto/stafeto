@@ -58,3 +58,12 @@ Steps, each with what it should show. Steps 1, 2, 3 and 5 can run without the wi
 3. `gpio set 17 1 -- gpio get 27` shows `27 1` with the wire and `27 0` without it. Channel 1 is high for the time of the command and low after it.
 4. `gpio watch 27 2 & sleep 1; gpio set 17 1 -- sleep 1; wait` shows a rise and a fall about a second apart.
 5. `gpio set 17 1 &`, then `kill -9 $!`. Channel 1 goes low.
+
+## The times
+
+`cargo xtask pi5 --gpio-measure` writes an image of its own to `target/pi5-gpio-measure`. No wire is needed.
+
+- While the service starts it prints lines `gpio: measure:` with the time of one register read, of a read after 20 us of rest, of a write with the read that waits for it, and of a write alone. A write is posted, so that last time is the one to hand it over. 10,000 samples each, on a bank whose levels do not change.
+- `gpio-measure` drives GPIO18 and watches it in the same set. It prints the time of a call that reads and of one that writes, the time from before a write to the look of the service at the edge, and the time to the program that waits. Both times to an edge hold the way of the call and of the write to the pin. At its end it sends 400 pairs of edges 0 to 2 ms apart and counts the last levels that were never told.
+
+The service has 100 us of each 10 ms at its level and goes on at the level of the ordinary programs after them, so the longest times hold what else the CPU did. `cargo xtask gpio-probe measure` runs the same on the model in QEMU, where the times say nothing of the board.

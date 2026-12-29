@@ -823,7 +823,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "gpio-probe", "gpio-cli", "so-tls", "so-tbss"]
+GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "gpio-probe", "gpio-measure", "gpio-cli", "so-tls", "so-tbss"]
 # The good programs that are commands of the system, with their sources.
 COMMANDS = {"gpio-cli": ROOT / "apps" / "gpio" / "gpio.c"}
 # Rust programs with std, built by rustc and linked against libc.so.

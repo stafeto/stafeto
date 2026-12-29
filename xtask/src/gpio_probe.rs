@@ -17,8 +17,15 @@ use std::time::Duration;
 
 pub const IMAGE: &str = "boot-pi5-gpio-probe.img";
 pub const BREAK_IMAGE: &str = "boot-pi5-gpio-break.img";
+pub const MEASURE_IMAGE: &str = "boot-pi5-gpio-measure-probe.img";
 /// The images with the pins, the board's among them.
-pub const IMAGES: [&str; 3] = [pi5::GPIO_IMAGE, IMAGE, BREAK_IMAGE];
+pub const IMAGES: [&str; 5] = [
+    pi5::GPIO_IMAGE,
+    pi5::GPIO_MEASURE_IMAGE,
+    IMAGE,
+    BREAK_IMAGE,
+    MEASURE_IMAGE,
+];
 
 /// `/etc/gpio.conf` of those images: the wires of the bench (docs/pi5-gpio.md).
 pub const CONF: &[u8] = b"# GPIO, what a program may make of it, the resistor at rest\n17 out down\n27 in down\n18 both up\n";
@@ -54,7 +61,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "break" => broken(),
-        _ => Err("gpio-probe: usage: cargo xtask gpio-probe [break]".into()),
+        [mode] if mode == "measure" => measure(),
+        _ => Err("gpio-probe: usage: cargo xtask gpio-probe [break | measure]".into()),
     }
 }
 
@@ -151,6 +159,29 @@ fn probe() -> Result<(), String> {
         }
     }
     println!("gpio-probe: levels, edges, holders and a new instance on the model of the bank");
+    Ok(())
+}
+
+pub fn measure_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| programs(&["model", "measure"]))
+}
+
+/// The measuring build runs to its end on the model; its times say nothing of the board.
+fn measure() -> Result<(), String> {
+    let mut run = boot(MEASURE_IMAGE, measure_programs())?;
+    let driven = says(
+        &mut run,
+        "gpio-measure 18 200",
+        "gpio-measure: done, 0 failures",
+    );
+    let outcome = run.stop();
+    driven?;
+    let lines = |word: &str| outcome.lines.iter().filter(|l| l.contains(word)).count();
+    if lines("gpio: measure: ") != 3 || lines(" samples") != 7 {
+        return Err("gpio-probe measure: a row of times is missing".into());
+    }
+    println!("gpio-probe measure: every row of times is there");
     Ok(())
 }
 
