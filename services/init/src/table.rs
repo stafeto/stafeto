@@ -6492,7 +6492,7 @@ mod tests {
         assert_eq!(check_band_but(&one, &[]), refused(BandRule::Switch));
         assert_eq!(
             BAND_MEASUREMENT.contains(&"pc-capture"),
-            cfg!(feature = "wake-latency")
+            cfg!(any(feature = "wake-latency", feature = "pi5-wake"))
         );
     }
 

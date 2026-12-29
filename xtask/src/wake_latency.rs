@@ -107,6 +107,18 @@ fn cell(v: Option<f64>) -> String {
     })
 }
 
+/// The phase of a record, with a mark when the thread of the band spent its budget in it: the wake-ups
+/// after that came from the level of the programs.
+fn phase(r: &Rec) -> String {
+    let name = r.kv.get("phase").map_or("-", String::as_str);
+    match r.num("spent") {
+        Some(n) if n > 0 && r.num("level").is_some_and(|l| l >= levels::BAND_LOW.into()) => {
+            format!("{name} (budget spent {n} times)")
+        }
+        _ => name.to_owned(),
+    }
+}
+
 /// The table of the records, one row for each (system, phase): the samples, the deadlines
 /// missed by whole periods, and the latency in microseconds.
 pub fn table(rows: &[(String, Rec)]) -> String {
@@ -116,7 +128,7 @@ pub fn table(rows: &[(String, Rec)]) -> String {
     for (name, r) in rows {
         out.push_str(&format!(
             "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
-            r.kv.get("phase").map_or("-", String::as_str),
+            phase(r),
             r.num("cpus").map_or("-".into(), |c| c.to_string()),
             r.total(),
             r.num("missed").map_or("-".into(), |c| c.to_string()),
@@ -311,6 +323,17 @@ mod tests {
         assert!(starved(&[]).is_err(), "a boot that never came up");
         assert!(starved(&lines(&["wake phase hostile level 3 n 1"])).is_err());
         assert!(starved(&lines(&["KERNEL PANIC: x"])).is_err());
+    }
+
+    #[test]
+    fn a_phase_whose_budget_was_spent_is_marked_in_the_table() {
+        let row = |text: &str| phase(&Rec::parse(&format!("{text}hist=\n")).unwrap());
+        assert_eq!(row("phase=high-idle\nlevel=61\nspent=0\n"), "high-idle");
+        assert_eq!(
+            row("phase=high-idle\nlevel=61\nspent=3\n"),
+            "high-idle (budget spent 3 times)"
+        );
+        assert_eq!(row("phase=idle\nlevel=30\nspent=3\n"), "idle");
     }
 
     const FIXTURE: &str = "system=stafeto\nphase=hostile\ncpus=2\nn=1000\nmissed=0\nmin_ns=3000\nmax_ns=42500\nsum_ns=9100000\nover_10ms=0\nhog_rounds=5\nchurn_rounds=3\nchurn_failed=0\nworst_ns=42500\nhist=1us<1ms,10us<10ms\n3 100\n7 800\n10 90\n42 10\n";

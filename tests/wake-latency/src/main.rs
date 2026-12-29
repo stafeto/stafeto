@@ -398,6 +398,7 @@ fn write_record(
     at: usize,
     s: &Spec,
     p: &Phase,
+    spent: u64,
     cpus: usize,
     rounds: (u64, u64),
     talked: u64,
@@ -417,6 +418,7 @@ fn write_record(
     let _ = writeln!(b, "cpus={cpus}");
     let _ = writeln!(b, "n={}", p.n);
     let _ = writeln!(b, "missed={}", p.missed);
+    let _ = writeln!(b, "spent={spent}");
     let _ = writeln!(b, "min_ns={}", if p.n == 0 { 0 } else { p.min });
     let _ = writeln!(b, "max_ns={}", p.max);
     let _ = writeln!(b, "sum_ns={}", p.sum);
@@ -583,6 +585,7 @@ fn main(_: u64) -> u64 {
             i,
             s,
             &p,
+            spent,
             cpus,
             (after.0 - before.0, after.1 - before.1),
             talked,
