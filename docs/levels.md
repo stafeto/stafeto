@@ -6,6 +6,19 @@ The table is the table of the crate `lib/levels`. The records of `services/init`
 
 This page records the levels as the code writes them. The first change of the new map (#752) is in them: the switch of the network service stands above the services (section "The first change of the map"). Where the page says "today", it means the tree it stands in.
 
+## The band of the real-time programs
+
+Levels 59 to 61 are for programs and services that need a bounded wake-up beside the work of the services. The highest thread of a service, the switch of the network service, stands at 58. Above the band are init (63), the kernel's interrupt entry and the expiry of its timers; level 62 stays free. A ceiling in the band is allowed to a record of init's tables under these rules, which `init::table::check` holds it to (`BandRule`):
+
+- It has a budget, and `free` from 1 to 31. The kernel holds a thread with no budget at `free`, so a thread of the record cannot take a CPU from the services.
+- `low` is at most 31 for a program and 32 for a service: a thread that spent its budget leaves the band.
+- `calls_at` is from 1 to 31. The kernel lends a service the level of its caller up to the service's ceiling, so a call from the band to a service below it waits for every level between the two. The program lowers itself to `calls_at` first.
+- One service may be called from the band, named in `band_calls`. Its thread stands in the band at the caller's level or above, with the same CPUs and its budget on the same CPU.
+- Its budget is on a CPU without the switch of the network service, which has a deadline of 1 ms there. The image of the wake-up latency measurement is the one exception.
+- It is no POSIX program. `pthread_setschedparam` ends at the ceiling 31.
+
+Init starts such a record only when the CPU of its budget is up, and says so when it is not. The table has one thread in the band, that of the wake-up latency measurement. `cargo xtask rta` counts its budget above the switch on CPU 0 in that image. No bound for a program of the band is claimed: that needs the longest masked time and the longest holds of a lock measured on the processor in question.
+
 ## The table of today's levels
 
 The columns:
@@ -66,6 +79,7 @@ The columns:
 | `compositor` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/comp.rs |
 | `compositor-prep` | 1 | 31 | - | - | - | - | - | raised to the client's level | services/compositor/src/prep.rs |
 | `desk` | 30 | 31 | - | - | - | - | - | fixed | services/init/src/table/desk.rs |
+| `wake-latency` | 61 | 61 | - | 100 | 1000 | 30 | 0 | fixed | services/init/src/table/aws.rs |
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
 The levels of the programs are 1 to 31 (the shell's top is 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.

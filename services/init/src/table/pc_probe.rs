@@ -33,7 +33,10 @@ pub const TABLE: &[Record] = &[
         handle_limit: 64,
         cpus: super::ALL_CPUS,
         log: false,
+        priority: super::aws::WAKE_HIGH,
         ceiling: super::aws::WAKE_HIGH,
+        free: levels::WAKE_LATENCY.budget().low,
+        budgets: super::aws::WAKE_BUDGETS,
         // It calls the console only from 30 (the records go out from there).
         calls_at: 30,
         mac_alias: None,

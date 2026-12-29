@@ -17,10 +17,9 @@
 //! keeps changes on that volume. An instance launched without that volume leaves
 //! `datadisk` out and makes a new host key at each boot.
 
-#[cfg(feature = "aws-otel")]
-use super::Budget;
 use super::{
-    At, Binding, Confirm, Dma, GENERAL_CPUS, Kind, Record, Restart, Shares, Wait, Window, Write,
+    At, Binding, Budget, Confirm, Dma, GENERAL_CPUS, Kind, Record, Restart, Shares, Wait, Window,
+    Write,
 };
 use crate::PAGE;
 use crate::resolve::Platform;
@@ -309,6 +308,7 @@ pub const CONSOLE: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -606,10 +606,9 @@ pub const PC_CAPTURE: Record = Record {
 };
 
 /// The program of the wake-up latency measurement (tests/wake-latency, `cargo xtask aws image
-/// --wake`): a client of init with the console, a thread at level 30, later 61, that sleeps to
-/// deadlines, and hogs, churn threads and a talker at level 5. It takes the place of the power button's
+/// --wake`): a client of init with the console, a thread at level 30, later 61 under a budget of
+/// 100 us of each ms, that sleeps to deadlines, and hogs, churn threads and a talker at level 5. It takes the place of the power button's
 /// service, as the capture of the profile does.
-#[cfg(feature = "wake-latency")]
 pub const WAKE_LATENCY: Record = Record {
     name: "pc-capture",
     program: "pc-capture",
@@ -619,8 +618,11 @@ pub const WAKE_LATENCY: Record = Record {
     log: false,
     // The measuring thread runs its later phases at 61, above every service but init, the
     // place of SCHED_FIFO 80 on Linux; it starts at 30, as before, and calls the console only
-    // from 30 (the records go out from there).
+    // from 30 (the records go out from there). A thread with no budget stands at 30 at most.
+    priority: WAKE_HIGH,
     ceiling: WAKE_HIGH,
+    free: levels::WAKE_LATENCY.budget().low,
+    budgets: WAKE_BUDGETS,
     calls_at: 30,
     mac_alias: None,
     ssh_key: false,
@@ -629,19 +631,21 @@ pub const WAKE_LATENCY: Record = Record {
 
 /// The top level of the wake-up latency program: the highest ceiling of a record, above the
 /// network service (58) and the console's driver (56).
-#[cfg(feature = "wake-latency")]
-pub const WAKE_HIGH: u8 = super::MAX_CEILING;
+pub const WAKE_HIGH: u8 = levels::WAKE_LATENCY.level;
+
+/// The budget of its measuring thread (`rt::budget::take`, name `wake`).
+pub const WAKE_BUDGETS: &[Budget] = &[Budget::of("wake", levels::WAKE_LATENCY.budget())];
 
 /// The program of the counters of `OBJ` under load (tests/obj-watch, `cargo xtask aws image
 /// --obj-watch`): a client of init with the console and the kernel's counters (KSTATS, `log`), on
-/// CPU 0, above the network service so that it looks at the load on time. It takes the place of
+/// CPU 0 at the level of the network service's switch, whose budget bounds its wait. It takes the place of
 /// the power button's service, as the capture of the profile does.
 #[cfg(feature = "obj-watch")]
 pub const OBJ_WATCH: Record = Record {
     name: "obj-watch",
     program: "obj-watch",
-    priority: 59,
-    ceiling: 59,
+    priority: levels::NETD_SWITCH.level,
+    ceiling: levels::NETD_SWITCH.level,
     cpus: 0b0001,
     quota: 64 * PAGE,
     args: b"",
@@ -649,28 +653,15 @@ pub const OBJ_WATCH: Record = Record {
     ..super::pc_probe::PROBE
 };
 
-/// The table of the shell on EC2 with the layer service for the images with a program in the
-/// place of the power button's service: the table with the layer service, the record of that
-/// program replacing the power service's.
-#[cfg(any(
-    feature = "pc-capture",
-    feature = "wake-latency",
-    feature = "obj-watch"
-))]
-const TABLE_PROFILE: &[Record] = &{
-    const N: usize = TABLE_LAYERED.len();
-    let mut out = [TABLE_LAYERED[0]; N];
+/// The table of the shell on EC2 with the layer service and `swap` in the place of the power
+/// button's service, for the images with such a program.
+const fn in_place_of_power(swap: Record) -> [Record; TABLE_LAYERED.len()] {
+    let mut out = [TABLE_LAYERED[0]; TABLE_LAYERED.len()];
     let mut at = 0;
     let mut swapped = 0;
-    while at < N {
+    while at < out.len() {
         out[at] = if same(TABLE_LAYERED[at].name, super::POWER_SERVICE) {
             swapped += 1;
-            #[cfg(feature = "wake-latency")]
-            let swap = WAKE_LATENCY;
-            #[cfg(all(not(feature = "wake-latency"), not(feature = "obj-watch")))]
-            let swap = PC_CAPTURE;
-            #[cfg(feature = "obj-watch")]
-            let swap = OBJ_WATCH;
             swap
         } else {
             TABLE_LAYERED[at]
@@ -679,7 +670,10 @@ const TABLE_PROFILE: &[Record] = &{
     }
     assert!(swapped == 1);
     out
-};
+}
+
+/// The table of the image of the wake-up latency (`cargo xtask rta` counts its budget too).
+pub const TABLE_WAKE: &[Record] = &in_place_of_power(WAKE_LATENCY);
 
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
 /// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
@@ -696,12 +690,15 @@ pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
 };
 
 /// The table of the images of the profile, of the wake-up latency and of the counters of `OBJ`.
-#[cfg(any(
+#[cfg(all(feature = "wake-latency", not(feature = "obj-watch")))]
+pub const TABLE: &[Record] = TABLE_WAKE;
+#[cfg(all(
     feature = "pc-capture",
-    feature = "wake-latency",
-    feature = "obj-watch"
+    not(any(feature = "wake-latency", feature = "obj-watch"))
 ))]
-pub const TABLE: &[Record] = TABLE_PROFILE;
+pub const TABLE: &[Record] = &in_place_of_power(PC_CAPTURE);
+#[cfg(feature = "obj-watch")]
+pub const TABLE: &[Record] = &in_place_of_power(OBJ_WATCH);
 
 /// The table of the debug image (`cargo xtask aws image --otel`): the table with the layer
 /// service and, after it, the exporter `traced`, which init joins to `cwrelay` by the channel

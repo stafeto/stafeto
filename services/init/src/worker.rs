@@ -839,6 +839,14 @@ fn load(
         rt::println!("init: {} device command word written", record.name);
     }
     let channel = view::<Channel>(CHANNEL);
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    if !init::table::band_starts(record, up) {
+        rt::println!(
+            "init: {} is not started: the CPU of its budget is not up",
+            record.name
+        );
+        return Err(Error::BadState);
+    }
     let cpus = cpus_of(record);
     let params = SpawnParams {
         channel: &channel,

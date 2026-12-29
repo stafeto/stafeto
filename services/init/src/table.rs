@@ -822,6 +822,10 @@ pub struct Record {
     /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
     /// calls a service.
     pub calls_at: u8,
+    /// The one service the threads of a record in the band of the real-time programs call from their
+    /// levels there; its other services they call at `calls_at`, 31 at most. `None` for a record
+    /// that makes no call from the band.
+    pub band_calls: Option<&'static str>,
     /// The alias of the device tree that names the Ethernet controller of the record, `ethernet0`
     /// for one: init appends the 6 bytes of its address (`ethernet::address`) to the arguments
     /// of each instance, after `args`, zeros when the tree gives none. `None` for a record that
@@ -936,6 +940,7 @@ impl Record {
         safe: crate::table::Safety::No,
         follows_exit: None,
         calls_at: 0,
+        band_calls: None,
         mac_alias: None,
         ssh_key: false,
     };
@@ -1139,10 +1144,52 @@ pub enum TableError<'a> {
     Free {
         record: &'static str,
     },
+    /// A record with a ceiling in the band of the real-time programs breaks one of its rules.
+    Band {
+        record: &'static str,
+        rule: BandRule,
+    },
     /// The record named POWER_SERVICE is a client or a POSIX process.
     Power {
         record: &'static str,
     },
+}
+
+/// The rules of a record whose ceiling is in the band (levels 59 to 61).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandRule {
+    /// It is no POSIX program: their ceiling is `levels::POSIX_CEILING`.
+    Posix,
+    /// It has a budget: a thread that runs there without one takes the CPU from the services.
+    Budget,
+    /// `free` is 1 to 31: a thread with no budget stays among the programs.
+    Free,
+    /// `low` is 31 at most for a client and 32 for a service.
+    Low,
+    /// `calls_at` is 1 to 31: a call from the band waits for every level between the service and
+    /// the band, since the kernel lends a service a level up to its ceiling alone.
+    CallsAt,
+    /// `band_calls` names a service the record connects to, whose ceiling is not below the record's
+    /// and whose budgets and CPUs are those of the record.
+    Service,
+    /// Its CPU has no budget of the network service's switch, which has 1 ms for each period.
+    Switch,
+}
+
+impl BandRule {
+    const fn words(self) -> &'static str {
+        match self {
+            BandRule::Posix => "it is a POSIX program",
+            BandRule::Budget => "it has no budget",
+            BandRule::Free => "its `free` is not from 1 to 31",
+            BandRule::Low => "the `low` of a budget is above 31, or above 32 for a service",
+            BandRule::CallsAt => "its `calls_at` is not from 1 to 31",
+            BandRule::Service => {
+                "the service it calls from there is not in the band, not at its level or not on its CPU"
+            }
+            BandRule::Switch => "it has a budget on the CPU of the network service's switch",
+        }
+    }
 }
 
 impl fmt::Display for TableError<'_> {
@@ -1284,6 +1331,13 @@ impl fmt::Display for TableError<'_> {
                 f,
                 "the budgets of the records at levels 2 to 32 on CPU {cpu} take {ppm} parts per million of it, at most {LOW_BUDGET_SHARE_MAX_PPM}"
             ),
+            TableError::Band { record, rule } => write!(
+                f,
+                "{record} has a ceiling in the band of the real-time programs ({} to {}) and {}",
+                levels::BAND_LOW,
+                levels::BAND_TOP,
+                rule.words()
+            ),
             TableError::Free { record } => write!(
                 f,
                 "{record} has a `free` above its ceiling, or one that is set with budgets and not below its priority"
@@ -1378,6 +1432,7 @@ pub fn check(table: &[Record]) -> Result<Order, TableError<'_>> {
     check_waits(table)?;
     check_budgets(table)?;
     check_free(table)?;
+    check_band(table)?;
     check_power(table)?;
     Ok(order(table))
 }
@@ -1506,6 +1561,81 @@ fn check_free(table: &[Record]) -> Result<(), TableError<'static>> {
             r.free <= r.ceiling && (r.free == 0 || (!r.budgets.is_empty() && r.free < r.priority));
         if !fine {
             return Err(TableError::Free { record: r.name });
+        }
+    }
+    Ok(())
+}
+
+/// Whether threads of `r` may run in the band of the real-time programs.
+pub fn in_band(r: &Record) -> bool {
+    r.ceiling >= levels::BAND_LOW
+}
+
+/// Whether `r` may start with the CPUs of the mask `up`: a record in the band needs the CPU of each
+/// of its budgets, since on another CPU it would run with none.
+pub fn band_starts(r: &Record, up: u64) -> bool {
+    !in_band(r) || r.budgets.iter().all(|b| r.cpus & up & 1 << b.cpu != 0)
+}
+
+/// The one record in the band that may share a CPU with the switch: the program of the wake-up
+/// latency measurement, whose image exists for that measurement alone.
+const BAND_BESIDE_SWITCH: &[&str] = if cfg!(feature = "wake-latency") {
+    &["pc-capture"]
+} else {
+    &[]
+};
+
+/// The rules of the records in the band (`BandRule`; stafeto-design
+/// `tasks/2026-12-28-realtime-band-1032-decision.md`).
+fn check_band(table: &[Record]) -> Result<(), TableError<'static>> {
+    let switched = |cpu: u8| {
+        table.iter().any(|r| {
+            r.ceiling == levels::NETD_SWITCH.level && r.budgets.iter().any(|b| b.cpu == cpu)
+        })
+    };
+    for r in table.iter().filter(|r| in_band(r)) {
+        let low = if r.is_client() {
+            levels::BAND_PROGRAM_LOW
+        } else {
+            levels::SERVICE_LOW
+        };
+        let band = r.budgets.iter();
+        let serves = |s: &Record| {
+            in_band(s)
+                && !s.is_client()
+                && s.ceiling >= r.ceiling
+                && s.cpus == r.cpus
+                && s.budgets
+                    .iter()
+                    .all(|b| band.clone().all(|own| own.cpu == b.cpu))
+        };
+        let broken = if r.is_posix() {
+            Some(BandRule::Posix)
+        } else if r.budgets.is_empty() && !cfg!(feature = "break-band-no-budget") {
+            Some(BandRule::Budget)
+        } else if !(1..=levels::POSIX_CEILING).contains(&r.free)
+            && !cfg!(feature = "break-band-no-budget")
+        {
+            Some(BandRule::Free)
+        } else if band.clone().any(|b| b.low > low) {
+            Some(BandRule::Low)
+        } else if !(1..=levels::POSIX_CEILING).contains(&r.calls_at) {
+            Some(BandRule::CallsAt)
+        } else if r.band_calls.is_some_and(|name| {
+            !r.connects.contains(&name)
+                || find(table, name.as_bytes()).is_none_or(|s| !serves(&table[s]))
+        }) {
+            Some(BandRule::Service)
+        } else if band.clone().any(|b| switched(b.cpu)) && !BAND_BESIDE_SWITCH.contains(&r.name) {
+            Some(BandRule::Switch)
+        } else {
+            None
+        };
+        if let Some(rule) = broken {
+            return Err(TableError::Band {
+                record: r.name,
+                rule,
+            });
         }
     }
     Ok(())
@@ -1676,7 +1806,9 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
             ceiling: r.ceiling,
         });
     }
-    if r.calls_at != 0 && !(r.priority..=r.ceiling).contains(&r.calls_at) {
+    // The threads of a record in the band go down among the programs for their calls (`check_band`).
+    let least = if in_band(r) { 1 } else { r.priority };
+    if r.calls_at != 0 && !(least..=r.ceiling).contains(&r.calls_at) {
         return Err(TableError::CallsAt {
             record,
             calls_at: r.calls_at,
@@ -3178,6 +3310,7 @@ mod tests {
             safe: crate::table::Safety::No,
             follows_exit: None,
             calls_at: 0,
+            band_calls: None,
             mac_alias: None,
             ssh_key: false,
         }
@@ -3674,8 +3807,8 @@ mod tests {
 
     #[test]
     fn levels_leave_room_for_the_worker() {
-        assert!(check(&[service("top", 61, 61)]).is_ok());
-        assert!(check(&[service("low", 1, 61)]).is_ok());
+        assert!(check(&[service("top", 58, 58)]).is_ok());
+        assert!(check(&[service("low", 1, 58)]).is_ok());
         assert_eq!(
             refused(&[service("top", 61, 62)]),
             "top has priority 61 and ceiling 62: 1 <= priority <= ceiling <= 61"
@@ -6268,6 +6401,129 @@ mod tests {
         assert_eq!(free_of(&ramfs::PIPE), 31);
         assert_eq!(free_of(&ramfs::TTY), 31);
         assert_eq!(free_of(&net::NETD), 0);
+    }
+
+    /// A control loop of the band, the service of its pins, the file service and the switch, as the
+    /// decision note of the band has them.
+    fn band() -> [Record; 4] {
+        static PINS: [Budget; 1] = [Budget {
+            low: 32,
+            ..budget("band", 3, 50_000, 1_000_000)
+        }];
+        static LOOP: [Budget; 1] = [Budget {
+            low: 30,
+            ..budget("band", 3, 100_000, 1_000_000)
+        }];
+        static SWITCH: [Budget; 1] = [Budget {
+            low: 1,
+            ..budget("switch", 0, 400_000, 1_000_000)
+        }];
+        [
+            Record {
+                free: 31,
+                calls_at: 31,
+                cpus: 1 << 3,
+                budgets: &PINS,
+                ..service("pins", 60, 60)
+            },
+            service("files", 48, 48),
+            Record {
+                free: 1,
+                budgets: &SWITCH,
+                ..service("net", 48, levels::NETD_SWITCH.level)
+            },
+            Record {
+                free: 30,
+                calls_at: 30,
+                band_calls: Some("pins"),
+                cpus: 1 << 3,
+                budgets: &LOOP,
+                ..client("loop", 59, 59, &["pins", "files"])
+            },
+        ]
+    }
+
+    #[test]
+    fn a_posix_program_is_refused_in_the_band() {
+        let [pins, _, _, control] = band();
+        let table = [
+            Record {
+                name: PROCESS_SERVICE,
+                ..pins
+            },
+            Record {
+                connects: &[PROCESS_SERVICE],
+                band_calls: None,
+                ..control
+            },
+        ];
+        assert_eq!(
+            check(&table).map(|_| ()),
+            Err(TableError::Band {
+                record: "loop",
+                rule: BandRule::Posix
+            })
+        );
+    }
+
+    #[test]
+    fn a_record_of_the_band_starts_on_the_cpu_of_its_budget_alone() {
+        let [pins, files, _, control] = band();
+        for r in [&pins, &control] {
+            assert!(band_starts(r, 0b1111));
+            assert!(!band_starts(r, 0b0011), "{}", r.name);
+        }
+        assert!(band_starts(&files, 0b0001));
+    }
+
+    #[test]
+    fn a_record_of_the_band_keeps_its_rules() {
+        assert_eq!(check(&band()).map(|_| ()), Ok(()));
+        static NEAR: [Budget; 1] = [Budget {
+            low: 30,
+            ..budget("band", 0, 100_000, 1_000_000)
+        }];
+        static HIGH: [Budget; 1] = [Budget {
+            low: 32,
+            ..budget("band", 3, 100_000, 1_000_000)
+        }];
+        const PINS: usize = 0;
+        const LOOP: usize = 3;
+        type Change = fn(&mut Record);
+        let rows: [(usize, BandRule, Change); 13] = [
+            (LOOP, BandRule::Budget, |r| (r.budgets, r.free) = (&[], 0)),
+            (LOOP, BandRule::Free, |r| r.free = 0),
+            (LOOP, BandRule::Free, |r| r.free = 32),
+            (LOOP, BandRule::Low, |r| r.budgets = &HIGH),
+            (LOOP, BandRule::CallsAt, |r| r.calls_at = 32),
+            (LOOP, BandRule::CallsAt, |r| r.calls_at = 58),
+            (LOOP, BandRule::CallsAt, |r| {
+                (r.calls_at, r.connects) = (0, &["pins"]);
+            }),
+            // A service under the band, one that is no connection, and one on another CPU.
+            (LOOP, BandRule::Service, |r| r.band_calls = Some("files")),
+            (LOOP, BandRule::Service, |r| r.band_calls = Some("net")),
+            (LOOP, BandRule::Service, |r| r.cpus = 1 << 2),
+            (LOOP, BandRule::Service, |r| r.ceiling = 61),
+            (PINS, BandRule::Budget, |r| (r.budgets, r.free) = (&[], 0)),
+            (LOOP, BandRule::Switch, |r| {
+                (r.budgets, r.band_calls) = (&NEAR, None);
+            }),
+        ];
+        for (n, (place, rule, change)) in rows.into_iter().enumerate() {
+            let mut table = band();
+            change(&mut table[place]);
+            // A `calls_at` of the band puts the file service below its client first.
+            if rule == BandRule::CallsAt && table[place].calls_at > 48 {
+                table[place].connects = &["pins"];
+            }
+            let record = table[place].name;
+            assert_eq!(
+                check(&table).map(|_| ()),
+                Err(TableError::Band { record, rule }),
+                "row {n}"
+            );
+        }
     }
 
     #[test]

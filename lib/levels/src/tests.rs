@@ -162,7 +162,8 @@ fn a_driver_stands_above_the_service_it_serves() {
     for r in TABLE {
         if r.name != "uart" && r.ceiling > UART.level {
             assert!(
-                r.name.starts_with("netd-") || r.name == "init" || r.name == "init-worker",
+                r.name.starts_with("netd-")
+                    || [INIT.name, INIT_WORKER.name, WAKE_LATENCY.name].contains(&r.name),
                 "{} stands above the console",
                 r.name
             );
@@ -199,7 +200,8 @@ fn the_switch_stands_above_every_service_but_init() {
             r.name,
             "netd-switch" | "netd-switch-frame" | "netd-switch-vpn" | "netd-stack0" | "netd-stack1"
         ) || r.name.starts_with("netd-stack");
-        if own || r.name == "init" {
+        // The band is above it by its rule (`init::table::check_band`).
+        if own || [INIT.name, WAKE_LATENCY.name].contains(&r.name) {
             continue;
         }
         assert!(
@@ -319,6 +321,8 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
                 "a registrar waits for one call and stands with the highest programs"
             } else if r.name == DESK.name {
                 "the manager of the desk sets itself lower and starts its programs below it"
+            } else if r.name == WAKE_LATENCY.name {
+                "a program of the band stays above the programs when its budget is spent"
             } else {
                 ""
             };
@@ -329,4 +333,18 @@ fn no_level_without_a_budget_stands_among_the_programs_without_a_reason() {
             );
         }
     }
+}
+
+/// The band stands above every service, whose threads end at the switch, and below init's.
+#[test]
+fn no_service_stands_in_the_band_of_the_real_time_programs() {
+    for r in TABLE.iter().filter(|r| r.ceiling >= BAND_LOW) {
+        assert!(
+            [INIT.name, WAKE_LATENCY.name].contains(&r.name),
+            "{} stands in the band",
+            r.name
+        );
+    }
+    assert_eq!(NETD_SWITCH.ceiling + 1, BAND_LOW);
+    assert!(BAND_TOP + 1 < INIT.level);
 }

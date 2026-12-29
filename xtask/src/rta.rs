@@ -464,6 +464,13 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
             .iter()
             .map(|&i| response(i, tasks, blocking, false))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some((i, _)) = tasks
+            .iter()
+            .zip(&times)
+            .find(|&(_, &r)| r > RESPONSE_LIMIT_NS)
+        {
+            return Err(format!("{}: no response within 10 s", i.name));
+        }
         let mut stable = true;
         for (i, &r) in tasks.iter_mut().zip(&times) {
             let jitter = r - i.cost;
@@ -611,6 +618,7 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
                 ("ramfs-probe", "ctl-ramfs" | "ctl-pipe") => continue,
                 ("blk" | "datadisk", "serve") => "nvme",
                 (name, "serve") => name,
+                (_, "wake") => levels::WAKE_LATENCY.name,
                 ("layerd", "work") => "layerd-hasher",
                 ("layerd", "copy") => "layerd-worker",
                 ("layerd", "data") => "layerd-data",
@@ -642,6 +650,34 @@ fn service_set(records: &[Record]) -> Result<Vec<(&'static str, bool)>, String> 
         }
     }
     Ok(names.into_iter().collect())
+}
+
+/// The servers of the image of the wake-up latency measurement, with the budget of the thread in
+/// the band above the switch. The image is no part of the maxima: the measurement runs alone.
+fn band(contracts: &BTreeMap<&'static str, Task>) -> Result<String, String> {
+    let mut tasks: Vec<_> = service_set(table::aws::TABLE_WAKE)?
+        .into_iter()
+        .map(|(n, urgent)| Task {
+            urgent,
+            ..contracts[n]
+        })
+        .collect();
+    tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
+    let mut out = "\nImage of the wake-up latency (a thread in the band), left out of the maxima: CPU level role C T R (ns)\n".to_owned();
+    match solve(&mut tasks, BLOCK_NS) {
+        Ok(times) => {
+            for (i, r) in tasks.iter().zip(times) {
+                writeln!(
+                    out,
+                    "wake image: {} {} {} {} {} {r}",
+                    i.cpu, i.level, i.name, i.cost, i.period
+                )
+                .unwrap();
+            }
+        }
+        Err(why) => writeln!(out, "no bound: {why}").unwrap(),
+    }
+    Ok(out)
 }
 
 pub(crate) fn report(text: &str) -> Result<String, String> {
@@ -741,6 +777,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .unwrap();
         }
     }
+    out.push_str(&band(&contracts)?);
     out.push_str("\nUnbounded here (no server contract):\n");
     for row in levels::TABLE
         .iter()
@@ -772,6 +809,10 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
+        // Its image is a measurement and stands in no maximum (`band`).
+        if name == levels::WAKE_LATENCY.name {
+            continue;
+        }
         let r = worst
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;

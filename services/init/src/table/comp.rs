@@ -95,6 +95,7 @@ pub const COMPOSITOR: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };
@@ -158,6 +159,7 @@ pub const PROBE: Record = Record {
     safe: crate::table::Safety::No,
     follows_exit: None,
     calls_at: 0,
+    band_calls: None,
     mac_alias: None,
     ssh_key: false,
 };

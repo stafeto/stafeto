@@ -54,6 +54,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-band-no-budget",
+        "table::tests::a_record_of_the_band_keeps_its_rules",
+        "assertion `left == right` failed: row 0",
+    ),
+    (
         "init/break-identity-keep",
         "identity::tests::the_key_bytes_are_wiped_after_the_read_and_the_rest_stays",
         "assertion `left == right` failed\n  left: [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 1",

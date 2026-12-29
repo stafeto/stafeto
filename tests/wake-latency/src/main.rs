@@ -523,7 +523,17 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The levels of the later phases are in the band of the real-time programs, where a thread runs
+    // under a budget alone; without one the kernel holds it at 30.
+    let budget = rt::budget::take(&mut start, "wake");
     let me: &Handle<Thread> = &start.thread;
+    if !matches!(
+        rt::budget::bind("wake", "the measuring thread", budget, me),
+        Ok(Some(_))
+    ) {
+        println!("wake: the measuring thread has no budget");
+        return 2;
+    }
     let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
     let (least, mean, most) = cpu_mhz();
     println!("wake cpu-mhz least {least} mean {mean} greatest {most} (dependent addition chain)");
