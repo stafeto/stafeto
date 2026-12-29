@@ -1910,11 +1910,26 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
         };
         // A probe with a break may be caught by the hang of the run: its timeout is part of the
         // verdict, so the pool does not stretch it.
-        let (output, seconds) = if probe_break.is_some() {
+        let (mut output, mut seconds) = if probe_break.is_some() {
             crate::qemu::exact(boot)?
         } else {
             boot()?
         };
+        // The check of the service begins at a quiet moment: on a slow host the ROLLBACK may come
+        // before it, and such a boot says nothing of a check that holds.
+        for _ in 0..2 {
+            let checked = output
+                .lines
+                .iter()
+                .any(|l| l.contains("layerd: layer 00 checked"));
+            if layerd_break.is_none() || checked || output.timed_out {
+                break;
+            }
+            println!(
+                "layer-posix restartloop breaks: no check was in work at the rollback, once more"
+            );
+            (output, seconds) = boot()?;
+        }
         let passed = output.lines.iter().any(|l| l.contains(PASSED_RESTARTLOOP));
         let gave_way = output
             .lines

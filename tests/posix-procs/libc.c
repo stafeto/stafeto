@@ -116,6 +116,42 @@ static int lc_exit_whole_lines(void) {
     return 0;
 }
 
+/* A thread is inside a line of which the first part went past the buffer, so the buffer is empty: exit
+ * waits for the end of the line and sends it. */
+#define LC_LONG_PART 20000
+static volatile int lc_in_line;
+static void *lc_writes_a_long_line(void *arg) {
+    static char part[LC_LONG_PART];
+    memset(part, 'p', sizeof part);
+    flockfile(lc_exit_stream);
+    fwrite(part, 1, sizeof part, lc_exit_stream);
+    lc_in_line = 1;
+    lc_nap(200);
+    fputs("tail\n", lc_exit_stream);
+    funlockfile(lc_exit_stream);
+    lc_nap(2000);
+    return arg;
+}
+static int lc_exit_inside_a_line(void) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        pthread_t writer;
+        lc_exit_stream = fopen("/tmp/exit-line", "w");
+        if (!lc_exit_stream || pthread_create(&writer, NULL, lc_writes_a_long_line, NULL) != 0) _exit(2);
+        while (!lc_in_line) lc_nap(1);
+        exit(0);
+    }
+    if (lc_wait(child, 10000) != 0) return 3;
+    struct stat st;
+    if (stat("/tmp/exit-line", &st) != 0) return 4;
+    if (st.st_size != LC_LONG_PART + 5) {
+        printf("posix-procs: libc: a line of %d bytes went out with %lld\n", LC_LONG_PART + 5, (long long)st.st_size);
+        return 5;
+    }
+    return unlink("/tmp/exit-line") == 0 ? 0 : 6;
+}
+
 /* ---- #327: fclose of a stream whose write failed, and fflush(NULL) ---- */
 static volatile int lc_stop, lc_foreign;
 static void *lc_flusher(void *arg) {
@@ -486,6 +522,7 @@ static int libc_role(void) {
     lc_child("a child of fork does not wait for the locks of aio and of timers", lc_fork_locks);
     lc_child("a prepare handler of the program calls timer_gettime and aio_error", lc_prepare_handler);
     lc_child("exit does not wait for a thread that reads a stream for reading and writing", lc_exit_with_reader);
+    lc_child("exit sends the end of a line a thread is inside of", lc_exit_inside_a_line);
     lc_child("the child of a threaded parent exits after locks of streams were held", lc_fork_exit);
     lc_child("stdatomic.h in Clang", lc_atomics);
     lc_child("streams over memory use no descriptor", lc_memory_streams);
