@@ -176,7 +176,7 @@ impl Pipes {
             self.pipes[index].ends[end].opens = self.pipes[index].ends[end].opens.wrapping_add(1);
             wakes.list = self.pipes[index].ends[1 - end].waiters;
         }
-        Ok((end == 0 && record.flags & NONBLOCK != 0) || self.pipes[index].ends[1 - end].refs != 0)
+        self.named_ready(endpoint)
     }
 
     /// Whether the open of `endpoint` is over: the other end is open, or was
@@ -587,6 +587,8 @@ mod tests {
         assert_eq!(p.write_endpoint(&held, write, b"abc", &mut w), Ok(Some(3)));
         p.close_endpoint(&mut held, write, &mut w).unwrap();
         assert!(p.named_ready(read).unwrap(), "the open waits for ever");
+        // An open whose place among the waiters was refused attaches again.
+        assert!(p.attach_named(read, &mut w).unwrap());
         p.take_named(&mut held, read).unwrap();
         let mut out = [0; 4];
         assert_eq!(p.read_endpoint(&held, read, &mut out, &mut w), Ok(Some(3)));

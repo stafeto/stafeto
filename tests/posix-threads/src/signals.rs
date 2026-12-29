@@ -154,7 +154,15 @@ unsafe extern "C" fn worker(_: *mut c_void) -> *mut c_void {
         drop(drain);
         sys::notify(&channel(&READY), 1).unwrap();
         if mode == 3 {
+            // Main sets HALT within a second: a main that does not run fails the round.
+            let now = || rt::time::ticks_to_ns(rt::time::now());
+            let until = now() + 5_000_000_000;
             while HALT.load(Ordering::Acquire) == 0 {
+                if now() > until {
+                    rt::println!("signal-action-probe: main did not run for 5 s");
+                    passed = false;
+                    break;
+                }
                 core::hint::spin_loop();
             }
         } else {

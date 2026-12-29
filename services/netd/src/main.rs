@@ -2696,6 +2696,8 @@ impl Driver<'_> {
         switch::RESPONSE.blind_until(now_ns().saturating_add(netd::response::BLIND_NS));
         // Every phase of the probe then holds a renewal, at a place the report knows.
         self.neighbours_at = now_ns().saturating_add(netd::renewal::AFTER_REPORT_NS);
+        // The timer may stand at a later deadline, and nothing else wakes an idle main thread.
+        self.arm(now_ns());
     }
 
     /// The part of the dump of the long step's window that this report gives (`kdump.rs`): the
@@ -3143,11 +3145,7 @@ fn stays(s: &mut Session<Client, 0>, r: &mut Request<'_>, here: u32) -> Answer {
 
 /// How often the gateway and the name servers are asked again for their hardware addresses: half
 /// the life of an entry of the neighbour cache (60 s).
-#[cfg(not(feature = "break-switch-renewal-work"))]
 const NEIGHBOURS_NS: u64 = 30_000_000_000;
-/// The break of a renewal's work is judged in one rest phase of 20 s, which has to hold a renewal.
-#[cfg(feature = "break-switch-renewal-work")]
-const NEIGHBOURS_NS: u64 = 19_000_000_000;
 
 /// The servers of `text` on one line, separated by spaces: the words after
 /// each `nameserver` (the text is the service's own, made by `Text::new`).

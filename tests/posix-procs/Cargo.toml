@@ -21,6 +21,7 @@ fifo-probe = ["dep:posix-abi", "posix-abi/fifo-probe", "dep:proto-init", "dep:pr
 # 64 asks wait for one shared object (steps_waiters): the pause of the maker.
 share-steps = ["dep:posix-platform", "posix-platform/map-probe"]
 priority-steps = ["dep:posix-abi", "posix-abi/thread-probe"]
+break-fifo-notices-kept = ["fifo-probe", "posix-abi/break-fifo-notices-kept"]
 fifo-steps = ["dep:posix-abi", "posix-abi/fifo-probe", "dep:proto-init", "dep:proto-wire"]
 spawn-churn = []
 lifetime-rules = ["lifetime-probe"]

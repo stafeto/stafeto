@@ -449,6 +449,41 @@ static void storm(void) {
     printf("posix-fifo: %d opens under signals ok\n", 2 * STORM_ROUNDS);
 }
 
+/* One open waits under many more signals than its channel has places, and then its partner comes. A
+ * signal between the arming of the wait and its look at the handlers leaves a notice behind. */
+#define LONG_SIGNALS 8000
+static int long_fd, long_error, long_over;
+
+static void *long_opener(void *unused) {
+    (void)unused;
+    long_fd = open("/tmp/fifo-l", O_RDONLY);
+    long_error = errno;
+    __atomic_store_n(&long_over, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void long_wait(void) {
+    CHECK(mkfifo("/tmp/fifo-l", 0600) == 0);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, long_opener, NULL) == 0);
+    struct timespec delay = {0, 20000000};
+    nanosleep(&delay, NULL);
+    delay.tv_nsec = 50000;
+    for (int i = 0; i < LONG_SIGNALS && !__atomic_load_n(&long_over, __ATOMIC_ACQUIRE); i++) {
+        sig_atomic_t before = storm_signals;
+        if (pthread_kill(thread, SIGUSR2) != 0) break;
+        for (int looks = 0; storm_signals == before && looks < 20000; looks++) nanosleep(&delay, NULL);
+    }
+    int writer = open("/tmp/fifo-l", O_WRONLY | O_NONBLOCK);
+    CHECK(pthread_join(thread, NULL) == 0);
+    if (long_fd < 0) printf("posix-fifo: an open under %d signals gave errno %d\n", LONG_SIGNALS, long_error);
+    CHECK(long_fd >= 0 && writer >= 0);
+    if (writer >= 0) close(writer);
+    if (long_fd >= 0) close(long_fd);
+    CHECK(unlink("/tmp/fifo-l") == 0);
+    printf("posix-fifo: an open under %d signals ok\n", LONG_SIGNALS);
+}
+
 static int leak_reader_fd;
 static void *blocking_leak_reader(void *unused) {
     (void)unused;
@@ -593,6 +628,7 @@ int main(int argc, char **argv) {
     rendezvous();
     crowd();
     storm();
+    long_wait();
     leak_storm();
     custody();
     memory("complete");

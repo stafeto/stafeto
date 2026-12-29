@@ -80,7 +80,7 @@ const PHASE_SECS: u64 = 20;
 const PACE_US: u32 = 100;
 /// The least periods of the switch a phase of 20 s holds, and the least steps a phase must show for
 /// its numbers to say anything. The consumer of the mode `one`, calibrated to 4 entries, wakes
-/// about 6 600 times in a phase of load (the one of M1 with 32 entries woke 36 000 times).
+/// about 17 000 times in a phase of load (the one of M1 with 32 entries woke 36 000 times).
 const MIN_PERIODS: u64 = 5_000;
 const MIN_STEPS: u64 = 5_000;
 /// Consumers that keep the switch busy.
@@ -1370,7 +1370,7 @@ fn renewal_own_bound(length: u64) -> u64 {
 }
 
 /// What a rest phase's report says against the gate about the switch's budget. It holds one
-/// renewal of the neighbour entries at most (they come 30 s apart, a phase is 20 s long), and the budget may run out inside its window alone: twice,
+/// renewal of the neighbour entries, and the budget may run out inside its window alone: twice,
 /// since a budget split into two pieces counts one shortage for each (#1310), with the window
 /// and the switch's own time in it bounded. A line with neither figure allows once, and a log
 /// with no line of renewals allows no overrun.
@@ -1384,9 +1384,9 @@ fn rest_overruns(report: &Report) -> Option<String> {
             "the switch's budget ran out {spent} times, {inside} of them in the window of a renewal"
         ));
     }
-    if renewals > 1 {
+    if renewals != 1 {
         return Some(format!(
-            "{renewals} renewals of the neighbour entries, a rest phase holds 1 at most"
+            "{renewals} renewals of the neighbour entries, a rest phase holds 1"
         ));
     }
     let allowed = match report.kinds[0].renewal_times {
@@ -2167,13 +2167,12 @@ mod tests {
         assert!(judged(1, 1, 1, good).is_empty());
         assert!(judged(1, 1, 1, None).is_empty());
         assert!(judged(0, 1, 0, good).is_empty());
-        // The phase fell between two renewals.
-        assert!(judged(0, 0, 0, None).is_empty());
         assert!(judged(2, 1, 2, Some((10_000, 1_800))).is_empty());
         for (spent, renewals, inside, times) in [
             (3, 1, 3, good),
             (2, 1, 1, good),
             (2, 1, 2, None),
+            (0, 0, 0, good),
             (0, 2, 0, good),
             (2, 1, 2, Some((6_000, 1_500))),
             (2, 1, 2, Some((10_001, 955))),

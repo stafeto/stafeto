@@ -1147,18 +1147,20 @@ impl Gap {
 /// the last is made.
 fn all_workers(run: &mut qemu::Run, count: usize) -> Result<(u32, Vec<u32>), String> {
     let until = Instant::now() + Duration::from_secs(20);
-    for look in 0.. {
-        let tag = format!("k{count}-{look}");
-        let (master, workers) = fast_nginx::master_and_workers(run, &tag, false)?;
-        if workers.len() == count {
-            return Ok((master, workers));
-        }
+    let mut look = 0;
+    loop {
+        // A worker just made still has the user of the master: that look is no verdict either.
+        let why = match fast_nginx::master_and_workers(run, &format!("k{count}-{look}"), false) {
+            Ok((master, workers)) if workers.len() == count => return Ok((master, workers)),
+            Ok((_, workers)) => format!("{} workers, wanted {count}", workers.len()),
+            Err(why) => why,
+        };
         if Instant::now() > until {
-            return Err(format!("{} workers, wanted {count}", workers.len()));
+            return Err(why);
         }
+        look += 1;
         std::thread::sleep(Duration::from_millis(200));
     }
-    unreachable!("the loop returns")
 }
 
 fn kill(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Result<(), String> {

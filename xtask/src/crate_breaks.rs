@@ -350,7 +350,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     (
         "pipe/break-mq-notify-slot",
         "ipc::tests::the_wait_of_a_removed_registration_takes_no_notice_of_the_next",
-        "the old wait took the new registration",
+        "assertion `left == right` failed: op 8",
     ),
     (
         "pipe/break-split-write",
