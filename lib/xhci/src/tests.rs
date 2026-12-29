@@ -854,6 +854,63 @@ fn a_device_that_hangs_its_address_does_not_end_the_controller() {
     rig.sound();
 }
 
+/// The same device drops off and comes back again and again, with aborts the
+/// controller confirms and with aborts it says nothing about.
+#[test]
+fn a_device_that_hangs_and_reconnects_does_not_end_the_controller() {
+    for late in [None, Some(700)] {
+        let mut rig = with_keyboard();
+        rig.model.faults.address_hangs_at = Some(2);
+        rig.model.faults.late_after_abort = late;
+        for _ in 0..40 {
+            rig.model.plug(&[2], Device::keyboard(Speed::Full));
+            rig.run(5_500);
+            assert!(
+                !rig.host.dead(),
+                "one device ended the controller, {late:?}"
+            );
+            rig.model.unplug(&[2]);
+            rig.run(500);
+        }
+        let resets = rig.log.notes.iter().filter(|n| **n == Note::Reset).count();
+        // 240 s: two resets a mute of 120 s, and the pair before it.
+        assert!(resets <= 6, "{resets} resets, {late:?}");
+        if late.is_none() {
+            assert_eq!(resets, 0, "an abort that was confirmed needs no reset");
+        }
+        assert_eq!(rig.keyboards(), 1, "{late:?}: {:?}", rig.log.notes);
+        assert!(rig.hears(&[1], 8, 50));
+        rig.sound();
+    }
+}
+
+/// A hub full of devices that answer late holds a keyboard on another root
+/// port for one of them at most.
+#[test]
+fn a_hub_of_slow_devices_does_not_hold_another_root_port() {
+    let mut rig = Rig::new(false);
+    rig.run(100);
+    rig.model.plug(&[1], Device::hub(Speed::High, 7));
+    rig.run(3_000);
+    for port in 1..=7 {
+        let mut slow = Device::keyboard(Speed::Full);
+        slow.behaviour.silent_after = Some(1);
+        rig.model.plug(&[1, port], slow);
+    }
+    rig.run(400);
+    rig.model.plug(&[2], Device::keyboard(Speed::Full));
+    let mut waited = 0;
+    while rig.keyboards() == 0 && waited < 60_000 {
+        rig.run(100);
+        waited += 100;
+    }
+    assert!(
+        waited <= 10_000,
+        "the keyboard waited {waited} ms for the hub"
+    );
+    rig.sound();
+}
+
 #[test]
 fn a_port_that_loses_its_device_in_a_reset_sees_the_next_one() {
     // Every moment around the reset of the port.

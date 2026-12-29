@@ -77,6 +77,8 @@ pub(crate) enum Wait {
         look: u64,
         /// What the command answered after all.
         done: Option<Outcome>,
+        /// The command has its event: no answer comes later.
+        answered: bool,
     },
     Control {
         setup: u64,
@@ -207,8 +209,9 @@ impl Job {
     }
 
     /// The port of the device this job makes out.
-    pub(crate) fn enumerating(&self) -> Option<PortRef> {
-        (self.kind == Kind::Enumerate).then_some(self.at)
+    /// The port of the device the job is about.
+    pub(crate) fn at_port(&self) -> Option<PortRef> {
+        (self.kind != Kind::Probe).then_some(self.at)
     }
 
     pub(crate) fn probe(now: u64) -> Job {
@@ -348,6 +351,7 @@ impl Host {
         }
         let (index, at) = waiting?;
         self.turn = (index + 1) % PORTS;
+        self.root_turn = usize::from(self.root_of(at)) % ROOT_PORTS;
         self.hub_served = false;
         self.port(at).state = PortState::Busy;
         let mut job = Job::new(Kind::Enumerate, Step::Reset, now);
@@ -355,8 +359,11 @@ impl Host {
         Some(job)
     }
 
-    /// The next port that waits for the worker.
+    /// The next port that waits for the worker: the trees of the root ports
+    /// take turns, so a hub full of slow devices holds up its own tree, and
+    /// the ports of one tree do.
     fn waiting_port(&mut self) -> Option<(usize, PortRef)> {
+        let mut best: Option<(usize, usize, PortRef)> = None;
         for k in 0..PORTS {
             let index = (self.turn + k) % PORTS;
             let at = if index < ROOT_PORTS {
@@ -376,10 +383,17 @@ impl Host {
                 || (parent.state == SlotState::Used && !parent.doomed)
                 || cfg!(feature = "break-doomed-hub-fails");
             if there && self.port(at).state == PortState::Waiting {
-                return Some((index, at));
+                if cfg!(feature = "break-ports-in-a-row") {
+                    return Some((index, at));
+                }
+                let root = usize::from(self.root_of(at)).wrapping_sub(1) % ROOT_PORTS;
+                let far = (root + ROOT_PORTS - self.root_turn) % ROOT_PORTS;
+                if best.is_none_or(|(least, ..)| far < least) {
+                    best = Some((far, index, at));
+                }
             }
         }
-        None
+        best.map(|(_, index, at)| (index, at))
     }
 
     /// The limits of time of the running job.
@@ -412,6 +426,7 @@ impl Host {
                     until: now + assume::ABORT_MS,
                     look: now + 1,
                     done: None,
+                    answered: false,
                 };
                 let at = self.command_ring_control();
                 hw.write(at, CRCR_ABORT);
@@ -441,9 +456,13 @@ impl Host {
         let Some(job) = self.job else {
             return;
         };
-        let Wait::Abort { done, .. } = job.wait else {
+        let Wait::Abort { done, answered, .. } = job.wait else {
             return;
         };
+        // With its answer here the ring may be used again after the other one.
+        if answered && !cfg!(feature = "break-abort-once") {
+            self.aborted = false;
+        }
         // The number of a slot that may have been enabled is not known.
         let lost_slot = job.step == Step::SlotEnabled
             && matches!(job.repair, Repair::No)

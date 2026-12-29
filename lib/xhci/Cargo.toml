@@ -43,6 +43,9 @@ break-dead-left-running = []
 break-start-interrupt-kept = []
 break-lost-edge = []
 break-neighbour-waits = []
+break-reset-count-shared = []
+break-abort-once = []
+break-ports-in-a-row = []
 
 [dependencies]
 usb = { path = "../usb" }

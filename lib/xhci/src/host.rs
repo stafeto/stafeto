@@ -44,6 +44,12 @@ const FORGIVE_MS: u64 = 60_000;
 /// the reset's doing.
 const REOPEN_HOLD_MS: u64 = 5_000;
 const RESETS_A_MINUTE: usize = 4;
+/// The resets of the controller within a minute after which the root port
+/// whose device caused them is muted, and for how long. A disconnect does not
+/// end the mute: a device that comes back at once would have it reset without
+/// end.
+const RESETS_A_PORT: u8 = 2;
+const RESET_MUTE_MS: u64 = 120_000;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Caps {
@@ -84,6 +90,9 @@ pub(crate) struct Port {
     pub(crate) failures: u8,
     flaps: u8,
     flaps_since: u64,
+    /// The resets of the controller this root port caused, and since when.
+    resets: u8,
+    resets_since: u64,
 }
 
 impl Port {
@@ -219,11 +228,14 @@ pub struct Host {
     pub(crate) job: Option<Job>,
     /// The port the search for work goes on from.
     pub(crate) turn: usize,
+    /// The root port whose tree goes first, from 0.
+    pub(crate) root_turn: usize,
     /// The hub the search for work goes on from, and whether the last job
     /// was at a hub: a port that waits goes next.
     pub(crate) hub_turn: usize,
     pub(crate) hub_served: bool,
-    /// A command was aborted since the last reset of the controller.
+    /// A command was aborted since the last reset of the controller, and its
+    /// answer may still come.
     pub(crate) aborted: bool,
     beat: u64,
     poll: u64,
@@ -254,6 +266,7 @@ impl Host {
             served: (1, 0),
             job: None,
             turn: 0,
+            root_turn: 0,
             hub_turn: 0,
             hub_served: false,
             aborted: false,
@@ -507,11 +520,12 @@ impl Host {
     /// Stage 3 of the recovery: every device goes, the controller is reset.
     pub(crate) fn reset_controller<H: Hw>(&mut self, hw: &mut H, now: u64, sink: &mut impl Sink) {
         sink.note(Note::Reset);
-        // A reset while a device is made out counts against its root port.
+        // A reset while a device is made out, removed or repaired counts
+        // against its root port.
         let culprit = self
             .job
             .as_ref()
-            .and_then(Job::enumerating)
+            .and_then(Job::at_port)
             .map(|at| self.root_of(at));
         for place in 0..DEVICES {
             if self.slots[place].told {
@@ -522,6 +536,11 @@ impl Host {
         self.keep_root_ports(now, sink, culprit);
         self.hubs = [[Port::default(); HUB_PORTS]; DEVICES];
         self.job = None;
+        // The mute of a port bounds the resets its devices cause: they do not
+        // take the input of the other ports away.
+        if culprit.is_some() && !cfg!(feature = "break-reset-count-shared") {
+            return self.halt(hw, now);
+        }
         let minute_ago = now.saturating_sub(60_000);
         let mut recent = [0; RESETS_A_MINUTE];
         let mut n = 0;
@@ -548,6 +567,17 @@ impl Host {
             kept.forgive(now);
             if culprit == Some(number) {
                 kept.failures = kept.failures.saturating_add(1);
+                if kept.resets == 0 || now.saturating_sub(kept.resets_since) > 60_000 {
+                    kept.resets = 0;
+                    kept.resets_since = now;
+                }
+                kept.resets += 1;
+                if kept.resets >= RESETS_A_PORT && !cfg!(feature = "break-reset-count-shared") {
+                    kept.resets = 0;
+                    kept.state = PortState::Muted;
+                    kept.until = now + RESET_MUTE_MS;
+                    sink.note(Note::Muted { port: number });
+                }
             }
             kept.state = if kept.state == PortState::Muted {
                 PortState::Muted
@@ -634,17 +664,30 @@ impl Host {
                     length: 0,
                 };
                 match self.job.as_mut().map(|job| &mut job.wait) {
-                    Some(&mut Wait::Command { trb, .. }) if trb == pointer => {
+                    // The stop of a ring names the place of its next command,
+                    // which a later use of the ring takes.
+                    Some(&mut Wait::Command { trb, .. })
+                        if trb == pointer && code != CODE_RING_STOPPED =>
+                    {
                         self.resume(hw, now, sink, outcome);
                     }
+                    Some(Wait::Abort { trb, answered, .. })
+                        if *trb == pointer && code == CODE_ABORTED =>
+                    {
+                        *answered = true;
+                    }
                     // The command finished while it was being aborted.
-                    Some(Wait::Abort { trb, done, .. })
-                        if *trb == pointer
-                            && code != CODE_ABORTED
-                            && code != CODE_RING_STOPPED
-                            && !cfg!(feature = "break-abort-answer-dropped") =>
+                    Some(Wait::Abort {
+                        trb,
+                        done,
+                        answered,
+                        ..
+                    }) if *trb == pointer
+                        && code != CODE_RING_STOPPED
+                        && !cfg!(feature = "break-abort-answer-dropped") =>
                     {
                         *done = Some(outcome);
+                        *answered = true;
                     }
                     _ => {}
                 }
