@@ -126,6 +126,7 @@ mod fstack_probe;
 mod gles_pbuffer;
 mod gles_probe;
 mod gles_window;
+mod gpio_probe;
 mod gpu_probe;
 mod guards;
 mod host_breaks;
@@ -4363,6 +4364,8 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
+  gpio-probe [break] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
+            gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
   usb-breaks  the deliberate breaks of lib/usb fail its host tests
   xhci-breaks  the deliberate breaks of lib/xhci fail its host tests
   keymap-breaks the deliberate breaks of lib/keymap fail its host tests
@@ -4512,6 +4515,7 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("gpio-probe") => gpio_probe::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
@@ -17654,6 +17658,10 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "gpio-bank",
         "--package",
+        "proto-gpio",
+        "--package",
+        "gpio",
+        "--package",
         "xhci",
         "--package",
         "usb-input",
@@ -21683,6 +21691,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "rp1-probe",
     "fb-probe",
     "screen",
+    "gpio",
     "rp1",
     "gem",
     "gem-hw",
@@ -22046,6 +22055,10 @@ fn ci_lints() -> Result<(), String> {
         "usb",
         "--package",
         "gpio-bank",
+        "--package",
+        "proto-gpio",
+        "--package",
+        "gpio",
         "--package",
         "xhci",
         "--package",

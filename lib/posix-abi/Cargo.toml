@@ -214,8 +214,6 @@ break-signalfd-foreign-read = []
 fifo-probe = []
 # The wait of a blocking open of a FIFO leaves the notices of its earlier rounds on the thread's channel.
 break-fifo-notices-kept = []
-# A forked child keeps the numbers of its parent's sets of pins (`cargo xtask gpio-probe break`).
-break-gpio-kept-on-fork = []
 # threads::set_level, the levels of rtbench 2's threads (tests/rtbench-posix).
 rtbench = []
 # What the thread probes look at and steer from outside the layer: a

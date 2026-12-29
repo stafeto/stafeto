@@ -116,6 +116,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
 | [docs/pi5-boot.md](docs/pi5-boot.md) | stafeto on a Raspberry Pi 5: the files, the network, how a boot ends, the power service with its time limit and its reset |
+| [docs/pi5-gpio.md](docs/pi5-gpio.md) | The pins of the Raspberry Pi 5's header for programs: which pins, who may use them, what a circuit must not rely on, the steps on a board |
 | [docs/tpm-probe.md](docs/tpm-probe.md) | the probe build of the EFI loader that asks a TPM 2.0 for random bytes and a derived fingerprint: what it prints, the proof on QEMU with swtpm, and the steps of the run on AWS |
 | [docs/kani.md](docs/kani.md) | the Kani proofs of small kernel properties: what each proves, its bound and run time, and what lies outside it |
 | [docs/verification.md](docs/verification.md) | bounded two-CPU models, sequential checks and reproducible negative controls |

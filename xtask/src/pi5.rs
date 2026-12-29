@@ -669,6 +669,31 @@ pub fn screen_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The time limit of the image of the probe `name`, set once in a run of xtask.
+pub fn probe_limit(name: &str) -> Result<(), String> {
+    let limit = limit_bytes(DEFAULT_LIMIT);
+    if *LIMIT_FILE.get_or_init(|| limit) == limit {
+        Ok(())
+    } else {
+        Err(format!("{name}: another limit is set"))
+    }
+}
+
+/// The shell image with the pins of the header (`--gpio`, stafeto#1774).
+pub const GPIO_IMAGE: &str = "boot-pi5-gpio.img";
+
+/// The programs of that image: those of the shell image, the RP1's service and the pin service.
+pub fn gpio_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-gpio"]);
+        programs.push(("rp1", "rp1", SVC_STACK_SIZE, &[]));
+        programs.push(("gpio", "gpio", crate::gpio_probe::GPIO_STACK_SIZE, &[]));
+        programs
+    })
+}
+
 /// The programs of that image on QEMU's double of the board.
 pub fn screen_qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -753,7 +778,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -761,6 +786,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut with_screen = false;
+    let mut with_pins = false;
     let mut rp1 = false;
     let mut rp1_phy = false;
     let mut gem_probe = false;
@@ -809,6 +835,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--wake" => wake = true,
             "--hdmi" => with_screen = true,
+            "--gpio" => with_pins = true,
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
@@ -837,7 +864,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--hdmi] [--gpio] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -855,6 +882,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
+    }
+    if with_pins
+        && (with_screen
+            || wake
+            || break_init
+            || break_power
+            || rp1
+            || rp1_phy
+            || gem_probe
+            || gem_net)
+    {
+        return Err("pi5: --gpio is an image of its own".into());
     }
     if with_screen && (wake || break_init || break_power || rp1 || rp1_phy || gem_probe || gem_net)
     {
@@ -874,7 +913,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // SAFETY: no other thread of this process reads the environment.
         unsafe { std::env::set_var("STAFETO_PI5_MAC", mac) };
     }
-    let rp1_any = rp1 || rp1_phy || gem_probe || gem_net;
+    let rp1_any = rp1 || rp1_phy || gem_probe || gem_net || with_pins;
     if break_init && break_power {
         return Err(
             "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
@@ -891,6 +930,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if gem_probe => "pi5-gem-probe",
             _ if gem_net => "pi5-gem-net",
             _ if with_screen => "pi5-hdmi",
+            _ if with_pins => "pi5-gpio",
             _ => "pi5",
         })
     });
@@ -939,6 +979,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else if with_screen {
         build_boot_image(SCREEN_IMAGE, screen_programs(), BOOT_PROFILE)?
+    } else if with_pins {
+        build_boot_image(GPIO_IMAGE, gpio_programs(), BOOT_PROFILE)?
     } else {
         build_boot_image(IMAGE, programs(), BOOT_PROFILE)?
     };

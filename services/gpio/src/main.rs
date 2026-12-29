@@ -19,18 +19,24 @@
 #![no_std]
 #![no_main]
 
-use abi::{Access, Error, MESSAGE_MAX, Rights, Source};
+#[cfg(not(feature = "model"))]
+use abi::Access;
+use abi::{Error, MESSAGE_MAX, Rights, Source};
 use core::cell::UnsafeCell;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use gpio::{HOLDERS, Pins, label, place};
-use gpio_bank::{Bank, Block, Bus};
+use gpio_bank::Bank;
+#[cfg(not(feature = "model"))]
+use gpio_bank::{Block, Bus};
 use posix_fs::{FsError, PosixFs, StartupFiles};
 use proto_gpio::{
     INVALID, Method, NOT_ALLOWED, Setup, VERSION, WAKE, WRONG_SESSION, body_words, code,
     write_events,
 };
 use proto_init::ServiceArgs;
-use proto_wire::{Header, Reader, Status};
+use proto_wire::Status;
+#[cfg(not(feature = "model"))]
+use proto_wire::{Header, Reader};
 #[cfg(not(feature = "model"))]
 use rt::handle::Memory;
 use rt::handle::{Channel, Interrupt, Outgoing, Resource, Timer};
@@ -60,6 +66,8 @@ const NOT_MAPPED: u64 = 4;
 /// after that. The record takes this end as final.
 const NO_BANK: u64 = 5;
 const STOPPED: u64 = 6;
+#[cfg(feature = "crash")]
+const CRASHED: u64 = 8;
 /// A pin did not come to rest: init turns the outputs off and starts the service again.
 const NO_REST: u64 = 7;
 
@@ -316,6 +324,11 @@ impl Server {
             Ok([pins]) => pins,
             Err(status) => return Answer::Status(status),
         };
+        #[cfg(feature = "crash")]
+        if pins == u32::MAX {
+            rt::println!("gpio: probe: ending");
+            sys::process_exit(CRASHED);
+        }
         if r.label() == ROOT {
             let copy = match (r.handles.len(), r.handles.take::<Channel>(0)) {
                 (1, Ok(copy)) => copy,

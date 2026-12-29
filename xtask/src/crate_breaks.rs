@@ -93,7 +93,18 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::a_message_that_is_lost_is_looked_for",
         "the edge waits for ever",
     ),
+    // gpio
+    (
+        "gpio/break-gpio-foreign-pin",
+        "tests::a_session_reaches_its_own_pins_alone",
+        "another's pin",
+    ),
     // init
+    (
+        "init/break-gpio-stop-blind",
+        "table::pi5::tests::the_end_of_the_pin_service_turns_every_output_off_while_the_link_is_up",
+        "with the link up: false",
+    ),
     (
         "init/break-fb-in-ram",
         "framebuffer::tests::a_range_in_memory_is_refused",

@@ -12,6 +12,10 @@ description = "The pin service: the pins of the 40-pin header of a Raspberry Pi 
 [features]
 # The model of the bank in the place of the registers, with GPIO17 wired to GPIO27: the probe on QEMU.
 model = ["gpio-bank/model"]
+# OPEN of the word 0xffffffff ends the service, for the probe of its restart.
+crash = []
+# The end of a holder leaves its outputs on (`cargo xtask gpio-probe break`).
+break-gpio-output-kept = ["gpio-bank/break-gpio-output-kept"]
 # A session may name a pin of another (`cargo xtask crate-breaks`).
 break-gpio-foreign-pin = []
 

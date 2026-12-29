@@ -320,9 +320,6 @@ fn waited(set: &Set, timeout_ns: u64) -> Result<(), i32> {
 
 /// A child has none of its parent's sets: their numbers name nothing here, or another handle.
 pub fn after_fork() {
-    if cfg!(feature = "break-gpio-kept-on-fork") {
-        return;
-    }
     for set in &SET {
         for word in [&set.session, &set.channel, &set.timer] {
             word.store(0, Ordering::Release);
