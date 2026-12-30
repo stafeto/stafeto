@@ -535,4 +535,6 @@
 120	layer-posix lend-lock breaks
 60	layer-posix lend-walk
 330	layer-posix lend-walk breaks
+60	layer-posix lend-kill
+60	layer-posix lend-kill breaks
 90	store-probe busy-break

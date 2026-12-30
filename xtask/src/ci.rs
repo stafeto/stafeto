@@ -792,6 +792,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix lend-lock breaks", 120),
     ("layer-posix lend-walk", 60),
     ("layer-posix lend-walk breaks", 330),
+    ("layer-posix lend-kill", 60),
+    ("layer-posix lend-kill breaks", 60),
     ("store-probe busy-break", 90),
     ("layer-posix statstorm", 28),
     ("layer-posix statstorm breaks", 50),

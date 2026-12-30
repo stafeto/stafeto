@@ -17091,6 +17091,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix lend-walk breaks", || {
             layer_posix::lend_walk_breaks(&qemu::VIRT)
         }),
+        job("layer-posix lend-kill", || {
+            layer_posix::lend_kill(&qemu::VIRT)
+        }),
+        job("layer-posix lend-kill breaks", || {
+            layer_posix::lend_kill_breaks(&qemu::VIRT)
+        }),
         // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
         // path jobs of a session is retried); and its break.
         job("layer-posix statstorm", || {
@@ -22079,6 +22085,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-lock-waiter-unlent",
     "layerd/break-layerd-walk-waiter-unlent",
     "layerd/break-layerd-walk-write-unlent",
+    "layerd/break-layerd-lend-kept",
+    "layerd/break-layerd-queued-unlent",
     "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",

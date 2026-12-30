@@ -278,6 +278,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("lend-lock") if args.len() == 2 && args[1] == "breaks" => lend_lock_breaks(machine),
         Some("lend-walk") if args.len() == 1 => lend_walk(machine),
         Some("lend-walk") if args.len() == 2 && args[1] == "breaks" => lend_walk_breaks(machine),
+        Some("lend-kill") if args.len() == 1 => lend_kill(machine),
+        Some("lend-kill") if args.len() == 2 && args[1] == "breaks" => lend_kill_breaks(machine),
         Some("walking") if args.len() == 1 => walking(machine),
         Some("walking") if args.len() == 2 && args[1] == "breaks" => walking_breaks(machine, None),
         Some("walking") if args.len() == 3 && args[1] == "break" => {
@@ -318,7 +320,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("rollback") if args.len() == 1 => rollback(machine),
         Some("rollback") if args.len() == 2 && args[1] == "breaks" => rollback_breaks(machine),
         Some(other) => Err(format!(
-            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
+            "layer-posix [breaks | ash | script [breaks] | boot [breaks] | write [breaks] | copy [breaks | race | full [breaks]] | copyfull [breaks] | restart [breaks] | building [breaks | stall | starved [break] | late [break]] | walking [breaks] | lend-lock [breaks] | lend-walk [breaks] | lend-kill [breaks] | restartloop [breaks | five] | growth [breaks] | diechain [breaks] | poison [breaks] | statstorm [breaks] | freeze [breaks] | rollback [breaks]]: unknown argument {other}"
         )),
     }
 }
@@ -2198,6 +2200,9 @@ struct LendRow {
     probe: &'static [&'static str],
     datafs: &'static [&'static str],
     failed: &'static str,
+    /// A line, and one that must come after it: the walk row's second walk, the one that is
+    /// judged, held back a write of COMPOSITION.
+    after: Option<(&'static str, &'static str)>,
     breaks: &'static [(&'static str, &'static str)],
 }
 
@@ -2208,6 +2213,7 @@ const LEND_LOCK: LendRow = LendRow {
     probe: &["phase-lend-lock"],
     datafs: &["probe-slow-change"],
     failed: "longest < LEND_LOCK_LIMIT_MS",
+    after: None,
     breaks: &[
         ("layerd", "break-layerd-lock-waiter-unlent"),
         ("datafsd", "break-datafs-lend-ignored"),
@@ -2220,13 +2226,38 @@ const LEND_WALK: LendRow = LendRow {
     name: "lend-walk",
     probe: &["phase-lend-walk"],
     datafs: WALKING_DATAFS,
-    failed: "took < LEND_WALK_LIMIT_MS",
+    failed: "took <= bound",
+    after: Some((
+        "layer-posix: lend-walk: alone:",
+        "layerd: a write of COMPOSITION came back WALKING",
+    )),
     breaks: &[
         ("layerd", "break-layerd-walk-waiter-unlent"),
         ("layerd", "break-layerd-walk-write-unlent"),
         ("datafsd", "break-datafs-walk-lend-dropped"),
     ],
 };
+
+/// A SCHED_FIFO 20 program that waits for the end of the walk is killed: a SCHED_FIFO 10 loop then
+/// keeps its CPU while the walk goes on.
+const LEND_KILL: LendRow = LendRow {
+    name: "lend-kill",
+    probe: &["phase-lend-kill"],
+    datafs: WALKING_DATAFS,
+    failed: "lend_share >= LEND_KILL_SHARE",
+    after: None,
+    breaks: &[("layerd", "break-layerd-lend-kept")],
+};
+
+/// Whether the lines the row asks for in order are there.
+fn lend_in_order(row: &LendRow, lines: &[String]) -> bool {
+    row.after.is_none_or(|(first, then)| {
+        lines
+            .iter()
+            .position(|l| l.contains(first))
+            .is_some_and(|at| lines[at..].iter().any(|l| l.contains(then)))
+    })
+}
 
 fn lend_boot(
     machine: &qemu::Machine,
@@ -2278,6 +2309,12 @@ fn lend_row(machine: &qemu::Machine, row: &LendRow) -> Result<(), String> {
             mine(&output.lines)
         ));
     }
+    if !lend_in_order(row, &output.lines) {
+        return Err(format!(
+            "layer-posix {}: the lines {:?} did not come in this order",
+            row.name, row.after
+        ));
+    }
     if row.datafs == WALKING_DATAFS {
         let walk = walking_time(&output.lines)?;
         if walk < WALKING_MIN_MS {
@@ -2302,7 +2339,11 @@ fn lend_row(machine: &qemu::Machine, row: &LendRow) -> Result<(), String> {
 fn lend_breaks(machine: &qemu::Machine, row: &LendRow) -> Result<(), String> {
     for &brk in row.breaks {
         let (output, seconds) = lend_boot(machine, row, Some(brk))?;
-        if !output.lines.iter().any(|l| l.contains(row.failed)) {
+        // A break is caught by its check; the walk row's break must meet the held write as
+        // well, so that it is the write that was left to the thread's level.
+        if !output.lines.iter().any(|l| l.contains(row.failed))
+            || !lend_in_order(row, &output.lines)
+        {
             return Err(format!(
                 "layer-posix {} breaks: {} is not caught: {:?}",
                 row.name,
@@ -2332,6 +2373,14 @@ pub fn lend_walk(machine: &qemu::Machine) -> Result<(), String> {
 
 pub fn lend_walk_breaks(machine: &qemu::Machine) -> Result<(), String> {
     lend_breaks(machine, &LEND_WALK)
+}
+
+pub fn lend_kill(machine: &qemu::Machine) -> Result<(), String> {
+    lend_row(machine, &LEND_KILL)
+}
+
+pub fn lend_kill_breaks(machine: &qemu::Machine) -> Result<(), String> {
+    lend_breaks(machine, &LEND_KILL)
 }
 
 // --------------------------------------------------------------------------------------- walking

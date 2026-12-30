@@ -67,6 +67,7 @@ fn main() {
         ("CARGO_FEATURE_PHASE_WALKING", "walking"),
         ("CARGO_FEATURE_PHASE_LEND_LOCK", "lend-lock"),
         ("CARGO_FEATURE_PHASE_LEND_WALK", "lend-walk"),
+        ("CARGO_FEATURE_PHASE_LEND_KILL", "lend-kill"),
         ("CARGO_FEATURE_PHASE_STATSTORM", "statstorm"),
         ("CARGO_FEATURE_PHASE_RESTARTLOOP", "restartloop"),
         ("CARGO_FEATURE_PHASE_DIECHAIN", "diechain"),

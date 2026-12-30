@@ -4440,7 +4440,7 @@ static int walking_opens(void) {
     return 0;
 }
 
-/* ---- what the layer service lends the data file service (`layer-posix lend-lock | lend-walk`,
+/* ---- what the layer service lends the data file service (`layer-posix lend-lock | lend-walk | lend-kill`,
  * stafeto#1784, stafeto#1764), one CPU ----
  * A SCHED_FIFO 20 thread comes to wait behind work of an ordinary program while a SCHED_FIFO 10
  * loop is busy: the work goes on at the level of who waits for it. */
@@ -4449,8 +4449,6 @@ static int walking_opens(void) {
  * level takes far less, a wait that is not takes at least one such look. */
 #define LEND_LOCK_LIMIT_MS 3000
 #define LEND_LOCK_BUSY_MS 60000
-#define LEND_WALK_LIMIT_MS 70000
-#define LEND_WALK_BUSY_MS 90000
 
 static volatile int lend_busy_stop;
 
@@ -4498,10 +4496,18 @@ static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, lon
 /* An ordinary program makes one directory. The data file service of this row takes 300 ms of its
  * worker for a name with `lend-slow` in it (`probe-slow-change`), so the change is there, at the
  * level of the ordinary programs, when the loop and the higher change come. */
+static volatile int lend_slow_done;
+
 static void *lend_changes_ordinary(void *unused) {
     (void)unused;
-    return mkdir("/etc/lend-slow", 0755) == 0 ? NULL : (void *)1;
+    int rc = mkdir("/etc/lend-slow", 0755);
+    lend_slow_done = 1;
+    return rc == 0 ? NULL : (void *)1;
 }
+
+/* The slow change takes 300 ms of the data file service and the higher one comes 100 ms after it
+ * began, so the higher one waits some 200 ms: less than this says that it met no change in hand. */
+#define LEND_LOCK_MIN_MS 100
 
 #define LEND_CHECK(expr)                                                                         \
     do {                                                                                        \
@@ -4522,10 +4528,13 @@ static void *lend_lock_waiter(void *unused) {
         nanosleep(&(struct timespec){0, 600000000}, NULL);
         pthread_t ordinary, busy;
         struct lend_busy spin;
+        lend_slow_done = 0;
         LEND_CHECK(pthread_create(&ordinary, NULL, lend_changes_ordinary, NULL) == 0);
         LEND_CHECK(lend_fifo(20) == 0);
         /* The loop stands below this thread: it runs while this thread waits in the call. */
         LEND_CHECK(lend_busy_after(&busy, &spin, 100, LEND_LOCK_BUSY_MS) == 0);
+        /* The ordinary change is still in hand. */
+        LEND_CHECK(!lend_slow_done);
         long began = mono_ms();
         LEND_CHECK(mkdir("/etc/lend-b", 0755) == 0);
         long took = mono_ms() - began;
@@ -4535,6 +4544,7 @@ static void *lend_lock_waiter(void *unused) {
         LEND_CHECK(pthread_join(ordinary, &bad) == 0 && bad == NULL);
         LEND_CHECK(rmdir("/etc/lend-b") == 0 && rmdir("/etc/lend-slow") == 0);
         printf("layer-posix: lend-lock: round %d: mkdir took %ld ms\n", round, took);
+        LEND_CHECK(took >= LEND_LOCK_MIN_MS);
         if (took > longest) longest = took;
     }
     printf("layer-posix: lend-lock: the longest mkdir took %ld ms\n", longest);
@@ -4550,49 +4560,134 @@ static int lend_run(void *(*body)(void *), const char *name) {
     return 0;
 }
 
-static struct walking_open lend_ordinary_open = {0, 0, 0, 0, 0, "/walk-a"};
+static struct walking_open lend_ordinary_open;
+
+/* The data file service ends and walks its volume, as in the role "walking". Returns the helper
+ * that ends it, 0 for a failure. */
+static pid_t lend_die(void) {
+    char *argv[] = {"layer-names", "data-die", "unclean", NULL};
+    pid_t helper = 0;
+    if (posix_spawn(&helper, "/bin/layer-names", NULL, NULL, argv, environ) != 0) return 0;
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    /* An open, so that the layer service calls the data file service: an instance from before the
+     * end learns of it here, and the open goes on until the new one serves. */
+    for (int i = 0; i < 600; i++) {
+        int fd = open("/walk-a", O_RDONLY);
+        if (fd >= 0) return close(fd) == 0 ? helper : 0;
+        nanosleep(&(struct timespec){0, 100000000}, NULL);
+    }
+    return 0;
+}
+
+/* An ordinary program meets the walk first (the layer service asks the data file service for its
+ * end at that program's level) and waits for its end. */
+static int lend_meet_walk(pthread_t *ordinary) {
+    lend_ordinary_open = (struct walking_open){0, 0, 0, 0, 0, "/walk-a"};
+    if (pthread_create(ordinary, NULL, walking_open_thread, &lend_ordinary_open) != 0) return 1;
+    nanosleep(&(struct timespec){1, 0}, NULL);
+    return lend_ordinary_open.done;
+}
+
+/* One walk with a change that waits for its end: the time of the change, -1 for a failure. With
+ * `busy_ms` the change is at SCHED_FIFO 20 and a loop at SCHED_FIFO 10 runs for that long from
+ * 600 ms after it began; with 0 it is an ordinary one with nothing beside it. */
+static long lend_walk_once(long busy_ms) {
+    pthread_t ordinary, busy;
+    struct lend_busy spin;
+    void *bad = NULL;
+    pid_t helper = lend_die();
+    if (helper == 0 || lend_meet_walk(&ordinary) != 0) return -(long)__LINE__;
+    if (busy_ms != 0 && (lend_fifo(20) != 0 || lend_busy_after(&busy, &spin, 600, busy_ms) != 0))
+        return -(long)__LINE__;
+    long began = mono_ms();
+    if (mkdir("/etc/lend-walk", 0755) != 0) return -(long)__LINE__;
+    long took = mono_ms() - began;
+    lend_busy_stop = 1;
+    if (busy_ms != 0 && (pthread_join(busy, &bad) != 0 || bad != NULL)) return -(long)__LINE__;
+    if (pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){0}) != 0) return -(long)__LINE__;
+    if (pthread_join(ordinary, &bad) != 0 || lend_ordinary_open.rc != 0) {
+        printf("layer-posix: lend: the ordinary open ended with errno %d\n", lend_ordinary_open.err);
+        return -(long)__LINE__;
+    }
+    if (wait_ok(helper) != 0 || rmdir("/etc/lend-walk") != 0) return -(long)__LINE__;
+    return took;
+}
 
 static void *lend_walk_waiter(void *unused) {
     (void)unused;
-    pthread_t ordinary, busy;
+    /* The measure of this machine: the same walk and the same change with nothing beside it. */
+    long alone = lend_walk_once(0);
+    printf("layer-posix: lend-walk: alone: mkdir during the walk took %ld ms\n", alone);
+    LEND_CHECK(alone >= 0);
+    /* Half as long again, and 3 s for the steps of the two builds of the index to differ. With
+     * the lend the walk runs at the level 20 as it does alone at the level 2; with none it waits
+     * for the end of the loop, which spins for twice the bound. */
+    long bound = alone * 3 / 2 + 3000;
+    long took = lend_walk_once(2 * bound);
+    printf("layer-posix: lend-walk: mkdir during the walk took %ld ms, bound %ld ms\n", took, bound);
+    LEND_CHECK(took >= 0);
+    LEND_CHECK(took <= bound);
+    return NULL;
+}
+
+/* A SCHED_FIFO 20 program waits for the end of the walk and is killed: nothing of its level is left,
+ * and a loop at SCHED_FIFO 10 keeps its CPU while the walk goes on. */
+#define LEND_KILL_WINDOW_MS 3000
+#define LEND_KILL_SHARE 95
+
+static long lend_share;
+
+static void *lend_kill_spin(void *unused) {
+    (void)unused;
+    struct timespec now;
+    if (lend_fifo(10) != 0) return (void *)1;
+    long long ran = 0, last, start;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    start = last = now.tv_sec * 1000000000LL + now.tv_nsec;
+    while (last - start < LEND_KILL_WINDOW_MS * 1000000LL) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long long at = now.tv_sec * 1000000000LL + now.tv_nsec;
+        /* A gap of a millisecond or more is time another thread had. */
+        if (at - last < 1000000) ran += at - last;
+        last = at;
+    }
+    lend_share = (long)(ran * 100 / (last - start));
+    return NULL;
+}
+
+static void *lend_kill_waiter(void *unused) {
+    (void)unused;
+    pthread_t ordinary, spin;
     void *bad = NULL;
-    /* The ordinary program meets the walk first: the layer service asks the data file service for
-     * its end at that program's level. */
-    LEND_CHECK(pthread_create(&ordinary, NULL, walking_open_thread, &lend_ordinary_open) == 0);
+    pid_t helper = lend_die();
+    LEND_CHECK(helper != 0 && lend_meet_walk(&ordinary) == 0);
+    pid_t waiter = fork();
+    LEND_CHECK(waiter >= 0);
+    if (waiter == 0) {
+        if (lend_fifo(20) != 0) _exit(2);
+        mkdir("/etc/lend-kill", 0755);
+        _exit(3);
+    }
+    /* The waiter is answered WALKING and waits, and the walk runs at its level. */
     nanosleep(&(struct timespec){1, 0}, NULL);
+    int status = 0;
+    LEND_CHECK(waitpid(waiter, &status, WNOHANG) == 0);
+    LEND_CHECK(kill(waiter, SIGKILL) == 0 && waitpid(waiter, &status, 0) == waiter);
+    LEND_CHECK(WIFSIGNALED(status));
+    LEND_CHECK(pthread_create(&spin, NULL, lend_kill_spin, NULL) == 0);
+    LEND_CHECK(pthread_join(spin, &bad) == 0 && bad == NULL);
+    /* The walk went on through the whole window. */
     LEND_CHECK(!lend_ordinary_open.done);
-    LEND_CHECK(lend_fifo(20) == 0);
-    struct lend_busy spin;
-    LEND_CHECK(lend_busy_after(&busy, &spin, 600, LEND_WALK_BUSY_MS) == 0);
-    long began = mono_ms();
-    LEND_CHECK(mkdir("/etc/lend-walk", 0755) == 0);
-    long took = mono_ms() - began;
-    lend_busy_stop = 1;
-    printf("layer-posix: lend-walk: mkdir during the walk took %ld ms\n", took);
-    LEND_CHECK(pthread_join(busy, &bad) == 0 && bad == NULL);
+    printf("layer-posix: lend-kill: the loop had %ld%% of the CPU\n", lend_share);
+    LEND_CHECK(lend_share >= LEND_KILL_SHARE);
     LEND_CHECK(pthread_join(ordinary, &bad) == 0 && lend_ordinary_open.rc == 0);
-    LEND_CHECK(took < LEND_WALK_LIMIT_MS);
+    LEND_CHECK(wait_ok(helper) == 0);
     return NULL;
 }
 
 static int lend_lock_first(void) { return lend_run(lend_lock_waiter, "lend-lock"); }
-
-/* The data file service ends and walks its volume, as in the role "walking". */
-static int lend_walk_first(void) {
-    char *argv[] = {"layer-names", "data-die", "unclean", NULL};
-    pid_t helper = 0;
-    if (posix_spawn(&helper, "/bin/layer-names", NULL, NULL, argv, environ) != 0) return 20;
-    nanosleep(&(struct timespec){1, 0}, NULL);
-    int primed = -1;
-    for (int i = 0; i < 600 && primed < 0; i++) {
-        struct stat st;
-        primed = stat("/walk-a", &st);
-        if (primed < 0) nanosleep(&(struct timespec){0, 100000000}, NULL);
-    }
-    if (primed != 0) return 20;
-    int status = lend_run(lend_walk_waiter, "lend-walk");
-    return status != 0 ? status : wait_ok(helper) == 0 ? 0 : 20;
-}
+static int lend_walk_first(void) { return lend_run(lend_walk_waiter, "lend-walk"); }
+static int lend_kill_first(void) { return lend_run(lend_kill_waiter, "lend-kill"); }
 
 static int walking_first(void) {
     run_check("an open with O_TRUNC waits for the walk of the data file service and a signal ends the wait of another", walking_opens);
@@ -4998,6 +5093,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "walking") == 0) return walking_first();
     if (argc > 1 && strcmp(argv[1], "lend-lock") == 0) return lend_lock_first();
     if (argc > 1 && strcmp(argv[1], "lend-walk") == 0) return lend_walk_first();
+    if (argc > 1 && strcmp(argv[1], "lend-kill") == 0) return lend_kill_first();
     if (argc > 1 && strcmp(argv[1], "bare") == 0) return bare_first();
     if (argc > 1 && strcmp(argv[1], "growth") == 0) return growth_first();
     if (argc > 1 && strcmp(argv[1], "write") == 0) return write_first();
