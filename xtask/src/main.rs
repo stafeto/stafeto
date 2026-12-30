@@ -11059,7 +11059,9 @@ fn posix_so_tls_mark() -> Result<(), String> {
             &kernel.elf,
         )
     })();
+    let tree = tree_lock::hold()?;
     build(false)?;
+    drop(tree);
     let outcome = outcome?;
     qemu::expect_marker(&outcome, "posix: exec: libc.so has no static TLS")?;
     for name in ["so-tls", "so-tbss", "so-tls-rs"] {
