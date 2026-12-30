@@ -2526,7 +2526,7 @@ pub(crate) fn stop_with_the_disk_lost() -> Result<(), String> {
 /// close copies the rest. `slow` is the same stop on a disk whose reads take 20 ms from the notice on, so that
 /// the copy takes longer than the 3 s init gives from one heartbeat to the next (stafeto#1685). Its break,
 /// `break-stop-no-more-time` in init, must lose the rewrite and keep the small file and every synced byte; a
-/// disk that does not answer at all must end the service by itself, with the same left on the volume.
+/// disk that does not answer at all must end the service by itself, with every synced byte of the large file left on the volume.
 fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
     if !breaks {
         return stop_handlers_run(None);

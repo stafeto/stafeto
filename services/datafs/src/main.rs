@@ -396,20 +396,10 @@ impl Datafs {
     /// The heartbeat proves the worker as well as the request thread: while a job is in the table
     /// and no disk call and no job has completed for `STUCK_NS`, the service ends, and init starts a new one.
     fn watch_worker(&mut self) {
-        if STARTING.load(Acquire) {
-            return;
-        }
         let now = now_ns();
-        if self.since == 0 {
-            self.since = now;
-        }
-        let queued = (0..JOBS)
-            .filter(|&i| waiting_job(i))
-            // SAFETY: the instant is written before the job is QUEUED; it is read through the atomic.
-            .map(|i| unsafe { (*job(i)).queued_at.load(Acquire) });
         let progress = PROGRESS.last();
         // While the service stops the check is another: each heartbeat gives it more time at init, so it
-        // ends by itself once the disk is silent (a stuck exit outside a stop is unchanged).
+        // ends by itself once the disk is silent, during the mount too (a stuck exit outside a stop is unchanged).
         let stopping = STOPPING.load(Acquire);
         if stopping {
             let noticed = rt::time::ticks_to_ns(STOP_AT.load(Acquire));
@@ -418,6 +408,16 @@ impl Datafs {
                 sys::process_exit(STUCK);
             }
         }
+        if STARTING.load(Acquire) {
+            return;
+        }
+        if self.since == 0 {
+            self.since = now;
+        }
+        let queued = (0..JOBS)
+            .filter(|&i| waiting_job(i))
+            // SAFETY: the instant is written before the job is QUEUED; it is read through the atomic.
+            .map(|i| unsafe { (*job(i)).queued_at.load(Acquire) });
         let queued: [Option<u64>; JOBS] = {
             let mut it = queued;
             core::array::from_fn(|_| it.next())

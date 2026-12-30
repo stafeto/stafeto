@@ -818,6 +818,43 @@ fn the_end_of_a_session_waits_for_the_stepped_copy_and_holds_nobody_back() {
     );
 }
 
+/// The same for a program that opened the file twice: both descriptions end with it, so the copy is made in steps.
+/// While another program holds the file open as well, the end of the session closes nothing and waits for nothing.
+#[test]
+fn the_end_of_a_session_waits_for_the_copy_of_a_file_it_opened_twice() {
+    let mut rig = big();
+    let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+    rig.open(OWNER, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+    rig.ok(OWNER, |w| p::pwrite(hf, 0, b"Q", w));
+    let gone = Candidate {
+        id: 0,
+        ticket: 1,
+        owner: OWNER,
+        queued_at: 0,
+        request: crate::server::GONE_REQUEST,
+    };
+    let shared = rig.open(OTHER, b"/d/f", p::READ, 0).unwrap();
+    rig.server.tails_start(&mut rig.fs, &[gone]);
+    assert_eq!(
+        rig.server.pick(&[gone]).run,
+        Some(0),
+        "another program holds it"
+    );
+    rig.ok(OTHER, |w| p::handle_call(p::Method::Close, shared, w));
+    rig.server.tails_start(&mut rig.fs, &[gone]);
+    assert!(
+        rig.server.pick(&[gone]).run.is_none(),
+        "the end of the session does not wait"
+    );
+    while rig.server.pick(&[gone]).run.is_none() {
+        assert!(rig.server.tail_step(&mut rig.fs));
+    }
+    let reads = rig.fs.device().reads;
+    rig.server.gone(&mut rig.fs, OWNER);
+    let cost = rig.fs.device().reads - reads;
+    assert!(cost < 80, "the end of the session read {cost} blocks");
+}
+
 /// When the time of the stop is out the large file keeps what was synced, the small one is new, and the volume is
 /// unmounted. A file with no name left is not copied.
 #[test]
