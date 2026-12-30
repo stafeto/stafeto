@@ -1183,6 +1183,7 @@ impl ProbeLink {
         dir: &Path,
         features: &[&str],
     ) -> Result<ProbeLink, String> {
+        let _tree = crate::tree_lock::hold()?;
         let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         // A new cfg flag makes cargo compile and link the probe again
         // even when nothing else changed, so that its link line prints.

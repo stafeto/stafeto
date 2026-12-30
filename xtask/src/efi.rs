@@ -93,6 +93,7 @@ pub fn firmware() -> Result<Firmware, String> {
 /// one step for them, since builds with other features write the same file.
 pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _tree = crate::tree_lock::hold()?;
     let _guard = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

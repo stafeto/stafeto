@@ -27,6 +27,7 @@ pub fn start_stack() -> Result<(), String> {
     let target = target_dir();
     let program = "posix-data-probe";
     let elf = cargo_output(&target, PROGRAM_TARGET, Profile::Release, program);
+    let _tree = crate::tree_lock::hold()?;
     let _guard = BUILD_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

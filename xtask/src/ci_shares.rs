@@ -626,7 +626,7 @@ mod tests {
         private-images release repo repo-identity repo-remote sched-load-loop sched-load-repository stafeto-release stafeto.elf \
         tail.pftrace tail.tl timeline.tl trace-tail.log trace.pftrace users vpn-image vz-run wcet-keys \
         wake-latency.log watchdog-efi wcet wcet-stack wgd-burst.console wgd-burst.verdict \
-        wgd-flood.console wgd-flood.verdict";
+        wgd-flood.console wgd-flood.verdict xtask-build.lock";
 
     fn named_under_target(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
