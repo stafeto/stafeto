@@ -190,6 +190,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <nl_types.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stddef.h>
@@ -3873,6 +3874,33 @@ static int turns_cpus(void) {
     return 0;
 }
 
+/* The variables of the caller that name files (#1807): a program with a set-ID bit takes none of
+ * them, and the same program without the bit takes all four. */
+#define CALLER_DIR "/tmp/caller-env"
+
+static int caller_env_role(void) {
+    int secure = getauxval(23) != 0, bad = 0;
+    struct tm at;
+    time_t zero = 0;
+    /* The zone of the caller is an hour ahead; the zone of the system here is UTC. */
+    tzset();
+    int zone = localtime_r(&zero, &at) != NULL && at.tm_hour == 1;
+    int catalog = catopen("caller", 0) != (nl_catd)-1;
+    int mask = getdate("2020-02-03") != NULL;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    char *named = tempnam(NULL, "x");
+#pragma clang diagnostic pop
+    int directory = named != NULL && strncmp(named, CALLER_DIR "/", sizeof CALLER_DIR) == 0;
+    free(named);
+    int variable = secure_getenv("TMPDIR") != NULL;
+    int all[] = {zone, catalog, mask, directory, variable};
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) bad |= (all[i] == secure) << i;
+    printf("posix-procs: callerenv secure %d takes TZ %d NLSPATH %d DATEMSK %d TMPDIR %d secure_getenv %d\n",
+           secure, zone, catalog, mask, directory, variable);
+    return bad;
+}
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -4013,6 +4041,7 @@ static int role(const char *name) {
                (int)geteuid(), getauxval(23), fd);
         return ok ? 0 : 1;
     }
+    if (strcmp(name, "callerenv") == 0) return caller_env_role();
     if (strcmp(name, "setidspawn") == 0) return setid_spawn();
     if (strcmp(name, "nobody") == 0) {
         int ok = getuid() == 65534 && geteuid() == 65534 && getauxval(23) == 0;
@@ -4679,6 +4708,39 @@ static void execs_nobody(void) {
     run_role("/bin/procs-child", "execoutlive", NULL);
 }
 
+static int caller_file(const char *path, const void *bytes, size_t len) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int ok = fd >= 0 && write(fd, bytes, len) == (ssize_t)len;
+    return fd >= 0 && close(fd) == 0 && ok;
+}
+
+static void caller_env(void) {
+    /* A TZif file of one type: 3600 s ahead, "ONE". */
+    static const char zone[] = "TZif\0" "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+                               "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\1" "\0\0\0\4"
+                               "\0\0\x0e\x10\0\0" "ONE";
+    /* A catalog of messages with no set: the magic number, no sets, no size, both tables at 0. */
+    static const char catalog[20] = "\xff\x88\xff\x89";
+    char *envp[] = {"TZ=" CALLER_DIR "/zone", "NLSPATH=" CALLER_DIR "/%N", "DATEMSK=" CALLER_DIR "/mask",
+                    "TMPDIR=" CALLER_DIR, NULL};
+    char *argv[] = {"procs-child", "callerenv", NULL};
+    const char *files[] = {"/bin/procs-child", "/bin/procs-setid"};
+    int made = mkdir(CALLER_DIR, 0755) == 0 && caller_file(CALLER_DIR "/zone", zone, sizeof zone) &&
+               caller_file(CALLER_DIR "/mask", "%Y-%m-%d\n", 9) &&
+               caller_file(CALLER_DIR "/caller", catalog, sizeof catalog);
+    expect("the files a caller names", made, 1);
+    for (int i = 0; i < 2; i++) {
+        pid_t pid = -1;
+        expect("spawn of callerenv", spawn_file(&pid, files[i], argv, envp, NULL), 0);
+        reap(i == 0 ? "a program takes the files its caller names" : "a set-ID program takes no file its caller names",
+             pid, 0, 0);
+    }
+    unlink(CALLER_DIR "/zone");
+    unlink(CALLER_DIR "/mask");
+    unlink(CALLER_DIR "/caller");
+    expect("rmdir of the caller's directory", rmdir(CALLER_DIR), 0);
+}
+
 /* Stage 7 once the probe is nobody: set-ID files. */
 static void files_nobody(void) {
     run_role("/bin/procs-setid", "setid", NULL);
@@ -4688,6 +4750,7 @@ static void files_nobody(void) {
     run_role("/bin/procs-setid", "setid", &attr);
     posix_spawnattr_destroy(&attr);
     run_role("/bin/procs-setid", "setidspawn", NULL);
+    caller_env();
     /* A set-ID file that the loader opens and cannot load: its SetId goes
      * with the attempt, and the next child of the same place is nobody. */
     char *child[] = {"procs-child", "child", NULL};
