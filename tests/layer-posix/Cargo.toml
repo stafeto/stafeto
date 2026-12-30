@@ -64,6 +64,10 @@ phase-growth = []
 growth-small = []
 # The probe of the walk of the data file service (`cargo xtask layer-posix walking`).
 phase-walking = []
+# A real-time program behind the change of an ordinary one, and behind the walk of the data file
+# service (`cargo xtask layer-posix lend-lock|lend-walk`, stafeto#1784, stafeto#1764).
+phase-lend-lock = []
+phase-lend-walk = []
 break-stat-limit-retry = ["posix-crt/break-stat-limit-retry"]
 break-posix-wait-no-recheck = ["posix-crt/break-posix-wait-no-recheck"]
 # The phases of the write probe (`cargo xtask layer-posix write`): the changes of names, and the

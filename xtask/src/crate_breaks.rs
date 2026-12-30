@@ -253,6 +253,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a long job runs above every program",
     ),
     (
+        "datafs/break-datafs-lend-uncapped",
+        "admit::tests::a_lent_level_counts_like_a_job_and_stops_at_the_top_of_the_programs",
+        "a lent level runs above every program",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",

@@ -17077,6 +17077,20 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("layer-posix building late break", || {
             layer_posix::late_waiter(&qemu::VIRT, true)
         }),
+        // What the layer service lends the data file service on one CPU (stafeto#1784,
+        // stafeto#1764): a real-time change behind an ordinary one, and behind the walk.
+        job("layer-posix lend-lock", || {
+            layer_posix::lend_lock(&qemu::VIRT)
+        }),
+        job("layer-posix lend-lock breaks", || {
+            layer_posix::lend_lock_breaks(&qemu::VIRT)
+        }),
+        job("layer-posix lend-walk", || {
+            layer_posix::lend_walk(&qemu::VIRT)
+        }),
+        job("layer-posix lend-walk breaks", || {
+            layer_posix::lend_walk_breaks(&qemu::VIRT)
+        }),
         // 24 threads of one process in a storm of stats: no EMFILE (the file service's limit of the
         // path jobs of a session is retried); and its break.
         job("layer-posix statstorm", || {
@@ -22034,6 +22048,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/break-datafs-walk-waiter-unlent",
     "datafsd/break-datafs-worker-unboosted",
     "datafsd/break-datafs-raise-kept",
+    "datafsd/probe-slow-change",
+    "datafsd/break-datafs-lend-ignored",
+    "datafsd/break-datafs-walk-lend-dropped",
     "datafsd/break-datafs-disk-timer-low",
     "datafsd/probe-pred-check",
     "datafsd/probe-pred-map-off",
@@ -22059,6 +22076,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-build-stall-unwatched",
     "layerd/break-layerd-build-starved-as-stall",
     "layerd/break-layerd-ready-waiter-unlent",
+    "layerd/break-layerd-lock-waiter-unlent",
+    "layerd/break-layerd-walk-waiter-unlent",
+    "layerd/break-layerd-walk-write-unlent",
     "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
     "layerd/break-layerd-sealed-unlent",

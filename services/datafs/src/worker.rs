@@ -1491,6 +1491,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 .then(|| Handle::<Memory>::from_raw(abi::Handle(job.aux)));
             #[cfg(feature = "read-cost")]
             let mut cost_reply = 0u64;
+            #[cfg(feature = "probe-slow-change")]
+            if job.kind == REQUEST {
+                slow_change(request);
+            }
             match (&mut volume, job.kind) {
                 (Some(_), REQUEST) if refused.is_some() => {
                     if let Some(status) = refused.take() {
@@ -2328,6 +2332,33 @@ impl VolumeWalk {
 /// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
 /// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
 /// walk of the idle time (`idle_walk`) makes the first walk as it did before.
+/// `probe-slow-change`: a MKDIR or a RENAME (the layer service makes a directory aside and renames
+/// it) of a name with `lend-slow` in it takes 300 ms of the worker's own
+/// time first, so that a change of an ordinary program stays at this service while the probe of the
+/// lends makes a higher program wait behind it. A gap of a millisecond or more between two looks at
+/// the clock is time the thread did not run and is not counted.
+#[cfg(feature = "probe-slow-change")]
+fn slow_change(request: &[u8]) {
+    let change = request.get(..2).is_some_and(|b| {
+        let number = u16::from_le_bytes([b[0], b[1]]);
+        number == proto_data::Method::Mkdir.number()
+            || number == proto_data::Method::MkdirNumbered.number()
+            || number == proto_data::Method::Rename.number()
+    });
+    if !change || !request.windows(9).any(|w| w == b"lend-slow") {
+        return;
+    }
+    let now = || rt::time::ticks_to_ns(rt::time::now());
+    let (mut spent, mut last) = (0, now());
+    while spent < 300_000_000 {
+        let at = now();
+        if at - last < 1_000_000 {
+            spent += at - last;
+        }
+        last = at;
+    }
+}
+
 /// 15 ms of waiting on a timer of its own (`probe-slow-walk`).
 #[cfg(feature = "probe-slow-walk")]
 fn slow_walk_pause() {
