@@ -3874,10 +3874,19 @@ static int turns_cpus(void) {
     return 0;
 }
 
+/* A program that started with equal IDs and changes them keeps its environment. */
+static int drop_ids_role(void) {
+    if (secure_getenv("TMPDIR") == NULL || seteuid(65534) != 0) return 1;
+    return getuid() == 0 && geteuid() == 65534 && secure_getenv("TMPDIR") != NULL ? 0 : 2;
+}
+
 /* The variables of the caller that name files (#1807): a program with a set-ID bit takes none of
  * them, and the same program without the bit takes all four. */
 #define CALLER_DIR "/tmp/caller-env"
 
+/* tempnam and ctime are deprecated and read the environment all the same. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static int caller_env_role(void) {
     int secure = getauxval(23) != 0, bad = 0;
     struct tm at;
@@ -3887,19 +3896,29 @@ static int caller_env_role(void) {
     int zone = localtime_r(&zero, &at) != NULL && at.tm_hour == 1;
     int catalog = catopen("caller", 0) != (nl_catd)-1;
     int mask = getdate("2020-02-03") != NULL;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     char *named = tempnam(NULL, "x");
-#pragma clang diagnostic pop
     int directory = named != NULL && strncmp(named, CALLER_DIR "/", sizeof CALLER_DIR) == 0;
     free(named);
     int variable = secure_getenv("TMPDIR") != NULL;
+    /* Universal time has no zone of the caller, and a time past the calendar is an error (#1811). */
+    struct tm universal;
+    time_t never = LLONG_MAX;
+    int utc = gmtime_r(&zero, &universal) != NULL && universal.tm_hour == 0 && universal.tm_gmtoff == 0;
+    errno = 0;
+    int end = gmtime_r(&never, &universal) == NULL && errno == EOVERFLOW;
+    errno = 0;
+    end = end && localtime_r(&never, &universal) == NULL && errno == EOVERFLOW && ctime(&never) == NULL;
+    if (!utc || !end) {
+        printf("posix-procs: callerenv gmtime universal %d, a time past the calendar refused %d\n", utc, end);
+        bad |= 32;
+    }
     int all[] = {zone, catalog, mask, directory, variable};
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) bad |= (all[i] == secure) << i;
     printf("posix-procs: callerenv secure %d takes TZ %d NLSPATH %d DATEMSK %d TMPDIR %d secure_getenv %d\n",
            secure, zone, catalog, mask, directory, variable);
     return bad;
 }
+#pragma clang diagnostic pop
 
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
@@ -4042,6 +4061,7 @@ static int role(const char *name) {
         return ok ? 0 : 1;
     }
     if (strcmp(name, "callerenv") == 0) return caller_env_role();
+    if (strcmp(name, "dropids") == 0) return drop_ids_role();
     if (strcmp(name, "setidspawn") == 0) return setid_spawn();
     if (strcmp(name, "nobody") == 0) {
         int ok = getuid() == 65534 && geteuid() == 65534 && getauxval(23) == 0;
@@ -4694,6 +4714,11 @@ static void execs(void) {
     expect("spawn of ghostexec", posix_spawn(&pid, "/bin/procs-child", NULL, NULL, ghost, envp), 0);
     reap("an old image that ends before ExecCommit", pid, 7, 0);
     expect("ExecCommit with no exec", stafeto_probe_exec_commit(), EIO);
+    char *drop[] = {"procs-child", "dropids", NULL};
+    char *own[] = {"TMPDIR=/tmp", NULL};
+    pid = -1;
+    expect("spawn of dropids", posix_spawn(&pid, "/bin/procs-child", NULL, NULL, drop, own), 0);
+    reap("a program that gives its rights up keeps its environment", pid, 0, 0);
     windows();
 }
 

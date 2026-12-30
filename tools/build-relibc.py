@@ -301,7 +301,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # exit waits two seconds at most for a stream with nothing buffered; tagged pin-9e4772f2.
 # a thread in exit is not cancelled; tagged pin-07852f8c.
 # A set-ID program takes no file its caller names in TZ, NLSPATH, DATEMSK or TMPDIR (#1807); tagged pin-cbc5487a.
-COMMIT = "cbc5487a59f08246553462633bef50925ecb5823"
+# gmtime converts with UTC whatever TZ names (#1811); tagged pin-6719da5b.
+COMMIT = "6719da5b6ee6899917befa8578b07d00c62936d2"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
