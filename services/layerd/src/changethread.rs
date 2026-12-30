@@ -57,9 +57,8 @@ pub fn base() -> u8 {
     BASE.load(Acquire)
 }
 
-/// Tells the data file service on the session of the change thread the level of who waits behind
-/// its orders (LEND, stafeto#1784). The loop calls it while the thread is in its `send`; the
-/// service answers at once.
+/// How many orders the data file service has answered: the lent level goes with an answered order,
+/// so the loop says it again when this moves.
 pub fn answered() -> u32 {
     ANSWERED.load(Acquire)
 }
@@ -69,8 +68,9 @@ pub fn level_behind() -> u8 {
     ORDERS.level_behind()
 }
 
-/// Tells the data file service the level of who waits behind the orders of this thread (LEND),
-/// from the loop, which waits for the answer. 0 takes the level away.
+/// Tells the data file service on the session of this thread the level of who waits behind its
+/// orders (LEND, stafeto#1784). The loop calls it while the thread is in its `send`, and waits for
+/// the answer, which comes at once. 0 takes the level away.
 pub fn lend_data(level: u8) {
     let raw = SESSION.load(Acquire);
     if raw == 0 {

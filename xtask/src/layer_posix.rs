@@ -2244,7 +2244,7 @@ const LEND_KILL: LendRow = LendRow {
     name: "lend-kill",
     probe: &["phase-lend-kill"],
     datafs: WALKING_DATAFS,
-    failed: "lend_share >= LEND_KILL_SHARE",
+    failed: "killed * 10 <= waited",
     after: None,
     breaks: &[("layerd", "break-layerd-lend-kept")],
 };

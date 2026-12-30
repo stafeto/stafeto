@@ -4648,33 +4648,41 @@ static void *lend_walk_waiter(void *unused) {
 }
 
 /* A SCHED_FIFO 20 program waits for the end of the walk and is killed: nothing of its level is left,
- * and a loop at SCHED_FIFO 10 keeps its CPU while the walk goes on. */
-#define LEND_KILL_WINDOW_MS 3000
-#define LEND_KILL_SHARE 95
+ * and a loop at SCHED_FIFO 10 keeps its CPU while the walk goes on. What the walk takes from the loop
+ * is measured twice in one walk, with the program waiting and after it was killed, and the second has
+ * to be a tenth of the first at most: how much the walk takes depends on the machine. The measure
+ * is the CPU time of the loop's thread, so time the host gives to others is no loss of the loop. */
+#define LEND_KILL_WINDOW_MS 1500
+/* With the program waiting the walk takes this much of the loop at least, in thousandths. */
+#define LEND_KILL_SEEN 20
 
-static long lend_share;
+static long long lend_clock(clockid_t clock) {
+    struct timespec now = {0, 0};
+    clock_gettime(clock, &now);
+    return now.tv_sec * 1000000000LL + now.tv_nsec;
+}
 
-static void *lend_kill_spin(void *unused) {
-    (void)unused;
-    struct timespec now;
+static void *lend_kill_spin(void *lost) {
     if (lend_fifo(10) != 0) return (void *)1;
-    long long ran = 0, last, start;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    start = last = now.tv_sec * 1000000000LL + now.tv_nsec;
-    while (last - start < LEND_KILL_WINDOW_MS * 1000000LL) {
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        long long at = now.tv_sec * 1000000000LL + now.tv_nsec;
-        /* A gap of a millisecond or more is time another thread had. */
-        if (at - last < 1000000) ran += at - last;
-        last = at;
-    }
-    lend_share = (long)(ran * 100 / (last - start));
+    long long start = lend_clock(CLOCK_MONOTONIC), ran = lend_clock(CLOCK_THREAD_CPUTIME_ID), at;
+    while ((at = lend_clock(CLOCK_MONOTONIC)) - start < LEND_KILL_WINDOW_MS * 1000000LL) {}
+    ran = lend_clock(CLOCK_THREAD_CPUTIME_ID) - ran;
+    *(long *)lost = 1000 - (long)(ran * 1000 / (at - start));
     return NULL;
+}
+
+/* The thousandths of a window that a loop at SCHED_FIFO 10 loses, -1 for a failure. */
+static long lend_kill_lost(void) {
+    pthread_t spin;
+    void *bad = NULL;
+    long lost = -1;
+    if (pthread_create(&spin, NULL, lend_kill_spin, &lost) != 0) return -1;
+    return pthread_join(spin, &bad) == 0 && bad == NULL ? lost : -1;
 }
 
 static void *lend_kill_waiter(void *unused) {
     (void)unused;
-    pthread_t ordinary, spin;
+    pthread_t ordinary;
     void *bad = NULL;
     pid_t helper = lend_die();
     LEND_CHECK(helper != 0 && lend_meet_walk(&ordinary) == 0);
@@ -4686,17 +4694,18 @@ static void *lend_kill_waiter(void *unused) {
         _exit(3);
     }
     /* The waiter is answered WALKING and waits, and the walk runs at its level. */
-    nanosleep(&(struct timespec){1, 0}, NULL);
+    nanosleep(&(struct timespec){0, 500000000}, NULL);
+    long waited = lend_kill_lost();
     int status = 0;
     LEND_CHECK(waitpid(waiter, &status, WNOHANG) == 0);
     LEND_CHECK(kill(waiter, SIGKILL) == 0 && waitpid(waiter, &status, 0) == waiter);
     LEND_CHECK(WIFSIGNALED(status));
-    LEND_CHECK(pthread_create(&spin, NULL, lend_kill_spin, NULL) == 0);
-    LEND_CHECK(pthread_join(spin, &bad) == 0 && bad == NULL);
-    /* The walk went on through the whole window. */
+    long killed = lend_kill_lost();
+    /* The walk went on through both windows. */
     LEND_CHECK(!lend_ordinary_open.done);
-    printf("layer-posix: lend-kill: the loop had %ld%% of the CPU\n", lend_share);
-    LEND_CHECK(lend_share >= LEND_KILL_SHARE);
+    printf("layer-posix: lend-kill: the walk took %ld thousandths of the loop's CPU, %ld after the kill\n", waited, killed);
+    LEND_CHECK(waited >= LEND_KILL_SEEN && killed >= 0);
+    LEND_CHECK(killed * 10 <= waited);
     LEND_CHECK(pthread_join(ordinary, &bad) == 0 && lend_ordinary_open.rc == 0);
     LEND_CHECK(wait_ok(helper) == 0);
     return NULL;
