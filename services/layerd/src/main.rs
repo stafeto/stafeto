@@ -2000,6 +2000,9 @@ impl Layerd {
         if let Some(level) = self.data_told.due(waiting) {
             changethread::lend_data(level);
         }
+        if self.core.hash.walk_on {
+            wants.walk_write = waiting;
+        }
         // An order the build posted before a program came to wait for it goes on at that program's
         // level too.
         wants.data = layerd::lent::data(self.data_sticky, self.build_lent);

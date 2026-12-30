@@ -52,6 +52,9 @@ pub struct Wants {
     pub order: u8,
     /// A write of COMPOSITION that the hasher asked for is ordered or at the thread.
     pub commit_busy: bool,
+    /// The level of those who wait for the end of a walk that holds back a write of COMPOSITION
+    /// (`waiting`), 0 with no such write.
+    pub walk_write: u8,
     /// The highest level of the long operations that run (a FREEZE up to its seal, a ROLLBACK,
     /// REMOVE or SQUASH, a CHECK of a client).
     pub ops: u8,
@@ -68,7 +71,15 @@ impl Wants {
     pub fn worker(&self) -> [u8; REASONS] {
         let mut out = [0; REASONS];
         out[Reason::Copy as usize] = self.copy;
-        out[Reason::Change as usize] = if self.change_waits { self.jobs } else { 0 };
+        let change = if self.change_waits { self.jobs } else { 0 };
+        // The break `break-layerd-walk-write-unlent` leaves the write that the walk sent back to
+        // the thread's own level.
+        let walk = if cfg!(feature = "break-layerd-walk-write-unlent") {
+            0
+        } else {
+            self.walk_write
+        };
+        out[Reason::Change as usize] = change.max(walk);
         out[Reason::Order as usize] = self.order;
         out[Reason::Commit as usize] = if self.commit_busy { self.ops } else { 0 };
         out
@@ -503,6 +514,15 @@ mod tests {
             "the holder is held too"
         );
         assert_eq!(waiting(true, 0, false, []), 0);
+    }
+
+    #[test]
+    fn a_write_the_walk_holds_back_lends_the_worker_the_level_of_who_waits() {
+        let w = Wants {
+            walk_write: 20,
+            ..Wants::default()
+        };
+        assert_eq!(w.worker()[Reason::Change as usize], 20);
     }
 
     #[test]
