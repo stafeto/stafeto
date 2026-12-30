@@ -103,13 +103,11 @@ fn storm(run: &mut qemu::Run) -> Result<(), String> {
         run.type_raw(&b"yyp".repeat(20))?;
         std::thread::sleep(Duration::from_millis(100));
     }
-    // `vi` draws for longer than the keys take to come. An escape it reads together with the key after it
-    // would be a sequence it does not know, so the escape waits for the last line.
+    // No escape goes before `:wq`: `yyp` leaves `vi` in the command mode, and while it draws it would read an
+    // escape together with the keys after it, an unknown sequence that BusyBox drops whole.
     // The changes of the size take as long as the host makes them, and every key waits behind drawings.
     let quit = |run: &mut qemu::Run| {
         run.expect(&format!(" {}/", EDITS + 1), DIALOG_STEP * 6)?;
-        run.type_raw(ESC)?;
-        std::thread::sleep(Duration::from_millis(300));
         run.type_raw(b":wq\r")?;
         run.expect(&format!("' {}L, ", EDITS + 1), DIALOG_STEP * 6)?;
         run.expect("# ", DIALOG_STEP * 6)
