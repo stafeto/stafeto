@@ -48,7 +48,9 @@ impl<const N: usize> Lends<N> {
     }
 
     /// The level of the session from now on; 0 takes the record away. A table with no place keeps
-    /// what it has.
+    /// what it has, and the session that found it full lends nothing. The service makes one place
+    /// for each service session it can have (`admit::SERVICE_SESSIONS`), so that is a table smaller
+    /// than the sessions.
     pub fn set(&mut self, owner: u64, level: u8, walking: bool) {
         let place = self
             .place(owner)
@@ -165,6 +167,18 @@ mod tests {
         assert_eq!(lends.level(|_| false, true), 20);
         lends.walk_over(|_| true);
         assert_eq!(lends.level(|_| true, false), 20, "its job is in hand");
+    }
+
+    #[test]
+    fn a_full_table_keeps_what_it_has() {
+        let mut lends = Lends::<1>::new();
+        lends.set(LAYERD, 5, false);
+        let other = proto_data::SERVICE | 8;
+        lends.set(other, 20, false);
+        assert_eq!(lends.level(|o| o == other, false), 0, "it lends nothing");
+        assert_eq!(lends.level(|_| true, false), 5);
+        lends.set(LAYERD, 9, false);
+        assert_eq!(lends.level(|_| true, false), 9, "its own place is its own");
     }
 
     #[test]

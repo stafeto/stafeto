@@ -232,6 +232,29 @@ impl Orders {
             .unwrap_or(0)
     }
 
+    /// The highest level of the orders posted behind the one the thread has in hand, 0 for none:
+    /// the thread takes the earliest first, so the one in hand, or about to be, is the earliest of
+    /// those not ended, and every other posted one waits for it.
+    pub fn level_behind(&self) -> u8 {
+        // The break `break-layerd-queued-unlent`: the orders behind lend nothing.
+        if self.used.load(Acquire) == 0 || cfg!(feature = "break-layerd-queued-unlent") {
+            return 0;
+        }
+        let open = || {
+            self.places
+                .iter()
+                .filter(|p| matches!(p.state.load(Acquire), POSTED | TAKEN))
+        };
+        let Some(first) = open().map(|p| p.seq.load(Acquire)).min() else {
+            return 0;
+        };
+        open()
+            .filter(|p| p.seq.load(Acquire) != first)
+            .map(|p| p.level.load(Acquire))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The orders that are not free (posted, taken or ended).
     pub fn busy(&self) -> usize {
         self.places
@@ -334,6 +357,21 @@ mod tests {
         let mut out = [0; BYTES];
         let order: Vec<usize> = (0..4).map(|_| t.take(&mut out).unwrap().0).collect();
         assert_eq!(order, [5, 1, 9, 0]);
+    }
+
+    #[test]
+    fn the_orders_behind_the_one_in_hand_tell_their_level() {
+        let orders = Orders::new();
+        assert_eq!(orders.level_behind(), 0);
+        let mut out = [0; BYTES];
+        assert_eq!(orders.post(0, 30, false, b"a"), Post::Posted);
+        assert_eq!(orders.level_behind(), 0, "nothing behind it");
+        assert_eq!(orders.post(1, 20, false, b"b"), Post::Posted);
+        assert_eq!(orders.level_behind(), 20, "not taken yet");
+        let (first, ..) = orders.take(&mut out).unwrap();
+        assert_eq!((first, orders.level_behind()), (0, 20));
+        orders.finish(first, b"", 0);
+        assert_eq!(orders.level_behind(), 0, "the one behind is next");
     }
 
     #[test]

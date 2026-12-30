@@ -45,6 +45,8 @@ static KICK: AtomicU64 = AtomicU64::new(0);
 static DONE: AtomicU64 = AtomicU64::new(0);
 /// The turns the thread took at its kicks (`witness`).
 static TURNS: AtomicU64 = AtomicU64::new(0);
+/// The orders the data file service answered (`lent::Told`).
+static ANSWERED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static SESSION: AtomicU64 = AtomicU64::new(0);
 /// When the thread wrote its last answer, for the line of the time the loop takes to come to it.
 #[cfg(feature = "steps")]
@@ -58,6 +60,17 @@ pub fn base() -> u8 {
 /// Tells the data file service on the session of the change thread the level of who waits behind
 /// its orders (LEND, stafeto#1784). The loop calls it while the thread is in its `send`; the
 /// service answers at once.
+pub fn answered() -> u32 {
+    ANSWERED.load(Acquire)
+}
+
+/// The level of the orders posted behind the one in flight (`Orders::level_behind`).
+pub fn level_behind() -> u8 {
+    ORDERS.level_behind()
+}
+
+/// Tells the data file service the level of who waits behind the orders of this thread (LEND),
+/// from the loop, which waits for the answer. 0 takes the level away.
 pub fn lend_data(level: u8) {
     let raw = SESSION.load(Acquire);
     if raw == 0 {
@@ -240,6 +253,7 @@ extern "C" fn run(_: u64) -> ! {
             #[cfg(feature = "break-layerd-walk-end-lost")]
             pause(2_000_000_000);
         }
+        ANSWERED.fetch_add(1, Release);
         ORDERS.finish(place, &answer[..n], handle);
         #[cfg(feature = "steps")]
         FINISHED_AT.store(rt::time::now(), Release);

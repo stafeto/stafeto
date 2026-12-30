@@ -2329,12 +2329,8 @@ impl VolumeWalk {
     }
 }
 
-/// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
-/// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
-/// walk of the idle time (`idle_walk`) makes the first walk as it did before.
 /// `probe-slow-change`: a MKDIR or a RENAME (the layer service makes a directory aside and renames
-/// it) of a name with `lend-slow` in it takes 300 ms of the worker's own
-/// time first, so that a change of an ordinary program stays at this service while the probe of the
+/// it) of a name with `lend-slow` in it takes 300 ms of the worker's own time first, so that a change of an ordinary program stays at this service while the probe of the
 /// lends makes a higher program wait behind it. A gap of a millisecond or more between two looks at
 /// the clock is time the thread did not run and is not counted.
 #[cfg(feature = "probe-slow-change")]
@@ -2382,6 +2378,9 @@ fn slow_walk_pause() {
     }
 }
 
+/// One step of the walk of the volume, reading at most `datafs::reads::VOLUME_WALK_STEP_READS`
+/// blocks; the line of the first walk when it ends. A walk that fails leaves the window empty and the
+/// walk of the idle time (`idle_walk`) makes the first walk as it did before.
 fn walk_slice(server: &mut Server, fs: &mut Volume, w: &mut VolumeWalk, idle: &mut Idle) {
     use datafs::fs::WalkStep;
     #[cfg(feature = "steps")]

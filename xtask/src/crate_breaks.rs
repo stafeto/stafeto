@@ -258,6 +258,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "a lent level runs above every program",
     ),
     (
+        "layerd/break-layerd-queued-unlent",
+        "orders::tests::the_orders_behind_the_one_in_hand_tell_their_level",
+        "assertion `left == right` failed: not taken yet",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",

@@ -1991,13 +1991,13 @@ impl Layerd {
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
         // Who waits behind the orders of the change thread lends it its level, and the data file
-        // service is told, where an order sent already keeps the level it came with. The record
-        // there goes with each order, so the next one is told as well.
-        if posted[1] != 0 {
-            self.data_told.again();
-        }
+        // service is told, where an order sent already keeps the level it came with
+        // (`lent::Told` says when the call is made).
         let waiting = self.waiting_level();
-        if let Some(level) = self.data_told.due(waiting) {
+        if let Some(level) =
+            self.data_told
+                .due(waiting, changethread::answered(), self.walk_goes_on())
+        {
             changethread::lend_data(level);
         }
         if self.core.hash.walk_on {
@@ -2073,6 +2073,7 @@ impl Layerd {
             walking,
             walk,
             self.core.change_locked(),
+            changethread::level_behind(),
             self.jobs
                 .iter()
                 .enumerate()
@@ -2189,10 +2190,14 @@ impl Layerd {
         // The data service walks its volume and did nothing: the write stays ordered for the changes
         // that depend on it (they answer WALKING), the thread is free, and the write is sent again 50 ms
         // later or at the next notice after it.
+        let walk_known = self.core.hash.walk_on;
         if self
             .core
             .commit_returned(ended.code, rt::time::now(), walk_retry_ticks())
         {
+            if !walk_known {
+                rt::println!("layerd: a write of COMPOSITION came back WALKING");
+            }
             drop(ended);
             self.answer_waiting_changes_walking();
             if self.has_jobs() {
@@ -3545,12 +3550,12 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        // Each beat of a walk says the level of who waits for its end once more (`lent::Told`).
+        if notice.source == abi::Source::Timer && self.walk_goes_on() {
+            self.data_told.beat();
+        }
         // The beat: a thread that served orders goes back to the level of the orders it still
         // owes, and to its base with none.
-        // Each beat of a walk says the level of who waits for its end once more.
-        if notice.source == abi::Source::Timer && self.walk_goes_on() {
-            self.data_told.again();
-        }
         if notice.source == abi::Source::Timer
             && (self.data_sticky != 0 || self.changes_sticky != 0)
         {
@@ -3593,7 +3598,11 @@ impl Layerd {
                 || self.changes_lend.pending().is_some(),
             commit_busy: worker::commit_busy(),
             build_moved: self.build_wants() != self.build_lent,
-            waiting_moved: self.data_told.moved(self.waiting_level()),
+            waiting_moved: self.data_told.moved(
+                self.waiting_level(),
+                changethread::answered(),
+                self.walk_goes_on(),
+            ),
         };
         if look.due() {
             self.lend_sync();
@@ -4910,8 +4919,6 @@ impl Service<0> for Layerd {
                     }
                 });
             self.core.drain_closes();
-            // An order was answered: the data file service is told again who waits for the next.
-            self.data_told.again();
             // The jobs, the commit job and the reaper that waited for an answer go on.
             if self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);
