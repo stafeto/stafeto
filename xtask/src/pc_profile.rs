@@ -764,8 +764,15 @@ pub fn profile_record(
 /// The probe on the kernel `variant` (the profile kernel, or one with a
 /// deliberate fault): the text of the verdict, or why it failed.
 fn run_probe(variant: Variant) -> Result<String, String> {
+    // Held until the linker's file of the program is read, which is before the guest runs.
+    let tree = crate::tree_lock::hold()?;
     let image = build_boot_image(IMAGE, &PROGRAMS, BOOT_PROFILE)?;
     let kernel = build(variant)?;
+    // The copy in the image has no symbols; the linker's file next to it has them and the
+    // same addresses.
+    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-probe");
+    let images = [symbols_of("pc-probe", &elf)?];
+    drop(tree);
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     // Keep the probe's timer and spin loop on the same instruction clock
     // while the host deschedules QEMU. Live captures keep their own clock.
@@ -777,10 +784,6 @@ fn run_probe(variant: Variant) -> Result<String, String> {
     // The lines stay for `cargo xtask profile`.
     let _ = std::fs::write(target_dir().join("pc-profile.log"), output.lines.join("\n"));
     let cap = parse(&output.lines)?;
-    // The copy in the image has no symbols; the linker's file next to it has them and the
-    // same addresses.
-    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-probe");
-    let images = [symbols_of("pc-probe", &elf)?];
     let f = flat(&cap, &images, &BTreeMap::new());
     let report = render(&cap, &f, 8);
     verdict(&cap, &f).map_err(|e| format!("{e}\n{report}"))
@@ -863,8 +866,12 @@ pub fn capture_verdict(cap: &Capture, f: &Flat, reported: u64) -> Result<String,
 /// `cargo xtask pc-capture`: the capture program on QEMU gives the record of the profile on the
 /// console, in the framing `aws bench` reads, and the host reads it back.
 pub fn capture() -> Result<(), String> {
+    let tree = crate::tree_lock::hold()?;
     let image = build_boot_image(CAPTURE_IMAGE, &CAPTURE_PROGRAMS, BOOT_PROFILE)?;
     let kernel = build(Variant::StampsPc)?;
+    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-capture");
+    let images = [symbols_of("pc-capture", &elf)?];
+    drop(tree);
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
@@ -890,8 +897,6 @@ pub fn capture() -> Result<(), String> {
         .ok_or("the program printed no `pcp capture` line")?;
     let d = pcfold::decode(&record)?;
     let cap = from_record(&d, BTreeMap::new());
-    let elf = cargo_output(&target_dir(), PROGRAM_TARGET, BOOT_PROFILE, "pc-capture");
-    let images = [symbols_of("pc-capture", &elf)?];
     let names = BTreeMap::new();
     let mut all = names.clone();
     for p in cap.samples.iter().map(|s| s.process) {

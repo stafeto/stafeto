@@ -122,6 +122,7 @@ pub fn check() -> Result<(), String> {
     }
     let target = super::target_dir();
     let elfs = {
+        let _tree = super::tree_lock::hold()?;
         let _building = super::BUILD_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

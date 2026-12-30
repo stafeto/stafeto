@@ -177,6 +177,8 @@ pub fn require_eh_frame_header(bytes: &[u8]) -> Result<(), String> {
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::libcxx()?;
     let kernel = probe_kernel(&PROGRAMS)?;
+    // Held until the linker's file of the program is read.
+    let tree = crate::tree_lock::hold()?;
     let image = build_boot_image("boot-cxx-probe.img", &PROGRAMS, BOOT_PROFILE)?;
     let elf = crate::cargo_output(
         &crate::target_dir(),
@@ -185,6 +187,7 @@ pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
         "cxx-probe",
     );
     require_eh_frame_header(&std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?)?;
+    drop(tree);
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     // Stops on any end of the probe, so that a failure shows at once.

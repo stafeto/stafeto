@@ -249,6 +249,7 @@ mod switch_gate;
 mod switch_response;
 mod switch_stamps;
 mod symbolize;
+mod tree_lock;
 mod untag;
 mod usb_input_probe;
 mod users;
@@ -5318,6 +5319,38 @@ fn once<K: PartialEq, T: Clone>(
     Ok(t)
 }
 
+/// `once` for a script that writes under `target/`: the lock of the tree is taken first, so
+/// that `forget_shared_builds` never waits for the list it empties.
+fn once_built<K: PartialEq, T: Clone>(
+    made: &Mutex<Vec<(K, T)>>,
+    key: K,
+    make: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _tree = tree_lock::hold()?;
+    once(made, key, make)
+}
+
+/// Another run of this tree has held the lock: what the scripts of this run left under
+/// `target/` may be that run's now (libc.so with other features), so the next call runs
+/// them again. Each script skips the work its stamp still covers.
+fn forget_shared_builds() {
+    fn forget<K>(made: &Mutex<Vec<K>>) {
+        made.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+    forget(&RELIBC_BUILT);
+    forget(&LIBCXX_BUILT);
+    forget(&MESA_BUILT);
+    forget(&WESTON_BUILT);
+    forget(&DEQP_BUILT);
+    forget(&LIBC_SO_BUILT);
+    forget(&DYNAMIC_BUILT);
+    forget(&BUSYBOX_BUILT);
+    forget(&NANO_BUILT);
+    forget(&NET_BUILT);
+    forget(&PACKAGE_SCRIPTS_BUILT);
+    pkg::forget_built();
+}
+
 fn kani() -> Result<(), String> {
     run_cmd(cargo().args(["kani", "--version"])).map_err(|e| {
         format!("Kani unavailable: run `cargo install --locked kani-verifier --version 0.68.0` and `cargo kani setup` (docs/kani.md): {e}")
@@ -6727,9 +6760,20 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     let traced = std::env::var_os("STAFETO_TEARDOWN_TRACE").is_some();
     let target = target_dir();
     // Every variant writes the same cargo output path; a copy next to each image
-    // keeps the symbols that match it.
-    let elf = target.join(format!("{}.elf", variant.stem()));
-    let image = target.join(format!("{}.img", variant.stem()));
+    // keeps the symbols that match it. The copies of this run are in a directory of
+    // its own, so that another run of the tree leaves them as they are; the names
+    // under `target` are links to the last ones.
+    let _tree = tree_lock::hold()?;
+    let own = target
+        .join("private-images")
+        .join(format!("kernel-{}", unique_id()));
+    std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
+    CACHED_IMAGES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(own.clone());
+    let elf = own.join(format!("{}.elf", variant.stem()));
+    let image = own.join(format!("{}.img", variant.stem()));
     // The normal kernel builds in `target_dir` (other checks read its path there);
     // the variants with features build apart from it.
     let (build_dir, lock) = if variant.feature().is_some() || traced {
@@ -6746,6 +6790,7 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         let built = cargo_output(&build_dir, KERNEL_TARGET, Profile::Release, "kernel");
         copy_whole(&built, &elf)?;
     }
+    link_shared(&elf, &target)?;
     disasm::erratum_835769(&elf, &llvm_tool("llvm-objdump")?)?;
     disasm::erratum_843419(&elf)?;
     if variant == Variant::Test {
@@ -6757,6 +6802,7 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
             .arg(&elf)
             .arg(&image),
     )?;
+    link_shared(&image, &target)?;
     let bytes = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     image::check_header(&bytes)?;
     let boot_image = build_boot_image("boot.img", &BOOT_PROGRAMS, BOOT_PROFILE)?;
@@ -6766,6 +6812,19 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         elf,
         image,
         boot_image,
+    })
+}
+
+/// Puts a link to `own` under its name in the directory `shared`, where a person and the
+/// commands that take a path look for the last build of a kernel.
+fn link_shared(own: &Path, shared: &Path) -> Result<(), String> {
+    let name = own.file_name().ok_or("a kernel file has a name")?;
+    publish(&shared.join(name), |part| {
+        let _ = std::fs::remove_file(part);
+        if std::fs::hard_link(own, part).is_err() {
+            std::fs::copy(own, part).map_err(|e| format!("{}: {e}", own.display()))?;
+        }
+        Ok(())
     })
 }
 
@@ -6985,6 +7044,7 @@ fn write_boot_image_files(
     // features of one image name (a probe and its breaks) write the same files under `target/`.
     // The lock of the name holds from the first copy of an ELF file to the end of the image, and the
     // job boots a copy of its own.
+    let _tree = tree_lock::hold()?;
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let chosen = if armed::off() {
@@ -7175,6 +7235,7 @@ fn programs_command(profile: Profile, programs: &[ImageProgram], env: &[(&str, &
 /// one build and not for the list, so the probes that build are not kept waiting.
 pub(crate) fn prebuild_programs(profile: Profile, programs: &[ImageProgram]) -> Result<(), String> {
     let mut cmd = programs_command(profile, programs, &[]);
+    let _tree = tree_lock::hold()?;
     let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     run_cmd(&mut cmd)
 }
@@ -9061,13 +9122,13 @@ static PACKAGE_SCRIPTS_BUILT: Mutex<Vec<(String, ())>> = Mutex::new(Vec::new());
 
 /// relibc built, once in a run of xtask.
 fn relibc() -> Result<(), String> {
-    once(&RELIBC_BUILT, (), build_relibc)
+    once_built(&RELIBC_BUILT, (), build_relibc)
 }
 
 /// libc++, libc++abi and libunwind built (tools/build-libcxx.py), once in a
 /// run of xtask, after relibc: they are compiled against its sysroot.
 fn libcxx() -> Result<(), String> {
-    once(&LIBCXX_BUILT, (), || {
+    once_built(&LIBCXX_BUILT, (), || {
         relibc()?;
         run_cmd(&mut build_script(root().join("tools/build-libcxx.py")))
     })
@@ -9077,7 +9138,7 @@ fn libcxx() -> Result<(), String> {
 /// libc++: it is compiled against the sysroot of the first and with the headers
 /// of the second.
 fn mesa() -> Result<(), String> {
-    once(&MESA_BUILT, (), || {
+    once_built(&MESA_BUILT, (), || {
         libcxx()?;
         run_cmd(&mut build_script(root().join("tools/build-mesa.py")))
     })
@@ -9090,7 +9151,7 @@ fn mesa() -> Result<(), String> {
 /// weston-simple-damage. The outputs are in target/{libffi,wayland,xkbcommon,
 /// pixman-posix,weston}; no guest runs them yet.
 fn weston() -> Result<(), String> {
-    once(&WESTON_BUILT, (), || {
+    once_built(&WESTON_BUILT, (), || {
         relibc()?;
         for script in ["build-libffi.py", "build-wayland.py", "build-xkbcommon.py"] {
             run_cmd(&mut build_script(root().join("tools").join(script)))?;
@@ -9104,7 +9165,7 @@ fn weston() -> Result<(), String> {
 /// after Mesa: the platform of the tests is compiled with its headers and the
 /// program links its archive. CMake and ninja come from the host.
 fn deqp() -> Result<(), String> {
-    once(&DEQP_BUILT, (), || {
+    once_built(&DEQP_BUILT, (), || {
         mesa()?;
         run_cmd(&mut build_script(root().join("tools/build-deqp.py")))
     })
@@ -9130,7 +9191,7 @@ fn mesa_reference() -> Result<(), String> {
 /// which stamps both), once in a run of xtask, after relibc: the library is
 /// built from the commit of relibc that `relibc()` fetched.
 fn libc_so() -> Result<(), String> {
-    once(&LIBC_SO_BUILT, (), || {
+    once_built(&LIBC_SO_BUILT, (), || {
         relibc()?;
         for subcommand in ["build", "probes"] {
             run_cmd(build_script(root().join("tools/build-libc-so.py")).arg(subcommand))?;
@@ -9192,7 +9253,7 @@ fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String
 /// libc.so and the dynamic programs linked (after the scripts of their
 /// packages left the objects), once in a run of xtask.
 fn dynamic_programs(names: &[&str]) -> Result<(), String> {
-    once(&DYNAMIC_BUILT, names.join(" "), || {
+    once_built(&DYNAMIC_BUILT, names.join(" "), || {
         libc_so()?;
         run_cmd(
             build_script(root().join("tools/build-libc-so.py"))
@@ -9230,7 +9291,7 @@ fn package_script(package: &packages::Package) -> Result<(), String> {
             package_script(linked)?;
         }
     }
-    once(&PACKAGE_SCRIPTS_BUILT, package.build.clone(), || {
+    once_built(&PACKAGE_SCRIPTS_BUILT, package.build.clone(), || {
         run_cmd(&mut build_script(root().join(&package.build)))
     })
 }
@@ -9238,7 +9299,7 @@ fn package_script(package: &packages::Package) -> Result<(), String> {
 /// BusyBox and the other packages of the base set built, once in a run of
 /// xtask.
 fn busybox_build() -> Result<(), String> {
-    once(&BUSYBOX_BUILT, (), || {
+    once_built(&BUSYBOX_BUILT, (), || {
         packages_built(&[packages::Group::Base])
     })
 }
@@ -9248,7 +9309,7 @@ fn busybox_build() -> Result<(), String> {
 /// the image), once in a run of xtask. The shell image holds all of them,
 /// so each dialog needs all.
 fn nano_build() -> Result<(), String> {
-    once(&NANO_BUILT, (), || {
+    once_built(&NANO_BUILT, (), || {
         packages_built(&[packages::Group::Addon, packages::Group::Fstack])
     })
 }
@@ -9256,7 +9317,7 @@ fn nano_build() -> Result<(), String> {
 /// The network packages built (OpenSSL, curl, the root certificates, nginx with PCRE2),
 /// once in a run of xtask: the images with the network service hold them.
 fn net_build() -> Result<(), String> {
-    once(&NET_BUILT, (), || {
+    once_built(&NET_BUILT, (), || {
         packages_built_where(|p| p.group() == packages::Group::Net || p.needs_network_device())
     })
 }
@@ -10980,10 +11041,15 @@ fn posix_so_tls_mark() -> Result<(), String> {
         }
         run_cmd(&mut script)
     };
+    // No other run builds libc.so from the break to the image that has it.
+    let tree = tree_lock::hold()?;
+    libc_so()?;
+    busybox_build()?;
     build(true)?;
     let outcome = (|| {
         let kernel = probe_kernel(&POSIX_SO_PROGRAMS)?;
         let image = build_boot_image("boot-posix-so.img", &POSIX_SO_PROGRAMS, BOOT_PROFILE)?;
+        drop(tree);
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
         run_until(
