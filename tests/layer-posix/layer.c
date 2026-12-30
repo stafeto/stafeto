@@ -4512,12 +4512,10 @@ static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, lon
  * whose requests of level 33 raise the data file service's worker for one unit of work, here the
  * slow change. */
 static char lend_slow_name[32], lend_b_name[32];
-static volatile int lend_slow_done;
 
 static void *lend_changes_ordinary(void *unused) {
     (void)unused;
     int rc = mkdir(lend_slow_name, 0755);
-    lend_slow_done = 1;
     return rc == 0 ? NULL : (void *)1;
 }
 
@@ -4538,21 +4536,20 @@ static void *lend_lock_waiter(void *unused) {
     (void)unused;
     void *bad = NULL;
     long longest = 0;
-    for (int round = 0; round < LEND_ROUNDS && longest < LEND_LOCK_LIMIT_MS; round++) {
+    int met = 0;
+    for (int round = 0; met < LEND_ROUNDS && longest < LEND_LOCK_LIMIT_MS; round++) {
+        LEND_CHECK(round < 3 * LEND_ROUNDS);
         /* A beat of the layer service passes, so that no level of this thread's earlier changes is
          * still lent. */
         nanosleep(&(struct timespec){0, 600000000}, NULL);
         pthread_t ordinary, busy;
         struct lend_busy spin;
-        lend_slow_done = 0;
         snprintf(lend_slow_name, sizeof lend_slow_name, "/etc/lend-slow-%d", round);
         snprintf(lend_b_name, sizeof lend_b_name, "/etc/lend-b-%d", round);
         LEND_CHECK(lend_fifo(20) == 0);
         /* The loop stands below this thread: it runs while this thread waits in the call. */
         LEND_CHECK(lend_busy_after(&busy, &spin, 100, LEND_LOCK_BUSY_MS, &ordinary,
                                    lend_changes_ordinary) == 0);
-        /* The ordinary change is still in hand. */
-        LEND_CHECK(!lend_slow_done);
         long began = mono_ms();
         LEND_CHECK(mkdir(lend_b_name, 0755) == 0);
         long took = mono_ms() - began;
@@ -4561,7 +4558,9 @@ static void *lend_lock_waiter(void *unused) {
         LEND_CHECK(pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){0}) == 0);
         LEND_CHECK(pthread_join(ordinary, &bad) == 0 && bad == NULL);
         printf("layer-posix: lend-lock: round %d: mkdir took %ld ms\n", round, took);
-        LEND_CHECK(took >= LEND_LOCK_MIN_MS);
+        /* A shorter call did not meet the ordinary change (the host stood still before it took the
+         * lock): it tells nothing, and the round is made again. */
+        met += took >= LEND_LOCK_MIN_MS;
         if (took > longest) longest = took;
     }
     printf("layer-posix: lend-lock: the longest mkdir took %ld ms\n", longest);

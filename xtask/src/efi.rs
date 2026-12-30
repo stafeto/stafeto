@@ -118,7 +118,8 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
     };
     let copy = crate::target_dir().join(format!("efi-loader-{tag}.efi"));
     copy_whole(&built, &copy)?;
-    Ok(copy)
+    // The caller reads a copy of this run: the name above is also another run's.
+    crate::private_image(&format!("efi-loader-{tag}.efi"), &copy)
 }
 
 /// The disk with the loader as the removable-media default, the kernel and
