@@ -4476,8 +4476,10 @@ static void *lend_busy_ten(void *arg) {
 }
 
 /* Starts the busy loop for `ms` after `after_ms` from now, and sleeps until a millisecond after its
- * start. */
-static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, long ms) {
+ * start. With `body`, an ordinary thread that runs it is started before the sleep: it comes after
+ * the loop is made, so that nothing of the two is created while its work is under way. */
+static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, long ms,
+                           pthread_t *other, void *(*body)(void *)) {
     struct timespec at;
     lend_busy_stop = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &at) != 0) return 1;
@@ -4487,6 +4489,16 @@ static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, lon
     b->from = at;
     b->ms = ms;
     if (pthread_create(t, NULL, lend_busy_ten, b) != 0) return 1;
+    if (body != NULL) {
+        pthread_attr_t attr;
+        struct sched_param ordinary = {0};
+        if (pthread_attr_init(&attr) != 0 ||
+            pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) != 0 ||
+            pthread_attr_setschedpolicy(&attr, SCHED_OTHER) != 0 ||
+            pthread_attr_setschedparam(&attr, &ordinary) != 0 ||
+            pthread_create(other, &attr, body, NULL) != 0 || pthread_attr_destroy(&attr) != 0)
+            return 1;
+    }
     at.tv_nsec += 1000000L;
     at.tv_sec += at.tv_nsec / 1000000000L;
     at.tv_nsec %= 1000000000L;
@@ -4496,11 +4508,15 @@ static int lend_busy_after(pthread_t *t, struct lend_busy *b, long after_ms, lon
 /* An ordinary program makes one directory. The data file service of this row takes 300 ms of its
  * worker for a name with `lend-slow` in it (`probe-slow-change`), so the change is there, at the
  * level of the ordinary programs, when the loop and the higher change come. */
+/* Each round makes new names and removes none: a removal leaves work of the layer service's own,
+ * whose requests of level 33 raise the data file service's worker for one unit of work, here the
+ * slow change. */
+static char lend_slow_name[32], lend_b_name[32];
 static volatile int lend_slow_done;
 
 static void *lend_changes_ordinary(void *unused) {
     (void)unused;
-    int rc = mkdir("/etc/lend-slow", 0755);
+    int rc = mkdir(lend_slow_name, 0755);
     lend_slow_done = 1;
     return rc == 0 ? NULL : (void *)1;
 }
@@ -4529,20 +4545,21 @@ static void *lend_lock_waiter(void *unused) {
         pthread_t ordinary, busy;
         struct lend_busy spin;
         lend_slow_done = 0;
-        LEND_CHECK(pthread_create(&ordinary, NULL, lend_changes_ordinary, NULL) == 0);
+        snprintf(lend_slow_name, sizeof lend_slow_name, "/etc/lend-slow-%d", round);
+        snprintf(lend_b_name, sizeof lend_b_name, "/etc/lend-b-%d", round);
         LEND_CHECK(lend_fifo(20) == 0);
         /* The loop stands below this thread: it runs while this thread waits in the call. */
-        LEND_CHECK(lend_busy_after(&busy, &spin, 100, LEND_LOCK_BUSY_MS) == 0);
+        LEND_CHECK(lend_busy_after(&busy, &spin, 100, LEND_LOCK_BUSY_MS, &ordinary,
+                                   lend_changes_ordinary) == 0);
         /* The ordinary change is still in hand. */
         LEND_CHECK(!lend_slow_done);
         long began = mono_ms();
-        LEND_CHECK(mkdir("/etc/lend-b", 0755) == 0);
+        LEND_CHECK(mkdir(lend_b_name, 0755) == 0);
         long took = mono_ms() - began;
         lend_busy_stop = 1;
         LEND_CHECK(pthread_join(busy, &bad) == 0 && bad == NULL);
         LEND_CHECK(pthread_setschedparam(pthread_self(), SCHED_OTHER, &(struct sched_param){0}) == 0);
         LEND_CHECK(pthread_join(ordinary, &bad) == 0 && bad == NULL);
-        LEND_CHECK(rmdir("/etc/lend-b") == 0 && rmdir("/etc/lend-slow") == 0);
         printf("layer-posix: lend-lock: round %d: mkdir took %ld ms\n", round, took);
         LEND_CHECK(took >= LEND_LOCK_MIN_MS);
         if (took > longest) longest = took;
@@ -4597,7 +4614,7 @@ static long lend_walk_once(long busy_ms) {
     void *bad = NULL;
     pid_t helper = lend_die();
     if (helper == 0 || lend_meet_walk(&ordinary) != 0) return -(long)__LINE__;
-    if (busy_ms != 0 && (lend_fifo(20) != 0 || lend_busy_after(&busy, &spin, 600, busy_ms) != 0))
+    if (busy_ms != 0 && (lend_fifo(20) != 0 || lend_busy_after(&busy, &spin, 600, busy_ms, NULL, NULL) != 0))
         return -(long)__LINE__;
     long began = mono_ms();
     if (mkdir("/etc/lend-walk", 0755) != 0) return -(long)__LINE__;
