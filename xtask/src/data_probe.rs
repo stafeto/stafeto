@@ -1464,6 +1464,14 @@ const PROGRAMS_RECONNECT: [ImageProgram; 5] =
     reconnect_programs(&["steps", "probe-restart", "probe-disk-crash"]);
 const PROGRAMS_RECONNECT_EVERY: [ImageProgram; 5] =
     reconnect_programs(&["steps", "probe-restart", "probe-disk-crash-every"]);
+const PROGRAMS_REFUSED: [ImageProgram; 5] =
+    reconnect_programs(&["steps", "probe-restart", "probe-writes-refused"]);
+const PROGRAMS_REFUSED_ENDS: [ImageProgram; 5] = reconnect_programs(&[
+    "steps",
+    "probe-restart",
+    "probe-writes-refused",
+    "break-datafs-start-refused-ends",
+]);
 const PROGRAMS_RECONNECT_BROKEN: [ImageProgram; 5] = reconnect_programs(&[
     "steps",
     "probe-restart",
@@ -1674,8 +1682,55 @@ pub fn reconnect() -> Result<(), String> {
     println!(
         "data-probe reconnect: a disk service that ends at every request loses the volume after two repeats, and the data service goes on answering: ok"
     );
+    writes_refused(&built, false)?;
     reconnect_nvme()?;
     crate::store_probe::stop_with_the_disk_lost()?;
+    Ok(())
+}
+
+/// A disk that reads and refuses every write, with the volume of an earlier boot on it: the data service tries the
+/// volume a few times, stays with none, never ends, and answers every call (stafeto#1702). With `broken` it ends
+/// at the first refused commit, again and again, which the row must see.
+fn writes_refused(built: &Built, broken: bool) -> Result<(), String> {
+    let disk = Disk::new(if broken { "refused-break" } else { "refused" });
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let name = "boot-data-probe-reconnect.img";
+    let lines = reconnect_boot(built, &PROGRAMS, &disk.0, name)?;
+    need(
+        &lines,
+        &[ENDED.into()],
+        "the boot before the refused writes",
+    )?;
+    let (programs, name): (&[ImageProgram], _) = if broken {
+        (&PROGRAMS_REFUSED_ENDS, "boot-data-probe-refused-break.img")
+    } else {
+        (&PROGRAMS_REFUSED, "boot-data-probe-refused.img")
+    };
+    let lines = reconnect_boot(built, programs, &disk.0, name)?;
+    let has = |what: &str| lines.iter().any(|l| l.contains(what));
+    let stayed = has("datafs: the disk refuses the first change of the volume, no data volume")
+        && has(ENDS)
+        && !has(ENDED)
+        && !has("init: datafs ended");
+    let holds = if broken {
+        !stayed && has("init: datafs ended: exit code 7")
+    } else {
+        stayed
+    };
+    if !holds {
+        return Err(format!(
+            "data-probe reconnect: a disk that refuses every write (broken: {broken}): {:?}",
+            lines.iter().rev().take(30).collect::<Vec<_>>()
+        ));
+    }
+    println!(
+        "data-probe reconnect: a disk that refuses every write {}: ok",
+        if broken {
+            "ends a service with break-datafs-start-refused-ends, and the row sees it"
+        } else {
+            "leaves the data service up with no volume"
+        }
+    );
     Ok(())
 }
 
@@ -1729,6 +1784,7 @@ pub fn reconnect_breaks() -> Result<(), String> {
         ));
     }
     println!("data-probe reconnect breaks: break-follow-none is caught: the volume is lost");
+    writes_refused(&built, true)?;
     let lines = nvme_boot(&PROGRAMS_DOWN_EXITS, "controller-down-break")?;
     if controller_down_holds(&lines) || !lines.iter().any(|l| l.contains(CONNECTED_AGAIN)) {
         return Err(format!(

@@ -22001,6 +22001,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-restart",
     "datafsd/probe-disk-crash",
     "datafsd/probe-disk-crash-every",
+    "datafsd/probe-writes-refused",
+    "datafsd/break-datafs-start-refused-ends",
     "datafsd/break-follow-none",
     "datafsd/break-follow-no-repeat",
     "datafsd/break-follow-any-disk",

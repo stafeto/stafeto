@@ -151,7 +151,8 @@ impl Server {
     /// error on the node, which the next job that flushes it answers (the close included).
     pub fn tail_step<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> bool {
         let count = self.nodes.len();
-        for k in 1..=count {
+        let first = usize::from(!self.tail_whole || cfg!(feature = "break-datafs-stop-in-turn"));
+        for k in first..first + count {
             let ni = (self.tail_after + k) % count;
             if !self.nodes[ni].used || self.nodes[ni].tail != Tail::Running {
                 continue;
@@ -195,6 +196,7 @@ impl Server {
         jobs: &[Candidate<'_>],
         more: impl Fn() -> bool,
     ) -> Pick {
+        self.tail_whole = true;
         self.tails_start(fs, jobs);
         if cfg!(feature = "break-datafs-stop-tails-first") {
             while self.tail_step(fs) {}

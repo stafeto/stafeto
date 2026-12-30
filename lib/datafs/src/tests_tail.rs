@@ -855,3 +855,42 @@ fn a_stop_that_runs_out_of_time_keeps_the_synced_file_and_unmounts() {
     assert_eq!(read(b"/d/g"), *b"new");
     assert_eq!(read(b"/d/f")[..], pattern(0, MIB)[..3]);
 }
+
+/// Two large files wait at the stop, and the time is enough for one: that one is whole. The jobs of ended programs
+/// and the files the stop closes keep the same rule.
+#[test]
+fn at_the_stop_one_large_file_is_finished_before_the_next_begins() {
+    let mut rig = big();
+    let ha = make(&mut rig, OWNER, b"/d/a", &pattern(0, MIB));
+    let hb = make(&mut rig, OTHER, b"/d/b", &pattern(0, MIB));
+    rig.ok(OWNER, |w| p::pwrite(ha, 0, b"Q", w));
+    rig.ok(OTHER, |w| p::pwrite(hb, 0, b"Q", w));
+    let gone = |id: usize, owner: u64| Candidate {
+        id,
+        ticket: id as u64 + 1,
+        owner,
+        queued_at: 0,
+        request: crate::server::GONE_REQUEST,
+    };
+    let jobs = [gone(0, OWNER), gone(1, OTHER)];
+    let asked = core::cell::Cell::new(0);
+    let more = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 24
+    };
+    // 1 MiB is 16 steps: 24 are enough for one file.
+    let run = rig.server.stop_pick(&mut rig.fs, &jobs, more).run;
+    assert!(run.is_some(), "no copy ended: {} steps", asked.get());
+    let owner = jobs[run.unwrap()].owner;
+    rig.server.gone(&mut rig.fs, owner);
+    assert_eq!(rig.server.close_all(&mut rig.fs, more), 1);
+    let mut whole = 0;
+    for path in [&b"/d/a"[..], b"/d/b"] {
+        let f = rig.fs.open(path, crate::fs::Open::READ).unwrap();
+        let mut out = [0u8; 1];
+        rig.fs.read(f, &mut out).unwrap();
+        rig.fs.close(f).unwrap();
+        whole += usize::from(out == *b"Q");
+    }
+    assert_eq!(whole, 1);
+}

@@ -457,6 +457,8 @@ pub struct Server {
     /// The numbers of the last call in parts that ended (`call_told`).
     call: Option<lease::Call>,
     /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
+    /// The service stops: a copy goes on to its end before that of another file.
+    tail_whole: bool,
     tail_after: usize,
     /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
     tail_hint: bool,
@@ -783,6 +785,7 @@ impl Server {
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
             call: None,
+            tail_whole: false,
             tail_after: 0,
             tail_hint: false,
             lease_hint: false,
@@ -1008,8 +1011,8 @@ impl Server {
 
     /// Closes every file and directory still open, for the stop of the service: a file's data
     /// reaches the volume when it is closed. The files with nothing to copy go first. The tails of the others
-    /// are copied in steps, one of each file in turn, while `more` says that there is time; a file whose copy is
-    /// not done by then keeps what was last synced. The number of the descriptions that did not close whole.
+    /// are copied in steps while `more` says that there is time, and each file is closed before the copy of the
+    /// next begins, so that the time is not spent on several halves; a file whose copy is not done by then keeps what was last synced. The number of the descriptions that did not close whole.
     pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>, more: impl Fn() -> bool) -> usize {
         self.grows_abort(fs);
         self.leases_end_all(fs);
@@ -1024,14 +1027,18 @@ impl Server {
             }
             if !cfg!(feature = "break-datafs-stop-tails-first") && self.holds_tail(fs, d) {
                 large |= 1 << i;
-                self.tail_begin(fs, usize::from(self.descriptions[i].object));
                 continue;
             }
             failed += usize::from(!self.close_last(fs, i));
         }
-        while more() && self.tail_step(fs) {}
+        self.tail_whole = true;
         for i in (0..DESCRIPTIONS).filter(|i| large & (1 << i) != 0) {
             let ni = usize::from(self.descriptions[i].object);
+            self.tail_begin(fs, ni);
+            self.tail_after = ni;
+            while self.nodes[ni].tail == tail::Tail::Running && more() {
+                self.tail_step(fs);
+            }
             if self.nodes[ni].tail == tail::Tail::Running {
                 let _ = fs.discard(File(self.nodes[ni].slot));
                 self.nodes[ni].broken = true;

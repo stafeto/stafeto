@@ -936,6 +936,8 @@ impl Device for Disk {
 
     fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
         self.writes += 1;
+        #[cfg(feature = "probe-writes-refused")]
+        return Err(DeviceError);
         #[cfg(feature = "steps")]
         stretch::end();
         for (i, chunk) in data.chunks(CELL_BYTES as usize).enumerate() {
@@ -1110,10 +1112,11 @@ extern "C" fn work(_: u64) -> ! {
     let process = view::<Process>(PROCESS);
     let began = rt::time::ticks_to_ns(rt::time::now());
     let mut disk = false;
+    let mut tries = 0;
     let volume = match connect_disk(&process) {
         Ok(found) => {
             disk = true;
-            open_volume(found)
+            open_volume(found, &mut tries)
         }
         Err(why) => {
             rt::println!("datafs: no disk: {why}");
@@ -1126,6 +1129,18 @@ extern "C" fn work(_: u64) -> ! {
         rt::println!("datafs: no clock service, the times of files are the count since boot");
     }
     mount_work(&mut volume, &mut clock, began);
+    // A disk that reads and refuses every write mounts, and the first commit of the start fails. A new instance
+    // would meet the same, for ever: the volume is mounted again here, and after the tries there is none.
+    while mount_again(&volume) && !cfg!(feature = "break-datafs-start-refused-ends") {
+        let Some(fs) = volume.take() else { break };
+        let mut found = fs.into_device().device;
+        if !another_try(&mut found, &mut tries) {
+            rt::println!("datafs: the disk refuses the first change of the volume, no data volume");
+            break;
+        }
+        volume = open_volume(found, &mut tries);
+        mount_work(&mut volume, &mut clock, began);
+    }
     TALLY.started(disk, volume.as_ref().map(|fs| fs.blocks()));
     tell_pairs();
     if let Some(fs) = volume.as_mut() {
@@ -1147,7 +1162,18 @@ extern "C" fn work(_: u64) -> ! {
     serve(volume, clock, &wake)
 }
 
-fn open_volume(disk: Disk) -> Option<Volume> {
+/// Whether the start tries the disk once more after a failure, and the pause before it: five times in about 3 s
+/// for one instance.
+fn another_try(disk: &mut Disk, tries: &mut u32) -> bool {
+    *tries += 1;
+    if *tries > 5 || DISK_LOST.load(Acquire) || STOPPING.load(Acquire) {
+        return false;
+    }
+    disk.sleep(50_000_000 << *tries);
+    true
+}
+
+fn open_volume(disk: Disk, tries: &mut u32) -> Option<Volume> {
     if !disk.flush {
         rt::println!("datafs: the disk has no flush, no data volume");
         return None;
@@ -1156,18 +1182,9 @@ fn open_volume(disk: Disk) -> Option<Volume> {
     let seed = rt::time::now() ^ disk.sectors;
     // SAFETY: the storage is the worker's alone, and lives for the life of the process.
     let storage = unsafe { &mut *STORAGE.get() };
-    // A disk that fails the mount gets five more tries in about 3 s. After them the service stays with no
-    // volume and answers NOT_READY, so the layered root goes on in memory (stafeto#1702).
-    let mut tries = 0;
-    let again = |disk: &mut Disk| {
-        tries += 1;
-        if tries > 5 || DISK_LOST.load(Acquire) {
-            return false;
-        }
-        disk.sleep(50_000_000 << tries);
-        true
-    };
-    match volume::open_again(disk, storage, seed, again) {
+    // A disk that fails the mount gets more tries. After them the service stays with no volume and answers
+    // NOT_READY, so the layered root goes on in memory (stafeto#1702).
+    match volume::open_again(disk, storage, seed, |disk| another_try(disk, tries)) {
         Ok((mut fs, did, part)) => {
             fs.device().device.remember();
             // No count of the blocks in use here: that is a walk of the whole volume, which the

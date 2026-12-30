@@ -66,6 +66,8 @@ break-datafs-trust-prog = []
 break-datafs-tail-whole = []
 # `break-datafs-stop-tails-first`: at the stop of the system the tails are copied before the small files are written.
 break-datafs-stop-tails-first = []
+# `break-datafs-stop-in-turn`: the copies of the stop take turns.
+break-datafs-stop-in-turn = []
 # `break-datafs-gone-whole`: the end of a session copies the tail of its file in one job; `break-datafs-orphan-copied`:
 # the last close of a file with no name copies its tail first.
 break-datafs-gone-whole = []
