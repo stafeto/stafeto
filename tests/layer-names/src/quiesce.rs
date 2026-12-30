@@ -172,13 +172,16 @@ unsafe extern "C" fn writer(arg: *mut c_void) -> *mut c_void {
             until_taken(|| change(names, n::ChangeOp::Rename, a.as_str(), b.as_str())),
             until_taken(|| change(names, n::ChangeOp::Unlink, b.as_str(), "")),
         ];
-        for status in steps {
+        for (step, status) in steps.into_iter().enumerate() {
             match status {
                 Some(s) if fine(s) => {
                     OPS.fetch_add(1, Relaxed);
                     ROUNDS[me % WRITERS].fetch_add(1, Relaxed);
                 }
-                Some(_) => {
+                Some(odd) => {
+                    say(format_args!(
+                        "quiesce: writer {me} round {round}: step {step} (0 open, 1 rename, 2 unlink) answered {odd}"
+                    ));
                     ODD.fetch_add(1, Relaxed);
                     break 'rounds;
                 }
