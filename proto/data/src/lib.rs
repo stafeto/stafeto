@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The protocol of the data file service (services/datafs), proto_wire, version 5. Every number goes
+//! The protocol of the data file service (services/datafs), proto_wire, version 6. Every number goes
 //! low byte first, every call is one request and one reply whose first four bytes are the status.
 //!
 //! Version 3 is the version the POSIX layer of a program speaks: permissions, identity, the times
@@ -521,7 +521,7 @@
 use abi::MESSAGE_MAX;
 use proto_wire::{HEADER_LEN, Header, Reader, Replay, Status, Writer};
 
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 /// The longest path, in bytes: `/data` and a path reach `proto_fs::MAX_PATH` (511), and two of
 /// them with the fields of RENAME fill one message exactly. A fixed bound.
@@ -2313,7 +2313,7 @@ mod tests {
             (PERMISSION, NOT_BOUND, FILE_SIZE_LIMIT, IS_ROOT, READ_ONLY),
             (1219, 1220, 1221, 1222, 1223)
         );
-        assert_eq!(VERSION, 5);
+        assert_eq!(VERSION, 6);
         assert_eq!(NO_WINDOW, 1224);
     }
 
@@ -2503,8 +2503,8 @@ mod tests {
             one(&|w| handle_call(Method::Where, 9, w)),
             bytes_of(Method::Where, &[9, 0, 0, 0])
         );
-        // The header: method, version 5, four zero bytes.
-        assert_eq!(Method::Open.header().bytes(), [1, 0, 5, 0, 0, 0, 0, 0]);
+        // The header: method, version 6, four zero bytes.
+        assert_eq!(Method::Open.header().bytes(), [1, 0, 6, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -3162,7 +3162,7 @@ mod tests {
             Method::Generation,
         ] {
             assert!(!m.is_root_method());
-            assert_eq!(m.header(), Header::new(m.number(), 5));
+            assert_eq!(m.header(), Header::new(m.number(), 6));
         }
         assert!(Method::Session.is_root_method() && Method::VerifySession.is_root_method());
     }
