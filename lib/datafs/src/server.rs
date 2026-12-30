@@ -51,7 +51,7 @@ pub use lease::{
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
 pub use owed::quiet_request;
-pub use tail::TAIL_SLICE_BLOCKS;
+pub use tail::{GONE_REQUEST, TAIL_SLICE_BLOCKS};
 
 /// The memory of one cell of a window for the job of one part (`Server::handle_with`): the worker
 /// maps the cell for the job, read only for a part that writes the file and read-write for a part
@@ -1007,28 +1007,40 @@ impl Server {
     }
 
     /// Closes every file and directory still open, for the stop of the service: a file's data
-    /// reaches the volume when it is closed. The number of the descriptions that did not close.
-    pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> usize {
+    /// reaches the volume when it is closed. The files with nothing to copy go first. The tails of the others
+    /// are copied in steps, one of each file in turn, while `more` says that there is time; a file whose copy is
+    /// not done by then keeps what was last synced. The number of the descriptions that did not close whole.
+    pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>, more: impl Fn() -> bool) -> usize {
         self.grows_abort(fs);
         self.leases_end_all(fs);
         let mut failed = 0;
-        // The files with nothing to copy first: what init gives the stop may end inside a long copy.
-        for tails in [false, true] {
-            for i in 0..DESCRIPTIONS {
-                let d = &self.descriptions[i];
-                if !d.used
-                    || (!tails
-                        && !cfg!(feature = "break-datafs-stop-tails-first")
-                        && self.holds_tail(fs, d))
-                {
-                    continue;
-                }
-                self.descriptions[i].refs = 1;
-                if self.deref(fs, i).is_err() {
-                    failed += 1;
-                }
+        let mut kept = 0u64;
+        const _: () = assert!(DESCRIPTIONS <= 128);
+        let mut large = 0u128;
+        for i in 0..DESCRIPTIONS {
+            let d = &self.descriptions[i];
+            if !d.used {
+                continue;
             }
+            if !cfg!(feature = "break-datafs-stop-tails-first") && self.holds_tail(fs, d) {
+                large |= 1 << i;
+                self.tail_begin(fs, usize::from(self.descriptions[i].object));
+                continue;
+            }
+            failed += usize::from(!self.close_last(fs, i));
         }
+        while more() && self.tail_step(fs) {}
+        for i in (0..DESCRIPTIONS).filter(|i| large & (1 << i) != 0) {
+            let ni = usize::from(self.descriptions[i].object);
+            if self.nodes[ni].tail == tail::Tail::Running {
+                let _ = fs.discard(File(self.nodes[ni].slot));
+                self.nodes[ni].broken = true;
+                self.nodes[ni].tail = tail::Tail::None;
+                kept += 1;
+            }
+            failed += usize::from(!self.close_last(fs, i));
+        }
+        let failed = failed + kept as usize;
         for s in &mut self.sessions {
             s.held = 0;
         }
@@ -1038,10 +1050,20 @@ impl Server {
         failed
     }
 
-    /// Whether the last close of the description's file would copy the tail of a rewrite.
+    /// Closes description `i` whoever shares it. Whether it closed.
+    fn close_last<D: Device>(&mut self, fs: &mut Fs<'_, D>, i: usize) -> bool {
+        self.descriptions[i].refs = 1;
+        self.deref(fs, i).is_ok()
+    }
+
+    /// Whether the last close of the description's file would copy the tail of a rewrite. A file with no name
+    /// left is not written out.
     fn holds_tail<D: Device>(&self, fs: &mut Fs<'_, D>, d: &Description) -> bool {
         let n = &self.nodes[usize::from(d.object)];
-        d.kind == Kind::File && !n.broken && fs.tail(File(n.slot)).is_ok_and(|left| left > 0)
+        d.kind == Kind::File
+            && !n.broken
+            && !n.orphan
+            && fs.tail(File(n.slot)).is_ok_and(|left| left > 0)
     }
 
     pub fn publish_generations(&mut self, page: &'static p::generations::Page) {
@@ -1130,7 +1152,12 @@ impl Server {
             } else {
                 Ok(())
             };
-            let closed = synced.and(fs.close(File(n.slot)));
+            // What was written to a file with no name left goes with it.
+            let closed = if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
+                fs.discard(File(n.slot))
+            } else {
+                synced.and(fs.close(File(n.slot)))
+            };
             // The node is free, its slot of `nodes` still holds what `deref` asks about.
             if n.unsynced && !n.orphan && fs.flush_failures() != n.since {
                 self.nodes[ni].lost = fs.flush_failures();

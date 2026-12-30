@@ -122,7 +122,7 @@ pub static READY: AtomicBool = AtomicBool::new(false);
 /// watch does not fire while this is set (`datafs::watch::must_exit`): a drain that waits on the
 /// disk is the stop at work. The disk calls of the stop still stamp `PROGRESS`.
 pub static STOPPING: AtomicBool = AtomicBool::new(false);
-/// The exit code when the disk refused a commit or a call of the mount: a new instance mounts the volume
+/// The exit code when the disk refused a commit: a new instance mounts the volume
 /// again, and init never marks the service broken for it (`follows_exit` of its record).
 pub const REFUSED_COMMIT: u64 = 7;
 /// The disk refused a part of a commit (`Fs::commit_failed`): the tree in memory is not to be trusted, and

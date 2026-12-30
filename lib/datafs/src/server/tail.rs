@@ -38,6 +38,9 @@ use super::*;
 /// that a step costs about what a part costs.
 pub const TAIL_SLICE_BLOCKS: u32 = (p::CELL_BYTES / BLOCK) as u32;
 
+/// What a `Candidate` has as its request for the end of a session or of a pass, which has no message.
+pub const GONE_REQUEST: &[u8] = &[0xff];
+
 /// What the handle of a node is known to hold.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tail {
@@ -91,12 +94,51 @@ impl Server {
             return;
         }
         for j in jobs.iter().take(CANDIDATES_MAX) {
+            if j.request == GONE_REQUEST {
+                for di in 0..DESCRIPTIONS {
+                    if let Some(ni) = self.gone_closes(j.owner, di) {
+                        self.tail_begin_unleased(fs, ni);
+                    }
+                }
+                continue;
+            }
             for (ni, continues) in self.flush_of(j.owner, j.request).into_iter().flatten() {
                 if !continues {
                     self.tail_begin_unleased(fs, ni);
                 }
             }
         }
+    }
+
+    /// The file that ends with description `di` when the session or the pass `label` goes, if it still has a name.
+    fn gone_closes(&self, label: u64, di: usize) -> Option<usize> {
+        let holds = self
+            .sessions
+            .iter()
+            .any(|s| s.used && s.label == label && s.held & (1 << di) != 0)
+            || self
+                .passes
+                .iter()
+                .any(|p| p.used && p.label == label && usize::from(p.description) == di);
+        let d = &self.descriptions[di];
+        let ni = usize::from(d.object);
+        (holds
+            && d.used
+            && d.kind == Kind::File
+            && d.refs <= 1
+            && self.nodes[ni].refs <= 1
+            && !self.nodes[ni].orphan)
+            .then_some(ni)
+    }
+
+    /// Whether the end of the session or the pass `label` waits for a copy that runs: a program that ends with a
+    /// large file rewritten and not synced holds nobody back for the time of the copy (stafeto#1685).
+    pub(super) fn gone_waits(&self, label: u64) -> bool {
+        !cfg!(feature = "break-datafs-gone-whole")
+            && (0..DESCRIPTIONS).any(|di| {
+                self.gone_closes(label, di)
+                    .is_some_and(|ni| self.nodes[ni].tail == Tail::Running)
+            })
     }
 
     /// Whether a copy is running.

@@ -1007,7 +1007,7 @@ mod served {
                 at += n;
             }
             if stop {
-                assert_eq!(server.close_all(&mut fs), 0);
+                assert_eq!(server.close_all(&mut fs, || true), 0);
                 assert_eq!(server.open_count(), 0);
                 fs.unmount().unwrap();
                 fs.device().flush().unwrap();
@@ -1232,9 +1232,18 @@ mod volumes {
                 assert_eq!(refusal, Refusal::Failing, "write {at}");
                 waited += 1;
             }
-            disk.fail_write_after(None);
+            // The same try goes on when the disk is well at its third look.
             let mut state = storage();
-            let (mut fs, ..) = volume::open(&mut disk, &mut state, 1).unwrap();
+            let mut tries = 0;
+            let (mut fs, ..) = volume::open_again(&mut disk, &mut state, 1, |disk| {
+                tries += 1;
+                if tries == 2 {
+                    disk.fail_write_after(None);
+                }
+                tries < 5
+            })
+            .unwrap();
+            fs.device().device.fail_write_after(None);
             assert!(
                 fs.stat(b"/a/x").is_ok() != fs.stat(b"/b/x").is_ok(),
                 "write {at}"

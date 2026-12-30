@@ -66,6 +66,10 @@ break-datafs-trust-prog = []
 break-datafs-tail-whole = []
 # `break-datafs-stop-tails-first`: at the stop of the system the tails are copied before the small files are written.
 break-datafs-stop-tails-first = []
+# `break-datafs-gone-whole`: the end of a session copies the tail of its file in one job; `break-datafs-orphan-copied`:
+# the last close of a file with no name copies its tail first.
+break-datafs-gone-whole = []
+break-datafs-orphan-copied = []
 # `break-datafs-layers-visible`: the directory `/.layers` of the layered root is visible to every session.
 break-datafs-layers-visible = []
 # The deliberate breaks of the leases (tests_lease.rs): `break-datafs-lease-hold` no lease holds a

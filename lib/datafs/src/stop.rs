@@ -12,8 +12,9 @@
 /// written out by then are lost.
 pub const DRAIN_NS: u64 = 75_000_000_000;
 
-/// The silence of the disk after which a stop is given up: the service ends, and init goes on.
-pub const SILENT_NS: u64 = 3_000_000_000;
+/// The silence of the disk after which a stop is given up: the service ends, and init goes on. It is above the
+/// 10 s one call of the disk may take: a FLUSH of all that a long copy wrote is one call.
+pub const SILENT_NS: u64 = 11_000_000_000;
 
 /// Whether the disk has been silent for too long at `now`: no call and no job completed since `progress`
 /// or the notice at `noticed`. All in nanoseconds of one counter.
@@ -69,9 +70,9 @@ mod tests {
     #[test]
     fn a_silent_disk_ends_the_stop_and_a_busy_one_does_not() {
         const S: u64 = 1_000_000_000;
-        assert!(!silent(13 * S, 10 * S, 0));
-        assert!(silent(13 * S + 1, 10 * S, 0));
-        assert!(!silent(60 * S, 10 * S, 58 * S));
-        assert!(silent(62 * S, 10 * S, 58 * S));
+        assert!(!silent(21 * S, 10 * S, 0));
+        assert!(silent(21 * S + 1, 10 * S, 0));
+        assert!(!silent(60 * S, 10 * S, 50 * S));
+        assert!(silent(62 * S, 10 * S, 50 * S));
     }
 }

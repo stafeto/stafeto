@@ -957,6 +957,7 @@ impl Server {
         for i in 0..n {
             wants[i] = self.wants(jobs[i].owner, jobs[i].request);
             held[i] = (self.held_back(&wants[i])
+                || (jobs[i].request == GONE_REQUEST && self.gone_waits(jobs[i].owner))
                 || self.held_by_growth(&wants[i], jobs[i].id, jobs[i].request))
                 && !self.grow_refuses(jobs[i].owner, jobs[i].request, jobs[i].id);
             // A job with a deep path waits while another owns the chains of the walks in steps.

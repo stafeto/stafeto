@@ -473,7 +473,14 @@ impl Link for Disk {
     }
 
     fn pause(&mut self) {
-        let until = self.now_ns() + DISK_PAUSE_NS;
+        self.sleep(DISK_PAUSE_NS);
+    }
+}
+
+impl Disk {
+    /// Waits `ns` on the timer of the disk.
+    fn sleep(&mut self, ns: u64) {
+        let until = now_ns() + ns;
         if sys::timer_set(&self.timer, until).is_err() {
             return;
         }
@@ -1149,7 +1156,18 @@ fn open_volume(disk: Disk) -> Option<Volume> {
     let seed = rt::time::now() ^ disk.sectors;
     // SAFETY: the storage is the worker's alone, and lives for the life of the process.
     let storage = unsafe { &mut *STORAGE.get() };
-    match volume::open(disk, storage, seed) {
+    // A disk that fails the mount gets five more tries in about 3 s. After them the service stays with no
+    // volume and answers NOT_READY, so the layered root goes on in memory (stafeto#1702).
+    let mut tries = 0;
+    let again = |disk: &mut Disk| {
+        tries += 1;
+        if tries > 5 || DISK_LOST.load(Acquire) {
+            return false;
+        }
+        disk.sleep(50_000_000 << tries);
+        true
+    };
+    match volume::open_again(disk, storage, seed, again) {
         Ok((mut fs, did, part)) => {
             fs.device().device.remember();
             // No count of the blocks in use here: that is a walk of the whole volume, which the
@@ -1175,11 +1193,6 @@ fn open_volume(disk: Disk) -> Option<Volume> {
                 say_foreign(&found);
             }
             rt::println!("datafs: {}", refusal.text());
-            // What a refused commit left waits for a mount, and the disk refuses again: init starts the
-            // next try after a pause.
-            if refusal == Refusal::Failing && !DISK_LOST.load(Acquire) {
-                sys::process_exit(REFUSED_COMMIT);
-            }
             None
         }
     }
@@ -1481,7 +1494,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     job.reply_len = bytes.len();
                 }
                 // At the stop a job that would take blocks from an empty window would walk the
-                // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
+                // whole volume inside the time of the stop (a walk that wrote and was aborted leaves the window empty):
                 // it gets the status the service gives every request after the notice.
                 (Some(fs), REQUEST)
                     if STOPPING.load(Acquire)
@@ -2575,9 +2588,14 @@ fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
 
 /// `put_away` of a volume.
 fn put_volume(server: &mut Server, fs: &mut Volume) {
-    let failed = server.close_all(fs);
+    // Past the time of the drain a file whose copy is not done stays as it was synced, so that the volume is
+    // unmounted clean before init's last word.
+    let failed = server.close_all(fs, || {
+        let since = rt::time::now().saturating_sub(STOP_AT.load(Acquire));
+        !STOPPING.load(Acquire) || rt::time::ticks_to_ns(since) < datafs::stop::DRAIN_NS
+    });
     if failed > 0 {
-        rt::println!("datafs: {failed} files did not close");
+        rt::println!("datafs: {failed} files did not close or were not written out in time");
     }
     // A walk beside the changes ends with no window made: the window in use is the allocator's own
     // and goes in the record of the root, marked clean: the next mount does not walk.
@@ -2667,7 +2685,11 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
                 ticket: job.ticket.load(Acquire),
                 owner: job.owner,
                 queued_at: job.queued_at.load(Acquire),
-                request: &job.request[..job.request_len],
+                request: if job.kind == GONE {
+                    datafs::server::GONE_REQUEST
+                } else {
+                    &job.request[..job.request_len]
+                },
             };
             n += 1;
         }
