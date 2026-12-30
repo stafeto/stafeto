@@ -866,10 +866,16 @@ pub enum Method {
     /// Series 0.11: the figures of the volume for the system metrics (`Stats`), for every
     /// session, answered from words the worker keeps: no job, no disk.
     Stats = 50,
+    /// Level (u32), 0 for none: a service client says that its requests at this service are
+    /// waited for by a thread of this level. The service keeps the lower of it and the level of
+    /// the message, lends it to the worker for the jobs of the session, and through a walk of the
+    /// volume, and answers at once. Only a session of a service (`is_service`); any other is
+    /// PERMISSION (stafeto#1784, stafeto#1764).
+    Lend = 51,
 }
 
 /// The number of methods.
-pub const METHOD_COUNT: usize = 50;
+pub const METHOD_COUNT: usize = 51;
 
 pub mod generations;
 
@@ -925,6 +931,7 @@ impl Method {
         Method::Wait,
         Method::Generation,
         Method::Stats,
+        Method::Lend,
     ];
 
     pub const fn number(self) -> u16 {
@@ -1005,7 +1012,9 @@ impl Method {
             // The wait for the end of a walk changes nothing.
             | Method::Generation
             | Method::Wait
-            | Method::Stats => Replay::Read,
+            | Method::Stats
+            // The level a client lends changes nothing on the volume.
+            | Method::Lend => Replay::Read,
         }
     }
 }
@@ -1065,7 +1074,8 @@ impl Method {
             | Method::OpenNumbered
             | Method::MkdirNumbered
             | Method::Wait
-            | Method::Stats => false,
+            | Method::Stats
+            | Method::Lend => false,
         }
     }
 }
@@ -1262,6 +1272,18 @@ pub fn read_wait(mut body: Reader<'_>) -> Result<u64, Status> {
     let ticket = body.u64()?;
     body.finish()?;
     Ok(ticket)
+}
+
+pub fn lend(level: u8, w: &mut Writer) -> Result<(), Status> {
+    start(Method::Lend, w)?;
+    w.u32(u32::from(level))
+}
+
+/// The level of a LEND; a word past 63, the highest level of a thread, is 63.
+pub fn read_lend(mut body: Reader<'_>) -> Result<u8, Status> {
+    let level = body.u32()?;
+    body.finish()?;
+    Ok(level.min(63) as u8)
 }
 
 pub fn mkdir(path: &[u8], mode: u32, w: &mut Writer) -> Result<(), Status> {
@@ -2254,7 +2276,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(51), None);
+        assert_eq!(Method::from_number(52), None);
         for (method, number) in [
             (Method::Window, 36),
             (Method::ReadInto, 37),
@@ -2271,10 +2293,11 @@ mod tests {
             (Method::Wait, 48),
             (Method::Generation, 49),
             (Method::Stats, 50),
+            (Method::Lend, 51),
         ] {
             assert_eq!(method.number(), number);
         }
-        assert_eq!(METHOD_COUNT, 50);
+        assert_eq!(METHOD_COUNT, 51);
         for (i, a) in CODES.iter().enumerate() {
             assert!(*a > 1200 && *a < 1300, "{a}");
             assert!(!CODES[i + 1..].contains(a));
@@ -3197,6 +3220,7 @@ mod tests {
         (Method::Wait, Replay::Read),
         (Method::Generation, Replay::Read),
         (Method::Stats, Replay::Read),
+        (Method::Lend, Replay::Read),
     ];
 
     #[test]

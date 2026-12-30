@@ -203,6 +203,12 @@ break-datafs-worker-unboosted = []
 # `break-datafs-asked-uncapped`: a request above the programs keeps the worker at its level for as
 # long as it waits (`admit::tests::a_request_above_the_programs_keeps_the_worker_at_their_top`).
 break-datafs-asked-uncapped = []
+# The levels a service client lends with LEND (stafeto#1784, stafeto#1764): `-lend-ignored` lends the
+# worker none, `-lend-uncapped` takes one past the top of the programs as it came,
+# `-walk-lend-dropped` lends none through a walk for a session with no job.
+break-datafs-lend-ignored = []
+break-datafs-lend-uncapped = []
+break-datafs-walk-lend-dropped = []
 # `break-datafs-alloc-unmarked`: a block the allocator hands out while a walk runs beside the changes is
 # not marked in the bits of the walk, so the window the walk makes hands it out again (`tests_walk`).
 break-datafs-alloc-unmarked = []

@@ -77,6 +77,7 @@ pub const READS_PER_STEP: [(Method, u32); proto_data::METHOD_COUNT] = [
     (Method::Wait, 8),
     (Method::Generation, 8),
     (Method::Stats, 0),
+    (Method::Lend, 0),
 ];
 
 /// The device reads one step of the walk of the volume may make (`Fs::walk_step`): the ceiling.

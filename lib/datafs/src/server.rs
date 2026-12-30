@@ -1786,7 +1786,7 @@ impl Server {
             }
             // The wait for the end of a walk is the request thread's (it brings a handle).
             // The request thread answers STATS with no job.
-            Method::Wait | Method::Stats => Err(p::code(p::INVALID)),
+            Method::Wait | Method::Stats | Method::Lend => Err(p::code(p::INVALID)),
             Method::ReadWrite => {
                 // The deliberate break `break-datafs-read-write-ignored` answers 0 and keeps the
                 // path.

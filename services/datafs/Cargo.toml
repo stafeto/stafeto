@@ -148,6 +148,11 @@ break-datafs-worker-unboosted = ["datafs/break-datafs-worker-unboosted"]
 # A step of a growth or of a walk does not end a raise of the worker, which goes on at its ceiling
 # until a job ends (`cargo xtask data-posix grow-lend break`).
 break-datafs-raise-kept = []
+# `cargo xtask layer-posix lend-lock|lend-walk breaks`: the service ignores what the layer service
+# lends it (stafeto#1784), or lends nothing through a walk (stafeto#1764).
+break-datafs-lend-ignored = ["datafs/break-datafs-lend-ignored"]
+break-datafs-lend-uncapped = ["datafs/break-datafs-lend-uncapped"]
+break-datafs-walk-lend-dropped = ["datafs/break-datafs-walk-lend-dropped"]
 # The timer of the waits for the disk stands at the worker's own level, so its expiry waits for a
 # busy real-time thread also while the worker is raised (`cargo xtask data-posix crash-lend break`).
 break-datafs-disk-timer-low = []

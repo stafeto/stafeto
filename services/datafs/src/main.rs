@@ -190,6 +190,7 @@ fn main(_: u64) -> u64 {
         forgotten: Forgotten::new(),
         waiting: Fifo::new(),
         walkers: datafs::walkwait::Waiters::new(),
+        lends: datafs::lends::Lends::new(),
         made: 0,
         ready: false,
         since: 0,
@@ -341,6 +342,8 @@ struct Datafs {
     waiting: Fifo<Waiting, { admit::WAITING_MAX }>,
     /// The notifications of the clients that wait for the end of a walk (`datafs::walkwait`).
     walkers: datafs::walkwait::Waiters<(u8, Handle<Channel>), { datafs::walkwait::WAITERS }>,
+    /// The levels the service clients lend with LEND (`datafs::lends`).
+    lends: datafs::lends::Lends<{ admit::SERVICE_SESSIONS }>,
     /// The sessions and clones of process trees made and not yet closed: the last places of the
     /// table stay for the native clients (`admit::may_make`).
     made: usize,
@@ -365,6 +368,21 @@ struct Waiting {
 }
 
 const WAITING_BYTES: usize = 16;
+
+/// Whether a job of the session is in the table.
+fn session_has_job(owner: u64) -> bool {
+    // SAFETY: the owner is written before the job is QUEUED and stays until it is FREE.
+    (0..JOBS).any(|i| state(i).load(Acquire) != FREE && unsafe { (*job(i)).owner } == owner)
+}
+
+/// Whether a job of the session is still to be done.
+fn session_has_work(owner: u64) -> bool {
+    (0..JOBS).any(|i| {
+        !matches!(state(i).load(Acquire), FREE | DONE)
+            // SAFETY: as in `session_has_job`.
+            && unsafe { (*job(i)).owner } == owner
+    })
+}
 
 /// The highest level of a program: a request above it raises the worker for one unit of work.
 const PROGRAMS_TOP: u8 = levels::POSIX_CEILING - 1;
@@ -451,12 +469,19 @@ impl Datafs {
             (to_do, self.asked[i])
         }));
         let waiters = self.walkers.highest(|(level, _)| *level);
+        let lend = self.lends.level(
+            session_has_work,
+            WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst),
+        );
         // Nobody waits: a raise set as the last work ended goes.
-        if waiters == 0 && (0..JOBS).all(|i| matches!(state(i).load(Acquire), FREE | DONE)) {
+        if waiters == 0
+            && lend == 0
+            && (0..JOBS).all(|i| matches!(state(i).load(Acquire), FREE | DONE))
+        {
             BOOST.store(false, Release);
         }
         let boost = BOOST.load(Acquire).then_some(levels::DATAFS_WORKER.ceiling);
-        let want = admit::worker_level(jobs, waiters, boost, PROGRAMS_TOP);
+        let want = admit::worker_level(jobs, waiters, lend, boost, PROGRAMS_TOP);
         if want != self.lent {
             self.lend.remove(self.lent);
             self.lend.add(want);
@@ -749,6 +774,7 @@ impl Datafs {
         if WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        self.lends.walk_over(session_has_job);
         while let Some((_, held)) = self.walkers.take() {
             // `break-datafs-walk-wake-lost`: the service drops the copy and tells nobody, so the
             // clients end their waits by the recheck timer.
@@ -791,7 +817,13 @@ impl Datafs {
             // The identity session the request brought closes with the job (the worker kept a copy
             // of it for a session that stays bound).
             self.carried[i] = None;
+            let owner = job.owner;
             state(i).store(FREE, Release);
+            self.lends.job_ended(
+                owner,
+                session_has_job(owner),
+                WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst),
+            );
         }
         if more {
             let _ = sys::notify(&self.again, 1);
@@ -804,6 +836,26 @@ impl Datafs {
             readcost::add(readcost::SETTLE, cost_from);
             readcost::settled();
         }
+    }
+
+    /// LEND: the level of who waits for the requests of a service client (`datafs::lends`).
+    fn lend_level(&mut self, r: &mut Request<'_>) -> Answer {
+        let mut body = proto_wire::Reader::new(r.bytes());
+        let Ok(asked) =
+            proto_wire::Header::read(&mut body).and_then(|_| proto_data::read_lend(body))
+        else {
+            return Answer::Status(Status::BadSize);
+        };
+        let Some(level) = datafs::lends::accepted(r.label(), asked, r.level()) else {
+            return Answer::Status(proto_data::code(proto_data::PERMISSION));
+        };
+        let walking = WALK_PENDING.load(core::sync::atomic::Ordering::SeqCst);
+        self.lends.set(r.label(), level, walking);
+        self.relend();
+        if r.reply().u32(0).is_err() {
+            return Answer::Status(Status::BadSize);
+        }
+        Answer::Reply(Outgoing::new())
     }
 
     /// Keeps a SESSION request of the root channel until a job is admitted: the answer is deferred
@@ -918,6 +970,10 @@ impl Service<0> for Datafs {
         if method == Some(Method::Wait) {
             return self.walk_wait(r, owner);
         }
+        // LEND too: it says who waits for what the session has here.
+        if method == Some(Method::Lend) {
+            return self.lend_level(r);
+        }
         // A part of a call that holds a lease takes a job outside the shares.
         let part = admit::holder_part(
             r.bytes(),
@@ -995,6 +1051,7 @@ impl Service<0> for Datafs {
     fn gone(&mut self, s: &mut Session<(), 0>) {
         let label = s.label();
         self.walkers.forget_owner(label);
+        self.lends.forget(label);
         self.relend();
         // A job of the session still in flight finishes with no one to tell.
         for i in 0..JOBS {
