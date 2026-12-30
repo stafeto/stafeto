@@ -122,11 +122,31 @@ impl Server {
                 .any(|p| p.used && p.label == label && usize::from(p.description) == di);
         let d = &self.descriptions[di];
         let ni = usize::from(d.object);
+        // The descriptions of the file that this session alone holds: a program may have opened it more than once.
+        let own = self.sessions.iter().find(|s| s.used && s.label == label);
+        let ends = own.map_or(1, |s| {
+            self.descriptions
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| {
+                    s.held & (1 << i) != 0
+                        && o.used
+                        && o.kind == Kind::File
+                        && o.refs <= 1
+                        && usize::from(o.object) == ni
+                })
+                .count()
+        });
+        let ends = if cfg!(feature = "break-datafs-gone-one-open") {
+            1
+        } else {
+            ends
+        };
         (holds
             && d.used
             && d.kind == Kind::File
             && d.refs <= 1
-            && self.nodes[ni].refs <= 1
+            && usize::from(self.nodes[ni].refs) <= ends
             && !self.nodes[ni].orphan)
             .then_some(ni)
     }

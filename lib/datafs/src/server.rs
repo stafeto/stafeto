@@ -456,9 +456,9 @@ pub struct Server {
     lapse: lease::Lapse,
     /// The numbers of the last call in parts that ended (`call_told`).
     call: Option<lease::Call>,
-    /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     /// The service stops: a copy goes on to its end before that of another file.
     tail_whole: bool,
+    /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     tail_after: usize,
     /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
     tail_hint: bool,
