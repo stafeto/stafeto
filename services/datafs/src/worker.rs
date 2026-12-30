@@ -936,8 +936,9 @@ impl Device for Disk {
 
     fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
         self.writes += 1;
-        #[cfg(feature = "probe-writes-refused")]
-        return Err(DeviceError);
+        if cfg!(feature = "probe-writes-refused") {
+            return Err(DeviceError);
+        }
         #[cfg(feature = "steps")]
         stretch::end();
         for (i, chunk) in data.chunks(CELL_BYTES as usize).enumerate() {
