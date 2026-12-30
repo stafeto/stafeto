@@ -149,7 +149,8 @@ pub fn deadline(now: u64, began: u64, record: &Record) -> u64 {
 /// writes out, and gets `FILES_STOP_NS` more, up to the most it has. None for every other record, whose
 /// deadline stands whatever it sends.
 pub fn working(now: u64, began: u64, record: &Record) -> Option<u64> {
-    (record.name == FILES_SERVICE).then(|| {
+    let works = record.name == FILES_SERVICE && !cfg!(feature = "break-stop-no-more-time");
+    works.then(|| {
         now.saturating_add(FILES_STOP_NS)
             .min(began.saturating_add(FILES_STOP_MOST_NS))
     })

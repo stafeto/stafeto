@@ -4391,7 +4391,7 @@ commands:
   keymap-breaks the deliberate breaks of lib/keymap fail its host tests
   data-image <path> [--size 2G] [--fill] the data volume of the image of EC2 made offline: a sparse file with the table and an empty file system, made by the code of the first boot of datafs
   datafs-breaks [FEATURE...] the deliberate breaks of lib/datafs fail its host tests (all, or the ones named)
-  nvme-persist [breaks|lba4096|mdts1|steps|upgrade|key [nodisk|wrongdisk [breaks]|foreign|image [grown]]|blk-probe|shutdown|stop-handlers [breaks]] the package service on an NVMe disk under QEMU with edk2: the store probe, QEMU killed, the machine again on the same disk file; breaks: the service that writes one sector off must be caught; upgrade: a data volume made as the 0.5.1 image leaves it (no attribute on any entry, the key under /ssh) converted at the first mount of this tree, the modes root 0755, /ssh 0700, key 0600 and the key fingerprint the same on two boots; key: the host key service on the NVMe data volume, the same key fingerprint on two boots of one volume; key nodisk: no data controller, the shell comes up and the key is new on each boot; key foreign: the serial the record wants over a file shaped like a fresh volume of EC2 (the first and last 4 KiB zero, bytes between), datafs says where the first non-zero byte is, prints no byte of the disk and leaves it alone, the key is new on each boot; key image [grown]: the data image of the AMI (`data-image`) as the data disk, mounted on the first boot with no formatting, the key saved and restored (grown: the file 1 GiB longer, the backup of the table moves to the end first); key wrongdisk [blank]: a controller with another serial number is left alone and its file keeps its SHA-256 (breaks: the check of the identity always passes and the case must fail); blk-probe: the probe of the disk service over NVMe with a restart of the service; shutdown: init stops the system (SHUTDOWN) with the NVMe controller stopped and the machine off; stop-handlers [breaks]: the same with two POSIX programs and a file on /data, the stop handlers of the process service and datafs, and the file read back whole on the next boot
+  nvme-persist [breaks|lba4096|mdts1|steps|upgrade|key [nodisk|wrongdisk [breaks]|foreign|image [grown]]|blk-probe|shutdown|stop-handlers [breaks|slow]] the package service on an NVMe disk under QEMU with edk2: the store probe, QEMU killed, the machine again on the same disk file; breaks: the service that writes one sector off must be caught; upgrade: a data volume made as the 0.5.1 image leaves it (no attribute on any entry, the key under /ssh) converted at the first mount of this tree, the modes root 0755, /ssh 0700, key 0600 and the key fingerprint the same on two boots; key: the host key service on the NVMe data volume, the same key fingerprint on two boots of one volume; key nodisk: no data controller, the shell comes up and the key is new on each boot; key foreign: the serial the record wants over a file shaped like a fresh volume of EC2 (the first and last 4 KiB zero, bytes between), datafs says where the first non-zero byte is, prints no byte of the disk and leaves it alone, the key is new on each boot; key image [grown]: the data image of the AMI (`data-image`) as the data disk, mounted on the first boot with no formatting, the key saved and restored (grown: the file 1 GiB longer, the backup of the table moves to the end first); key wrongdisk [blank]: a controller with another serial number is left alone and its file keeps its SHA-256 (breaks: the check of the identity always passes and the case must fail); blk-probe: the probe of the disk service over NVMe with a restart of the service; shutdown: init stops the system (SHUTDOWN) with the NVMe controller stopped and the machine off; stop-handlers [breaks]: the same with two POSIX programs and a file on /data, the stop handlers of the process service and datafs, and the file read back whole on the next boot
   input-focus-breaks  the deliberate breaks of the input services' focus and of the compositor's side fail their host tests
   ena-breaks  the deliberate breaks of lib/pci, lib/ena and the places of init's table fail their host tests
   entropy-seed run the entropy service on QEMU with no driver, from the boot seed alone: keys at once, a key again after the service is crashed and restarted; the service that ignores the page must be caught
@@ -16866,6 +16866,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("nvme-persist stop-handlers breaks", || {
             store_probe::nvme_persist(&["stop-handlers".to_string(), "breaks".to_string()])
         }),
+        job("nvme-persist stop-handlers slow", || {
+            store_probe::nvme_persist(&["stop-handlers".to_string(), "slow".to_string()])
+        }),
         job("store-probe steps", || {
             store_probe::command(&["steps".into()])
         }),
@@ -21864,6 +21867,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "test-init/break-timer-low",
     "test-init/break-test-hang",
     "init/break-init-follow-counted",
+    "init/break-stop-no-more-time",
     "init/break-vpn-snapshot-writable",
     "init/break-identity-order",
     "init/break-identity-keep",
@@ -22007,6 +22011,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "datafsd/probe-disk-delay",
     "datafsd/break-datafs-flush-each",
     "datafsd/break-datafs-stop-ignored",
+    "datafsd/probe-stop-slow",
+    "datafsd/probe-stop-silent",
     "datafsd/break-datafs-data-cache-off",
     "datafsd/break-datafs-data-cache-stale",
     "datafsd/break-datafs-step-uncapped",

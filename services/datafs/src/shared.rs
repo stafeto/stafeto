@@ -128,6 +128,9 @@ pub const REFUSED_COMMIT: u64 = 7;
 /// The disk refused a part of a commit (`Fs::commit_failed`): the tree in memory is not to be trusted, and
 /// the service ends once the replies are out, so that init starts one that mounts the volume again.
 pub static REFUSED: AtomicBool = AtomicBool::new(false);
+/// The disk is lost until the machine starts again. No mount brings the volume back, so a refused commit does not
+/// end the service: it stays and answers IO.
+pub static DISK_LOST: AtomicBool = AtomicBool::new(false);
 /// The counter tick of the stop notice, stored before `STOPPING`; 0 means not yet.
 pub static STOP_AT: AtomicU64 = AtomicU64::new(0);
 /// The jobs the worker finished since the stop notice.

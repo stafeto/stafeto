@@ -1460,7 +1460,7 @@ impl Init {
             .map_or(0, |s| now().saturating_sub(s.began) / MS);
         self.kill_stopping(
             place,
-            format_args!("did not stop in {ms} ms, {all} ms into the stop, killed"),
+            format_args!("did not stop in {ms} ms, killed {all} ms into the stop"),
         );
         self.advance();
     }

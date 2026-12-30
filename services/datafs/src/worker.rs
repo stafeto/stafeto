@@ -674,6 +674,7 @@ impl Disk {
             Err(End::Failed) => Err(DeviceError),
             Err(End::Lost(why)) => {
                 if !self.dead.swap(true, Release) {
+                    DISK_LOST.store(true, Release);
                     rt::println!(
                         "datafs: the disk is lost until the machine starts again: {}",
                         why.text()
@@ -840,6 +841,9 @@ impl Disk {
     /// an EBS volume: the CPU is free meanwhile).
     #[cfg(feature = "probe-disk-delay")]
     fn delay_until(&self, sent: u64) {
+        if cfg!(feature = "probe-stop-slow") && !STOPPING.load(Acquire) {
+            return;
+        }
         let until = rt::time::ticks_to_ns(sent) + PROBE_DISK_DELAY_US * 1000;
         if rt::time::reached(until) || sys::timer_set(&self.timer, until).is_err() {
             return;
@@ -860,7 +864,13 @@ impl Disk {
 /// How long a read of the disk takes at the least in a build with `probe-disk-delay`, in microseconds
 /// from the request that goes out (a gp3 volume answers in about 600).
 #[cfg(feature = "probe-disk-delay")]
-pub(crate) const PROBE_DISK_DELAY_US: u64 = 600;
+pub(crate) const PROBE_DISK_DELAY_US: u64 = if cfg!(feature = "probe-stop-silent") {
+    60_000_000
+} else if cfg!(feature = "probe-stop-slow") {
+    20_000
+} else {
+    600
+};
 
 impl Device for Disk {
     fn sectors(&self) -> u64 {
@@ -1167,7 +1177,7 @@ fn open_volume(disk: Disk) -> Option<Volume> {
             rt::println!("datafs: {}", refusal.text());
             // What a refused commit left waits for a mount, and the disk refuses again: init starts the
             // next try after a pause.
-            if refusal == Refusal::Failing {
+            if refusal == Refusal::Failing && !DISK_LOST.load(Acquire) {
                 sys::process_exit(REFUSED_COMMIT);
             }
             None
@@ -1332,7 +1342,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         loop {
             #[cfg(feature = "read-cost")]
             let cost_next = readcost::now();
-            if volume.as_ref().is_some_and(|fs| fs.commit_failed()) && !STOPPING.load(Acquire) {
+            if mount_again(&volume) {
                 break;
             }
             let Some(i) = next_job(server, &mut volume) else {
@@ -1459,9 +1469,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     }
                 }
                 // After a refused commit the tree in memory is not to be trusted: at the stop, which goes
-                // on to its end, the jobs left get the status of every request after the notice.
+                // on to its end, the jobs left get the status of every request after the notice, and on a
+                // lost disk every request gets IO.
                 (Some(fs), REQUEST) if fs.commit_failed() => {
-                    let bytes = proto_wire::reply(Status::Kernel(abi::Error::BadState));
+                    let bytes = proto_wire::reply(if STOPPING.load(Acquire) {
+                        Status::Kernel(abi::Error::BadState)
+                    } else {
+                        Status::Unknown(proto_data::IO)
+                    });
                     job.reply[..bytes.len()].copy_from_slice(&bytes);
                     job.reply_len = bytes.len();
                 }
@@ -1834,7 +1849,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         }
         // A refused commit was the last one: nothing more runs here, and the main thread ends the process
         // once it has sent the replies.
-        if volume.as_ref().is_some_and(|fs| fs.commit_failed()) && !STOPPING.load(Acquire) {
+        if mount_again(&volume) {
             REFUSED.store(true, Release);
             let _ = sys::notify(wake, 1);
             loop {
@@ -2519,6 +2534,13 @@ impl core::fmt::Display for AbortedTries {
     }
 }
 
+/// Whether the service has to end after a refused commit, so that a new instance mounts the volume again.
+fn mount_again(volume: &Option<Volume>) -> bool {
+    volume.as_ref().is_some_and(|fs| fs.commit_failed())
+        && !STOPPING.load(Acquire)
+        && !DISK_LOST.load(Acquire)
+}
+
 /// The drain step for the jobs queued now, after the time since the stop notice.
 fn stop_decision() -> Drain {
     let queued = (0..JOBS).filter(|&i| waiting_job(i)).count();
@@ -2668,19 +2690,14 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
         server.grows_abort(fs);
-        server.tails_start(fs, &seen[..n]);
     }
     #[cfg(feature = "read-cost")]
     let cost_p = readcost::now();
-    let mut choice = server.pick(&seen[..n]);
-    // At the stop the jobs that no copy of a tail holds back run first, so that the small files are safe
-    // before a large one is copied; then the copies go on until a job is free or the time is out.
-    if STOPPING.load(Acquire) && !cfg!(feature = "break-datafs-stop-tails-first") {
-        while choice.run.is_none() && n > 0 && stop_decision() == Drain::Run && server.tail_step(fs)
-        {
-            choice = server.pick(&seen[..n]);
-        }
-    }
+    let choice = if STOPPING.load(Acquire) {
+        server.stop_pick(fs, &seen[..n], || stop_decision() == Drain::Run)
+    } else {
+        server.pick(&seen[..n])
+    };
     #[cfg(feature = "read-cost")]
     readcost::add(readcost::NJ_PICK, cost_p);
     #[cfg(feature = "read-cost")]

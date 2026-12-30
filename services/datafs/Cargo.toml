@@ -70,6 +70,10 @@ probe-pred-map-off = ["datafs/pred-map-off"]
 break-datafs-stop = []
 # The stop handler does nothing: init kills the service at its deadline (`nvme-persist stop-handlers breaks`).
 break-datafs-stop-ignored = []
+# From the stop notice on a read of the disk takes 20 ms, so that the stop lasts longer than the 3 s init gives
+# from one heartbeat to the next, or 60 s, a disk that does not answer (`nvme-persist stop-handlers slow`).
+probe-stop-slow = ["probe-disk-delay"]
+probe-stop-silent = ["probe-stop-slow"]
 # The deliberate breaks of the probes of the service (`STAFETO_DATA_POSIX_BREAK`, `cargo xtask
 # data-posix atomic`): the features of lib/datafs that the probes of the layer must catch, and
 # `break-datafs-cell-kept`: a cell stays mapped in the service after its job.

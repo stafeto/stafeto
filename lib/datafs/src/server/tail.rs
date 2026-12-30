@@ -29,8 +29,8 @@
 //! than one step after a job and do not starve the other files, and the jobs of other files cannot
 //! starve a tail, which gets its step after every one of them. A job that waits for a node waits for
 //! the steps of every tail that runs, its own included: `ceil(blocks of all the tails / 16)` steps,
-//! with a job of another file between two. When the service stops, `tails_finish` runs every copy
-//! whole before the jobs that are queued (the stop must run them all inside its time).
+//! with a job of another file between two. When the service stops, `stop_pick` runs the jobs no copy
+//! holds back first and the steps of the copies after them, for as long as the stop has time.
 
 use super::*;
 
@@ -144,8 +144,23 @@ impl Server {
         false
     }
 
-    /// Every copy that runs is done at once (the service stops, so that every job runs).
-    pub fn tails_finish<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
-        while self.tail_step(fs) {}
+    /// The next job while the service stops. The jobs that no copy of a tail holds back run first, so that the
+    /// small files are safe before a large one is copied. When none is left the copies go on, a step at a time,
+    /// until a job is free or `more` says that the time is out.
+    pub fn stop_pick<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        jobs: &[Candidate<'_>],
+        more: impl Fn() -> bool,
+    ) -> Pick {
+        self.tails_start(fs, jobs);
+        if cfg!(feature = "break-datafs-stop-tails-first") {
+            while self.tail_step(fs) {}
+        }
+        let mut choice = self.pick(jobs);
+        while choice.run.is_none() && !jobs.is_empty() && more() && self.tail_step(fs) {
+            choice = self.pick(jobs);
+        }
+        choice
     }
 }

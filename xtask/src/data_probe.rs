@@ -1532,11 +1532,21 @@ fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>
     Ok(output.lines)
 }
 
-/// Whether the failure of a controller with a volatile write cache left the volume in EIO: the
-/// service stayed, nothing connected again and the data service did not end.
+/// Whether the failure of a controller with a volatile write cache left the volume in EIO: the disk
+/// service stayed and nothing connected again. The refused commit ends the data service once (exit
+/// code 7, stafeto#1702), and the new instance finds the disk failed, serves, and does not end.
 fn controller_down_holds(lines: &[String]) -> bool {
     let has = |what: &str| lines.iter().any(|l| l.contains(what));
-    has(STAYS) && !has(CONNECTED_AGAIN) && !has("init: datafs ended") && !has(ENDED) && has(ENDS)
+    let ends = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+    let stayed = match ends("init: datafs ended") {
+        0 => true,
+        1 => {
+            ends("init: datafs ended: exit code 7; restarts in") == 1
+                && has("datafs: the disk failed or is too small")
+        }
+        _ => false,
+    };
+    has(STAYS) && !has(CONNECTED_AGAIN) && stayed && !has(ENDED) && has(ENDS)
 }
 
 /// The rows of `data-probe reconnect` on NVMe.
@@ -1554,12 +1564,12 @@ fn reconnect_nvme() -> Result<(), String> {
     let lines = nvme_boot(&PROGRAMS_DOWN, "controller-down")?;
     if !controller_down_holds(&lines) {
         return Err(format!(
-            "data-probe reconnect: a failed controller with a volatile write cache has to leave the service alive and the volume answering IO: {:?}",
+            "data-probe reconnect: a failed controller with a volatile write cache has to leave the disk service alive and the volume answering IO: {:?}",
             lines.iter().rev().take(30).collect::<Vec<_>>()
         ));
     }
     println!(
-        "data-probe reconnect: a failed NVMe controller with a volatile write cache leaves the service alive, the volume answers IO: ok"
+        "data-probe reconnect: a failed NVMe controller with a volatile write cache leaves the disk service alive, the volume answers IO: ok"
     );
     Ok(())
 }

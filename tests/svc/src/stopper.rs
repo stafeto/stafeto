@@ -114,6 +114,11 @@ const NEIGHBOURS_NS: u64 = 8_000_000_000;
 /// The size of the file `/stop/f` and the salt of its bytes.
 const FILE_BYTES: usize = 20_000;
 const SALT: u32 = 7;
+/// The size of `/stop/big`, which is synced and then rewritten in its first bytes: its last close copies the
+/// rest of it.
+const BIG_BYTES: usize = 1 << 20;
+/// The first bytes of `/stop/big` after the rewrite.
+const HEAD: &[u8] = b"rewritten and not synced";
 /// The bytes of the file written in one request.
 const CHUNK: usize = 900;
 
@@ -180,7 +185,10 @@ fn file(s: &Startup, session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'
         Err(_) => return Err("mkdir"),
     }
     match call(session, |w| d::open(b"/stop/f", d::READ, 0, w)) {
-        Ok((reply, _)) => return verify(session, word(&reply, 0)),
+        Ok((reply, _)) => {
+            verify_big(session)?;
+            return verify(session, word(&reply, 0));
+        }
         Err(Status::Unknown(d::NO_ENTRY)) => {}
         Err(_) => return Err("open for reading"),
     }
@@ -189,19 +197,74 @@ fn file(s: &Startup, session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'
     })
     .map_err(|_| "open for writing")?;
     let handle = word(&reply, 0);
+    let (reply, _) = changing(s, session, |w| {
+        d::open(b"/stop/big", d::WRITE | d::CREATE, 0o644, w)
+    })
+    .map_err(|_| "open of the large file")?;
+    let big = word(&reply, 0);
+    write_all(s, session, big, BIG_BYTES)?;
+    changing(s, session, |w| d::handle_call(d::Method::Fsync, big, w)).map_err(|_| "fsync")?;
+    write_all(s, session, handle, FILE_BYTES)?;
+    changing(s, session, |w| d::pwrite(big, 0, HEAD, w)).map_err(|_| "rewrite")?;
+    rt::println!("stop-writer: rewrote the start of /stop/big, no sync and no close");
+    rt::println!("stop-writer: wrote /stop/f, {FILE_BYTES} bytes, no sync and no close");
+    Ok(())
+}
+
+/// Writes the first `bytes` of the pattern through `handle`.
+fn write_all(
+    s: &Startup,
+    session: &rt::Handle<rt::handle::Channel>,
+    handle: u32,
+    bytes: usize,
+) -> Result<(), &'static str> {
     let mut at = 0;
     let mut chunk = [0u8; CHUNK];
-    while at < FILE_BYTES {
-        let n = (FILE_BYTES - at).min(CHUNK);
+    while at < bytes {
+        let n = (bytes - at).min(CHUNK);
         fill(&mut chunk[..n], at);
-        let (reply, _) =
-            changing(s, session, |w| d::write(handle, &chunk[..n], w)).map_err(|_| "write")?;
+        let (reply, _) = changing(s, session, |w| proto_data::write(handle, &chunk[..n], w))
+            .map_err(|_| "write")?;
         if word(&reply, 0) as usize != n {
             return Err("short write");
         }
         at += n;
     }
-    rt::println!("stop-writer: wrote /stop/f, {FILE_BYTES} bytes, no sync and no close");
+    Ok(())
+}
+
+/// Reads `/stop/big` back: every synced byte is there, and the start is the new one or the old one, whole.
+fn verify_big(session: &rt::Handle<rt::handle::Channel>) -> Result<(), &'static str> {
+    use proto_data as d;
+    let (reply, _) = call(session, |w| d::open(b"/stop/big", d::READ, 0, w))
+        .map_err(|_| "open of the large file")?;
+    let handle = word(&reply, 0);
+    let (mut at, mut new) = (0, false);
+    let mut expected = [0u8; d::MAX_READ];
+    loop {
+        let (reply, _) =
+            call(session, |w| d::read(handle, d::MAX_READ as u32, w)).map_err(|_| "read")?;
+        let n = word(&reply, 0) as usize;
+        if n == 0 {
+            break;
+        }
+        fill(&mut expected[..n], at);
+        if at == 0 && n >= HEAD.len() && reply[8..8 + HEAD.len()] == *HEAD {
+            new = true;
+            expected[..HEAD.len()].copy_from_slice(HEAD);
+        }
+        if at + n > BIG_BYTES || reply[8..8 + n] != expected[..n] {
+            rt::println!("stop-writer: /stop/big differs in the {n} bytes at {at}");
+            return Err("the large file differs");
+        }
+        at += n;
+    }
+    if at != BIG_BYTES {
+        rt::println!("stop-writer: /stop/big is {at} bytes of {BIG_BYTES}");
+        return Err("the large file is short");
+    }
+    let start = if new { "new" } else { "old" };
+    rt::println!("stop-writer: /stop/big whole, its start is the {start} one");
     Ok(())
 }
 

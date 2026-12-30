@@ -193,7 +193,7 @@ fn a_walk_after_a_failed_copy_of_the_tail_keeps_the_blocks_of_the_file() {
         assert!(rig.server.tail_step(&mut rig.fs));
     }
     rig.fs.device().fail_write_after(Some(0));
-    rig.server.tails_finish(&mut rig.fs);
+    while rig.server.tail_step(&mut rig.fs) {}
     rig.fs.device().fail_write_after(None);
     assert!(rig.server.begin_live_walk(&mut rig.fs));
     rig.server.live_steps_to_the_end(&mut rig.fs).unwrap();

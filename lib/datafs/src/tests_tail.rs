@@ -706,3 +706,71 @@ fn an_unlink_and_a_rename_of_an_open_file_wait_for_the_stepped_copy() {
         assert!(log[at].reads < 80, "{name}: {} reads", log[at].reads);
     }
 }
+
+/// At the stop of the system a file of 1 MiB rewritten at its start and a small file are not synced yet. The small
+/// one is whole on the medium before the copy of the large one begins, whether a queued job closes them or the
+/// stop does (stafeto#1685).
+#[test]
+fn at_the_stop_a_small_file_is_safe_before_the_tail_of_a_large_one_is_copied() {
+    for queued in [true, false] {
+        let mut rig = big();
+        let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+        let hg = make(&mut rig, OWNER, b"/d/g", b"old");
+        rig.ok(OWNER, |w| p::pwrite(hf, 0, b"Q", w));
+        rig.ok(OWNER, |w| p::pwrite(hg, 0, b"new", w));
+        let reads = rig.fs.device().reads;
+        if queued {
+            let requests = [
+                req(|w| p::handle_call(p::Method::Fsync, hf, w)),
+                req(|w| p::handle_call(p::Method::Fsync, hg, w)),
+            ];
+            let jobs: Vec<Candidate<'_>> = requests
+                .iter()
+                .enumerate()
+                .map(|(id, request)| Candidate {
+                    id,
+                    ticket: id as u64 + 1,
+                    owner: OWNER,
+                    queued_at: 0,
+                    request,
+                })
+                .collect();
+            let first = rig.server.stop_pick(&mut rig.fs, &jobs, || true).run;
+            let cost = rig.fs.device().reads - reads;
+            assert!(
+                first == Some(1) && cost < 40,
+                "the small file after the large one: {first:?}, {cost} reads"
+            );
+            // With no time left the copy does not go on, and with time it ends and frees its job.
+            let left = &jobs[..1];
+            assert_eq!(rig.server.stop_pick(&mut rig.fs, left, || false).run, None);
+            assert_eq!(
+                rig.server.stop_pick(&mut rig.fs, left, || true).run,
+                Some(0)
+            );
+            assert!(!rig.server.tail_running());
+        } else {
+            // The power goes 200 sectors into the stop: the copy of the large file takes 2,048.
+            rig.fs.device().cut_after(Some(200));
+            rig.server.close_all(&mut rig.fs);
+            let mut device = rig.fs.into_device();
+            assert!(device.is_dead(), "the stop wrote less than 200 sectors");
+            device.power_cycle(Survive::All);
+            let mut state = Storage::boxed();
+            let mut fs = Fs::new(device, &mut state).unwrap();
+            fs.mount().unwrap();
+            let mut read = |path: &[u8]| {
+                let f = fs.open(path, crate::fs::Open::READ).unwrap();
+                let mut out = [0u8; 3];
+                fs.read(f, &mut out).unwrap();
+                fs.close(f).unwrap();
+                out
+            };
+            let (small, large) = (read(b"/d/g"), read(b"/d/f"));
+            assert!(
+                small == *b"new" && large[0] != b'Q',
+                "the small file after the large one: {small:?}"
+            );
+        }
+    }
+}

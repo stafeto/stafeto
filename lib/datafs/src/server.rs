@@ -1016,7 +1016,11 @@ impl Server {
         for tails in [false, true] {
             for i in 0..DESCRIPTIONS {
                 let d = &self.descriptions[i];
-                if !d.used || (!tails && self.holds_tail(fs, d)) {
+                if !d.used
+                    || (!tails
+                        && !cfg!(feature = "break-datafs-stop-tails-first")
+                        && self.holds_tail(fs, d))
+                {
                     continue;
                 }
                 self.descriptions[i].refs = 1;
