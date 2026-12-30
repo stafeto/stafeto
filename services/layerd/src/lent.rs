@@ -86,6 +86,70 @@ impl Wants {
     }
 }
 
+/// The level of those who wait behind the orders of the change thread (stafeto#1784,
+/// stafeto#1764), 0 for none. The thread is lent it, and the data file service, where an order
+/// that was sent already keeps the level it came with, is told it (LEND).
+///
+/// `jobs` are the change jobs of the loop, each with the level of its request and whether it holds
+/// the lock of the names. With no walk the waiters are the jobs behind the job that holds the lock
+/// (`locked`). Through a walk of the data file service they are the programs held for its end
+/// (`walk`, the highest level of them) and every change job, the holder included: it is held for
+/// the end as well.
+pub fn waiting(
+    walking: bool,
+    walk: u8,
+    locked: bool,
+    jobs: impl IntoIterator<Item = (u8, bool)>,
+) -> u8 {
+    let jobs = jobs.into_iter();
+    if walking {
+        // The break `break-layerd-walk-waiter-unlent`: the walk is lent nothing.
+        if cfg!(feature = "break-layerd-walk-waiter-unlent") {
+            return 0;
+        }
+        return jobs.map(|(level, _)| level).fold(walk, u8::max);
+    }
+    // The break `break-layerd-lock-waiter-unlent`: the jobs behind the lock lend nothing.
+    if !locked || cfg!(feature = "break-layerd-lock-waiter-unlent") {
+        return 0;
+    }
+    jobs.filter(|(_, holds)| !holds)
+        .map(|(level, _)| level)
+        .max()
+        .unwrap_or(0)
+}
+
+/// What the data file service was told with LEND. Its record goes with the last job of the session,
+/// so the level is said again when an order was posted or answered since, and at each beat of a
+/// walk (`again`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    level: u8,
+    again: bool,
+}
+
+impl Told {
+    pub fn again(&mut self) {
+        self.again = true;
+    }
+
+    /// Whether `due` would say something for `waiting`.
+    pub fn moved(&self, waiting: u8) -> bool {
+        waiting != 0 && (self.again || waiting != self.level)
+    }
+
+    /// The level to tell now that `waiting` is the level of those who wait: it moved, or it is to
+    /// be said again. 0 is never told: the record of the service goes with the order it was for.
+    pub fn due(&mut self, waiting: u8) -> Option<u8> {
+        let tell = self.moved(waiting);
+        *self = Told {
+            level: waiting,
+            again: false,
+        };
+        tell.then_some(waiting)
+    }
+}
+
 /// The level of the data thread: that of the orders posted since the beat, and of the build while it
 /// runs (`build`).
 pub fn data(posted: u8, build: u8) -> u8 {
@@ -138,6 +202,9 @@ pub struct Look {
     /// The level of the build (`build`) is another than the last look lent: the service is
     /// starting, or it came to READY.
     pub build_moved: bool,
+    /// The data file service is to be told the level of who waits (`Told::moved`): a job came to
+    /// wait behind the lock or a walk began, which no step of its own looks at.
+    pub waiting_moved: bool,
 }
 
 impl Look {
@@ -146,6 +213,7 @@ impl Look {
             || self.pending
             || self.commit_busy
             || self.build_moved
+            || self.waiting_moved
     }
 }
 
@@ -330,12 +398,13 @@ mod tests {
     #[test]
     fn each_reason_makes_the_step_look_and_none_does_not() {
         assert!(!Look::default().due());
-        for k in 0..4 {
+        for k in 0..5 {
             let look = Look {
                 posted: k == 0,
                 pending: k == 1,
                 commit_busy: k == 2,
                 build_moved: k == 3,
+                waiting_moved: k == 4,
             };
             assert!(look.due(), "{look:?}");
         }
@@ -409,5 +478,44 @@ mod tests {
             }
             assert_eq!(counts, want, "{now:?}");
         }
+    }
+
+    #[test]
+    fn the_jobs_behind_the_lock_lend_their_level() {
+        // The holder at 2, a job of 20 and one of 8 behind it.
+        let jobs = [(2, true), (20, false), (8, false)];
+        assert_eq!(waiting(false, 0, true, jobs), 20);
+        assert_eq!(
+            waiting(false, 0, true, [(30, true)]),
+            0,
+            "the holder waits for nobody"
+        );
+        assert_eq!(waiting(false, 0, false, jobs), 0, "no job holds the lock");
+    }
+
+    #[test]
+    fn those_who_wait_for_the_end_of_a_walk_lend_their_level() {
+        assert_eq!(waiting(true, 20, false, []), 20, "a program told WALKING");
+        assert_eq!(waiting(true, 2, true, [(2, true), (25, false)]), 25);
+        assert_eq!(
+            waiting(true, 0, true, [(12, true)]),
+            12,
+            "the holder is held too"
+        );
+        assert_eq!(waiting(true, 0, false, []), 0);
+    }
+
+    #[test]
+    fn the_data_file_service_is_told_when_the_level_moves_or_is_to_be_said_again() {
+        let mut told = Told::default();
+        assert_eq!(told.due(0), None);
+        assert_eq!(told.due(20), Some(20));
+        assert_eq!(told.due(20), None);
+        told.again();
+        assert!(told.moved(20));
+        assert_eq!(told.due(20), Some(20));
+        assert_eq!(told.due(8), Some(8), "lower is news too");
+        assert_eq!(told.due(0), None, "nothing to take back");
+        assert_eq!(told.due(8), Some(8), "and then it is new again");
     }
 }

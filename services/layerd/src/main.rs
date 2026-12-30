@@ -699,6 +699,7 @@ fn main(_: u64) -> u64 {
         data_lend: rt::lend::Lend::new(datathread::base(), levels::LAYERD.ceiling),
         data_held: layerd::lent::Held::new(),
         changes_lend: rt::lend::Lend::new(changethread::base(), levels::LAYERD.ceiling),
+        data_told: layerd::lent::Told::default(),
         data_sticky: 0,
         changes_sticky: 0,
         build_lent: 0,
@@ -1061,6 +1062,8 @@ struct Layerd {
     data_lend: rt::lend::Lend,
     data_held: layerd::lent::Held<1>,
     changes_lend: rt::lend::Lend,
+    /// What the data file service was told of who waits behind the change thread (`lent::Told`).
+    data_told: layerd::lent::Told,
     /// The highest level the data thread and the change thread were lent since the last beat.
     data_sticky: u8,
     changes_sticky: u8,
@@ -1987,10 +1990,20 @@ impl Layerd {
         let posted = self.core.volume.take_posted_levels();
         self.data_sticky = self.data_sticky.max(posted[0]);
         self.changes_sticky = self.changes_sticky.max(posted[1]);
+        // Who waits behind the orders of the change thread lends it its level, and the data file
+        // service is told, where an order sent already keeps the level it came with. The record
+        // there goes with each order, so the next one is told as well.
+        if posted[1] != 0 {
+            self.data_told.again();
+        }
+        let waiting = self.waiting_level();
+        if let Some(level) = self.data_told.due(waiting) {
+            changethread::lend_data(level);
+        }
         // An order the build posted before a program came to wait for it goes on at that program's
         // level too.
         wants.data = layerd::lent::data(self.data_sticky, self.build_lent);
-        wants.changes = self.changes_sticky;
+        wants.changes = self.changes_sticky.max(waiting);
         // Nothing moved since the last look and no change of level waits for the kernel: this is
         // the case in the step of nearly every request.
         let now = (wants.worker(), wants.hasher(), wants.data, wants.changes);
@@ -2043,6 +2056,30 @@ impl Layerd {
                 uptime_ms()
             );
         }
+    }
+
+    /// The level of who waits behind the orders of the change thread (`lent::waiting`).
+    fn waiting_level(&self) -> u8 {
+        let walking = self.walk_goes_on();
+        let walk = if walking {
+            self.waiters.highest_level_of(copy::Event::Walk)
+        } else {
+            0
+        };
+        layerd::lent::waiting(
+            walking,
+            walk,
+            self.core.change_locked(),
+            self.jobs
+                .iter()
+                .enumerate()
+                .filter_map(|(place, job)| match job {
+                    Some(job) if matches!(job.stage, Stage::Changing) => {
+                        Some((job.level, self.changes[place].holds_lock()))
+                    }
+                    _ => None,
+                }),
+        )
     }
 
     /// The level of the build of the index now (`lent::build`).
@@ -3466,6 +3503,8 @@ impl Layerd {
                     copy::ReadyWait::Over(_) => Answer::Status(Status::Ok),
                     copy::ReadyWait::Held => {
                         self.walk_waiters += 1;
+                        // The program waits for the end of the walk: its level is lent to it.
+                        self.lend_sync();
                         st(l::WALKING)
                     }
                     copy::ReadyWait::Full(_) => {
@@ -3505,6 +3544,10 @@ impl Layerd {
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
         // The beat: a thread that served orders goes back to the level of the orders it still
         // owes, and to its base with none.
+        // Each beat of a walk says the level of who waits for its end once more.
+        if notice.source == abi::Source::Timer && self.walk_goes_on() {
+            self.data_told.again();
+        }
         if notice.source == abi::Source::Timer
             && (self.data_sticky != 0 || self.changes_sticky != 0)
         {
@@ -3547,6 +3590,7 @@ impl Layerd {
                 || self.changes_lend.pending().is_some(),
             commit_busy: worker::commit_busy(),
             build_moved: self.build_wants() != self.build_lent,
+            waiting_moved: self.data_told.moved(self.waiting_level()),
         };
         if look.due() {
             self.lend_sync();
@@ -4863,6 +4907,8 @@ impl Service<0> for Layerd {
                     }
                 });
             self.core.drain_closes();
+            // An order was answered: the data file service is told again who waits for the next.
+            self.data_told.again();
             // The jobs, the commit job and the reaper that waited for an answer go on.
             if self.has_jobs() || self.core.reap_runnable() {
                 let _ = sys::notify(&self.walk_step, 1);

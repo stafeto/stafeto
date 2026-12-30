@@ -55,6 +55,28 @@ pub fn base() -> u8 {
     BASE.load(Acquire)
 }
 
+/// Tells the data file service on the session of the change thread the level of who waits behind
+/// its orders (LEND, stafeto#1784). The loop calls it while the thread is in its `send`; the
+/// service answers at once.
+pub fn lend_data(level: u8) {
+    let raw = SESSION.load(Acquire);
+    if raw == 0 {
+        return;
+    }
+    let session = Handle::<Channel>::borrowed(abi::Handle(raw));
+    let mut request = proto_wire::Writer::new();
+    if proto_data::lend(level, &mut request).is_err() {
+        return;
+    }
+    let Ok(reply) = sys::send(&session, request.as_bytes()) else {
+        return;
+    };
+    let mut bytes = [0u8; abi::MESSAGE_MAX];
+    if reply.bytes(&mut bytes).get(..4) != Some(&[0; 4]) {
+        rt::println!("layerd: the data file service refused the level of a waiter");
+    }
+}
+
 /// Whether the thread runs (the build and the jobs may post).
 pub fn running() -> bool {
     DATA_THREAD.load(Acquire) != 0
