@@ -1012,8 +1012,13 @@ impl Server {
         self.grows_abort(fs);
         self.leases_end_all(fs);
         let mut failed = 0;
-        for i in 0..DESCRIPTIONS {
-            if self.descriptions[i].used {
+        // The files with nothing to copy first: what init gives the stop may end inside a long copy.
+        for tails in [false, true] {
+            for i in 0..DESCRIPTIONS {
+                let d = &self.descriptions[i];
+                if !d.used || (!tails && self.holds_tail(fs, d)) {
+                    continue;
+                }
                 self.descriptions[i].refs = 1;
                 if self.deref(fs, i).is_err() {
                     failed += 1;
@@ -1027,6 +1032,12 @@ impl Server {
             pass.used = false;
         }
         failed
+    }
+
+    /// Whether the last close of the description's file would copy the tail of a rewrite.
+    fn holds_tail<D: Device>(&self, fs: &mut Fs<'_, D>, d: &Description) -> bool {
+        let n = &self.nodes[usize::from(d.object)];
+        d.kind == Kind::File && !n.broken && fs.tail(File(n.slot)).is_ok_and(|left| left > 0)
     }
 
     pub fn publish_generations(&mut self, page: &'static p::generations::Page) {

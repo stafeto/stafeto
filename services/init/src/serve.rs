@@ -1455,7 +1455,13 @@ impl Init {
     /// instance that still runs is killed, and its device stops all the same.
     fn stop_expired(&mut self, place: usize) {
         let ms = shutdown::stop_ns(&table::table()[place]) / MS;
-        self.kill_stopping(place, format_args!("did not stop in {ms} ms, killed"));
+        let all = self
+            .stopping
+            .map_or(0, |s| now().saturating_sub(s.began) / MS);
+        self.kill_stopping(
+            place,
+            format_args!("did not stop in {ms} ms, {all} ms into the stop, killed"),
+        );
         self.advance();
     }
 
@@ -3448,7 +3454,14 @@ impl Init {
                 silent_ns / MS
             );
         }
-        if let Some(at) = self.entries[place].watch.as_mut().map(|w| w.beat(at)) {
+        if let Some(stopping) = self.stopping
+            && stopping.expiry(place) == Expiry::Deadline
+        {
+            let record = &table::table()[place];
+            if let Some(at) = shutdown::working(at, stopping.began, record) {
+                self.set_deadline(place, at);
+            }
+        } else if let Some(at) = self.entries[place].watch.as_mut().map(|w| w.beat(at)) {
             self.set_deadline(place, at);
         }
         self.flush_overruns(place);

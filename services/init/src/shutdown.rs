@@ -31,9 +31,12 @@ pub const DEFAULT_STOP_NS: u64 = 500 * MS;
 /// The process service sends SIGTERM to its processes, waits 3 s for their
 /// ends, sends SIGKILL and exits (its stop handler).
 pub const PROCESS_STOP_NS: u64 = 5_000 * MS;
-/// The file service finishes the jobs of its queue (2 s at most), unmounts the volume and exits
-/// (its stop handler).
+/// The file service finishes the jobs of its queue, writes out what programs left in open files, unmounts
+/// the volume and exits (its stop handler). It has this long from its last sign of work (`working`).
 pub const FILES_STOP_NS: u64 = 3_000 * MS;
+/// The file service works on for as long as the disk answers, up to this from the start of the stop: a
+/// large file rewritten near its start has its rest copied before it is whole (stafeto#1685).
+pub const FILES_STOP_MOST_NS: u64 = 90_000 * MS;
 /// A disk service exits; its device stops after that (`Record::quiesce`).
 pub const DISK_STOP_NS: u64 = 1_000 * MS;
 /// The driver of the console takes the kernel log until it is empty and the
@@ -41,7 +44,7 @@ pub const DISK_STOP_NS: u64 = 1_000 * MS;
 /// 300 ms, so it gets 2 s, above the 1.5 s its own bound is.
 pub const CONSOLE_STOP_NS: u64 = 2_000 * MS;
 /// The whole stop: past it init kills every record that is left at once.
-pub const OVERALL_NS: u64 = 30_000 * MS;
+pub const OVERALL_NS: u64 = 120_000 * MS;
 
 /// The name of the file service of the data volume (table/pkg.rs).
 const FILES_SERVICE: &str = "datafs";
@@ -140,6 +143,16 @@ fn tier_of(record: &Record) -> u8 {
 pub fn deadline(now: u64, began: u64, record: &Record) -> u64 {
     now.saturating_add(stop_ns(record))
         .min(began.saturating_add(OVERALL_NS))
+}
+
+/// The new deadline of `record`, which got its notice and sent a HEARTBEAT at `now`: the file service still
+/// writes out, and gets `FILES_STOP_NS` more, up to the most it has. None for every other record, whose
+/// deadline stands whatever it sends.
+pub fn working(now: u64, began: u64, record: &Record) -> Option<u64> {
+    (record.name == FILES_SERVICE).then(|| {
+        now.saturating_add(FILES_STOP_NS)
+            .min(began.saturating_add(FILES_STOP_MOST_NS))
+    })
 }
 
 /// Whether the whole stop that began at `began` is over at `now`: init kills
@@ -575,7 +588,21 @@ mod tests {
                 .all(|r| stop_ns(r) == CONSOLE_STOP_NS),
             "every driver of the console gets the same time"
         );
-        assert_eq!(OVERALL_NS, 30_000 * MS);
+        assert_eq!(OVERALL_NS, 120_000 * MS);
+    }
+
+    #[test]
+    fn the_file_service_has_time_for_as_long_as_it_works() {
+        let files = crate::table::pkg::DATAFS_CLOCKED;
+        let began = 7 * MS;
+        assert_eq!(working(began, began, &files), Some(began + FILES_STOP_NS));
+        let late = began + FILES_STOP_MOST_NS - MS;
+        assert_eq!(working(late, began, &files), Some(late + MS));
+        // The disk and the console after it have what they had before.
+        const { assert!(OVERALL_NS - FILES_STOP_MOST_NS >= 30_000 * MS) };
+        for record in aws::TABLE.iter().filter(|r| r.name != FILES_SERVICE) {
+            assert_eq!(working(began, began, record), None, "{}", record.name);
+        }
     }
 
     #[test]

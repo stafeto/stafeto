@@ -2668,11 +2668,19 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
         server.grows_abort(fs);
-        server.tails_finish(fs);
+        server.tails_start(fs, &seen[..n]);
     }
     #[cfg(feature = "read-cost")]
     let cost_p = readcost::now();
-    let choice = server.pick(&seen[..n]);
+    let mut choice = server.pick(&seen[..n]);
+    // At the stop the jobs that no copy of a tail holds back run first, so that the small files are safe
+    // before a large one is copied; then the copies go on until a job is free or the time is out.
+    if STOPPING.load(Acquire) && !cfg!(feature = "break-datafs-stop-tails-first") {
+        while choice.run.is_none() && n > 0 && stop_decision() == Drain::Run && server.tail_step(fs)
+        {
+            choice = server.pick(&seen[..n]);
+        }
+    }
     #[cfg(feature = "read-cost")]
     readcost::add(readcost::NJ_PICK, cost_p);
     #[cfg(feature = "read-cost")]

@@ -2,14 +2,29 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The drain decision of the stop of the data file service. After the stop notice the service takes
-//! no new request, and its worker runs the jobs already queued. The record of the service gives
-//! init 3 s to end; the drain keeps well inside it so that the volume can still be unmounted.
+//! no new request, and its worker runs the jobs already queued. Init gives the service 3 s from each
+//! heartbeat, up to 90 s from the start of the stop; the service sends them while the disk answers, and
+//! the drain ends well inside the whole of it so that the volume can still be unmounted.
 
-/// How long the worker runs queued jobs after the stop notice. The limit is tested between jobs:
-/// a job that began before it runs to its end. If init kills the service at its deadline of 3 s,
-/// the volume is as after a power cut: littlefs stays consistent, and the acknowledged writes to
-/// files that are still open are lost.
-pub const DRAIN_NS: u64 = 2_000_000_000;
+/// How long the worker runs queued jobs and copies tails after the stop notice. The limit is tested
+/// between jobs and between the steps of a copy. If init kills the service, or it ends for a silent disk,
+/// the volume is as after a power cut: what was synced is whole, and the acknowledged writes to files not
+/// written out by then are lost.
+pub const DRAIN_NS: u64 = 75_000_000_000;
+
+/// The silence of the disk after which a stop is given up: the service ends, and init goes on.
+pub const SILENT_NS: u64 = 3_000_000_000;
+
+/// Whether the disk has been silent for too long at `now`: no call and no job completed since `progress`
+/// or the notice at `noticed`. All in nanoseconds of one counter.
+pub const fn silent(now: u64, noticed: u64, progress: u64) -> bool {
+    let from = if progress > noticed {
+        progress
+    } else {
+        noticed
+    };
+    now.saturating_sub(from) > SILENT_NS
+}
 
 /// What the worker does next while the service stops.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,7 +67,11 @@ mod tests {
     }
 
     #[test]
-    fn the_drain_ends_well_inside_the_record_deadline() {
-        const { assert!(DRAIN_NS <= 2_000_000_000 && DRAIN_NS < 3_000_000_000) };
+    fn a_silent_disk_ends_the_stop_and_a_busy_one_does_not() {
+        const S: u64 = 1_000_000_000;
+        assert!(!silent(13 * S, 10 * S, 0));
+        assert!(silent(13 * S + 1, 10 * S, 0));
+        assert!(!silent(60 * S, 10 * S, 58 * S));
+        assert!(silent(62 * S, 10 * S, 58 * S));
     }
 }
