@@ -30,7 +30,8 @@ use proto_pipe::sock::{
 };
 use proto_pipe::{Cancel, HELD_MAX, MAX_READ, Method, OWN, Read, VERSION, Write};
 use proto_wire::clones::{
-    CLONE_ASKS, Clones, ROOT_PLACES, Shares, UNNAMED, assert_room, tree_most,
+    CLONE_ASKS, Clones, REPLACEMENT, ROOT_PLACES, Shares, assert_room, assert_shares, clone_user,
+    tree_most,
 };
 use proto_wire::{Status, long, watch};
 use rt::abi::{Error, ObjectKind, Rights, Source};
@@ -72,11 +73,12 @@ const SESSIONS: usize = 320 + ROOT_PLACES;
 /// sessions sent nothing yet (births).
 const CLONES: usize = 320 + ROOT_PLACES;
 const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
+const _: () = assert_shares(CLONES);
 const BIRTHS: usize = CLONES;
-/// The live clones of one root at most: one for each record of the process
-/// service, so that a tree of processes has a session each, and the
-/// others' roots keep CLONES - ROOT_CLONES of them. The clones of user 0
-/// are exempt. Each user has a share of its own besides (`Shares`, #1835).
+/// The live clones of one root at most in an image with no process service:
+/// one for each record of that service, and the others' roots keep CLONES -
+/// ROOT_CLONES of them. With a process service a clone counts for a user
+/// (`Shares`, #1835) and has no bound of a tree (`tree_most`).
 const ROOT_CLONES: usize = 255;
 /// The long operations that wait in the service at most.
 const OPERATIONS: usize = 128;
@@ -542,9 +544,9 @@ impl PipeService {
 
     /// The user a Clone of the client of `s` counts for: its real user ID, as the process
     /// service vouched for it (#1835). None in an image without the process service, where
-    /// the bound of a tree is the only one. NEED_ID for a client that `asks` to be asked and
-    /// has no identity the process service vouches for now; a client that brought one in vain
-    /// or does not ask, a program of the 0.11 series, is `UNNAMED`.
+    /// the bound of a tree is the only one. NEED_ID for a client that `asks` to be asked while
+    /// no identity of its is vouched for, a Vouch that just failed among the causes; a client
+    /// that does not ask, a program of the 0.11 series, is then `UNNAMED` (`clone_user`).
     fn creator(
         &mut self,
         s: &mut Session<Client, 0>,
@@ -555,12 +557,8 @@ impl PipeService {
         if cfg!(feature = "break-pipe-clone-share") || !PROCESS_SERVICE_UP.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let offers = offered.is_some();
-        match self.credentials_of(s, offered) {
-            Ok(credentials) => Ok(Some(credentials.uid)),
-            Err(_) if asks && !offers => Err(NEED_ID),
-            Err(_) => Ok(Some(UNNAMED)),
-        }
+        let vouched = self.credentials_of(s, offered).ok().map(|c| c.uid);
+        clone_user(vouched, asks).map(Some).ok_or(NEED_ID)
     }
 
     /// The clone `label` ended: its place counts for no user.
@@ -2199,10 +2197,10 @@ impl PipeService {
             return Answer::Reply([offered.erase()].into());
         }
         drop(offered);
-        // The replacement of a forged session counts for no one who has shown an identity.
+        // The replacement of a forged session counts in the share of the replacements.
         let creator = (!cfg!(feature = "break-pipe-clone-share")
             && PROCESS_SERVICE_UP.load(Ordering::Acquire))
-        .then_some(UNNAMED);
+        .then_some(REPLACEMENT);
         self.new_clone(&Held::default(), proto_pipe::ROOT, &[], true, creator, r)
     }
 }

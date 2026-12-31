@@ -31,7 +31,9 @@ use proto_tty::{
     SetAttr, VERSION, VSTART, VSTOP, WAITERS, Write,
 };
 use proto_uart::{ReadKey, ReadRequest, RoomReply, WriteReply, WriteRequest};
-use proto_wire::clones::{CLONE_ASKS, Clones, ROOTS, Shares, UNNAMED, tree_most};
+use proto_wire::clones::{
+    CLONE_ASKS, Clones, REPLACEMENT, ROOTS, Shares, assert_shares, clone_user, tree_most,
+};
 use proto_wire::{Status, Writer, long, watch};
 use rt::abi::{Error, MESSAGE_MAX, Rights, Source};
 use rt::handle::{Channel, Handle, Memory, Outgoing, Process, Timer};
@@ -55,11 +57,12 @@ const SESSIONS: usize = 320;
 const CLONES: usize = 320;
 /// The sets of holds: one for each clone, and one for each root.
 const HOLDSETS: usize = CLONES + ROOTS;
-/// The live clones of one root at most: one for each record of the process
-/// service, so that a tree of processes has a session each, and the other
-/// roots keep CLONES - ROOT_CLONES of them. The clones of user 0 are
-/// exempt. Each user has a share of its own besides (`Shares`, #1835).
+/// The live clones of one root at most in an image with no process service:
+/// one for each record of that service, and the others' roots keep CLONES -
+/// ROOT_CLONES of them. With a process service a clone counts for a user
+/// (`Shares`, #1835) and has no bound of a tree (`tree_most`).
 const ROOT_CLONES: usize = 255;
+const _: () = assert_shares(CLONES);
 /// The long operations that wait in the service at most.
 const OPERATIONS: usize = 128;
 /// The bytes of input one step takes from the driver at most.
@@ -2747,9 +2750,9 @@ impl Tty {
 
     /// The user a Clone of the client of `s` counts for: its real user ID, as the process
     /// service vouched for it (#1835). None in an image without the process service, where
-    /// the bound of a tree is the only one. NO_IDENTITY for a client that `asks` to be asked
-    /// and has no identity the process service vouches for now; a client that brought one in
-    /// vain or does not ask, a program of the 0.11 series, is `UNNAMED`.
+    /// the bound of a tree is the only one. NO_IDENTITY for a client that `asks` to be asked while
+    /// no identity of its is vouched for, a Vouch that just failed among the causes; a client
+    /// that does not ask, a program of the 0.11 series, is then `UNNAMED` (`clone_user`).
     fn creator(
         &mut self,
         s: &mut Session<Client, 0>,
@@ -2760,7 +2763,6 @@ impl Tty {
         if cfg!(feature = "break-tty-clone-share") || self.notary().is_none() {
             return Ok(None);
         }
-        let offers = offered.is_some();
         let who = match offered {
             Some(identity) => self.vouch(identity).ok(),
             None => s
@@ -2770,12 +2772,10 @@ impl Tty {
         };
         if let Some(who) = who {
             s.data.who = (!who.loader).then_some(who);
-            return Ok(Some(who.uid));
         }
-        if asks && !offers {
-            return Err(NO_IDENTITY);
-        }
-        Ok(Some(UNNAMED))
+        clone_user(who.map(|who| who.uid), asks)
+            .map(Some)
+            .ok_or(NO_IDENTITY)
     }
 
     fn caller(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Result<Caller, u32> {
@@ -3268,11 +3268,11 @@ impl Service<0> for Tty {
                     // identity. Return an ordinary unique trusted clone.
                     drop(offered);
                     let parent = self.holdsets[s.data.holding].holds.clone();
-                    // The replacement of a forged session counts for no one who has shown
-                    // an identity.
+                    // The replacement of a forged session counts in the share of the
+                    // replacements.
                     let creator = (!cfg!(feature = "break-tty-clone-share")
                         && self.notary().is_some())
-                    .then_some(UNNAMED);
+                    .then_some(REPLACEMENT);
                     self.new_clone(s.data.root, &parent, creator, r)
                 }
             }
