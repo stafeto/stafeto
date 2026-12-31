@@ -35,6 +35,8 @@ No release file may name a directory of the machine that built it. The builds gi
 
 The check unpacks tar archives and compressed files. In the source archives it searches our files for the paths of the machine and only reads the names inside the archives of sources (upstream code holds paths of its own authors' machines). It reads bytes as they lie, as ASCII and as UTF-16, so a path inside a compressed section of another format would pass.
 
+The same commit built in two folders gives the same bytes. Compared on 31 December 2026: `openssl.o`, `libcrypto.a`, `libssl.a`, `dropbear.o`, the programs `openssl` and `dropbear`, `netd`, `libc.so`, `stafeto.elf`, `stafeto.img`, and the 24 `.stpkg` files of `release-build`. The packages are equal up to their last page, which holds the signature of a key each build makes for itself. The archives of `release-pack` and the disks of EC2 were not compared.
+
 ## Before the tag
 
 Do these in this order, and set no tag before every line holds. The version bump is a commit of its own, so the checks of the commit to be tagged come after it.
