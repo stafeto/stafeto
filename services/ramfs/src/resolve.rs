@@ -470,11 +470,12 @@ impl Resolve {
             }
             // A link led below `/proc`, whose nodes the POSIX layer makes: the rest of the walk
             // belongs to it, as to the service of a mount. The nodes of `/proc` asked by name
-            // stay here, where no directory has them.
+            // stay here, where no directory has them, and so does a link that goes up from
+            // `/proc` again, which the tree walks.
             if self.current == ROOT
                 && self.links != 0
                 && name == b"proc"
-                && self.path[self.end..self.length].iter().any(|&b| b != b'/')
+                && self.goes_below()
                 && !cfg!(feature = "break-ramfs-proc-link")
             {
                 let proc = name.len();
@@ -546,6 +547,15 @@ impl Resolve {
         }
         Ok(Progress::More)
     }
+    /// Whether what follows the component the walk stands at names something below it: the first
+    /// part that is not empty and not `.` is there and is not `..`.
+    fn goes_below(&self) -> bool {
+        self.path[self.end..self.length]
+            .split(|&byte| byte == b'/')
+            .find(|part| !matches!(*part, b"" | b"."))
+            .is_some_and(|part| part != b"..")
+    }
+
     /// The walk stands before the name of the mount point below the root, whether the tree has such
     /// a directory or not: the rest of the walk belongs to the service of the volume. The path
     /// becomes the absolute one, the mount point and what follows it.
