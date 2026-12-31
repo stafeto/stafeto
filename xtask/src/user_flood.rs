@@ -30,13 +30,15 @@ const BREAK_IMAGE: &str = "boot-user-flood-allowance.img";
 const TIMER_IMAGE: &str = "boot-user-flood-timer.img";
 const UNBOUND_IMAGE: &str = "boot-user-flood-unbound.img";
 const CLEANUP_IMAGE: &str = "boot-user-flood-cleanup-level.img";
+const HUNG_IMAGE: &str = "boot-user-flood-hung.img";
 /// The boot images of the probe, which get the files of the board's shell image.
-pub const IMAGES: [&str; 5] = [
+pub const IMAGES: [&str; 6] = [
     IMAGE,
     BREAK_IMAGE,
     TIMER_IMAGE,
     UNBOUND_IMAGE,
     CLEANUP_IMAGE,
+    HUNG_IMAGE,
 ];
 const TIMEOUT: Duration = Duration::from_secs(400);
 const OVER: &str = "user-flood: victim done";
@@ -344,6 +346,7 @@ pub fn run(_: &[String]) -> Result<(), String> {
         return Err(format!("{TIMING_MARK}{}", failures.join("; ")));
     }
     timer_boots()?;
+    hung_boot()?;
     allowance_break()
 }
 
@@ -445,6 +448,66 @@ pub fn breaks() -> Result<(), String> {
                 p.share
             );
         }
+    }
+    Ok(())
+}
+
+/// The time between two feeds at most after a service hangs, in ms, and the time the feed must
+/// reach, in ms of the machine.
+const HUNG_FEED_GAP_MAX: u64 = 1000;
+const HUNG_FEEDS_TO: u64 = 30_000;
+
+/// The process and clock services hang in a request past 20 s of the machine (`probe-hang`):
+/// each runs at 32 once its budget is spent, so the power service goes on feeding, and init's
+/// heartbeat finds both silent.
+fn hung_boot() -> Result<(), String> {
+    let hang: &[&str] = &["probe-hang"];
+    let programs = broken(&[
+        ("posix-process-service", hang),
+        ("posix-clock-service", hang),
+    ]);
+    let image = build_boot_image(HUNG_IMAGE, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let outcome = qemu::on_cpus(CPUS, || {
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        qemu::run_until(cmd, TIMEOUT, Some(OVER))
+    })?;
+    hung(&outcome.lines).map_err(|e| format!("user-flood {HUNG_IMAGE}: {e}"))?;
+    println!("user-flood: the hung process and clock services are silent and the feed goes on");
+    Ok(())
+}
+
+fn hung(lines: &[String]) -> Result<(), String> {
+    for service in ["posix", "clock"] {
+        let start = format!("init: {service} ");
+        if !lines
+            .iter()
+            .any(|l| l.starts_with(&start) && l.contains("silent"))
+        {
+            return Err(format!("init did not find {service} silent"));
+        }
+    }
+    let feeds: Vec<u64> = lines
+        .iter()
+        .filter_map(
+            |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                ["power:", "fed", _, "at", at, "ms"] => number(at),
+                _ => None,
+            },
+        )
+        .collect();
+    if feeds.last().is_none_or(|&last| last < HUNG_FEEDS_TO) {
+        return Err(format!(
+            "{TIMING_MARK}the last feed came at {:?} ms (past {HUNG_FEEDS_TO})",
+            feeds.last()
+        ));
+    }
+    let gap = feeds.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    if gap > HUNG_FEED_GAP_MAX {
+        return Err(format!(
+            "{TIMING_MARK}feeds {gap} ms apart (at most {HUNG_FEED_GAP_MAX})"
+        ));
     }
     Ok(())
 }
@@ -607,6 +670,28 @@ mod tests {
         let mut hungry = lines(990, 7);
         hungry.retain(|l| !l.starts_with("power: fed"));
         assert!(figures(&hungry, &PHASES).is_err());
+    }
+
+    #[test]
+    fn a_hung_service_must_be_silent_and_the_feed_go_on() {
+        let mut lines = vec![
+            "init: posix is silent and not restarted: kept, its heartbeat is awaited".to_owned(),
+            "init: clock is silent and not restarted: kept, its heartbeat is awaited".to_owned(),
+        ];
+        for feed in 0..200 {
+            lines.push(format!("power: fed {feed} at {} ms", 250 * feed));
+        }
+        assert!(hung(&lines).is_ok());
+        let without = |drop: &str| {
+            let kept: Vec<String> = lines
+                .iter()
+                .filter(|l| !l.contains(drop))
+                .cloned()
+                .collect();
+            hung(&kept)
+        };
+        assert!(without("init: clock").is_err());
+        assert!(without("power: fed 8").is_err());
     }
 
     fn names(phases: &[Phase], hvf: bool) -> Vec<&str> {

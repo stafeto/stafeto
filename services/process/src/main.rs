@@ -5258,6 +5258,13 @@ impl Service<0> for Processes {
         self.records.find(label).map(|i| i + 1)
     }
     fn request(&mut self, s: &mut Session<LongSession, 0>, r: &mut Request<'_>) -> Answer {
+        // A service that hangs in a request (`probe-hang`, xtask user-flood): past 20 s of the
+        // machine's time the loop answers nothing more, its heartbeat included.
+        if cfg!(feature = "probe-hang") && rt::time::ticks_to_ns(rt::time::now()) > 20_000_000_000 {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         let method = r.method();
         // A notary session has no budgets (the probe methods are above
         // `proto_process::PROBE_BASE` and do not collide with Budget).
