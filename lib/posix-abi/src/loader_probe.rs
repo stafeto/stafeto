@@ -400,6 +400,13 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     made as i32
 }
 
+/// One CLONE through `from`, a session of a service that counts the clones of a user, with
+/// the process's identity in the request, as the layer sends it when the service asks.
+pub fn clone_identified(from: &Handle<Channel>, request: &[u8]) -> Result<Handle<Channel>, Status> {
+    let identity = crate::process::identity().ok_or(Status::Kernel(Error::BadState))?;
+    crate::fork::clone_with(from, request, identity)
+}
+
 /// SET of the realtime clock through the process's session with no identity in the request:
 /// the status the service answers (#1835). The session of a child is shared, so nothing one
 /// process showed the service may serve another.
