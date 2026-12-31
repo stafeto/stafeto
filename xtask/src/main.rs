@@ -13497,7 +13497,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
 /// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
 /// `process-steps 4`: the cases of the probe (procs.c) and the layer.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 30;
+/// With the rows of the places of a user (#718) it is 607, measured with `process-steps 7` and
+/// `grid` in the full run of batch 140 (`process-steps 4` gives 606). 612 leaves five pages for
+/// the next rows of the probe, and 28 of the quota of 640 stay above it.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
