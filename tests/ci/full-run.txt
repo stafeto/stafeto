@@ -131,12 +131,12 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs cwd-break
-lane 0: posix-procs places-break
-lane 0: posix-procs places-bind-break
 lane 0: posix-procs users
 lane 0: posix-procs user-records-break
 lane 0: posix-procs user-loaders-break
 lane 0: posix-procs user-pool-break
+lane 0: posix-procs places-break
+lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
 lane 0: posix-procs free
