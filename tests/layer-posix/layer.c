@@ -3021,6 +3021,12 @@ static int a_write_to_the_root_goes_to_memory(void) {
      * nothing is copied up. */
     LP_CHECK(FAILS(open("/etc/layer-lower", O_WRONLY), EROFS));
     LP_CHECK(unlink("/bare-dir/moved") == 0 && rmdir("/bare-dir") == 0);
+    /* statvfs of the root answers with the figures of the file system in memory (stafeto#1678):
+     * there is no volume to ask. */
+    struct statvfs root;
+    LP_CHECK(statvfs("/", &root) == 0 && root.f_blocks > 0);
+    int motd = open("/etc/layer-lower", O_RDONLY);
+    LP_CHECK(motd >= 0 && fstatvfs(motd, &root) == 0 && close(motd) == 0);
     return 0;
 }
 

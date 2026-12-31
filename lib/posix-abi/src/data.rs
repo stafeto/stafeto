@@ -299,6 +299,30 @@ fn gone_since() -> u64 {
 /// `firm` is for the call of an operation that has no EINTR in POSIX (`p::has_eintr`): its waits go
 /// to their end at any handler, and the window of 6.2 s bounds them (then EIO).
 pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
+    obtain(firm).map_err(|missing| match missing {
+        Missing::Errno(errno) => errno,
+        Missing::NoService | Missing::NoVolume => EIO,
+    })
+}
+
+/// Why `obtain` has no session.
+enum Missing {
+    /// The image has no data service.
+    NoService,
+    /// The service has no volume now.
+    NoVolume,
+    /// Any other failure.
+    Errno(i32),
+}
+
+impl From<i32> for Missing {
+    fn from(errno: i32) -> Missing {
+        Missing::Errno(errno)
+    }
+}
+
+/// `ensure` that says why there is no session.
+fn obtain(firm: bool) -> Result<rt::abi::Handle, Missing> {
     let mut tries = 0;
     let mut gone: Option<Busy> = None;
     loop {
@@ -306,7 +330,7 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
             return Ok(session);
         }
         if NEVER.load(Ordering::Acquire) {
-            return Err(EIO);
+            return Err(Missing::NoService);
         }
         let attempt = {
             let _held = TAKE.lock();
@@ -330,7 +354,7 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
             }
             Attempt::Retry => {
                 why!("no session after a second of tries");
-                return Err(EIO);
+                return Err(Missing::Errno(EIO));
             }
             Attempt::Gone
                 if gone
@@ -338,33 +362,26 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
                     .wait()? => {}
             Attempt::Gone => {
                 why!("no root of the data service after the window");
-                return Err(EIO);
+                return Err(Missing::Errno(EIO));
             }
             Attempt::Absent => {
                 // An image with no data service: a path under `/data` is EIO at once, now and
                 // for the rest of the process, with no second of waiting.
                 NEVER.store(true, Ordering::Release);
-                return Err(EIO);
+                return Err(Missing::NoService);
             }
-            Attempt::NoVolume => {
-                NO_VOLUME.store(true, Ordering::Release);
-                return Err(EIO);
-            }
-            Attempt::Failed(errno) => return Err(errno),
+            Attempt::NoVolume => return Err(Missing::NoVolume),
+            Attempt::Failed(errno) => return Err(Missing::Errno(errno)),
         }
     }
 }
-
-/// The last SESSION was answered NOT_READY (`present`).
-static NO_VOLUME: AtomicBool = AtomicBool::new(false);
 
 /// Whether there is a data volume: a session with its service is taken now when there is none
 /// yet, and only an image with no such service, or a service with no volume, says no. A service
 /// that cannot be reached now leaves the volume where it is. The wait goes on at any handler.
 #[cfg_attr(not(feature = "procfs"), allow(dead_code))]
 pub(crate) fn present() -> bool {
-    NO_VOLUME.store(false, Ordering::Release);
-    ensure(true).is_ok() || !(NEVER.load(Ordering::Acquire) || NO_VOLUME.load(Ordering::Acquire))
+    matches!(obtain(true), Ok(_) | Err(Missing::Errno(_)))
 }
 
 /// Whether `session` is a session of a service that ended, and the request (`class` says its

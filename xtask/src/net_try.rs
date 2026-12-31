@@ -1411,6 +1411,15 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
             ));
         }
         println!("net-try: the login with the probe key runs a command");
+        // The shipping image on a machine with no data volume: df answers for the root
+        // (stafeto#1678) and /data is not listed.
+        let mounts = guest_ok(&client, &good, "df && cat /proc/mounts", SSH_WITHIN)?;
+        if !mounts.lines().any(|l| l.ends_with("% /")) || mounts.contains(" /data ") {
+            return Err(format!(
+                "with no volume df and /proc/mounts said {mounts:?}"
+            ));
+        }
+        println!("net-try: df answers for the root of a machine with no data volume");
         let mut ssh = client.command("root", Some(&good), true);
         ssh.arg("echo root-in");
         let root = run_for(ssh, b"", SSH_WITHIN)?;

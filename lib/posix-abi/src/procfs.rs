@@ -642,8 +642,9 @@ fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
 }
 
 /// `/proc/mounts`: the root is the file service's, or on the layered root the layers over the
-/// data volume, where the file service keeps /tmp; the data volume is at /data in a program that
-/// has a session with its service; /proc is this.
+/// data volume, where the file service keeps /tmp; the data volume is at /data unless the image
+/// has no data service or the service has no volume (`data::present` asks, and takes a session
+/// when the program has none; a service that cannot be reached now is listed); /proc is this.
 fn mounts_text(text: &mut Text) {
     let layered = matches!(
         crate::layer::route(crate::names::AT_FDCWD, b"/"),
