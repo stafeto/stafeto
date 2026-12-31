@@ -6,7 +6,7 @@
 //! answers at 63 on CPU 0, above every service there.
 //!
 //! The victim, a thread at 40 on CPU 0, spins and counts the time it ran in two windows of the
-//! clock, one quiet and one with a pinger at 30 on each other CPU. Both windows and the end of
+//! clock, one quiet and one with four pingers at 30 on each other CPU. Both windows and the end of
 //! the pingers are times of the counter fixed before the threads start, so that nothing that
 //! CPU 0 has to do ends the flood. The line at the end gives the share of CPU 0 the victim got in
 //! each window, per mille, and the PINGs answered in the second.

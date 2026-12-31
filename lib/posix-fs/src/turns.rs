@@ -13,7 +13,8 @@
 //! The order narrows the wait and promises no bound: the service admits sessions, and a program
 //! with many threads beside many busy programs waits as long as its places come. The hold has a
 //! bound of its own (`HOLD_MS`), after which the thread sends whatever the table says, so that no
-//! call waits for ever because of the table.
+//! call waits for ever because of the table. A call can still end in EIO: a review measured it
+//! under a load such as 12 sessions of 8 threads with jobs of 250 ms (stafeto#1815).
 
 /// A call refused for this long stands in the table.
 pub const AGED_MS: u64 = 500;
