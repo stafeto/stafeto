@@ -64,9 +64,97 @@ const SHELL_PROGRAMS: [&str; 6] = [
 ];
 
 /// The files of the boot image that are no programs: the table of the files of the RAM file
-/// service (`/etc/netd.conf` and the notice of the ENA driver). The image has no account files:
-/// none of its programs reads one.
-const DATA_FILES: [&str; 3] = ["rootfs", "ENA-NOTICE", "netd.conf"];
+/// service, `/etc/netd.conf` and the notices and licences of what the image holds. The image has
+/// no account files: none of its programs reads one.
+fn is_data_file(name: &str) -> bool {
+    [
+        "rootfs",
+        "netd.conf",
+        "ENA-NOTICE",
+        "THIRD-PARTY-NOTICES",
+        "stafeto-source",
+    ]
+    .contains(&name)
+        || name.starts_with("stafeto-notice-")
+        || name.starts_with("crate-licence-")
+}
+
+/// The files of licences the image must hold, besides the notices of the crates.
+const LICENCE_FILES: [&str; 6] = [
+    "/usr/share/licenses/stafeto/LICENSE",
+    "/usr/share/licenses/stafeto/LICENSE-MIT",
+    "/usr/share/licenses/stafeto/LICENSE-GCC-exception-3.1",
+    "/usr/share/licenses/stafeto/relibc-THIRD-PARTY-NOTICES",
+    crate::rootfs::SOURCE_OFFER,
+    crate::rootfs::ENA_NOTICE,
+];
+
+/// The crates from outside the tree that the programs of the image, the kernel and the loader
+/// link, each as `name version` (tools/check-licenses.py).
+fn linked_crates() -> Result<Vec<String>, String> {
+    let out = Command::new("python3")
+        .arg("-B")
+        .arg(crate::root().join("tools/check-licenses.py"))
+        .arg("--crates")
+        .args(PROGRAMS.iter().map(|p| p.1))
+        .args(["kernel", "efi-loader"])
+        .current_dir(crate::root())
+        .output()
+        .map_err(|e| format!("check-licenses --crates: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "check-licenses --crates: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The crates of `crates` with no section in `notices` (`name version (where): licence`).
+fn without_notice<'a>(notices: &str, crates: &'a [String]) -> Vec<&'a str> {
+    crates
+        .iter()
+        .filter(|c| {
+            let title = format!("{c} (");
+            !notices.lines().any(|line| line.starts_with(&title))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// Fails unless the boot image holds the licence files and the notices of every linked crate.
+fn check_notices(image: &bootimg::BootImage<'_>) -> Result<(), String> {
+    let table = image
+        .files()
+        .find(|f| f.name == "rootfs")
+        .ok_or("vpn image: no table of files")?;
+    let table = bootimg::rootfs::Rootfs::parse(table.data, image.count())
+        .map_err(|e| format!("vpn image: {e}"))?;
+    let read = |path: &str| {
+        table
+            .find(path)
+            .and_then(|n| image.file_at(table.entry(n as u32).file))
+            .filter(|f| !f.data.is_empty())
+            .ok_or_else(|| format!("vpn image: no {path}"))
+    };
+    for path in LICENCE_FILES {
+        read(path)?;
+    }
+    let notices = read("/usr/share/licenses/stafeto/relibc-THIRD-PARTY-NOTICES")?;
+    let notices = String::from_utf8_lossy(notices.data);
+    let crates = linked_crates()?;
+    if crates.is_empty() {
+        return Err("vpn image: no linked crate was found".into());
+    }
+    let missing = without_notice(&notices, &crates);
+    if !missing.is_empty() {
+        return Err(format!("vpn image: no notice of {}", missing.join(", ")));
+    }
+    Ok(())
+}
 
 /// What the options of the command say.
 struct Options {
@@ -145,9 +233,10 @@ pub(crate) fn check_image(path: &Path) -> Result<Vec<String>, String> {
     let names: Vec<&str> = image
         .files()
         .map(|f| f.name)
-        .filter(|n| !DATA_FILES.contains(n))
+        .filter(|n| !is_data_file(n))
         .collect();
     check_programs(&names)?;
+    check_notices(&image)?;
     crate::net_try::check_built(path)?;
     Ok(image
         .files()
@@ -163,6 +252,8 @@ pub(crate) fn build_disk(
     loader_features: &[&str],
     out: &Path,
 ) -> Result<PathBuf, String> {
+    // The notices of the image are written by the build of relibc.
+    crate::relibc()?;
     let kernel = build(Variant::Normal)?;
     let boot_image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let a = Artifacts {
@@ -297,6 +388,36 @@ mod tests {
 
     fn names() -> Vec<&'static str> {
         PROGRAMS.iter().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn a_crate_with_no_section_in_the_notices_is_found() {
+        let notices = "====\nsubtle 2.6.1 (linked by wgd): BSD-3-Clause\n====\nsha2 0.11.1 (the layer): MIT\n";
+        let crates: Vec<String> = ["subtle 2.6.1", "sha2 0.11.1", "subtle 2.6.2", "sha 0.11.1"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        assert_eq!(
+            without_notice(notices, &crates),
+            ["subtle 2.6.2", "sha 0.11.1"]
+        );
+    }
+
+    #[test]
+    fn the_crates_of_the_tunnel_are_among_those_the_image_links() {
+        let crates = linked_crates().unwrap();
+        for name in [
+            "x25519-dalek ",
+            "curve25519-dalek ",
+            "subtle ",
+            "smoltcp ",
+            "uefi ",
+        ] {
+            assert!(
+                crates.iter().any(|c| c.starts_with(name)),
+                "{name}: {crates:?}"
+            );
+        }
     }
 
     #[test]

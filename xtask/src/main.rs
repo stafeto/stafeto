@@ -7638,8 +7638,11 @@ fn write_elf_image(
     }
     // An image with a layer holds the notices of relibc for the programs of
     // its packages, and of the system under /usr/share/licenses/stafeto/,
-    // where the table names the file of the image that holds them.
-    let relibc = relibc || !layers.is_empty();
+    // where the table names the file of the image that holds them. The VPN
+    // image has no layer and holds them too: the notices of the crates its
+    // programs link go with the binaries.
+    let system_licences = !layers.is_empty() || rootfs::is_vpn_image(name);
+    let relibc = relibc || system_licences;
 
     // An image with a program on relibc carries relibc's licence notices.
     let notices = if relibc {
@@ -7651,7 +7654,7 @@ fn write_elf_image(
         None
     };
     if let Some(notices) = &notices
-        && layers.is_empty()
+        && !system_licences
     {
         list.push((NOTICES, notices.as_slice()));
     }
@@ -7825,7 +7828,7 @@ fn write_elf_image(
     // ELF files of the other programs of stack 0 (the loader, `loader.elf`),
     // then the table (rootfs.rs).
     let mut listed = system;
-    if !layers.is_empty() {
+    if system_licences {
         let relibc: &'static [u8] = Box::leak(
             notices
                 .clone()

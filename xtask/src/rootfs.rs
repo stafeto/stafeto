@@ -1247,6 +1247,25 @@ pub fn ena_notice() -> Vec<RootFile> {
     ]
 }
 
+/// Whether `name` is the VPN image, the released one or that of its check of writes.
+pub fn is_vpn_image(name: &str) -> bool {
+    matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img")
+}
+
+/// Where the offer of the source lies in an image with the notices of the system.
+pub const SOURCE_OFFER: &str = "/usr/share/licenses/stafeto/SOURCE";
+
+/// The text of `SOURCE_OFFER`: where the corresponding source of the system is.
+fn source_offer(version: &str, commit: &str) -> String {
+    format!(
+        "stafeto {version}, built at commit {commit}. The system is under GPL-3.0-or-later\n\
+         (LICENSE beside this file).\n\n\
+         Its corresponding source is the archive stafeto-{version}-gpl-sources.tar.xz of the\n\
+         release v{version} at https://github.com/stafeto/stafeto/releases, beside the images,\n\
+         and the tree at https://github.com/stafeto/stafeto holds the commit named above.\n"
+    )
+}
+
 /// Where the notice of the ENA driver lies in an image.
 pub const ENA_NOTICE: &str = "/usr/share/licenses/stafeto/ena-NOTICE";
 
@@ -1282,6 +1301,13 @@ pub fn system_notices(relibc: &'static [u8]) -> Result<Vec<RootFile>, String> {
             ),
         ));
     }
+    let offer = source_offer(env!("CARGO_PKG_VERSION"), &crate::rtbench2::commit());
+    files.push(of(
+        SOURCE_OFFER,
+        0o644,
+        ROOT,
+        Source::Bytes("stafeto-source", leak(offer).as_bytes()),
+    ));
     files.push(of(
         leak(format!("{base}/relibc-THIRD-PARTY-NOTICES")),
         0o644,
@@ -4032,7 +4058,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     // The VPN image has seven native programs and none of them reads an account database: its
     // files are `/etc/netd.conf` and the notice of the ENA driver.
-    if matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img") {
+    if is_vpn_image(name) {
         files.insert(0, dir("/etc"));
     } else {
         files.extend(accounts());

@@ -477,6 +477,21 @@ def shipped_notices() -> list:
     return notices
 
 
+def linked_crates(roots: list[str]) -> list[str]:
+    """`name version` of the crates from outside the workspace that the
+    packages `roots` link, as their sections of THIRD-PARTY-NOTICES name
+    them."""
+    data = metadata(ROOT, "--all-features", "--filter-platform", "aarch64-unknown-none")
+    packages = {package["id"]: package for package in data["packages"]}
+    named = {package["name"]: package for package in data["packages"]}
+    members = set(data["workspace_members"])
+    missing = sorted(set(roots) - set(named))
+    if missing:
+        fail(f"no package {', '.join(missing)}")
+    linked = closure(data, [named[name]["id"] for name in roots]) - members
+    return sorted(f"{packages[i]['name']} {packages[i]['version']}" for i in linked)
+
+
 def verify_notices() -> None:
     """THIRD-PARTY-NOTICES names every crate shipped() finds."""
     if not NOTICES.exists():
@@ -600,6 +615,10 @@ def main() -> None:
     # --notices: relibc's closure and THIRD-PARTY-NOTICES alone (item 6),
     # for cargo xtask relibc, which puts the file into the boot images.
     # --verify: only check that the file names every shipped crate.
+    # --crates PACKAGE...: print the crates from outside that they link.
+    if sys.argv[1:2] == ["--crates"]:
+        print("\n".join(linked_crates(sys.argv[2:])))
+        return
     if "--verify" in sys.argv[1:]:
         verify_notices()
         return
