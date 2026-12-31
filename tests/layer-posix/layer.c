@@ -5355,9 +5355,10 @@ static int cs_by_session(void) {
     printf("layer-posix: clone-share: user 1000 holds %d by SESSION, %d by CLONE and %d more by SESSION\n",
            sessions, rest.made[0], last.made[0]);
     int forks = cs_forks_beside("sessions");
-    for (int i = 0; i < CS_HOLDERS; i++) LP_CHECK(cs_end(&held[i]) == 0);
-    LP_CHECK(cs_end(&rest) == 0);
+    /* A holder has the pipe ends of those forked before it: the last one goes first. */
     LP_CHECK(cs_end(&last) == 0);
+    LP_CHECK(cs_end(&rest) == 0);
+    for (int i = CS_HOLDERS - 1; i >= 0; i--) LP_CHECK(cs_end(&held[i]) == 0);
     LP_CHECK(forks == 0);
     LP_CHECK(sessions == CS_HOLDERS * CS_PER_PROCESS);
     /* The session BIND moved to the user is the one more of its share. */
