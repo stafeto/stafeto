@@ -987,6 +987,7 @@ pub(crate) fn clone_asking(
     let mut request = Writer::new();
     write(asks, &mut request)?;
     let mut attach = !sent.load(Ordering::Acquire);
+    let mut pause_ms = 1;
     loop {
         let result = match identity.filter(|_| attach) {
             Some(identity) => clone_with(session, request.as_bytes(), identity),
@@ -996,6 +997,16 @@ pub(crate) fn clone_asking(
             Err(status) if status.code() == need_id && !attach && identity.is_some() => {
                 sent.store(false, Ordering::Release);
                 attach = true;
+            }
+            // The identity went with the request and the service could not have it vouched
+            // for now: the request goes again, with pauses of 1 to 16 ms, and then EAGAIN.
+            Err(status) if status.code() == need_id && identity.is_some() => {
+                if pause_ms > 16 {
+                    return Err(crate::constants::EAGAIN);
+                }
+                // fork has no EINTR: a signal only makes the pause shorter.
+                let _ = crate::threads::sleep::pause(pause_ms * 1_000_000);
+                pause_ms *= 2;
             }
             Ok(clone) => {
                 if attach && identity.is_some() {
