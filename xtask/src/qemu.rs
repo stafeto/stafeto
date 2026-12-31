@@ -1082,6 +1082,9 @@ pub struct Run {
     loader: Loader,
     /// Where the one new boot of the process is given out.
     new_boot: &'static std::sync::OnceLock<String>,
+    /// The new boots of this run: a wait that keeps a place in the transcript starts over when
+    /// it changes.
+    boots: u32,
     began: Instant,
 }
 
@@ -1429,12 +1432,13 @@ impl Run {
             cmd,
             loader: Loader::default(),
             new_boot: &loader_watch::NEW_BOOT,
+            boots: 0,
             began: Instant::now(),
         })
     }
 
-    /// Ends the machine of a boot whose firmware timed out and boots it again: the lines of that
-    /// boot, printed already, are left out of the lines a probe judges.
+    /// Ends the machine of a boot whose firmware timed out and boots it again: the text of that
+    /// boot, printed already, is left out of the transcript and of the lines a probe judges.
     fn boot_again(&mut self) -> Result<(), String> {
         let after = self.began.elapsed().as_secs_f64();
         if let Some(clock) = &self._clock {
@@ -1457,6 +1461,10 @@ impl Run {
         for line in &mut self.lines {
             *line = "xtask: a line of the boot that was made again".to_owned();
         }
+        self.transcript = Transcript::new(&[]);
+        self.line_start = 0;
+        self.rejoin = Rejoin::default();
+        self.boots += 1;
         let mut child = self
             .cmd
             .spawn()
@@ -1594,7 +1602,11 @@ impl Run {
         let deadline = Instant::now() + guard(timeout);
         let mut seen = 0;
         let mut rejoin = Rejoin::default();
+        let mut boots = self.boots;
         loop {
+            if boots != self.boots {
+                (seen, rejoin, boots) = (0, Rejoin::default(), self.boots);
+            }
             if let Some(line) = self
                 .transcript
                 .find_line_resuming(&wanted, &mut seen, &mut rejoin)
@@ -2956,8 +2968,8 @@ mod tests {
         run.stop();
     }
 
-    /// A time-out of the firmware boots the machine once more; a second row with a time-out
-    /// fails.
+    /// A time-out of the firmware boots the machine once more, with a transcript of the new boot
+    /// alone; a second row with a time-out fails.
     #[test]
     fn a_time_out_of_the_firmware_boots_the_machine_once_more() {
         let dir = std::env::temp_dir().join(format!("stafeto-new-boot-{}", crate::unique_id()));
@@ -2974,14 +2986,22 @@ mod tests {
             );
             let mut run = Run::start(sh(&script), Input::Null).unwrap();
             run.new_boot = given;
-            let waited = run.expect_seen("stafeto booting", Duration::from_secs(60));
-            let lines = run.stop().lines;
+            // The wait is under way when the machine boots again: its place in the longer
+            // transcript of the failed boot starts over.
+            let waited = run.expect_line(
+                "a line of the kernel",
+                |l| l.starts_with("stafeto "),
+                Duration::from_secs(60),
+            );
             if first {
-                waited.unwrap();
+                assert_eq!(waited.unwrap(), "stafeto booting");
+                assert!(!run.transcript.seen(b"refused"));
+                let lines = run.stop().lines;
                 assert!(!lines.iter().any(|l| l.contains("refused")), "{lines:?}");
             } else {
                 let e = waited.unwrap_err();
                 assert!(e.contains("the EFI loader failed"), "{e}");
+                run.stop();
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
