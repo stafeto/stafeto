@@ -362,16 +362,21 @@ pub(crate) fn guest(
 /// Step 2: the one running server. `/proc/<pid>/cmdline` of the system holds
 /// the name of the program alone (the process service keeps no arguments), so
 /// the command line is the line `/etc/rc.d/dropbear` printed before it started the
-/// server; the options are then shown at work (steps 4 and 5).
+/// server; the options are then shown at work (steps 4 and 5). The script leaves the start to a
+/// loop behind it, so the process can come after the line: a look that finds none is made again
+/// until `SERVER_WITHIN`.
 fn command_line(run: &mut qemu::Run) -> Result<(), String> {
     let wanted = format!("dropbear: {}", SERVER_LINE.join(" "));
     run.expect_seen(&wanted, LOGIN_WITHIN)?;
-    let found = guest(
-        run,
-        "for p in /proc/[0-9]*; do c=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); case \"$c\" in dropbear*) echo \"cmd ${p#/proc/}: $c\";; esac; done",
-        "cmdline",
-    )?;
-    let found: Vec<&String> = found.iter().filter(|l| l.starts_with("cmd ")).collect();
+    let end = Instant::now() + SERVER_WITHIN;
+    let found = loop {
+        let mut found = guest(run, DROPBEAR_PROCESSES, "cmdline")?;
+        found.retain(|l| l.starts_with("cmd "));
+        if !found.is_empty() || Instant::now() > end {
+            break found;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
     let [line] = found.as_slice() else {
         return Err(format!(
             "the guest runs {} processes named dropbear, wanted one: {found:?}",
@@ -571,6 +576,9 @@ fn preauth(run: &mut qemu::Run, client: &Client, key: &Path, http: u16) -> Resul
     );
     Ok(())
 }
+
+/// How long after its line on the console the server may take to be a process.
+const SERVER_WITHIN: Duration = Duration::from_secs(20);
 
 /// How long the children of the server may take to end after the clients of their sessions went.
 const SESSIONS_END_WITHIN: Duration = Duration::from_secs(20);
