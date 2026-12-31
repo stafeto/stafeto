@@ -234,6 +234,17 @@ static int the_room_of_the_root_is_the_volumes(void) {
     struct statvfs data, tmp, at;
     LP_CHECK(statvfs("/data", &data) == 0 && data.f_blocks > 0 && data.f_bavail > 0);
     LP_CHECK(statvfs("/tmp", &tmp) == 0 && !room_is(&tmp, &data));
+    /* A link that leads out of the root answers for the file system it comes to. */
+    struct statvfs run, var;
+    struct stat at_run, at_var, opened;
+    LP_CHECK(mkdir("/run", 0755) == 0 || errno == EEXIST);
+    LP_CHECK(statvfs("/run", &run) == 0 && !room_is(&run, &data));
+    LP_CHECK(statvfs("/var/run", &var) == 0 && room_is(&var, &run));
+    LP_CHECK(stat("/run", &at_run) == 0 && stat("/var/run", &at_var) == 0 && at_var.st_dev == at_run.st_dev);
+    int out = open("/var/run", O_RDONLY | O_DIRECTORY);
+    LP_CHECK(out >= 0 && fstatvfs(out, &var) == 0 && room_is(&var, &run));
+    LP_CHECK(fstat(out, &opened) == 0 && opened.st_dev == at_run.st_dev && close(out) == 0);
+
     static const char *const names[] = {"/", "/etc", "/etc/layer-own", "/lower/keep"};
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
         LP_CHECK(statvfs(names[i], &at) == 0 && room_is(&at, &data));

@@ -348,11 +348,12 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
     }
 }
 
-/// Whether the process has the data volume: a session with its service, taken now when there is
-/// none yet.
+/// Whether the image has the data volume: a session with its service is taken now when there is
+/// none yet, and only the answer that the image has no such service says no. A service that cannot
+/// be reached now leaves the volume where it is. The wait goes on at any handler.
 #[cfg_attr(not(feature = "procfs"), allow(dead_code))]
 pub(crate) fn present() -> bool {
-    ensure(false).is_ok()
+    ensure(true).is_ok() || !NEVER.load(Ordering::Acquire)
 }
 
 /// Whether `session` is a session of a service that ended, and the request (`class` says its

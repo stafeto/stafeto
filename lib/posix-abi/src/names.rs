@@ -1431,15 +1431,9 @@ fn statvfs_words(request: &Request<'_>) -> Result<Statvfs, c_int> {
 /// statvfs: the file system of `path`. The right to search the directories
 /// above it is all it needs: a file of mode 0 answers.
 fn statvfs_once(path: &[u8]) -> Result<Statvfs, c_int> {
-    // /proc is no file system of the file service: it has no blocks.
     #[cfg(feature = "procfs")]
-    if let Some(path) = crate::procfs::absolute(path) {
-        if path.is_proc() {
-            return Ok(NO_FILESYSTEM);
-        }
-        if path.is_under() {
-            return crate::procfs::stat(path.bytes()).map(|_| NO_FILESYSTEM);
-        }
+    if let Some(found) = statvfs_proc(path) {
+        return found;
     }
     if let Some(vol) = crate::data::route(AT_FDCWD, path)? {
         crate::data::stat(&vol)?;
@@ -1448,10 +1442,35 @@ fn statvfs_once(path: &[u8]) -> Result<Statvfs, c_int> {
     // A path of the layered root exists when the layer service says so; its changes go to the
     // layer of the user on the data volume, so the room is the volume's.
     if let Some(abs) = crate::layer::route(AT_FDCWD, path)? {
-        crate::layer::stat(&abs, true)?;
-        return statvfs_layered();
+        // A link may lead out of the root (`/var/run` to `/run`): the system of the name the path
+        // comes to answers.
+        let mut canonical = [0; MAX_PATH + 1];
+        let length = crate::layer::realpath(&abs, &mut canonical)?;
+        let found = &canonical[..length];
+        if posix_fs::layer::of_the_root(found) {
+            return statvfs_layered();
+        }
+        #[cfg(feature = "procfs")]
+        if let Some(answer) = statvfs_proc(found) {
+            return answer;
+        }
+        return match crate::data::route(AT_FDCWD, found)? {
+            Some(_) => crate::data::statvfs(),
+            None => statvfs_ram(found),
+        };
     }
     statvfs_ram(path)
+}
+
+/// /proc is no file system of the file service: it has no blocks. None for a path outside it.
+#[cfg(feature = "procfs")]
+fn statvfs_proc(path: &[u8]) -> Option<Result<Statvfs, c_int>> {
+    let path = crate::procfs::absolute(path)?;
+    if path.is_proc() {
+        return Some(Ok(NO_FILESYSTEM));
+    }
+    path.is_under()
+        .then(|| crate::procfs::stat(path.bytes()).map(|_| NO_FILESYSTEM))
 }
 
 /// The file system of the layered root: the figures of the data volume, which holds what is

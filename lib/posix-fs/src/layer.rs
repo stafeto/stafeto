@@ -344,6 +344,15 @@ pub fn waited(status: u32, busy: u32) -> Waited {
     }
 }
 
+/// Whether the name a redirect of the layer service gives (absolute and simple) is one of the
+/// layered root: false for a name the root passes through, where a link of the root leads out to
+/// the service that owns it.
+pub fn of_the_root(path: &[u8]) -> bool {
+    path.split(|&b| b == b'/')
+        .find(|part| !part.is_empty())
+        .is_none_or(|first| !n::PASS_THROUGH.contains(&first))
+}
+
 /// The node information the layered root reports: the device is the root's.
 pub fn stamp(mut info: NodeInfo) -> NodeInfo {
     info.device = DEVICE;
@@ -645,6 +654,23 @@ pub fn clone_plan(held: impl IntoIterator<Item = Held>) -> ClonePlan {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_the_root_passes_through_is_not_of_the_root() {
+        for path in [&b"/"[..], b"/lower/keep", b"/etc", b"/runner", b"/var/run"] {
+            assert!(of_the_root(path), "{path:?}");
+        }
+        for path in [
+            &b"/run"[..],
+            b"/run/x",
+            b"/tmp/x",
+            b"/data",
+            b"/dev/null",
+            b"/proc/1",
+        ] {
+            assert!(!of_the_root(path), "{path:?}");
+        }
+    }
+
     #[test]
     fn only_a_request_that_may_take_a_job_is_held_back() {
         use proto_fs::names::{self as n, NameMethod};

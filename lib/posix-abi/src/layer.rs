@@ -1480,7 +1480,12 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                     proto_fs::REDIRECT_DATA => crate::data::stat(&volume_of(&path)?)?,
                     _ => return Err(EIO.into()),
                 };
-                Ok(pure::stamp(info))
+                // A link that led out of the root ends at a name of the service that owns it.
+                Ok(if pure::of_the_root(path.bytes()) {
+                    pure::stamp(info)
+                } else {
+                    info
+                })
             }
         }
     })
@@ -1917,7 +1922,9 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                     let fd =
                         crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
                             .map_err(ram)?;
-                    mark(fd);
+                    if pure::of_the_root(path.bytes()) {
+                        mark(fd);
+                    }
                     Ok(Opened::Fd(fd))
                 }
                 // A name the layered root passes through to the data file service.
