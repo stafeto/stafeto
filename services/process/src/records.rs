@@ -57,6 +57,11 @@ pub fn may_ask_serials(
 /// RLIMIT_NPROC (5b design, question 3): Spawn past them is EAGAIN. The
 /// probe of POSIX processes reaches it with children from files (5c).
 pub const CHILDREN_MAX: u32 = 32;
+/// The records the processes of one real user ID other than 0 hold at most (#719), zombies and
+/// records being loaded among them: the value of `{CHILD_MAX}`.
+pub const USER_PROCESSES: usize = 160;
+/// The free records a user other than 0 never takes: they are for user 0.
+pub const RECORD_RESERVE: usize = 48;
 
 /// Where a record is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,6 +597,30 @@ impl<P> Records<P> {
     /// Whether the record in `index` may have another child.
     pub fn may_spawn(&self, index: usize) -> bool {
         self.get(index).is_some_and(|r| r.children < CHILDREN_MAX)
+    }
+
+    /// Whether a fork or a spawn of the record in `index` may make one more record: always for
+    /// real user ID 0, else while RECORD_RESERVE records stay free beside it and its real user
+    /// ID holds fewer than USER_PROCESSES. A change of real user ID moves a record to the new
+    /// count with no check. One walk of the RECORDS records.
+    pub fn user_room(&self, index: usize) -> bool {
+        let Some(caller) = self.get(index) else {
+            return false;
+        };
+        let uid = caller.credentials.uid;
+        // Deliberate breakage (`cargo xtask posix-procs user-records-break`): no share of
+        // records, so one user takes the whole table.
+        if uid == 0 || cfg!(feature = "break-user-records") {
+            return true;
+        }
+        self.free_len > RECORD_RESERVE
+            && self
+                .records
+                .iter()
+                .flatten()
+                .filter(|r| r.credentials.uid == uid)
+                .count()
+                < USER_PROCESSES
     }
 
     /// A record of `process`, LOADING, with the label `next_label` gave,
@@ -1389,6 +1418,93 @@ mod tests {
 
     fn index(label: Label) -> usize {
         usize::from(label.index)
+    }
+
+    /// A child of `parent` with the real and effective user ID `uid`.
+    fn child_of_user(t: &mut Records<u32>, parent: Label, uid: u32) -> Label {
+        let made = child(t, parent);
+        let record = t.get_mut(index(made)).unwrap();
+        record.credentials.uid = uid;
+        record.credentials.euid = uid;
+        made
+    }
+
+    /// Children of `under` (and of new parents below it, CHILDREN_MAX each) of user `uid`,
+    /// until `count` were made: the labels.
+    fn crowd(
+        t: &mut Records<u32>,
+        under: Label,
+        uid: u32,
+        count: usize,
+    ) -> [Option<Label>; RECORDS] {
+        let mut made = [None; RECORDS];
+        let mut parent = under;
+        for n in 0..count {
+            if !t.may_spawn(index(parent)) {
+                parent = made[n - 1].unwrap();
+            }
+            made[n] = Some(child_of_user(t, parent, uid));
+        }
+        made
+    }
+
+    #[test]
+    fn one_real_user_holds_user_processes_records_at_most() {
+        let mut t = Records::<u32>::new();
+        let root = add(&mut t).unwrap();
+        t.get_mut(index(root)).unwrap().credentials = Credentials::ROOT;
+        let holder = child_of_user(&mut t, root, 1000);
+        let made = crowd(&mut t, holder, 1000, USER_PROCESSES - 2);
+        let last = made[USER_PROCESSES - 3].unwrap();
+        // 159 records of the user: one more may be made.
+        assert!(t.user_room(index(last)));
+        let one = child_of_user(&mut t, last, 1000);
+        assert!(!t.user_room(index(one)));
+        assert!(!t.user_room(index(holder)), "every process of the user");
+        // Another user and user 0 go on.
+        let other = child_of_user(&mut t, root, 1001);
+        assert!(t.user_room(index(other)));
+        assert!(t.user_room(index(root)));
+        // A set-user-ID program counts for its real user, whatever it runs as.
+        t.get_mut(index(one)).unwrap().credentials.euid = 0;
+        assert!(!t.user_room(index(one)));
+        // A zombie keeps its record and its count, until the wait.
+        t.exited(index(one), End::Exited(0));
+        assert!(!t.user_room(index(holder)));
+        t.reap(index(one));
+        assert!(t.user_room(index(holder)));
+        // A change of the real user ID moves a record with no check.
+        let moved = child_of_user(&mut t, root, 1001);
+        t.get_mut(index(moved)).unwrap().credentials.uid = 1000;
+        assert!(!t.user_room(index(holder)));
+        t.get_mut(index(moved)).unwrap().credentials.uid = 1001;
+        assert!(t.user_room(index(holder)));
+    }
+
+    #[test]
+    fn the_last_records_are_for_user_0() {
+        let mut t = Records::<u32>::new();
+        let root = add(&mut t).unwrap();
+        t.get_mut(index(root)).unwrap().credentials = Credentials::ROOT;
+        let first = child_of_user(&mut t, root, 1000);
+        crowd(&mut t, first, 1000, 149);
+        let second = child_of_user(&mut t, root, 1001);
+        // Root, 150 records of user 1000 and the second user's: 152. The second user takes
+        // records until RECORD_RESERVE stay free, far below its own limit.
+        let mut parent = second;
+        let mut taken = 1;
+        while t.user_room(index(parent)) {
+            if !t.may_spawn(index(parent)) {
+                parent = child_of_user(&mut t, root, 1001);
+            } else {
+                child_of_user(&mut t, parent, 1001);
+            }
+            taken += 1;
+            assert!(taken <= RECORDS);
+        }
+        assert_eq!(t.count(), RECORDS - RECORD_RESERVE);
+        assert!(!t.user_room(index(first)));
+        assert!(t.user_room(index(root)), "user 0 takes the rest");
     }
 
     #[test]
