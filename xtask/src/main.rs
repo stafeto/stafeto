@@ -1205,7 +1205,7 @@ const POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS: [ImageProgram; 10] = {
 };
 /// `posix-procs user-wait-break`: a POSIX layer that asks no refused start again.
 const POSIX_USER_WAIT_BREAK_PROGRAMS: [ImageProgram; 10] = {
-    let mut programs = POSIX_USERS_PROGRAMS;
+    let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5].3 = &["pending-open", "names-probe", "break-start-wait"];
     programs
 };
