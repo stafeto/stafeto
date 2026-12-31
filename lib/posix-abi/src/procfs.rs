@@ -1055,7 +1055,7 @@ pub fn stat(path: &[u8]) -> Result<NodeInfo, i32> {
 
 /// `stat` of a path under `/proc` for a call that keeps the slash of its end: ENOTDIR for a
 /// slash after a file.
-fn node_of(path: &[u8]) -> Result<NodeInfo, i32> {
+pub(crate) fn node_of(path: &[u8]) -> Result<NodeInfo, i32> {
     let info = stat(path)?;
     if path.ends_with(b"/") && info.kind != 1 {
         return Err(ENOTDIR);

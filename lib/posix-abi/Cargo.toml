@@ -23,6 +23,9 @@ break-proc-dot-dot = ["posix-fs/break-proc-dot-dot"]
 # know /proc; a `..` that comes out of a directory of a process gives ENOTDIR (#1822, #1824).
 break-proc-access = []
 break-proc-leaving = []
+# Deliberate break (`cargo xtask layer-posix breaks`): the layered root sends a link into /proc to
+# the RAM file service (#1823).
+break-layer-proc-link = ["layer"]
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
 break-lock-hook = ["posix-sync/break-lock-hook"]
 # Deliberate break (`cargo xtask posix-threads-break-lock-wait`): posix-sync/break-lock-wait-spin.

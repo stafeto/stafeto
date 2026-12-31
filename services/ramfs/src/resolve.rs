@@ -468,6 +468,18 @@ impl Resolve {
             if self.current == ROOT && storage.state.mount() == Some(name) {
                 return self.redirect_to_mount(storage.state.mount().map_or(0, <[u8]>::len));
             }
+            // A link led below `/proc`, whose nodes the POSIX layer makes: the rest of the walk
+            // belongs to it, as to the service of a mount. The nodes of `/proc` asked by name
+            // stay here, where no directory has them.
+            if self.current == ROOT
+                && self.links != 0
+                && name == b"proc"
+                && self.path[self.end..self.length].iter().any(|&b| b != b'/')
+                && !cfg!(feature = "break-ramfs-proc-link")
+            {
+                let proc = name.len();
+                return self.redirect_to_mount(proc);
+            }
             self.access_gen = directory.access_gen;
             self.name_gen = directory.name_gen;
             let bucket = crate::storage::name_bucket(self.current, &self.path[self.at..self.end]);

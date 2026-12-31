@@ -17,6 +17,8 @@ break-layer-clone = ["posix-crt/break-layer-clone"]
 break-layer-fd-guard = ["posix-crt/break-layer-fd-guard"]
 # Deliberate breakage: statvfs of a name of the root gives the figures of the file service.
 break-layer-statvfs = ["posix-crt/break-layer-statvfs"]
+# Deliberate breakage: a link into /proc goes to the file service.
+break-layer-proc-link = ["posix-crt/break-layer-proc-link"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes is sent again
 # after the service went.
 break-resend-all = ["posix-crt/break-resend-all"]

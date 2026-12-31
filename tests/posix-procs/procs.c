@@ -3646,6 +3646,47 @@ static void proc_parents(void) {
     close(held);
 }
 
+/* A symbolic link into /proc is followed (stafeto#1823). */
+static void proc_links(void) {
+    char dir[32], out[PATH_MAX], head[8] = {0};
+    struct stat st;
+    snprintf(dir, sizeof dir, "/proc/%d", (int)getpid());
+    expect("a link to /proc/mounts", symlink("/proc/mounts", "/proc-link"), 0);
+    expect("a link to a process", symlink(dir, "/proc-pid"), 0);
+    expect("a directory for a relative link", mkdir("/proc-rel", 0755), 0);
+    expect("a relative link into /proc", symlink("../proc/mounts", "/proc-rel/l"), 0);
+    int fd = open("/proc-link", O_RDONLY);
+    expect("open through a link into /proc", fd >= 0 ? 0 : errno, 0);
+    expect("it reads the mounts", fd >= 0 && read(fd, head, 6) == 6 && !memcmp(head, "ramfs ", 6), 1);
+    close(fd);
+    expect("stat through a link into /proc", stat("/proc-link", &st) ? errno : S_ISREG(st.st_mode) ? 0 : -1, 0);
+    expect("lstat of the link", lstat("/proc-link", &st) == 0 && S_ISLNK(st.st_mode), 1);
+    expect("access through a link into /proc", access("/proc-link", R_OK) ? errno : 0, 0);
+    expect("realpath through a link into /proc", realpath("/proc-link", out) && !strcmp(out, "/proc/mounts"), 1);
+    expect("O_NOFOLLOW of a link into /proc", open("/proc-link", O_RDONLY | O_NOFOLLOW) == -1 ? errno : 0, ELOOP);
+    expect("open to write through the link", open("/proc-link", O_WRONLY) == -1 ? errno : 0, EROFS);
+    fd = open("/proc-rel/l", O_RDONLY);
+    expect("a relative link into /proc is followed", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    expect("stat below a link to a process", stat("/proc-pid/stat", &st) ? errno : 0, 0);
+    fd = open("/proc-pid/status", O_RDONLY);
+    expect("open below a link to a process", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    int root = open("/", O_RDONLY | O_DIRECTORY);
+    fd = openat(root, "proc-link", O_RDONLY);
+    expect("openat through a link into /proc", fd >= 0 ? 0 : errno, 0);
+    close(fd);
+    close(root);
+    expect("a loop of links through /proc",
+           symlink("/proc/../proc-loop", "/proc-loop") == 0 && open("/proc-loop", O_RDONLY) == -1 ? errno : 0, ELOOP);
+    expect("the loop goes", unlink("/proc-loop"), 0);
+    pid_t child;
+    char *argv[] = {"mtab", NULL};
+    /* No file of /proc is a program. */
+    expect("spawn through a link into /proc", posix_spawn(&child, "/proc-link", NULL, NULL, argv, NULL), EACCES);
+    expect("the links go", unlink("/proc-link") | unlink("/proc-pid") | unlink("/proc-rel/l") | rmdir("/proc-rel"), 0);
+}
+
 static int proc_fd_role(void) {
     int fd = atoi(argv_seen[2]);
     char text[8] = {0};
@@ -3778,6 +3819,7 @@ static int proc_descriptions(void) {
         expect("back to the root", chdir("/"), 0);
         proc_names();
         proc_parents();
+        proc_links();
         expect("the directory at /proc gone", rmdir("/proc"), 0);
     }
 
