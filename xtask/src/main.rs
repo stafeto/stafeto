@@ -13406,7 +13406,9 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
 /// With the current directory below `/proc` (#1785) and the turns before the layer service
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 26;
+/// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
+/// `process-steps 4`: the cases of the probe (procs.c) and the layer.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 30;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
