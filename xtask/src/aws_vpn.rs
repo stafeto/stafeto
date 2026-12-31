@@ -208,10 +208,11 @@ fn build_checked(disk: &Path) -> Result<(PathBuf, Vec<String>), String> {
     Ok((boot_image, files))
 }
 
-/// The disk of the VPN image for a release, at `disk` (`aws_release::stage_disks`).
-pub(super) fn stage_release_disk(disk: &Path) -> Result<(), String> {
-    build_checked(disk)?;
-    Ok(())
+/// The disk of the VPN image for a release, at `disk` (`aws_release::stage_disks`); the result is
+/// its boot image.
+pub(super) fn stage_release_disk(disk: &Path) -> Result<PathBuf, String> {
+    let (boot_image, _) = build_checked(disk)?;
+    Ok(boot_image)
 }
 
 pub(crate) fn sha256_hex(path: &Path) -> Result<String, String> {

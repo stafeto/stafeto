@@ -57,7 +57,8 @@ pub(crate) fn stage_disks() -> Result<(), String> {
     refuse_marked(&dir.join("aws-root.raw"))?;
     data_image::make(&dir.join("aws-data.raw"), data_image::DEFAULT_SIZE)?;
     let vpn = dir.join("aws-vpn.raw");
-    vpn_image::stage_release_disk(&vpn)?;
+    let vpn_boot = vpn_image::stage_release_disk(&vpn)?;
+    crate::image_has_build_name(&vpn_boot, &commit[..8])?;
     refuse_marked(&vpn)?;
     for kind in DISKS.into_iter().chain([VPN_DISK]) {
         let out = dir.join(format!("stage/aws-{kind}.raw.xz"));
@@ -116,6 +117,10 @@ thread_local! {static PREVIEW:Cell<Option<usize>>=const {Cell::new(None)};}
 pub(super) fn preview(args: &[&str]) -> Option<Result<String, String>> {
     let n = PREVIEW.get()?;
     println!("dry-run: aws --profile {PROFILE} --region {REGION} --output text {args:?}");
+    #[cfg(test)]
+    if let Some(answer) = tests::watch(args) {
+        return Some(answer);
+    }
     let value = match args {
         ["ec2", "describe-instances", ..] => String::new(),
         ["ec2", "get-ebs-encryption-by-default", ..] => "False".into(),
@@ -123,8 +128,12 @@ pub(super) fn preview(args: &[&str]) -> Option<Result<String, String>> {
             PREVIEW.set(Some(n + 1));
             format!("snap-preview-{n}")
         }
+        ["ec2", "register-image", ..] if args.iter().any(|a| a.starts_with("stafeto-vpn-")) => {
+            "ami-preview-vpn".into()
+        }
         ["ec2", "register-image", ..] => "ami-preview".into(),
-        ["ebs", "put-snapshot-block" | "complete-snapshot", ..]
+        ["ec2", "describe-images", ..]
+        | ["ebs", "put-snapshot-block" | "complete-snapshot", ..]
         | ["ec2", "wait" | "modify-image-attribute", ..] => String::new(),
         _ => return Some(Err(format!("unexpected release call: {args:?}"))),
     };
@@ -162,27 +171,58 @@ fn finish(ami: &str, public: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The file of the session that holds the id of an image of each kind.
+const MAIN_ID: &str = "ami-release.txt";
+const VPN_ID: &str = "ami-vpn-release.txt";
+
+/// Keeps the id of a registered image at once, so that a later failure loses none.
+fn keep_id(s: &Session, file: &str, ami: &str) -> Result<(), String> {
+    fs::write(s.dir.join(file), ami).map_err(|e| format!("{file}: {e}"))
+}
+
+/// What to do when an image is registered and a later step failed: finish that image. A second
+/// upload is never needed.
+fn unfinished(s: &Session, version: &str, kind: &str, file: &str, public: bool) -> String {
+    let next = if public {
+        format!(
+            "`cargo xtask aws release {version} --session <new> --image {kind} --public --ami <id>`"
+        )
+    } else {
+        "`aws ec2 wait image-available --image-ids <id>`".to_owned()
+    };
+    format!(
+        "the {kind} image of {version} is registered, its id is in target/aws/{}/{file}: upload nothing again, finish it with {next}",
+        s.id
+    )
+}
+
 fn register_disks(s: &Session, version: &str, public: bool) -> Result<String, String> {
     let root = direct_snapshot(s, &s.dir.join("root.raw"), "root")?;
     let data = direct_snapshot(s, &s.dir.join("data.raw"), "data")?;
     let ami = register(s, &root, &data, &format!("stafeto-{version}"))?;
-    finish(&ami, public)?;
+    keep_id(s, MAIN_ID, &ami)?;
+    finish(&ami, public)
+        .map_err(|e| format!("{e}; {}", unfinished(s, version, "main", MAIN_ID, public)))?;
     Ok(ami)
 }
 
 /// The VPN image: its one disk, registered with NitroTPM (`vpn_image::release_registration`).
-fn register_vpn(s: &Session, version: &str, public: bool) -> Result<String, String> {
+/// It stays private: `publish` makes it public after its checks.
+fn register_vpn(s: &Session, version: &str) -> Result<String, String> {
     let snap = direct_snapshot(s, &s.dir.join("vpn.raw"), VPN_DISK)?;
     let args = vpn_image::release_registration(s, &snap, version);
     let name = vpn_image::release_name(version);
     s.note("intent", Kind::Image, &name)?;
     let ami = aws_s(&args)?;
     s.note("created", Kind::Image, &ami)?;
-    finish(&ami, public)?;
+    keep_id(s, VPN_ID, &ami)?;
+    finish(&ami, false)
+        .map_err(|e| format!("{e}; {}", unfinished(s, version, "vpn", VPN_ID, false)))?;
     Ok(ami)
 }
 
-/// The images of `images`, the main one first. The ids of the registered images, in that order.
+/// The images of `images`, the main one first. `public` is for the main image alone. The ids of
+/// the registered images, in that order.
 fn register_images(
     s: &Session,
     version: &str,
@@ -193,18 +233,62 @@ fn register_images(
     let main = images
         .main
         .then(|| register_disks(s, version, public))
-        .transpose()?;
+        .transpose()
+        .map_err(|e| {
+            if images.vpn {
+                format!(
+                    "{e}; the VPN image is not registered: run with a fresh session and --image vpn"
+                )
+            } else {
+                e
+            }
+        })?;
     let vpn = images
         .vpn
-        .then(|| register_vpn(s, version, public))
+        .then(|| register_vpn(s, version))
         .transpose()
         .map_err(|e| match &main {
-            Some(_) => format!(
+            // Once the VPN image is registered, the message already says what is left to do.
+            Some(_) if !s.dir.join(VPN_ID).exists() => format!(
                 "{e}; the main image of {version} is registered: run again with a fresh session and --image vpn"
             ),
-            None => e,
+            _ => e,
         })?;
     Ok((main, vpn))
+}
+
+/// Whether the answer of `describe-images` is the image of the release: its name and its
+/// `version` tag.
+fn release_image(found: &str, name: &str, version: &str) -> Result<(), String> {
+    if found.trim() == format!("{name}\t{version}") {
+        return Ok(());
+    }
+    Err(format!(
+        "the id is not the image {name} of this account with the tag version={version}: nothing is published"
+    ))
+}
+
+/// Makes the registered image `ami` of `kind` public. Nothing is uploaded or registered.
+fn publish(version: &str, kind: &str, ami: &str, dry: bool) -> Result<(), String> {
+    let name = match kind {
+        "vpn" => vpn_image::release_name(version),
+        _ => format!("stafeto-{version}"),
+    };
+    let found = aws(&[
+        "ec2",
+        "describe-images",
+        "--owners",
+        "self",
+        "--image-ids",
+        ami,
+        "--query",
+        "Images[].[Name,Tags[?Key=='version']|[0].Value]",
+    ])?;
+    // A preview has no account to ask.
+    if !dry {
+        release_image(&found, &name, version)?;
+    }
+    finish(ami, true)
 }
 
 #[derive(Debug, PartialEq)]
@@ -214,10 +298,22 @@ enum Source<'a> {
     Github,
 }
 
+/// The options of `aws release` after the session.
+#[derive(Debug, PartialEq)]
+struct Options<'a> {
+    source: Source<'a>,
+    dry: bool,
+    public: bool,
+    /// The value of `--image`.
+    only: Option<&'a str>,
+    /// The value of `--ami`: the registered image to make public.
+    ami: Option<&'a str>,
+}
+
 impl<'a> Source<'a> {
-    fn options(mut options: &'a [String]) -> Result<(Self, bool, bool, Option<&'a str>), String> {
+    fn options(mut options: &'a [String]) -> Result<Options<'a>, String> {
         let (mut source, mut dry, mut public) = (Self::Site, false, false);
-        let mut only = None;
+        let (mut only, mut ami) = (None, None);
         while let Some((arg, rest)) = options.split_first() {
             options = rest;
             match arg.as_str() {
@@ -228,6 +324,18 @@ impl<'a> Source<'a> {
                         return Err(USAGE.into());
                     };
                     only = Some(kind.as_str());
+                    options = rest;
+                }
+                "--ami" if ami.is_none() => {
+                    let Some((id, rest)) = options.split_first() else {
+                        return Err(USAGE.into());
+                    };
+                    if !id.starts_with("ami-")
+                        || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    {
+                        return Err(USAGE.into());
+                    }
+                    ami = Some(id.as_str());
                     options = rest;
                 }
                 "--github" if source == Self::Site => source = Self::Github,
@@ -244,7 +352,20 @@ impl<'a> Source<'a> {
                 _ => return Err(USAGE.into()),
             }
         }
-        Ok((source, dry, public, only))
+        // `--ami` publishes one named image that is registered already: it downloads nothing.
+        if ami.is_some() && (!public || only.is_none() || source != Self::Site) {
+            return Err(USAGE.into());
+        }
+        if public && only == Some("vpn") && ami.is_none() {
+            return Err("the VPN image is made public after its checks on EC2: register it with --image vpn, then --image vpn --public --ami <id>".into());
+        }
+        Ok(Options {
+            source,
+            dry,
+            public,
+            only,
+            ami,
+        })
     }
 
     fn fetch(&self, version: &str, name: &str, work: &Path) -> Result<(), String> {
@@ -364,8 +485,24 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     {
         return Err(USAGE.into());
     }
-    let (source, dry, public, only) = Source::options(options)?;
+    let Options {
+        source,
+        dry,
+        public,
+        only,
+        ami,
+    } = Source::options(options)?;
     let images = Images::of(version, only)?;
+    if let (Some(ami), Some(kind)) = (ami, only) {
+        if dry {
+            PREVIEW.set(Some(0));
+        }
+        let result = publish(version, kind, ami, dry);
+        PREVIEW.set(None);
+        result?;
+        println!("release {version}: the {kind} image is public, dry-run={dry}");
+        return Ok(());
+    }
     let mut s = Session::open(Some(id.clone()))?;
     if s.ledger().exists() {
         return Err("release needs a fresh session".into());
@@ -395,13 +532,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     }
     let result = register_images(&s, version, public, images);
     PREVIEW.set(None);
-    let (main, vpn) = result?;
-    if !dry {
-        for (file, ami) in [("ami-release.txt", main), ("ami-vpn-release.txt", vpn)] {
-            if let Some(ami) = ami {
-                fs::write(s.dir.join(file), ami).map_err(|e| e.to_string())?;
-            }
-        }
+    result?;
+    if public && images.vpn {
+        println!(
+            "release {version}: the VPN image is registered privately; after its checks on EC2 publish it with --session <new> --image vpn --public --ami <the id in target/aws/{id}/{VPN_ID}>"
+        );
     }
     println!("release {version}: session {id}, public={public}, dry-run={dry}");
     Ok(())
@@ -410,23 +545,157 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The AWS calls a preview of this thread made, and the word of the call that fails.
+        static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static FAILS: Cell<Option<&'static str>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn watch(args: &[&str]) -> Option<Result<String, String>> {
+        let line = args.join(" ");
+        CALLS.with_borrow_mut(|calls| calls.push(line.clone()));
+        FAILS
+            .get()
+            .filter(|word| line.contains(word))
+            .map(|word| Err(format!("{word}: refused")))
+    }
+
+    /// A session of its own directory with the unpacked disks of both images.
+    fn session(tag: &str) -> Session {
+        let dir = std::env::temp_dir().join(format!("release-{tag}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for disk in DISKS.into_iter().chain([VPN_DISK]) {
+            fs::write(dir.join(format!("{disk}.raw")), [7; 512]).unwrap();
+        }
+        Session {
+            id: "123".into(),
+            dir,
+            version: Some("1.2.3".into()),
+        }
+    }
+
+    /// `register_images` of both images in a preview, with the call of `fails` refused.
+    fn preview_of(
+        s: &Session,
+        public: bool,
+        fails: Option<&'static str>,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        CALLS.with_borrow_mut(Vec::clear);
+        FAILS.set(fails);
+        PREVIEW.set(Some(0));
+        let result = register_images(s, "1.2.3", public, Images::of("1.2.3", None).unwrap());
+        PREVIEW.set(None);
+        FAILS.set(None);
+        result
+    }
+
+    fn calls(word: &str) -> Vec<String> {
+        CALLS.with_borrow(|c| c.iter().filter(|l| l.contains(word)).cloned().collect())
+    }
+
+    #[test]
+    fn public_publishes_the_main_image_and_leaves_the_vpn_image_private() {
+        let s = session("public");
+        preview_of(&s, true, None).unwrap();
+        let published = calls("modify-image-attribute");
+        assert_eq!(published.len(), 1, "{published:?}");
+        assert!(
+            published[0].contains("--image-id ami-preview "),
+            "{published:?}"
+        );
+        fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn the_vpn_image_is_published_by_its_id_and_uploads_nothing() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(Source::options(&args(&["--image", "vpn", "--public"])).is_err());
+        assert!(Source::options(&args(&["--public", "--ami", "ami-0ab"])).is_err());
+        assert!(Source::options(&args(&["--image", "vpn", "--ami", "ami-0ab"])).is_err());
+        assert!(Source::options(&args(&["--image", "vpn", "--public", "--ami", "0ab"])).is_err());
+        let line = args(&["--image", "vpn", "--public", "--ami", "ami-0ab"]);
+        assert_eq!(Source::options(&line).unwrap().ami, Some("ami-0ab"));
+        CALLS.with_borrow_mut(Vec::clear);
+        PREVIEW.set(Some(0));
+        publish("1.2.3", "vpn", "ami-0ab", true).unwrap();
+        PREVIEW.set(None);
+        let made = CALLS.with_borrow(Vec::clone);
+        assert_eq!(made.len(), 3, "{made:?}");
+        assert!(
+            made[0].starts_with("ec2 describe-images --owners self"),
+            "{made:?}"
+        );
+        assert!(made[1].starts_with("ec2 wait image-available"), "{made:?}");
+        assert!(made[2].starts_with("ec2 modify-image-attribute --image-id ami-0ab"));
+    }
+
+    #[test]
+    fn only_the_image_of_the_release_is_published() {
+        let name = "stafeto-vpn-0.12.0";
+        release_image("stafeto-vpn-0.12.0\t0.12.0\n", name, "0.12.0").unwrap();
+        for found in [
+            "",
+            "stafeto-0.12.0\t0.12.0",
+            "stafeto-vpn-9999-1\tNone",
+            "stafeto-vpn-0.12.0\t0.11.0",
+        ] {
+            assert!(release_image(found, name, "0.12.0").is_err(), "{found}");
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_registration_keeps_the_id_and_asks_for_no_upload() {
+        for (tag, public, word, file, next) in [
+            (
+                "main-wait",
+                false,
+                "ami-preview --",
+                MAIN_ID,
+                "wait image-available",
+            ),
+            (
+                "main-open",
+                true,
+                "modify-image-attribute",
+                MAIN_ID,
+                "--image main --public --ami",
+            ),
+            (
+                "vpn-wait",
+                true,
+                "ami-preview-vpn",
+                VPN_ID,
+                "wait image-available",
+            ),
+        ] {
+            let s = session(tag);
+            let word: &'static str = if word == "ami-preview --" {
+                "image-available --image-ids ami-preview"
+            } else {
+                word
+            };
+            let error = preview_of(&s, public, Some(word)).unwrap_err();
+            assert!(s.dir.join(file).is_file(), "{tag}: {error}");
+            assert!(error.contains("upload nothing again"), "{tag}: {error}");
+            assert!(error.contains(next), "{tag}: {error}");
+            assert!(!error.contains("run again"), "{tag}: {error}");
+            fs::remove_dir_all(&s.dir).unwrap();
+        }
+    }
 
     #[test]
     fn published_tree_and_preview_use_one_source() {
+        let none = Source::options(&[]).unwrap();
         assert_eq!(
-            Source::options(&[]).unwrap(),
-            (Source::Site, false, false, None)
+            (none.source, none.dry, none.public, none.only, none.ami),
+            (Source::Site, false, false, None, None)
         );
         let args = ["--dry-run", "--from", "release dist", "--public"].map(String::from);
-        assert_eq!(
-            Source::options(&args).unwrap(),
-            (
-                Source::Directory(Path::new("release dist")),
-                true,
-                true,
-                None
-            )
-        );
+        let all = Source::options(&args).unwrap();
+        assert_eq!(all.source, Source::Directory(Path::new("release dist")));
+        assert!(all.dry && all.public && all.only.is_none());
         assert!(Source::options(&["--from", "--dry-run"].map(String::from)).is_err());
         assert!(Source::options(&["--github", "--from", "dist"].map(String::from)).is_err());
         let dir = std::env::temp_dir().join(format!("release-dist-{}", std::process::id()));
@@ -472,11 +741,8 @@ mod tests {
         assert_eq!(of("0.12.0", Some("vpn")), Ok((false, true)));
         assert!(of("0.11.0", Some("vpn")).is_err());
         assert!(of("0.12.0", Some("all")).is_err());
-        let args = ["--image", "vpn", "--public"].map(String::from);
-        assert_eq!(
-            Source::options(&args).unwrap(),
-            (Source::Site, false, true, Some("vpn"))
-        );
+        let args = ["--image", "vpn"].map(String::from);
+        assert_eq!(Source::options(&args).unwrap().only, Some("vpn"));
         assert!(Source::options(&["--image".to_owned()]).is_err());
     }
 
@@ -539,8 +805,8 @@ mod tests {
         assert_eq!(PREVIEW.replace(None), Some(3));
         let (main, vpn) = result.unwrap();
         assert_eq!(main.as_deref(), Some("ami-preview"));
-        assert_eq!(vpn.as_deref(), Some("ami-preview"));
-        // Three snapshots and two images; the preview gives both images one id.
+        assert_eq!(vpn.as_deref(), Some("ami-preview-vpn"));
+        // Three snapshots and two images.
         let journal = fs::read_to_string(session.ledger()).unwrap();
         let made = |kind: &str| {
             journal

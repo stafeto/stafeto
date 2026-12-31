@@ -229,7 +229,7 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public] [--image main|vpn]
+       xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public] [--image main|vpn [--ami ID]]
        xtask aws image --otel [--session S]
        xtask aws image --debugger [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
