@@ -513,8 +513,10 @@ pub fn bucket(time: u64, period: u64) -> usize {
     b.min(BUCKETS - 1)
 }
 
-/// How many late frames a count keeps the breakdown of.
-pub const LATE_LOG: usize = 4;
+/// How many late frames a count keeps the breakdown of: one more than the 5 % of the 240 periods
+/// of a phase of the frame probe, so that a count with more of them is invalid for the host by the
+/// lines alone.
+pub const LATE_LOG: usize = 13;
 
 /// The phases of a late frame, in nanoseconds: the delay of the taking after
 /// the start of its period, the work from the taking to the commit, and the

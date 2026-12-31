@@ -56,7 +56,7 @@
 
 use crate::ci::{HOST_MARK, TIMING_MARK};
 use crate::frame_image;
-use compositor::frame::{LATE_LOG, Source, bound, bucket};
+use compositor::frame::{LATE_LOG, Source, bound};
 use frame_load::phases::{ORDER, PERIODS, Phase};
 use init::table::Kind;
 use init::table::frame::TABLE;
@@ -747,114 +747,79 @@ fn woke_late(phase: Phase, late: &LateLine) -> bool {
         && us(TAKING) + late.compose_us + late.device_us <= PERIOD_US
 }
 
-/// The times of the frames of a phase that the excuse answers for, in microseconds: the ones the
-/// compositor told and, when it counted more late frames than it tells (`LATE_LOG`), an upper
-/// bound for each frame of the histogram with no line.
-struct Stalls {
-    told: Vec<LateLine>,
-    untold: Vec<u64>,
+/// The frame of `phase` that was taken before the count began and shown in it, in microseconds:
+/// it is late in no count and has no line, while the periods it held up after the reset are in
+/// this count's `skipped`. The figures show it when the longest frame (`frame-max-us`) is over the
+/// longest take, the longest compose and the longest wait for the device of the count together
+/// (each is rounded down, so the sum may be two short): a frame taken in the count is within that
+/// sum. One frame at most is given, and only when the wait for the device is the longer part of it.
+fn earlier_frame(lines: &[String], phase: Phase) -> Option<u64> {
+    let line = line_of(lines, &format!("frame-load: phase {} ", phase.name()))?;
+    let frame = field(line, "frame-max-us")?;
+    let device = field(line, "device-max-us")?;
+    let within = field(line, "take-max-us")? + field(line, "compose-max-us")? + device + 2;
+    (frame > within && device >= frame.saturating_sub(device)).then_some(frame)
 }
 
-impl Stalls {
-    fn times(&self) -> impl Iterator<Item = u64> + '_ {
-        self.told
-            .iter()
-            .map(|l| l.frame_us)
-            .chain(self.untold.iter().copied())
-    }
+/// The periods the frame from before the count held up in it: its length in periods, less one.
+fn earlier_periods(lines: &[String], phase: Phase) -> u64 {
+    earlier_frame(lines, phase).map_or(0, |t| (t / PERIOD_US).saturating_sub(1))
 }
 
-/// The stalls of `phase`, or why its late frames cannot all be accounted for. The frames with no
-/// line are judged from the figures of the phase, under `limit` microseconds of take and compose:
-/// the phase has the CPU load, the compositor told all the lines it keeps, the longest time from
-/// the start of a period to a commit (`compose-max-us`, take and compose of every frame) is under
-/// the limit, the longest wait for the device reaches what such a late frame needs
-/// (`PERIOD_US - limit`), and the histogram holds them. The histogram also holds the one frame
-/// that can be late and taken before the count, whose skipped periods the count has: it is
-/// accounted for with the others.
-fn stalls(lines: &[String], phase: Phase, p: &Phased, limit: u64) -> Result<Stalls, String> {
+/// The lines of the late frames of `phase`, one for each late frame, or why they are not all
+/// there.
+fn every_late_line(lines: &[String], phase: Phase, p: &Phased) -> Result<Vec<LateLine>, String> {
     let told = late_lines(lines, phase);
-    let count = told.len() as u64;
-    let short = |why: String| {
+    if told.len() as u64 != p.late {
+        return Err(format!(
+            "{} late frames and {} told: only the told frames are excused",
+            p.late,
+            told.len()
+        ));
+    }
+    Ok(told)
+}
+
+/// The error of a phase with more late frames than the compositor tells (`LATE_LOG`), each of
+/// them over a period and so over `STALL_PERCENT_MAX` of the periods together: invalid for the
+/// host when the phase has the CPU load, every line told is the device's with its take and
+/// compose under the limit of the row, and so are the longest take and compose of the count.
+/// None for any other phase, which fails as its lines say.
+fn too_many_stalls(lines: &[String], phase: Phase, p: &Phased) -> Option<String> {
+    if p.late <= LATE_LOG as u64 || !phase.loads().cpu {
+        return None;
+    }
+    let row = match phase {
+        Phase::Cpu | Phase::Files | Phase::Net => Row::P,
+        Phase::Direct => Row::D,
+        _ => return None,
+    };
+    let limit = us(bound_ticks(row)?.saturating_sub(KERNEL + DRIVER + STEP));
+    let told = late_lines(lines, phase);
+    let devices = told.len() == LATE_LOG
+        && told
+            .iter()
+            .all(|l| l.cause == "device" && l.take_us + l.compose_us <= limit)
+        && p.compose_max_us <= limit
+        && p.take_max_us <= limit;
+    devices.then(|| {
         format!(
-            "{} late frames and {count} told: only the told frames are excused{why}",
-            p.late
+            "{TIMING_MARK}{HOST_MARK}invalid run: {} late frames in {}, the {LATE_LOG} told all the device's (more than {STALL_PERCENT_MAX} % of {PERIODS} periods){}",
+            p.late,
+            phase.name(),
+            host_facts(lines, phase)
         )
-    };
-    if count == p.late {
-        return Ok(Stalls {
-            told,
-            untold: Vec::new(),
-        });
-    }
-    if count > p.late || told.len() != LATE_LOG || !phase.loads().cpu {
-        return Err(short(String::new()));
-    }
-    if p.compose_max_us > limit {
-        return Err(short(format!(
-            ", and compose max {} us is over {limit} us of the bound",
-            p.compose_max_us
-        )));
-    }
-    let name = phase.name();
-    let of = |prefix: String, word: &str| line_of(lines, &prefix).and_then(|l| field(l, word));
-    let max_of = |word: &str| of(format!("frame-load: phase {name} "), word);
-    let (Some(device_max), Some(frame_max)) = (max_of("device-max-us"), max_of("frame-max-us"))
-    else {
-        return Err(short(", and the phase has no longest times".to_owned()));
-    };
-    if device_max + limit <= PERIOD_US {
-        return Err(short(format!(
-            ", and the longest wait for the device, {device_max} us, makes no frame late"
-        )));
-    }
-    let period_ns = compositor::frame::DEFAULT_PERIOD_NS;
-    let last = bucket(2 * period_ns, period_ns);
-    // The buckets from one period up, one entry a frame.
-    let mut late: Vec<usize> = line_of(lines, &format!("frame-load: hist {name} "))
-        .map(|l| {
-            l.split_whitespace()
-                .skip(3)
-                .map(|n| n.parse::<usize>().unwrap_or(0))
-                .enumerate()
-                .skip(last / 2)
-                .flat_map(|(b, n)| std::iter::repeat_n(b, n))
-                .collect()
-        })
-        .unwrap_or_default();
-    let in_hist = late.len() as u64;
-    if !(p.late..=p.late + 1).contains(&in_hist) {
-        return Err(short(format!(
-            ", and the histogram has {in_hist} frames from a period up"
-        )));
-    }
-    for line in &told {
-        let b = bucket(line.frame_us * 1_000, period_ns);
-        if let Some(at) = (0..late.len()).min_by_key(|&i| late[i].abs_diff(b)) {
-            late.remove(at);
-        }
-    }
-    let untold = late
-        .into_iter()
-        .map(|b| {
-            if b >= last {
-                frame_max
-            } else {
-                frame_max.min((b as u64 + 1) * PERIOD_US / (last as u64 / 2) - 1)
-            }
-        })
-        .collect();
-    Ok(Stalls { told, untold })
+    })
 }
 
 /// Whether the late frames of a phase are excused: the wait for the emulated device is the
 /// host's (QEMU serves the display device on its main loop thread, so on a loaded host the
 /// wait counts the instructions that pass until that thread has run), and the rest of the
 /// frame is inside the analysis. Ok(false) is no late frame. Ok(true) holds only when the
-/// phase has the CPU load, every late frame told is the device's (those with no line as `stalls`
-/// judges them), take and compose are
+/// phase has the CPU load, every late frame has its line and is told as the device's, take and
+/// compose are
 /// under the bound less the kernel path, the driver and a step, the periods skipped are the
-/// ones those frames cover, the window took one buffer for each release, the window was late
+/// ones those frames cover (and the one from before the count, `earlier_frame`), the window took one buffer for each release, the window was late
 /// at most as often as frames were shown near the end of their period (see `near_frames`),
 /// missed at most once for each frame long enough to explain it, and no step of the display
 /// driver was longer than its term.
@@ -880,11 +845,13 @@ fn host_late(
         return no("no excuse in a phase with no load".to_owned());
     }
     let limit = us(bound.saturating_sub(KERNEL + DRIVER + STEP));
-    let stalls = match stalls(lines, phase, p, limit) {
-        Ok(s) => s,
+    let told = match every_late_line(lines, phase, p) {
+        Ok(told) => told,
         Err(why) => return no(why),
     };
-    for late in &stalls.told {
+    let mut periods = earlier_periods(lines, phase);
+    let mut b = 0;
+    for late in &told {
         if !woke_late(phase, late) {
             if late.cause != "device" {
                 return no(format!("the longest phase is the {}'s", late.cause));
@@ -896,21 +863,18 @@ fn host_late(
                 ));
             }
         }
+        periods += (late.frame_us / PERIOD_US).saturating_sub(1);
+        if late.frame_us + POST_US > 2 * PERIOD_US {
+            b += 1;
+        }
     }
-    let periods: u64 = stalls
-        .times()
-        .map(|t| (t / PERIOD_US).saturating_sub(1))
-        .sum();
-    let b = stalls
-        .times()
-        .filter(|t| t + POST_US > 2 * PERIOD_US)
-        .count() as u64;
     if p.skipped > periods {
         return no(format!(
             "skipped {} over the {periods} the frames of {} us cover",
             p.skipped,
-            stalls
-                .times()
+            told.iter()
+                .map(|l| l.frame_us)
+                .chain(earlier_frame(lines, phase))
                 .map(|t| t.to_string())
                 .collect::<Vec<_>>()
                 .join(" and ")
@@ -952,17 +916,20 @@ fn host_late(
 /// invalid for host reasons (`HOST_MARK`), and the job runs again once.
 const STALL_PERCENT_MAX: u64 = 5;
 
-/// The periods the late frames of a phase cover: the length of each in periods, one at least.
-fn stall_periods(stalls: &Stalls) -> u64 {
-    stalls.times().map(|t| (t / PERIOD_US).max(1)).sum()
+/// The periods the told late frames of a phase cover: the length of each in periods, one at
+/// least; and those the frame from before the count held up.
+fn stall_periods(lines: &[String], phase: Phase) -> u64 {
+    late_lines(lines, phase)
+        .iter()
+        .map(|l| (l.frame_us / PERIOD_US).max(1))
+        .sum::<u64>()
+        + earlier_periods(lines, phase)
 }
 
 /// The error of a run whose excused stalls cover more than `STALL_PERCENT_MAX` of the periods of
 /// `phase`: the host was too slow to judge the phase either way.
-fn invalid_for_the_host(lines: &[String], phase: Phase, p: &Phased, bound: u64) -> Option<String> {
-    let limit = us(bound.saturating_sub(KERNEL + DRIVER + STEP));
-    // Stalls that cannot be accounted for have failed the phase before.
-    let covered = stall_periods(&stalls(lines, phase, p, limit).ok()?);
+fn invalid_for_the_host(lines: &[String], phase: Phase) -> Option<String> {
+    let covered = stall_periods(lines, phase);
     (covered * 100 > PERIODS * STALL_PERCENT_MAX).then(|| {
         format!(
             "{TIMING_MARK}{HOST_MARK}invalid run: the stalls of the host excused in {} cover {covered} of {PERIODS} periods (more than {STALL_PERCENT_MAX} %){}",
@@ -974,9 +941,9 @@ fn invalid_for_the_host(lines: &[String], phase: Phase, p: &Phased, bound: u64) 
 
 /// The least frames a phase may count when the shortfall is the host's: the 240 periods less the
 /// start-up the counters do not see (`startup_periods`), the periods the late frames cover
-/// (`stalls`: `time / PERIOD_US` each), the window's missed posts and a slack of one. Only when every
-/// frame told is the device's with its take and compose under the bound of the row, as
-/// `host_late` asks; otherwise None. The floor and the periods covered come with it.
+/// (`frame_us / PERIOD_US` each, and `earlier_periods`), the window's missed posts and a slack of
+/// one. Only when every frame told is the device's with its take and compose under the bound of
+/// the row, as `host_late` asks; otherwise None. The floor and the periods covered come with it.
 fn frames_floor(
     lines: &[String],
     phase: Phase,
@@ -985,18 +952,18 @@ fn frames_floor(
     bound: u64,
 ) -> Option<(u64, u64)> {
     let limit = us(bound.saturating_sub(KERNEL + DRIVER + STEP));
-    let stalls = stalls(lines, phase, p, limit).ok()?;
-    if stalls.told.is_empty() {
+    let told = every_late_line(lines, phase, p).ok()?;
+    if told.is_empty() {
         return None;
     }
-    if stalls
-        .told
+    if told
         .iter()
         .any(|l| l.cause != "device" || l.take_us + l.compose_us > limit)
     {
         return None;
     }
-    let covered: u64 = stalls.times().map(|t| t / PERIOD_US).sum();
+    let covered =
+        told.iter().map(|l| l.frame_us / PERIOD_US).sum::<u64>() + earlier_periods(lines, phase);
     let floor = PERIODS
         .saturating_sub(frame_load::phases::startup_periods())
         .saturating_sub(covered)
@@ -1026,7 +993,7 @@ fn frames_excused_report(
 }
 
 /// The words of a phase's report for its late frame, when one is excused.
-fn excused_report(lines: &[String], phase: Phase, late: u64) -> String {
+fn excused_report(lines: &[String], phase: Phase) -> String {
     let told = late_lines(lines, phase);
     let frames: Vec<String> = told.iter().map(|l| ms(l.frame_us)).collect();
     if told.iter().all(|l| woke_late(phase, l)) {
@@ -1036,12 +1003,12 @@ fn excused_report(lines: &[String], phase: Phase, late: u64) -> String {
             frames.join(" and ")
         );
     }
-    let untold = match late.saturating_sub(frames.len() as u64) {
-        0 => String::new(),
-        n => format!(" and {n} with no line, by the histogram"),
-    };
+    let earlier = earlier_frame(lines, phase).map_or_else(String::new, |t| {
+        format!(", and a frame from before the count of {} ms", ms(t))
+    });
     format!(
-        "late {late} (the device's, {} ms{untold}: emulator main loop, excused)",
+        "late {} (the device's, {} ms{earlier}: emulator main loop, excused)",
+        frames.len(),
         frames.join(" and ")
     )
 }
@@ -1073,6 +1040,9 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
         let fail = |what: String| Err(format!("{name}: {what}"));
         if p.failed != 0 {
             return fail(format!("{} frames failed", p.failed));
+        }
+        if timed && let Some(invalid) = too_many_stalls(lines, phase, &p) {
+            return fail(invalid);
         }
         match phase {
             Phase::Quiet | Phase::HogRef => {
@@ -1164,12 +1134,12 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     let late_excused = host_late(lines, phase, &p, (wtaken, wlate, wmissed), bound)
                         .map_err(|e| format!("{name}: {e}"))?;
                     if (late_excused || frames_excused)
-                        && let Some(invalid) = invalid_for_the_host(lines, phase, &p, bound)
+                        && let Some(invalid) = invalid_for_the_host(lines, phase)
                     {
                         return fail(invalid);
                     }
                     if late_excused {
-                        late_said = excused_report(lines, phase, p.late);
+                        late_said = excused_report(lines, phase);
                     } else {
                         if p.skipped != 0 {
                             return fail(format!(
@@ -1390,7 +1360,7 @@ pub fn verdict(lines: &[String], timed: bool) -> Result<Vec<String>, String> {
                     if host_late(lines, phase, &p, (p.frames, 0, 0), bound)
                         .map_err(|e| format!("{name}: {e}"))?
                     {
-                        late_said = excused_report(lines, phase, p.late);
+                        late_said = excused_report(lines, phase);
                     } else if p.skipped != 0 {
                         return fail(format!(
                             "{TIMING_MARK}late {} skipped {}{}",
@@ -2659,26 +2629,31 @@ mod tests {
         assert!(e.contains("5 late frames and 4 told"), "{e}");
     }
 
-    // The cpu phase of the run of batch 141, job share-06 (#1846): five late frames with the four
-    // lines the compositor keeps, and in the histogram one more frame taken before the count.
-    const SHARE06_TOLD: [&str; 4] = [
+    // The cpu phase of the run of batch 141, job share-06 (#1846): five late frames, four of
+    // them with a line. The compositor kept four lines then; the fifth is rebuilt here from the
+    // log's late post of period 2745 (13123 us late after the frame of period 2744, so that frame
+    // was shown about 28.5 ms after its start). The longest frame, 75676 us, is over the longest
+    // take and compose of the count and the longest wait for the device together (564 and 58413):
+    // it was committed before the count, and holds 3 of the 4 skipped periods.
+    const SHARE06_TOLD: [&str; 5] = [
         "compositor: late frame period 2582 take 35 us compose 466 us device 31248 us frame 31750 us (the longest: device)",
         "compositor: late frame period 2586 take 35 us compose 464 us device 26746 us frame 27246 us (the longest: device)",
         "compositor: late frame period 2678 take 35 us compose 466 us device 30377 us frame 30879 us (the longest: device)",
         "compositor: late frame period 2680 take 35 us compose 377 us device 33600 us frame 34012 us (the longest: device)",
+        "compositor: late frame period 2744 take 35 us compose 466 us device 28000 us frame 28501 us (the longest: device)",
     ];
     const SHARE06_PHASE: &str = "frame-load: phase cpu frames 228 late 5 skipped 4 failed 0 capped 0 wakeups 227 take-max-us 36 compose-max-us 564 device-max-us 58413 frame-max-us 75676 band-max-us 88 releases 227 direct 0";
     const SHARE06_HIST: &str =
         "frame-load: hist cpu 218 1 0 0 0 0 0 1 0 0 0 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0 1 1 1 0 2";
     const SHARE06_WINDOW: &str = "frame-load: window cpu id 64 interval 1 posts 227 taken 227 replaced 0 late 4 missed 1 late-max-us 15520";
 
+    fn share06(told: &[&str], phase: &str) -> Result<Vec<String>, String> {
+        verdict(&real_cpu(told, phase, SHARE06_WINDOW, SHARE06_HIST), true)
+    }
+
     #[test]
-    fn late_frames_with_no_line_are_judged_from_the_figures_of_the_phase() {
-        let run = |phase: &str, hist: &str| {
-            let lines = real_cpu(&SHARE06_TOLD, phase, SHARE06_WINDOW, hist);
-            verdict(&lines, true)
-        };
-        let said = run(SHARE06_PHASE, SHARE06_HIST).unwrap();
+    fn the_stalls_of_share_06_pass_with_a_line_for_each_late_frame() {
+        let said = share06(&SHARE06_TOLD, SHARE06_PHASE).unwrap();
         let line = said
             .iter()
             .find(|l| l.starts_with("frame-probe: cpu: "))
@@ -2686,57 +2661,70 @@ mod tests {
         assert!(
             line.contains("228 frames (the device's stalls")
                 && line.contains("late 5 (the device's")
-                && line.contains("1 with no line, by the histogram"),
+                && line.contains("a frame from before the count of 75.67 ms"),
             "{line}"
         );
-        // A compose or a take over the bound in a frame with no line.
-        let slow = SHARE06_PHASE.replace("compose-max-us 564", "compose-max-us 14000");
-        let e = run(&slow, SHARE06_HIST).unwrap_err();
-        assert!(e.starts_with("cpu: "), "{e}");
-        // The same phase with its count of frames in bounds, so that the lateness alone is judged.
-        let full = |phase: &str| {
-            phase
-                .replace("frames 228", "frames 229")
-                .replace("releases 227", "releases 229")
-        };
-        let lines = real_cpu(
+        // One more skipped period than the frames cover: a lost wake-up.
+        let e = share06(
             &SHARE06_TOLD,
-            &full(&slow),
-            &SHARE06_WINDOW.replace("taken 227", "taken 229"),
-            SHARE06_HIST,
-        );
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(e.contains("compose max 14000 us is over"), "{e}");
-        // A device that never stalled long enough to make a frame late.
-        let quick = SHARE06_PHASE.replace("device-max-us 58413", "device-max-us 900");
-        let lines = real_cpu(
-            &SHARE06_TOLD,
-            &full(&quick),
-            &SHARE06_WINDOW.replace("taken 227", "taken 229"),
-            SHARE06_HIST,
-        );
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(e.contains("makes no frame late"), "{e}");
-        // A histogram that does not hold the frames counted late.
-        let hist = "frame-load: hist cpu 224 1 0 0 0 0 0 1 0 0 0 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 1 1 0 1";
-        let e = run(SHARE06_PHASE, hist).unwrap_err();
-        assert!(e.starts_with("cpu: "), "{e}");
-        // Long stalls with no line make the run invalid for the host.
-        let long = SHARE06_PHASE.replace("frame-max-us 75676", "frame-max-us 175676");
-        let e = run(&long, SHARE06_HIST).unwrap_err();
-        assert!(e.contains(TIMING_MARK) && e.contains(HOST_MARK), "{e}");
+            &SHARE06_PHASE.replace("skipped 4", "skipped 5"),
+        )
+        .unwrap_err();
+        assert!(e.contains("skipped 5 over the 4"), "{e}");
+        // The longest frame within what a frame of the count can last gives no such credit.
+        let within = SHARE06_PHASE.replace("frame-max-us 75676", "frame-max-us 58900");
+        let e = share06(&SHARE06_TOLD, &within).unwrap_err();
+        assert!(e.contains("skipped 4 over the 1"), "{e}");
+        // A line for four of the five: nothing of the phase is excused, its count of frames
+        // first.
+        let e = share06(&SHARE06_TOLD[..4], SHARE06_PHASE).unwrap_err();
+        assert!(e.contains("228 frames of 240 periods"), "{e}");
+        let full = SHARE06_PHASE.replace("frames 228", "frames 229");
+        let e = share06(&SHARE06_TOLD[..4], &full).unwrap_err();
+        assert!(e.contains("5 late frames and 4 told"), "{e}");
     }
 
     #[test]
-    fn late_frames_with_no_line_are_not_excused_in_a_phase_with_no_load() {
-        let mut lines = with_late("idle", &SHARE06_TOLD, 5, 0);
-        replace_line(
-            &mut lines,
-            "frame-load: hist net ",
-            &SHARE06_HIST.replace("hist cpu", "hist net"),
-        );
-        let e = verdict(&lines, true).unwrap_err();
-        assert!(e.contains("no excuse in a phase with no load"), "{e}");
+    fn lost_wakeups_beside_stalls_of_the_device_fail() {
+        let told: Vec<String> = [75_700, 20_000, 20_000, 20_000, 34_000]
+            .iter()
+            .enumerate()
+            .map(|(n, frame)| {
+                format!(
+                    "compositor: late frame period {} take 35 us compose 466 us device {} us frame {frame} us (the longest: device)",
+                    2_582 + 8 * n,
+                    frame - 501
+                )
+            })
+            .collect();
+        let told: Vec<&str> = told.iter().map(String::as_str).collect();
+        // The five frames cover 3 + 0 + 0 + 0 + 1 periods.
+        let phase = SHARE06_PHASE
+            .replace("skipped 4", "skipped 6")
+            .replace("device-max-us 58413", "device-max-us 75199");
+        let e = share06(&told, &phase).unwrap_err();
+        assert!(e.contains("skipped 6 over the 4"), "{e}");
+    }
+
+    #[test]
+    fn more_late_frames_than_the_log_holds_make_an_invalid_run_of_the_host() {
+        let told = [SHARE06_TOLD[0]; LATE_LOG];
+        let many = SHARE06_PHASE.replace("late 5", "late 14");
+        let e = share06(&told, &many).unwrap_err();
+        assert!(e.contains(TIMING_MARK) && e.contains(HOST_MARK), "{e}");
+        assert!(e.contains("14 late frames in cpu"), "{e}");
+        // A slow compose or take in a frame with no line, or a told frame of the compose's.
+        for slow in [
+            many.replace("compose-max-us 564", "compose-max-us 14000"),
+            many.replace("take-max-us 36", "take-max-us 14000"),
+        ] {
+            let e = share06(&told, &slow).unwrap_err();
+            assert!(!e.contains(HOST_MARK), "{e}");
+        }
+        let mut other = told;
+        other[3] = "compositor: late frame period 9 take 35 us compose 31000 us device 400 us frame 31435 us (the longest: compose)";
+        let e = share06(&other, &many).unwrap_err();
+        assert!(!e.contains(HOST_MARK), "{e}");
     }
 
     #[test]
