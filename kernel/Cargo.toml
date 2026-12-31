@@ -327,6 +327,8 @@ break-reply-receive-split = []
 # Deliberate breakage of the level `receive` lends (spec 6.6): a request that
 # tells the receiver's own base, and a wait channel that lends a level.
 break-lent-level = []
+# A request whose send ended the client's budget tells the level the budget left it (stafeto#1821).
+break-lent-low = ["kcore/break-lent-low"]
 break-lent-notice = []
 break-reply-receive-copy = []
 # Deliberate breakage only (xtask llq-kernel, kernel decision llq, 2026-12-18):

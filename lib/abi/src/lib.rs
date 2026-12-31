@@ -981,7 +981,8 @@ pub const SOURCE_SHIFT: u32 = 24;
 /// `reply` with any of these bits in their description fail with
 /// INVALID_ARGS. For a request it is the lower of the effective priority
 /// of the client at the meeting and the ceiling of the receiver's process,
-/// never 0 (thread priorities are 1-63). For a notification of a channel
+/// never 0 (thread priorities are 1-63); a client whose budget ended in its
+/// `send` tells the level it sent at. For a notification of a channel
 /// that lends it is the same for the slot, and 0 for the others: 0 means
 /// no level.
 pub const LEVEL_SHIFT: u32 = 32;

@@ -625,7 +625,7 @@ pub(super) fn notice_level(lends: bool, priority: u8, ceiling: u8) -> u8 {
 /// queue of accepted requests of `r`'s process, where the client waits for
 /// the reply; x0-x11 of `r` get the message (`deliver`) with its handles,
 /// the label of `via`, the token and, in bits 32-37 of x1, the level the
-/// client gives (`kcore::args::lent`); and `r` works at the client's level,
+/// client asks at (`kcore::args::lent`, `kcore::sched::Node::asks_at`); and `r` works at the client's level,
 /// under its own ceiling, until its reply with this token or its next
 /// receive. O(1).
 ///
@@ -659,7 +659,7 @@ unsafe fn accept(
         #[cfg(feature = "break-lent-level")]
         let told = (*r.as_ptr()).sched.base();
         #[cfg(not(feature = "break-lent-level"))]
-        let told = level;
+        let told = client.as_ref().sched.asks_at();
         to[1] |= kcore::args::lent(told, ceiling);
         to[10] = via.label();
         to[11] = token;

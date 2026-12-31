@@ -257,7 +257,8 @@ impl<'a> Request<'a> {
     /// The level the client gives the request (spec 6.6): the lower of its
     /// effective priority when the request met the service and the ceiling
     /// of the service's process, which the kernel tells in the result of
-    /// `receive` and no client can set. Never 0.
+    /// `receive` and no client can set. A client whose budget ended in its
+    /// send gives the level it sent at. Never 0.
     pub fn level(&self) -> u8 {
         self.level
     }

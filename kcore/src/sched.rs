@@ -410,6 +410,24 @@ impl<T> Node<T> {
         self.level_with(self.boost.max(level), self.client.max(level))
     }
 
+    /// The level a request of the waiting thread tells its receiver (spec
+    /// 6.6): the thread's level and, while its budget is gone, at least the
+    /// level it called with (`called`). A budget that ends inside `send` takes
+    /// the client to `low` before the request reaches anybody. The kernel
+    /// lifts the server when the budget comes back, and no word of that
+    /// reaches a service that hands the request on to a thread of its own.
+    /// A thread that called with its budget gone called at `low`.
+    #[inline(always)]
+    pub fn asks_at(&self) -> u8 {
+        let level = self.link.level;
+        if !cfg!(feature = "break-lent-low") && self.is_demoted() {
+            // The word of a waiting thread is 0 or `called`.
+            level.max((self.stamp & CALLED_LEVEL) as u8)
+        } else {
+            level
+        }
+    }
+
     /// Whether the thread's budget is gone and it works at `low`.
     pub fn is_demoted(&self) -> bool {
         // SAFETY: the budget lives while the thread is bound to it.

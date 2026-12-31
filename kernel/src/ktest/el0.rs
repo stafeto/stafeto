@@ -5174,8 +5174,8 @@ fn done_equal_ready(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 /// no capacity and its flag as it was (what the waits of a busy service do
 /// when the queue of replenishments is full), and the client's stint longer
 /// than its budget. At the send the client's wait ends its budget, so the
-/// request comes at `low`, and the activation of the service finds no
-/// capacity: the service works at `low`, below the thread at 10, which runs
+/// request gives the service `low` to work at (its receive tells the 12 the
+/// client sent at), and the activation of the service finds no capacity: the service works at `low`, below the thread at 10, which runs
 /// first and leaves its mark; the service takes the request after it and
 /// the client gets its reply. A kernel that hands the CPU over by the level
 /// it saw before the budgets' operations stops at the hand-off.
@@ -5231,8 +5231,8 @@ fn done_budget_demotes(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
                 return Err("the service noted no state");
             };
             check(
-                snap.regs[..3] == [0, REQUEST_LEN | told(1), REQUEST_WORD],
-                "the service did not take the request at the level its client had left",
+                snap.regs[..3] == [0, REQUEST_LEN | told(PRIORITY + 2), REQUEST_WORD],
+                "the service was not told the level its client sent at",
             )?;
             check(
                 snap.states[2] != Some(State::Ready),
