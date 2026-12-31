@@ -227,6 +227,10 @@ mod tests {
                     proto_wire::clones::UNNAMED_MOST as u64,
                 ),
                 (
+                    "Clones of each of those services that replace dead or forged sessions in VERIFY_SESSION, all of them together",
+                    proto_wire::clones::REPLACEMENT_MOST as u64,
+                ),
+                (
                     "Sessions of the data file service",
                     datafs::server::SESSIONS as u64,
                 ),

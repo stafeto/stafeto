@@ -43,8 +43,10 @@
 //!   the client (5c), with the client's root. The clone counts for the
 //!   client's real user ID (#1835): NEED_ID for a client with CLONE_ASKS
 //!   whose identity the service has not got; LIMIT_REACHED for a user other
-//!   than 0 at 192 clones or with 32 places or fewer free, past 255 live
-//!   clones of the root (user 0 is exempt) or when the table is full.
+//!   than 0 at 192 clones or with 32 places or fewer free, or when the table
+//!   is full. NEED_ID also answers a copy of the identity session that could
+//!   not be vouched for now: the client sends the request again. In an image
+//!   with no process service the bound is 255 live clones of the root.
 //! - GET_FLAGS: body the end u32. Reply: status, flags u32 (NONBLOCK, and
 //!   WRITE_END for a write end). SET_FLAGS: body the end u32, flags u32
 //!   (NONBLOCK alone): the flag of the description, which every session

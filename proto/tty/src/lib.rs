@@ -35,8 +35,9 @@
 //!   handle, a new session (SEND, TRANSFER) of the service's own label for a
 //!   child of the client (5c). The clone counts for the client's real user
 //!   ID as in the pipe service (#1835): NO_IDENTITY for a client with
-//!   CLONE_ASKS whose identity the service has not got; LIMIT_REACHED at the
-//!   user's share.
+//!   CLONE_ASKS whose identity the service has not got, or could not have
+//!   vouched for now (the client sends the request again); LIMIT_REACHED at
+//!   the user's share.
 //! - GET_ATTR: body the terminal u32. Reply: status, `Termios`.
 //! - SET_ATTR: body the terminal u32, the action u32 (NOW, DRAIN, FLUSH),
 //!   `Termios`. FLUSH discards the input that was not read. Reply: status.

@@ -496,8 +496,9 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   real user ID moves the places of a process with no check; and the process
   service has no limit for a user on its 256 records (stafeto#719). The pipe
   and terminal services give the same share of their clones: 192 for a user
-  other than 0, 32 left free for user 0, which is exempt from the bound of a
-  tree. A user other than 0 therefore holds 192 processes with a pipe or
+  other than 0 and 32 left free for user 0. A clone that counts for a user
+  has no bound of a tree of processes. A user other than 0 therefore holds
+  192 processes with a pipe or
   terminal session at most, counted for the user that made them. Programs of
   the 0.11 series show no identity with CLONE: all of them together, of every
   user, hold 48 clones of each of these services at most, and one user can
@@ -510,13 +511,15 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   are all in use, so a user who fills the table cannot stop the start of a
   set-ID program. A tree of processes holds one such place at a time, and
   it goes back to the reserve when that clone ends; another verification of
-  the tree is refused when only the kept places are free. One tree of processes has 255 clones at most (64 for the root's own
+  the tree is refused when only the kept places are free. In the network,
+  entropy and package services one tree of processes has 255 clones at most (64 for the root's own
   verification clones in the package service): the next CLONE of it is refused (`LIMIT_REACHED`, BUSY
   in the package service) while other trees still get theirs. All the logins
-  below one program of `init` are one tree. In the pipe and terminal services
-  one user of them takes 240 of the 255 at most (192 of its own and the 48
-  with no identity), and user 0 is exempt; several users together can still
-  use up the tree. The layer
+  below one program of `init` are one tree. The pipe and terminal services
+  therefore hold no clone that counts for a user to a bound of its tree: the
+  shares and the 32 places bound them, and the 255 of a tree stands only in
+  an image without the process service. Several users together can still
+  fill the places outside the 32. The layer
   service holds 192 sessions, 16 for a process, and the last 4 of them are
   for SESSION through its root.
 - Pipes: 64 of 4 KiB in the pipe service; one session (a process) has 16
