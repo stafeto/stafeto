@@ -1447,7 +1447,7 @@ fn statvfs_once(path: &[u8]) -> Result<Statvfs, c_int> {
         let mut canonical = [0; MAX_PATH + 1];
         let length = crate::layer::realpath(&abs, &mut canonical)?;
         let found = &canonical[..length];
-        if posix_fs::layer::of_the_root(found) {
+        if posix_fs::layer::belongs(found) {
             return statvfs_layered();
         }
         #[cfg(feature = "procfs")]

@@ -21,7 +21,10 @@ pub const AGED_MS: u64 = 500;
 /// a signal handler or in a long request, was stopped, or is gone. A thread looks every 32 ms at
 /// most while it waits, and its next refusal puts it in again.
 pub const SILENT_MS: u64 = 500;
-/// The time one call is held back in all. Past it the call sends at once.
+/// The time one request is held back in all. Past it the request goes at once. The hold does not
+/// know which requests the service would give a job: a short lookup of a name of the lower layer
+/// takes none and can still be held, up to this long for each request, and a libc call of several
+/// requests can pay it for each.
 pub const HOLD_MS: u64 = 5_000;
 /// The threads that stand in the table at once. A thread over this number waits with no order until
 /// an entry goes.
@@ -91,8 +94,16 @@ impl Turns {
 
     /// Whether the thread `key` of `level` (its level at this look) sends its request now; false:
     /// an older or higher one goes first, and the thread pauses and asks again. `held` is the time
-    /// the call has been held in all, in ms.
-    pub fn may_send(&mut self, key: u64, level: u8, now: u64, held: u64) -> bool {
+    /// the call has been held in all, in ms, and `first` the first refusal of the call: the age of
+    /// a thread whose entry left the table while it did not look.
+    pub fn may_send(
+        &mut self,
+        key: u64,
+        level: u8,
+        now: u64,
+        held: u64,
+        first: Option<u64>,
+    ) -> bool {
         self.sweep(key, now);
         // The level may have changed since the entry was made: an entry with an old one would put
         // two threads before each other.
@@ -101,6 +112,7 @@ impl Turns {
             e.level = level;
             e.since
         });
+        let since = since.or(first.filter(|&first| now.saturating_sub(first) >= AGED_MS));
         // The deliberate break: no thread lets another go first.
         let wait = !cfg!(feature = "break-posix-starting-turns")
             && held < HOLD_MS
@@ -172,12 +184,18 @@ mod tests {
         t.refused(1, 30, 0, AGED_MS);
         assert_eq!(t.len(), 1);
         let held = cfg!(feature = "break-posix-starting-turns");
-        assert_eq!(t.may_send(2, 30, AGED_MS + 1, 0), held);
-        assert_eq!(t.may_send(3, 29, AGED_MS + 1, 0), held);
-        assert!(t.may_send(4, 31, AGED_MS + 1, 0), "a higher level goes");
-        assert!(t.may_send(1, 30, AGED_MS + 2, 0), "the waiter itself goes");
+        assert_eq!(t.may_send(2, 30, AGED_MS + 1, 0, None), held);
+        assert_eq!(t.may_send(3, 29, AGED_MS + 1, 0, None), held);
+        assert!(
+            t.may_send(4, 31, AGED_MS + 1, 0, None),
+            "a higher level goes"
+        );
+        assert!(
+            t.may_send(1, 30, AGED_MS + 2, 0, None),
+            "the waiter itself goes"
+        );
         // Its request is with the service.
-        assert!(t.may_send(2, 30, AGED_MS + 3, 0));
+        assert!(t.may_send(2, 30, AGED_MS + 3, 0, None));
     }
 
     #[test]
@@ -185,24 +203,27 @@ mod tests {
         let mut t = Turns::new();
         t.refused(2, 30, 100, 700);
         t.refused(1, 30, 0, 700);
-        assert!(t.may_send(1, 30, 701, 0));
+        assert!(t.may_send(1, 30, 701, 0, None));
         t.refused(1, 30, 0, 702);
         assert_eq!(
-            t.may_send(2, 30, 703, 0),
+            t.may_send(2, 30, 703, 0, None),
             cfg!(feature = "break-posix-starting-turns")
         );
         t.refused(3, 31, 650, 1_200);
-        assert!(t.may_send(3, 31, 1_201, 0), "the higher one goes first");
+        assert!(
+            t.may_send(3, 31, 1_201, 0, None),
+            "the higher one goes first"
+        );
     }
 
     #[test]
     fn a_silent_entry_and_one_that_left_hold_nobody() {
         let mut t = Turns::new();
         t.refused(1, 30, 0, 600);
-        assert!(t.may_send(2, 30, 600 + SILENT_MS, 0));
+        assert!(t.may_send(2, 30, 600 + SILENT_MS, 0, None));
         t.refused(1, 30, 0, 2_000);
         t.leave(1);
-        assert!(t.may_send(2, 30, 2_001, 0));
+        assert!(t.may_send(2, 30, 2_001, 0, None));
     }
 
     #[test]
@@ -211,17 +232,33 @@ mod tests {
         t.refused(1, 30, 0, 600);
         t.refused(2, 25, 0, 601);
         assert_eq!(
-            t.may_send(2, 25, 602, 0),
+            t.may_send(2, 25, 602, 0, None),
             cfg!(feature = "break-posix-starting-turns")
         );
         // The first thread's level falls (pthread_setschedparam, or a mutex it gave back).
         let mut sent = [false; 3];
         for now in 603..640 {
             for (key, level) in [(1, 20), (2, 25), (3, 25)] {
-                sent[key as usize - 1] |= t.may_send(key, level, now, 0);
+                sent[key as usize - 1] |= t.may_send(key, level, now, 0, None);
             }
         }
         assert_eq!(sent, [true; 3]);
+    }
+
+    #[test]
+    fn the_oldest_keeps_its_place_when_its_entry_left() {
+        let mut t = Turns::new();
+        t.refused(1, 30, 0, 600);
+        t.refused(2, 30, 3_000, 3_600);
+        // The older one did not look for longer than `SILENT_MS`: the other's look drops it.
+        assert!(t.may_send(2, 30, 4_200, 0, Some(3_000)));
+        t.refused(2, 30, 3_000, 4_201);
+        assert!(t.may_send(1, 30, 4_202, 0, Some(0)));
+        // A refusal younger than `AGED_MS` gives no age.
+        assert_eq!(
+            t.may_send(3, 30, 4_203, 0, Some(4_000)),
+            cfg!(feature = "break-posix-starting-turns")
+        );
     }
 
     #[test]
@@ -229,10 +266,10 @@ mod tests {
         let mut t = Turns::new();
         t.refused(1, 31, 0, 600);
         assert_eq!(
-            t.may_send(2, 30, 601, HOLD_MS - 1),
+            t.may_send(2, 30, 601, HOLD_MS - 1, None),
             cfg!(feature = "break-posix-starting-turns")
         );
-        assert!(t.may_send(2, 30, 602, HOLD_MS));
+        assert!(t.may_send(2, 30, 602, HOLD_MS, None));
     }
 
     #[test]
@@ -316,7 +353,7 @@ mod tests {
                 let table = turns.entry(t.session).or_default();
                 let asked = *t.asked.get_or_insert(now);
                 longest = longest.max(now - asked);
-                if !table.may_send(key, 30, now, t.held) {
+                if !table.may_send(key, 30, now, t.held, t.refused) {
                     t.held += 1;
                     t.wake = now + 1;
                     continue;

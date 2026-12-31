@@ -603,7 +603,7 @@ impl Turn {
         while TURNS.count.load(Ordering::Acquire) != 0 {
             let (key, level, now) = turn_of();
             waited = now - start;
-            if TURNS.with(|turns| turns.may_send(key, level, now, self.held + waited)) {
+            if TURNS.with(|turns| turns.may_send(key, level, now, self.held + waited, self.since)) {
                 break;
             }
             crate::data::pause_for(1_000_000, firm)?;
@@ -1481,7 +1481,7 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                     _ => return Err(EIO.into()),
                 };
                 // A link that led out of the root ends at a name of the service that owns it.
-                Ok(if pure::of_the_root(path.bytes()) {
+                Ok(if pure::belongs(path.bytes()) {
                     pure::stamp(info)
                 } else {
                     info
@@ -1922,7 +1922,7 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
                     let fd =
                         crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)
                             .map_err(ram)?;
-                    if pure::of_the_root(path.bytes()) {
+                    if pure::belongs(path.bytes()) {
                         mark(fd);
                     }
                     Ok(Opened::Fd(fd))
