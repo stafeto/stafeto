@@ -2490,7 +2490,7 @@ impl Fs {
     /// BAD_FD for a number of none, LIMIT_REACHED with BIRTHS clones that
     /// sent nothing yet. The reply after the status is the birth word that
     /// CLONE_MORE names the clone by, with the session as the handle.
-    fn clone_session(&mut self, fds: &mut Fds, r: &mut Request<'_>) -> Answer {
+    fn clone_session(&mut self, fds: &Fds, r: &mut Request<'_>) -> Answer {
         let mut body = r.body();
         let mut list = [0u32; ramfs::CLONE_PORTION];
         let Ok(count) = ramfs::clone_count(&mut body, r.handles.len()) else {
@@ -2503,22 +2503,9 @@ impl Fs {
         if body.finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        // The clone counts for its creator's user as the process service says it now: a
-        // process that changed its IDs since the last answer asks again first.
-        if fds
-            .binding
-            .snapshot_ref()
-            .is_some_and(|who| generation(who.index as usize) != who.generation)
-            && let Err(code) = self.authenticate(fds, r.label())
-        {
-            return status(code);
-        }
-        let user =
-            if matches!(fds.binding, Binding::Unbound) && proto_fs::is_boot_profile(r.label()) {
-                0
-            } else {
-                user_of(&fds.binding)
-            };
+        // The clone counts for its creator's user, which `authenticate` has just asked for
+        // again when the generation of the credentials moved.
+        let user = user_of(&fds.binding);
         if self.clones.room(r.label()).is_err() || !self.places.room_for(user) {
             return Answer::Status(Status::Kernel(rt::abi::Error::LimitReached));
         }
@@ -3306,7 +3293,7 @@ impl Service<0> for Fs {
         }
         let mut body = r.body();
         match Method::from_number(r.method()) {
-            Some(Method::Clone | Method::CloneExact) => self.clone_session(&mut s.data, r),
+            Some(Method::Clone | Method::CloneExact) => self.clone_session(&s.data, r),
             Some(Method::CloneMore) => self.clone_more(&s.data, r),
             Some(
                 Method::OpenExec

@@ -490,19 +490,25 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   a program under another effective ID counts for its caller. A user other
   than 0 holds 192 places at most and leaves 32 free, which user 0 takes. So
   one such user at its share leaves the `fork` and set-ID starts of user 0,
-  and the `fork` of another user, the places they need in this service. What
-  still stops a start: several users other than 0 can together take every
-  place outside the 32, after which only user 0 starts programs; a change of
-  real user ID moves the places of a process with no check; and the process
-  service has no limit for a user on its 256 records (stafeto#719). The pipe
-  and terminal services give the same share of their clones: 192 for a user
-  other than 0 and 32 left free for user 0. A clone that counts for a user
-  has no bound of a tree of processes. A user other than 0 therefore holds
-  192 processes with a pipe or
-  terminal session at most, counted for the user that made them. Programs of
-  the 0.11 series show no identity with CLONE: all of them together, of every
-  user, hold 48 clones of each of these services at most, and one user can
-  use up those 48 and stop the `fork` of the others that run such programs.
+  and the `fork` of another user, the places they need in this service. A
+  user at its share is refused its own starts and `exec` (EAGAIN); an `exec`
+  whose image still fit and whose new session does not ends the process with
+  status 127.
+  What still stops a start of others. In this service: several users other
+  than 0 can together take every place outside the 32, after which only user
+  0 starts programs, and a change of real user ID moves the places of a
+  process with no check. The process service has no limit for a user on its
+  256 records; the memory pool of the processes has none either (31 programs
+  of one user emptied it on a 512 MiB machine); and the loader has 16 places
+  for the loads under way, 2 for one parent, which several parents can all
+  hold (stafeto#719). The pipe and terminal services give the same share of
+  their clones: 192 for a user other than 0 and 32 left free for user 0. A
+  clone that counts for a user has no bound of a tree of processes. A user
+  other than 0 therefore holds 192 processes with a pipe or terminal session
+  at most, counted for the user that made them. Programs of the 0.11 series
+  show no identity with CLONE: all of them together, of every user, hold 48
+  clones of each of these services at most, and one user can use up those 48
+  and stop the `fork` of the others that run such programs.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the

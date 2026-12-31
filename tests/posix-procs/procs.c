@@ -4133,11 +4133,12 @@ extern int stafeto_probe_places_drop(int count);
 int stafeto_probe_loader_start(unsigned mode);
 void stafeto_probe_loader_disable(void);
 
-/* What `placeshog` came to: the clones of its chain, the programs it started with a forged
- * Files channel at its share, the error that ended them, and the error of one such start with
- * room below the share. */
+/* What a holder came to. `placeshog`: the clones of its chain, the programs it started with a
+ * forged Files channel at its share, the error that ended them, the error of an exec at its share
+ * and that of one forged start with room below the share. `placesfill`: its clones and the error
+ * of its fork after them. */
 struct taken {
-    int clones, starts, refusal, below;
+    int clones, starts, refusal, exec, below;
 };
 
 /* The most of those programs the holder starts. */
@@ -4165,7 +4166,7 @@ static int places_wait_role(void) {
  * for Files and no clone of the session, whose sessions the loader makes with no clone behind
  * them; then one more such start once the chain has given some places back. */
 static int places_hog_role(void) {
-    struct taken said = {-2, 0, 0, -1};
+    struct taken said = {-2, 0, 0, 0, -1};
     if (setuid(1000) == 0) {
         said.clones = stafeto_probe_places_fill();
         if (stafeto_probe_loader_start(10) != 0) return 2;
@@ -4175,6 +4176,12 @@ static int places_hog_role(void) {
             if (said.refusal != 0) break;
             said.starts++;
         }
+        /* An exec takes a place for the session of its image. It comes after the starts: an exec
+         * that goes through takes the holder and its report with it. */
+        char *next[] = {"procs-child", "exit7", NULL};
+        char *none[] = {NULL};
+        execve("/bin/procs-child", next, none);
+        said.exec = errno;
         stafeto_probe_places_drop(3);
         /* The places come back in the service's own work. */
         for (int try = 0; try < 50; try++) {
@@ -4183,6 +4190,22 @@ static int places_hog_role(void) {
             pause_ms(10);
         }
         stafeto_probe_loader_disable();
+    }
+    if (write(10, &said, sizeof said) != sizeof said) return 3;
+    close(10);
+    return places_wait_release() == 0 ? 0 : 4;
+}
+
+/* User 1001, when user 1000 holds its share: a chain of clones up to the places kept for user 0,
+ * after which its fork is refused. */
+static int places_fill_role(void) {
+    struct taken said = {-2, 0, 0, 0, 0};
+    if (setuid(1001) == 0) {
+        said.clones = stafeto_probe_places_fill();
+        pid_t pid = fork();
+        if (pid == 0) _exit(0);
+        if (pid < 0) said.refusal = errno;
+        else waitpid(pid, NULL, 0);
     }
     if (write(10, &said, sizeof said) != sizeof said) return 3;
     close(10);
@@ -4203,10 +4226,11 @@ static int places_other_role(void) {
     return failures ? 1 : 0;
 }
 
-/* A holder, started by the caller; it ends, with its programs, once `*release` is closed. */
-static pid_t places_hog(struct taken *said, int *release) {
+/* A holder in the role `role`, started by the caller; it ends, with its programs, once
+ * `*release` is closed. */
+static pid_t places_hog(const char *role, struct taken *said, int *release) {
     int up[2], down[2];
-    *said = (struct taken){-3, 0, 0, -1};
+    *said = (struct taken){-3, 0, 0, 0, -1};
     *release = -1;
     if (pipe(up) != 0 || pipe(down) != 0) return -1;
     posix_spawn_file_actions_t actions;
@@ -4218,32 +4242,48 @@ static pid_t places_hog(struct taken *said, int *release) {
     posix_spawn_file_actions_addclose(&actions, down[0]);
     posix_spawn_file_actions_addclose(&actions, down[1]);
     pid_t pid = -1;
-    expect("spawn of a holder of places", spawn(&pid, "placeshog", &actions, NULL), 0);
+    expect("spawn of a holder of places", spawn(&pid, role, &actions, NULL), 0);
     posix_spawn_file_actions_destroy(&actions);
     close(up[1]);
     close(down[0]);
     if (pid <= 0 || read(up[0], said, sizeof *said) != sizeof *said) said->clones = -3;
     close(up[0]);
+    /* No later holder keeps the release of this one open. */
+    fcntl(down[1], F_SETFD, FD_CLOEXEC);
     *release = down[1];
     return pid;
 }
 
 /* A superuser's child of init's client, as an SSH server is: a user below it that holds its share
- * stops neither its forks and set-ID starts nor another user's forks, and the places come back
- * when the holder ends by exit or by SIGKILL. */
+ * stops neither its forks and set-ID starts nor another user's forks, the places kept for user 0
+ * serve it when another user has taken the rest, and the places come back when the holder ends by
+ * exit or by SIGKILL. */
 static int places_root_role(void) {
     struct taken first;
     int release = -1;
-    pid_t hog = places_hog(&first, &release);
+    pid_t hog = places_hog("placeshog", &first, &release);
     printf("posix-procs: places: user 1000 holds %d clones and %d forged starts (then %d), "
-           "below the share %d\n",
-           first.clones, first.starts, first.refusal, first.below);
+           "exec %d, below the share %d\n",
+           first.clones, first.starts, first.refusal, first.exec, first.below);
     expect("the chain of user 1000 stops below its share",
            first.clones > 32 && first.clones <= 192, 1);
     expect("the forged starts of user 1000 end at its share",
            first.starts < 2 && first.refusal != 0, 1);
+    expect("the error of a forged start of user 1000 at its share", first.refusal, EAGAIN);
+    expect("an exec by user 1000 at its share", first.exec, EAGAIN);
     expect("a forged start of user 1000 below its share", first.below, 0);
 
+    run_role("/bin/procs-child", "placesother", NULL);
+
+    struct taken rest;
+    int rest_release = -1;
+    pid_t filler = places_hog("placesfill", &rest, &rest_release);
+    printf("posix-procs: places: user 1001 holds %d clones beside it, then its fork gave %d\n",
+           rest.clones, rest.refusal);
+    expect("user 1001 takes what users have left", rest.clones > 0 && rest.clones < 192, 1);
+    expect("a fork by user 1001 with the places of users taken", rest.refusal, EAGAIN);
+
+    /* What is left is kept for user 0. */
     pid_t child = fork();
     if (child == 0) _exit(7);
     expect("a fork by the superuser beside the holder", child < 0 ? errno : 0, 0);
@@ -4254,7 +4294,8 @@ static int places_root_role(void) {
     int e = posix_spawn(&setid, "/bin/procs-setid", NULL, NULL, argv, envp);
     expect("a set-ID start beside the holder", e, 0);
     if (e == 0) reap("the set-ID program beside the holder", setid, 7, 0);
-    run_role("/bin/procs-child", "placesother", NULL);
+    close(rest_release);
+    if (filler > 0) reap("the holder of the rest", filler, 0, 0);
 
     close(release);
     if (hog > 0) reap("the first holder of places", hog, 0, 0);
@@ -4263,7 +4304,7 @@ static int places_root_role(void) {
     for (int round = 0; round < 2 && !failures; round++) {
         struct taken again;
         for (int try = 0;; try++) {
-            hog = places_hog(&again, &release);
+            hog = places_hog("placeshog", &again, &release);
             if (again.clones == first.clones || try == 50) break;
             close(release);
             reap("a short holder of places", hog, 0, 0);
@@ -4433,6 +4474,7 @@ static int role(const char *name) {
     if (strcmp(name, "placeshog") == 0) return places_hog_role();
     if (strcmp(name, "placeswait") == 0) return places_wait_role();
     if (strcmp(name, "placesother") == 0) return places_other_role();
+    if (strcmp(name, "placesfill") == 0) return places_fill_role();
 #endif
     if (strcmp(name, "nobody") == 0) {
         int ok = getuid() == 65534 && geteuid() == 65534 && getauxval(23) == 0;

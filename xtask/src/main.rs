@@ -3986,7 +3986,7 @@ commands:
                            the superuser's set-ID start beside it fails (must be caught)
   posix-procs places-bind-break  the probe on a RAM file service that takes a session the
                            loader binds with no clone behind it unchecked: the starts of
-                           one user fill the table (must be caught)
+                           one user pass its share (must be caught)
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -11655,33 +11655,40 @@ fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
         machine,
         &POSIX_PLACES_BREAK_PROGRAMS,
         "boot-posix-procs-places.img",
-        "posix-procs: the chain of user 1000 stops below its share gave 0 ",
+        &[
+            "posix-procs: the chain of user 1000 stops below its share gave 0 ",
+            "posix-procs: a set-ID start beside the holder gave 11 ",
+        ],
     )?;
     println!("posix-procs places-break: break-ramfs-places-share is caught");
     Ok(())
 }
 
 /// `cargo xtask posix-procs places-bind-break`: with `break-ramfs-places-bind` the starts with a
-/// forged Files channel pass the share of their user, and the superuser's set-ID start fails
-/// (#718).
+/// forged Files channel pass the share of their user (#718). Its one failed check is the count of
+/// those starts: the programs take the memory of the machine before the whole table.
 fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> {
     posix_procs_places_caught(
         machine,
         &POSIX_PLACES_BIND_BREAK_PROGRAMS,
         "boot-posix-procs-places-bind.img",
-        "posix-procs: the forged starts of user 1000 end at its share gave 0 ",
+        &[
+            // The holder reports, with a chain of its own.
+            "posix-procs: places: user 1000 holds 1",
+            "posix-procs: the forged starts of user 1000 end at its share gave 0 ",
+        ],
     )?;
     println!("posix-procs places-bind-break: break-ramfs-places-bind is caught");
     Ok(())
 }
 
-/// Boots the probe with `programs` and waits for the line of the failed check `check`, then for
-/// the line of the superuser's set-ID start that failed.
+/// Boots the probe with `programs` and waits for the lines of the failed checks `checks`, in
+/// their order.
 fn posix_procs_places_caught(
     machine: &qemu::Machine,
     programs: &'static [ImageProgram],
     name: &'static str,
-    check: &str,
+    checks: &[&str],
 ) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
@@ -11690,16 +11697,14 @@ fn posix_procs_places_caught(
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let failed = [check, "posix-procs: a set-ID start beside the holder gave "]
-        .into_iter()
-        .try_for_each(|start| {
-            run.expect_line(
-                "the check of the places beside the holder to fail",
-                |line| line.starts_with(start),
-                PROCS_TIMEOUT,
-            )
-            .map(|_| ())
-        });
+    let failed = checks.iter().try_for_each(|start| {
+        run.expect_line(
+            "the check of the places beside the holder to fail",
+            |line| line.starts_with(start),
+            PROCS_TIMEOUT,
+        )
+        .map(|_| ())
+    });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed
