@@ -162,8 +162,10 @@ The `vpn-public` init build and `boot-peers` responder read the user data format
 an optional `identity boot` and an optional `vpc <network>/<bits>`, with `#` comments
 and blank lines in any order. The reader keeps the whole data or refuses it with the
 number of the first wrong line and a text that holds no key and no address; a
-private key or a preshared key has its own message. Without a `vpc` line the peers
-cannot reach the network of the lease. The restart probe supplies public configuration in the boot image.
+private key or a preshared key has its own message. The peers cannot reach the
+network of the lease; a `vpc` line closes one more network beside it. A peer line
+with the address the server has in its subnet starts no tunnel: `wgd` prints one
+`vpn:` line and stays idle. The restart probe supplies public configuration in the boot image.
 Init retains four pages until reboot, closes the original writable handle
 and maps a read-only view into each new instance. The four-byte length
 travels in the service startup arguments, leaving all 16 KiB for data.
@@ -205,7 +207,7 @@ Attach and join the UDP group. Validate each ring entry and copy the frame
 to private storage. Reject fragments, IP options, bad lengths and invalid
 checksums. Accept only inner IPv4 TCP, UDP and ICMP echo requests with
 the peer's exact source.
-Deny link-local (including metadata), the configured VPC prefix, our own
+Deny link-local (including metadata), the two closed networks, our own
 addresses, loopback, multicast, broadcast and unspecified destinations
 before allocating a translation. The switch independently refuses IPv4
 link-local traffic to 169.254.0.0/16 from all external consumers. Its

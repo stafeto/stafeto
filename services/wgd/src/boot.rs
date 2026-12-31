@@ -3,7 +3,7 @@
 
 //! Public boot data. Build the private WGD1 representation only inside wgd.
 
-use super::{Ip, Key, MAX, Tunnel, Zeroizing};
+use super::{Ip, Key, MAX, Network, Tunnel, Zeroizing};
 
 const HEADER: usize = 43;
 const ROW: usize = 68;
@@ -19,26 +19,25 @@ pub fn public_text(key: &Key) -> impl core::fmt::Display {
     Public(vpn_userdata::key_text(key))
 }
 
-/// The private WGD1 file of the user data `data` (`vpn_userdata`). The network the peers cannot
-/// reach is the `vpc` line when there is one and the network of the lease (`own` with `prefix`)
-/// otherwise. `Err` holds the error of the user data, which the caller prints.
+/// The private WGD1 file of the user data `data` (`vpn_userdata`). Its network is that of the
+/// lease (`own` with `prefix`); the network of the `vpc` line, when there is one, comes back
+/// beside the length. The peers can reach neither. `Err` holds the error of the user data.
 fn parse(
     data: &[u8],
     own: Ip,
     prefix: u8,
     out: &mut [u8; SIZE],
-) -> Result<usize, vpn_userdata::Error> {
+) -> Result<(usize, Option<Network>), vpn_userdata::Error> {
     let read = vpn_userdata::parse(data)?;
-    let (base, bits) = match read.vpc {
-        Some(v) => (v.base, v.prefix),
-        None => {
-            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
-            ((u32::from_be_bytes(own) & mask).to_be_bytes(), prefix)
-        }
-    };
+    let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+    let base = (u32::from_be_bytes(own) & mask).to_be_bytes();
+    let line = read.vpc.map(|v| Network {
+        base: v.base,
+        prefix: v.prefix,
+    });
     out[..4].copy_from_slice(b"WGD1");
     out[36..40].copy_from_slice(&base);
-    out[40] = bits;
+    out[40] = prefix;
     out[41..43].copy_from_slice(&1420u16.to_be_bytes());
     let mut end = HEADER;
     for peer in read.peers() {
@@ -47,13 +46,62 @@ fn parse(
         row[32..36].copy_from_slice(&peer.address);
         end += ROW;
     }
-    Ok(end)
+    Ok((end, line))
+}
+
+/// Why the user data give no tunnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Data(vpn_userdata::Error),
+    /// A peer line names the address the server itself has in its subnet.
+    OwnAddress,
+}
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Data(error) => error.fmt(f),
+            Self::OwnAddress => f.write_str(
+                "no tunnel: a peer line has the address of this server: give that device another address, such as 10.8.0.2, and start the instance again",
+            ),
+        }
+    }
+}
+
+/// What stands before the build name in a program: xtask finds it in the image of a release
+/// (`image_has_build_name`), as it does in the programs that hold `uname`.
+const BUILD_MARK: &str = "stafeto-build=";
+/// The commit of a release build (xtask sets STAFETO_COMMIT), `dev` in other builds.
+const BUILD: &str = match option_env!("STAFETO_COMMIT") {
+    Some(commit) => commit,
+    None => "dev",
+};
+const MARKED: usize = BUILD_MARK.len() + BUILD.len();
+/// `BUILD_MARK`, then `BUILD`, then a zero.
+static MARKED_BUILD: [u8; MARKED + 1] = {
+    let mut out = [0; MARKED + 1];
+    let mut i = 0;
+    while i < MARKED {
+        out[i] = if i < BUILD_MARK.len() {
+            BUILD_MARK.as_bytes()[i]
+        } else {
+            BUILD.as_bytes()[i - BUILD_MARK.len()]
+        };
+        i += 1;
+    }
+    out
+};
+
+/// The build of this program, read through the marked bytes so that the mark stays in it.
+pub fn build_name() -> &'static str {
+    let marked = core::hint::black_box(&MARKED_BUILD);
+    core::str::from_utf8(&marked[BUILD_MARK.len()..MARKED]).unwrap_or("dev")
 }
 
 impl Tunnel {
     /// `private` and `seed` must come from separate seeded draws. `data` is the user data
     /// (`vpn_userdata`) and `prefix` the length of the prefix of the lease of `own`. `None` for
-    /// data that is wrong; `user_data_error` gives the reason in words.
+    /// data that is wrong; `refusal` gives the reason in words.
     pub fn from_boot(
         data: &[u8],
         private: &Zeroizing<Key>,
@@ -64,14 +112,23 @@ impl Tunnel {
         first: u16,
     ) -> Option<Self> {
         let mut file = Zeroizing::new([0; SIZE]);
-        let end = parse(data, own, prefix, &mut file).ok()?;
+        let (end, line) = parse(data, own, prefix, &mut file).ok()?;
         file[4..36].copy_from_slice(private.as_ref());
-        Self::new(&file[..end], seed, own, mac, first)
+        let mut tunnel = Self::new(&file[..end], seed, own, mac, first)?;
+        if let Some(network) = line {
+            tunnel.nat.close(network);
+        }
+        Some(tunnel)
     }
 
-    /// The error of the user data `data`, if there is one. Its text holds no key and no address.
-    pub fn user_data_error(data: &[u8]) -> Option<vpn_userdata::Error> {
-        vpn_userdata::parse(data).err()
+    /// Why the user data `data` give a server at `own` no tunnel, if they do. The text holds
+    /// no key and no address.
+    pub fn refusal(data: &[u8], own: Ip) -> Option<Refusal> {
+        match vpn_userdata::parse(data) {
+            Err(error) => Some(Refusal::Data(error)),
+            Ok(read) if read.peers().iter().any(|p| p.address == own) => Some(Refusal::OwnAddress),
+            Ok(_) => None,
+        }
     }
 
     pub fn public_key(&self) -> Key {
@@ -131,14 +188,58 @@ mod tests {
         assert!(boot(&[0xff; 64], 2).is_none());
     }
 
+    /// The tunnel of a server with a public lease, 203.0.113.15/24, so that no rule for a
+    /// private range closes the addresses the test asks about.
+    fn public_lease(data: &str) -> Option<Tunnel> {
+        Tunnel::from_boot(
+            data.as_bytes(),
+            &Zeroizing::new([2; 32]),
+            [7; 32],
+            [203, 0, 113, 15],
+            24,
+            [2; 6],
+            64512,
+        )
+    }
+
     #[test]
-    fn the_network_is_the_lease_or_the_vpc_line() {
-        // Without a vpc line the network of the lease (10.0.2.0/24) is the one the peers cannot reach.
-        let inside = format!("peer {} 10.0.2.9\n", public_text(&[7; 32]));
-        assert!(boot(inside.as_bytes(), 2).is_some());
-        let vpc = format!("vpc 192.0.2.0/24\n{}", peer(7, 1));
-        assert!(boot(vpc.as_bytes(), 2).is_none());
-        let wrong = format!("vpc 10.0.0.0/16\n{}", peer(7, 1));
-        assert!(boot(wrong.as_bytes(), 2).is_some());
+    fn the_lease_and_the_vpc_line_are_both_closed() {
+        let plain = public_lease(&peer(7, 1)).unwrap();
+        assert!(!plain.nat.allowed([203, 0, 113, 200]));
+        assert!(plain.nat.allowed([198, 51, 100, 9]));
+        // A vpc line without the server's own address, and one that holds only a part of the
+        // lease: the tunnel starts and the lease stays closed.
+        for line in ["vpc 198.51.100.0/24", "vpc 203.0.113.0/28"] {
+            let t = public_lease(&format!("{line}\n{}", peer(7, 1))).expect(line);
+            assert!(!t.nat.allowed([203, 0, 113, 200]), "{line}");
+            assert!(t.nat.allowed([8, 8, 8, 8]), "{line}");
+        }
+        let both = public_lease(&format!("vpc 198.51.100.0/24\n{}", peer(7, 1))).unwrap();
+        assert!(!both.nat.allowed([198, 51, 100, 9]));
+    }
+
+    #[test]
+    fn a_peer_with_the_address_of_the_server_is_refused_in_words() {
+        let data = format!("peer {} 203.0.113.15\n", public_text(&[7; 32]));
+        assert!(public_lease(&data).is_none());
+        let said = Tunnel::refusal(data.as_bytes(), [203, 0, 113, 15]).unwrap();
+        assert_eq!(said, Refusal::OwnAddress);
+        let said = format!("{said}");
+        assert!(said.contains("the address of this server"), "{said}");
+        assert!(
+            !said.contains("203.0.113.15") && !said.contains('\n'),
+            "{said}"
+        );
+        assert_eq!(
+            Tunnel::refusal(peer(7, 1).as_bytes(), [203, 0, 113, 15]),
+            None
+        );
+        // A peer's address inside a closed network is allowed: the tunnel translates it.
+        let inside = format!("peer {} 203.0.113.9\n", public_text(&[7; 32]));
+        assert!(public_lease(&inside).is_some());
+        assert!(matches!(
+            Tunnel::refusal(b"nonsense\n", [203, 0, 113, 15]),
+            Some(Refusal::Data(_))
+        ));
     }
 }

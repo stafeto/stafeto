@@ -80,6 +80,8 @@ fn run() -> Result<()> {
     // The user data may still be on its way from the metadata service: nothing is attached, no
     // key is drawn and nothing answers until the snapshot is ready.
     #[cfg(feature = "boot-peers")]
+    rt::println!("wgd: build {}", wgd::build_name());
+    #[cfg(feature = "boot-peers")]
     snapshot_ready(&channel, &wait);
     // The server key of the boot, from init's key page: the same bytes for every instance of
     // the boot (the TPM's, or the first instance's draw).
@@ -144,8 +146,13 @@ fn run() -> Result<()> {
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
         let file = proto_init::public_data(page).map_err(|_| "snapshot length")?;
-        if let Some(error) = Tunnel::user_data_error(file) {
-            rt::println!("vpn: {error}");
+        if let Some(refusal) = Tunnel::refusal(file, cfg.address) {
+            // No restart would change the answer: say it once and stay idle.
+            rt::println!("vpn: {refusal}");
+            loop {
+                let wake = rt::time::ticks_to_ns(rt::time::now()) + 1_000_000_000;
+                let _ = wait.receive_until(&channel, wake);
+            }
         }
         let tunnel = Tunnel::from_boot(
             file,
