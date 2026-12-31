@@ -3591,6 +3591,38 @@ fn a_change_step_at_the_backlog_threshold_frees_inode_work_and_leaves_the_parked
 }
 
 #[test]
+fn a_walk_that_a_link_led_below_proc_finishes_with_the_result_redirect() {
+    let mut env = Env::new();
+    let mut fds = session();
+    env.node(ROOT, b"proc", DIR, 0o555);
+    env.node(ROOT, b"f", REG, 0o644);
+    let symlink = |path| op(ChangeOp::Symlink, path);
+    let access = |path| with_args(ChangeOp::Access, path, 0, [0, 0, 0, 0]);
+    for (link, target) in [
+        (&b"/below"[..], &b"/proc/mounts"[..]),
+        (b"/dot", b"/proc/./mounts"),
+        (b"/up", b"/proc/../f"),
+        (b"/dot-up", b"/proc/./../f"),
+        (b"/top", b"/proc/"),
+    ] {
+        assert_eq!(env.go_result(&mut fds, symlink(link), Some(target)), 0);
+    }
+    // The nodes of /proc belong to the POSIX layer.
+    for path in [&b"/below"[..], b"/dot"] {
+        let done = env.go(&mut fds, access(path), None);
+        assert_eq!((done.result, done.bytes.len()), (proto_fs::REDIRECT, 0));
+    }
+    // A link that goes up from /proc, or ends at it, is walked in the tree.
+    for path in [&b"/up"[..], b"/dot-up", b"/top"] {
+        assert_eq!(env.go(&mut fds, access(path), None).result, 0);
+    }
+    // A node asked by name has no link before it: the tree has no such name.
+    let done = env.go(&mut fds, access(b"/proc/mounts"), None);
+    assert_eq!(done.result, proto_fs::NO_ENTRY);
+    env.assert_quiet();
+}
+
+#[test]
 fn a_walk_through_a_link_onto_the_mount_point_finishes_with_the_result_redirect() {
     let mut env = Env::new();
     let mut fds = session();

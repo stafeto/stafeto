@@ -937,6 +937,9 @@ pub fn inherit(code: u32, pid: u32, offset: u32) -> Option<u32> {
 /// flag on a file.
 pub fn open(path: &[u8], flags: i32) -> Result<i32, i32> {
     let node = parse(path).ok_or(ENOENT)?;
+    if path.ends_with(b"/") && !node.is_directory() {
+        stat(path)?;
+    }
     if flags & O_ACCMODE != 0 || flags & (O_CREAT | O_TRUNC) != 0 {
         return Err(EROFS);
     }
@@ -986,6 +989,41 @@ pub fn open(path: &[u8], flags: i32) -> Result<i32, i32> {
 /// a process's files this way. `None` for an absolute name, any other
 /// descriptor and a path too long.
 pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
+    let mut bytes = [0; PATH_TEXT];
+    let length = joined(dirfd, name, &mut bytes)?;
+    absolute(&bytes[..length]).filter(Absolute::is_under)
+}
+
+/// The path of `name` read against a directory of a process when it comes out of the nodes under
+/// `/proc` (`..` to `/proc`, `../..` and what lies beyond), as an absolute path for the services.
+/// Only the `..` that leave the directories of processes are applied (`Files::resolve`): the
+/// rest goes as it was written, so the file service follows a link before a later `..` and stops
+/// at a missing name. Whether the path comes out is told by its simplified form, as for every
+/// path of `/proc`. `None` for a path that stays under `/proc` (`relative`), for one past the
+/// 511 bytes of the services and for any other descriptor. The directory `/proc` itself is one of
+/// the file service, which takes its `..`.
+#[inline(never)]
+pub fn leaving(dirfd: i32, name: &[u8]) -> Option<posix_fs::Resolved> {
+    let fd = u32::try_from(dirfd).ok()?;
+    if cfg!(feature = "break-proc-leaving") || name.first().is_none_or(|&b| b == b'/') {
+        return None;
+    }
+    crate::shared::held(fd, |_, target| match target {
+        posix_fs::Target::Proc(_) => Ok(()),
+        _ => Err(EIO),
+    })
+    .ok()?;
+    let mut bytes = [0; PATH_TEXT];
+    let length = joined(dirfd, name, &mut bytes)?;
+    let text = &bytes[..length];
+    if absolute(text)?.is_under() {
+        return None;
+    }
+    crate::shared::with_files(|files| files.resolve(text).map_err(crate::error)).ok()
+}
+
+/// The absolute text of `name` against a descriptor of `/proc`, in `bytes`: its length.
+fn joined(dirfd: i32, name: &[u8], bytes: &mut [u8; PATH_TEXT]) -> Option<usize> {
     use posix_fs::Target;
     if name.is_empty() || name[0] == b'/' {
         return None;
@@ -997,8 +1035,7 @@ pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
         _ => Err(EIO),
     })
     .ok()?;
-    let mut bytes = [0; PATH_TEXT];
-    let mut text = Text::new(&mut bytes);
+    let mut text = Text::new(bytes);
     match proc_directory {
         Some(id) => match directory_of(id)? {
             Dir::Process(pid) => write!(text, "/proc/{pid}/").ok()?,
@@ -1020,14 +1057,63 @@ pub fn relative(dirfd: i32, name: &[u8]) -> Option<Absolute> {
     let (head, tail) = (text.len, name.len());
     text.bytes[head..head + tail].copy_from_slice(name);
     text.len += tail;
-    absolute(&text.bytes[..text.len]).filter(Absolute::is_under)
+    Some(text.len)
 }
 
 /// `stat` of `/proc/<pid>` (a directory of the process's effective user),
 /// of its files and of `/proc/uptime` (regular files of root and the user).
+/// ENOTDIR for a slash after a file.
 pub fn stat(path: &[u8]) -> Result<NodeInfo, i32> {
     let node = parse(path).ok_or(ENOENT)?;
-    stat_node(&node)
+    let info = stat_node(&node)?;
+    if path.ends_with(b"/") && info.kind != 1 {
+        return Err(ENOTDIR);
+    }
+    Ok(info)
+}
+
+/// access of a path under `/proc`: `bits` as `R_OK`, `W_OK` and `X_OK`, with the real
+/// identifiers unless `effective`. The file system is read only: EROFS for `W_OK`.
+pub fn access(path: &[u8], bits: i32, effective: bool) -> Result<(), i32> {
+    let info = stat(path)?;
+    if bits & 2 != 0 {
+        return Err(EROFS);
+    }
+    let (uid, gid) = if effective {
+        (crate::process::geteuid(), crate::process::getegid())
+    } else {
+        (crate::process::getuid(), crate::process::getgid())
+    };
+    let allowed = posix_change::mode_allows(
+        info.permissions,
+        info.kind == 1,
+        info.uid,
+        info.gid,
+        uid,
+        gid,
+        bits as u32,
+    );
+    if allowed {
+        Ok(())
+    } else {
+        Err(crate::constants::EACCES)
+    }
+}
+
+/// readlink of a path under `/proc`: no node of it is a link, so EINVAL for one that exists.
+pub fn readlink(path: &[u8]) -> Result<usize, i32> {
+    stat(path).and(Err(EINVAL))
+}
+
+/// The canonical path of a path under `/proc`: the node exists, and the simplified path without
+/// a slash at its end is canonical, since no node of `/proc` is a link.
+pub fn realpath(path: &[u8], out: &mut [u8]) -> Result<usize, i32> {
+    stat(path)?;
+    let path = path.strip_suffix(b"/").unwrap_or(path);
+    out.get_mut(..path.len())
+        .ok_or(crate::constants::ENAMETOOLONG)?
+        .copy_from_slice(path);
+    Ok(path.len())
 }
 
 /// The mark of the inodes of the nodes under `task`.
