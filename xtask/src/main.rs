@@ -9037,14 +9037,14 @@ struct ClonesBreak {
 }
 
 const CLONES_BREAKS: [ClonesBreak; 4] = [
-    // EAGAIN (11) before the 400 clones the probe asks for; the count is the places the other
-    // forks of the run left.
+    // EAGAIN (11) before the 400 clones the probe asks for; the count in the line is what the
+    // forks before it left of the 320 places.
     ClonesBreak {
         command: "clones-break-clock",
         image: "boot-posix-tty-clones-clock.img",
         programs: &POSIX_TTY_CLONES_CLOCK_PROGRAMS,
         failed: &[
-            "posix-tty: clones of clock: the clones of user 1000 gave 3",
+            "posix-tty: clones of clock: the clones of user 1000 gave ",
             "posix-tty: clones of clock: the refusal of user 1000 gave 11",
         ],
     },
