@@ -508,7 +508,10 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   at most, counted for the user that made them. Programs of the 0.11 series
   show no identity with CLONE: all of them together, of every user, hold 48
   clones of each of these services at most, and one user can use up those 48
-  and stop the `fork` of the others that run such programs.
+  and stop the `fork` of the others that run such programs. One user that
+  takes both shares leaves 48 places of each service to all the others, less
+  those that root and the others hold already, so on a machine with many
+  sessions a further user can still find none.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the
