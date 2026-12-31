@@ -3,7 +3,7 @@
 
 //! Public boot data. Build the private WGD1 representation only inside wgd.
 
-use super::{Ip, Key, MAX, Network, Tunnel, Zeroizing};
+use super::{Ip, Key, MAX, Network, Responder, Tunnel, Zeroizing};
 
 const HEADER: usize = 43;
 const ROW: usize = 68;
@@ -55,6 +55,8 @@ pub enum Refusal {
     Data(vpn_userdata::Error),
     /// A peer line names the address the server itself has in its subnet.
     OwnAddress,
+    /// A peer line holds the public key of the server itself.
+    OwnKey,
 }
 
 impl core::fmt::Display for Refusal {
@@ -63,6 +65,9 @@ impl core::fmt::Display for Refusal {
             Self::Data(error) => error.fmt(f),
             Self::OwnAddress => f.write_str(
                 "no tunnel: a peer line has the address of this server: give that device another address, such as 10.8.0.2, and start the instance again",
+            ),
+            Self::OwnKey => f.write_str(
+                "no tunnel: a peer line has the public key of this server: put the public key of the device there and start the instance again",
             ),
         }
     }
@@ -121,14 +126,21 @@ impl Tunnel {
         Some(tunnel)
     }
 
-    /// Why the user data `data` give a server at `own` no tunnel, if they do. The text holds
-    /// no key and no address.
-    pub fn refusal(data: &[u8], own: Ip) -> Option<Refusal> {
-        match vpn_userdata::parse(data) {
-            Err(error) => Some(Refusal::Data(error)),
-            Ok(read) if read.peers().iter().any(|p| p.address == own) => Some(Refusal::OwnAddress),
-            Ok(_) => None,
+    /// Why the user data `data` give a server at `own` with the private key `private` no
+    /// tunnel, if they do. The text holds no key and no address.
+    pub fn refusal(data: &[u8], own: Ip, private: &Zeroizing<Key>) -> Option<Refusal> {
+        let read = match vpn_userdata::parse(data) {
+            Ok(read) => read,
+            Err(error) => return Some(Refusal::Data(error)),
+        };
+        if read.peers().iter().any(|p| p.address == own) {
+            return Some(Refusal::OwnAddress);
         }
+        let public = Responder::new(**private).public();
+        read.peers()
+            .iter()
+            .any(|p| p.key == public)
+            .then_some(Refusal::OwnKey)
     }
 
     pub fn public_key(&self) -> Key {
@@ -220,9 +232,10 @@ mod tests {
 
     #[test]
     fn a_peer_with_the_address_of_the_server_is_refused_in_words() {
+        let secret = Zeroizing::new([2; 32]);
         let data = format!("peer {} 203.0.113.15\n", public_text(&[7; 32]));
         assert!(public_lease(&data).is_none());
-        let said = Tunnel::refusal(data.as_bytes(), [203, 0, 113, 15]).unwrap();
+        let said = Tunnel::refusal(data.as_bytes(), [203, 0, 113, 15], &secret).unwrap();
         assert_eq!(said, Refusal::OwnAddress);
         let said = format!("{said}");
         assert!(said.contains("the address of this server"), "{said}");
@@ -231,15 +244,32 @@ mod tests {
             "{said}"
         );
         assert_eq!(
-            Tunnel::refusal(peer(7, 1).as_bytes(), [203, 0, 113, 15]),
+            Tunnel::refusal(peer(7, 1).as_bytes(), [203, 0, 113, 15], &secret),
             None
         );
         // A peer's address inside a closed network is allowed: the tunnel translates it.
         let inside = format!("peer {} 203.0.113.9\n", public_text(&[7; 32]));
         assert!(public_lease(&inside).is_some());
         assert!(matches!(
-            Tunnel::refusal(b"nonsense\n", [203, 0, 113, 15]),
+            Tunnel::refusal(b"nonsense\n", [203, 0, 113, 15], &secret),
             Some(Refusal::Data(_))
         ));
+    }
+
+    #[test]
+    fn a_peer_with_the_key_of_the_server_is_refused_in_words() {
+        let secret = Zeroizing::new([2; 32]);
+        let server = public_lease(&peer(7, 1)).unwrap().public_key();
+        let data = format!("peer {} 192.0.2.1\n", public_text(&server));
+        assert!(public_lease(&data).is_none());
+        let said = Tunnel::refusal(data.as_bytes(), [203, 0, 113, 15], &secret).unwrap();
+        assert_eq!(said, Refusal::OwnKey);
+        let said = format!("{said}");
+        assert!(said.contains("the public key of this server"), "{said}");
+        assert!(!said.contains('\n'), "{said}");
+        assert!(
+            !said.contains(&format!("{}", public_text(&server))),
+            "{said}"
+        );
     }
 }
