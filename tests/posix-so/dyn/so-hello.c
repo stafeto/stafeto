@@ -107,6 +107,46 @@ static int visit(struct dl_phdr_info *info, size_t size, void *data) {
     return 0;
 }
 
+/* A thread whose dlsym fails reads its own message. */
+static void *fails_a_lookup(void *arg) {
+    if (dlsym(RTLD_DEFAULT, "so_no_such_symbol") != NULL) return (void *)1;
+    pthread_barrier_t *both = arg;
+    pthread_barrier_wait(both);
+    pthread_barrier_wait(both);
+    return dlerror() == NULL ? (void *)2 : NULL;
+}
+
+static int dlerror_per_thread(void) {
+    pthread_barrier_t both;
+    pthread_t thread;
+    void *result = (void *)3;
+    if (pthread_barrier_init(&both, NULL, 2) != 0) return 0;
+    if (pthread_create(&thread, NULL, fails_a_lookup, &both) != 0) return 0;
+    pthread_barrier_wait(&both);
+    /* The other thread's failure is not this one's. */
+    int clean = dlerror() == NULL;
+    pthread_barrier_wait(&both);
+    pthread_join(thread, &result);
+    return clean && result == NULL;
+}
+
+/* dladdr (POSIX.1-2024): the object and the nearest symbol of an address. */
+static int addresses(void) {
+    Dl_info info;
+    int local = 0;
+    if (dladdr((const char *)(void *)printf + 4, &info) == 0) return 0;
+    if (info.dli_sname == NULL || strcmp(info.dli_sname, "printf") != 0 ||
+        info.dli_saddr != (void *)printf || strcmp(info.dli_fname, "/lib/libc.so") != 0 ||
+        info.dli_fbase != (void *)getauxval(AT_BASE))
+        return 0;
+    if (dladdr((void *)so_exported, &info) == 0) return 0;
+    if (info.dli_sname == NULL || strcmp(info.dli_sname, "so_exported") != 0 ||
+        info.dli_saddr != (void *)so_exported || info.dli_fbase == (void *)getauxval(AT_BASE) ||
+        info.dli_fname == NULL || strstr(info.dli_fname, "so-hello") == NULL)
+        return 0;
+    return dladdr(&local, &info) == 0 && dlerror() != NULL;
+}
+
 /* dlopen(NULL), dlsym of the global scope, dl_iterate_phdr (spec 2, 3.12.5). */
 static int dl(void) {
     int bits = 0;
@@ -123,6 +163,11 @@ static int dl(void) {
     int stopped = dl_iterate_phdr(visit, &w);
     if (stopped != 0 || w.modules != 2 || w.bad != 0) bits |= 256;
     if (w.names[0][0] != 0 || strcmp(w.names[1], "/lib/libc.so") != 0) bits |= 512;
+    /* The object after the program is libc.so (dlsym(3), RTLD_NEXT). */
+    if (dlsym(RTLD_NEXT, "printf") != (void *)printf) bits |= 1024;
+    if (dlsym(RTLD_NEXT, "so_exported") != NULL || dlerror() == NULL) bits |= 2048;
+    if (!addresses()) bits |= 4096;
+    if (!dlerror_per_thread()) bits |= 8192;
     printf("so-hello: dl bits=%d modules=%d walk=%d\n", bits, w.modules, w.bad);
     fflush(stdout);
     return bits;
