@@ -116,6 +116,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-console-line-strict",
+        "table::aws::tests::a_refused_line_of_the_polled_console_is_left_out",
+        "the console fails",
+    ),
+    (
         "init/break-gate-window-blind",
         "table::pi5::tests::a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone",
         "a write went through the window",
@@ -764,6 +769,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "screen/break-screen-draw-per-line",
         "tests::slow_drawing_does_not_delay_intake",
         "intake waits for the picture",
+    ),
+    (
+        "screen/break-screen-keep-region",
+        "tests::a_scroll_region_of_a_line_ends_with_the_line",
+        "assertion `left == right` failed: row 1",
     ),
     // textscreen
     (
