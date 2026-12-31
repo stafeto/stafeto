@@ -62,8 +62,7 @@ posix-data-probe | blr | 2 | posix_sync::futex_wait | wait or wake hook
 posix-data-probe | blr | 1 | posix_sync::park | wait or wake hook
 posix-data-probe | blr | 2 | posix_sync::futex_wake | wait or wake hook
 posix-data-probe | br | 1 | posix_sync::leave | local dispatch or tail transfer
-posix-data-probe | blr | 4 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook, one site a destructor round
-posix-data-probe | blr | 1 | relibc::ld_so::fini | library finalizers (Linker::fini inlined)
+posix-data-probe | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
 posix-data-probe | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
 posix-data-probe | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
 posix-data-probe | blr | 1 | stafeto_call_on | thunk on a separate stack
@@ -148,8 +147,7 @@ libc.so | blr | 2 | posix_sync::futex_wait | wait or wake hook
 libc.so | blr | 1 | posix_sync::park | wait or wake hook
 libc.so | blr | 2 | posix_sync::futex_wake | wait or wake hook
 libc.so | br | 1 | posix_sync::leave | local dispatch or tail transfer
-libc.so | blr | 4 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook, one site a destructor round
-libc.so | blr | 1 | relibc::ld_so::fini | library finalizers (Linker::fini inlined)
+libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
 libc.so | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
 libc.so | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
 libc.so | blr | 1 | stafeto_call_on | thunk on a separate stack

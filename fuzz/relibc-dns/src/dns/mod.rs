@@ -1,4 +1,4 @@
-// Copied from stafeto/relibc at commit 6719da5b6ee6899917befa8578b07d00c62936d2 (tag pin-6719da5b), file src/header/netdb/dns/mod.rs.
+// Copied from stafeto/relibc at commit 72a984fb60947413a2294407e64154859cb7cc9c (tag pin-72a984fb), file src/header/netdb/dns/mod.rs.
 // The text below the marker is that file, byte for byte; check-pin.py compares it with the
 // source of the pin, and a pin that moves needs the copy refreshed (docs/fuzzing.md).
 // ---- relibc source below ----
@@ -131,14 +131,19 @@ impl Dns {
         let mut answers = Vec::new();
         for _answer_i in 0..answers_len {
             let answer = (|| -> Result<DnsAnswer, String> {
-                Ok(DnsAnswer {
+                let mut record = DnsAnswer {
                     name: pop_name!(),
                     a_type: pop_n16!(),
                     a_class: pop_n16!(),
                     ttl_a: pop_n16!(),
                     ttl_b: pop_n16!(),
                     data: pop_data!(),
-                })
+                    target: String::new(),
+                };
+                if record.a_type == 5 {
+                    record.target = read_name(data, i - record.data.len())?.0;
+                }
+                Ok(record)
             })();
             match answer {
                 Ok(record) => answers.push(record),
