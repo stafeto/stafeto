@@ -457,6 +457,14 @@ fn main(_: u64) -> u64 {
     ) else {
         return NOT_REGISTERED;
     };
+    let Ok(ended_step) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY | Rights::TRANSFER,
+        LABEL_COPY,
+        level,
+    ) else {
+        return NOT_REGISTERED;
+    };
     // The worker thread of the copies up: sessions of its own with the two file services, and the
     // notification it gives the loop when a copy has ended.
     let Ok(worker_files) = rt::fs::Files::connect(&s.parent) else {
@@ -669,6 +677,8 @@ fn main(_: u64) -> u64 {
         level,
         step,
         walk_step,
+        ended_step,
+        pumped: false,
         order_step,
         order_kicked: false,
         holding: false,
@@ -1009,6 +1019,12 @@ struct Layerd {
     step: Handle<Channel>,
     /// A notification of the service to itself: the next step of a long walk.
     walk_step: Handle<Channel>,
+    /// A notification of the service to itself: what follows the end of a write of COMPOSITION
+    /// (`copies_ended`), in a step of its own.
+    ended_step: Handle<Channel>,
+    /// This step has looked for the next work of the hasher (`hash_pump`), or left that to
+    /// `ended_step`: the `maintenance` after it does not look a second time.
+    pumped: bool,
     /// A notification of the service to itself: the start of the order that waits first. At most
     /// one is on its way (`order_kicked`), and a step starts or refuses one order.
     order_step: Handle<Channel>,
@@ -2170,7 +2186,15 @@ impl Layerd {
                 rt::println!("layerd: a copy that is not in work ended");
             }
         }
-        self.freeze_ended();
+        // The end of a write (its line and its result), and the levels of the threads with the look
+        // for the next work, are each a step of its own: together they came near the gate (#1817).
+        self.pumped = true;
+        if self.freeze_ended() {
+            let _ = sys::notify(&self.ended_step, 1);
+            return;
+        }
+        #[cfg(feature = "steps")]
+        rt::service::step_detail(1110);
         self.lend_sync();
         if self.core.state == State::Starting && self.core.build_waits() && !self.core.raising() {
             let _ = sys::notify(&self.step, 1);
@@ -2182,10 +2206,11 @@ impl Layerd {
 
     /// The worker has ended a write of COMPOSITION. A FREEZE switches the live layer, lets the lock
     /// go and starts the wait for the seal of the layer it froze; any other write (a seal, a flag,
-    /// the raise of the root) is the loop's own (`hashing`).
-    fn freeze_ended(&mut self) {
+    /// the raise of the root) is the loop's own (`hashing`). True when a write has ended: the caller
+    /// looks for the next work (`hash_pump`, `kick_squash`).
+    fn freeze_ended(&mut self) -> bool {
         let Some(ended) = worker::collect_freeze() else {
-            return;
+            return false;
         };
         // The data service walks its volume and did nothing: the write stays ordered for the changes
         // that depend on it (they answer WALKING), the thread is free, and the write is sent again 50 ms
@@ -2203,7 +2228,7 @@ impl Layerd {
             if self.has_jobs() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
-            return;
+            return false;
         }
         self.note_hold();
         // The hasher waits while a write is ordered or under way: it goes on now.
@@ -2239,9 +2264,7 @@ impl Layerd {
             if self.has_jobs() {
                 let _ = sys::notify(&self.walk_step, 1);
             }
-            self.hash_pump();
-            self.kick_squash();
-            return;
+            return true;
         }
         if self
             .layer_op
@@ -2249,7 +2272,7 @@ impl Layerd {
             .is_some_and(|o| o.phase == OpPhase::Commit)
         {
             self.layer_op_committed(ended);
-            return;
+            return true;
         }
         let result = self.core.freeze_done(&ended);
         drop(ended);
@@ -2297,7 +2320,7 @@ impl Layerd {
                 self.freeze_op = None;
             }
         }
-        self.hash_pump();
+        true
     }
 
     /// The `Frozen` record of a freeze that ended with the layers `frozen` and `live`.
@@ -3550,6 +3573,7 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
+        let pumped = core::mem::take(&mut self.pumped);
         // Each beat of a walk says the level of who waits for its end once more (`lent::Told`).
         if notice.source == abi::Source::Timer && self.walk_goes_on() {
             self.data_told.beat();
@@ -3667,7 +3691,9 @@ impl Layerd {
         }
         layerd::stamps::end(18, t_w4);
         let t_w5 = layerd::stamps::begin();
-        self.hash_pump();
+        if !pumped {
+            self.hash_pump();
+        }
         layerd::stamps::end(19, t_w5);
     }
 
