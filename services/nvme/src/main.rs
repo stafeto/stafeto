@@ -312,7 +312,6 @@ impl fmt::Display for Field<'_> {
 }
 
 /// Waits for `ns` with a heartbeat to init on the way (the probes of a slow disk).
-#[cfg(any(feature = "probe-slow-disk", feature = "probe-slow-fail"))]
 fn wait_beating(ns: u64, parent: &Handle<Channel>, sleeper: &Sleeper) {
     let began = now_ns();
     let mut beat = began;
@@ -455,13 +454,11 @@ fn main(_: u64) -> u64 {
         return NO_DEVICE;
     };
     // A controller that fails slowly: the row of the bound of init's search.
-    #[cfg(feature = "probe-slow-fail")]
-    {
+    if cfg!(feature = "probe-slow-fail") {
         wait_beating(16_000_000_000, &s.parent, &sleeper);
         rt::println!("nvme: the controller failed to come up: slowly");
         return NO_DEVICE;
     }
-    #[cfg_attr(feature = "probe-slow-fail", allow(unreachable_code))]
     if !bring_up(&mut controller, &s.parent, &sleeper) {
         return NO_DEVICE;
     }
