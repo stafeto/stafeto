@@ -1104,11 +1104,14 @@ unsafe fn interrupt_if(
     // a handle with RECEIVE, and the queue holds a closed one until its waits end. With no
     // handle in transit nothing can then be queued for cleanup, so the level of the caller
     // stays unread and the priority of the waiter serves.
-    // SAFETY: the caller holds the thread.
     let level = match waited {
-        Some(channel::Via::Channel(_)) if !unsafe { thread::in_transit(t) } => unsafe {
-            t.as_ref().priority()
-        },
+        Some(channel::Via::Channel(_))
+            // SAFETY: the caller holds the thread.
+            if !unsafe { thread::in_transit(t) } =>
+        {
+            // SAFETY: the caller holds the thread.
+            unsafe { t.as_ref().priority() }
+        }
         _ => cause.level(),
     };
     // SAFETY: queued send handles are still owned by the interrupted thread.
