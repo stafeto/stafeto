@@ -628,7 +628,7 @@ pub fn command() -> Result<(), String> {
     crate::net_build()?;
     crate::relibc()?;
     let kernel = crate::probe_kernel(programs())?;
-    let dir = crate::target_dir().join("debug-serial");
+    let dir = crate::row_lock::own("debug-serial")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = run_key()?;
@@ -636,7 +636,7 @@ pub fn command() -> Result<(), String> {
     let port = crate::net_curl::free_tcp_port()?;
     let client = Client {
         port,
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
     };
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::net_on(

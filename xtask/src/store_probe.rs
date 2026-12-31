@@ -1514,7 +1514,7 @@ fn nvme_without_msi(
     wanted: &[String],
 ) -> Result<(), String> {
     let kernel = build(Variant::ItsDrop)?;
-    let esp = target_dir().join("efi-disk-nvme-persist-nomsi.raw");
+    let esp = crate::row_lock::own("efi-disk-nvme-persist-nomsi.raw")?;
     let artifacts = Artifacts {
         boot_image: image.boot_image.clone(),
         ..kernel.clone()
@@ -1621,7 +1621,7 @@ fn nvme_key_busy(planted: bool) -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join(format!("efi-disk-nvme-persist-key{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-nvme-persist-key{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1778,7 +1778,7 @@ fn nvme_persist_key(case: KeyCase, breaks: bool) -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join(format!("efi-disk-nvme-persist-key{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-nvme-persist-key{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -2316,7 +2316,7 @@ fn nvme_blk_probe() -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join("efi-disk-nvme-persist-blk-probe.raw");
+    let esp = crate::row_lock::own("efi-disk-nvme-persist-blk-probe.raw")?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -2399,7 +2399,7 @@ fn nvme_shutdown() -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join("efi-disk-nvme-shutdown.raw");
+    let esp = crate::row_lock::own("efi-disk-nvme-shutdown.raw")?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -2596,7 +2596,7 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join(format!("efi-disk-nvme-stop-handlers{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-nvme-stop-handlers{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()

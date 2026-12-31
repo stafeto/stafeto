@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The lock of a row on a disk or a folder of a fixed name under the target directory
+//! (stafeto#1812).
+//!
+//! A row writes its disk, the variables of its firmware beside it, or its folder, and boots
+//! from them. `own` gives the path together with an advisory lock of that name, so a second run
+//! of the tree that wants the name while the first has it ends at once with a line that says
+//! who has it. The threads of one run share the lock; the kernel gives it up when the process
+//! dies.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+/// The locks of one directory and this process's share in them.
+struct Rows {
+    dir: PathBuf,
+    /// What this process writes into a lock file it holds.
+    owner: String,
+    /// For each name held: the guards of it and the open lock file.
+    held: Mutex<HashMap<String, (usize, File)>>,
+}
+
+/// A path under the directory, with its lock held until the value is dropped.
+#[must_use]
+pub struct Owned {
+    rows: Arc<Rows>,
+    name: String,
+    path: PathBuf,
+}
+
+impl Rows {
+    fn new(dir: PathBuf, owner: String) -> Arc<Rows> {
+        Arc::new(Rows {
+            dir,
+            owner,
+            held: Mutex::default(),
+        })
+    }
+
+    fn own(self: &Arc<Rows>, name: &str) -> Result<Owned, String> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        match held.get_mut(name) {
+            Some((guards, _)) => *guards += 1,
+            None => {
+                held.insert(name.to_owned(), (1, self.take(name)?));
+            }
+        }
+        Ok(Owned {
+            rows: Arc::clone(self),
+            name: name.to_owned(),
+            path: self.dir.join(name),
+        })
+    }
+
+    fn take(&self, name: &str) -> Result<File, String> {
+        let locks = self.dir.join("row-locks");
+        let path = locks.join(format!("{}.lock", name.replace('/', "+")));
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
+        std::fs::create_dir_all(&locks).map_err(err)?;
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(err)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let mut by = String::new();
+                let _ = file.read_to_string(&mut by);
+                return Err(format!(
+                    "another run of this tree is using {}, held by {}: let it end, or run this \
+                     in another tree",
+                    self.dir.join(name).display(),
+                    by.trim()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(err(e)),
+        }
+        file.set_len(0).map_err(err)?;
+        file.write_all(self.owner.as_bytes()).map_err(err)?;
+        Ok(file)
+    }
+}
+
+impl Deref for Owned {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Owned {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<OsStr> for Owned {
+    fn as_ref(&self) -> &OsStr {
+        self.path.as_os_str()
+    }
+}
+
+/// Another guard of the same name.
+impl Clone for Owned {
+    fn clone(&self) -> Owned {
+        let mut held = self
+            .rows
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((guards, _)) = held.get_mut(&self.name) {
+            *guards += 1;
+        }
+        Owned {
+            rows: Arc::clone(&self.rows),
+            name: self.name.clone(),
+            path: self.path.clone(),
+        }
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let mut held = self
+            .rows
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((guards, _)) = held.get_mut(&self.name) {
+            *guards -= 1;
+            if *guards == 0 {
+                // Closing the file gives the lock up.
+                held.remove(&self.name);
+            }
+        }
+    }
+}
+
+/// `name` under the target directory, locked for this run.
+pub fn own(name: &str) -> Result<Owned, String> {
+    static ROWS: LazyLock<Arc<Rows>> = LazyLock::new(|| {
+        let words = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+        Rows::new(
+            crate::target_dir(),
+            format!("`xtask {words}` (process and count {})", crate::unique_id()),
+        )
+    });
+    ROWS.own(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two `Rows` on one directory stand for two runs: each opens the lock file itself.
+    #[test]
+    fn a_second_run_is_refused_a_name_in_use() {
+        let dir = crate::target_dir().join(format!("row-lock-test-{}", crate::unique_id()));
+        let first = Rows::new(dir.clone(), "the first run".to_owned());
+        let second = Rows::new(dir.clone(), "the second run".to_owned());
+        let one = first.own("efi-disk-x.raw").unwrap();
+        let two = first.own("efi-disk-x.raw").unwrap();
+        assert_eq!(&*one, dir.join("efi-disk-x.raw"));
+        let refused = second.own("efi-disk-x.raw").err().unwrap();
+        assert!(
+            refused.contains("efi-disk-x.raw") && refused.contains("the first run"),
+            "{refused}"
+        );
+        drop(second.own("efi-disk-y.raw").unwrap());
+        drop(one);
+        assert!(second.own("efi-disk-x.raw").is_err());
+        drop(two);
+        drop(second.own("efi-disk-x.raw").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every disk of the loader that a row writes under the target directory comes from `own`.
+    #[test]
+    fn every_disk_of_a_row_is_locked() {
+        let mut folders = vec![crate::root().join("xtask/src")];
+        let mut bare = Vec::new();
+        while let Some(path) = folders.pop() {
+            if path.is_dir() {
+                folders.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("row_lock.rs") {
+                continue;
+            }
+            let text: String = std::fs::read_to_string(&path)
+                .unwrap()
+                .split_whitespace()
+                .collect();
+            for start in ["target_dir().join(", "target_dir().join(format!("] {
+                for name in [
+                    "\"efi-disk",
+                    "\"vpn-writes",
+                    "\"net-try",
+                    "\"layer-",
+                    "\"sched-load-{",
+                ] {
+                    if text.contains(&format!("{start}{name}")) {
+                        bare.push(format!("{}: {start}{name}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(bare.is_empty(), "take these from row_lock::own: {bare:?}");
+    }
+}

@@ -1513,7 +1513,7 @@ fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join(format!("efi-disk-data-probe-{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-data-probe-{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()

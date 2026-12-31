@@ -243,7 +243,7 @@ fn read_trace(trace: &Path) -> Result<Trace, String> {
     Ok(Trace::of(&text))
 }
 
-fn disk(broken: bool) -> Result<PathBuf, String> {
+fn disk(broken: bool) -> Result<crate::row_lock::Owned, String> {
     // The boot image is the same with the break: only the loader differs.
     let name: &'static str = "boot-vpn-writes.img";
     let features: &[&str] = if broken {
@@ -251,11 +251,11 @@ fn disk(broken: bool) -> Result<PathBuf, String> {
     } else {
         &["vpn-identity"]
     };
-    let out = target_dir().join(if broken {
+    let out = crate::row_lock::own(if broken {
         "vpn-writes-break-disk.raw"
     } else {
         "vpn-writes-disk.raw"
-    });
+    })?;
     crate::aws::vpn_image::build_disk(name, &PROGRAMS, features, &out)?;
     Ok(out)
 }
@@ -406,7 +406,7 @@ fn unhex_key(public: &str) -> Result<String, String> {
 /// One boot of `disk` (a private copy: the guest may write to it), with the counts the host made
 /// and the hashes of the file before and after.
 fn boot(disk: &Path, tpm: &Path, name: &str) -> Result<(Counts, String, String), String> {
-    let work = target_dir().join(format!("vpn-writes-{name}"));
+    let work = crate::row_lock::own(&format!("vpn-writes-{name}"))?;
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let copy = work.join("disk.raw");
@@ -511,7 +511,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let disk = disk(broken)?;
     let name = if broken { "break" } else { "plain" };
     // A state of its own: ci runs the probe and its break at the same time.
-    let tpm = target_dir().join(format!("vpn-writes-tpm-{name}"));
+    let tpm = crate::row_lock::own(&format!("vpn-writes-tpm-{name}"))?;
     new_state(&tpm, None)?;
     let (counts, before, after) = boot(&disk, &tpm, name)?;
     println!("vpn-writes: the requests of the root disk: {counts:?}");

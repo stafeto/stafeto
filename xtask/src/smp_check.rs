@@ -429,7 +429,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
     let a = artifacts(has("--measure"), soak)?;
     let m = &qemu::VIRT_V3;
     let cmd = if has("--efi") {
-        let disk = crate::target_dir().join("efi-disk-smp-check.raw");
+        let disk = crate::row_lock::own("efi-disk-smp-check.raw")?;
         efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
         let mut c = efi::command(m, &efi::firmware()?, &disk, true, "smp-check")?;
         c.args(["-smp", &cpus.to_string()]);

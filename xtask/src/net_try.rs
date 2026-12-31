@@ -944,7 +944,7 @@ fn one_cpu_boot(
 ) -> Result<(), String> {
     println!("net-try: host client {}", host_ssh()?);
     let tag = fault.map_or("sound", |_| "broken");
-    let dir = crate::target_dir().join(format!("net-try-{row}-{tag}"));
+    let dir = crate::row_lock::own(&format!("net-try-{row}-{tag}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -964,7 +964,7 @@ fn one_cpu_boot(
     }
     let kernel = probe_kernel(&programs)?;
     let image = image_with_programs(&programs)?;
-    let esp = crate::target_dir().join(format!("efi-disk-net-try-{row}-{tag}.raw"));
+    let esp = crate::row_lock::own(&format!("efi-disk-net-try-{row}-{tag}.raw"))?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1167,7 +1167,7 @@ fn cores_probe(n: u32) -> Result<(), String> {
     unsafe { std::env::set_var("STAFETO_ALL_CPUS", "1") };
     CORES.store(n, std::sync::atomic::Ordering::SeqCst);
     println!("net-try: host client {}", host_ssh()?);
-    let dir = crate::target_dir().join("net-try-cores");
+    let dir = crate::row_lock::own("net-try-cores")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1180,7 +1180,7 @@ fn cores_probe(n: u32) -> Result<(), String> {
     crate::net_build()?;
     let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
     let image = build_image(true)?;
-    let esp = crate::target_dir().join("efi-disk-net-try-cores.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-cores.raw")?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -1278,7 +1278,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     println!("net-try: host client {}", host_ssh()?);
     // The key of the run goes first: the script of the image that writes it is made once, from
     // the key as it is when the lists of the image are first read.
-    let dir = crate::target_dir().join("net-try");
+    let dir = crate::row_lock::own("net-try")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1335,7 +1335,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     let (ssh_port, http, https, fast) = (port_of(22), port_of(80), port_of(443), port_of(8080));
     let client = Client {
         port: ssh_port,
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
     };
 
     let mut cmd = qemu::on_cpus(2, || qemu::command(machine, &kernel.image, Some(&image)));
@@ -1627,7 +1627,7 @@ fn persist_cases(kernel: &Artifacts, dir: &Path, good: &Path) -> Result<(), Stri
 /// `cargo xtask net-try layered-pkg`: the package cases alone (`layered_pkg_cases`) on the layered
 /// image, in a run of their own.
 fn layered_pkg_probe() -> Result<(), String> {
-    let dir = crate::target_dir().join("net-try-layered");
+    let dir = crate::row_lock::own("net-try-layered")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -1679,7 +1679,7 @@ fn layered_pkg_cases(
     )?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-layered.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -1973,7 +1973,7 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 /// What every boot of `persist` shares.
 struct Rig<'a> {
     firmware: efi::Firmware,
-    esp: PathBuf,
+    esp: crate::row_lock::Owned,
     elf: &'a Path,
     good: &'a Path,
     dir: &'a Path,
@@ -2124,7 +2124,7 @@ fn persist(
 ) -> Result<Option<(PathBuf, String)>, String> {
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -2458,7 +2458,7 @@ fn layered_persist(
 ) -> Result<(), String> {
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-layered.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-layered.raw")?;
     let artifacts = Artifacts {
         boot_image: image.to_path_buf(),
         ..kernel.clone()
@@ -2595,7 +2595,7 @@ fn home_waited(lines: &[String]) -> Result<(), String> {
 ///    case 1 must catch. The boot script makes the home then, and the login must work all the same.
 fn home_walk() -> Result<(), String> {
     use crate::data_image::LayerEntry;
-    let dir = crate::target_dir().join("net-try-walk");
+    let dir = crate::row_lock::own("net-try-walk")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -2604,7 +2604,7 @@ fn home_walk() -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     let loader = efi::build_loader(&[])?;
-    let esp = crate::target_dir().join("efi-disk-net-try-walk.raw");
+    let esp = crate::row_lock::own("efi-disk-net-try-walk.raw")?;
     let volume = dir.join("walk-volume.raw");
     let closed = [
         LayerEntry::dir("/home", 0o700, 0, 0),

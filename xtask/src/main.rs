@@ -230,6 +230,7 @@ mod repo;
 mod resign;
 mod ring;
 mod rootfs;
+mod row_lock;
 mod rta;
 mod rtbench;
 mod rtbench2;

@@ -117,7 +117,7 @@ fn said(lines: &[String], text: &str) -> usize {
 fn efi_start(disk: &Path, kept: &Path, fresh: bool) -> Result<(qemu::Run, u16), String> {
     let fw = efi::firmware()?;
     let cmd = efi::command(&efi::EFI_2G, &fw, disk, true, "safe-mode")?;
-    let vars = crate::target_dir().join("efi-vars-safe-mode.fd");
+    let vars = efi::vars_of(disk, "safe-mode");
     if !fresh {
         std::fs::copy(kept, &vars).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
@@ -132,8 +132,8 @@ fn efi_start(disk: &Path, kept: &Path, fresh: bool) -> Result<(qemu::Run, u16), 
     Ok((run, port))
 }
 
-fn keep_vars(kept: &Path) -> Result<(), String> {
-    let vars = crate::target_dir().join("efi-vars-safe-mode.fd");
+fn keep_vars(disk: &Path, kept: &Path) -> Result<(), String> {
+    let vars = efi::vars_of(disk, "safe-mode");
     std::fs::copy(vars, kept)
         .map(drop)
         .map_err(|e| format!("{}: {e}", kept.display()))
@@ -180,7 +180,7 @@ fn session(rig: &Rig, port: u16, name: &str) -> Result<String, String> {
 fn chain(rig: &Rig) -> Result<(), String> {
     let artifacts = rig.build(&programs(SHORT, &[]), "boot-safe-mode-efi.img")?;
     let loader = efi::build_loader(&["short-ladder"])?;
-    let disk = crate::target_dir().join("efi-disk-safe-mode.raw");
+    let disk = crate::row_lock::own("efi-disk-safe-mode.raw")?;
     efi::make_disk(&loader, &artifacts, &disk)?;
     let kept = rig.dir.join("vars.fd");
 
@@ -263,7 +263,7 @@ fn climb(disk: &Path, kept: &Path, counts: std::ops::RangeInclusive<u32>) -> Res
         let checked = wait_for(&mut run, &line, 1, BOOT_WITHIN);
         run.stop();
         checked?;
-        keep_vars(kept)?;
+        keep_vars(disk, kept)?;
     }
     Ok(())
 }

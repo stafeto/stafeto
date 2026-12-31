@@ -465,7 +465,7 @@ const NET_PREFIX: &str = "net-";
 /// `layer-cli` and `layer-cli breaks` run beside `net-try` and the others in the lanes of the group.
 /// What they write under `target/` is theirs alone: the images `boot-layer-cli.img` and
 /// `boot-layer-cli-break.img` with their directories under `images/`, `layer-cli-<pid>-<0|1>/` (the
-/// disk of the loader and the data volume), `efi-vars-layer-cli-*` and the stripped `runas` of
+/// disk of the loader with the firmware's variables, and the data volume) and the stripped `runas` of
 /// `pkg-probe/` under a name of the call. What they share is made once and read alone: relibc,
 /// the packages of `target/pkg`, the probe CA (made under a lock), the development keys of
 /// `target/keys` (made so that a key another job has just made is reused, `keys::load_or_generate`),

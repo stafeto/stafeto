@@ -714,10 +714,10 @@ fn run_probe(machine: &'static qemu::Machine, loader_break: bool) -> Result<Vec<
             machine.name, machine.memory
         ));
     }
-    let dir = crate::target_dir().join(format!(
+    let dir = crate::row_lock::own(&format!(
         "net-try-restart-{}",
         if loader_break { "loader" } else { "plain" }
-    ));
+    ))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -744,7 +744,7 @@ fn run_probe(machine: &'static qemu::Machine, loader_break: bool) -> Result<Vec<
         (host_ports[0], host_ports[1], host_ports[2], host_ports[3]);
     let client = Client {
         port: ssh_port,
-        dir: dir.clone(),
+        dir: dir.to_path_buf(),
     };
     let mut cmd = qemu::on_cpus(2, || qemu::command(machine, &kernel.image, Some(&image)));
     cmd.args(qemu::HEADLESS);
