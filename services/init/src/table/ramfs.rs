@@ -1529,7 +1529,9 @@ pub const LAYER_POSIX_TABLE: &[Record] = &[
         args: b"layer-posix\0",
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         root: true,
-        quota: PROCS_QUOTA,
+        // The fourteen threads of `copy race` were one page short of 832 once the static probe
+        // linked what its checks of statvfs and /proc/mounts call (#1678): 15 pages to spare.
+        quota: PROCS_QUOTA + 16 * PAGE,
         waits: &[super::Wait {
             service: "layerd",
             deadline_ms: super::base::LAYERD_READY_MS,
