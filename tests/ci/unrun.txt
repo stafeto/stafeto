@@ -243,7 +243,6 @@ feature xtask/break-rta-no-merge
 feature efi-loader/break-clean
 
 [unrun] no job runs it, and it waits for 1.0.0 (issue 1341)
-command busybox-tests
 command detail-breaks
 command disk-delay
 command disk-delay ARGS
