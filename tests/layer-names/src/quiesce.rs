@@ -40,7 +40,7 @@ const FINDS: u32 = 400;
 const WARM_OPS: u32 = 12;
 const MORE_OPS: u32 = 4;
 /// The FREEZEs sent beside the writers.
-const FREEZES: u32 = 3;
+const FREEZES: u32 = 10;
 /// The number of a layer that is none.
 const NO_LAYER: u32 = 98;
 
@@ -400,13 +400,20 @@ fn drive(target: u32, started: usize) -> Result<(), &'static str> {
 
 /// One FREEZE beside the writers: READY within the bound, and they go on after it.
 fn freeze_beside_the_writers(order: &Handle<Channel>) -> Result<(), &'static str> {
-    // It is to meet the writers at work: each of them has made a step since the READY before, so none
-    // sleeps out an answer STARTING of the rebuild.
-    let ready: [u32; WRITERS] = core::array::from_fn(|i| ROUNDS[i].load(Relaxed));
+    // It is to meet the writers at work: each session has made a step since the READY before, so
+    // they do not all sleep out an answer STARTING of the rebuild. The service keeps a place for
+    // the session that waits longest and knows nothing of its threads, so one of two writers of a
+    // session may wait on while the other goes through.
+    let steps = |session: usize| -> u32 {
+        (session..WRITERS)
+            .step_by(SESSION_COUNT)
+            .fold(0, |sum, i| sum.wrapping_add(ROUNDS[i].load(Relaxed)))
+    };
+    let ready: [u32; SESSION_COUNT] = core::array::from_fn(steps);
     if !wait_for(READY_WITHIN_NS, || {
-        (0..WRITERS).all(|i| ROUNDS[i].load(Relaxed) > ready[i])
+        (0..SESSION_COUNT).all(|i| steps(i) != ready[i])
     }) {
-        return Err("a writer made no progress before the freeze");
+        return Err("a session made no progress before the freeze");
     }
     let began = now_ns();
     let key = send_freeze(order)?;
