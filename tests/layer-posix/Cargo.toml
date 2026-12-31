@@ -17,6 +17,8 @@ break-layer-clone = ["posix-crt/break-layer-clone"]
 break-layer-fd-guard = ["posix-crt/break-layer-fd-guard"]
 # Deliberate breakage: statvfs of a name of the root gives the figures of the file service.
 break-layer-statvfs = ["posix-crt/break-layer-statvfs"]
+# Deliberate breakage: a link into /proc goes to the file service.
+break-layer-proc-link = ["posix-crt/break-layer-proc-link"]
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes is sent again
 # after the service went.
 break-resend-all = ["posix-crt/break-resend-all"]
@@ -92,6 +94,8 @@ phase-copyreread = []
 # live layer and the names over the frozen one, and the second boot on the same disk.
 phase-freeze = []
 phase-freezereread = []
+# The third boot of the same probe: a freeze beside the service's own check.
+phase-sealfirst = []
 phase-rollback = []
 phase-rollbackreread = []
 # The phases of the probes of part B of the copy up: names that change during a copy, a volume too

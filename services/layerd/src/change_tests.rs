@@ -3092,6 +3092,82 @@ fn chmod_chown_utimensat_and_truncate_of_a_lower_file_copy_it_and_then_apply() {
     }
 }
 
+/// The longest gap of a TRUNCATE by path: a quarter of a cell of the data service.
+const SLICE: u64 = 16_384;
+
+#[test]
+fn a_truncate_by_path_grows_by_one_slice_at_the_most() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    change(&mut core, 0, ChangeOp::Truncate, 3, "/etc/own.conf", "").unwrap();
+    let path = "/.layers/00/etc/own.conf";
+    change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        3 + SLICE,
+        "/etc/own.conf",
+        "",
+    )
+    .unwrap();
+    assert_eq!(node(&core, path).unwrap().data.len() as u64, 3 + SLICE);
+    for far in [3 + 2 * SLICE + 1, 1 << 40, u64::MAX] {
+        assert_eq!(
+            change(&mut core, 0, ChangeOp::Truncate, far, "/etc/own.conf", "").err(),
+            Some(st(f::FILE_TOO_LARGE)),
+            "{far}"
+        );
+    }
+    assert_eq!(node(&core, path).unwrap().data.len() as u64, 3 + SLICE);
+    // No description stays behind, and a shorter size is taken as before.
+    assert!(core.volume.writing.is_empty());
+    change(&mut core, 0, ChangeOp::Truncate, 0, "/etc/own.conf", "").unwrap();
+    assert!(node(&core, path).unwrap().data.is_empty());
+    // A lower file meets the same bound before a byte of it is copied.
+    let size = 7;
+    let far = size + SLICE + 1;
+    assert_eq!(
+        change(
+            &mut core,
+            0,
+            ChangeOp::Truncate,
+            far,
+            "/usr/share/doc/readme",
+            ""
+        )
+        .err(),
+        Some(st(f::FILE_TOO_LARGE))
+    );
+    assert_eq!((core.copies.in_work(), core.copies.reserved), (0, 0));
+    assert!(node(&core, "/.layers/00/usr/share/doc/readme").is_none());
+    // A gap of one slice past its size is taken: the file is copied and then grows.
+    let to = size + SLICE;
+    let reply = change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        to,
+        "/usr/share/doc/readme",
+        "",
+    )
+    .unwrap();
+    let ticket = copying(&reply);
+    settle(&mut core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        to,
+        "/usr/share/doc/readme",
+        "",
+    )
+    .unwrap();
+    let copy = node(&core, "/.layers/00/usr/share/doc/readme").unwrap();
+    assert_eq!(copy.data.len() as u64, to);
+}
+
 #[test]
 fn the_rights_of_the_lower_attributes_are_checked_before_a_byte_is_copied() {
     let mut world = World::new();
@@ -5424,6 +5500,174 @@ mod hashing_tests {
         );
     }
 
+    /// A FREEZE comes while the service's own check is at the hasher: the check gives way to the
+    /// seal, which the client waits for (#846). A check that is only queued stays behind the seal by
+    /// its kind, and the check of a session keeps its turn.
+    #[test]
+    fn the_services_own_check_gives_way_to_a_seal_queued_behind_it() {
+        for owner in [None, Some(7)] {
+            let mut world = World::new();
+            let mut core = stack_core(&mut world);
+            settle_hash(&mut core);
+            events(&mut core);
+            core.check_begin(&proto_layer::Selector::All, owner)
+                .unwrap();
+            let check = core.check_wanted().unwrap();
+            // No seal waits.
+            core.job_started(check.place);
+            assert_eq!(core.check_yield_to_seal(), None);
+            freeze_with(&mut core, b"new").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if owner.is_some() {
+                assert_eq!(core.check_yield_to_seal(), None);
+                assert!(!core.hash.jobs.get(check.place).unwrap().cancelled);
+                continue;
+            }
+            assert_eq!(core.check_yield_to_seal(), Some(check.layer));
+            assert!(core.hash.jobs.get(check.place).unwrap().cancelled);
+            assert_eq!(core.check_resume, Some(check.layer));
+            cancelled(&mut core, &check);
+            assert_eq!(core.hash.jobs.next_waiting(), Some(seal.place));
+            // The next check of the service is not queued while the seal is in the table.
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            assert!(core.check_wanted().is_none());
+            assert_eq!(core.check_yield_to_seal(), None);
+        }
+    }
+
+    /// A check job that was ordered before the seal came is taken back and queued after it.
+    #[test]
+    fn an_ordered_check_the_hasher_has_not_taken_is_taken_back_for_a_seal() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let check = core.check_wanted().unwrap();
+        assert_eq!(core.check_ordered_behind_seal(), None);
+        freeze_with(&mut core, b"new").unwrap();
+        let seal = core.seal_wanted().unwrap();
+        assert_eq!(core.check_ordered_behind_seal(), Some(check.place));
+        core.check_unqueued(check.place);
+        assert!(!core.hash.jobs.holds_kind(Kind::Check));
+        assert!(core.check_wanted().is_none());
+        core.job_started(seal.place);
+        let e = run_job(&mut core, &seal);
+        core.job_ended(&e);
+        let again = core.check_wanted().unwrap();
+        assert_eq!(again.layer, check.layer);
+    }
+
+    /// FREEZEs that come closer together than the check of a layer takes: the check gives way three
+    /// times at a layer and then ends it.
+    #[test]
+    fn the_check_ends_its_layer_after_it_gave_way_three_times() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        let mut yields = 0;
+        for _ in 0..6 {
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            let check = core.check_wanted().unwrap();
+            assert_eq!(check.layer, 0);
+            core.job_started(check.place);
+            freeze_with(&mut core, b"again").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if core.check_yield_to_seal().is_none() {
+                // The check keeps its turn and ends its layer; the seal goes right behind it.
+                let e = run_job(&mut core, &check);
+                core.job_ended(&e);
+                break;
+            }
+            yields += 1;
+            cancelled(&mut core, &check);
+            core.job_started(seal.place);
+            let e = run_job(&mut core, &seal);
+            core.job_ended(&e);
+            settle_until(&mut core, |c| c.hash.check.is_none() && !c.sealing());
+        }
+        assert_eq!(yields, 3);
+        assert!(
+            events(&mut core)
+                .iter()
+                .any(|e| matches!(e, Event::Clean(0, _))),
+            "the layer was not checked"
+        );
+    }
+
+    /// FREEZEs that wait in the queue, one after the other: none stops the check of the service, so
+    /// the check ends its layer, through the yields to their seals and their count.
+    #[test]
+    fn queued_freezes_in_a_row_leave_the_check_to_end() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        let freeze = crate::queue::Order::freeze(b"queued");
+        let mut ended = false;
+        for _ in 0..8 {
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            let check = core.check_wanted().unwrap();
+            assert_eq!(check.layer, 0);
+            core.job_started(check.place);
+            // The step of the orders looks at the FREEZE that waits.
+            if core.check_yield_to_order(&freeze).is_some() {
+                cancelled(&mut core, &check);
+                continue;
+            }
+            assert!(!crate::queue::check_held(
+                Some(&freeze),
+                false,
+                core.check_in_work()
+            ));
+            // It starts, and its seal stands behind the check.
+            freeze_with(&mut core, b"queued").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if core.check_yield_to_seal().is_none() {
+                let e = run_job(&mut core, &check);
+                core.job_ended(&e);
+                ended = true;
+                break;
+            }
+            cancelled(&mut core, &check);
+            core.job_started(seal.place);
+            let e = run_job(&mut core, &seal);
+            core.job_ended(&e);
+            settle_until(&mut core, |c| c.hash.check.is_none() && !c.sealing());
+        }
+        assert!(ended, "the check of the layer 00 did not end");
+        assert!(
+            events(&mut core)
+                .iter()
+                .any(|e| matches!(e, Event::Clean(0, _)))
+        );
+        // The other orders stop the check as before.
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let rollback = crate::queue::Order::Rollback(proto_layer::Selector::Number(0));
+        assert!(core.check_yield_to_order(&rollback).is_some());
+    }
+
+    /// A CHECK of a session that holds its most keys is refused before anything changes.
+    #[test]
+    fn a_check_with_no_key_leaves_the_check_of_the_service() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let check = core.check_wanted().unwrap();
+        core.job_started(check.place);
+        let refused = core.check_for_session(&proto_layer::Selector::All, 7, || {
+            crate::queue::new_key(crate::queue::HELD_MAX, || Some(1))
+        });
+        assert_eq!(refused, Err((proto_layer::BUSY, None)));
+        assert!(!core.hash.jobs.get(check.place).unwrap().cancelled);
+        assert!(core.hash.check.as_ref().is_some_and(|r| r.owner.is_none()));
+        // With a key the session's check replaces it.
+        let taken = core.check_for_session(&proto_layer::Selector::All, 7, || Ok(2));
+        assert_eq!(taken, Ok(2));
+        assert!(core.hash.jobs.get(check.place).unwrap().cancelled);
+    }
+
     #[test]
     fn a_check_that_gave_way_resumes_at_its_layer_and_still_finds_a_changed_byte() {
         let mut world = World::new();
@@ -5488,7 +5732,12 @@ mod hashing_tests {
             core.rollback_start(&proto_layer::Selector::Number(0)).err(),
             Some(proto_layer::BUSY)
         );
-        assert!(crate::queue::check_held(true, core.check_in_work()));
+        let rollback = crate::queue::Order::Rollback(proto_layer::Selector::Number(0));
+        assert!(crate::queue::check_held(
+            Some(&rollback),
+            true,
+            core.check_in_work()
+        ));
     }
 
     /// A layer frozen and not sealed yet: its number.
@@ -6366,6 +6615,7 @@ mod ops_tests {
                     uid: 0,
                     gid: 0,
                     ino: 5,
+                    size: 0,
                     atime: 0,
                     mtime: 0,
                 },
@@ -7006,6 +7256,44 @@ mod walk_hold_tests {
             node(&core, "/.layers/00/etc/own.conf").unwrap().data.len(),
             2
         );
+    }
+
+    /// The size is read at the try that truncates: a file cut while the walk held the stage has a
+    /// longer gap.
+    #[test]
+    fn a_truncate_held_by_the_walk_looks_at_the_size_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        change(&mut core, 0, ChangeOp::Truncate, 100, "/etc/own.conf", "").unwrap();
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_at = Some("truncate");
+        let mut job = J::new();
+        job.start(0, ChangeOp::Truncate, 100 + SLICE, 0, b"/etc/own.conf", b"")
+            .unwrap();
+        for _ in 0..1000 {
+            match core.change_step(&c, &mut job, &mut Writer::new()) {
+                ChangeStep::Walking => {
+                    core.walk_hold = false;
+                    core.volume
+                        .nodes
+                        .get_mut(&b"/.layers/00/etc/own.conf"[..])
+                        .unwrap()
+                        .data
+                        .clear();
+                }
+                ChangeStep::More | ChangeStep::Posted => {}
+                ChangeStep::Wait => panic!("the lock is free"),
+                ChangeStep::Done(r) => {
+                    assert_eq!(r.map(drop), Err(st(f::FILE_TOO_LARGE)));
+                    assert!(core.volume.writing.is_empty());
+                    return;
+                }
+            }
+        }
+        panic!("the job did not end");
     }
 
     #[test]

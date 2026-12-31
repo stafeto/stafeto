@@ -48,7 +48,7 @@ pub(crate) const DISK_BYTES: u64 = 64 << 20;
 pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
-pub const CHECKS: [&str; 36] = [
+pub const CHECKS: [&str; 37] = [
     "a file of the layer of the user is read",
     "a lower file is read",
     "the room of the root is the data volume's",
@@ -85,10 +85,11 @@ pub const CHECKS: [&str; 36] = [
     "a set-ID program is given the service's session",
     "a set-ID program keeps the genuine session and binds it",
     "the directory of the layers is hidden from programs",
+    "a link into /proc is followed",
 ];
 
 /// The deliberate breaks, the program each is a feature of and the check each one fails.
-pub const BREAKS: [(&str, &str, &str); 7] = [
+pub const BREAKS: [(&str, &str, &str); 8] = [
     (
         "break-layer-route",
         "layer-posix",
@@ -115,6 +116,11 @@ pub const BREAKS: [(&str, &str, &str); 7] = [
         "break-layer-fd-guard",
         "layer-posix",
         "the attributes of descriptions are kept",
+    ),
+    (
+        "break-layer-proc-link",
+        "layer-posix",
+        "a link into /proc is followed",
     ),
     (
         "break-layer-unverified",
@@ -3302,6 +3308,12 @@ pub const FREEZE_CHECKS: [&str; 11] = [
 /// The check of the second boot, on the disk the first one left.
 pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same after a restart"];
 
+/// The check of the third boot, on the same disk.
+pub const SEAL_FIRST_CHECKS: [&str; 2] = [
+    "a freeze beside the check of the service is answered",
+    "a session that takes no result holds two and another is served",
+];
+
 /// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
 /// `datafsd`), whether the check is of the second boot, and the check that must fail.
 pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
@@ -3351,6 +3363,7 @@ pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
 
 const FREEZE_PROBE: &[&str] = &["phase-freeze"];
 const FREEZE_REREAD_PROBE: &[&str] = &["phase-freezereread"];
+const SEAL_FIRST_PROBE: &[&str] = &["phase-sealfirst"];
 
 /// The probe of the stack of layers: a freeze and the names over the frozen layer (one boot), and a
 /// second boot on the disk the first one left, which builds the stack from the volume.
@@ -3427,11 +3440,121 @@ pub fn freeze(machine: &qemu::Machine) -> Result<(), String> {
         &second,
         "init: layer-posix ended: exit code 0, not restarted",
     )?;
+    let third = seal_first(machine, &disk, &["probe-slow-check"])?;
+    if !third.gave_way {
+        return Err(
+            "layer-posix freeze: the check of the service did not give way to the seal".into(),
+        );
+    }
+    if !third.sealed_first {
+        return Err(
+            "layer-posix freeze: the seal of the layer 02 came after the check of the layer 00"
+                .into(),
+        );
+    }
+    let third_seconds = third.seconds;
     println!(
-        "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s: ok",
+        "layer-posix freeze on {}: {} checks of the stack in {first_seconds} s, {} check after a restart in {second_seconds} s, a freeze whose seal went ahead of the check of the service in {third_seconds} s: ok",
         machine.name,
         FREEZE_CHECKS.len(),
         FREEZE_REREAD_CHECKS.len(),
+    );
+    Ok(())
+}
+
+/// The third boot on the disk of the two frozen layers: the service's own check begins at the first
+/// quiet moment, and a FREEZE comes while its first job is at the hasher (`probe-slow-check`). Then
+/// one session takes no result of its long operations.
+struct Third {
+    /// The line of the check that gave way to a seal.
+    gave_way: bool,
+    /// The layer the FREEZE made was sealed before the check ended the layer it was at: an order
+    /// of two lines, with no bound of time.
+    sealed_first: bool,
+    seconds: u64,
+}
+
+fn seal_first(
+    machine: &qemu::Machine,
+    disk: &Disk,
+    layerd: &'static [&'static str],
+) -> Result<Third, String> {
+    let (output, seconds) = boot_on(
+        machine,
+        Build {
+            probe: SEAL_FIRST_PROBE,
+            layerd,
+            ..Build::default()
+        },
+        disk,
+    )?;
+    read_checks(
+        &output.lines,
+        &SEAL_FIRST_CHECKS,
+        "layer-posix: seal first checks passed",
+    )?;
+    qemu::expect_stopped_on(
+        &output,
+        "init: layer-posix ended: exit code 0, not restarted",
+    )?;
+    let at = |needle: &str| output.lines.iter().position(|l| l.contains(needle));
+    let sealed = at("layerd: layer 02 sealed");
+    Ok(Third {
+        gave_way: at("the check of the layers gave way to a seal").is_some(),
+        sealed_first: sealed.is_some_and(|sealed| {
+            at("layerd: layer 00 checked").is_none_or(|checked| sealed < checked)
+        }),
+        seconds,
+    })
+}
+
+/// `break-layerd-seal-behind-check`: the seal waits for the check, and no line says it gave way.
+fn seal_first_break(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    boot_on(
+        machine,
+        Build {
+            probe: FREEZE_PROBE,
+            ..Build::default()
+        },
+        &disk,
+    )?;
+    let third = seal_first(
+        machine,
+        &disk,
+        &["probe-slow-check", "break-layerd-seal-behind-check"],
+    )?;
+    if third.gave_way || third.sealed_first {
+        return Err(
+            "layer-posix freeze breaks: break-layerd-seal-behind-check did not fail the row".into(),
+        );
+    }
+    println!(
+        "layer-posix freeze breaks: break-layerd-seal-behind-check is caught by the seal behind the check (in {} s)",
+        third.seconds
+    );
+    Ok(())
+}
+
+/// `break-layerd-held-unbounded`: the third FREEZE of the session that takes no result is accepted.
+fn held_break(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    let build = |probe: &'static [&'static str]| Build {
+        probe,
+        layerd: &["break-layerd-held-unbounded"],
+        ..Build::default()
+    };
+    boot_on(machine, build(FREEZE_PROBE), &disk)?;
+    let (output, seconds) = boot_on(machine, build(SEAL_FIRST_PROBE), &disk)?;
+    let wanted = format!("{} FAILED", SEAL_FIRST_CHECKS[1]);
+    if !mine(&output.lines).iter().any(|l| l.starts_with(&wanted)) {
+        return Err(
+            "layer-posix freeze breaks: break-layerd-held-unbounded did not fail the row".into(),
+        );
+    }
+    println!(
+        "layer-posix freeze breaks: break-layerd-held-unbounded is caught by {:?} (in {seconds} s)",
+        SEAL_FIRST_CHECKS[1]
     );
     Ok(())
 }
@@ -3445,7 +3568,9 @@ pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
         &FREEZE_BREAKS,
         (FREEZE_PROBE, FREEZE_REREAD_PROBE),
         (PASSED_FREEZE, PASSED_FREEZE_REREAD),
-    )
+    )?;
+    seal_first_break(machine)?;
+    held_break(machine)
 }
 
 /// The breaks of a probe of one boot or two: the feature, the program it is a feature of, whether
@@ -4688,6 +4813,7 @@ mod tests {
             .chain(&WALKING_CHECKS)
             .chain(&FREEZE_CHECKS)
             .chain(&FREEZE_REREAD_CHECKS)
+            .chain(&SEAL_FIRST_CHECKS)
             .chain(&ROLLBACK_CHECKS)
             .chain(&ROLLBACK_REREAD_CHECKS)
             .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
@@ -4704,6 +4830,7 @@ mod tests {
                 + BUILDING_CHECKS.len()
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
+                + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()
                 + COPY_CHECKS.len()

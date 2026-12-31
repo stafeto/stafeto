@@ -3260,7 +3260,14 @@ impl Init {
                     let cpu = record.cpus.trailing_zeros();
                     sys::irq_bind_event(device, event, through, priority, cpu)?.binding
                 }
-                None => sys::irq_bind(&self.resource, b.line, through, priority, b.edge)?,
+                None => match sys::irq_bind(&self.resource, b.line, through, priority, b.edge) {
+                    Ok(bound) => bound,
+                    Err(e) => {
+                        table::aws::refused_line(record, e)?;
+                        rt::println!("init: {} {}: no interrupt: {e:?}", record.name, b.name);
+                        continue;
+                    }
+                },
             };
             drop(session);
             let only = sys::handle_duplicate(&bound, Rights::MANAGE | Rights::TRANSFER)?;

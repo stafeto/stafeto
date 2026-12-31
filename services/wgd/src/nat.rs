@@ -175,6 +175,8 @@ pub struct Nat {
     first: u16,
     own: Ip,
     vpc: Network,
+    /// A second closed network: the `vpc` line of the user data beside the lease's subnet.
+    also: Option<Network>,
     mtu: u16,
 }
 impl Nat {
@@ -215,12 +217,19 @@ impl Nat {
             first,
             own,
             vpc,
+            also: None,
             mtu,
         })
     }
-    fn allowed(&self, dst: Ip) -> bool {
+    /// Closes `network` to the peers as well.
+    #[cfg(feature = "boot-peers")]
+    pub(crate) fn close(&mut self, network: Network) {
+        self.also = Some(network);
+    }
+    pub(crate) fn allowed(&self, dst: Ip) -> bool {
         dst != self.own
             && !self.vpc.contains(dst)
+            && !self.also.is_some_and(|n| n.contains(dst))
             && !matches!(
                 dst,
                 [0 | 10 | 127 | 224..=255, ..]
