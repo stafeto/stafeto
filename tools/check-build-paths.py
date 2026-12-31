@@ -12,14 +12,15 @@ files (the disks of EC2) down to their members, and searches the bytes for:
   RUSTUP_HOME, STAFETO_RELIBC_LOCAL and the temporary folder, each as given and
   with its links resolved, all read at run time;
 - the shapes of such paths on a build machine of another person: a home under
-  /Users or /home (the homes of stafeto's own users are /home/root and
-  /home/user), the cargo and rustup folders of /root, the temporary folders of
+  /Users or /home (/home/root and /home/user pass), the cargo and rustup
+  folders of /root, the temporary folders of
   macOS, and the cargo registry.
 
 Each is searched in the bytes as ASCII and as UTF-16 (the strings of the EFI
 loader). A path of this machine ends at `/` or at a byte no path holds; one of
-a single part, such as /root, begins after such a byte too, so that
-`lib/rootfs.rs` passes.
+a single part, such as /build, begins after such a byte too. A home of /root is
+no path to search for: the images name it in /etc/passwd. The cargo and rustup
+folders under it and a tree under it are searched.
 
 The source archives (`*-gpl-sources.tar.xz`, `*-src.tar.xz`) hold what others
 wrote: their files are searched for the paths of this machine alone, and the
@@ -70,8 +71,8 @@ def needles() -> list[bytes]:
     out = set()
     for path in found:
         for form in (str(path.absolute()), str(path.resolve())):
-            # A temporary folder of /tmp is a path of stafeto itself.
-            if form not in ("/", "/tmp", "/private/tmp", "/var/tmp"):
+            # Paths stafeto names itself: /tmp, and /root, the home of its root user.
+            if form not in ("/", "/root", "/tmp", "/private/tmp", "/var/tmp"):
                 out.add(form.rstrip("/").encode())
     return sorted(out)
 

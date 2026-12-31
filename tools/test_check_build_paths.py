@@ -9,11 +9,13 @@
 import importlib.util
 import io
 import lzma
+import os
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -67,6 +69,14 @@ class BuildPaths(unittest.TestCase):
             self.assertEqual(CHECK.scan(data, known, ()), [], data)
         for data in (b"/root", b"\0/root/x", b"=/root:", b"text/root/.cargo/a", b"message/opt/tree/a"):
             self.assertEqual(len(CHECK.scan(data, known, ())), 1, data)
+
+    def test_a_home_of_root_searches_its_tool_folders_alone(self):
+        environ = {"HOME": "/root"}
+        with mock.patch.dict(os.environ, environ, clear=True):
+            known = CHECK.needles()
+        self.assertNotIn(b"/root", known)
+        self.assertIn(b"/root/.cargo", known)
+        self.assertEqual(CHECK.scan(b"root:x:0:0:root:/root:/bin/ash", known, CHECK.SHAPES), [])
 
     def test_utf_16_text_is_read(self):
         for path in (self.home.decode() + "/x.efi", "/Users/" + "somebody/x.efi"):
