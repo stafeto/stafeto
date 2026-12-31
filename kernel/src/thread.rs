@@ -1062,6 +1062,16 @@ pub unsafe fn take_transit(t: NonNull<Thread>) -> Moving {
     core::mem::replace(transit, [None; MESSAGE_HANDLES])
 }
 
+/// Whether a request of `t` has handles on their way; the first place
+/// is taken whenever any is.
+///
+/// # Safety
+/// `t` is alive.
+pub unsafe fn in_transit(t: NonNull<Thread>) -> bool {
+    // SAFETY: the caller's promise; only the field is read.
+    unsafe { (*t.as_ptr()).transit[0].is_some() }
+}
+
 /// The handles on their way in `t` (Thread::transit), which no table took,
 /// go, each released at `cause` as a closed handle is (spec 6.1): returns
 /// how many. O(1): at most abi::MESSAGE_HANDLES.

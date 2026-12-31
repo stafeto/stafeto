@@ -3,7 +3,7 @@
 
 //! The calls of upcalls (spec 11): thread_upcall_bind, thread_upcall_control, thread_upcall_request and thread_upcall_return.
 
-use super::{Args, Values, cause, lookup, set_result};
+use super::{Args, Values, lookup, set_result};
 use crate::object::Object;
 use crate::sched;
 use crate::thread::{self, Thread};
@@ -60,7 +60,7 @@ fn thread_upcall_control_more(mut thread: NonNull<Thread>, a: &Args) -> Result<V
 pub(super) fn thread_upcall_request(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     let target = lookup(thread, a[0], Rights::MANAGE, Object::thread)?;
     // SAFETY: the caller's handle holds the target through the request.
-    unsafe { sched::request_upcall(target, cause(thread)) }?;
+    unsafe { sched::request_upcall(target, sched::Cause::Of(thread)) }?;
     Ok(Values::none())
 }
 

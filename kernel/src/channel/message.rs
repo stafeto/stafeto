@@ -245,10 +245,10 @@ pub fn receive(t: NonNull<Thread>, c: NonNull<Channel>, wait: bool) -> Result<()
     // the sender's wait goes, and so do the handles no table took; nothing
     // uses them afterwards.
     unsafe {
-        let cause = dropped_at(t);
         match taken {
-            Some(Taken::Slot(owner)) => owner.let_go(cause),
+            Some(Taken::Slot(owner)) => owner.let_go(dropped_at(t)),
             Some(Taken::Request(via, sender)) => {
+                let cause = dropped_at(t);
                 if let Some(sender) = sender {
                     thread::drop_transit(sender, cause);
                 }
@@ -430,8 +430,10 @@ pub fn send(
     };
     if took {
         // SAFETY: the reference was the receiver's wait's; the sender's
-        // handle keeps the channel, and the sender is alive.
-        unsafe { release(c, Rights::NONE, dropped_at(t)) };
+        // handle keeps the channel, and the sender is alive. The reference
+        // is never the last one, so the level queues nothing and the call
+        // path passes the priority.
+        unsafe { release(c, Rights::NONE, t.as_ref().priority()) };
     }
     Ok(None)
 }
@@ -493,8 +495,9 @@ fn fast_send(
         }
     })?;
     // SAFETY: the reference was the receiver's wait's; the sender's handle
-    // keeps the channel, and the sender is alive.
-    unsafe { release(c, Rights::NONE, dropped_at(t)) };
+    // keeps the channel, and the sender is alive. The reference is never
+    // the last one, so the priority serves, as in `send`.
+    unsafe { release(c, Rights::NONE, t.as_ref().priority()) };
     Some(r)
 }
 
