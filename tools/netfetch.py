@@ -48,13 +48,15 @@ def open_url(request, timeout: float = TIMEOUT, context=None):
     return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
-def receive(url: str, out, deadline: float, timeout: float, headers: dict | None) -> None:
-    """The body of `url` written to `out`, whole."""
+def receive(url: str, out, deadline: float, timeout: float, headers: dict | None) -> str:
+    """The body of `url` written to `out`, whole; the result is the content
+    type the answer named."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError("over the overall limit")
     with open_url(urllib.request.Request(url, headers=headers or {}), min(timeout, left)) as response:
         length = response.headers.get("Content-Length")
+        kind = response.headers.get("Content-Type") or "none"
         # `read1` returns what one read of the connection gave, so a server
         # that sends a few bytes at a time meets the limit too.
         read = getattr(response, "read1", response.read)
@@ -69,6 +71,16 @@ def receive(url: str, out, deadline: float, timeout: float, headers: dict | None
             got += len(block)
     if length is not None and got < int(length):
         raise ConnectionError(f"cut short: {got} of {length} bytes")
+    return kind
+
+
+def refused(file: Path, kind: str) -> str:
+    """What a file that failed its check is: its SHA-256, size, content type
+    and first bytes (escaped, 64 at most), so that an error page of a host
+    shows as what it is."""
+    data = file.read_bytes()
+    return (f"unexpected SHA-256: got {new_sha256(data).hexdigest()}, {len(data)} bytes, "
+            f"content type {kind[:80]!r}, starting {data[:64]!r}")
 
 
 def download(urls, path: Path, sha256: str | None = None, check=None, headers: dict | None = None,
@@ -102,11 +114,11 @@ def download(urls, path: Path, sha256: str | None = None, check=None, headers: d
         status = None
         try:
             with part.open("wb") as out:
-                receive(url, out, deadline, timeout, headers)
+                kind = receive(url, out, deadline, timeout, headers)
             if right(part):
                 part.replace(path)
                 return path
-            errors.append(f"{url}: unexpected SHA-256")
+            errors.append(f"{url}: {refused(part, kind)}")
         except (OSError, http.client.HTTPException, ValueError) as error:
             if isinstance(error, urllib.error.HTTPError):
                 status = error.code
