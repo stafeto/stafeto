@@ -755,6 +755,7 @@ mod data {
         let model = Model::new(mem, 0, s);
         let buffers = region(512 * BUFFER_LEN, BUF_PA);
         model.add_region(buffers);
+        model.set_vectors(MSI);
         let bufs = Buffers {
             va: buffers.va,
             pa: buffers.pa,
@@ -971,9 +972,48 @@ mod data {
         assert_eq!(fallbacks(&r), 0);
     }
 
+    /// No vector and no polling queue of sending: both queues are asked for with interrupts,
+    /// MSI-X stays off and the owner polls. Fails under `break-cq-fallback-needs-vector`.
     #[test]
-    fn a_device_without_vectors_is_not_asked_for_interrupts() {
+    fn a_device_without_vectors_is_asked_for_interrupts_and_polls() {
         let mut r = rig_with([None, None], refusing());
+        run(&r.model, &mut r.ena, 2 * S);
+        assert!(
+            r.ena.is_up(),
+            "the pair did not come up: {:?}",
+            r.model.log_lines()
+        );
+        assert_eq!(asked(&r), [POLLS, INTERRUPTS, INTERRUPTS]);
+        assert!(has_line(
+            &r.model,
+            "ena: the tx completion queue was refused in polling mode (status 6): asking for it with interrupts, MSI-X off, the queues are polled"
+        ));
+        let mut io = r.up();
+        r.fill_frame(300, &frame(1, 64));
+        assert!(io.tx_submit(300, 64));
+        io.tx_bell();
+        assert_eq!(io.tx_reclaim(8, |_| {}).unwrap(), 1);
+        assert_eq!(r.model.sent_frames(), [frame(1, 64)]);
+        assert!(io.rx_give(7));
+        io.rx_bell();
+        assert!(r.model.inject(&frame(2, 64)));
+        let got = io.rx_pop().unwrap().expect("a completion");
+        assert_eq!(r.frame_at(got.n, 64), frame(2, 64));
+        assert!(!r.model.msix_on());
+        assert_eq!(r.model.fired(), []);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
+    /// Fails under `break-cq-refusal-unsaid`.
+    #[test]
+    fn a_device_without_vectors_that_refuses_both_modes_says_why() {
+        let mut r = rig_with(
+            [None, None],
+            Scenario {
+                error_status: Some((adm::CREATE_CQ, adm::UNKNOWN_ERROR)),
+                ..Scenario::default()
+            },
+        );
         run(&r.model, &mut r.ena, 20 * S);
         assert_eq!(
             r.ena.failure(),
@@ -982,8 +1022,22 @@ mod data {
                 status: adm::UNKNOWN_ERROR
             })
         );
-        assert_eq!(asked(&r), [POLLS].repeat(3));
-        assert_eq!(fallbacks(&r), 0);
+        assert_eq!(asked(&r), [POLLS, INTERRUPTS].repeat(3));
+        let count = |line: &str| r.model.log_lines().iter().filter(|l| *l == line).count();
+        let attempt =
+            "ena: the tx completion queue was refused with interrupts (status 6), MSI-X off";
+        assert_eq!(
+            count(attempt),
+            3,
+            "no line with the reason: {:?}",
+            r.model.log_lines()
+        );
+        assert_eq!(
+            count("ena: the completion queues were refused, MSI-X off: no network"),
+            1,
+            "{:?}",
+            r.model.log_lines()
+        );
     }
 
     /// Each bring-up asks for the polling queue first. A refusal that the second ask gets over
@@ -1456,6 +1510,17 @@ mod data {
         r.model.inject(&frame(1, 64));
         assert!(r.model.fired().is_empty());
         assert!(io.rx_pop().unwrap().is_some());
+    }
+
+    /// The Enable bit may stand from before: an owner that polls clears it. Fails under
+    /// `break-msix-left-on`.
+    #[test]
+    fn a_device_that_polls_turns_msix_off() {
+        use crate::Platform;
+        let mut r = rig_with([None, None], Scenario::default());
+        r.model.platform().msix_control(true, false);
+        let _io = r.up();
+        assert!(!r.model.msix_on(), "MSI-X stayed on");
     }
 
     #[test]

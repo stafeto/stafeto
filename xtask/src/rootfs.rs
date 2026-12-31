@@ -945,12 +945,14 @@ fn shell_files(image: &str) -> Result<Vec<RootFile>, String> {
         dir("/var/spool"),
         dir("/var/spool/at"),
         dir("/var/spool/lp"),
-        of(
-            "/etc/mtab",
-            0o644,
-            ROOT,
-            Source::Bytes("mtab", b"ramfs / ramfs rw 0 0\n"),
-        ),
+        // The table of mounts is the one the layer makes, as on Linux.
+        RootFile {
+            path: "/etc/mtab",
+            mode: bootimg::rootfs::SYMLINK_MODE,
+            uid: ROOT.0,
+            gid: ROOT.1,
+            source: Some(Source::Link("/proc/mounts")),
+        },
     ]);
     if crate::layered_root() {
         // On the layered root /run and /tmp pass through to the RAM file service, which has the
@@ -1369,12 +1371,21 @@ pub fn check_owners(
         }
     }
     // A link names a file of its own directory that the image has and that
-    // is no link itself; a link to an absolute path names a directory the image has.
+    // is no link itself; a link to an absolute path names a directory the image has. The one
+    // link to a node the layer makes is /etc/mtab, below the directory /proc.
     for f in files {
         if let Some(Source::Link(target)) = f.source
             && target.starts_with('/')
         {
-            if !files.iter().any(|g| g.path == target && g.source.is_none()) {
+            let directory = if (f.path, target) == ("/etc/mtab", "/proc/mounts") {
+                "/proc"
+            } else {
+                target
+            };
+            if !files
+                .iter()
+                .any(|g| g.path == directory && g.source.is_none())
+            {
                 wrong.push(format!(
                     "{} links to {target}, which is no directory of the image",
                     f.path
@@ -2815,6 +2826,12 @@ fn layer_posix_lower(programs: bool) -> Vec<RootFile> {
             .position(|f| f.path == "/lowpriv")
             .expect("the lower set has /lowpriv");
         files.insert(at, link("/lowlink", "lower"));
+        // The table of mounts, as the shell images have it.
+        let at = files
+            .iter()
+            .position(|f| f.path == "/lowdir")
+            .expect("the lower set has /lowdir");
+        files.insert(at, link("/etc/mtab", "/proc/mounts"));
         // A link to a program, which the loader reaches through the walk of the exec (the
         // probe `bare` starts it: the layered argument alone must not bounce that walk).
         if let Some(at) = files.iter().position(|f| f.path == "/bin/layer-posix-suid") {

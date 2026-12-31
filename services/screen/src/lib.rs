@@ -42,11 +42,21 @@ pub fn grid(layout: &Layout) -> (usize, usize) {
     (cols.min(MAX_COLS), rows.min(MAX_ROWS))
 }
 
-/// The bytes of text the service holds between steps: the worst of one batch of the log.
+/// The bytes of text the service holds between steps. A line feed takes LINE_END and itself, 10
+/// bytes. A batch of twelve records of 64 line feeds fits. A record that ends held lines puts out
+/// up to console_line::RECORD_OUT (359) bytes, so a batch can carry 4,308 bytes of text, which
+/// fits with about 430 line feeds among them. What does not fit of a piece of text is left out,
+/// with nothing on the screen to say so; the serial port has it.
 pub const PENDING: usize = 8 * 1024;
 
-/// CAN: it ends a sequence or a string of the parser and writes nothing.
-const CANCEL: u8 = 0x18;
+/// What goes before a line feed of the log: CAN (it ends a sequence or a string of the parser
+/// and writes nothing), the cursor saved, the scroll region of the whole screen (which homes the
+/// cursor), the cursor restored, a carriage return.
+const LINE_END: &[u8] = if cfg!(feature = "break-screen-keep-region") {
+    b"\x18\r"
+} else {
+    b"\x18\x1b7\x1b[r\x1b8\r"
+};
 
 /// The counter at which the newest record of the boot log was written. The kernel showed every
 /// record written up to it, and the boot log holds it: a ring's copy of such a record is a
@@ -71,9 +81,10 @@ impl Shown {
     }
 }
 
-/// Text of the log that waits for the screen. Each line feed gets a cancel and a carriage return
-/// before it: the cancel ends a control string a program left open (`ESC ]` with no end), which
-/// would hide every line after it.
+/// Text of the log that waits for the screen. Each line feed gets LINE_END before it: the cancel
+/// ends a control string a line left open (`ESC ]` with no end), which would hide every line
+/// after it, and the reset ends a scroll region a line set (`ESC [ 1;2 r`), which would confine
+/// every line after it to those rows.
 pub struct Pending {
     bytes: [u8; PENDING],
     len: usize,
@@ -99,14 +110,12 @@ impl Pending {
             (self.len, self.at) = (0, 0);
         }
         for &b in text {
-            let need = if b == b'\n' { 3 } else { 1 };
-            if self.len + need > PENDING {
+            let before = if b == b'\n' { LINE_END } else { &[] };
+            if self.len + before.len() + 1 > PENDING {
                 return;
             }
-            if b == b'\n' {
-                self.bytes[self.len..self.len + 2].copy_from_slice(&[CANCEL, b'\r']);
-                self.len += 2;
-            }
+            self.bytes[self.len..self.len + before.len()].copy_from_slice(before);
+            self.len += before.len();
             self.bytes[self.len] = b;
             self.len += 1;
         }

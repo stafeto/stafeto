@@ -357,6 +357,7 @@ fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
             arg(argc, argv, 3) != Some(b"reply"),
         )),
         b"copy" => Some(copywait::copy(arg(argc, argv, 2)?)),
+        b"hoard" => Some(freeze::hoard()),
         b"queued" => Some(freeze::queued(arg(argc, argv, 2).unwrap_or(b"queued"))),
         b"quiesce" => Some(match quiesce::run() {
             Ok(()) => {

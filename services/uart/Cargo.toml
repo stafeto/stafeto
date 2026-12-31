@@ -34,6 +34,8 @@ mirror-measure = ["steps", "quiet-probe"]
 crash = []
 # A deliberate break: a 16550 console is not polled (xtask uart-breaks).
 break-uart-poll = []
+# A deliberate break: a 16550 keeps its receive interrupt off (xtask uart-breaks).
+break-uart-no-receive-interrupt = []
 # The longest step of the loop for each kind, printed when it grows and as a table (rt feature
 # step-stats; xtask posix-tty-steps, under -icount).
 steps = ["rt/step-stats"]

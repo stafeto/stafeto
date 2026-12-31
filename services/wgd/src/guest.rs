@@ -80,6 +80,8 @@ fn run() -> Result<()> {
     // The user data may still be on its way from the metadata service: nothing is attached, no
     // key is drawn and nothing answers until the snapshot is ready.
     #[cfg(feature = "boot-peers")]
+    rt::println!("wgd: build {}", wgd::build_name());
+    #[cfg(feature = "boot-peers")]
     snapshot_ready(&channel, &wait);
     // The server key of the boot, from init's key page: the same bytes for every instance of
     // the boot (the TPM's, or the first instance's draw).
@@ -144,8 +146,17 @@ fn run() -> Result<()> {
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
         let file = proto_init::public_data(page).map_err(|_| "snapshot length")?;
-        if let Some(error) = Tunnel::user_data_error(file) {
-            rt::println!("vpn: {error}");
+        if let Some(refusal) = Tunnel::refusal(file, cfg.address, &private) {
+            // No restart would change the answer: say it once and stay idle, with no key and
+            // no seed.
+            rt::println!("vpn: {refusal}");
+            drop(private);
+            drop(seed);
+            unmap_key(&start.process)?;
+            loop {
+                let wake = rt::time::ticks_to_ns(rt::time::now()) + 1_000_000_000;
+                let _ = wait.receive_until(&channel, wake);
+            }
         }
         let tunnel = Tunnel::from_boot(
             file,
@@ -162,16 +173,8 @@ fn run() -> Result<()> {
     };
     // The key page is not needed any more: init holds the key for a restart, and this process
     // keeps only what the tunnel holds.
-    // SAFETY: `server_key`'s reference ended; no borrow of the page is left.
     #[cfg(feature = "boot-peers")]
-    unsafe {
-        sys::mem_unmap(
-            &start.process,
-            proto_init::VPN_KEY_ADDRESS,
-            proto_init::VPN_PAGE as u64,
-        )
-    }
-    .map_err(|_| "unmap key")?;
+    unmap_key(&start.process)?;
     // SAFETY: Tunnel owns its state and holds no references into the page.
     unsafe { sys::mem_unmap(&start.process, CONFIG, size) }.map_err(|_| "unmap snapshot")?;
     #[cfg(not(feature = "boot-peers"))]
@@ -460,6 +463,20 @@ fn server_key(parent: &Handle<Channel>) -> Result<Zeroizing<[u8; 32]>> {
         KeyError::Zero => "zero server key",
     })?;
     Ok(key)
+}
+
+/// Takes the key page out of this process. The reference of `server_key` to it has ended.
+#[cfg(feature = "boot-peers")]
+fn unmap_key(process: &Handle<rt::handle::Process>) -> Result<()> {
+    // SAFETY: `server_key`'s reference ended; no borrow of the page is left.
+    unsafe {
+        sys::mem_unmap(
+            process,
+            proto_init::VPN_KEY_ADDRESS,
+            proto_init::VPN_PAGE as u64,
+        )
+    }
+    .map_err(|_| "unmap key")
 }
 
 fn entropy(parent: &Handle<Channel>) -> Result<Zeroizing<[u8; 32]>> {

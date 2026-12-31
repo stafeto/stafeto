@@ -59,7 +59,8 @@
 //! ARMED, CANCELLED): a result ready at once comes in the reply, otherwise WAIT with the key that
 //! TAKE and CANCEL name. Hashing never runs in a step of the main loop, so SQUASH, CHECK, EXPORT
 //! and the sealing of FREEZE and IMPORT_COMMIT are jobs of the worker thread, taken from a small
-//! queue (`JOBS_MAX` waiting; a CHECK gives way to a FREEZE; BUSY only when the queue is full).
+//! queue (`JOBS_MAX` waiting; a CHECK gives way to a FREEZE; BUSY when the queue is full, and when
+//! the session holds two long operations already, under way or ended and not taken).
 //! ROLLBACK, REMOVE and COMPOSE are long because they write COMPOSITION and sync it.
 //!
 //! CANCEL keeps the contract of `proto_wire::long`. Before the commit of the change (the rename of

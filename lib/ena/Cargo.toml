@@ -39,6 +39,12 @@ break-doorbell-window = []
 # or is asked for with interrupts at once (`cargo xtask ena-breaks`).
 break-cq-no-fallback = []
 break-cq-interrupt-first = []
+# With no MSI-X vector the refused queue is not asked for again; a refusal of the second ask
+# names no reason (`cargo xtask ena-breaks`).
+break-cq-fallback-needs-vector = []
+break-cq-refusal-unsaid = []
+# An owner that polls leaves the Enable bit of MSI-X as it found it (`cargo xtask ena-breaks`).
+break-msix-left-on = []
 break-head-zero = []
 break-msix-order = []
 break-rx-continuation = []

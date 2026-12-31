@@ -332,8 +332,9 @@ fn heartbeat(parent: &Handle<Channel>) {
     let _ = sys::send(parent, &proto_init::Method::Heartbeat.header().bytes());
 }
 
-/// The messages of the vectors, the place of the capability in the page of the function, and
-/// where the table and the pending bit array are reached.
+/// The messages of the vectors, the place of the capability in the page of the function (when
+/// it has one, also for a pair that polls), and where the table and the pending bit array are
+/// reached (when the pair uses interrupts).
 type MsiPlan = (
     [Option<(u64, u32)>; 2],
     Option<usize>,
@@ -358,6 +359,8 @@ fn msi_plan(
         rt::println!("ena: no MSI-X capability: polling");
         return none;
     };
+    // The place of the capability lets the driver turn MSI-X off for a pair that polls.
+    let none = ([None, None], Some(msix.at), None);
     let places = match netd::enawire::msix_places(&msix, VECTORS, bar, msix_len, pba_len) {
         Ok(places) => places,
         Err(why) => {
@@ -833,8 +836,8 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let msix_len = mapped(&msix_object, MSIX_AT);
     let pba_len = mapped(&pba_object, MSIX_PBA_AT);
     let (messages, msix_at, places) = msi_plan(&irq, bar_len, msix_len, pba_len);
-    let msi = msix_at.is_some();
-    if msix_at.is_some() {
+    let msi = places.is_some();
+    if msi {
         wait_mapped(&irq, &s.parent, &admin_channel, &admin_timer);
     }
     // The window of the queue of sending in the device, when the row asks for it and init gave it.
@@ -913,7 +916,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     ena.set_host(0, 2);
     rt::println!(
         "ena: pci revision {revision:#x}, objects {ena_pa:#x}+{ena_len:#x} {net_pa:#x}+{net_len:#x}, msi {}",
-        if msix_at.is_some() { "yes" } else { "no" }
+        if msi { "yes" } else { "no" }
     );
     if !bring_up(&mut ena, &s.parent, &admin_channel, &admin_timer) {
         return NO_DEVICE;
@@ -949,7 +952,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         crate::switch::INNER.set_device_mtu(device_mtu);
         rt::println!("net: ena large frames, the device takes an MTU of {device_mtu}");
     }
-    if msix_at.is_some() {
+    if msi {
         say_msix(&hw, &irq);
     }
     rt::println!(

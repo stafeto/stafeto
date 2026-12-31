@@ -70,7 +70,7 @@ The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) a
 
 **Next**
 
-- A public VPN image (#886). Its tunnel is slower than that of Linux: on one AWS vCPU Linux carried 37 % more ([the measurement](docs/releases/0.11.0.md#the-vpn-tunnel-beside-linux)).
+- A public VPN image (#886, [guide](docs/vpn.md)). Its tunnel is slower than that of Linux: on one AWS vCPU Linux carried 37 % more ([the measurement](docs/releases/0.11.0.md#the-vpn-tunnel-beside-linux)).
 - The open items of the milestone 0.12.0 in the tracker.
 - Real-time evidence and the steps held under B, the kernel audits, and the tail of the latency at half load, where Linux still has the lower p99 ([paired measurements and limits](docs/performance.md)).
 - Storage: the choice of a second volume format (#751) and the layer service.
@@ -151,6 +151,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/boot-timeline.md](docs/boot-timeline.md) | the stamps of a start, its timeline on QEMU, and the time to SSH against Linux on EC2 |
 | [docs/aws-monitoring.md](docs/aws-monitoring.md) | what an AWS instance reports with no agent (status checks, recovery, console output, a reboot alarm), the CloudFormation stack for the role and log groups, and the opt-in `cwrelay` reporter |
 | [docs/performance.md](docs/performance.md) | paired HTTP results on one vCPU, CPU cost and tail latency |
+| [docs/vpn.md](docs/vpn.md) | the VPN image for AWS: how to start and use it, what it protects from and what it does not |
 | [docs/vpn-bench.md](docs/vpn-bench.md) | WireGuard throughput and packet loss on one AWS vCPU |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |

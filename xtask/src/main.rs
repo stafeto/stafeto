@@ -1166,10 +1166,18 @@ const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     programs
 };
 /// `posix-procs cwd-break`: a layer that takes no directory of /proc for fchdir and no ".." out
-/// of one.
+/// of one, and whose access, readlink, realpath and openat of ".." do not know /proc; a file
+/// service that follows no link into /proc.
 const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
-    programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
+    programs[1].3 = &["signal-probe", "break-ramfs-proc-link"];
+    programs[5].3 = &[
+        "pending-open",
+        "names-probe",
+        "procfs",
+        "break-proc-cwd",
+        "break-proc-names",
+    ];
     programs
 };
 /// `posix-procs places-break`: a RAM file service whose users take any free place of its table
@@ -4514,7 +4522,7 @@ commands:
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
   rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
-  uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
+  uart-breaks the deliberate breaks of the driver fail the host tests of the 16550: break-uart-poll, break-uart-no-receive-interrupt
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
 
@@ -5901,6 +5909,18 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    caught::host_break(
+        &[
+            "-p",
+            "uart",
+            "--lib",
+            "--features",
+            "break-uart-no-receive-interrupt",
+        ],
+        "view16550::tests::a_paste_of_a_kib_at_line_rate_arrives_whole",
+        "bytes dropped at the port",
+    )?;
+    println!("uart-breaks: break-uart-no-receive-interrupt is caught by the host tests");
     Ok(())
 }
 
@@ -11702,6 +11722,10 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     let failed = [
         "posix-procs: fchdir of the directory of a process gave 0 ",
         "posix-procs: a path out of /proc after chdir gave 0 ",
+        "posix-procs: access of /proc/cpuinfo gave 2 ",
+        "posix-procs: chmod of a file of /proc gave 2 ",
+        "posix-procs: openat of .. of a directory of a process gave 20 ",
+        "posix-procs: open through a link into /proc gave 2 ",
     ]
     .into_iter()
     .try_for_each(|start| {
@@ -11714,7 +11738,8 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
     });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
-    failed.map(|_| println!("posix-procs cwd-break: break-proc-cwd is caught"))
+    failed
+        .map(|_| println!("posix-procs cwd-break: break-proc-cwd, break-proc-names and break-ramfs-proc-link are caught"))
 }
 
 /// `cargo xtask posix-procs clock-break`: a process clock that stands still ends the work of
@@ -13574,9 +13599,12 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// catopen, getdate, tempnam and the reader of zone files, and their code is linked into it.
 /// With the current directory below `/proc` (#1785) and the turns before the layer service
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
-/// The CLONE that brings the identity to the pipe and terminal services and the probe of the
-/// clone shares (#1835) make it 603, measured with `process-steps` against 602 before.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 27;
+/// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
+/// `process-steps 4`: the cases of the probe (procs.c) and the layer.
+/// With the rows of the places of a user (#718) it is 607, measured with `process-steps 7` and
+/// `grid` in the full run of batch 140 (`process-steps 4` gives 606). 612 leaves five pages for
+/// the next rows of the probe, and 28 of the quota of 640 stay above it.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 36;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
@@ -15416,6 +15444,11 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
             r#"/"#,
             r#"ramfs / ramfs rw 0 0"#,
         ],
+    ),
+    // /etc/mtab is a link into /proc, and reads through it give the mounts.
+    (
+        r#"readlink /etc/mtab; head -1 /etc/mtab"#,
+        &[r#"/proc/mounts"#, r#"ramfs / ramfs rw 0 0"#],
     ),
     // An applet the shell runs itself leaves its state in the shared buffer
     // of BusyBox, and ps, forked by the shell, reads it: the shell image
@@ -22166,6 +22199,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
     "init/break-gpio-stop-blind",
+    "init/break-console-line-strict",
     "init/break-gate-window-blind",
     "init/break-watch-band-thread",
     "gpio/hang",
@@ -22187,6 +22221,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "screen/probe-crash",
     "screen/probe-discard",
     "screen/break-screen-draw-per-line",
+    "screen/break-screen-keep-region",
     "virtio-input/probe-crash",
     "tty/probe-crash",
     "screen/break-screen-log-seen",
@@ -22244,6 +22279,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/probe-gem-no-iack",
     "uart/crash",
     "uart/restart-probe",
+    "uart/break-uart-no-receive-interrupt",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",
@@ -22271,6 +22307,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",
     "posix-abi/break-proc-dot-dot",
+    "posix-abi/break-proc-access",
+    "posix-abi/break-proc-leaving",
+    "posix-abi/break-layer-proc-link",
+    "ramfs/break-ramfs-proc-link",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -22346,6 +22386,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-search",
     "layerd/break-layerd-no-mark",
     "layerd/break-layerd-sticky",
+    "layerd/break-layerd-truncate-gap",
     "layerd/break-layerd-one-step",
     "layerd/break-layerd-change-one-step",
     "layerd/break-layerd-slots",
@@ -22455,6 +22496,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-queued-unlent",
     "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-freeze-stops-check",
+    "layerd/break-layerd-seal-behind-check",
+    "layerd/break-layerd-held-unbounded",
+    "layerd/break-layerd-check-yields-for-ever",
+    "layerd/break-layerd-check-before-key",
     "layerd/break-layerd-sealed-unlent",
     "layerd/break-layerd-beat-drops-lend",
     "layerd/break-layerd-posted-unlent",
@@ -22489,6 +22535,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-consumer-share-over-budget",
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
+    "netd/break-txwd-restamp-always",
+    "netd/break-txwd-restamp-kept",
     "netd/break-net-bytes-consumer",
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
