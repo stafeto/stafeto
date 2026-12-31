@@ -31,7 +31,7 @@ release = "1"
 summary = "weston compositor, headless backend and kiosk shell, linked statically"
 url = "https://gitlab.freedesktop.org/wayland/weston/-/releases/16.0.2/downloads/weston-16.0.2.tar.xz"
 sha256 = "49dd87d18cb229384264d2f69cb5a51f14f61a111e9227bfedb91b3ca8c39643"
-license = "MIT AND BSD-2-Clause"
+license = "MIT AND BSD-2-Clause AND MIT-open-group AND HPND AND HPND-sell-variant AND ISC AND LicenseRef-digital-equipment-corporation AND GPL-3.0-or-later WITH Bison-exception-2.2"
 license_file = "COPYING"
 build_depends = ["wayland", "xkbcommon"]
 notices = ["COPYING-libdrm = target:weston/COPYING.libdrm", "COPYING-evdev-codes = target:weston/COPYING.evdev-codes"]

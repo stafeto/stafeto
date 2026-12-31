@@ -154,6 +154,76 @@ def allowed(expression: str) -> bool:
     return value
 
 
+def required(expression: str) -> list[set[str]]:
+    """What an SPDX `expression` asks of a work that links what it covers:
+    every set holds the licences of which the work takes one (`AND` asks for
+    each side, `OR` for either; a `WITH` is one licence with its
+    exception)."""
+    items = re.findall(r"\(|\)|[^\s()]+", expression)
+    position = 0
+
+    def primary() -> list[set[str]]:
+        nonlocal position
+        if position >= len(items):
+            fail(f"incomplete licence expression {expression!r}")
+        item = items[position]
+        position += 1
+        if item == "(":
+            value = either()
+            if position >= len(items) or items[position] != ")":
+                fail(f"unbalanced licence expression {expression!r}")
+            position += 1
+            return value
+        if position + 1 < len(items) and items[position] == "WITH":
+            item = f"{item} WITH {items[position + 1]}"
+            position += 2
+        return [{item}]
+
+    def both() -> list[set[str]]:
+        nonlocal position
+        value = primary()
+        while position < len(items) and items[position] == "AND":
+            position += 1
+            value = value + primary()
+        return value
+
+    def either() -> list[set[str]]:
+        nonlocal position
+        value = both()
+        while position < len(items) and items[position] == "OR":
+            position += 1
+            other = both()
+            value = [a | b for a in value for b in other]
+        return value
+
+    value = either()
+    if position != len(items):
+        fail(f"unexpected {items[position]!r} in licence expression {expression!r}")
+    return value
+
+
+def linked_licences(descriptions: dict[str, dict]) -> None:
+    """A package links its `build_depends` statically, so its licence
+    expression names what each of them asks."""
+    for name, description in sorted(descriptions.items()):
+        # The licences the package itself is under, taken together.
+        named = set().union(*required(description["license"]))
+        if "GPL-2.0-only" in named:
+            # Code under "version 2 or later" is taken under version 2.
+            named.add("GPL-2.0-or-later")
+        for linked in description.get("build_depends", []):
+            for choice in required(descriptions[linked]["license"]):
+                if not choice & named:
+                    fail(f"packages/{name}.toml links {linked} and its licence"
+                         f" {description['license']!r} names none of {', '.join(sorted(choice))}")
+
+
+def package_licences() -> None:
+    linked_licences({path.stem: tomllib.loads(path.read_text())
+                     for path in sorted((ROOT / "packages").glob("*.toml"))})
+    print("every package names the licences of what it links (build_depends)")
+
+
 def metadata(cwd: Path, *extra: str, toolchain: str | None = None) -> dict:
     command = ["cargo"] + ([f"+{toolchain}"] if toolchain else [])
     command += ["metadata", "--format-version", "1", "--locked", *extra]
@@ -534,6 +604,7 @@ def main() -> None:
         verify_notices()
         return
     if "--notices" not in sys.argv[1:]:
+        package_licences()
         workspace()
     relibc()
     verify_notices()

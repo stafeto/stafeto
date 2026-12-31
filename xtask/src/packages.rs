@@ -1366,7 +1366,7 @@ files = [
         assert_eq!(freetype.notices.len(), 1);
         // LVGL links it: the notices of the package carry FreeType's.
         let lvgl = get("lvgl");
-        assert_eq!(lvgl.license, "MIT AND OFL-1.1");
+        assert_eq!(lvgl.license, "MIT AND OFL-1.1 AND FTL");
         assert_eq!(lvgl.build_depends, ["freetype"]);
         assert_eq!(lvgl.needs, ["display", "input"]);
         // libc++ and its runtime: the C++ programs link them, no file of its own.

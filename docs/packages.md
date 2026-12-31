@@ -22,7 +22,7 @@ Unknown keys are refused.
 | `summary` | One line of up to 80 ASCII characters without `"`: what the package is. |
 | `url` | The https URL of the source archive, or of the one file that is the source (the root certificates of `ca-bundle`). |
 | `sha256` | SHA-256 of the archive, 64 lowercase hex digits. |
-| `license` | SPDX expression of the licence. |
+| `license` | SPDX expression of the licence. It names what is linked in too: `tools/check-licenses.py` refuses a package whose expression lacks a licence of one of its `build_depends`. |
 | `depends` | The packages it needs when it runs (nano, htop and ncdu need ncurses; doomgeneric needs freedoom). Only packages that have files; a base package depends on base packages only; an optional package never names a base package, the base is always there. |
 | `build_depends` | The packages linked into it when it is built (nginx links openssl and pcre2; BusyBox links the ready-made utilities). Their notices go into its own. |
 | `provides` | Other names the package answers to (`doom`): no package has that name and no other package gives it. |
@@ -194,7 +194,7 @@ them for the licence notes of the image.
   links FreeType carry in `/usr/share/licenses/<name>/freetype/`; the notes of a
   release that holds such a package quote it. FTL is not compatible with
   GPL-2.0-only, so a GPL-2.0-only program (BusyBox) must not link FreeType.
-- LVGL (`packages/lvgl.toml`, MIT with the font under OFL-1.1, 9.6.0) is an
+- LVGL (`packages/lvgl.toml`, MIT with the font under OFL-1.1 and FreeType under FTL linked in, 9.6.0) is an
   optional package of the image kind `games` that names FreeType in
   `build_depends`, so its notice directory carries FreeType's licence text and
   credit line in `/usr/share/licenses/lvgl/freetype/`. `tools/build-lvgl.py`
