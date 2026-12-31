@@ -238,6 +238,14 @@ fn chain(rig: &Rig) -> Result<(), String> {
         }
         login(rig, port, "safe", "touch /run/stay-safe")?;
         wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
+        // `reboot` says the start and what gives a normal one, and works here (stafeto#1699).
+        reboots_in_safe_mode(rig, port)?;
+        wait_for(
+            &mut run,
+            "init: stopping the system (reset)",
+            1,
+            EXIT_WITHIN,
+        )?;
         Ok(())
     })();
     let output = run.stop();
@@ -248,6 +256,22 @@ fn chain(rig: &Rig) -> Result<(), String> {
         }
     }
     println!("safe-mode: the sixth start is safe, the login shell says so, stay-safe keeps it");
+    Ok(())
+}
+
+/// `reboot` of root in the safe mode: what it says before the system stops.
+fn reboots_in_safe_mode(rig: &Rig, port: u16) -> Result<(), String> {
+    let client = Client {
+        port,
+        dir: rig.dir.join("ssh-safe"),
+    };
+    let mut ssh = client.command("user", Some(&rig.key), true);
+    ssh.arg("doas reboot");
+    let end = run_for(ssh, b"", SSH_WITHIN)?;
+    if !end.stderr.contains("Start 6 in a row") || !end.stderr.contains("restarts by itself") {
+        return Err(format!("reboot in the safe mode said {:?}", end.stderr));
+    }
+    println!("safe-mode: reboot says the start in a row and restarts the machine");
     Ok(())
 }
 
@@ -296,6 +320,9 @@ fn cancelled_from_the_console(artifacts: &Artifacts) -> Result<(), String> {
         if said(run.lines(), "init: start 9 in a row") != 1 {
             return Err("the machine restarted with /run/stay-safe there".to_owned());
         }
+        // The console alone has `poweroff` too.
+        run.send("poweroff")?;
+        wait_for(&mut run, "init: stopping the system (off)", 1, EXIT_WITHIN)?;
         Ok(())
     })();
     run.stop();

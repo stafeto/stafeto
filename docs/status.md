@@ -141,7 +141,11 @@ sends to PID 1 with `kill` or `sigqueue` asks init for an orderly stop of
 the whole system: `SIGTERM` restarts the machine and the other two power it
 off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
 released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
-root therefore restarts the machine. `reboot -f` and `poweroff -f` go
+root therefore restarts the machine. A caller that is not root is told
+`only root may stop the system`. Before the stop `reboot` prints the line
+about the starts in a row, from the fourth start and in the safe modes, and
+`poweroff` on a Raspberry Pi 5 says that the board restarts.
+`reboot -f` and `poweroff -f` go
 the same way, so they do not help when the process service hangs: then the
 power button or a stop from outside remains. Any other user gets `EPERM`, and
 `kill(-1)` leaves PID 1 alone. The clock service asks the process service for
