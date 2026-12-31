@@ -33,8 +33,8 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Places of that table that users other than 0 leave free for user 0 | 32 | the same refusals |
 | Processes one real user ID other than 0 has at once, zombies and processes being loaded among them | 160 | `fork` and `posix_spawn` are EAGAIN. One process has 32 children at most. A program that `init` starts is not checked and counts for its user. `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536 |
 | Records of the process service that users other than 0 leave free for user 0 | 48 | `fork` and `posix_spawn` of another user are EAGAIN |
-| Places of the loaders, of 16, that users other than 0 leave free for user 0 | 4 | `fork`, `posix_spawn` and `exec` of another user wait up to a second for a place and are then EAGAIN |
-| Places of the loaders one real user ID other than 0 holds at once, committed loads that wait for their take among them | 6 | `fork`, `posix_spawn` and `exec` of that user wait up to a second for a place and are then EAGAIN |
+| Places of the loaders, of 16, that users other than 0 leave free for user 0 | 4 | `posix_spawn`, `exec` and the `fork` of a one-thread process of another user wait up to a second for a place and are then EAGAIN; a `fork` beside other threads is EAGAIN at once |
+| Places of the loaders one real user ID other than 0 holds at once, committed loads that wait for their take among them | 6 | `posix_spawn`, `exec` and the `fork` of a one-thread process of that user wait up to a second for a place and are then EAGAIN; a `fork` beside other threads is EAGAIN at once |
 | Quotas of the caller's record that a start by a user other than 0 leaves in the pool of the process service | 2 | `fork`, `posix_spawn` and `exec` of another user are ENOMEM |
 | Sessions of the data file service | 64 | a new session is refused with TABLE_FULL (ENFILE) |
 | Descriptions open in the data file service | 128 | ENFILE |
