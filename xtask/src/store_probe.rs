@@ -2766,8 +2766,8 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
             .and_then(|l| l.split(' ').next())
             .and_then(|n| n.parse::<u64>().ok())
             .ok_or("nvme-persist stop-handlers slow: no time of the stop")?;
-        // A stop shorter than one period of init would prove nothing.
-        if case == "probe-stop-slow" && took < 10_000 {
+        // A stop within 30 s would not show that the work of the service moves the end of the whole stop.
+        if case == "probe-stop-slow" && took < 33_000 {
             return Err(format!(
                 "nvme-persist stop-handlers slow: the stop took {took} ms, the copy was too short"
             ));
