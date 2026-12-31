@@ -2190,6 +2190,11 @@ impl Layerd {
         // for the next work, are each a step of its own: together they came near the gate (#1817).
         self.pumped = true;
         if self.freeze_ended() {
+            // The lock of the changes is free: a change that waited for it goes on, and so do the
+            // moves of a SQUASH.
+            if self.has_jobs() {
+                let _ = sys::notify(&self.walk_step, 1);
+            }
             let _ = sys::notify(&self.ended_step, 1);
             return;
         }
@@ -2258,11 +2263,6 @@ impl Layerd {
             }
             if self.core.state == State::Starting {
                 let _ = sys::notify(&self.step, 1);
-            }
-            // The lock of the changes is free: a change that waited for it goes on, and so do the
-            // moves of a SQUASH.
-            if self.has_jobs() {
-                let _ = sys::notify(&self.walk_step, 1);
             }
             return true;
         }
@@ -2383,7 +2383,6 @@ impl Layerd {
             return;
         };
         let read_only_failed = ended.read_only_failed;
-        let mut pump = false;
         match op.kind {
             OpKind::Rollback => match self.core.rollback_done(&ended) {
                 Ok(live) => {
@@ -2407,7 +2406,6 @@ impl Layerd {
                 Ok(()) => {
                     rt::println!("layerd: {} layers are being removed", op.count);
                     self.layer_op_result(Ok(op.count));
-                    pump = true;
                 }
                 Err(code) => {
                     rt::println!("layerd: the removal failed with the code {code}");
@@ -2416,9 +2414,6 @@ impl Layerd {
             },
         }
         drop(ended);
-        if pump {
-            self.hash_pump();
-        }
         if read_only_failed {
             rt::println!("layerd: READ_ONLY for a layer was refused");
         }
@@ -2867,7 +2862,8 @@ impl Layerd {
         {
             return Go::Busy;
         }
-        if self.core.seal_pending_in(from, to) {
+        // A flag `damaged` that is not written yet is not in the range the SQUASH reads.
+        if self.core.seal_pending_in(from, to) || self.core.flags_pending() {
             return Go::Busy;
         }
         if let Err(code) = self.core.squash_start(from, to, Some(label)) {
@@ -3573,7 +3569,7 @@ impl Layerd {
     }
 
     fn maintenance_body(&mut self, _sessions: &mut [Option<Session<(), 0>>], notice: Notice) {
-        let pumped = core::mem::take(&mut self.pumped);
+        let mut pumped = core::mem::take(&mut self.pumped);
         // Each beat of a walk says the level of who waits for its end once more (`lent::Told`).
         if notice.source == abi::Source::Timer && self.walk_goes_on() {
             self.data_told.beat();
@@ -3688,6 +3684,7 @@ impl Layerd {
         {
             self.prev_check_ns = self.last_check_ns;
             self.last_check_ns = now;
+            pumped = false;
         }
         layerd::stamps::end(18, t_w4);
         let t_w5 = layerd::stamps::begin();
