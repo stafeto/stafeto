@@ -11722,13 +11722,13 @@ fn posix_procs_user_loaders_each_break(machine: &qemu::Machine) -> Result<(), St
 }
 
 /// `cargo xtask posix-procs user-wait-break`: with `break-start-wait` a refused exec is asked
-/// once, where it is asked 22 times over a second (#719).
+/// once, where it is asked again for a second (#719).
 fn posix_procs_user_wait_break(machine: &qemu::Machine) -> Result<(), String> {
     posix_procs_share_caught(
         machine,
         &POSIX_USER_WAIT_BREAK_PROGRAMS,
         "boot-posix-procs-user-wait.img",
-        &["posix-procs: users: loaders of one user: the asks of a refused exec gave 1 "],
+        &["posix-procs: users: loaders of one user: the asks of a refused exec are many gave 0 "],
     )?;
     println!("posix-procs user-wait-break: break-start-wait is caught");
     Ok(())

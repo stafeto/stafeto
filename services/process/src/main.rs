@@ -3828,12 +3828,12 @@ impl Processes {
         }
         if !self.loaders.room_for(index) {
             self.refused[proto_process::REFUSED_LOADERS] += 1;
-            return refuse(proto_process::AGAIN);
+            return refuse(proto_process::AGAIN_PLACE);
         }
         let uid = self.records.get(index).expect("the caller").credentials.uid;
         if !self.user_loader_room(uid) {
             self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
-            return refuse(proto_process::AGAIN);
+            return refuse(proto_process::AGAIN_PLACE);
         }
         let Some(label) = self.records.next_label() else {
             self.refused[proto_process::REFUSED_LABEL] += 1;
@@ -4432,16 +4432,18 @@ impl Processes {
         }
         let record = self.records.get(index).expect("the caller");
         if self.loaders.of(index).is_some()
-            || !self.loaders.room_for(index)
             || record.tried >= proto_process::IMAGE_MAX
             || !self.generations.live_room(index, 3)
         {
             return refuse(proto_process::AGAIN);
         }
+        if !self.loaders.room_for(index) {
+            return refuse(proto_process::AGAIN_PLACE);
+        }
         let (uid, quota) = (record.credentials.uid, record.quota);
         if !self.user_loader_room(uid) {
             self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
-            return refuse(proto_process::AGAIN);
+            return refuse(proto_process::AGAIN_PLACE);
         }
         // The pages of the free places of the grants are set apart for
         // exec as they are for fork and posix_spawn, and so is the room

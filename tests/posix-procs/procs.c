@@ -197,6 +197,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4334,14 +4335,14 @@ static int places_root_role(void) {
 /* What one holder of user 1000 came to: what it made, the errno that refused the next (0 for
  * none), and the errno of an exec made after that refusal (0 for an exec that went through). */
 struct claim {
-    int made, refusal, exec;
+    int made, refusal, code;
 };
 
 /* The holders one case starts at most, and the counters of refused starts. */
 enum { HOLDERS_MOST = 16, REFUSAL_COUNTS = 16 };
 
 /* The indices of the counters of refused starts (proto_process REFUSED_*). */
-enum { REFUSED_OF_USER = 7, REFUSED_OF_USER_LOADERS = 8, REFUSED_OF_USER_POOL = 9 };
+enum { REFUSED_OF_LOADERS = 1, REFUSED_OF_USER = 7, REFUSED_OF_USER_LOADERS = 8, REFUSED_OF_USER_POOL = 9 };
 
 /* The image an exec of a holder gives when it goes through. */
 static int users_execed_role(void) {
@@ -4350,15 +4351,78 @@ static int users_execed_role(void) {
     for (;;) pause();
 }
 
+/* The forks a holder asks for once it can start no more: alone, and, for a holder of loads,
+ * beside a thread that ticks every millisecond. `asks` counts the refusals of places each met,
+ * `gap` is the longest time in ms between two ticks. */
+struct forks {
+    int error, ms, asks, beside, beside_asks, gap;
+};
+
+static int ms_between(const struct timespec *from, const struct timespec *to) {
+    return (int)((to->tv_sec - from->tv_sec) * 1000 + (to->tv_nsec - from->tv_nsec) / 1000000);
+}
+
+static void refused_fork(int *error, int *ms, int *asks) {
+    unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+    struct timespec began, ended;
+    stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
+    clock_gettime(CLOCK_MONOTONIC, &began);
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    *error = pid < 0 ? errno : 0;
+    clock_gettime(CLOCK_MONOTONIC, &ended);
+    stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
+    if (pid > 0) waitpid(pid, NULL, 0);
+    *ms = ms_between(&began, &ended);
+    *asks = (int)(after[REFUSED_OF_LOADERS] - before[REFUSED_OF_LOADERS] +
+                  after[REFUSED_OF_USER_LOADERS] - before[REFUSED_OF_USER_LOADERS]);
+}
+
+static atomic_int beat_count, beat_gap, beat_stop;
+
+static void *ticker(void *arg) {
+    (void)arg;
+    struct timespec last, now;
+    clock_gettime(CLOCK_MONOTONIC, &last);
+    while (!atomic_load(&beat_stop)) {
+        pause_ms(1);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int gap = ms_between(&last, &now);
+        if (gap > atomic_load(&beat_gap)) atomic_store(&beat_gap, gap);
+        atomic_fetch_add(&beat_count, 1);
+        last = now;
+    }
+    return NULL;
+}
+
+static void ticks_past(int past) {
+    while (atomic_load(&beat_count) < past) pause_ms(1);
+}
+
+static void refused_fork_beside_a_thread(struct forks *said) {
+    pthread_t thread;
+    said->beside = pthread_create(&thread, NULL, ticker, NULL);
+    if (said->beside != 0) return;
+    ticks_past(5);
+    atomic_store(&beat_gap, 0);
+    int ms;
+    refused_fork(&said->beside, &ms, &said->beside_asks);
+    ticks_past(atomic_load(&beat_count) + 2);
+    said->gap = atomic_load(&beat_gap);
+    atomic_store(&beat_stop, 1);
+    pthread_join(thread, NULL);
+}
+
 /* User `uid` in a group of its own, which ends with SIGKILL: bare forks up to 32, or loads held
- * open. After a refusal it tries an exec. */
+ * open. Once it can start no more it forks, and after a refusal it tries an exec. */
 static int users_hog_role(uid_t uid, int loads) {
     struct claim said = {0, 0, 0};
     if (setpgid(0, 0) != 0 || setuid(uid) != 0) return 2;
     if (loads) {
         int held = stafeto_probe_hold_loads();
         said.made = held & 0xff;
-        said.refusal = held >> 8;
+        said.refusal = held >> 8 & 0xff;
+        said.code = held >> 16;
     } else {
         while (said.made < 32) {
             int pid = stafeto_probe_fork_bare(bare_park, NULL, NULL);
@@ -4370,6 +4434,12 @@ static int users_hog_role(uid_t uid, int loads) {
         }
     }
     if (write(10, &said, sizeof said) != sizeof said) return 3;
+    if (said.refusal != 0 || said.made == 32) {
+        struct forks forks = {0};
+        refused_fork(&forks.error, &forks.ms, &forks.asks);
+        if (loads) refused_fork_beside_a_thread(&forks);
+        if (write(10, &forks, sizeof forks) != sizeof forks) return 5;
+    }
     if (said.refusal != 0) {
         char *next[] = {"procs-child", "usersexeced", NULL};
         char *envp[] = {NULL};
@@ -4401,12 +4471,17 @@ static int users_other_role(void) {
 /* The holders of one case, started one after the other until one makes nothing or none starts. */
 struct claims {
     pid_t holder[HOLDERS_MOST];
-    int holders, made, refusal, exec, asked, start;
+    int holders, made, refusal, exec, asked, start, code;
+    /* Over the holders that could start no more: how many made 32 and how many were refused
+     * below that; the errno of their forks (-1: they differ), the longest and the shortest of
+     * those, the fewest asks of a fork alone and the most beside a thread, the longest gap of
+     * the thread's ticks. */
+    int children, short_of, fork_error, longest, shortest, fewest, beside_error, beside_asks, gap;
 };
 
 /* The holders of each of the `count` roles in turn. */
 static void users_claim(struct claims *all, const char *const *roles, int count) {
-    *all = (struct claims){.exec = -1};
+    *all = (struct claims){.exec = -1, .shortest = INT_MAX, .fewest = INT_MAX};
     for (int r = 0; r < count; r++) {
         while (all->holders < HOLDERS_MOST) {
             int up[2];
@@ -4428,8 +4503,23 @@ static void users_claim(struct claims *all, const char *const *roles, int count)
             struct claim said = {0, -1, 0};
             if (read(up[0], &said, sizeof said) != sizeof said) said.refusal = -1;
             all->made += said.made;
+            if (said.refusal > 0 || said.made == 32) {
+                struct forks f = {0};
+                if (read(up[0], &f, sizeof f) != sizeof f) f.error = -1;
+                int first = all->children + all->short_of == 0;
+                all->fork_error = first || all->fork_error == f.error ? f.error : -1;
+                all->beside_error = first || all->beside_error == f.beside ? f.beside : -1;
+                if (said.made == 32) all->children++;
+                else all->short_of++;
+                if (f.ms > all->longest) all->longest = f.ms;
+                if (f.ms < all->shortest) all->shortest = f.ms;
+                if (f.asks < all->fewest) all->fewest = f.asks;
+                if (f.beside_asks > all->beside_asks) all->beside_asks = f.beside_asks;
+                if (f.gap > all->gap) all->gap = f.gap;
+            }
             if (said.refusal > 0) {
                 all->refusal = said.refusal;
+                all->code = said.code;
                 int e[2] = {-1, -1};
                 if (read(up[0], e, sizeof e) != sizeof e) e[0] = -1;
                 all->exec = e[0];
@@ -4493,6 +4583,9 @@ static void users_case(const struct share *share) {
     int second = users_other();
     stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
 
+    printf("posix-procs: users: %s: forks of holders %d..%d ms, asks alone %d at least, beside a "
+           "thread %d at most, ticks %d ms apart at most\n",
+           what, all.shortest, all.longest, all.fewest, all.beside_asks, all.gap);
     printf("posix-procs: users: %s: %d holders made %d, refusal %d, exec %d, a holder start %d; "
            "root fork %d, set-ID %d; user 1001 %d; refused",
            what, all.holders, all.made, all.refusal, all.exec, all.start, forked, started,
@@ -4521,14 +4614,30 @@ static void users_case(const struct share *share) {
         /* 160 records of user 1000: the holders and their forks; a holder that made nothing
          * changed its user with the share full. */
         USERS_EXPECT("the records of user 1000", all.made + all.holders - 1, 160);
+        USERS_EXPECT("holders at 32 children and at the share",
+                     all.children > 0 && all.short_of > 0, 1);
+        USERS_EXPECT("their forks", all.fork_error, EAGAIN);
+        /* A limit that no load frees is told at once. */
+        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
     } else if (share->counter == REFUSED_OF_USER_LOADERS) {
         USERS_EXPECT("the loads they hold", all.made, share->made);
         USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);
-        /* The layer asks again after 1 to 32 ms and then every 64 ms, for a second in all. */
-        USERS_EXPECT("the asks of a refused exec", all.asked, 22);
+        /* The service says that a place is missing (AGAIN_PLACE), which the layer's errno, as
+         * an older layer's, reads as EAGAIN. */
+        USERS_EXPECT("the code of the refusal", all.code, 512);
+        /* The layer asks again after 1 to 8 ms and then every 16 ms, for a second in all: a
+         * process with one thread in fork and in exec, one with more in neither fork. */
+        USERS_EXPECT("the asks of a refused exec are many", all.asked > 10, 1);
+        USERS_EXPECT("the fork of a holder", all.fork_error, EAGAIN);
+        USERS_EXPECT("a fork alone asks for a second", all.fewest > 10 && all.shortest >= 900, 1);
+        USERS_EXPECT("the fork beside a thread", all.beside_error, EAGAIN);
+        USERS_EXPECT("a fork beside a thread asks once", all.beside_asks, 1);
+        USERS_EXPECT("the other thread keeps running", all.gap < 200, 1);
     } else {
         USERS_EXPECT("the holders made programs", all.made > 0, 1);
         USERS_EXPECT("an exec of a holder", all.exec, ENOMEM);
+        USERS_EXPECT("the forks of the holders", all.fork_error, ENOMEM);
+        USERS_EXPECT("their forks take under 50 ms", all.longest < 50, 1);
     }
     users_release(&all);
 
@@ -4616,6 +4725,8 @@ static void bursts(void) {
     burst("a pipeline of 16", BURST_PIPELINE(BURST_CAT7 BURST_CAT7 BURST_CAT, 5));
     burst("16 at once", BURST_AT_ONCE(20));
     burst("two shells, each 16 at once", "(" BURST_AT_ONCE(10) ") & (" BURST_AT_ONCE(10) ") & wait");
+    burst("three shells, each 16 at once",
+          "(" BURST_AT_ONCE(10) ") & (" BURST_AT_ONCE(10) ") & (" BURST_AT_ONCE(10) ") & wait");
 }
 
 /* A superuser's child of init's client, as an SSH server is. `big`: the image whose pool holds

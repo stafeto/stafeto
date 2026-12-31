@@ -443,7 +443,11 @@ fn parent(window: Option<fn()>, sessions: Sessions) -> Result<i32, i32> {
         .map_err(|_| EIO)?;
     start.write(&mut w).map_err(|_| EIO)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    let mut reply = match crate::process::send_start(w.as_bytes()) {
+    // The other threads stand while this one is here (`stop_others`), so a wait for a place
+    // of the loaders is for a process with no other thread.
+    let mut live = 0;
+    crate::relibc::each_live(|_, _, _| live += 1);
+    let mut reply = match crate::process::send_start(w.as_bytes(), live == 1) {
         Ok(reply) => reply,
         Err(_) => {
             sessions.close();
@@ -631,7 +635,7 @@ pub fn probe_hold_loads() -> i32 {
         let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
         let status = Status::from_code(r.u32().unwrap_or(proto_wire::BAD_SIZE));
         if status != Status::Ok {
-            return held | start_errno(status) << 8;
+            return held | start_errno(status) << 8 | (status.code() as i32) << 16;
         }
         core::mem::forget(reply.handles.take::<Channel>(0));
     }
