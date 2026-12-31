@@ -986,13 +986,31 @@ pub(crate) fn clone_asking(
     let asks = identity.map_or(0, |_| proto_wire::clones::CLONE_ASKS);
     let mut request = Writer::new();
     write(asks, &mut request)?;
+    asking(sent, need_id, identity, |identity| match identity {
+        Some(identity) => clone_with(session, request.as_bytes(), identity),
+        None => rt::service::clone_session(session, request.as_bytes()),
+    })
+    .map_err(|status| {
+        if status.code() == need_id {
+            crate::constants::EAGAIN
+        } else {
+            clone_errno(status)
+        }
+    })
+}
+
+/// The exchange of `clone_asking` around one CLONE that `clone` sends, with the identity or
+/// without it. A service that still asks after the pauses ends it with `need_id`.
+pub(crate) fn asking<T>(
+    sent: &AtomicBool,
+    need_id: u32,
+    identity: Option<&Handle<Channel>>,
+    clone: impl Fn(Option<&Handle<Channel>>) -> Result<T, Status>,
+) -> Result<T, Status> {
     let mut attach = !sent.load(Ordering::Acquire);
     let mut pause_ms = 1;
     loop {
-        let result = match identity.filter(|_| attach) {
-            Some(identity) => clone_with(session, request.as_bytes(), identity),
-            None => rt::service::clone_session(session, request.as_bytes()),
-        };
+        let result = clone(identity.filter(|_| attach));
         match result {
             Err(status) if status.code() == need_id && !attach && identity.is_some() => {
                 sent.store(false, Ordering::Release);
@@ -1002,7 +1020,7 @@ pub(crate) fn clone_asking(
             // for now: the request goes again, with pauses of 1 to 16 ms, and then EAGAIN.
             Err(status) if status.code() == need_id && identity.is_some() => {
                 if pause_ms > 16 {
-                    return Err(crate::constants::EAGAIN);
+                    return Err(status);
                 }
                 // fork has no EINTR: a signal only makes the pause shorter.
                 let _ = crate::threads::sleep::pause(pause_ms * 1_000_000);
@@ -1014,7 +1032,7 @@ pub(crate) fn clone_asking(
                 }
                 return Ok(clone);
             }
-            Err(status) => return Err(clone_errno(status)),
+            Err(status) => return Err(status),
         }
     }
 }
@@ -1026,6 +1044,16 @@ pub(crate) fn clone_with(
     request: &[u8],
     identity: &Handle<Channel>,
 ) -> Result<Handle<Channel>, Status> {
+    clone_word_with(session, request, identity).map(|(clone, _)| clone)
+}
+
+/// `clone_with` for a service whose reply has a word after the status (the network
+/// service's birth, `rt::service::clone_session_word`), 0 when it has none.
+pub(crate) fn clone_word_with(
+    session: &Handle<Channel>,
+    request: &[u8],
+    identity: &Handle<Channel>,
+) -> Result<(Handle<Channel>, u32), Status> {
     let rights = rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
     let mut reply = loop {
         let copy = rt::sys::handle_duplicate(identity, rights).map_err(Status::Kernel)?;
@@ -1037,8 +1065,13 @@ pub(crate) fn clone_with(
         }
     };
     let mut buffer = [0; MESSAGE_MAX];
-    match Status::from_code(Reader::new(reply.bytes(&mut buffer)).u32()?) {
-        Status::Ok => reply.handles.take::<Channel>(0).map_err(Status::Kernel),
+    let mut body = Reader::new(reply.bytes(&mut buffer));
+    match Status::from_code(body.u32()?) {
+        Status::Ok => {
+            let word = body.u32().unwrap_or(0);
+            let clone = reply.handles.take::<Channel>(0).map_err(Status::Kernel)?;
+            Ok((clone, word))
+        }
         status => Err(status),
     }
 }

@@ -26,7 +26,7 @@ use crate::{
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
 /// program runs them.
-pub const CHECKS: [&str; 74] = [
+pub const CHECKS: [&str; 75] = [
     "limits",
     "nofile-low",
     "rcvbuf-tiers",
@@ -101,6 +101,7 @@ pub const CHECKS: [&str; 74] = [
     "wait-churn",
     "home-fork",
     "reap-queue",
+    "clone-share",
 ];
 
 /// The check of the stack instances (`cargo xtask posix-net instances`): one worker on each CPU
@@ -225,6 +226,12 @@ fn checks(
 
 /// `cargo xtask posix-net [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["clone-share-smp"] {
+        return clone_share_smp();
+    }
+    if args == ["clone-share-break"] {
+        return clone_share_break();
+    }
     if args == ["boundaries"] {
         crate::limits::host()?;
         return probe_only(&qemu::VIRT, false, Some("boundaries".into()));
@@ -250,6 +257,53 @@ pub fn command(args: &[String]) -> Result<(), String> {
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
     probe_only(machine, steps, std::env::var("POSIX_NET_ONLY").ok())
+}
+
+/// The check of the users' shares of the network service's clones (#1837).
+const CLONE_SHARE: &str = "clone-share";
+
+/// The programs of the break of `clone-share`: netd counts a clone for no user. The image keeps
+/// the name of the network image, which says what goes into it beside the programs.
+fn clone_break_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["instances-2", "break-net-clone-share"];
+            }
+        }
+        programs
+    })
+}
+
+/// `clone-share` on two CPUs: the flood and the forks on the instance of the second one, away
+/// from the home of the sessions the children start with.
+pub fn clone_share_smp() -> Result<(), String> {
+    qemu::on_cpus(2, || {
+        probe_run(&qemu::VIRT, false, Some(CLONE_SHARE.to_owned()))
+    })
+}
+
+/// The deliberate break `break-net-clone-share`: with no share of a user, the flood takes the
+/// tree and the fork of the superuser beside it fails.
+pub fn clone_share_break() -> Result<(), String> {
+    let run = probe_image(
+        &qemu::VIRT,
+        false,
+        Some(CLONE_SHARE.to_owned()),
+        (net::IMAGE, clone_break_programs()),
+    );
+    match run {
+        Err(why) if why.contains("clone-share failed: error == 0") => {
+            println!("posix-net clone-share break: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "the break of clone-share failed in another way: {why}"
+        )),
+        Ok(()) => Err("clone-share passed with break-net-clone-share".into()),
+    }
 }
 
 /// The check `wait-churn` on two CPUs, where the answers to a wait come late
@@ -479,6 +533,20 @@ fn probe_run(
     steps: bool,
     only: Option<String>,
 ) -> Result<(), String> {
+    let image = if steps {
+        (STEPS_IMAGE, steps_programs())
+    } else {
+        (net::IMAGE, net::programs())
+    };
+    probe_image(machine, steps, only, image)
+}
+
+fn probe_image(
+    machine: &'static qemu::Machine,
+    steps: bool,
+    only: Option<String>,
+    (name, programs): (&'static str, &'static [crate::ImageProgram]),
+) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -486,11 +554,6 @@ fn probe_run(
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let (name, programs) = if steps {
-        (STEPS_IMAGE, steps_programs())
-    } else {
-        (net::IMAGE, net::programs())
-    };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

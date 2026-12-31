@@ -4368,6 +4368,8 @@ commands:
   rust-overflow        check std stack overflow diagnostics on main and worker threads
   start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
+  posix-net clone-share-smp   the users' shares of netd's clones on two CPUs
+  posix-net clone-share-break netd with no share of a user: `clone-share` must fail
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
@@ -17910,6 +17912,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_net::command(&["boundaries".to_owned()])
         }),
         job("posix-net instances smp 2", posix_net::instances_smp),
+        // The shares of the users in the network service's clones (#1837): with the flood on the
+        // instance of the second CPU, and the break that takes the shares away. The check is
+        // also one of `posix-net`, on one instance.
+        job("posix-net clone-share smp 2", posix_net::clone_share_smp),
+        job("posix-net clone-share break", posix_net::clone_share_break),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
         // `net`.

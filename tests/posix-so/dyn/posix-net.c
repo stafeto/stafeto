@@ -4018,6 +4018,115 @@ static int readfile(const char *path, int rounds)
 	return 0;
 }
 
+/* ---------------------------------------------------------------- the shares of the users
+ * (#1837): user 1000 takes every clone the network service gives it, by a chain that no fork
+ * bounds. Beside it the superuser still makes a socket and forks, and so does user 1001. On two
+ * CPUs all of them stand on the second one, whose instance is away from the home of the sessions
+ * they start with: this process makes no socket, so each child asks for its home itself. */
+extern int stafeto_probe_clones_fill(unsigned service, int identified, int *refusal);
+
+enum { NET_CLONES = 3, USER_SHARE = 192, UNNAMED_SHARE = 48 };
+
+struct filled {
+	int home, named, named_refusal, unnamed, unnamed_refusal;
+};
+
+static void on_last_cpu(void)
+{
+	cpu_set_t all, one;
+	REQUIRE(sched_getaffinity(0, sizeof all, &all) == 0);
+	int last = -1;
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++)
+		if (CPU_ISSET(cpu, &all))
+			last = cpu;
+	REQUIRE(last >= 0);
+	CPU_ZERO(&one);
+	CPU_SET(last, &one);
+	REQUIRE(sched_setaffinity(0, sizeof one, &one) == 0);
+}
+
+/* A child of `uid` that makes a socket, forks and waits for its child: 0, or the errno of the
+ * step that failed. */
+static int socket_and_fork(uid_t uid, const char *who)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		int error = errno;
+		printf("posix-net: clone-share note: a fork for %s beside the flood: errno %d\n", who,
+		       error);
+		return error;
+	}
+	if (pid == 0) {
+		if (uid != 0 && setuid(uid) != 0)
+			_exit(100);
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0)
+			_exit(errno);
+		printf("posix-net: clone-share note: %s has its home on instance %u\n", who,
+		       stafeto_opt(fd, SO_STAFETO_HOME));
+		fflush(stdout);
+		pid_t kid = fork();
+		if (kid < 0)
+			_exit(errno);
+		if (kid == 0)
+			_exit(0);
+		int status = 0;
+		if (waitpid(kid, &status, 0) != kid || status != 0)
+			_exit(ECHILD);
+		_exit(0);
+	}
+	int status = 0;
+	REQUIRE(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+	printf("posix-net: clone-share note: a fork of %s beside the flood: errno %d\n", who,
+	       WEXITSTATUS(status));
+	return WEXITSTATUS(status);
+}
+
+static void clone_share(void)
+{
+	cpu_set_t all;
+	REQUIRE(sched_getaffinity(0, sizeof all, &all) == 0);
+	on_last_cpu();
+	int up[2], down[2];
+	REQUIRE(pipe(up) == 0 && pipe(down) == 0);
+	pid_t hog = fork();
+	REQUIRE(hog >= 0);
+	if (hog == 0) {
+		close(up[0]);
+		close(down[1]);
+		struct filled took = { -2, -2, 0, 0, 0 };
+		int own = socket(AF_INET, SOCK_STREAM, 0);
+		if (own >= 0 && setuid(1000) == 0) {
+			took.home = (int)stafeto_opt(own, SO_STAFETO_HOME);
+			/* The requests with no identity first: a session that has shown one
+			 * counts for its user whatever the next request brings. */
+			took.unnamed = stafeto_probe_clones_fill(NET_CLONES, 0, &took.unnamed_refusal);
+			took.named = stafeto_probe_clones_fill(NET_CLONES, 1, &took.named_refusal);
+		}
+		if (write(up[1], &took, sizeof took) != sizeof took)
+			_exit(2);
+		char go;
+		_exit(read(down[0], &go, 1) == 0 ? 0 : 3);
+	}
+	close(up[1]);
+	close(down[0]);
+	struct filled took = { -3, -3, 0, 0, 0 };
+	REQUIRE(read(up[0], &took, sizeof took) == sizeof took);
+	close(up[0]);
+	printf("posix-net: clone-share note: user 1000 on instance %d holds %d (errno %d) and %d unnamed (errno %d)\n",
+	       took.home, took.named, took.named_refusal, took.unnamed, took.unnamed_refusal);
+	fflush(stdout);
+	int error = socket_and_fork(0, "the superuser");
+	REQUIRE(error == 0);
+	error = socket_and_fork(1001, "user 1001");
+	REQUIRE(error == 0);
+	REQUIRE(took.named == USER_SHARE && took.named_refusal == EAGAIN);
+	REQUIRE(took.unnamed == UNNAMED_SHARE && took.unnamed_refusal == EAGAIN);
+	close(down[1]);
+	REQUIRE(wait_exit(hog) == 0);
+	REQUIRE(sched_setaffinity(0, sizeof all, &all) == 0);
+}
+
 static const struct {
 	const char *name;
 	void (*run)(void);
@@ -4096,6 +4205,7 @@ static const struct {
 	{ "wait-churn", wait_churn },
 	{ "home-fork", home_fork },
 	{ "reap-queue", reap_queue },
+	{ "clone-share", clone_share },
 };
 
 /* Checks that run alone, in a process that has made no socket yet (named on the line). */

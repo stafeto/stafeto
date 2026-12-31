@@ -3,7 +3,7 @@
 
 //! Functional probes of loader channel normalization and clone accounting.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use proto_loader::Slot;
 use proto_wire::{Reader, Status, Writer};
 use rt::abi::{Error, Rights};
@@ -338,8 +338,8 @@ pub fn places_drop(count: i32) -> i32 {
 /// The clones one call of `clones_fill` asks for at most: past the table of each service.
 const FILL_MOST: usize = CHAIN.len();
 
-/// A chain of clones of the process's session with the clock (`service` 0), pipe (1) or
-/// terminal (2) service, each made through the one before it, until the service refuses one
+/// A chain of clones of the process's session with the clock (`service` 0), pipe (1),
+/// terminal (2) or network (3) service, each made through the one before it, until the service refuses one
 /// (#1835). With `identified` each request brings the process's identity, as the layer does
 /// when the service asks; without it the request is the one a program of the 0.11 series
 /// sends. The process keeps the sessions. Returns their number, or -1 with no session to
@@ -351,20 +351,35 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
         1 => crate::shared::with_files(|fs| Ok(fs.pipes().map(Handle::raw)))
             .ok()
             .flatten(),
-        _ => crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))
+        2 => crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))
             .ok()
             .flatten(),
+        3 => crate::net::session_passive(),
+        _ => None,
     };
     let Some(own) = own else {
         return -1;
     };
     let mut request = Writer::new();
-    let header = match service {
-        0 => proto_clock::Method::Clone.header(),
-        1 => proto_pipe::Method::Clone.header(),
-        _ => proto_tty::Method::Clone.header(),
+    let written = match service {
+        0 => proto_clock::Method::Clone.header().write(&mut request),
+        1 => proto_pipe::Method::Clone
+            .header()
+            .write(&mut request)
+            .and_then(|()| request.u32(0)),
+        2 => proto_tty::Method::Clone
+            .header()
+            .write(&mut request)
+            .and_then(|()| request.u32(0)),
+        _ => {
+            let none = proto_net::sockets::List::new(&[]).map(|mut list| {
+                list.asks = identified;
+                proto_net::sockets::Request::Clone(list).write(&mut request)
+            });
+            none.unwrap_or(Err(Status::BadSize))
+        }
     };
-    if header.write(&mut request).is_err() || service != 0 && request.u32(0).is_err() {
+    if written.is_err() {
         return -1;
     }
     let mut free = CHAIN
@@ -381,7 +396,21 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
             let Some(identity) = crate::process::identity() else {
                 return -1;
             };
-            crate::fork::clone_with(&from, request.as_bytes(), identity)
+            match service {
+                // The network service asks the process service apart from its requests.
+                3 => crate::fork::asking(
+                    &AtomicBool::new(false),
+                    proto_net::NEED_ID,
+                    Some(identity),
+                    |identity| match identity {
+                        Some(identity) => {
+                            crate::fork::clone_with(&from, request.as_bytes(), identity)
+                        }
+                        None => rt::service::clone_session(&from, request.as_bytes()),
+                    },
+                ),
+                _ => crate::fork::clone_with(&from, request.as_bytes(), identity),
+            }
         } else {
             rt::service::clone_session(&from, request.as_bytes())
         };

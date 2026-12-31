@@ -487,7 +487,10 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
 - 255 POSIX processes at once: the process service holds 256 records,
   the RAM file service keeps 320 sessions, and the clones of the clock
   service share one session, so no process can use up what another needs of
-  the clock for its `fork` (stafeto#1835).
+  the clock for its `fork` (stafeto#1835). The network service holds the
+  clones of one user to 192 of the 324 places of a stack instance
+  (stafeto#1837); the first `fork` of a process with a socket waits for the
+  answer of a thread that asks who it is, at least 1 ms.
   In the RAM file service a session and the image of a program each take a
   place. A place counts for the real user ID that the process service
   vouched for: a clone counts for its creator until a process binds it, and

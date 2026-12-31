@@ -99,6 +99,11 @@ impl<const N: usize> Shares<N> {
         Self { of: [0; N] }
     }
 
+    /// The user the clone at `place` counts for, 0 for none.
+    pub fn charged(&self, place: usize) -> u32 {
+        self.of.get(place).copied().unwrap_or(0)
+    }
+
     /// The places that count for `user`, other than 0. The walk reads each
     /// place once, with no branch on what it reads.
     pub fn held_by(&self, user: u32) -> usize {

@@ -32,7 +32,7 @@ use netd::reuse::{Groups, Members, NO_GROUP};
 use netd::ring::{OrphanQueue, WakeBudget};
 use proto_net::sockets::{self, opt};
 use proto_net::{Address, INET};
-use proto_wire::clones::Clones;
+use proto_wire::clones::{Clones, Shares};
 use proto_wire::watch;
 use rt::handle::{Channel, Handle, Process};
 use rt::service::{LongOps, LongSession};
@@ -131,6 +131,8 @@ pub struct Client {
     pub buffer: Option<u8>,
     /// The consumer number of the switch the session attached (ATTACH).
     pub consumer: Option<netd::books::Mine>,
+    /// What the process service vouched for the session, asked for a CLONE (#1837).
+    pub who: Option<netd::identify::Who>,
 }
 
 pub use netd::births::Birth;
@@ -498,6 +500,8 @@ pub struct Net {
     pub drop_frame: bool,
     pub watches: [watch::Set; OPERATIONS],
     pub clones: Clones<SESSIONS>,
+    /// The user each place of `clones` counts for (#1837).
+    pub shares: Shares<SESSIONS>,
     /// The interest sets of epoll and the records of the places.
     pub interest: Interests<SOCKETS_MAX>,
     pub births: [Option<Birth>; SESSIONS],

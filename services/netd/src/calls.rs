@@ -29,7 +29,7 @@ use netd::queue::{self, ReapBudget};
 use netd::reuse::NO_GROUP;
 use proto_net::sockets::{self, EpollReady, EpollRecord, Request as Call, epoll, opt};
 use proto_net::{Address, DATA_MAX, DATAGRAM_MAX, INET, code};
-use proto_wire::clones::ROOT_PLACES;
+use proto_wire::clones::{REPLACEMENT, ROOT_PLACES, clone_user, tree_most};
 use proto_wire::{Status, Writer, long, watch};
 use rt::handle::{Channel, Handle, Outgoing};
 use rt::service::{Answer, LongSession, Request, Session};
@@ -190,7 +190,8 @@ impl Net {
             .clones
             .place_of(label)
             .and_then(|place| self.births[place].take_if(|b| b.0 == label));
-        self.clones.gone(label);
+        crate::roots::forget(self.instance, label);
+        self.end_clone(label);
         birth.map(|(_, held, _, _)| held)
     }
 
@@ -598,7 +599,7 @@ impl Net {
                     Err(status) => Answer::Status(status),
                 }
             }
-            Call::Clone(list) => self.clone_session(s, r, list.as_slice()),
+            Call::Clone(list) => self.clone_session(s, r, &list),
             Call::CloneMore { birth, list } => self.clone_more(s, birth, list.as_slice()),
             Call::Cancel(key) => {
                 self.finish_op(s, key);
@@ -2291,14 +2292,37 @@ impl Net {
 
     /// CLONE: a new session of the service's own label that holds the
     /// descriptions in `list`, which the session must hold itself.
-    fn clone_session(&mut self, s: &mut Sess, r: &mut Request<'_>, list: &[u32]) -> Answer {
-        if !r.handles.is_empty() {
+    fn clone_session(&mut self, s: &mut Sess, r: &mut Request<'_>, list: &sockets::List) -> Answer {
+        if r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
+        // The identity session of the caller, when it sends one.
+        let offered = match r.handles.info(0) {
+            None => None,
+            Some((ObjectKind::Channel, rights))
+                if rights.contains(Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE) =>
+            {
+                match r.handles.take::<Channel>(0) {
+                    Ok(channel) => Some(channel),
+                    Err(e) => return Answer::Status(Status::Kernel(e)),
+                }
+            }
+            Some(_) => return Answer::Status(Status::BadSize),
+        };
+        let creator = match self.creator(s, offered, list.asks) {
+            Ok(creator) => creator,
+            Err(code) => return refuse(code),
+        };
+        let list = list.as_slice();
         let root = s.data.root;
+        let free = self.clones.free_places();
+        if !creator.is_none_or(|user| self.shares.room(user, free)) {
+            return Answer::Status(Status::Kernel(Error::LimitReached));
+        }
+        let most = tree_most(creator, ROOT_CLONES);
         if self
             .clones
-            .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+            .room_within_keeping(root, most, ROOT_PLACES)
             .is_err()
         {
             return Answer::Status(Status::Kernel(Error::LimitReached));
@@ -2314,10 +2338,11 @@ impl Net {
         // birth's.
         let Ok(label) = self
             .clones
-            .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+            .give_within_keeping(OWN, root, most, ROOT_PLACES)
         else {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
+        self.charge(label, creator);
         let session = sys::handle_label(
             &self.channel,
             Rights::SEND | Rights::TRANSFER,
@@ -2339,7 +2364,7 @@ impl Net {
                 Answer::Reply([session.erase()].into())
             }
             other => {
-                self.clones.gone(label);
+                self.end_clone(label);
                 match other {
                     Err(e) => Answer::Status(Status::Kernel(e)),
                     Ok(_) => Answer::Status(Status::BadSize),
@@ -2355,11 +2380,11 @@ impl Net {
         if s.label() != HOME_LABEL {
             return refuse(proto_net::NOT_ALLOWED);
         }
-        let root = match proto_net::read_home_make(r.body()) {
-            Ok(root) if r.handles.is_empty() => root,
+        let (root, user) = match proto_net::read_home_make(r.body()) {
+            Ok(made) if r.handles.is_empty() => made,
             _ => return Answer::Status(Status::BadSize),
         };
-        let answer = self.empty_session(s, r, root, true);
+        let answer = self.empty_session(s, r, root, Some(user));
         if matches!(answer, Answer::Reply(_)) {
             self.counters.homed += 1;
         }
@@ -2408,41 +2433,55 @@ impl Net {
             Ok(answer) => answer,
             Err(offered) => {
                 drop(offered);
-                self.empty_session(s, r, proto_net::ROOT, false)
+                self.empty_session(s, r, proto_net::ROOT, None)
             }
         }
     }
 
     /// A new session of `root` with no descriptions, counted with the root's
     /// clones; it takes the root's name at its first request (`claim`). The
-    /// reply of HOME_MAKE (`home`) has the word of a birth after the status,
-    /// that of VERIFY_SESSION the status alone.
+    /// reply of HOME_MAKE (`home`: the user the session is charged to) has the
+    /// word of a birth after the status, that of VERIFY_SESSION the status
+    /// alone. A replacement of a dead or forged session counts for
+    /// `REPLACEMENT` and may take the reserve.
     fn empty_session(
         &mut self,
         s: &mut Sess,
         r: &mut Request<'_>,
         root: u64,
-        home: bool,
+        home: Option<u32>,
     ) -> Answer {
+        let creator = match home {
+            _ if !self.counts_users() => None,
+            Some(user) => Some(user),
+            None => Some(REPLACEMENT),
+        };
+        let free = self.clones.free_places();
+        if !creator.is_none_or(|user| self.shares.room(user, free)) {
+            return Answer::Status(Status::Kernel(Error::LimitReached));
+        }
         // A verification (not HOME_MAKE) may take the places kept for the root.
-        let room = if home {
+        let room = if home.is_some() {
             self.clones
-                .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+                .room_within_keeping(root, tree_most(creator, ROOT_CLONES), ROOT_PLACES)
         } else {
-            self.clones.room_verified(root, ROOT_CLONES)
+            self.clones
+                .room_verified(root, tree_most(creator, ROOT_CLONES))
         };
         if room.is_err() {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
-        let given = if home {
+        let given = if home.is_some() {
             self.clones
-                .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+                .give_within_keeping(OWN, root, tree_most(creator, ROOT_CLONES), ROOT_PLACES)
         } else {
-            self.clones.give_verified(OWN, root, ROOT_CLONES)
+            self.clones
+                .give_verified(OWN, root, tree_most(creator, ROOT_CLONES))
         };
         let Ok(label) = given else {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
+        self.charge(label, creator);
         let session = sys::handle_label(
             &self.channel,
             Rights::SEND | Rights::TRANSFER,
@@ -2456,7 +2495,7 @@ impl Net {
                 if let Some(birth) = self.clones.place_of(label) {
                     self.births[birth] = Some((label, Held::EMPTY, root, s.label()));
                 }
-                let written = if home {
+                let written = if home.is_some() {
                     sockets::write_cloned(r.reply(), 0)
                 } else {
                     r.reply().u32(Status::Ok.code())
@@ -2467,10 +2506,85 @@ impl Net {
                 }
             }
             Err(e) => {
-                self.clones.gone(label);
+                self.end_clone(label);
                 Answer::Status(Status::Kernel(e))
             }
         }
+    }
+
+    /// Whether the clones of this image count for users: it has a process
+    /// service to name them.
+    fn counts_users(&self) -> bool {
+        !cfg!(feature = "break-net-clone-share") && crate::roots::state() != crate::roots::ABSENT
+    }
+
+    /// The clone `label` counts for `user`.
+    fn charge(&mut self, label: u64, user: Option<u32>) {
+        if let Some(place) = self.clones.place_of(label) {
+            self.shares.charge(place, user);
+        }
+    }
+
+    /// The clone `label` ended: its place counts for no user.
+    fn end_clone(&mut self, label: u64) {
+        if let Some(place) = self.clones.place_of(label) {
+            self.shares.release(place);
+        }
+        self.clones.gone(label);
+    }
+
+    /// The user the session of `s` is charged to: the one vouched for it
+    /// while its credentials stand, else the one its own place counts for.
+    pub fn user_of(&self, s: &Sess) -> u32 {
+        let vouched = s
+            .data
+            .who
+            .filter(|who| crate::roots::generation(who.index) == who.generation);
+        match vouched {
+            Some(who) => who.uid,
+            None => self
+                .clones
+                .place_of(s.label())
+                .map_or(0, |place| self.shares.charged(place)),
+        }
+    }
+
+    /// The user a CLONE of the client of `s` counts for: its real user ID, as the
+    /// process service vouched for it, or `UNNAMED` for a client that does not say
+    /// that it sends its identity (a program of the 0.11 series). None where the
+    /// image has no process service, and the bound of a tree is the only one.
+    /// NEED_ID for a client that does: with no identity vouched for, the one it
+    /// brought is queued for the thread that asks (`roots`), and the request
+    /// comes again.
+    fn creator(
+        &mut self,
+        s: &mut Sess,
+        offered: Option<Handle<Channel>>,
+        asks: bool,
+    ) -> Result<Option<u32>, u32> {
+        if !self.counts_users() {
+            return Ok(None);
+        }
+        if crate::roots::state() == crate::roots::UNKNOWN {
+            return clone_user(None, asks).map(Some).ok_or(proto_net::NEED_ID);
+        }
+        let answered = crate::roots::take(self.instance, s.label());
+        if let Some(who) = answered {
+            s.data.who = (!who.loader).then_some(who);
+        }
+        let vouched = answered
+            .or(s.data.who)
+            .filter(|who| crate::roots::generation(who.index) == who.generation);
+        if vouched.is_none()
+            && asks
+            && let Some(identity) = offered
+        {
+            let charged = self.user_of(s);
+            crate::roots::ask(self.instance, s.label(), charged, identity);
+        }
+        clone_user(vouched.map(|who| who.uid), asks)
+            .map(Some)
+            .ok_or(proto_net::NEED_ID)
     }
 
     /// CLONE_MORE: more descriptions for the birth `word` (CLONE's reply)
