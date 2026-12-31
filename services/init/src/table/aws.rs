@@ -362,9 +362,10 @@ pub const COMMAND_QUOTA: u64 = super::fstack::FAST_COMMAND_QUOTA;
 /// nginx (a master and two workers), nginx-fast (a master and a worker), the SSH server and
 /// its sessions (two processes each: the server's child and the shell it starts), and the
 /// commands of the visitor (`pkg`, `openssl`, `curl`). Twenty-four hold that with room for
-/// four sessions; a fork that finds the pool empty fails with an out-of-memory error and the
-/// system goes on (a login then gets no answer until another session ends).
-pub const COMMANDS: u64 = 24;
+/// four sessions, and two more are the reserve of the superuser, which a process of another real
+/// user ID leaves free (#719). A fork that finds the pool empty fails with an out-of-memory
+/// error and the system goes on (a login then gets no answer until another session ends).
+pub const COMMANDS: u64 = 26;
 
 /// The process service of the shell on EC2: the pool of the shell's image, `COMMANDS`
 /// quotas of a command and the places of the grant of the worker of `nginx-fast`
