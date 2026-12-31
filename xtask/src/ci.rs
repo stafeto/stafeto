@@ -465,7 +465,7 @@ const NET_PREFIX: &str = "net-";
 /// `layer-cli` and `layer-cli breaks` run beside `net-try` and the others in the lanes of the group.
 /// What they write under `target/` is theirs alone: the images `boot-layer-cli.img` and
 /// `boot-layer-cli-break.img` with their directories under `images/`, `layer-cli-<pid>-<0|1>/` (the
-/// disk of the loader and the data volume), `efi-vars-layer-cli-*` and the stripped `runas` of
+/// disk of the loader with the firmware's variables, and the data volume) and the stripped `runas` of
 /// `pkg-probe/` under a name of the call. What they share is made once and read alone: relibc,
 /// the packages of `target/pkg`, the probe CA (made under a lock), the development keys of
 /// `target/keys` (made so that a key another job has just made is reused, `keys::load_or_generate`),
@@ -719,6 +719,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("late-connect breaks", 51),
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
+    ("ping-flood", 15),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -1201,6 +1202,8 @@ const TIMING: &[&str] = &[
     // Only the outcomes "the kernel with its break was not caught" of the race window (#619);
     // the 4-CPU test init of the sound kernel is a fault when it fails.
     "smp 4 window",
+    // The share of CPU 0 in the window with no pinger, which the load of the host takes.
+    "ping-flood",
 ];
 
 /// The kind of a probe.
@@ -4313,6 +4316,7 @@ mod tests {
                 "nvme-persist steps",
                 "window-poll",
                 "smp 4 window",
+                "ping-flood",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

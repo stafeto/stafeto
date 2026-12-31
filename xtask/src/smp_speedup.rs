@@ -92,7 +92,7 @@ fn judge(text: &str, cpus: usize) -> Result<String, String> {
 /// One count of CPUs under TCG from the disk of the EFI loader.
 fn rehearse(cpus: usize) -> Result<(), String> {
     let a = artifacts()?;
-    let disk = crate::target_dir().join("efi-disk-smp-speedup.raw");
+    let disk = crate::row_lock::own("efi-disk-smp-speedup.raw")?;
     efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
     let mut cmd = efi::command(
         &qemu::VIRT_V3,

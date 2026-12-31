@@ -207,6 +207,7 @@ mod otel_live;
 mod packages;
 mod pc_profile;
 mod pci_walk;
+mod ping_flood;
 mod pkg;
 mod pkg_probe;
 mod pkg_probes;
@@ -229,6 +230,7 @@ mod repo;
 mod resign;
 mod ring;
 mod rootfs;
+mod row_lock;
 mod rta;
 mod rtbench;
 mod rtbench2;
@@ -2695,6 +2697,9 @@ enum Variant {
     /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
     TestLazyPairTaken,
     TestLazyUnmapKeeps,
+    /// A mem_unmap of a lazy object with no TLB maintenance (`break-lazy-unmap-tlb`), which a
+    /// read at EL0 after the unmap sees.
+    TestLazyUnmapTlb,
     TestLazyFailRefund,
     /// The kernel tests with the breaks of the hold of OBJ in mem_map (#753): the look at the
     /// buffers of many threads back in the first section (`break-map-one-section`) and no look
@@ -2997,7 +3002,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 253] = [
+    const ALL: [Variant; 254] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3117,6 +3122,7 @@ impl Variant {
         Variant::TestLazyEndedFault,
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
+        Variant::TestLazyUnmapTlb,
         Variant::TestLazyFailRefund,
         Variant::TestDebug(0),
         Variant::TestDebug(1),
@@ -3383,6 +3389,7 @@ impl Variant {
             Variant::TestLazyEndedFault => Some("ktest,el0-half,break-lazy-ended-fault"),
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
+            Variant::TestLazyUnmapTlb => Some("ktest,el0-half,break-lazy-unmap-tlb"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
             Variant::TestMapOneSection => Some("ktest,break-map-one-section"),
             Variant::TestIcountMapLazyPortion => Some("icount,break-map-lazy-portion"),
@@ -3634,6 +3641,7 @@ impl Variant {
             Variant::TestLazyEndedFault => "stafeto-ktest-lazy-ended-fault",
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
+            Variant::TestLazyUnmapTlb => "stafeto-ktest-lazy-unmap-tlb",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
             Variant::TestMapOneSection => "stafeto-ktest-map-one-section",
             Variant::TestIcountMapLazyPortion => "stafeto-ktest-icount-map-lazy-portion",
@@ -4435,13 +4443,14 @@ commands:
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   suspend-continuation  the kernel tests with a suspension that forgets the reference of a continuation whose portion runs: the kernel stops at its own check
   shell-level  the kernel tests with the shell of an ended process queued at the level of its last reference alone: the test of that level fails
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, an unmap that leaves TLB entries, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  ping-flood    what threads of one program on other CPUs take from CPU 0 when they send PING to init without a pause, on four CPUs; prints the share a thread on CPU 0 keeps
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
   uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
@@ -4694,6 +4703,7 @@ fn main() {
             Some("breaks") => never_policy::breaks(),
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
         },
+        Some("ping-flood") => ping_flood::run(&args[1..]),
         Some("watch-slow") => match args.get(1).map(String::as_str) {
             Some("breaks") => watch_slow::breaks(),
             _ => watch_slow::run(&args[1..]),
@@ -6129,6 +6139,11 @@ fn lazy_kernel() -> Result<(), String> {
             Variant::TestLazyUnmapKeeps,
             "lazy_pair_touch_races_mem_unmap_of_the_same_page",
             &["a page of a range that was unmapped has a descriptor"],
+        ),
+        (
+            Variant::TestLazyUnmapTlb,
+            "lazy_pair_read_after_mem_unmap_on_another_cpu_faults",
+            &["a read after the unmap succeeded"],
         ),
         (
             Variant::TestLazyFailRefund,
@@ -17021,6 +17036,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // spinning one, and its breaks are caught.
         job("watch-slow", || watch_slow::run(&[])),
         job("watch-slow breaks", watch_slow::breaks),
+        // What PING from threads on other CPUs takes from CPU 0, as a figure.
+        job("ping-flood", || ping_flood::run(&[])),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -19528,6 +19545,7 @@ fn measured_tests(
         | Variant::TestLazyEndedFault
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
+        | Variant::TestLazyUnmapTlb
         | Variant::TestLazyFailRefund
         | Variant::TestMapOneSection
         | Variant::TestIcountMapLazyPortion

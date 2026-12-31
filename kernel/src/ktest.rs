@@ -1393,6 +1393,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::windows_of_the_running_process_are_counted,
     ),
     (
+        "the_report_of_an_serror_starts_with_the_syndrome",
+        calls::the_report_of_an_serror_starts_with_the_syndrome,
+    ),
+    (
         "every_kind_of_cleanup_took_obj_at_most_once",
         every_kind_of_cleanup_took_obj_at_most_once,
     ),

@@ -58,7 +58,7 @@ pub(crate) fn sleep(s: &Startup, ns: u64) -> bool {
     true
 }
 
-fn console(s: &mut Startup) {
+pub(crate) fn console(s: &mut Startup) {
     if let Ok(console) = s.take::<Resource>("console") {
         rt::console::set(console);
     }

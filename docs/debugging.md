@@ -75,8 +75,13 @@
    line. Every other exit code, a fault and a kill of `init` end in
    the panics above, as before.
 
-   An SError or FIQ taken at EL0 stops the machine. The report starts with
-   the line `device windows mapped in the running process N: M; ...`, where
+   An SError or FIQ taken at EL0 stops the machine. The report begins with
+   the records of the kernel log that nobody showed, after a wait for the port
+   of up to 50 ms. Then comes `system error: EL0 serror, ESR=0x... FAR=0x...
+   (FAR is not valid for an SError)`, or, for a FIQ, which writes no syndrome,
+   `system error: EL0 fiq, no syndrome: ...`. This line is out before the walk
+   of the windows. It is followed by the line
+   `device windows mapped in the running process N: M; ...`, where
    N is the number of the process in the order of creation, and up to 16
    lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of
    the handle each was mapped through (`handle r` or `handle rw`; a window may be mapped for less
@@ -492,7 +497,7 @@ tools/guest-slot status                                                   # who 
 
 A functional probe is one whose verdict does not compare times: a boot, a count of events, a transcript. A probe that compares times is exclusive: the probes marked `TIMING` in `xtask/src/ci.rs` (`TIMING` and `QUIET`), `rtbench`, `wcet`, the time stamps (`net-trace`, `switch-*`) and every `fast-*` probe. The slots are the directories `GUEST-SLOT-1` to `GUEST-SLOT-N` under `$GUEST_SLOT_DIR` (default `~/stafeto-briefs/devin`). A slot is taken by an atomic `mkdir` and holds `owner.json` with the pid of the tool; a slot whose pid is gone is removed by the next waiter (renamed first, so that two waiters never both remove it). An exclusive run takes the gate `GUEST-SLOT-GATE` first, so that later functional runs wait behind it and cannot starve it, then the old `GUEST-LOCK` and then every slot. A hand-made `GUEST-LOCK` is an exclusive hold that the tool never removes. While `NO-GUESTS` exists nothing starts. A wait prints the holders every minute; a hold past `--limit` minutes (30) prints a warning every limit and kills nothing. The host tests of the tool are `tools/test_guest_slot.py`.
 
-Slots share the machine and not the build tree: two `cargo xtask` probes in one checkout write the same `target/` files (the kernel image, the boot images), so a second probe in the same tree can boot the first one's kernel (`init exited with code 2` in 5 s was seen). Run each probe in a checkout of its own, as the executors do with their worktrees.
+Slots share the machine and not the build tree: two `cargo xtask` probes in one checkout write the same `target/` files (the kernel image, the boot images), so a second probe in the same tree can boot the first one's kernel (`init exited with code 2` in 5 s was seen). Run each probe in a checkout of its own, as the executors do with their worktrees. Some names under `target/` are locked (`xtask/src/row_lock.rs`): the loader's disks (`efi-disk-*`, with the firmware's variables beside them), the disks and folders of `vpn-writes`, and the folders `net-try*`, `net-ssh`, `net-cwrelay-*`, `safe-mode/*`, `layer-load-*`, `layer-time`, `sched-load-*`, `fast-nginx/*`, `debug-serial`, `boot-timeline*`, `efi-tpm`, `efi-identity*` and `watchdog-efi`. A second run of the tree that wants one of them ends with a line that names the holder. The rest is not locked: the folders `nginx-probe`, `users` and those of the other probes, and other outputs of a fixed name such as console logs, captures and measurements.
 
 The pid of the holder is checked for being alive and nothing else, so a recycled pid keeps a stale slot until that process ends: remove the directory by hand when `status` shows a holder that cannot be running.
 

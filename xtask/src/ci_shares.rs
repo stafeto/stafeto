@@ -639,7 +639,12 @@ mod tests {
                 .unwrap()
                 .split_whitespace()
                 .collect();
-            for lead in ["target_dir().join(\"", "\"target/", "\"../target/"] {
+            for lead in [
+                "target_dir().join(\"",
+                "row_lock::own(\"",
+                "\"target/",
+                "\"../target/",
+            ] {
                 for (at, _) in text.match_indices(lead) {
                     let name: String = text[at + lead.len()..]
                         .chars()
@@ -690,8 +695,9 @@ mod tests {
                 .unwrap()
                 .split_whitespace()
                 .collect();
-            let lead = "target_dir().join(\"";
-            for (at, _) in text.match_indices(lead) {
+            // A folder of a row comes from `row_lock::own`, a folder of a probe from the join.
+            let joins = text.match_indices("target_dir().join(\"");
+            for (at, lead) in joins.chain(text.match_indices("row_lock::own(\"")) {
                 let Some((name, after)) = text[at + lead.len()..].split_once('"') else {
                     continue;
                 };
@@ -700,7 +706,7 @@ mod tests {
                     continue;
                 };
                 let emptied = format!("remove_dir_all(&{variable})");
-                if after.starts_with(");")
+                if (after.starts_with(");") || after.starts_with(")?;"))
                     && after
                         .chars()
                         .take(200)

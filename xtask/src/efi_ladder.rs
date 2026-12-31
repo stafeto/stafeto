@@ -6,9 +6,10 @@
 //! starts over and over; the loader is built with the short window and pauses. The variables of
 //! the firmware are kept between two runs of QEMU, as a machine keeps them.
 
-use crate::efi::{EFI, build_loader, command, firmware, make_disk};
+use crate::efi::{EFI, build_loader, command, firmware, make_disk, vars_of};
+use crate::row_lock::Owned;
 use crate::{Artifacts, END_RESET_PROGRAMS, probe_kernel, qemu};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// The window of the loader built with `short-ladder` (`boot_ladder::WINDOW_S` with the feature
@@ -36,7 +37,7 @@ fn run_to(
     let fw = firmware()?;
     let cmd = command(&EFI, &fw, disk, true, name)?;
     if let Some(kept) = vars {
-        std::fs::copy(kept, vars_path()).map_err(|e| format!("{}: {e}", kept.display()))?;
+        std::fs::copy(kept, vars_of(disk, name)).map_err(|e| format!("{}: {e}", kept.display()))?;
     }
     let outcome = qemu::run_until(cmd, Duration::from_secs(limit), Some(marker))?;
     Ok(ladder_lines(&outcome.lines))
@@ -45,14 +46,9 @@ fn run_to(
 /// The disk and the variables of the probe (`efi::command`).
 const NAME: &str = "ladder";
 
-/// The variables of the run `NAME`.
-fn vars_path() -> PathBuf {
-    crate::target_dir().join("efi-vars-ladder.fd")
-}
-
 /// The disk with the loader of `features` and an init that resets the machine, a file of its own for
 /// each `name`: the probe and its break run side by side.
-fn disk(name: &str, features: &[&str]) -> Result<PathBuf, String> {
+fn disk(name: &str, features: &[&str]) -> Result<Owned, String> {
     let kernel = probe_kernel(&END_RESET_PROGRAMS)?;
     let boot_image = crate::build_boot_image(
         "boot-efi-ladder.img",
@@ -64,7 +60,7 @@ fn disk(name: &str, features: &[&str]) -> Result<PathBuf, String> {
         ..kernel
     };
     let loader = build_loader(features)?;
-    let disk = crate::target_dir().join(format!("efi-disk-{name}.raw"));
+    let disk = crate::row_lock::own(&format!("efi-disk-{name}.raw"))?;
     make_disk(&loader, &a, &disk)?;
     Ok(disk)
 }
@@ -113,8 +109,8 @@ fn climb() -> Result<(), String> {
         "efi-ladder: ten resets in a row climb the ladder: pauses, safe mode, console in turn"
     );
     // Another process of QEMU with the variables of the first: the count goes on.
-    let kept = crate::target_dir().join("efi-vars-ladder-kept.fd");
-    std::fs::copy(vars_path(), &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
+    let kept = crate::row_lock::own("efi-vars-ladder-kept.fd")?;
+    std::fs::copy(vars_of(&disk, NAME), &kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let got = run_to(NAME, &disk, Some(&kept), "in a row, mode", 120)?;
     let at_once = got.iter().find(|l| l.contains("mode")).cloned();
     let goes_on = got
