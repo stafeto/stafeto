@@ -13,6 +13,9 @@
 //! again and the orderly stop of the system (init stops it when the tunnel service has ended for the
 //! second time: `vpn-stop-probe`, as the power button's service asks for it on EC2).
 //!
+//! The same run reads the whole console: no line holds the peer's public key, its address in the
+//! tunnel or the address it connected to.
+//!
 //! The guest is not its own judge. The host counts:
 //!
 //! * the requests of the device from QEMU's block statistics through QMP (`query-blockstats`:
@@ -325,6 +328,22 @@ impl Drop for Echo {
     }
 }
 
+/// What the console may never hold in this run: the peer's public key, its address in the
+/// tunnel and the address it connected to through the tunnel. The run has user data of one
+/// peer, a handshake and traffic in each of two instances of the tunnel service, so a line that
+/// printed any of the three would be seen.
+const PEER_MARKS: [&str; 3] = [crate::vpn_boot_data::PEER, "10.8.0.2", "169.0.3.100"];
+
+/// Fails on the first line of the console that holds one of `PEER_MARKS`.
+fn console_names_no_peer(lines: &[String]) -> Result<(), String> {
+    for line in lines {
+        if let Some(mark) = PEER_MARKS.iter().find(|mark| line.contains(*mark)) {
+            return Err(format!("the console names a peer ({mark}): {line}"));
+        }
+    }
+    Ok(())
+}
+
 /// The KiB the peer sends in each exchange and gets back.
 const EXCHANGE_KIB: u64 = 2048;
 
@@ -496,6 +515,7 @@ fn boot(disk: &Path, tpm: &Path, name: &str) -> Result<(Counts, String, String),
             output.lines[from..].join("\n  ")
         )
     })?;
+    console_names_no_peer(&output.lines).map_err(|e| format!("{name}: {e}"))?;
     counts.trace = read_trace(&trace)?;
     let after = crate::aws::vpn_image::sha256_hex(&copy)?;
     Ok((counts, before, after))
@@ -556,6 +576,16 @@ mod tests {
     use super::*;
 
     const REPLY: &str = r##"{"return": [{"device": "esp", "parent": {"stats": {"rd_operations": 0, "wr_operations": 0}, "node-name": "#block1"}, "qdev": "/machine/x", "stats": {"unmap_operations": 0, "rd_operations": 214, "wr_operations": 3, "flush_operations": 1}}, {"device": "other", "stats": {"rd_operations": 9, "wr_operations": 9}}]}"##;
+
+    #[test]
+    fn a_console_line_with_a_peer_is_caught() {
+        let clean = ["vpn: user data read, 1 peers".to_owned()];
+        console_names_no_peer(&clean).unwrap();
+        for mark in PEER_MARKS {
+            let lines = [clean[0].clone(), format!("wgd: {mark} came")];
+            assert!(console_names_no_peer(&lines).is_err(), "{mark}");
+        }
+    }
 
     #[test]
     fn the_statistics_of_the_drive_are_read_by_name() {
