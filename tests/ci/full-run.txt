@@ -131,6 +131,8 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs cwd-break
+lane 0: posix-procs places-break
+lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
 lane 0: posix-procs clock-break
 lane 0: posix-procs free
@@ -346,6 +348,9 @@ lane 0: blk-probe GICv3
 lane 0: blk-faults
 lane 0: store-probe
 lane 0: store-probe busy-break
+lane 0: store-probe reconnect
+lane 0: store-probe reconnect-break
+lane 0: store-probe other-disk
 lane 0: nvme-persist
 lane 0: nvme-persist breaks
 lane 0: nvme-persist lba4096
@@ -369,6 +374,8 @@ lane 0: data-probe lease break
 lane 0: data-probe lease turns break
 lane 0: data-probe reconnect
 lane 0: data-probe reconnect breaks
+lane 0: data-probe walk
+lane 0: data-probe walk breaks
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect

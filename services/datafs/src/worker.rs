@@ -468,8 +468,11 @@ impl Link for Disk {
         self.hand_buffer().map_err(ended)?;
         let found = self.describe()?;
         PROGRESS.disk_call(self.now_ns());
-        rt::println!("datafs: connected to the disk service again");
         Ok(found)
+    }
+
+    fn accepted(&mut self) {
+        rt::println!("datafs: connected to the disk service again");
     }
 
     fn pause(&mut self) {
@@ -1029,6 +1032,16 @@ fn crash_now() -> ! {
 
 /// The disk service: the buffer of four cells and its INFO.
 fn connect_disk(process: &Handle<Process>) -> Result<Disk, &'static str> {
+    // The record `datadisk` is optional: a machine without a data volume has none, and the service
+    // answers every request with "not mounted". Init answers the CONNECT once the disk service is
+    // ready, however long its controller takes: the worker waits here and the request thread goes
+    // on with its heartbeats.
+    if !cfg!(feature = "break-datafs-connect-first") {
+        match rt::service::connect(&view::<Channel>(PARENT), "datadisk") {
+            Ok(session) => RAW[BLK_SESSION].store(session.into_raw().0, Release),
+            Err(_) => return Err("no data volume on this machine"),
+        }
+    }
     if RAW[BLK_SESSION].load(Acquire) == 0 {
         return Err("no data volume on this machine");
     }

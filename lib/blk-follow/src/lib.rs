@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Following the disk service that init started again (stafeto#1683).
+//! Following the disk service that init started again (stafeto#1683), for its clients `datafs`
+//! and `pkgd` (stafeto#1688). The host tests are in `lib/datafs` (`tests_follow`).
 //!
 //! A request of the disk that gets no answer because its service ended is sent again to the new
 //! instance, on a new connection, and the volume stays mounted. That holds only for the same disk:
@@ -9,6 +10,8 @@
 //! was opened on, and nothing is written before it did. A request is sent again `REPEATS` times at
 //! most, and the request and its connections have `LIMIT_NS` in all; when a try made after that
 //! finds no new instance, and on another disk, the device is lost for good.
+
+#![no_std]
 
 /// The most times one request is sent again.
 pub const REPEATS: u32 = 2;
@@ -98,6 +101,9 @@ pub trait Link {
     fn connect(&mut self) -> Result<Identity, Connect>;
     /// A short sleep before the next try.
     fn pause(&mut self);
+    /// The instance `connect` reached shows the disk that is known: what the caller does with it
+    /// before the request goes again. Nothing is done with an instance that is refused.
+    fn accepted(&mut self) {}
 }
 
 /// `send` on `link` until it is answered. `known` is the disk the volume was opened on; without
@@ -131,7 +137,10 @@ pub fn request<L: Link>(
                 return Err(End::Lost(Lost::Time));
             }
             match link.connect() {
-                Ok(new) if known.accepts(&new) => break,
+                Ok(new) if known.accepts(&new) => {
+                    link.accepted();
+                    break;
+                }
                 Ok(_) => return Err(End::Lost(Lost::OtherDisk)),
                 Err(Connect::Refused) => return Err(End::Lost(Lost::Refused)),
                 Err(Connect::Gone) if began >= until => return Err(End::Lost(Lost::Time)),

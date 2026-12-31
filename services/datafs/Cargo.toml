@@ -75,6 +75,8 @@ probe-pred-check = ["datafs/pred-check"]
 probe-pred-map-off = ["datafs/pred-map-off"]
 # The stop handler exits at once (the probe of the stop handlers must catch it).
 break-datafs-stop = []
+# The service connects to the disk service before its REGISTER (`nvme-persist`/`data-probe walk slow`).
+break-datafs-connect-first = []
 # The stop handler does nothing: init kills the service at its deadline (`nvme-persist stop-handlers breaks`).
 break-datafs-stop-ignored = []
 # From the stop notice on a read of the disk takes 20 ms, so that the stop lasts longer than the 3 s init gives

@@ -14,7 +14,7 @@
 use crate::PAGE;
 use crate::table::{At, Binding, MAX_RECORDS, MSI_EVENT, Record, Window};
 use core::fmt;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 use pci::{Config, Ecam, Kind, Refused};
 
 /// The windows and bindings of a resolved table at most.
@@ -139,11 +139,11 @@ pub fn needs(table: &[Record]) -> bool {
 }
 
 /// The BARs measured at the start, each once: (function, BAR, bytes). Only the
-/// BARs a window of the table names are measured: the boot disk and the console
-/// are never written to.
+/// BARs a window of the table names are measured, and those of the functions the
+/// moving record may take (`candidates`); the console's are never written to.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Measured {
-    pub list: [Option<(pci::Address, u8, u64)>; 8],
+    pub list: [Option<(pci::Address, u8, u64)>; 16],
 }
 
 impl Measured {
@@ -168,6 +168,8 @@ pub struct Resolved {
     pub table: &'static [Record],
     pub skipped: [Option<Refusal>; MAX_SKIPPED],
     pub measured: Measured,
+    /// The walk index the moving record was placed at, when the table's own could not be.
+    pub moved: Option<u8>,
 }
 
 /// `table` with each place found, built in `store`, which lives on.
@@ -190,9 +192,10 @@ pub fn resolve(
     let mut skipped = [None; MAX_SKIPPED];
     let mut left_out = 0;
     let mut measured = Measured::default();
+    let mut moved = None;
     for r in table {
         let (w_from, b_from) = (w_at, b_at);
-        match place(
+        let mut outcome = place(
             r,
             platform,
             config,
@@ -201,7 +204,35 @@ pub fn resolve(
             bindings,
             &mut b_at,
             &mut measured,
-        ) {
+            None,
+        );
+        // The function at the moving record's hint is there and cannot be placed: the record is
+        // not lost with it, the next function of its order is placed.
+        let hint_unfit = matches!(&outcome, Err(f) if !matches!(f.cause, Cause::NoFunction { .. }));
+        if r.name == MOVING
+            && hint_unfit
+            && let Some((list, tried)) = tries(table, r, platform, config)
+        {
+            for &index in &list[1..tried] {
+                (w_at, b_at) = (w_from, b_from);
+                let next = place(
+                    r,
+                    platform,
+                    config,
+                    windows,
+                    &mut w_at,
+                    bindings,
+                    &mut b_at,
+                    &mut measured,
+                    Some(index),
+                );
+                if next.is_ok() {
+                    (outcome, moved) = (next, Some(index));
+                    break;
+                }
+            }
+        }
+        match outcome {
             Ok(()) => {
                 records[r_at] = *r;
                 ranges[r_at] = (w_from, w_at, b_from, b_at);
@@ -252,7 +283,32 @@ pub fn resolve(
         table: &records[..r_at],
         skipped,
         measured,
+        moved,
     })
+}
+
+/// The walk indices `record`, the moving one of `table`, may take, in their order, and their
+/// count (`order`). None for a record with no place by function.
+fn tries(
+    table: &[Record],
+    record: &Record,
+    platform: &Platform,
+    config: &mut impl Config,
+) -> Option<([u8; MAX_CANDIDATES], usize)> {
+    let (id, hint) = record.windows.iter().find_map(function_of)?;
+    let count = (0..u8::MAX)
+        .take_while(|&i| locate(config, platform, id, i).is_some())
+        .count() as u8;
+    let held = |index| {
+        table.iter().filter(|r| r.name != record.name).any(|r| {
+            r.windows
+                .iter()
+                .filter_map(function_of)
+                .any(|f| f == (id, index))
+                || r.bindings.iter().any(|b| b.of == Some((id, index)))
+        })
+    };
+    Some(order(hint, count, held))
 }
 
 /// The `index`-th function with PCI id `id` in the walk the platform names.
@@ -285,6 +341,10 @@ fn enable(config: &mut impl Config, at: pci::Address) {
 struct Enabled {
     at: [Option<pci::Address>; MAX_WINDOWS],
     count: usize,
+    /// A place a record may take later: its function stays as the firmware left it.
+    quiet: bool,
+    /// The walk index of every function the record names, over the table's own.
+    at_index: Option<u8>,
 }
 
 impl Enabled {
@@ -307,10 +367,13 @@ fn place(
     bindings: &mut [Binding; MAX_BINDINGS],
     b_at: &mut usize,
     measured: &mut Measured,
+    at_index: Option<u8>,
 ) -> Result<(), Refusal> {
     let mut enabled = Enabled {
         at: [None; MAX_WINDOWS],
         count: 0,
+        quiet: false,
+        at_index,
     };
     let placed = place_in(
         r,
@@ -355,7 +418,7 @@ fn place_in(
         let found = match w.at {
             At::Fixed | At::Kept | At::MsixFound | At::Framebuffer => *w,
             At::MsixTable { id, index } | At::MsixPba { id, index } => {
-                let f = locate(config, platform, id, index)
+                let f = locate(config, platform, id, enabled.at_index.unwrap_or(index))
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
                 let pba = matches!(w.at, At::MsixPba { .. });
                 let made = &windows[w_from..*w_at];
@@ -376,10 +439,12 @@ fn place_in(
                 }
             }
             At::Config { id, index } => {
-                let f = locate(config, platform, id, index)
+                let f = locate(config, platform, id, enabled.at_index.unwrap_or(index))
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
-                enable(config, f.at);
-                enabled.note(f.at);
+                if !enabled.quiet {
+                    enable(config, f.at);
+                    enabled.note(f.at);
+                }
                 Window {
                     base: platform.ecam.address(f.at).unwrap_or(0),
                     len: PAGE,
@@ -390,7 +455,7 @@ fn place_in(
             At::Bar { id, index, bar } | At::BarWhole { id, index, bar } => {
                 let whole = w.write_combine
                     || (matches!(w.at, At::BarWhole { .. }) && !cfg!(feature = "break-bar-whole"));
-                let f = locate(config, platform, id, index)
+                let f = locate(config, platform, id, enabled.at_index.unwrap_or(index))
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
                 let found_bar = pci::bar(config, f.at, bar as usize).filter(|b| b.base != 0);
                 // A write-combined window exists where the function has its BAR and the
@@ -414,8 +479,10 @@ fn place_in(
                         size
                     }
                 };
-                enable(config, f.at);
-                enabled.note(f.at);
+                if !enabled.quiet {
+                    enable(config, f.at);
+                    enabled.note(f.at);
+                }
                 // The window over the whole BAR the walk measured, whatever it is, when the
                 // record wants a part of it at least.
                 if w.write_combine && size < w.base + w.len {
@@ -456,7 +523,7 @@ fn place_in(
     for b in r.bindings {
         let mut found = *b;
         if let Some((id, index)) = b.of {
-            let f = locate(config, platform, id, index)
+            let f = locate(config, platform, id, enabled.at_index.unwrap_or(index))
                 .ok_or(refuse(b.name, Cause::NoFunction { id, index }))?;
             found.line = MSI_EVENT | f.at.rid() << 8 | (b.line & 0xFF);
             found.of = None;
@@ -523,6 +590,224 @@ fn msix_pages(
         return None;
     }
     Some((base, len))
+}
+
+/// The record that may move to another function: the disk service of the data volume, whose
+/// function is the one whose controller answers to the name the record wants.
+pub const MOVING: &str = "datadisk";
+/// The functions the moving record tries at most, the one the table names among them.
+pub const MAX_CANDIDATES: usize = 4;
+/// The windows and the bindings of one place of the moving record.
+pub const MOVING_WINDOWS: usize = 4;
+
+/// The exit code of a disk service whose controller has another name, while init has a function
+/// left for it (`nvme_blk::NOT_THIS_VOLUME`): the one end of an instance that moves the record on.
+pub const NOT_THIS_VOLUME: u64 = 9;
+
+/// The bit of the kind byte of its arguments by which the disk service is told that init has a
+/// further function for it (`nvme_blk::MORE`).
+pub const MORE: u8 = 0x80;
+
+/// The walk indices the moving record tries, in their order: `hint`, the table's own, then the
+/// others of the `found` functions with its id in the order of the walk. An index another record
+/// names (`held`) is never one. The count of them beside.
+pub fn order(hint: u8, found: u8, held: impl Fn(u8) -> bool) -> ([u8; MAX_CANDIDATES], usize) {
+    let mut list = [hint; MAX_CANDIDATES];
+    let mut count = 1;
+    for index in (0..found).filter(|&i| i != hint && !held(i)) {
+        if count < MAX_CANDIDATES {
+            list[count] = index;
+            count += 1;
+        }
+    }
+    (list, count)
+}
+
+/// The room of one place the moving record may take: a table that differs in that record alone.
+pub struct Spare {
+    records: [Record; MAX_RECORDS],
+    windows: [Window; MOVING_WINDOWS],
+    bindings: [Binding; MOVING_WINDOWS],
+}
+
+impl Spare {
+    pub const EMPTY: Spare = Spare {
+        records: [Record::EMPTY; MAX_RECORDS],
+        windows: [Window::fixed("", 0, 0, false); MOVING_WINDOWS],
+        bindings: [Binding::msi("", 0, 0); MOVING_WINDOWS],
+    };
+}
+
+/// The tables of the places the moving record may take, the first the resolved one.
+#[derive(Clone, Copy)]
+pub struct Places {
+    pub tables: [&'static [Record]; MAX_CANDIDATES],
+    /// The walk index of the function of each.
+    pub index: [u8; MAX_CANDIDATES],
+    pub count: usize,
+}
+
+/// The places of the record MOVING of `named`, whose resolved table is `found`: one for each
+/// function of `order`, built in `spare`, with no function turned on. None where the table has no
+/// such record with a place by function, or the walk has one function for it alone.
+pub fn places(
+    named: &[Record],
+    found: &'static [Record],
+    platform: &Platform,
+    config: &mut impl Config,
+    spare: &'static mut [Spare; MAX_CANDIDATES - 1],
+    measured: &mut Measured,
+    first: Option<u8>,
+) -> Option<Places> {
+    let at = found.iter().position(|r| r.name == MOVING)?;
+    let record = named.iter().find(|r| r.name == MOVING)?;
+    let (list, tried) = tries(named, record, platform, config)?;
+    // The one `found` holds: the hint, or the next that could be placed (`Resolved::moved`).
+    let first = first.unwrap_or(list[0]);
+    let mut made = Places {
+        tables: [found; MAX_CANDIDATES],
+        index: [first; MAX_CANDIDATES],
+        count: 1,
+    };
+    let further = list[..tried].iter().filter(|&&index| index != first);
+    for (spare, &index) in spare.iter_mut().zip(further) {
+        let Spare {
+            records,
+            windows,
+            bindings,
+        } = spare;
+        let mut whole_windows = [Window::fixed("", 0, 0, false); MAX_WINDOWS];
+        let mut whole_bindings = [Binding::msi("", 0, 0); MAX_BINDINGS];
+        let (mut w_at, mut b_at) = (0, 0);
+        let mut enabled = Enabled {
+            at: [None; MAX_WINDOWS],
+            count: 0,
+            quiet: true,
+            at_index: Some(index),
+        };
+        let placed = place_in(
+            record,
+            platform,
+            config,
+            &mut whole_windows,
+            &mut w_at,
+            &mut whole_bindings,
+            &mut b_at,
+            measured,
+            &mut enabled,
+        );
+        if placed.is_err() || w_at > MOVING_WINDOWS || b_at > MOVING_WINDOWS {
+            continue;
+        }
+        windows[..w_at].copy_from_slice(&whole_windows[..w_at]);
+        bindings[..b_at].copy_from_slice(&whole_bindings[..b_at]);
+        records[..found.len()].copy_from_slice(found);
+        let windows: &'static [Window] = windows;
+        let bindings: &'static [Binding] = bindings;
+        records[at].windows = &windows[..w_at];
+        records[at].bindings = &bindings[..b_at];
+        let records: &'static [Record] = records;
+        made.tables[made.count] = &records[..found.len()];
+        made.index[made.count] = index;
+        made.count += 1;
+    }
+    (made.count > 1).then_some(made)
+}
+
+/// The function a window names by its PCI id and walk index.
+fn function_of(w: &Window) -> Option<(u32, u8)> {
+    match w.at {
+        At::Bar { id, index, .. }
+        | At::BarWhole { id, index, .. }
+        | At::Config { id, index }
+        | At::MsixTable { id, index }
+        | At::MsixPba { id, index } => Some((id, index)),
+        At::Fixed | At::Kept | At::MsixFound | At::Framebuffer => None,
+    }
+}
+
+static PLACES: [AtomicPtr<Record>; MAX_CANDIDATES] =
+    [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_CANDIDATES];
+static PLACE_INDEX: [AtomicU8; MAX_CANDIDATES] = [const { AtomicU8::new(0) }; MAX_CANDIDATES];
+static PLACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static PLACE: AtomicUsize = AtomicUsize::new(0);
+static SETTLED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the places of the moving record. Init does it once, after `install`, before the
+/// worker starts.
+pub fn keep(places: &Places) {
+    for i in 0..places.count {
+        PLACES[i].store(places.tables[i].as_ptr().cast_mut(), Ordering::Release);
+        PLACE_INDEX[i].store(places.index[i], Ordering::Release);
+    }
+    PLACE_COUNT.store(places.count, Ordering::Release);
+}
+
+/// The search of the moving record for its function ends here, counted from its first start:
+/// twice what the disk service gives one bring-up of its controller (60 s), so that an honest
+/// slow disk that takes a whole bring-up is still found. A controller that fails slowly never
+/// reaches BREAK_AFTER failures within WINDOW_NS, and without this bound the clients init holds
+/// back would wait for good. The record that passes it is broken at its next failure
+/// (`search_ends`).
+pub const SEARCH_NS: u64 = 120_000_000_000;
+
+/// The first start of that search, as a reading of the counter (`rt::time::now`, ticks). The
+/// reading stays inside, so that no time in nanoseconds is ever taken from it.
+#[derive(Clone, Copy)]
+pub struct SearchStart(u64);
+
+impl SearchStart {
+    /// The search that began when the counter read `ticks`.
+    pub const fn at(ticks: u64) -> SearchStart {
+        SearchStart(ticks)
+    }
+}
+
+/// Whether the failure with exit code `code` ends the search: SEARCH_NS have passed since
+/// `start` when the counter reads `now`, both in ticks that `ticks_to_ns` scales. A move to the
+/// next function (NOT_THIS_VOLUME while one is left) never ends it: the search has
+/// MAX_CANDIDATES functions at most and ends by itself.
+pub fn search_ends(
+    start: Option<SearchStart>,
+    code: Option<u64>,
+    has_next: bool,
+    now: u64,
+    ticks_to_ns: impl FnOnce(u64) -> u64,
+) -> bool {
+    let moves = code == Some(NOT_THIS_VOLUME) && has_next;
+    !moves && start.is_some_and(|s| ticks_to_ns(now.saturating_sub(s.0)) >= SEARCH_NS)
+}
+
+/// Whether the record at `place` of the table still looks for its function: it has more places
+/// than one and no instance of it said READY.
+pub fn looking(place: usize) -> bool {
+    PLACE_COUNT.load(Ordering::Acquire) > 1
+        && !SETTLED.load(Ordering::Acquire)
+        && table().get(place).is_some_and(|r| r.name == MOVING)
+}
+
+/// Whether the record at `place` has a function left to try after this one.
+pub fn has_next(place: usize) -> bool {
+    looking(place) && PLACE.load(Ordering::Acquire) + 1 < PLACE_COUNT.load(Ordering::Acquire)
+}
+
+/// The walk index of the function the moving record is at.
+pub fn current_index() -> u8 {
+    PLACE_INDEX[PLACE.load(Ordering::Acquire)].load(Ordering::Acquire)
+}
+
+/// The moving record takes its next function: the table that names it is installed. Init does it
+/// on its main thread, once the device of the function before is stopped and no instance of the
+/// record is left.
+pub fn advance() {
+    let next = PLACE.load(Ordering::Acquire) + 1;
+    PLACE.store(next, Ordering::Release);
+    INSTALLED.store(PLACES[next].load(Ordering::Acquire), Ordering::Release);
+}
+
+/// The moving record stays where it is until the machine starts again.
+pub fn settle() {
+    SETTLED.store(true, Ordering::Release);
 }
 
 static INSTALLED: AtomicPtr<Record> = AtomicPtr::new(core::ptr::null_mut());
@@ -598,8 +883,8 @@ use pci::Function;
 /// function: the lines init prints at its start, so that the console shows
 /// every function of the instance with its BARs. Nothing is written: the size of a
 /// BAR is shown when `measured` has it (the BARs the table's windows name, measured
-/// once by `resolve`), and `+?` otherwise, so the boot disk and the console are
-/// left alone.
+/// once by `resolve` and `places`), and `+?` otherwise, so the console is left
+/// alone.
 pub fn list(
     config: &mut impl Config,
     platform: &Platform,
@@ -1250,5 +1535,110 @@ mod tests {
             "{}",
             lines[3]
         );
+    }
+
+    /// The hint first, the other functions in the order of the walk after it, those another
+    /// record holds never, four at most.
+    #[test]
+    fn the_moving_record_tries_the_hint_first_and_no_function_another_record_holds() {
+        let list = |hint, found, held: &[u8]| {
+            let (list, count) = order(hint, found, |i| held.contains(&i));
+            list[..count].to_vec()
+        };
+        assert_eq!(list(1, 3, &[]), [1, 0, 2]);
+        assert_eq!(list(1, 3, &[0]), [1, 2]);
+        assert_eq!(list(1, 9, &[]), [1, 0, 2, 3]);
+        assert_eq!(list(0, 1, &[]), [0]);
+    }
+
+    /// The t4g's two volumes: the moving record has a place over each, the hint's first, and the
+    /// further one is not turned on.
+    #[test]
+    fn the_places_of_the_data_volume_are_its_function_and_then_the_other() {
+        let named: &'static [Record] = Box::leak(Box::new([crate::table::aws::DATADISK]));
+        let mut fake = t4g();
+        let platform = Platform {
+            optional: &["datadisk"],
+            ..PLATFORM
+        };
+        let store: &'static mut Store = Box::leak(Box::new(Store::EMPTY));
+        let found = resolve(named, &platform, &mut fake, store).unwrap();
+        let written = fake.log.len();
+        let spare = Box::leak(Box::new([Spare::EMPTY; MAX_CANDIDATES - 1]));
+        let mut measured = found.measured;
+        let made = places(
+            named,
+            found.table,
+            &platform,
+            &mut fake,
+            spare,
+            &mut measured,
+            found.moved,
+        )
+        .unwrap();
+        assert_eq!((made.count, &made.index[..2]), (2, &[1u8, 0][..]));
+        let bar = |k: usize| made.tables[k][0].windows[0].base;
+        assert_eq!((bar(0), bar(1)), (0x8000_0000, 0x8000_8000));
+        assert_ne!(
+            made.tables[0][0].bindings[0].line,
+            made.tables[1][0].bindings[0].line
+        );
+        // The further function is measured and not turned on: its command word ends as the
+        // firmware left it, and no write is the one of `pci::enable`.
+        let root = Address::new(0, 4, 0);
+        let writes: Vec<u32> = fake.log[written..]
+            .iter()
+            .filter(|w| w.0 == root && w.1 == pci::COMMAND)
+            .map(|w| w.2)
+            .collect();
+        assert!(
+            writes.iter().all(|w| w & pci::INTX_DISABLE == 0),
+            "{writes:?}"
+        );
+        assert_eq!(fake.words[&(root, pci::COMMAND)], 0x0006);
+    }
+
+    /// The function at the hint has a BAR under the window: the record is placed at the next
+    /// function. With no function at the hint it is left out, as before.
+    #[test]
+    fn a_hint_that_cannot_be_placed_gives_way_to_the_next_function() {
+        let named: &'static [Record] = Box::leak(Box::new([crate::table::aws::DATADISK]));
+        let platform = Platform {
+            optional: &["datadisk"],
+            ..PLATFORM
+        };
+        let mut fake = t4g();
+        fake.mem32(Address::new(0, 0x1f, 0), 0, 0x8000_0000, 0x1000);
+        let store: &'static mut Store = Box::leak(Box::new(Store::EMPTY));
+        let found = resolve(named, &platform, &mut fake, store).unwrap();
+        assert_eq!(found.moved, Some(0));
+        assert_eq!(found.table[0].windows[0].base, 0x8000_8000);
+    }
+
+    /// The disk service and init read one kind byte and one exit code.
+    #[test]
+    fn init_and_the_disk_service_share_the_bit_and_the_exit_code() {
+        assert_eq!(MORE, nvme_blk::MORE);
+        assert_eq!(NOT_THIS_VOLUME, nvme_blk::NOT_THIS_VOLUME);
+    }
+
+    /// The bound of the search counts from the first start on the scale of the counter: a start
+    /// far from counter zero, at 62.5 MHz, and a move never ends the search (stafeto#431).
+    #[test]
+    fn the_search_ends_after_its_bound_from_the_first_start() {
+        const HZ: u64 = 62_500_000;
+        let ns = |ticks: u64| ticks * (1_000_000_000 / HZ);
+        let began = 1_000 * HZ;
+        let start = Some(SearchStart::at(began));
+        let failed = Some(6);
+        let ends = |code, has_next, after_s: u64| {
+            search_ends(start, code, has_next, began + after_s * HZ, ns)
+        };
+        assert!(!ends(failed, true, 16));
+        assert!(!ends(failed, true, 119));
+        assert!(ends(failed, true, 120));
+        assert!(!ends(Some(NOT_THIS_VOLUME), true, 1_000));
+        assert!(ends(Some(NOT_THIS_VOLUME), false, 120));
+        assert!(!search_ends(None, failed, true, began, ns));
     }
 }

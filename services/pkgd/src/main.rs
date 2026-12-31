@@ -158,6 +158,7 @@ fn main(_: u64) -> u64 {
         (worker::MAIN_CHANNEL, channel.raw()),
         (worker::WAKE, done.into_raw()),
         (worker::JOBS, jobs.into_raw()),
+        (worker::INIT, s.parent.raw()),
     ] {
         worker::RAW[i].store(raw.0, Release);
     }
