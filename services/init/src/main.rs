@@ -379,6 +379,16 @@ unsafe impl Sync for Room {}
 
 static ROOM: Room = Room(UnsafeCell::new(Store::EMPTY));
 
+/// The room of the further places of the moving record (resolve::places).
+struct SpareRoom(UnsafeCell<[resolve::Spare; resolve::MAX_CANDIDATES - 1]>);
+
+// SAFETY: only `resolved` reaches it, once, before init has a second thread.
+unsafe impl Sync for SpareRoom {}
+
+static SPARE: SpareRoom = SpareRoom(UnsafeCell::new(
+    [resolve::Spare::EMPTY; resolve::MAX_CANDIDATES - 1],
+));
+
 /// The words of the functions through the window over ECAM at `ECAM_WINDOW`.
 struct Walk {
     ecam: pci::Ecam,
@@ -446,9 +456,26 @@ fn resolved(init: &rt::InitHandles) -> bool {
     } else {
         Ok(None)
     };
-    let measured = match &outcome {
+    let mut measured = match &outcome {
         Ok(Some(found)) => found.measured,
         _ => resolve::Measured::default(),
+    };
+    // The places the data volume's disk service may take, while the walk can read.
+    let places = match &outcome {
+        Ok(Some(found)) => {
+            // SAFETY: the room is used here only, once, before init has a second thread.
+            let spare = unsafe { &mut *SPARE.0.get() };
+            resolve::places(
+                TABLE,
+                found.table,
+                &platform,
+                &mut walk,
+                spare,
+                &mut measured,
+                found.moved,
+            )
+        }
+        _ => None,
     };
     resolve::list(&mut walk, &platform, &measured, |line| println!("{line}"));
     // SAFETY: the window is init's own, mapped above, and nothing reads it now.
@@ -461,6 +488,9 @@ fn resolved(init: &rt::InitHandles) -> bool {
             }
             print_places(TABLE, found.table);
             resolve::install(found.table);
+            if let Some(places) = places {
+                resolve::keep(&places);
+            }
             true
         }
         Err(refusal) => {

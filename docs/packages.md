@@ -1004,9 +1004,10 @@ before it lets the DMA objects of an instance that ended go. The service writes 
 it is given: the table names the data disk, and a disk with a system on it is never named.
 
 **The data volume.** The data file service (`datafs`, the files of `/data`) connects to the service
-`datadisk`, the NVMe record of the data volume. On EC2 the data volume is a second EBS volume, and the
-PCI function of the root volume is never given to any service, so no fault of the software can write
-into the ESP. The name `blk` stays with the disk of the package service (`pkgd`, which keeps to the
+`datadisk`, the NVMe record of the data volume. On EC2 the data volume is a second EBS volume. No
+record of the image holds the PCI function of the root volume; `datadisk` takes it only in the search for its
+volume (below) and writes nothing to it; where no function has the name and the root volume's is the
+last one tried, the record keeps that function until the machine starts again, its controller off. The name `blk` stays with the disk of the package service (`pkgd`, which keeps to the
 memory disk on EC2), and the data volume never has it. The record names the identity of the volume it
 may serve, in the own arguments after the two physical addresses: a kind byte and a value. Kind 1 is the
 serial number of the controller (Identify Controller bytes 4..24; QEMU's `serial=stafeto-data`), kind 2
@@ -1014,9 +1015,11 @@ the name of the block device that EBS puts into the vendor specific area (bytes 
 `/dev/sdf`, padded with spaces or zeros; both spellings of one name are the same name, any other value
 must be equal), and no bytes at all or kind 0 means no check, which only the record `blk` may have (a test of the tables refuses a record `datadisk` without kind 1 or 2 and a value; a value longer than its field matches nothing). `nvme-blk` compares the identity
 once the controller is up and before it takes a request. A controller that does not show the wanted
-identity is registered all the same: the service prints one line (`nvme: datadisk is not the data volume,
-left alone`), answers every request with the code IO, and issues no write and no format. It does not
-restart, so init has no loop to run.
+identity, with no further function to try, is registered all the same: the service shuts the controller
+down (`CC.SHN`, then `CC` 0, confirmed by `CSTS.RDY` 0), turns bus mastering off (also where the
+controller does not confirm), prints one line
+(`nvme: datadisk is not the data volume, left alone`), answers every request with the code IO, and issues
+no write and no format. It does not restart, so init has no loop to run.
 
 The record `datadisk` is optional on a platform (`Platform::optional`): a machine with no second
 controller has no such service, init leaves the record out and takes the name off the connections of
@@ -1038,8 +1041,7 @@ move of `pkgd` to the disk.
 
 **The data volume on EC2.** Each instance gets this volume, 2 GiB of gp3 billed to the launching account (about 0.19 USD a month in eu-central-1, approximate), deleted with the instance; `--no-data-volume` or a NoDevice mapping (below) launches without it. The image registered for EC2 carries a second block device mapping,
 `/dev/sdf`: a gp3 volume made from the second snapshot of the image, with `DeleteOnTermination`, made at each launch and removed
-with the instance. The snapshot holds the data volume ready: the table of `datafs` (the partitions `store` and `data`) and an empty file system with the attribute `FORMATTED` on `data`. `cargo xtask data-image <path> [--size 2G]` makes the file offline by running `datafs::volume::open` on a file, the code of the first boot of a blank disk, so no second formatter exists; the GUIDs of the disk and the partitions come from a fixed seed (the same in every image) and the file holds no time, so the output is the same on every run. `cargo xtask aws image` uploads the file as a snapshot after the boot disk's and registers `/dev/sdf` from it. Nitro shows the volume as the second NVMe function (`1d0f:8061`, walk index 1; the root
-volume is index 0; the record names index 1 of the measured walk order, and a root volume found there is refused by the name check), and EBS writes `sdf` into Identify Controller bytes
+with the instance. The snapshot holds the data volume ready: the table of `datafs` (the partitions `store` and `data`) and an empty file system with the attribute `FORMATTED` on `data`. `cargo xtask data-image <path> [--size 2G]` makes the file offline by running `datafs::volume::open` on a file, the code of the first boot of a blank disk, so no second formatter exists; the GUIDs of the disk and the partitions come from a fixed seed (the same in every image) and the file holds no time, so the output is the same on every run. `cargo xtask aws image` uploads the file as a snapshot after the boot disk's and registers `/dev/sdf` from it. Nitro showed the volume as the second NVMe function (`1d0f:8061`, walk index 1; the root volume was index 0) in the measured walk order. The record takes that index as a hint (below), and EBS writes `sdf` into Identify Controller bytes
 3072..3104 (`sdf` and 29 spaces; the root volume reads `xvda` and spaces). The record `datadisk` of
 `table/aws.rs` asks for the EBS name `sdf` (kind 2), `datafs` and `datakey` follow it, and the boot
 script of Dropbear starts once `datakey` is ready (the launcher waits for it for 30 s). The first boot
@@ -1048,6 +1050,8 @@ mounts the volume (`datafs: data volume mounted`, with no line of formatting) an
 back (`datakey: host key restored from /data`), so the fingerprint of the line `ssh: host key SHA256:`
 stays the same. The first boot saves the key two seconds after the first `dropbear` line (two equal looks, one a second): an instance that is stopped or rebooted inside that time, before `datakey: host key saved to /data`, keeps no key, and the next boot makes a new one. If the bring-up of the disk takes longer than the 30 s the launcher waits, the boot script makes a key of its own, and `datakey` leaves `/etc/dropbear` as it is (the line `datakey: /etc/dropbear has a key already, the key of /data is not restored`): the next boot restores the key of the volume. `datafs` watches its worker: when a job is waiting and no disk call has completed for 20 s (the start of the service excluded), it prints a line, exits with code 6, and init starts it again, which mounts the volume anew. A long job with steady disk calls, such as the walk of a large file system, is never cut short. The same table is mirrored for QEMU (`table-aws-qemu`, `cargo xtask net-try`), where
 the volume is a second NVMe controller with the serial `stafeto-data`.
+
+**Finding the function (stafeto#431).** The order of the walk is no promise of EC2, so init probes for the name. When the function at the hint has another name, the disk service ends with exit code 9 before it has written anything to the volume, and init, once the device is stopped, gives the record the next NVMe function of the walk that no other record holds, four functions at most with the hint. Only that exit code moves the record: a driver that fails, hangs or is killed starts again on the same function. A move counts neither towards `broken` nor towards the restart pause. The first instance whose name matches says READY, and the record stays on its function until the machine starts again; a client's CONNECT waits for that READY, so no client reaches a disk service on another volume. The search is bounded in time: it ends at the first failure that comes 120 s or more after the first start of the record, a move to the next function apart (twice what the disk service gives one bring-up, so that an honest slow disk is still found). Init then marks the record broken (`init: datadisk ...; broken: not found within 120 s, its clients go on without it`), stops the controller and refuses the CONNECT requests it held, and `datafs` runs without a volume. A controller that fails slowly never reaches five failures in 60 s, and this bound is what ends its search. With no volume of that name the service of the last function stays and refuses every request, its controller shut down. A function at the hint that cannot be placed (a BAR too small) is passed over for the next one. The image of EC2 holds no record over the root volume, so its controller is reached only when the hint's function has another name or cannot be placed: its BAR is measured at the start, and the bring-up enables it, sends Identify and Set Features and makes a queue pair, with no command that reads or writes the volume. `cargo xtask data-probe walk` runs this on QEMU with a third volume before and after the data disk; the order of the functions and the names on EC2 are shown by a run there.
 
 A new unencrypted gp3 volume does not read as zeros past its first 4 KiB (measured on a t4g.small: the first 4 KiB are zero and the bytes after them are not, different on each volume and the same on each read), and `datafs` does not treat such a volume as blank. The test for a blank disk stays strict on every platform (no table and the first 1 MiB all zero), because a weaker one would format a disk that holds a file system or data of its own. A volume that EBS makes from a snapshot reads as the snapshot does, which is why the image carries the volume made.
 
@@ -1072,7 +1076,8 @@ To launch an instance without the data volume, map the device to nothing:
 Init then leaves `datadisk` out (`init: left out: datadisk`), `datafs` says `no disk`, and the host key
 is new at every boot. To make the volume larger, give the launch a mapping of the same device name with a larger `VolumeSize`, for example `DeviceName=/dev/sdf,Ebs={VolumeSize=8,VolumeType=gp3,DeleteOnTermination=true}`: the mapping of the launch changes the size and the volume still comes from the snapshot of the image (`tools/aws/try-check.sh` has the launch to confirm it). The first boot moves the backup of the table to the end of the larger disk and mounts the volume; the partitions keep the size they have, so the extra space is not used in this release. `cargo xtask aws boot --data-volume-size GIB` (2 to 32 GiB; the cap protects the monthly budget) sends that mapping, and `--blank-volume GIB` (1 to 32 GiB) makes a second, blank volume in the zone of the instance, tags and journals it like every resource of the session (a volume the command made and died before journaling is found by its tags at the next `clean`), and attaches it as `/dev/sdg` (it goes with the instance). The try-out command adds the volumes to the hourly estimate it prints. `cargo xtask aws clean --session S --keep-image` removes the instance, volumes, group and key pair of the session and keeps the image and its snapshots, so a second launch needs no second build. `cargo xtask aws sweep` lists every resource tagged `project=stafeto`; with `--remove` it deletes the ones that are in a journal, and a tagged resource in no journal is listed, refused by the guard and left for you to remove by hand. A volume that is attached after the boot is used from the
 next boot. A different volume in the second NVMe function (the root volume where the data volume should be)
-shows another name, and the disk service leaves it alone.
+shows another name: the search moves on to the next function, and a volume with another name is never
+read or written.
 
 ## The data file service
 
@@ -1262,10 +1267,20 @@ disk, the full scenario and `deaf`), `store-probe steps` and `store-crash`.
 
 **The wait for the disk.** The worker waits for the notification of the disk service at most 10 s for a
 request and asks again every 50 ms. When an ask made after the 10 s finds no answer
-(`pkgd: the disk service did not answer in time`), or a call finds the service gone
-(`pkgd: the disk service ended`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
-group, and every later request that needs the disk is `IO` at once. The disk service that restarts is
-not followed: the machine is restarted (the reconnection the design note promised is not made; it is a task before the tool `pkg`). STATUS says `no store` (flag 8) once the disk is dead and when the start of the worker failed, and a change is `IO` at its gate; the service says READY in both cases. `cargo xtask store-probe deaf` builds the disk service to go
+(`pkgd: the disk service did not answer in time`), the disk is dead for this run of `pkgd`, the job that waits ends with `IO` and drops its
+group, and every later request that needs the disk is `IO` at once. Such a service is not followed: the machine is restarted.
+
+**A disk service that init started again** (stafeto#1688). A request that the service left unanswered because it ended is sent again to the new
+instance on a new connection, by the rules `datafs` has (`lib/blk-follow`): two times at most for one request and with no new try after 15 s (a CONNECT that init holds and the BUFFER call have no deadline, so this bounds no wait), and the
+package service prints `pkgd: connected to the disk service again`. The restart is followed once the store is open: a disk service that ends while the package service starts, before it has loaded all the packages, is not followed, and the store is lost for this run. The new instance has to show the same disk: the number of sectors, the
+block size, the flags, the name of the device, and the current superblock as it was last flushed. Anything else, a service init no longer
+starts, and the limits above end the store for this run: `pkgd: the disk is lost until the machine starts again: <why>`, the job ends with
+`IO`, and so does every later one. An installation or a removal that meets the restart goes on and succeeds. A program of an installed
+package is started as ever while the disk service is away and after the disk is lost: `pkgd` holds each package in memory and the file
+service serves its layer from there, so no start reads the disk. `cargo xtask store-probe reconnect` crashes the disk service before the
+first write of an installation, with a write and a flush in it, and with a read of VERIFY_STORE in it; `store-probe reconnect-break` is the
+same without the following and must fail, `store-probe other-disk` makes the package service remember another superblock and must end with
+the disk lost. STATUS says `no store` (flag 8) once the disk is dead and when the start of the worker failed, and a change is `IO` at its gate; the service says READY in both cases. `cargo xtask store-probe deaf` builds the disk service to go
 deaf at the first write of a package's data and `pkgd` with a wait of 3 s: the installation is `IO`
 after the deadline, the store is as it was and free, and the next one is `IO` at once. `store-probe no-store` builds the disk service deaf from its first read: the start fails, STATUS says no store and an installation is `IO` at once. The jobs of the
 CI add `init-wait` and `pkg-slot` below.

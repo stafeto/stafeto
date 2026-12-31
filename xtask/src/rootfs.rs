@@ -432,7 +432,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 123] = [
+const SYSTEM_PATHS: [&str; 124] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -504,6 +504,8 @@ const SYSTEM_PATHS: [&str; 123] = [
     "/etc/netd.conf",
     // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
     "/etc/wdog-limit",
+    // The image of the Raspberry Pi 5: what `poweroff` says there (`pi5_poweroff_note`).
+    "/etc/poweroff-note",
     // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
     "/etc/cwrelay-test",
     // The images with a safe mode: the start as the loader counted it and the file that shows
@@ -1845,6 +1847,21 @@ const NETD_CONF_STATIC: &[u8] = b"address 10.0.2.15/24\ngateway 10.0.2.2\ndns 10
 /// device: no address for the first, which keeps DHCP.
 const NETD_CONF_STATIC1: &[u8] = b"address1 192.168.64.250/24\n";
 
+/// What `poweroff` says on a Raspberry Pi 5 before it stops the system
+/// (tools/busybox/compat/sys/reboot.h): the kernel of the board resets where another powers
+/// off. stafeto#1737 makes the board switch off, and this file goes then.
+fn pi5_poweroff_note() -> RootFile {
+    of(
+        "/etc/poweroff-note",
+        0o644,
+        ROOT,
+        Source::Bytes(
+            "poweroff-note",
+            b"poweroff restarts this board; remove its power to switch it off (stafeto#1737)\n",
+        ),
+    )
+}
+
 /// `/etc/netd.conf` of the VZ images with one device: the segmentation offload on.
 const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 
@@ -2961,6 +2978,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                     .into_iter()
                     .filter(|f| f.path != "/etc/rc.d/ec2-key"),
             );
+            files.push(pi5_poweroff_note());
             files
         }
         // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).
@@ -2972,6 +2990,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 ROOT,
                 Source::Bytes("wdog-limit", crate::pi5::limit_file()),
             ));
+            files.push(pi5_poweroff_note());
             files
         }
         "boot-ash-dialog.img"
@@ -4736,6 +4755,23 @@ mod tests {
                 "/etc/ssl/certs/ca-certificates.crt".into()
             )]
         );
+    }
+
+    /// The note of `poweroff` is in the images of the Raspberry Pi 5 and in no other.
+    #[test]
+    fn the_poweroff_note_is_in_the_images_of_the_pi() {
+        for (image, note) in [
+            ("boot-pi5.img", true),
+            ("boot-pi5-shell-net.img", true),
+            ("boot-ash-dialog.img", false),
+            ("boot-base.img", false),
+            ("boot-aws.img", false),
+        ] {
+            let there = files_of(image)
+                .iter()
+                .any(|f| f.path == "/etc/poweroff-note");
+            assert_eq!(there, note, "{image}");
+        }
     }
 
     /// `/etc/boot-mode` and `/etc/profile` are in the images whose init table has a safe mode

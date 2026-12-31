@@ -45,6 +45,18 @@ pub enum Want {
     Any,
 }
 
+/// The bit of the kind byte by which init says it has a further function for this service: a
+/// controller with another name then ends the service (`NOT_THIS_VOLUME`), with nothing written
+/// to it. Without the bit such a controller is kept and every request is refused.
+pub const MORE: u8 = 0x80;
+/// The exit code of that end (`init::resolve::NOT_THIS_VOLUME`).
+pub const NOT_THIS_VOLUME: u64 = 9;
+
+/// Whether the own arguments carry `MORE`.
+pub fn more(own: &[u8]) -> bool {
+    own.get(ADDRESS_BYTES).is_some_and(|kind| kind & MORE != 0)
+}
+
 impl Want {
     /// The wanted identity from the own arguments of the service (the two addresses, then a kind
     /// byte and the value, zero padded). Absent bytes or kind 0 are `Any`. A kind that is not known,
@@ -54,7 +66,7 @@ impl Want {
         let value = own.get(ADDRESS_BYTES + 1..).unwrap_or(&[]);
         // The padding of the value is zeros: the length is where the last byte that is none lies.
         let value = &value[..value.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)];
-        match own.get(ADDRESS_BYTES).copied() {
+        match own.get(ADDRESS_BYTES).map(|kind| kind & !MORE) {
             None | Some(WANT_ANY) => Want::Any,
             Some(WANT_SERIAL) if value.len() <= 20 => {
                 let mut w = [0; 20];

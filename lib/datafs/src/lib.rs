@@ -22,7 +22,7 @@ pub mod binding;
 pub mod chain;
 #[cfg(feature = "read-cost")]
 pub mod cost;
-pub mod follow;
+pub use blk_follow as follow;
 pub mod fs;
 pub mod idle;
 pub mod lends;

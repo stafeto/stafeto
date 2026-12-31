@@ -75,7 +75,10 @@ fn refused(run: &mut qemu::Run) -> Result<(), String> {
         // The command's own line: a refusal of `su` would say nothing about it.
         let name = command.split(' ').next().unwrap_or(command);
         // BusyBox prints no text of its own before the error: `reboot: : Operation not permitted`.
-        if !said.contains(&format!("{name}: : {REFUSED}")) || !said.contains("rc=1") {
+        if !said.contains("only root may stop the system")
+            || !said.contains(&format!("{name}: : {REFUSED}"))
+            || !said.contains("rc=1")
+        {
             return Err(format!("{command} by nobody was not refused: {said:?}"));
         }
         println!("reboot: {command} by nobody is refused");
