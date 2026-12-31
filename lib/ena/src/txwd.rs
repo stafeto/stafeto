@@ -183,16 +183,19 @@ impl<const N: usize> TxWatch<N> {
     /// The caller's own thread was away for longer than a timeout: what waits in the queue may
     /// have completed long ago, so every frame in flight gets `now` as its time and nothing
     /// counts as missing for a further timeout. (The Linux driver asks twice the timeout there
-    /// and resets for suspected poll starvation, reason 15.)
-    pub fn restamp(&mut self, now: u64) {
+    /// and resets for suspected poll starvation, reason 15.) True when a frame's time moved.
+    pub fn restamp(&mut self, now: u64) -> bool {
+        let mut renewed = false;
         for (s, m) in self.stamp.iter_mut().zip(self.missing.iter_mut()) {
             if *s != FREE {
+                renewed |= *s != now;
                 *s = now;
             }
             *m = false;
         }
         self.outstanding = 0;
         self.stalled_since = None;
+        renewed
     }
 
     /// Entries counted missing since the start.
