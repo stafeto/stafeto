@@ -17,7 +17,8 @@ static MODE: AtomicU32 = AtomicU32::new(0);
 /// modes 3 and 4 use a closed endpoint for Files and Clock respectively;
 /// mode 5 puts a receiving channel in the Entropy place, a forged service,
 /// mode 6 puts one in the Pipes place, mode 7 in the Net place, mode 8 in the Packages place and
-/// mode 9 in the Layer place.
+/// mode 9 in the Layer place. Mode 10 gives the closed endpoint for Files and a spawn makes no
+/// clone of the files session for it.
 pub fn start(mode: u32) -> i32 {
     let result = (|| {
         let root = sys::channel_create(1)?;
@@ -42,9 +43,19 @@ pub fn start(mode: u32) -> i32 {
     }
 }
 
-/// Modes 3 and 4 give a closed endpoint, the others a live one.
+/// Modes 3, 4 and 10 give a closed endpoint, the others a live one.
 fn closed(mode: u32) -> bool {
-    matches!(mode, 3 | 4)
+    matches!(mode, 3 | 4 | 10)
+}
+
+/// The Files channel of a spawn in mode 10, which the caller's clone of its files session
+/// gives in every other mode.
+pub(crate) fn forged_files() -> Option<Handle<Channel>> {
+    if MODE.load(Ordering::Acquire) != 10 {
+        return None;
+    }
+    let root = Handle::<Channel>::borrowed(rt::abi::Handle(ENDPOINT.load(Ordering::Acquire)));
+    sys::handle_duplicate(&root, Rights::SEND | Rights::TRANSFER).ok()
 }
 
 pub fn disable() {
@@ -302,4 +313,61 @@ pub(crate) fn repeat_bundle() -> bool {
 
 pub(crate) fn omit_completion() -> bool {
     BUNDLE.load(Ordering::Acquire) == 4
+}
+
+/// The sessions `places_fill` holds: more than the RAM file service has places.
+static CHAIN: [AtomicU64; 400] = [const { AtomicU64::new(0) }; 400];
+
+/// Closes the last `count` clones of `places_fill`'s chain: their number.
+pub fn places_drop(count: i32) -> i32 {
+    let mut dropped = 0;
+    for kept in CHAIN.iter().rev() {
+        if dropped == count {
+            break;
+        }
+        let raw = kept.swap(0, Ordering::Relaxed);
+        if raw != 0 {
+            drop(Handle::<Channel>::from_raw(rt::abi::Handle(raw)));
+            dropped += 1;
+        }
+    }
+    dropped
+}
+
+/// A chain of clones of the RAM files' session, each bound to the process's identity and made
+/// through the one before it, until the service refuses one: the client that tries to take the whole table of places (#718). The
+/// process keeps the sessions; returns their number, or -1 with no session to start from.
+pub fn places_fill() -> i32 {
+    let Ok(files) = crate::shared::with_files(|fs| Ok(fs.sessions().0.raw())) else {
+        return -1;
+    };
+    let mut request = Writer::new();
+    if proto_fs::Method::Clone
+        .header()
+        .write(&mut request)
+        .and_then(|()| request.u32(0))
+        .is_err()
+    {
+        return -1;
+    }
+    let mut last = files;
+    let mut made = 0;
+    for kept in &CHAIN {
+        let from = Handle::<Channel>::borrowed(last);
+        let Ok(clone) = rt::fs::Files::clone_on(&from, request.as_bytes()) else {
+            break;
+        };
+        last = clone.raw();
+        kept.store(clone.into_raw().0, Ordering::Relaxed);
+        made += 1;
+        // A clone makes no clone of its own before it has a binding.
+        let next = core::mem::ManuallyDrop::new(rt::fs::Files::from_sessions(
+            Handle::from_raw(last),
+            None,
+        ));
+        if crate::process::identity().is_none_or(|identity| next.bind(identity).is_err()) {
+            break;
+        }
+    }
+    made
 }
