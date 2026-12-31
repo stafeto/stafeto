@@ -239,7 +239,13 @@ fn chain(rig: &Rig) -> Result<(), String> {
         login(rig, port, "safe", "touch /run/stay-safe")?;
         wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
         // `reboot` says the start and what gives a normal one, and works here (stafeto#1699).
-        reboots_in_safe_mode(rig, port)?;
+        let said = stops_in_safe_mode(rig, port, "doas reboot")?;
+        for words in ["This is start 6 in a row", "run for 10 minutes"] {
+            if !said.contains(words) {
+                return Err(format!("reboot in the safe mode said {said:?}"));
+            }
+        }
+        println!("safe-mode: reboot says the start in a row and restarts the machine");
         wait_for(
             &mut run,
             "init: stopping the system (reset)",
@@ -256,23 +262,57 @@ fn chain(rig: &Rig) -> Result<(), String> {
         }
     }
     println!("safe-mode: the sixth start is safe, the login shell says so, stay-safe keeps it");
+
+    // `poweroff` in a safe start of its own.
+    safe_start_stopped_by(
+        rig,
+        &disk,
+        &kept,
+        "doas poweroff",
+        "init: stopping the system (off)",
+    )?;
+    println!("safe-mode: poweroff stops the machine in the safe mode");
     Ok(())
 }
 
-/// `reboot` of root in the safe mode: what it says before the system stops.
-fn reboots_in_safe_mode(rig: &Rig, port: u16) -> Result<(), String> {
+/// `command` of root in the safe mode, over SSH: what it printed on standard error.
+fn stops_in_safe_mode(rig: &Rig, port: u16, command: &str) -> Result<String, String> {
     let client = Client {
         port,
         dir: rig.dir.join("ssh-safe"),
     };
     let mut ssh = client.command("user", Some(&rig.key), true);
-    ssh.arg("doas reboot");
-    let end = run_for(ssh, b"", SSH_WITHIN)?;
-    if !end.stderr.contains("Start 6 in a row") || !end.stderr.contains("restarts by itself") {
-        return Err(format!("reboot in the safe mode said {:?}", end.stderr));
-    }
-    println!("safe-mode: reboot says the start in a row and restarts the machine");
-    Ok(())
+    ssh.arg(command);
+    Ok(run_for(ssh, b"", SSH_WITHIN)?.stderr)
+}
+
+/// Again from new variables to the sixth start, the safe mode: `command` of root stops the
+/// machine with `stopped` among init's lines. A start that runs for longer than the window makes
+/// the next one the first, so each command takes its own row of starts.
+fn safe_start_stopped_by(
+    rig: &Rig,
+    disk: &Path,
+    kept: &Path,
+    command: &str,
+    stopped: &str,
+) -> Result<(), String> {
+    climb(disk, kept, 1..=5)?;
+    let (mut run, port) = efi_start(disk, kept, false)?;
+    let checked = (|| {
+        wait_for(
+            &mut run,
+            "init: start 6 in a row: safe mode",
+            1,
+            BOOT_WITHIN,
+        )?;
+        wait_for(&mut run, "dropbear: dropbear -F", 1, BOOT_WITHIN)?;
+        login(rig, port, "safe", "true")?;
+        // The session may end with the machine: the line of init below is what counts.
+        let _ = stops_in_safe_mode(rig, port, command);
+        wait_for(&mut run, stopped, 1, EXIT_WITHIN)
+    })();
+    run.stop();
+    checked
 }
 
 /// The starts `counts` in a row, each stopped as soon as the loader has said its number; the
@@ -329,6 +369,35 @@ fn cancelled_from_the_console(artifacts: &Artifacts) -> Result<(), String> {
     checked
 }
 
+/// `reboot` of the console alone, typed as `command`: the restart, and `note` among the lines
+/// before it where the note has a reader.
+fn reboots_from_the_console(
+    artifacts: &Artifacts,
+    command: &str,
+    note: Option<&str>,
+) -> Result<(), String> {
+    let mut run = console_alone(artifacts)?;
+    let checked = (|| {
+        wait_for(&mut run, "rc: Start 9 in a row", 1, BOOT_WITHIN)?;
+        std::thread::sleep(Duration::from_secs(5));
+        // The restart of the power service is off, so the one that comes is that of `reboot`.
+        run.send("touch /run/stay-safe")?;
+        wait_for(&mut run, CANCELLED, 1, EXIT_WITHIN)?;
+        run.send(command)?;
+        if let Some(note) = note {
+            wait_for(&mut run, note, 1, EXIT_WITHIN)?;
+        }
+        wait_for(
+            &mut run,
+            "init: stopping the system (reset)",
+            1,
+            EXIT_WITHIN,
+        )
+    })();
+    run.stop();
+    checked
+}
+
 /// The console alone restarts although the file is there, when the look at it never returns.
 /// The power service stays whole meanwhile: init says nothing of it.
 fn restarts_when_the_look_fails(artifacts: &Artifacts) -> Result<(), String> {
@@ -369,6 +438,11 @@ fn console() -> Result<(), String> {
     let rig = Rig::new("console")?;
     let short = rig.build(&programs(SHORT, &[]), "boot-safe-mode.img")?;
     cancelled_from_the_console(&short)?;
+    reboots_from_the_console(&short, "reboot", Some("This is start 9 in a row"))?;
+    println!("safe-mode: reboot works with the console alone and says the start");
+    // The reader of the pipe is gone before `reboot` writes its note.
+    reboots_from_the_console(&short, "{ sleep 2; reboot; } 2>&1 | true", None)?;
+    println!("safe-mode: reboot with a note nobody reads restarts the machine");
     println!("safe-mode: touch /run/stay-safe at the console keeps the mode");
     let hung = rig.build(&programs(SHORT, HUNG), "boot-safe-hung.img")?;
     restarts_when_the_look_fails(&hung)?;

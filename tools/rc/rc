@@ -70,6 +70,8 @@ if [ "$mode" != 0 ] || [ "$count" -ge 4 ]; then
     esac
     echo "$text" >/run/boot-banner
     echo "rc: $text"
+    # What `reboot` says (sys/reboot.h): true whenever it is asked, after `stay-safe` too.
+    echo "This is start $count in a row. A restart sooner than 10 minutes after this start counts as number $((count + 1)); wait until the machine has run for 10 minutes and restart it then for a normal start." >/run/reboot-note
 fi
 
 # The arguments of this file (the public key of the command line, where init took one) go

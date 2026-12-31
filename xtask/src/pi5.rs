@@ -1205,6 +1205,11 @@ pub fn dialog() -> Result<(), String> {
             DIALOG_STEP,
         )?;
         run.expect_line("the second banner", qemu::is_banner, BOOT_TIMEOUT)?;
+        // `poweroff` says what it can do on the board, then stops the system.
+        run.expect("# ", BOOT_TIMEOUT)?;
+        run.send("poweroff")?;
+        run.expect("poweroff restarts this board", DIALOG_STEP)?;
+        run.expect("init: stopping the system (off)", DIALOG_STEP)?;
         Ok::<(), String>(())
     })();
     let outcome = run.stop();
@@ -1219,7 +1224,9 @@ pub fn dialog() -> Result<(), String> {
             ));
         }
     }
-    println!("pi5-dialog: the shell comes back, the limit passes, reboot resets the machine");
+    println!(
+        "pi5-dialog: the shell comes back, the limit passes, reboot resets the machine, poweroff says that the board restarts"
+    );
     files_lost(&kernel)
 }
 

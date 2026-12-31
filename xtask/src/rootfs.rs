@@ -1836,7 +1836,6 @@ const NETD_CONF_STATIC: &[u8] = b"address 10.0.2.15/24\ngateway 10.0.2.2\ndns 10
 /// device: no address for the first, which keeps DHCP.
 const NETD_CONF_STATIC1: &[u8] = b"address1 192.168.64.250/24\n";
 
-/// `/etc/netd.conf` of the VZ images with one device: the segmentation offload on.
 /// What `poweroff` says on a Raspberry Pi 5 before it stops the system
 /// (tools/busybox/compat/sys/reboot.h): the kernel of the board resets where another powers
 /// off. stafeto#1737 makes the board switch off, and this file goes then.
@@ -1852,6 +1851,7 @@ fn pi5_poweroff_note() -> RootFile {
     )
 }
 
+/// `/etc/netd.conf` of the VZ images with one device: the segmentation offload on.
 const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 
 /// The files of the images whose init table has a safe mode (`is_aws_image`): `/etc/boot-mode`,

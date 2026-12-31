@@ -8,7 +8,7 @@
  *
  * A caller that may not stop the system gets the refusal alone. One that may is
  * shown a note first, where the image has one: for `reboot` the line about the
- * starts in a row that the boot script wrote, for `poweroff` what the machine
+ * starts in a row that the boot script wrote for it, for `poweroff` what the machine
  * does where it cannot switch off. */
 #ifndef STAFETO_COMPAT_SYS_REBOOT_H
 #define STAFETO_COMPAT_SYS_REBOOT_H
@@ -16,24 +16,39 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define RB_AUTOBOOT 0x01234567
 #define RB_HALT_SYSTEM 0xcdef0123
 #define RB_POWER_OFF 0x4321fedc
 
+/* The note never stands in the way of the stop: it is read from a regular file
+ * alone, standard error is written without blocking, and a reader that is gone
+ * raises no SIGPIPE. */
 static inline void stafeto_note(const char *path)
 {
 	char text[512];
 	ssize_t n, shown = 0;
-	int fd = open(path, O_RDONLY);
+	struct stat is;
+	int flags, fd = open(path, O_RDONLY | O_NONBLOCK);
 	if (fd < 0)
 		return;
-	while ((n = read(fd, text, sizeof text)) > 0)
-		if (write(STDERR_FILENO, text, n) != n)
-			break;
-		else
-			shown += n;
+	if (fstat(fd, &is) != 0 || !S_ISREG(is.st_mode)) {
+		close(fd);
+		return;
+	}
+	signal(SIGPIPE, SIG_IGN);
+	flags = fcntl(STDERR_FILENO, F_GETFL);
+	if (flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0) {
+		while ((n = read(fd, text, sizeof text)) > 0)
+			if (write(STDERR_FILENO, text, n) != n)
+				break;
+			else
+				shown += n;
+		/* The flags are those of the open file, which others may hold. */
+		fcntl(STDERR_FILENO, F_SETFL, flags);
+	}
 	close(fd);
 	/* The stop ends the SSH server at once: a second lets it send the note on. */
 	if (shown > 0)
@@ -53,7 +68,7 @@ static inline int stafeto_stop(pid_t pid, int sig)
 		errno = why;
 		return -1;
 	}
-	stafeto_note(sig == SIGTERM ? "/run/boot-banner" : "/etc/poweroff-note");
+	stafeto_note(sig == SIGTERM ? "/run/reboot-note" : "/etc/poweroff-note");
 	return kill(1, sig);
 }
 

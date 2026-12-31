@@ -142,7 +142,7 @@ the whole system: `SIGTERM` restarts the machine and the other two power it
 off, the meanings BusyBox `init` gives them. On the Raspberry Pi 5,
 released image included, a power off restarts the board (`docs/pi5-boot.md`). A script that runs `kill 1` as
 root therefore restarts the machine. A caller that is not root is told
-`only root may stop the system`. Before the stop `reboot` prints the line
+`only root may stop the system`. Before the stop `reboot` prints a line
 about the starts in a row, from the fourth start and in the safe modes, and
 `poweroff` on a Raspberry Pi 5 says that the board restarts.
 `reboot -f` and `poweroff -f` go
