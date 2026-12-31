@@ -736,6 +736,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-random-net-two-steps", 52),
     ("posix-display", 25),
     ("data-posix", 42),
+    ("data-posix clone-share", 30),
+    ("data-posix clone-share break", 30),
     ("data-posix write", 37),
     ("data-posix cache-breaks", 192),
     ("data-fast", 95),

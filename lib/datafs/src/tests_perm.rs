@@ -143,7 +143,8 @@ pub(crate) fn user(uid: u32, gid: u32, groups: &[u32]) -> Vouched {
 /// (1000, group 100), a member of group 100 (1001), another user (2000, group 200) bound, and a
 /// native client (user 0).
 pub(crate) struct Rig {
-    pub server: Server,
+    /// On the heap: the table of sessions is too large for a test thread that holds two rigs.
+    pub server: Box<Server>,
     pub fs: Fs<'static, MemDevice>,
 }
 
@@ -161,7 +162,10 @@ impl Rig {
         let mut server = Server::new();
         server.default_service = false;
         server.set_now(1_000);
-        Rig { server, fs }
+        Rig {
+            server: Box::new(server),
+            fs,
+        }
     }
 
     /// A rig on `device` whose conversion job has not run: the mount work only read the mark.
@@ -174,7 +178,10 @@ impl Rig {
         server.set_now(1_000);
         server::ensure_orphans(&mut fs).unwrap();
         server.mount_work(&mut fs).unwrap();
-        let mut rig = Rig { server, fs };
+        let mut rig = Rig {
+            server: Box::new(server),
+            fs,
+        };
         rig.bind(OWNER, user(1000, 100, &[]));
         rig.bind(GROUP, user(1001, 100, &[]));
         rig.bind(OTHER, user(2000, 200, &[]));
@@ -197,7 +204,10 @@ impl Rig {
         // The conversion job runs to its end before the tests ask anything (the service runs it after
         // READY, between requests; the tests of the job itself step it by hand).
         convert_to_the_end(&mut server, &mut fs);
-        let mut rig = Rig { server, fs };
+        let mut rig = Rig {
+            server: Box::new(server),
+            fs,
+        };
         rig.bind(OWNER, user(1000, 100, &[]));
         rig.bind(GROUP, user(1001, 100, &[]));
         rig.bind(OTHER, user(2000, 200, &[]));
@@ -1864,18 +1874,18 @@ fn the_cap_holds_when_every_directory_place_is_held_and_after_a_create_with_trun
 }
 
 #[test]
-fn one_root_has_one_count_for_its_clones_and_its_sessions() {
+fn one_user_has_one_count_for_its_clones_and_its_sessions() {
     let mut rig = Rig::new();
     rig.mkdir(ROOT, b"/d", 0o777).unwrap();
-    // A process tree asks SESSION as many times as a root may have sessions.
+    // A user asks SESSION as many times as it may have sessions.
     let mine = user(5000, 500, &[]);
-    for label in 0..server::ROOT_CLONES as u64 {
+    for label in 0..crate::admit::USER_MOST as u64 {
         rig.server.bind_new(1000 + label, mine).unwrap();
     }
     assert_eq!(
         rig.server.bind_new(2000, mine),
         Err(p::code(p::TOO_MANY_OPEN)),
-        "the 33rd session of the root"
+        "the session past the share of the user"
     );
     // CLONE from one of them sees the same count: it is refused, though it made no clone before.
     let h = rig.open(1000, b"/d", p::DIRECTORY, 0).unwrap();
@@ -3192,7 +3202,7 @@ fn ready_does_not_wait_for_the_job_and_a_request_is_served_between_its_steps() {
         before_ready < 400,
         "{before_ready} reads before READY: the job did not wait for the first request"
     );
-    rig.server = server;
+    rig.server = Box::new(server);
     rig.bind(OWNER, user(1000, 100, &[]));
     // One entry a step: each step is short, and requests between them are answered.
     let (mut steps, mut longest) = (0u32, 0u64);

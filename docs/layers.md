@@ -35,12 +35,14 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 | Places of the table of clones of each of those services that users other than 0 leave free for user 0 | 32 | the same refusal |
 | Clones of each of those services that the requests with no vouched identity take, all of them together | 48 | the same refusal |
 | Clones of each of those services that replace dead or forged sessions in VERIFY_SESSION, all of them together | 16 | the VERIFY_SESSION is refused; these clones may take the places of the 32 |
-| Sessions of the data file service | 64 | a new session is refused with TABLE_FULL (ENFILE) |
+| Sessions of the data file service | 128 | a new session is refused with TABLE_FULL (ENFILE; EAGAIN for a fork or spawn) |
+| Sessions of one user other than 0 in the data file service | 64 | EMFILE for a new session, EAGAIN for a fork or spawn; such a user leaves 24 places free (#1837) |
+| Sessions of the data file service cloned before a BIND, for user 0 or for nobody | 16 | EAGAIN |
 | Descriptions open in the data file service | 128 | ENFILE |
 | Descriptions one session of the data file service holds | 32 | EMFILE |
 | Files of the volume open at once | 64 | ENFILE |
 | Directories of the volume open at once | 32 | ENFILE |
-| Clones of one process tree in the data file service | 32 | EAGAIN |
+| Clones of one client of init in the data file service | 32 | EAGAIN; the sessions of processes count by their user |
 | Sessions of the layer service | 192 | ENFILE for a CLONE, which leaves the last 4 places free |
 | Sessions of one user other than 0 in the layer service | 112 | ENFILE for a CLONE or a SESSION; such a user leaves 32 places free (#1837) |
 | Sessions cloned before a BIND, for user 0 or for nobody | 32 | ENFILE for the CLONE of a session that was not bound |

@@ -402,6 +402,8 @@ lane 0: posix-random-net-two-steps
 lane 0: posix-display
 lane 0: data-posix cache-breaks
 lane 0: data-posix
+lane 0: data-posix clone-share
+lane 0: data-posix clone-share break
 lane 0: data-posix write
 lane 0: data-fast
 lane 0: data-fast breaks

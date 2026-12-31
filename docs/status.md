@@ -493,7 +493,9 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   answer of a thread that asks who it is, at least 1 ms. In the layer service
   one user other than 0 holds 112 of the 192 sessions, so a user can have 112
   processes with files of the layered root open. Two hostile users can fill
-  the table down to the 32 places kept for user 0. Sessions that were cloned
+  the table down to the 32 places kept for user 0. In the data file service
+  one user other than 0 holds 64 of the 128 sessions, and two hostile users
+  can fill that table down to the 24 places kept for user 0. Sessions that were cloned
   before they were bound share 32 places, which every program of the 0.11
   series that forks before its first name takes from.
   In the RAM file service a session and the image of a program each take a

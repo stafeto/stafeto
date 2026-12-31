@@ -714,9 +714,9 @@ mod served {
         for label in 1..=server::SESSIONS as u64 {
             assert!(t.call(label, 0, p::statfs).is_ok());
         }
-        assert_eq!(t.call(99, 0, p::statfs), Err(p::code(p::TABLE_FULL)));
+        assert_eq!(t.call(999, 0, p::statfs), Err(p::code(p::TABLE_FULL)));
         t.server.gone(&mut t.fs, 5);
-        assert!(t.call(99, 0, p::statfs).is_ok());
+        assert!(t.call(999, 0, p::statfs).is_ok());
     }
 
     #[test]

@@ -17350,6 +17350,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-posix", || {
             data_posix::probe(data_posix::Mode::Read, &qemu::VIRT)
         }),
+        job("data-posix clone-share", || {
+            data_posix::probe(data_posix::Mode::CloneShare, &qemu::VIRT)
+        }),
+        job("data-posix clone-share break", || {
+            data_posix::command(&["clone-share".into(), "break".into()], &qemu::VIRT)
+        }),
         job("data-posix write", || {
             data_posix::probe(data_posix::Mode::Write, &qemu::VIRT)
         }),

@@ -103,6 +103,9 @@ pub enum Mode {
     /// `data-steps`: the service built with the steps and the counts, under `-icount`: the 64 MiB
     /// of `Fast` with a stat of another file beside it, and the checks of `Atomic` with shorter loops.
     Steps,
+    /// `data-posix clone-share`: user 1000 takes every session it may, by CLONE and by SESSION,
+    /// while root and user 1001 fork (#1837).
+    CloneShare,
 }
 
 impl Mode {
@@ -118,6 +121,7 @@ impl Mode {
             Mode::Fast => "fast-run",
             Mode::Atomic => "atomic-run",
             Mode::Steps => "steps-run",
+            Mode::CloneShare => "clone-share-run",
         }
     }
 
@@ -132,6 +136,7 @@ impl Mode {
             Mode::Fast => "boot-data-posix-fast.img",
             Mode::Atomic => "boot-data-posix-atomic.img",
             Mode::Steps => "boot-data-posix-steps.img",
+            Mode::CloneShare => "boot-data-posix-clone-share.img",
         }
     }
 
@@ -161,6 +166,7 @@ impl Mode {
             ],
             Mode::Atomic => &ATOMIC_CHECKS,
             Mode::Steps => &STEPS_CHECKS,
+            Mode::CloneShare => &CLONE_SHARE_CHECKS,
         }
     }
 
@@ -175,6 +181,7 @@ impl Mode {
             Mode::Fast => "posix-data: fast checks passed",
             Mode::Atomic => "posix-data: atomic checks passed",
             Mode::Steps => "posix-data: steps checks passed",
+            Mode::CloneShare => "posix-data: clone-share checks passed",
         }
     }
 
@@ -191,8 +198,33 @@ impl Mode {
             Mode::Fast => 30 * 60,
             Mode::Atomic => 15 * 60,
             Mode::Steps => 60 * 60,
+            Mode::CloneShare => 5 * 60,
         })
     }
+}
+
+/// The checks of the clone-share role.
+const CLONE_SHARE_CHECKS: [&str; 2] = [
+    "root and another user fork while one user floods by CLONE",
+    "root and another user fork while one user floods by SESSION",
+];
+
+/// `cargo xtask data-posix clone-share break`: the data service holds no user to a share
+/// (`break-datafs-clone-share`), one user takes the whole table and the forks of the others fail.
+fn clone_share_break(machine: &qemu::Machine) -> Result<(), String> {
+    let feature = "break-datafs-clone-share";
+    let (output, seconds) =
+        boot_with(Mode::CloneShare, machine, Boot::default(), &[feature], None)?;
+    for check in CLONE_SHARE_CHECKS {
+        let failed = format!("{PREFIX}{check} FAILED");
+        if !output.lines.iter().any(|l| l.contains(&failed)) {
+            return Err(format!(
+                "data-posix clone-share: {feature} missed {check:?}"
+            ));
+        }
+    }
+    println!("data-posix clone-share: {feature} is caught in {seconds} s");
+    Ok(())
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
@@ -470,6 +502,8 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         None => probe(Mode::Read, machine),
         Some("write") if args.len() == 1 => probe(Mode::Write, machine),
         Some("cap") if args.len() == 1 => probe(Mode::Cap, machine),
+        Some("clone-share") if args.len() == 1 => probe(Mode::CloneShare, machine),
+        Some("clone-share") if args.len() == 2 && args[1] == "break" => clone_share_break(machine),
         Some("full") if args.len() == 1 => probe(Mode::Full, machine),
         Some("restart") if args.len() == 1 => probe(Mode::Restart, machine),
         Some("cache-breaks") if args.len() == 1 => cache_breaks(machine),
@@ -2134,6 +2168,7 @@ mod tests {
             Mode::Fast,
             Mode::Atomic,
             Mode::Steps,
+            Mode::CloneShare,
         ] {
             assert_eq!(read_lines(&good_of(mode), mode), Ok(()), "{mode:?}");
             // The end of another mode is not the end of this one.
@@ -2173,6 +2208,7 @@ mod tests {
             ("fast_run", Mode::Fast),
             ("atomic_run", Mode::Atomic),
             ("steps_run", Mode::Steps),
+            ("clone_share_run", Mode::CloneShare),
         ] {
             let in_c = checks_of_function(source, role);
             assert_eq!(

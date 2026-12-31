@@ -500,7 +500,8 @@
 //! # Limits
 //!
 //! `HELD_MAX` descriptions per session, `ROOT_DESCRIPTIONS` distinct descriptions, `ROOT_CLONES`
-//! live clones and `PASSES_MAX` unspent passes per process tree, and `DIR_ENTRIES_MAX` entries per
+//! live clones of a client of init (the sessions of processes count by their real user ID, #1837,
+//! which gives each user more) and `PASSES_MAX` unspent passes per process tree, and `DIR_ENTRIES_MAX` entries per
 //! directory are minimums the service guarantees: it may raise them inside the frozen series, and a
 //! client must not depend on the value, except `DIR_ENTRIES_MAX`, on which `layerd` relies as the
 //! maximum (see "The size of a directory"). Past them TOO_MANY_OPEN (NO_SPACE for a directory). A table
@@ -543,7 +544,8 @@ pub const HELD_MAX: usize = 32;
 pub const CLONE_MAX: usize = 32;
 /// The passes one process tree has made and not spent at once: a minimum.
 pub const PASSES_MAX: usize = 8;
-/// The live clones of one process tree (the sessions made by CLONE under one client): a minimum.
+/// The live clones of one client of init (the sessions made by CLONE under it): a minimum. The
+/// sessions of processes count by their real user ID, which gives each user more (#1837).
 pub const ROOT_CLONES: usize = 32;
 /// The distinct descriptions the sessions of one process tree hold together: a minimum.
 pub const ROOT_DESCRIPTIONS: usize = 48;

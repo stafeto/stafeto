@@ -1790,6 +1790,12 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The checks of the clone-share role.
+const CLONE_SHARE_CHECKS: [&str; 2] = [
+    "a user that clones leaves the others their forks",
+    "a user that takes sessions leaves the others their forks",
+];
+
 const PASSED_CLONE_SHARE: &str = "layer-posix: clone share checks passed";
 
 /// Boots the probe of the users' shares of the layer service's sessions.
@@ -4880,6 +4886,7 @@ mod tests {
             .chain(&crate::layer_cut_ops::CUT_OPS_CHECKS)
             .chain(&crate::layer_tamper::TAMPER_CHECKS)
             .chain(&GROWTH_CHECKS)
+            .chain(&CLONE_SHARE_CHECKS)
         {
             let quoted = format!("run_check(\"{check}\"");
             assert_eq!(source.matches(&quoted).count(), 1, "{check}");
@@ -4891,6 +4898,7 @@ mod tests {
                 + BUILDING_CHECKS.len()
                 + WALKING_CHECKS.len()
                 + GROWTH_CHECKS.len()
+                + CLONE_SHARE_CHECKS.len()
                 + SEAL_FIRST_CHECKS.len()
                 + WRITE_CHECKS.len()
                 + REREAD_CHECKS.len()

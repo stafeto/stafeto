@@ -340,12 +340,16 @@ const FILL_MOST: usize = CHAIN.len();
 
 /// A chain of clones of the process's session with the clock (`service` 0), pipe (1),
 /// terminal (2) or network (3) service, each made through the one before it, until the service refuses one
-/// (#1835). With `identified` each request brings the process's identity, as the layer does
+/// (#1835). The data file service (4 and 5) is `data_fill`. With `identified` each request brings the process's identity, as the layer does
 /// when the service asks; without it the request is the one a program of the 0.11 series
 /// sends. The process keeps the sessions. Returns their number, or -1 with no session to
 /// start from; `refusal` is what ended them: 0 for none, else the errno of a fork at it.
 pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
     *refusal = 0;
+    #[cfg(feature = "data")]
+    if matches!(service, 4 | 5) {
+        return data_fill(service == 5, identified, refusal);
+    }
     let own = match service {
         0 => crate::clock::session().map(Handle::raw),
         1 => crate::shared::with_files(|fs| Ok(fs.pipes().map(Handle::raw)))
@@ -427,6 +431,77 @@ pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
         }
     }
     made as i32
+}
+
+/// `clones_fill` for the data file service (#1837): sessions kept until the service has no place
+/// for another. By CLONE (4) each holds the first description of the process and is made through
+/// the one before it, the process's session bound first when `identified`; by SESSION (5) each is
+/// taken through the root of the service.
+#[cfg(feature = "data")]
+fn data_fill(by_session: bool, identified: bool, refusal: &mut i32) -> i32 {
+    use crate::data;
+    let Some(own) = data::session() else {
+        return -1;
+    };
+    if identified && data::bind(own).is_err() {
+        return -1;
+    }
+    let handle = crate::shared::with_files(|fs| {
+        Ok(fs.descriptors().find_map(|(_, target, _)| match target {
+            posix_fs::Target::Data(d) => Some(d.handle),
+            _ => None,
+        }))
+    });
+    let mut request = Writer::new();
+    let root = if by_session {
+        match data::take_root() {
+            Ok(root) => Some(root),
+            Err(_) => return -1,
+        }
+    } else {
+        let Ok(Some(handle)) = handle else {
+            return -1;
+        };
+        if proto_data::clone(&[handle], &mut request).is_err() {
+            return -1;
+        }
+        None
+    };
+    let mut last = own;
+    let mut made = 0;
+    for kept in CHAIN
+        .iter()
+        .filter(|kept| kept.load(Ordering::Relaxed) == 0)
+    {
+        let taken = match &root {
+            Some(root) => match data::take_session(root) {
+                Ok(session) => Ok(session),
+                Err(data::Attempt::Failed(errno)) => Err(errno),
+                Err(_) => Err(crate::constants::EIO),
+            },
+            None => {
+                rt::service::clone_session(&Handle::<Channel>::borrowed(last), request.as_bytes())
+                    .map_err(|status| match status {
+                        Status::Unknown(proto_data::TOO_MANY_OPEN | proto_data::TABLE_FULL) => {
+                            crate::constants::EAGAIN
+                        }
+                        _ => crate::constants::EIO,
+                    })
+            }
+        };
+        match taken {
+            Ok(session) => {
+                last = session.raw();
+                kept.store(session.into_raw().0, Ordering::Relaxed);
+                made += 1;
+            }
+            Err(errno) => {
+                *refusal = errno;
+                break;
+            }
+        }
+    }
+    made
 }
 
 /// SET of the realtime clock through the process's session with no identity in the request:
