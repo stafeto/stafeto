@@ -261,7 +261,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     crate::net_build()?;
     relibc()?;
     let kernel = probe_kernel(net_ssh::programs())?;
-    let dir = crate::target_dir().join("users");
+    let dir = crate::row_lock::own("users")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     net_ssh::run_key()?;
