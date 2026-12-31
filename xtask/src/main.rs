@@ -22891,6 +22891,23 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The counts of requests for the rates of an honest load (stafeto#1825).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-process-service",
+        "--package",
+        "posix-clock-service",
+        "--package",
+        "entropy",
+        "--features",
+        "posix-process-service/rate-stats,posix-clock-service/rate-stats,entropy/rate-stats",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The deliberate breaks of the pair probe (`cargo xtask wl-pair breaks`) live in the layer.
     failed.lint(cargo().args([
         "clippy",
