@@ -29,8 +29,14 @@
 //!   for the first. WRITE_TAKE: body k u64, then the body of WRITE_START
 //!   again; the service keeps no byte of a write that waits, so
 //!   WRITE_CANCEL (body k u64, the terminal u32) has no effect.
-//! - CLONE: no body. Reply: status and one handle, a new session (SEND,
-//!   TRANSFER) of the service's own label for a child of the client (5c).
+//! - CLONE: no body (every description), or a count u32 (with the bit
+//!   CLONE_ASKS of proto_wire::clones) and as many descriptions u32, and
+//!   optionally a copy of the identity session. Reply: status and one
+//!   handle, a new session (SEND, TRANSFER) of the service's own label for a
+//!   child of the client (5c). The clone counts for the client's real user
+//!   ID as in the pipe service (#1835): NO_IDENTITY for a client with
+//!   CLONE_ASKS whose identity the service has not got; LIMIT_REACHED at the
+//!   user's share.
 //! - GET_ATTR: body the terminal u32. Reply: status, `Termios`.
 //! - SET_ATTR: body the terminal u32, the action u32 (NOW, DRAIN, FLUSH),
 //!   `Termios`. FLUSH discards the input that was not read. Reply: status.

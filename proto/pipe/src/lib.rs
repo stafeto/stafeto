@@ -35,12 +35,16 @@
 //!   write that waits, so WRITE_CANCEL (body k u64, the end u32) never
 //!   has an effect.
 //! - CLOSE: body the end u32: the session holds it no more. Reply: status.
-//! - CLONE: body a count u32 (at most HELD_MAX) and as many ends u32, each
-//!   held by the session. Reply: status and one handle, a new session
-//!   (SEND, TRANSFER) of the service's own label that holds them, for a
-//!   child of the client (5c), with the client's root; LIMIT_REACHED past
-//!   255 live clones of the root (one for each record of the process
-//!   service) or 320 in the service.
+//! - CLONE: body a count u32 (at most HELD_MAX, with the bit CLONE_ASKS of
+//!   proto_wire::clones) and as many ends u32, each held by the session,
+//!   and optionally a copy of the identity session (NOTIFY, TRANSFER,
+//!   DUPLICATE). Reply: status and one handle, a new session (SEND,
+//!   TRANSFER) of the service's own label that holds them, for a child of
+//!   the client (5c), with the client's root. The clone counts for the
+//!   client's real user ID (#1835): NEED_ID for a client with CLONE_ASKS
+//!   whose identity the service has not got; LIMIT_REACHED for a user other
+//!   than 0 at 192 clones or with 32 places or fewer free, past 255 live
+//!   clones of the root (user 0 is exempt) or when the table is full.
 //! - GET_FLAGS: body the end u32. Reply: status, flags u32 (NONBLOCK, and
 //!   WRITE_END for a write end). SET_FLAGS: body the end u32, flags u32
 //!   (NONBLOCK alone): the flag of the description, which every session

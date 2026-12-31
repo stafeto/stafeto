@@ -215,6 +215,18 @@ mod tests {
                     source_const("services/ramfs/src/places.rs", "RESERVE"),
                 ),
                 (
+                    "Clones of the pipe service, and of the terminal service, one user other than 0 holds, by its real user ID",
+                    proto_wire::clones::USER_MOST as u64,
+                ),
+                (
+                    "Places of the table of clones of each of those services that users other than 0 leave free for user 0",
+                    proto_wire::clones::RESERVE as u64,
+                ),
+                (
+                    "Clones of each of those services that the requests with no vouched identity take, all of them together",
+                    proto_wire::clones::UNNAMED_MOST as u64,
+                ),
+                (
                     "Sessions of the data file service",
                     datafs::server::SESSIONS as u64,
                 ),

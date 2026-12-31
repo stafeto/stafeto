@@ -31,6 +31,9 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 |---|---|---|
 | Places of the table of sessions of the RAM file service one user other than 0 holds, by its real user ID, the sessions and the images of its programs together | 192 | a CLONE by that user is refused (`LIMIT_REACHED`, EAGAIN for `fork` and `posix_spawn`); a session the loader asks for with no clone behind it is refused, and the start fails (EIO) |
 | Places of that table that users other than 0 leave free for user 0 | 32 | the same refusals |
+| Clones of the pipe service, and of the terminal service, one user other than 0 holds, by its real user ID | 192 | the CLONE is refused (`LIMIT_REACHED`, EAGAIN for `fork` and `posix_spawn`); user 0 takes any free place and is exempt from the bound of a tree |
+| Places of the table of clones of each of those services that users other than 0 leave free for user 0 | 32 | the same refusal |
+| Clones of each of those services that the requests with no vouched identity take, all of them together | 48 | the same refusal |
 | Sessions of the data file service | 64 | a new session is refused with TABLE_FULL (ENFILE) |
 | Descriptions open in the data file service | 128 | ENFILE |
 | Descriptions one session of the data file service holds | 32 | EMFILE |
@@ -59,6 +62,10 @@ Each `SO_REUSEPORT` listener gets its own queue. Two warmed nginx workers can ho
 One listener scan visits at most 32 entries, up from 16, including the search for a ready connection, room recount and replacement search. A group-wide reap or stale handshake search visits up to `16 * 32 = 512` entries per pass. Rebuilding still costs at most four attempts per SYN or build step. With room available a full queue takes eight build steps. The service time limit stays unchanged.
 
 `cargo xtask nginx-probe burst` holds two fresh workers off `accept` while the guest starts 64 nonblocking loopback connections. It checks for a first-drop report and counts connections taking over 500 ms as a retry indicator. `cargo xtask nginx-probe burst break` restores the old clamp and should fail with two full queues. The controlled pause tests capacity; live results depend on how quickly the workers drain their queues.
+
+The pipe and terminal services count each clone for the real user ID of the process that asked for it, as the process service vouched for it (#1835). CLONE has the bit `CLONE_ASKS` in its count word: with it a client says that it sends a copy of its identity session when the service asks (`NEED_ID` of the pipe service, `NO_IDENTITY` of the terminal service), so the service asks the process service once for each process that forks or spawns, and once more after its IDs change. A request without the bit, which a program of the 0.11 series sends, and the session that replaces a forged one in VERIFY_SESSION count together as one user with no name, with a share of 48, unless the session has shown an identity for another call. An image without the process service counts clones by their tree alone.
+
+A clone of the clock service is a copy of one session that all of them share: it takes no place, memory or table of the service, and there is no bound to reach. The shared session keeps no identity (a SET or ADJUST through it brings the identity it is made by), and each WATCH through it takes a place of its own among the 8, where a WATCH of another session replaces the one that session holds.
 
 A tree of processes is bounded by its share of clones (`ROOT_CLONES` of the service) and holds at most one verified reserved place. A tree at its share gets the refusal of the service, as before the reserve; the places kept for the root stay free for the SESSION through the root with which a loader gives a started program (a set-ID program among them) its session, so a client that fills the table cannot stop the next start.
 

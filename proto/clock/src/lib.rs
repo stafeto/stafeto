@@ -13,9 +13,11 @@
 //! PAGE: empty body; reply status and one handle, the service's page of
 //! the CLOCK_REALTIME anchor with MAP_READ (`page` for its layout, number 2).
 //! ADJUST: see `adjust`; AGAIN, as for SET, when the page could not be published in time.
-//! CLONE: empty body; reply status and one handle, a new session (SEND,
-//! TRANSFER) with a label of the service's own, for a child of the
-//! client (spec 2, 3.7; 5c).
+//! CLONE: empty body; reply status and one handle, a session (SEND,
+//! TRANSFER) for a child of the client (spec 2, 3.7; 5c): a copy of the one
+//! session that all clones share, which takes no place of the service
+//! (#1835). Through it the service keeps no identity, so SET and ADJUST bring
+//! theirs, and each WATCH takes a place of its own.
 //! VERIFY_SESSION: empty body and one offered session. A normal session
 //! of this service with SEND and TRANSFER returns unchanged; any other
 //! channel is replaced with an ordinary empty clone.
