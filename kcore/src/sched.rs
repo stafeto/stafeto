@@ -321,7 +321,7 @@ pub struct Node<T> {
     /// while the stint waits for the thread's return to EL0; otherwise the ticks left of a round-robin quantum
     /// while it is ready. With `ENDS` set it holds the counter value at
     /// which the quantum ends, its lowest bits holding a level (`called`):
-    /// of a waiting thread (0 for none; a FIFO thread's is never used) and
+    /// of a waiting thread (an end of 0 for none; a FIFO thread's is never used) and
     /// of a ready one that its reply woke (`wake_replied`). One word for both keeps the node, and so the thread, in the size the pool of threads needs: a page holds three. A
     /// reader on another CPU takes the stint from the tag in the word
     /// itself, never from the state.
@@ -417,12 +417,20 @@ impl<T> Node<T> {
     /// lifts the server when the budget comes back, and no word of that
     /// reaches a service that hands the request on to a thread of its own.
     /// A thread that called with its budget gone called at `low`.
+    ///
+    /// The level of the call counts up to what the thread has by itself now,
+    /// its base or its boost: the base may have changed since, and the level
+    /// may have been that of a sender that queued for the thread (`client`)
+    /// and has left.
     #[inline(always)]
     pub fn asks_at(&self) -> u8 {
         let level = self.link.level;
         if !cfg!(feature = "break-lent-low") && self.is_demoted() {
-            // The word of a waiting thread is 0 or `called`.
-            level.max((self.stamp & CALLED_LEVEL) as u8)
+            // The word of a waiting thread is `called`.
+            let called = (self.stamp & CALLED_LEVEL) as u8;
+            #[cfg(not(feature = "break-lent-over-claim"))]
+            let called = called.min(self.base.max(self.boost));
+            level.max(called)
         } else {
             level
         }
@@ -1587,14 +1595,19 @@ impl<T: Schedulable> Scheduler<T> {
     }
 
     /// The quantum that the waiting thread `t` still has is gone: its next
-    /// reply puts it at the tail.
+    /// reply puts it at the tail. The word keeps the level of the call for
+    /// `asks_at`, with an end of 0, which is never ahead (`wake_replied`).
     ///
     /// # Safety
     /// `t` is alive and waits.
     unsafe fn drop_slice(t: NonNull<T>) {
         if !cfg!(feature = "break-reply-stale-level") {
             // SAFETY: the caller's promise.
-            unsafe { node(t) }.set_stamp(0);
+            let n = unsafe { node(t) };
+            #[cfg(not(feature = "break-lent-forgets"))]
+            n.set_stamp(n.stamp & (ENDS | CALLED_LEVEL));
+            #[cfg(feature = "break-lent-forgets")]
+            n.set_stamp(0);
         }
     }
 
@@ -1671,11 +1684,12 @@ impl<T: Schedulable> Scheduler<T> {
             Self::with_server(t, Op::Unblock, now);
             Self::apply_level(t);
             let n = node(t);
-            // The word of a waiting thread is 0 or `called`: one comparison
-            // says both that it has an end of a quantum and that the end is
-            // ahead: the end is a multiple of 64, so it is above `now` when the
-            // word is above `now` with its low bits set. The level in it is the
-            // one the thread began to wait at.
+            // The word of a waiting thread is `called`, with an end of 0 once
+            // its quantum is dropped (`drop_slice`): one comparison says both
+            // that it has an end of a quantum and that the end is ahead: the
+            // end is a multiple of 64, so it is above `now` when the word is
+            // above `now` with its low bits set. The level in it is the one
+            // the thread began to wait at.
             let ahead = if cfg!(feature = "break-reply-own-time") {
                 word & !(ENDS | CALLED_LEVEL) > 0
             } else {
@@ -2523,6 +2537,74 @@ mod tests {
     fn node(t: NonNull<Fake>) -> &'static Node<Fake> {
         // SAFETY: as above; the tests only read through it.
         unsafe { Fake::node(t).as_ref() }
+    }
+
+    /// A client of base 28 whose budget of 10 ends as it blocks in `send`.
+    fn demoted_in_send(w: &mut World, policy: Policy) -> NonNull<Fake> {
+        let t = w.started('t', 28, policy);
+        w.budget(t, 10, 1000, 1);
+        assert_eq!(w.pick(0), 't');
+        w.now = 20;
+        w.block();
+        assert!(node(t).is_demoted());
+        assert_eq!((node(t).priority(), node(t).asks_at()), (1, 28));
+        t
+    }
+
+    #[test]
+    fn a_new_base_during_the_wait_keeps_the_level_of_the_call() {
+        for policy in [FIFO, RR] {
+            for (base, asks) in [(35, 28), (28, 28), (10, 10)] {
+                let mut w = World::new();
+                let t = demoted_in_send(&mut w, policy);
+                w.set(t, base, policy, 20);
+                assert_eq!(node(t).asks_at(), asks, "the base became {base}");
+                // The call that takes the tail at an unchanged base.
+                // SAFETY: the world keeps its threads alive.
+                unsafe { w.s.set_priority(t, base, policy, true, 20) }.unwrap();
+                assert_eq!(node(t).asks_at(), asks, "the tail at {base}");
+                assert_eq!(node(t).slice_left(), 0, "the quantum stayed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_quantum_puts_the_replied_thread_at_the_tail_at_time_zero_too() {
+        let mut w = World::new();
+        let t = w.started('t', 28, RR);
+        assert_eq!(w.pick(0), 't');
+        w.block();
+        let _a = w.started('a', 28, RR);
+        // SAFETY: the world keeps its threads alive.
+        unsafe {
+            w.s.set_priority(t, 28, RR, true, 0).unwrap();
+            w.s.wake_replied(t, 0);
+        }
+        assert_eq!(w.level(28), "at");
+        assert_eq!(node(t).slice_left(), Q);
+    }
+
+    #[test]
+    fn a_level_of_a_sender_that_left_is_not_told() {
+        let mut w = World::new();
+        let t = w.started('t', 20, FIFO);
+        w.budget(t, 10, 1000, 1);
+        assert_eq!(w.pick(0), 't');
+        assert_eq!(w.tick(20), 't');
+        // The budget is gone; a sender of 40 queues for the thread, which
+        // works at 40 and calls.
+        // SAFETY: the world keeps its threads alive.
+        unsafe { w.s.expect(t, 40, 63) };
+        assert_eq!(node(t).priority(), 40);
+        w.block();
+        assert_eq!(node(t).asks_at(), 40);
+        // SAFETY: as above.
+        unsafe { w.s.review(t, 0, 63, 20) };
+        assert_eq!(node(t).priority(), 1);
+        assert_eq!(node(t).asks_at(), 20, "told a level nobody pays for");
+        // A boost is the thread's own while it holds the request.
+        w.boost(t, 30, 63);
+        assert_eq!(node(t).asks_at(), 30);
     }
 
     // SAFETY: the tests touch fake threads from one thread at a time.

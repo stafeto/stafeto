@@ -2131,7 +2131,8 @@ pub fn try_receive(channel: &Handle<Channel>) -> Result<Received, Error> {
 
 /// `receive` that also returns the level the kernel tells in bits 32-37 of
 /// x1 (spec 6.6, abi::LEVEL_SHIFT): for a request the lower of the client's
-/// level at the meeting and the ceiling of the caller's process, for a
+/// level at the meeting (for a client whose budget ended in its `send`, the
+/// level it sent at) and the ceiling of the caller's process, for a
 /// notification of a channel that lends the same for its slot, 0 for the
 /// notification of a wait channel.
 pub fn receive_lent(channel: &Handle<Channel>) -> Result<(Received, u8), Error> {
