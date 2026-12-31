@@ -151,6 +151,23 @@ def stage_licenses(stage: Path, version: str, licenses: Path) -> None:
     (out / "INDEX.txt").write_text("\n".join(index) + "\n")
 
 
+LICENSE_REFS = HERE / "license-refs"
+
+
+def extracted_licences(expressions: list[str]) -> list[dict]:
+    """The definition of every `LicenseRef-` the expressions name, which SPDX
+    2.3 asks of a document; each text is a file of tools/license-refs."""
+    found = sorted({ref for e in expressions for ref in re.findall(r"LicenseRef-[A-Za-z0-9.-]+", e)})
+    definitions = []
+    for ref in found:
+        text = LICENSE_REFS / f"{ref}.txt"
+        if not text.is_file():
+            raise SystemExit(f"dist: {ref} has no text: add tools/license-refs/{ref}.txt")
+        definitions.append({"licenseId": ref, "name": ref.removeprefix("LicenseRef-"),
+                            "extractedText": text.read_text()})
+    return definitions
+
+
 def sbom(version: str, commit: str, names: list[str], digests: dict[str, tuple[str, str]]) -> dict:
     """SPDX 2.3 of the release. `digests` maps a package to the file name and
     SHA-256 of its signed .stpkg, which is a second checksum of the package."""
@@ -179,12 +196,14 @@ def sbom(version: str, commit: str, names: list[str], digests: dict[str, tuple[s
             entry["checksums"].append({"algorithm": "SHA256", "checksumValue": digest})
             entry["comment"] = f"The first checksum is that of the source archive; the second is that of {file_name}."
         packages.append(entry)
+    extracted = extracted_licences([p["licenseDeclared"] for p in packages])
     return {
         "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
         "name": f"stafeto-{version}",
         "documentNamespace": f"https://github.com/stafeto/stafeto/releases/sbom/{version}",
         "creationInfo": {"created": "1970-01-01T00:00:00Z", "creators": ["Tool: stafeto-dist"]},
         "packages": packages,
+        **({"hasExtractedLicensingInfos": extracted} if extracted else {}),
         "relationships": [{"spdxElementId": "SPDXRef-stafeto", "relationshipType": "CONTAINS",
                            "relatedSpdxElement": p["SPDXID"]} for p in packages[1:]],
     }
