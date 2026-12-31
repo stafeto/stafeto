@@ -443,14 +443,11 @@ fn parent(window: Option<fn()>, sessions: Sessions) -> Result<i32, i32> {
         .map_err(|_| EIO)?;
     start.write(&mut w).map_err(|_| EIO)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    let mut reply = loop {
-        match rt::sys::send(client().session(), w.as_bytes()) {
-            Err(rt::abi::Error::Interrupted) => continue,
-            Err(_) => {
-                sessions.close();
-                return Err(EAGAIN);
-            }
-            Ok(reply) => break reply,
+    let mut reply = match crate::process::send_start(w.as_bytes()) {
+        Ok(reply) => reply,
+        Err(_) => {
+            sessions.close();
+            return Err(EAGAIN);
         }
     };
     let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));

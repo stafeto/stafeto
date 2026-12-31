@@ -1203,6 +1203,12 @@ const POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-user-loaders-each"];
     programs
 };
+/// `posix-procs user-wait-break`: a POSIX layer that asks no refused start again.
+const POSIX_USER_WAIT_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_USERS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-start-wait"];
+    programs
+};
 /// `posix-procs user-pool-break`: a process service that keeps no room of its pool for user 0.
 const POSIX_USER_POOL_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
@@ -3992,10 +3998,11 @@ commands:
   posix-procs users        the share of one user of the process service beside the
                            superuser, on a pool past its records (2 GiB)
   posix-procs user-records-break | user-loaders-break | user-loaders-each-break
-              | user-pool-break
+              | user-wait-break | user-pool-break
                            the probe on a process service with no share of records, no
                            free places of loaders, no share of them for each user or no
-                           reserve of the pool for user 0 (each must be caught)
+                           reserve of the pool for user 0, and on a POSIX layer that asks
+                           no refused start again (each must be caught)
   posix-procs places-break  the probe on a RAM file service with no share for a user and
                            no reserve: the chain of one user takes the whole table and
                            the superuser's set-ID start beside it fails (must be caught)
@@ -4963,6 +4970,9 @@ fn main() {
                 }
                 if args[1..] == ["user-loaders-each-break"] {
                     return posix_procs_user_loaders_each_break(machine);
+                }
+                if args[1..] == ["user-wait-break"] {
+                    return posix_procs_user_wait_break(machine);
                 }
                 if args[1..] == ["user-pool-break"] {
                     return posix_procs_user_pool_break(machine);
@@ -11566,7 +11576,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-wait-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11633,8 +11643,13 @@ fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> 
 
 /// `cargo xtask posix-procs users`: one user takes its share of the records of the process
 /// service, beside which the superuser forks and makes a set-ID start and another user forks
-/// (#719). The guest has 2 GiB.
+/// (#719). Then the bursts of one user's shell go through. The guest has 2 GiB and 4 CPUs: the
+/// bursts of two shells meet the share of the loaders on several CPUs alone.
 fn posix_procs_users(machine: &qemu::Machine) -> Result<(), String> {
+    qemu::on_cpus(4, || posix_procs_users_run(machine))
+}
+
+fn posix_procs_users_run(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
     let kernel = probe_kernel(&POSIX_USERS_PROGRAMS)?;
@@ -11703,6 +11718,19 @@ fn posix_procs_user_loaders_each_break(machine: &qemu::Machine) -> Result<(), St
         ],
     )?;
     println!("posix-procs user-loaders-each-break: break-user-loaders-each is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-wait-break`: with `break-start-wait` a refused exec is asked
+/// once, where it is asked 22 times over a second (#719).
+fn posix_procs_user_wait_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_WAIT_BREAK_PROGRAMS,
+        "boot-posix-procs-user-wait.img",
+        &["posix-procs: users: loaders of one user: the asks of a refused exec gave 1 "],
+    )?;
+    println!("posix-procs user-wait-break: break-start-wait is caught");
     Ok(())
 }
 
@@ -16837,6 +16865,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("posix-procs user-loaders-each-break", || {
             posix_procs_user_loaders_each_break(&qemu::VIRT)
+        }),
+        job("posix-procs user-wait-break", || {
+            posix_procs_user_wait_break(&qemu::VIRT)
         }),
         job("posix-procs user-pool-break", || {
             posix_procs_user_pool_break(&qemu::VIRT)
@@ -22358,6 +22389,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
+    "posix-abi/break-start-wait",
     "posix-abi/break-delivery-send-defers",
     "posix-abi/break-fork-lock-call",
     "posix-abi/break-proc-fchdir",

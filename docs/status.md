@@ -511,7 +511,15 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   loaders at most, and all of them together leave 4 places free (EAGAIN).
   Together they leave 2 quotas of the caller's record in the pool of memory
   (ENOMEM). The loaders and the pool are checked for `fork`, `posix_spawn` and
-  `exec`. `posix-procs` shows that each limit reached by users leaves user 0 a
+  `exec`. The POSIX layer asks again when the service answers a start or an
+  `exec` with EAGAIN, after pauses of 1 ms that double to 64 ms, for a second in
+  all, and the caller gets EAGAIN after that: a place of the loaders comes back
+  when its load ends, so the burst of a shell waits and goes through. The signals
+  of a thread that waits in `fork` or `exec` wait with it, and each ask counts as
+  a refusal. `posix-procs users` shows pipelines of 8 and of 16 commands, 16
+  commands started at once and two such shells of one user on 4 CPUs with no
+  command lost, and `user-wait-break` shows a refused `exec` asked once.
+  `posix-procs` shows that each limit reached by users leaves user 0 a
   `fork` and a set-ID start; user 1001 starts a program beside a full share of
   records and beside user 1000 at its share of places, and is refused beside
   three users who hold the 12 places or beside a full pool. `net-ssh` shows that

@@ -2617,6 +2617,7 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-user-records.img",
     "boot-posix-procs-user-loaders.img",
     "boot-posix-procs-user-loaders-each.img",
+    "boot-posix-procs-user-wait.img",
     "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
@@ -3534,6 +3535,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-user-records.img"
         | "boot-posix-procs-user-loaders.img"
         | "boot-posix-procs-user-loaders-each.img"
+        | "boot-posix-procs-user-wait.img"
         | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
@@ -5073,6 +5075,7 @@ mod tests {
                 "boot-posix-procs-users.img" => &crate::POSIX_USERS_PROGRAMS,
                 "boot-posix-procs-user-records.img" => &crate::POSIX_USER_RECORDS_BREAK_PROGRAMS,
                 "boot-posix-procs-user-loaders.img" => &crate::POSIX_USER_LOADERS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-wait.img" => &crate::POSIX_USER_WAIT_BREAK_PROGRAMS,
                 "boot-posix-procs-user-loaders-each.img" => {
                     &crate::POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS
                 }

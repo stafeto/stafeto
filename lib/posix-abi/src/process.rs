@@ -157,6 +157,43 @@ pub(crate) fn request(method: proto_process::Method, words: &[u32]) -> Result<Wr
     Ok(w)
 }
 
+/// A start that the service answered with AGAIN is sent again after a pause, which doubles from
+/// START_PAUSE_FIRST to START_PAUSE_MOST, until the pauses come to START_WAIT: a user holds 6
+/// places of the loaders at most (#719) and each comes back when its load ends, so the starts of
+/// an ordinary burst of a shell go through. A load takes some 8 ms alone on the QEMU guest and
+/// hundreds of milliseconds beside the loads of two bursts.
+const START_PAUSE_FIRST: i64 = 1_000_000;
+const START_PAUSE_MOST: i64 = 64_000_000;
+const START_WAIT: i64 = 1_000_000_000;
+
+/// Sends the request `w` of a start of a child or of an exec and gives the service's reply. An
+/// interrupted send was not accepted and is made again. A reply of AGAIN is asked again while the
+/// pauses are short of START_WAIT, and the last one is the caller's.
+pub(crate) fn send_start(w: &[u8]) -> Result<rt::sys::Reply, rt::abi::Error> {
+    // Deliberate breakage (`cargo xtask posix-procs user-wait-break`): no start is asked again.
+    let wait = if cfg!(feature = "break-start-wait") {
+        0
+    } else {
+        START_WAIT
+    };
+    let (mut pause, mut waited) = (START_PAUSE_FIRST, 0);
+    loop {
+        let reply = match rt::sys::send(client().session(), w) {
+            Err(rt::abi::Error::Interrupted) => continue,
+            other => other?,
+        };
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        let status = proto_wire::Reader::new(reply.bytes(&mut buffer)).u32();
+        if status != Ok(proto_process::AGAIN) || waited >= wait {
+            return Ok(reply);
+        }
+        // A pause that a signal ends early is a shorter one.
+        let _ = crate::threads::sleep::pause(pause);
+        waited += pause;
+        pause = (pause * 2).min(START_PAUSE_MOST);
+    }
+}
+
 /// Obtain the service's authoritative epoch for a directed job signal.
 pub(crate) fn signal_generation(signal: i32) -> Result<u64, i32> {
     let w = request(proto_process::Method::SignalGeneration, &[signal as u32])?;
@@ -2032,13 +2069,7 @@ fn spawn_shadowed<'s>(
     Method::SpawnStart.header().write(&mut w).map_err(|_| EIO)?;
     start.write(&mut w).map_err(|_| EIO)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    let mut reply = loop {
-        match rt::sys::send(client().session(), w.as_bytes()) {
-            Err(rt::abi::Error::Interrupted) => continue,
-            Err(_) => return Err(EAGAIN),
-            Ok(reply) => break reply,
-        }
-    };
+    let mut reply = send_start(w.as_bytes()).map_err(|_| EAGAIN)?;
     let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
     let status = Status::from_code(r.u32().map_err(|_| EIO)?);
     if status != Status::Ok {
@@ -2330,13 +2361,7 @@ fn exec_on_private_stack<'s>(
     Method::ExecStart.header().write(&mut w).map_err(|_| EIO)?;
     start.write(&mut w).map_err(|_| EIO)?;
     let mut buffer = [0; rt::abi::MESSAGE_MAX];
-    let mut reply = loop {
-        match rt::sys::send(client().session(), w.as_bytes()) {
-            Err(rt::abi::Error::Interrupted) => continue,
-            Err(_) => return Err(EAGAIN),
-            Ok(reply) => break reply,
-        }
-    };
+    let mut reply = send_start(w.as_bytes()).map_err(|_| EAGAIN)?;
     let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
     let status = Status::from_code(r.u32().map_err(|_| EIO)?);
     if status != Status::Ok {

@@ -4373,9 +4373,13 @@ static int users_hog_role(uid_t uid, int loads) {
     if (said.refusal != 0) {
         char *next[] = {"procs-child", "usersexeced", NULL};
         char *envp[] = {NULL};
+        unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+        stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
         execve("/bin/procs-child", next, envp);
-        said.exec = errno;
-        if (write(10, &said.exec, sizeof said.exec) != sizeof said.exec) return 4;
+        int refused[2] = {errno, 0};
+        stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
+        refused[1] = (int)(after[REFUSED_OF_USER_LOADERS] - before[REFUSED_OF_USER_LOADERS]);
+        if (write(10, refused, sizeof refused) != sizeof refused) return 4;
     }
     for (;;) pause();
 }
@@ -4397,7 +4401,7 @@ static int users_other_role(void) {
 /* The holders of one case, started one after the other until one makes nothing or none starts. */
 struct claims {
     pid_t holder[HOLDERS_MOST];
-    int holders, made, refusal, exec, start;
+    int holders, made, refusal, exec, asked, start;
 };
 
 /* The holders of each of the `count` roles in turn. */
@@ -4426,9 +4430,10 @@ static void users_claim(struct claims *all, const char *const *roles, int count)
             all->made += said.made;
             if (said.refusal > 0) {
                 all->refusal = said.refusal;
-                int e = -1;
-                if (read(up[0], &e, sizeof e) != sizeof e) e = -1;
-                all->exec = e;
+                int e[2] = {-1, -1};
+                if (read(up[0], e, sizeof e) != sizeof e) e[0] = -1;
+                all->exec = e[0];
+                all->asked = e[1];
             }
             close(up[0]);
             if (said.made == 0) break;
@@ -4519,6 +4524,8 @@ static void users_case(const struct share *share) {
     } else if (share->counter == REFUSED_OF_USER_LOADERS) {
         USERS_EXPECT("the loads they hold", all.made, share->made);
         USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);
+        /* The layer asks again after 1 to 32 ms and then every 64 ms, for a second in all. */
+        USERS_EXPECT("the asks of a refused exec", all.asked, 22);
     } else {
         USERS_EXPECT("the holders made programs", all.made > 0, 1);
         USERS_EXPECT("an exec of a holder", all.exec, ENOMEM);
@@ -4537,6 +4544,80 @@ static void users_case(const struct share *share) {
 #undef USERS_EXPECT
 }
 
+/* The bursts of an ordinary shell (#719): BusyBox's ash of user 1000 starts many programs at
+ * once, each of which takes a place of the loaders while it loads. A round that loses a command
+ * or a stage of a pipeline is counted. */
+#define BURST_CAT " | /bin/cat"
+#define BURST_CAT7 BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT BURST_CAT
+#define BURST_PIPELINE(cats, rounds) \
+    "i=0; bad=0; while [ $i -lt " #rounds " ]; do r=$(/bin/cat /bin/data" cats "); " \
+    "[ \"$r\" = data ] || bad=$((bad+1)); i=$((i+1)); done; echo bad=$bad"
+#define BURST_AT_ONCE(rounds) \
+    "i=0; bad=0; while [ $i -lt " #rounds " ]; do p=; j=0; while [ $j -lt 16 ]; do " \
+    "/bin/cat /dev/null & p=\"$p $!\"; j=$((j+1)); done; " \
+    "for c in $p; do wait $c || bad=$((bad+1)); done; i=$((i+1)); done; echo bad=$bad"
+
+static void burst(const char *what, const char *script) {
+    unsigned long long before[16] = {0}, after[16] = {0};
+    unsigned long counts = stafeto_probe_start_refusals(before, 16);
+    int out[2];
+    if (pipe(out) != 0) {
+        expect("burst: pipe", errno, 0);
+        return;
+    }
+    struct timespec began, ended;
+    clock_gettime(CLOCK_MONOTONIC, &began);
+    pid_t child = fork();
+    if (child == 0) {
+        char *argv[] = {"busybox", "ash", "-c", (char *)script, NULL};
+        if (setuid(1000) != 0 || dup2(out[1], 1) < 0 || dup2(out[1], 2) < 0) _exit(120);
+        close(out[0]);
+        close(out[1]);
+        execv("/bin/cat", argv);
+        _exit(121);
+    }
+    close(out[1]);
+    /* The last line holds the count; the earlier ones are the shell's complaints. */
+    char said[512];
+    size_t held = 0;
+    ssize_t n;
+    while ((n = read(out[0], said + held, sizeof said - 1 - held)) > 0) {
+        held += (size_t)n;
+        if (held > sizeof said / 2) {
+            fwrite(said, 1, held - 64, stdout);
+            memmove(said, said + held - 64, 64);
+            held = 64;
+        }
+    }
+    said[held] = 0;
+    close(out[0]);
+    int status = -1;
+    if (child > 0) waitpid(child, &status, 0);
+    clock_gettime(CLOCK_MONOTONIC, &ended);
+    stafeto_probe_start_refusals(after, 16);
+    long ms = (ended.tv_sec - began.tv_sec) * 1000 + (ended.tv_nsec - began.tv_nsec) / 1000000;
+    printf("%s", said);
+    printf("posix-procs: burst: %s: status %d, %ld ms, refused", what, status, ms);
+    for (unsigned long k = 0; k < counts; k++) printf(" %llu", after[k] - before[k]);
+    printf("\n");
+    char name[96];
+    snprintf(name, sizeof name, "burst: %s: every command came through", what);
+    const char *bad = said;
+    int clean = strstr(said, "bad=0\n") != NULL;
+    while ((bad = strstr(bad, "bad=")) != NULL) {
+        if (bad[4] != '0') clean = 0;
+        bad += 4;
+    }
+    expect(name, status == 0 && clean, 1);
+}
+
+static void bursts(void) {
+    burst("a pipeline of 8", BURST_PIPELINE(BURST_CAT7, 10));
+    burst("a pipeline of 16", BURST_PIPELINE(BURST_CAT7 BURST_CAT7 BURST_CAT, 5));
+    burst("16 at once", BURST_AT_ONCE(20));
+    burst("two shells, each 16 at once", "(" BURST_AT_ONCE(10) ") & (" BURST_AT_ONCE(10) ") & wait");
+}
+
 /* A superuser's child of init's client, as an SSH server is. `big`: the image whose pool holds
  * more programs than one user may have. */
 static int users_root_role(int big) {
@@ -4549,6 +4630,7 @@ static int users_root_role(int big) {
                                        REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN, 12};
     if (big) {
         users_case(&records);
+        bursts();
     } else {
         users_case(&memory);
         users_case(&one);
