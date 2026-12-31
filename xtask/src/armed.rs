@@ -177,7 +177,7 @@ mod tests {
     /// of the switch and, where the image is made, the check that it arms. A new command of
     /// this kind has its line here. Those without a cheap way to stop (the staging of the EC2
     /// disks, `dist`) are held by this reading of their sources alone.
-    const PUBLISHING: [Publishing; 5] = [
+    const PUBLISHING: [Publishing; 6] = [
         (
             "release.rs",
             include_str!("release.rs"),
@@ -213,6 +213,14 @@ mod tests {
             include_str!("aws_vpn.rs"),
             "pub(crate) fn run(",
             true,
+            false,
+        ),
+        // The disk of the VPN image, for `run` and for the stage of a release.
+        (
+            "aws_vpn.rs",
+            include_str!("aws_vpn.rs"),
+            "fn build_checked(",
+            false,
             true,
         ),
     ];
@@ -224,6 +232,12 @@ mod tests {
         let release = &source[source.find("pub fn release_boot_files(").expect("release")..];
         let release = &release[..release.find("\n}\n").expect("the end of the function")];
         assert!(release.contains("network_boot_files("), "{release}");
+        let vpn = include_str!("aws_vpn.rs");
+        for head in ["pub(crate) fn run(", "fn stage_release_disk("] {
+            let body = &vpn[vpn.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the function")];
+            assert!(body.contains("build_checked("), "{head}: {body}");
+        }
         for (file, source, head, refuses, requires) in PUBLISHING {
             let body = &source[source.find(head).expect(head)..];
             let body = &body[..body.find("\n}\n").expect("the end of the function")];

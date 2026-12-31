@@ -646,9 +646,19 @@ build gives 120 minutes at most for the job.
 
 ## The public AWS image (AMI)
 
-The [Mac release](release-local.md) stages the gated root and the empty data volume with
-`cargo xtask aws-layered-check --stage-disks`. The pack step includes
-`stafeto-<version>-aws-root.raw.xz` and `stafeto-<version>-aws-data.raw.xz` in `SHA256SUMS`.
+The [Mac release](release-local.md) stages the gated root, the empty data volume and the root of
+the [VPN image](vpn.md) with `cargo xtask aws-layered-check --stage-disks`. The pack step includes
+`stafeto-<version>-aws-root.raw.xz`, `stafeto-<version>-aws-data.raw.xz` and
+`stafeto-<version>-aws-vpn.raw.xz` in `SHA256SUMS`.
+
+From 0.12.0 `cargo xtask aws release <version>` registers two images: `stafeto-<version>` and
+`stafeto-vpn-<version>` (one root snapshot, NitroTPM, IMDSv2), with the same tags and the same
+protection from `clean` and `sweep`, and `--public` publishes both. `--image main` or
+`--image vpn` takes one of the two; after a failure of the VPN image that left the main one
+registered, run again with a fresh session and `--image vpn`. The id of the VPN image is in
+`target/aws/<S>/ami-vpn-release.txt`. Publish the VPN image after a private registration of the
+same release has passed its checks on EC2: a real client through the tunnel, a reboot with the
+same public key, a new instance with another one, and the count of write requests to its volume.
 The signer publishes the entire `dist` directory at `https://releases.stafeto.org/v<version>/`
 and keeps a local copy. Rebuild older cached signing inputs that lack these files.
 Account numbers, ids and addresses are never written in the notes, the repository or a
@@ -670,9 +680,9 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    encryption by default is on (the direct EBS API path wants it off), the serial console,
    the dry run of `run-instances` and the project resources that exist. Stop on any other answer.
 2. **Inspect.** `cargo xtask aws release 0.9.0 --session 9001 --dry-run` downloads the manifest
-   and both disks from `https://releases.stafeto.org/v0.9.0/`. For an offline preview append
+   and its disks from `https://releases.stafeto.org/v0.9.0/`. For an offline preview append
    `--from "$HOME/scratchpad/stafeto-release/v0.9.0/dist"`. The optional `--github` selects
-   the GitHub Actions release explicitly. Sources never mix. Both disks must pass SHA-256
+   the GitHub Actions release explicitly. Sources never mix. Every disk must pass SHA-256
    before unpacking. Preview prints each planned AWS call, including each nonzero block,
    assuming an empty sweep and encryption by default off. It makes no AWS calls.
    The manifest establishes consistency with the selected release; verify the publisher separately.
