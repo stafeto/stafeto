@@ -721,7 +721,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
     ("ping-flood", 45),
-    ("user-flood", 160),
+    ("user-flood", 159),
     ("user-flood timer", 150),
     ("user-flood breaks", 130),
     ("never-policy", 12),
