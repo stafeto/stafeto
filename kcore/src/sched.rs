@@ -287,6 +287,10 @@ impl<T: Linked> Default for ParkedList<T> {
     }
 }
 
+/// The highest level of the cleanup a thread with a budget causes (spec
+/// 7.7): the reservations hold at the levels above it.
+pub const BUDGET_CLEANUP_LEVEL: u8 = 32;
+
 /// What the scheduler keeps in each thread.
 pub struct Node<T> {
     policy: Policy,
@@ -352,6 +356,26 @@ impl<T> Node<T> {
     /// The effective priority, which picks the thread's level.
     pub fn priority(&self) -> u8 {
         self.link.level
+    }
+
+    /// The level of the cleanup this thread causes (spec 7.7). A thread
+    /// with a budget causes it at the higher of its base and its effective
+    /// priority, at most `BUDGET_CLEANUP_LEVEL`: the portions are charged
+    /// to nobody, so they stay where the budget bounds nothing. The base
+    /// keeps the cleanup of a thread whose budget is gone above its `low`.
+    /// A thread with no budget causes it at its effective priority.
+    pub fn cleanup_level(&self) -> u8 {
+        match self.server {
+            #[cfg(not(feature = "break-cleanup-budget-level"))]
+            Some(_) => {
+                #[cfg(not(feature = "break-cleanup-no-floor"))]
+                let level = self.base.max(self.priority());
+                #[cfg(feature = "break-cleanup-no-floor")]
+                let level = self.priority();
+                level.min(BUDGET_CLEANUP_LEVEL)
+            }
+            _ => self.priority(),
+        }
     }
 
     /// The base priority, which thread_set_priority sets.

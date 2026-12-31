@@ -315,10 +315,15 @@ impl Thread {
         self.numbers.flags.load(Relaxed) & HELD != 0
     }
 
-    /// The effective priority: the level of the cleanup the thread's calls
-    /// and faults cause (spec 7.7).
+    /// The effective priority.
     pub fn priority(&self) -> u8 {
         self.sched.priority()
+    }
+
+    /// The level of the cleanup the thread's calls and faults cause (spec
+    /// 7.7, `Node::cleanup_level`).
+    pub fn cleanup_level(&self) -> u8 {
+        self.sched.cleanup_level()
     }
 
     /// The level the thread was given, without a boost.
@@ -1252,7 +1257,7 @@ pub fn start_at(t: NonNull<Thread>, now: u64) -> Result<(), Error> {
 pub unsafe fn exit(t: NonNull<Thread>) {
     // SAFETY: the running thread is alive and holds its process until its
     // portion of cleanup, which comes after this call.
-    let (p, cause) = unsafe { (t.as_ref().process, t.as_ref().priority()) };
+    let (p, cause) = unsafe { (t.as_ref().process, t.as_ref().cleanup_level()) };
     // SAFETY: the thread never runs at EL0 again, and the caller hands it
     // over; its reference keeps the process.
     unsafe {

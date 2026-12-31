@@ -100,7 +100,6 @@ unsafe extern "C" {
     static el0_kill: u8;
     static el0_exit_process: u8;
     static el0_info_then_exit: u8;
-    #[cfg(feature = "icount")]
     static el0_close_then_exit: u8;
     static el0_thread_exit: u8;
     static el0_receive: u8;
@@ -121,6 +120,9 @@ unsafe extern "C" {
     static el0_kill_close_notify: u8;
     static el0_raise_then_kill: u8;
     static el0_close: u8;
+    static el0_receive_close_reply: u8;
+    static el0_spin_then_close: u8;
+    static el0_kill_twice: u8;
     static el0_send_close: u8;
     static el0_notice_then_take: u8;
     static el0_serve_snap: u8;
@@ -639,6 +641,61 @@ const EL0_TESTS: &[El0Test] = &[
         name: "cleanup_runs_at_the_priority_of_its_cause",
         start: start_cleanup,
         done: done_cleanup_level,
+    },
+    El0Test {
+        name: "cleanup_of_a_budgeted_thread_waits_for_the_threads_above_32",
+        start: start_budgeted_close,
+        done: done_budgeted_close,
+    },
+    El0Test {
+        name: "a_right_a_full_table_drops_is_released_at_the_cleanup_level",
+        start: start_budgeted_full_table,
+        done: done_budgeted_full_table,
+    },
+    El0Test {
+        name: "the_rights_of_a_reply_to_a_dead_client_go_at_the_cleanup_level",
+        start: start_budgeted_dead_client,
+        done: done_budgeted_dead_client,
+    },
+    El0Test {
+        name: "a_waiting_client_runs_before_the_cleanup_of_its_budgeted_server",
+        start: start_budgeted_server,
+        done: done_budgeted_server,
+    },
+    El0Test {
+        name: "cleanup_of_a_thread_whose_budget_is_gone_stays_above_its_low",
+        start: start_demoted_close,
+        done: done_demoted_close,
+    },
+    El0Test {
+        name: "a_close_by_a_budgeted_thread_wakes_the_waiter_at_its_level",
+        start: start_budgeted_close_channel,
+        done: done_budgeted_close_channel,
+    },
+    El0Test {
+        name: "a_budgeted_close_of_a_process_takes_it_apart_below_40",
+        start: start_budgeted_close_process,
+        done: done_budgeted_close_process,
+    },
+    El0Test {
+        name: "cleanup_keeps_its_level_when_the_budgeted_closer_ends",
+        start: start_budgeted_close_exit,
+        done: done_budgeted_close_exit,
+    },
+    El0Test {
+        name: "the_exit_of_a_budgeted_thread_takes_its_process_apart_at_32",
+        start: start_budgeted_exit,
+        done: done_budgeted_exit,
+    },
+    El0Test {
+        name: "the_fault_of_a_budgeted_thread_takes_its_process_apart_at_32",
+        start: start_budgeted_fault,
+        done: done_budgeted_exit,
+    },
+    El0Test {
+        name: "a_budgeted_thread_names_levels_up_to_its_priority",
+        start: start_budgeted_kill,
+        done: done_budgeted_kill,
     },
     El0Test {
         name: "memory_object_goes_in_portions",
@@ -3033,6 +3090,393 @@ fn done_cleanup_yields(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
             cleanup_done()
         }
     }
+}
+
+// Cleanup of a thread with a budget (spec 7.7). The thread that causes it
+// runs at CLOSER, the witness at WITNESS between CLOSER and the 32 the
+// cleanup goes at, and the judge at AFTER below it.
+
+const CLOSER: u8 = 48;
+const WITNESS: u8 = 40;
+const AFTER: u8 = 31;
+/// Pages of the object these tests let go: several portions.
+const OBJECT_PAGES: usize = 96;
+
+/// The thread `t` gets a budget of a tenth of the CPU, which the test does
+/// not spend: it keeps enough replenishments for the waits of a server.
+fn give_budget(f: &Fixture, t: NonNull<Thread>) -> Result<(), &'static str> {
+    let p = f.processes[0].expect("the test's process");
+    let c = timer::frequency() / 10;
+    bind_budget(p, t, c, 10 * c, 4, here(), None)
+}
+
+/// A thread of the test's process at CLOSER with a budget, in slot `slot`.
+fn budgeted(
+    f: &mut Fixture,
+    slot: usize,
+    entry: *const u8,
+) -> Result<NonNull<Thread>, &'static str> {
+    let t = sched_thread(f, slot, entry, CLOSER, FIFO)?;
+    give_budget(f, t)?;
+    Ok(t)
+}
+
+/// Takes the counts of memory, then puts in the table of `p` the only handle
+/// to a memory object of OBJECT_PAGES pages, which `p` pays for.
+fn last_object(f: &mut Fixture, p: NonNull<Process>) -> Result<u64, &'static str> {
+    f.memory = phys::free_frames() + pages::taken() as u64;
+    f.objects = memory::in_use();
+    let m = memory::create(p, OBJECT_PAGES).map_err(|_| "no memory object")?;
+    while !memory::fill(m) {}
+    let h = give(p, Object::Memory(m), MEMORY_RIGHTS);
+    // SAFETY: the reference `create` handed out goes; the handle, if it
+    // went in, holds the object.
+    unsafe { memory::release(m, CAUSE) };
+    h
+}
+
+/// The cleanup the closer queued has not run.
+fn cleanup_waits() -> Result<(), &'static str> {
+    check(
+        cleanup::len() > 0,
+        "the cleanup ran before the thread above its level",
+    )
+}
+
+/// The object is gone and its frames are back.
+fn object_gone(f: &Fixture) -> Result<(), &'static str> {
+    check(
+        cleanup::len() == 0
+            && memory::in_use() == f.objects
+            && phys::free_frames() + pages::taken() as u64 == f.memory,
+        "the object's frames or its place did not come back",
+    )
+}
+
+/// The witness and the judge of a test that closes an object.
+fn witness_and_after(f: &mut Fixture, witness: usize, after: usize) -> Result<(), &'static str> {
+    sched_thread(f, witness, &raw const el0_done_at_once, WITNESS, FIFO)?;
+    sched_thread(f, after, &raw const el0_done_at_once, AFTER, FIFO)?;
+    Ok(())
+}
+
+fn start_budgeted_close(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let closer = budgeted(f, 0, &raw const el0_close)?;
+    witness_and_after(f, 1, 2)?;
+    let p = f.processes[0].expect("the test's process");
+    let h = last_object(f, p)?;
+    set_args(closer, &[h]);
+    Ok(())
+}
+
+fn done_budgeted_close(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => {
+            check(t.regs.x[0] == 0, "handle_close failed")?;
+            cleanup_waits()
+        }
+        1 => cleanup_waits(),
+        _ => object_gone(f),
+    }
+}
+
+/// The client at 50, of another process, sends the only handle to an object
+/// to a server whose table is full.
+fn start_budgeted_full_table(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let server = budgeted(f, 0, &raw const el0_receive)?;
+    let client = spawn(f, 1, &raw const el0_send, 0)?;
+    sched::set_priority(client, 50, FIFO, false).map_err(|_| "no priority")?;
+    let [p, q] = [0, 1].map(|i| f.processes[i].expect("a process of the test"));
+    let [requests, send] = shared_channel(p, Rights::RECEIVE, q, Rights::SEND)?;
+    while give(p, Object::Resource, Rights::DEBUG).is_ok() {}
+    let h = last_object(f, q)?;
+    buffer_with(client, q, &[h])?;
+    set_args(server, &[requests, NO_WAIT]);
+    set_args(
+        client,
+        &[send, REQUEST_LEN | 1 << HANDLES_SHIFT, REQUEST_WORD],
+    );
+    Ok(())
+}
+
+fn done_budgeted_full_table(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => {
+            check(
+                t.regs.x[0] == Error::WouldBlock.code(),
+                "the receive did not start over and find an empty queue",
+            )?;
+            cleanup_waits()
+        }
+        _ => check(t.regs.x[0] != 0, "the request was not refused"),
+    }
+}
+
+/// `dead_client` with the server at CLOSER with a budget: the handle of its
+/// reply is the only one to an object.
+fn start_budgeted_dead_client(f: &mut Fixture) -> Result<(), &'static str> {
+    dead_client(f, 1 << HANDLES_SHIFT)?;
+    let server = f.threads[0].expect("the service");
+    let killer = f.threads[2].expect("the killer");
+    sched::set_priority(server, CLOSER, FIFO, false).map_err(|_| "no priority")?;
+    sched::set_priority(killer, CLOSER + 2, FIFO, false).map_err(|_| "no priority")?;
+    give_budget(f, server)?;
+    let p = f.processes[0].expect("the service's process");
+    let h = last_object(f, p)?;
+    buffer_with(server, p, &[h])?;
+    Ok(())
+}
+
+fn done_budgeted_dead_client(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => {
+            check(
+                t.regs.x[20] == Error::PeerClosed.code(),
+                "the reply to the client that ended was not PEER_CLOSED",
+            )?;
+            cleanup_waits()
+        }
+        1 => Err("the client that ended came back from send"),
+        _ => check(t.regs.x[0] == 0 && t.regs.x[23] == 0, "the kill failed"),
+    }
+}
+
+/// A client at 60 waits for a server with a budget, which closes the only
+/// handle to an object before it replies.
+fn start_budgeted_server(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let server = budgeted(f, 0, &raw const el0_receive_close_reply)?;
+    let client = sched_thread(f, 1, &raw const el0_send, 60, FIFO)?;
+    sched_thread(f, 2, &raw const el0_done_at_once, AFTER, FIFO)?;
+    let p = f.processes[0].expect("the test's process");
+    let requests = own_channel(p, Rights::SEND | Rights::RECEIVE)?;
+    let h = last_object(f, p)?;
+    set_args(server, &[requests, h]);
+    set_args(client, &[requests, REQUEST_LEN, REQUEST_WORD]);
+    Ok(())
+}
+
+fn done_budgeted_server(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => check(t.regs.x[0] == 0 && t.regs.x[19] == 0, "the server failed"),
+        1 => {
+            check(t.regs.x[0] == 0, "send failed")?;
+            cleanup_waits()
+        }
+        _ => object_gone(f),
+    }
+}
+
+/// A thread at CLOSER with a budget of 1 ms spins past it, falls to 1 and
+/// closes the only handle to an object; the alarm wakes a thread at 2 while
+/// portions are left.
+fn start_demoted_close(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let p = f.processes[0].expect("the test's process");
+    let alarm = alarm(f, p, None)?;
+    let waiter = sched_thread(f, 0, &raw const el0_receive, 2, FIFO)?;
+    set_args(waiter, &[alarm, 0]);
+    let closer = sched_thread(f, 1, &raw const el0_spin_then_close, CLOSER, FIFO)?;
+    let ms = timer::frequency() / 1000;
+    let b = crate::budget::create(p, here(), ms, 1000 * ms, 1, 1, None).map_err(|_| "no budget")?;
+    let bound = crate::budget::bind(closer, b);
+    // SAFETY: the reference `create` handed out goes; the binding, if it
+    // went through, holds the budget.
+    unsafe { crate::budget::release(b, CAUSE) };
+    bound.map_err(|_| "a budget did not bind")?;
+    let h = last_object(f, p)?;
+    set_args(closer, &[h, 5 * ms]);
+    f.interrupt_after = Some(INTERRUPT_AFTER);
+    Ok(())
+}
+
+fn done_demoted_close(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => object_gone(f),
+        _ => {
+            check(t.regs.x[0] == 0, "handle_close failed")?;
+            check(t.sched.priority() == 1, "the closer kept its budget")
+        }
+    }
+}
+
+/// A client at 50 waits in send with a handle to an object in a channel
+/// whose last RECEIVE right a thread with a budget closes.
+fn start_budgeted_close_channel(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let closer = budgeted(f, 0, &raw const el0_close)?;
+    let client = sched_thread(f, 1, &raw const el0_send, 50, FIFO)?;
+    witness_and_after(f, 2, 3)?;
+    let p = f.processes[0].expect("the test's process");
+    let c = channel::create(p, PRIORITY).map_err(|_| "no channel")?;
+    let receive = give(p, Object::Channel(c), Rights::RECEIVE);
+    let send = give(p, Object::Channel(c), Rights::SEND);
+    // SAFETY: the reference `create` handed out goes; the handles that went
+    // in hold the channel.
+    unsafe { channel::release(c, Rights::NONE, CAUSE) };
+    let h = last_object(f, p)?;
+    buffer_with(client, p, &[h])?;
+    f.memory = phys::free_frames() + pages::taken() as u64 + OBJECT_PAGES as u64;
+    f.objects = memory::in_use() - 1;
+    set_args(closer, &[receive?]);
+    set_args(
+        client,
+        &[send?, REQUEST_LEN | 1 << HANDLES_SHIFT, REQUEST_WORD],
+    );
+    Ok(())
+}
+
+fn done_budgeted_close_channel(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => check(t.regs.x[0] == 0, "handle_close failed"),
+        1 => check(
+            t.regs.x[0] == Error::PeerClosed.code(),
+            "the close did not end the send",
+        ),
+        2 => {
+            check(
+                f.passed[1],
+                "the waiter at 50 did not wake before the thread at 40",
+            )?;
+            cleanup_waits()
+        }
+        _ => check(
+            cleanup::len() == 0 && memory::in_use() == f.objects,
+            "the object of the request did not go",
+        ),
+    }
+}
+
+/// A child with no thread, with a child of its own and a memory object, whose
+/// only handle a thread with a budget closes.
+fn start_budgeted_close_process(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let closer = budgeted(f, 0, &raw const el0_close)?;
+    witness_and_after(f, 1, 2)?;
+    let p = f.processes[0].expect("the test's process");
+    let quota = QUOTA + (OBJECT_PAGES * PAGE) as u64;
+    let child = process::create_root(quota, HANDLE_LIMIT, AFTER).map_err(|_| "no child")?;
+    let made = process::create_child(child, CHILD_QUOTA, HANDLE_LIMIT, AFTER)
+        .map_err(|_| "no child of the child")
+        .and_then(|inner| {
+            let h = give(child, Object::Process(inner), Rights::NONE);
+            // SAFETY: the reference `create_child` handed out goes; the
+            // handle, if it went in, holds the process.
+            unsafe { process::release(inner, CAUSE) };
+            h
+        })
+        .and_then(|_| last_object(f, child))
+        .and_then(|_| give(p, Object::Process(child), Rights::MANAGE));
+    // SAFETY: the reference `create_root` handed out goes; the handle, if it
+    // went in, holds the child.
+    unsafe { process::release(child, CAUSE) };
+    set_args(closer, &[made?]);
+    Ok(())
+}
+
+fn done_budgeted_close_process(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => check(t.regs.x[0] == 0, "handle_close failed"),
+        1 => {
+            cleanup_waits()?;
+            check(
+                memory::in_use() > f.objects,
+                "the child's memory went before the thread at 40",
+            )
+        }
+        _ => check(cleanup::len() == 0, "the child did not go"),
+    }
+}
+
+fn start_budgeted_close_exit(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let closer = budgeted(f, 0, &raw const el0_close_then_exit)?;
+    witness_and_after(f, 1, 2)?;
+    let p = f.processes[0].expect("the test's process");
+    let h = last_object(f, p)?;
+    set_args(closer, &[h]);
+    f.ends[0] = true;
+    Ok(())
+}
+
+fn done_budgeted_close_exit(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        0 => Err("the closer did not end"),
+        1 => {
+            check(
+                f.threads[0].is_some() && slot_thread(f, 0).sched.state() == State::Dead,
+                "the closer did not end before the thread at 40",
+            )?;
+            cleanup_waits()
+        }
+        _ => object_gone(f),
+    }
+}
+
+/// The child of `child_ends_itself` with its last started thread at CLOSER
+/// with a budget, and the witness.
+fn budgeted_child_ends(f: &mut Fixture, entry: usize) -> Result<(), &'static str> {
+    sched_process(f)?;
+    sched_thread(f, 2, &raw const el0_done_at_once, WITNESS, FIFO)?;
+    let child = new_process(f, 1)?;
+    give_threads(child)?;
+    let t = thread::create(child, entry, DATA_VA + PAGE, 0, CLOSER, FIFO)
+        .map_err(|_| "no thread in the child")?;
+    f.threads[1] = Some(t);
+    f.ends[1] = true;
+    give_budget(f, t)
+}
+
+fn start_budgeted_exit(f: &mut Fixture) -> Result<(), &'static str> {
+    budgeted_child_ends(f, user_address(&raw const el0_info_then_exit))
+}
+
+fn start_budgeted_fault(f: &mut Fixture) -> Result<(), &'static str> {
+    FIXTURE_FAULTS.store(true, Relaxed);
+    budgeted_child_ends(f, CHILD_ENTRY as usize)
+}
+
+fn done_budgeted_exit(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    match f.slot(t) {
+        1 => Err("the child's thread did not end the child"),
+        _ => {
+            check(
+                matches!(
+                    state(f, 1),
+                    ProcessState::Fault { .. } | ProcessState::Exited { code: 0 }
+                ),
+                "the child did not end through its own thread",
+            )?;
+            cleanup_waits()
+        }
+    }
+}
+
+/// process_kill takes a level up to the caller's effective priority from a
+/// thread with a budget, above the level of its cleanup.
+fn start_budgeted_kill(f: &mut Fixture) -> Result<(), &'static str> {
+    sched_process(f)?;
+    let killer = budgeted(f, 0, &raw const el0_kill_twice)?;
+    let child = child_with_threads()?;
+    let h = give_kept(f, Object::Process(child));
+    // SAFETY: the test's reference goes; the handle, if it went in, holds
+    // the child.
+    unsafe { process::release(child, CAUSE) };
+    set_args(killer, &[h?, u64::from(CLOSER) + 1, u64::from(WITNESS)]);
+    Ok(())
+}
+
+fn done_budgeted_kill(_: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    check(
+        t.regs.x[19] == Error::AccessDenied.code(),
+        "a level above the caller's priority was taken",
+    )?;
+    check(
+        t.regs.x[0] == 0,
+        "a level under the caller's priority was refused",
+    )
 }
 
 /// The cleanup runs at the killer's level: the thread above it runs while

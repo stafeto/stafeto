@@ -2831,6 +2831,21 @@ enum Variant {
     /// A debtor that passes its debt on with no payer (`break-owe-no-payer`):
     /// the kernel test of the debt of such a holder must catch it.
     OweNoPayerTest,
+    /// A thread with a budget that causes cleanup at its effective priority
+    /// (`break-cleanup-budget-level`): a kernel test must catch it.
+    CleanupBudgetLevelTest,
+    /// Handles of a message released at the effective priority of the thread
+    /// that drops them (`break-cleanup-transit-level`): a kernel test must catch it.
+    CleanupTransitLevelTest,
+    /// A level of cleanup that forgets the base of the thread
+    /// (`break-cleanup-no-floor`): a kernel test must catch it.
+    CleanupNoFloorTest,
+    /// A close of a channel queued at its cause, whoever waits in it
+    /// (`break-close-no-top`): a kernel test must catch it.
+    CloseNoTopTest,
+    /// A process_kill that compares its level with the level of the caller's
+    /// cleanup (`break-ceiling-cleanup-level`): a kernel test must catch it.
+    CeilingCleanupLevelTest,
     /// A reply between the halves that takes the level of a thread waiting in
     /// receive (`break-relift-receiver`): the kernel test of a service of two
     /// threads must catch it.
@@ -3018,7 +3033,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 255] = [
+    const ALL: [Variant; 260] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3213,6 +3228,11 @@ impl Variant {
         Variant::RequeueNoHolderLiftTest,
         Variant::QueueExpectDemotedOnlyTest,
         Variant::OweNoPayerTest,
+        Variant::CleanupBudgetLevelTest,
+        Variant::CleanupTransitLevelTest,
+        Variant::CleanupNoFloorTest,
+        Variant::CloseNoTopTest,
+        Variant::CeilingCleanupLevelTest,
         Variant::ReliftReceiverTest,
         Variant::UnboostKeepsClientTest,
         Variant::ReplenishKeepsLevelTest,
@@ -3448,6 +3468,11 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
             Variant::QueueExpectDemotedOnlyTest => Some("ktest,break-queue-expect-demoted-only"),
             Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
+            Variant::CleanupBudgetLevelTest => Some("ktest,el0-half,break-cleanup-budget-level"),
+            Variant::CleanupTransitLevelTest => Some("ktest,el0-half,break-cleanup-transit-level"),
+            Variant::CleanupNoFloorTest => Some("ktest,el0-half,break-cleanup-no-floor"),
+            Variant::CloseNoTopTest => Some("ktest,el0-half,break-close-no-top"),
+            Variant::CeilingCleanupLevelTest => Some("ktest,el0-half,break-ceiling-cleanup-level"),
             Variant::ReliftReceiverTest => Some("ktest,break-relift-receiver"),
             Variant::UnboostKeepsClientTest => Some("ktest,break-unboost-keeps-client"),
             Variant::ReplenishKeepsLevelTest => Some("ktest,break-replenish-keeps-level"),
@@ -3701,6 +3726,11 @@ impl Variant {
             Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
             Variant::QueueExpectDemotedOnlyTest => "stafeto-ktest-queue-expect-demoted-only",
             Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
+            Variant::CleanupBudgetLevelTest => "stafeto-ktest-cleanup-budget-level",
+            Variant::CleanupTransitLevelTest => "stafeto-ktest-cleanup-transit-level",
+            Variant::CleanupNoFloorTest => "stafeto-ktest-cleanup-no-floor",
+            Variant::CloseNoTopTest => "stafeto-ktest-close-no-top",
+            Variant::CeilingCleanupLevelTest => "stafeto-ktest-ceiling-cleanup-level",
             Variant::ReliftReceiverTest => "stafeto-ktest-relift-receiver",
             Variant::UnboostKeepsClientTest => "stafeto-ktest-unboost-keeps-client",
             Variant::ReplenishKeepsLevelTest => "stafeto-ktest-replenish-keeps-level",

@@ -3272,7 +3272,7 @@ mod tests {
             "the page count is the portion the caller passes (PORTION in kernel/src/process/maps.rs)",
         ),
         (
-            "kernel::syscall::mem::commit_portions a0c3ea63578f7c083d118bb1eff09ddb",
+            "kernel::syscall::mem::commit_portions 2853b364edde1c0398daf94986cca424",
             "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
         ),
         (
