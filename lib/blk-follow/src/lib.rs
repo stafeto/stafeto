@@ -101,6 +101,9 @@ pub trait Link {
     fn connect(&mut self) -> Result<Identity, Connect>;
     /// A short sleep before the next try.
     fn pause(&mut self);
+    /// The instance `connect` reached shows the disk that is known: what the caller does with it
+    /// before the request goes again. Nothing is done with an instance that is refused.
+    fn accepted(&mut self) {}
 }
 
 /// `send` on `link` until it is answered. `known` is the disk the volume was opened on; without
@@ -134,7 +137,10 @@ pub fn request<L: Link>(
                 return Err(End::Lost(Lost::Time));
             }
             match link.connect() {
-                Ok(new) if known.accepts(&new) => break,
+                Ok(new) if known.accepts(&new) => {
+                    link.accepted();
+                    break;
+                }
                 Ok(_) => return Err(End::Lost(Lost::OtherDisk)),
                 Err(Connect::Refused) => return Err(End::Lost(Lost::Refused)),
                 Err(Connect::Gone) if began >= until => return Err(End::Lost(Lost::Time)),

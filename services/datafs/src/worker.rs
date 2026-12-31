@@ -468,8 +468,11 @@ impl Link for Disk {
         self.hand_buffer().map_err(ended)?;
         let found = self.describe()?;
         PROGRESS.disk_call(self.now_ns());
-        rt::println!("datafs: connected to the disk service again");
         Ok(found)
+    }
+
+    fn accepted(&mut self) {
+        rt::println!("datafs: connected to the disk service again");
     }
 
     fn pause(&mut self) {

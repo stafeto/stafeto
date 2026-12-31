@@ -3120,16 +3120,19 @@ fn reconnect(broken: Option<&'static str>) -> Result<(), String> {
     let image = image_with(name, programs, world.files.clone(), None)?;
     let file = Disk::new("reconnect");
     write_disk(&file, None)?;
-    let first = run(&image, &file.0, false);
     if let Some(feature) = broken {
-        let why = match first {
-            Err(why) => why,
-            Ok(_) => return Err(format!("store-probe reconnect: {feature} was not caught")),
-        };
+        // The catch is the line of the lost disk alone: a machine that does not start is none.
+        let seen = all_lines(&qemu::VIRT, &image, &file.0, false).and_then(|lines| {
+            match lines.iter().find(|l| l.starts_with(LOST)) {
+                Some(lost) => Err(lost.clone()),
+                None => Ok(()),
+            }
+        });
+        let why = crate::caught::probe(seen, feature, LOST)?;
         println!("store-probe reconnect: {feature} is caught: {why}");
         return Ok(());
     }
-    let first = first?;
+    let first = run(&image, &file.0, false)?;
     expect(&first, &full_lines(&world, true))?;
     let count = |what: &str| first.iter().filter(|l| l.contains(what)).count();
     let (crashed, again) = (count(CRASHED), count(AGAIN));

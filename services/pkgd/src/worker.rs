@@ -554,13 +554,16 @@ impl Link for Disk {
         drop(core::mem::ManuallyDrop::into_inner(old));
         self.hand_buffer().map_err(ended)?;
         let found = self.describe()?;
-        // With no write of this service unflushed, a FLUSH the new instance answers IO owes
-        // nothing to this service (stafeto#1712), and the answer is dropped here.
+        Ok(found)
+    }
+
+    /// With no write of this service unflushed, a FLUSH the new instance answers IO owes
+    /// nothing to this service (stafeto#1712), and the answer is dropped here.
+    fn accepted(&mut self) {
         if !self.unflushed && self.flush {
             let _ = self.flush_once();
         }
         rt::println!("pkgd: connected to the disk service again");
-        Ok(found)
     }
 
     /// A short sleep before the next try.
