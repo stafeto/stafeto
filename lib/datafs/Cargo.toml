@@ -202,6 +202,9 @@ break-datafs-walk-waiter-unlent = []
 # `break-datafs-worker-unboosted`: a worker that stays quiet with a job waiting is never raised
 # (`watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck`).
 break-datafs-worker-unboosted = []
+# `break-datafs-raise-any`: any unit of work ends any raise, also that of a job queued behind it
+# (`watch::tests::a_raise_outlives_the_units_before_its_job`).
+break-datafs-raise-any = []
 # `break-datafs-asked-uncapped`: a request above the programs keeps the worker at its level for as
 # long as it waits (`admit::tests::a_request_above_the_programs_keeps_the_worker_at_their_top`).
 break-datafs-asked-uncapped = []

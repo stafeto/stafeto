@@ -52,6 +52,78 @@ impl Progress {
     }
 }
 
+/// The raise of the worker to its ceiling: 0 for none, else the ticket of the job it is for (tickets
+/// start at 1 and only grow). The request thread sets it, for a request above the programs and for
+/// the oldest job of a worker that stays quiet; the worker ends it with the first unit of work of
+/// that job or of a later one.
+///
+/// The request thread may queue a job and raise the worker at any instant, so also between the end
+/// of a job and the step of idle work that follows it. A unit therefore ends only a raise it answers
+/// for: the end of any raise would leave the new job at the level of the programs, beneath a busy
+/// real-time thread, until the watch raises it after `BOOST_NS`.
+///
+/// The jobs before the raised one run at the ceiling too, one unit each (a job in steps goes behind
+/// it after a step), since it waits for them. The first heartbeat that sees progress since the raise
+/// ends it whatever waits (`watch_worker`), which bounds that time.
+pub struct Raise(AtomicU64);
+
+impl Raise {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Raise {
+        Raise(AtomicU64::new(0))
+    }
+
+    /// The ticket of a raise with no job of its own (a client held for the end of a walk): the next
+    /// unit of any work ends it.
+    pub const ANY: u64 = 1;
+
+    /// Raises the worker for the job `ticket`, which is in the table already, or for `ANY`. A raise
+    /// for a later job stays.
+    pub fn set(&self, ticket: u64) {
+        self.0.fetch_max(ticket, Ordering::AcqRel);
+    }
+
+    /// Ends any raise: the request thread's.
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.seen() != 0
+    }
+
+    /// The raise the worker sees before it looks at the queue, for `end_of_idle_step`.
+    pub fn seen(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// A unit of the job that had `ticket` when it was chosen is made, or an idle step right after
+    /// that job. Whether a raise ended.
+    pub fn end_of_unit(&self, ticket: u64) -> bool {
+        let raised = self.seen();
+        (raised <= ticket || cfg!(feature = "break-datafs-raise-any")) && self.end(raised)
+    }
+
+    /// An idle step is made after a look at the queue that found nothing to run; `seen` is the raise
+    /// before that look. The job of that raise was in the table and could not run (it waits for a
+    /// lease or a copy), so idle work does not go on at the ceiling for it. Whether a raise ended.
+    pub fn end_of_idle_step(&self, seen: u64) -> bool {
+        if cfg!(feature = "break-datafs-raise-any") {
+            return self.end(self.seen());
+        }
+        self.end(seen)
+    }
+
+    /// Ends the raise `raised` unless the request thread has set another since.
+    fn end(&self, raised: u64) -> bool {
+        raised != 0
+            && self
+                .0
+                .compare_exchange(raised, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+}
+
 /// Whether the worker is stuck at `now`: a job was queued at one of the `queued` instants and neither a
 /// disk call nor a job has completed for more than `limit`. The silence counts from the latest of `progress` (the
 /// last completed disk call or job, `Progress::last`), `since` (the instant the worker finished its start, which has its own
@@ -118,6 +190,52 @@ mod tests {
         assert!(!must_boost(false, 6 * S, 0, 2 * S, [0]));
         assert!(!must_boost(false, 6 * S, 0, 0, []));
         const _: () = assert!(BOOST_NS * 2 < STUCK_NS);
+    }
+
+    #[test]
+    fn a_raise_ends_with_the_unit_of_its_job() {
+        let raise = Raise::new();
+        assert!(!raise.is_set() && !raise.end_of_unit(4) && !raise.end_of_idle_step(0));
+        raise.set(5);
+        assert!(raise.is_set());
+        assert!(raise.end_of_unit(5) && !raise.is_set());
+        // The job of the raise waits for a lease and a later one runs.
+        raise.set(5);
+        assert!(raise.end_of_unit(6) && !raise.is_set());
+        // It waits and nothing can run: one idle step at the ceiling.
+        raise.set(5);
+        let seen = raise.seen();
+        assert!(raise.end_of_idle_step(seen) && !raise.is_set());
+    }
+
+    #[test]
+    fn a_raise_outlives_the_units_before_its_job() {
+        let raise = Raise::new();
+        // Job 4 ends, the request thread queues job 5 and raises, and the idle step after job 4 ends.
+        assert!(!raise.end_of_unit(4));
+        raise.set(5);
+        assert!(
+            !raise.end_of_unit(4) && raise.is_set(),
+            "the step after an older job ended the raise"
+        );
+        assert!(raise.end_of_unit(5));
+        // The queue is empty at the look, and job 6 comes during the idle step.
+        let seen = raise.seen();
+        raise.set(6);
+        assert!(
+            !raise.end_of_idle_step(seen) && raise.is_set(),
+            "the idle step ended the raise of a job that came during it"
+        );
+        // A client held for the walk leaves the raise of the job alone, and alone it is any unit's.
+        raise.set(Raise::ANY);
+        assert!(!raise.end_of_unit(5) && raise.end_of_unit(6));
+        raise.set(Raise::ANY);
+        assert!(raise.end_of_unit(6));
+        // The same with an older raise in sight before the look.
+        raise.set(6);
+        let seen = raise.seen();
+        raise.set(7);
+        assert!(!raise.end_of_idle_step(seen) && raise.is_set());
     }
 
     #[test]

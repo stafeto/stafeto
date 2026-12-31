@@ -423,16 +423,24 @@ impl Datafs {
             core::array::from_fn(|_| it.next())
         };
         let queued = queued.into_iter().flatten();
-        // A worker kept off the CPU by a busy real-time thread is raised until its next unit of
-        // work is made: a long job does not run at the ceiling. A unit that takes longer (a walk
+        // A worker kept off the CPU by a busy real-time thread is raised until a unit of work
+        // of its oldest job is made: a long job does not run at the ceiling. A unit that takes longer (a walk
         // made in one piece) loses the raise at the first beat that sees a disk call of it.
-        if BOOST.load(Acquire) {
+        if BOOST.is_set() {
             if progress > self.raised_at {
-                BOOST.store(false, Release);
+                BOOST.clear();
                 self.relend();
             }
         } else if datafs::watch::must_boost(stopping, now, self.since, progress, queued.clone()) {
-            self.raise();
+            // For the oldest job: a step of idle work that was kept off the CPU leaves the raise to it.
+            let oldest = (0..JOBS)
+                .filter(|&i| waiting_job(i))
+                // SAFETY: as above.
+                .map(|i| unsafe { (*job(i)).ticket.load(Acquire) })
+                .min();
+            if let Some(ticket) = oldest {
+                self.raise(ticket);
+            }
             self.relend();
         }
         if datafs::watch::must_exit(
@@ -454,10 +462,11 @@ impl Datafs {
         (0..JOBS).find(|&i| state(i).load(Acquire) == FREE && self.pending[i].is_none())
     }
 
-    /// Raises the worker to its ceiling until its next unit of work (`BOOST`).
-    fn raise(&mut self) {
+    /// Raises the worker to its ceiling until a unit of work of the job `ticket`, or of any
+    /// for `Raise::ANY` (`BOOST`).
+    fn raise(&mut self, ticket: u64) {
         self.raised_at = now_ns();
-        BOOST.store(true, Release);
+        BOOST.set(ticket);
     }
 
     /// Lends the worker the highest level among the requests whose jobs are not done, and takes it
@@ -478,9 +487,9 @@ impl Datafs {
             && lend == 0
             && (0..JOBS).all(|i| matches!(state(i).load(Acquire), FREE | DONE))
         {
-            BOOST.store(false, Release);
+            BOOST.clear();
         }
-        let boost = BOOST.load(Acquire).then_some(levels::DATAFS_WORKER.ceiling);
+        let boost = BOOST.is_set().then_some(levels::DATAFS_WORKER.ceiling);
         let want = admit::worker_level(jobs, waiters, lend, boost, PROGRAMS_TOP);
         if want != self.lent {
             self.lend.remove(self.lent);
@@ -502,7 +511,8 @@ impl Datafs {
         job.carried = self.carried[i].as_ref().map_or(0, |h| h.raw().0);
         job.request_len = bytes.len();
         job.request[..bytes.len()].copy_from_slice(bytes);
-        job.ticket.store(next_ticket(), Release);
+        let ticket = next_ticket();
+        job.ticket.store(ticket, Release);
         // The loop's stalled time at the arrival, when a lease is live: the client time of a part
         // leaves it out. One call of the kernel, and only while a call in parts runs.
         let live = LIVE_LEASES.iter().any(|l| l.load(Acquire) != 0);
@@ -510,10 +520,11 @@ impl Datafs {
             .store(if live { loop_stalled() } else { 0 }, Release);
         job.queued_at.store(now_ns(), Release);
         state(i).store(QUEUED, Release);
-        // The level goes to the worker before the kick.
+        // The level goes to the worker before the kick, and the raise after the job is in the table
+        // (`Raise::end_of_idle_step`).
         self.asked[i] = level;
         if level > PROGRAMS_TOP {
-            self.raise();
+            self.raise(ticket);
         }
         self.relend();
         stats::kicked();
@@ -759,7 +770,7 @@ impl Datafs {
         };
         // A client held lends the worker its level (the walk has no job of its own).
         if walking && level > PROGRAMS_TOP {
-            self.raise();
+            self.raise(datafs::watch::Raise::ANY);
         }
         self.relend();
         let code = if walking { proto_data::WALKING } else { 0 };

@@ -273,6 +273,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: not taken yet",
     ),
     (
+        "datafs/break-datafs-raise-any",
+        "watch::tests::a_raise_outlives_the_units_before_its_job",
+        "the step after an older job ended the raise",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",

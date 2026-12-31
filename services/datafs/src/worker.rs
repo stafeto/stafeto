@@ -18,7 +18,7 @@ use abi::{Access, MESSAGE_MAX, Rights, Source};
 use core::sync::atomic::AtomicBool;
 #[cfg(feature = "steps")]
 use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+use core::sync::atomic::Ordering::{Acquire, Release};
 use datafs::follow::{self, Connect, End, Fault, Identity, Link};
 use datafs::gpt::Found;
 use datafs::server::Server;
@@ -1371,8 +1371,11 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         }
         // With `read-cost` off the stage timer lines vanish and the loop reads as a `while let`;
         // it stays a `loop` so the timer can start before `next_job` is called.
+        // `raised` is the raise before the look at the queue that finds nothing to run.
+        let mut raised;
         #[cfg_attr(not(feature = "read-cost"), allow(clippy::while_let_loop))]
         loop {
+            raised = BOOST.seen();
             #[cfg(feature = "read-cost")]
             let cost_next = readcost::now();
             if mount_again(&volume) {
@@ -1391,6 +1394,8 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             // SAFETY: the job is QUEUED: the main thread has finished with it and does not touch it
             // until it is DONE.
             let job = unsafe { &mut *job(i) };
+            // The raise this unit of work ends (`Raise::end_of_unit`): a step gives the job a new ticket.
+            let ticket = job.ticket.load(Acquire);
             let request = &job.request[..job.request_len];
             // The time of this job, and the look at the binding of its session (rule 1): a moved
             // generation of the client's record asks Vouch again with the stored copy.
@@ -1463,7 +1468,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 }
                 job.ticket.store(next_ticket(), Release);
                 stats::job_end();
-                end_raise(wake);
+                end_raise(wake, |raise| raise.end_of_unit(ticket));
                 continue;
             }
             // A growth of a file by a gap runs in steps too (`Server::grow_step`, stafeto#1671):
@@ -1480,7 +1485,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         stretch::end();
                         job.ticket.store(next_ticket(), Release);
                         stats::job_end();
-                        end_raise(wake);
+                        end_raise(wake, |raise| raise.end_of_unit(ticket));
                         continue;
                     }
                     datafs::server::Growth::Refused(status) => refused = Some(status),
@@ -1820,7 +1825,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             state(i).store(DONE, Release);
             idle.last_job = ended;
             // The notification below ends a raise too.
-            BOOST.store(false, Release);
+            BOOST.end_of_unit(ticket);
             LIVE_FAILED.store(false, Release);
             if STOPPING.load(Acquire) {
                 STOP_JOBS.fetch_add(1, Release);
@@ -1840,13 +1845,13 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             {
                 if vwalk.active {
                     walk_slice(server, fs, &mut vwalk, &mut idle);
-                    end_raise(wake);
+                    end_raise(wake, |raise| raise.end_of_unit(ticket));
                 } else if server.work_owed(fs) {
                     #[cfg(feature = "read-cost")]
                     let cost_t = readcost::now();
                     let tail = tail_slice(server, fs);
                     if tail {
-                        end_raise(wake);
+                        end_raise(wake, |raise| raise.end_of_unit(ticket));
                     }
                     #[cfg(feature = "read-cost")]
                     readcost::add(readcost::AF_TAIL, cost_t);
@@ -1855,7 +1860,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         let cost_l = readcost::now();
                         let live = live_slice(server, fs, true);
                         if live {
-                            end_raise(wake);
+                            end_raise(wake, |raise| raise.end_of_unit(ticket));
                         }
                         #[cfg(feature = "read-cost")]
                         readcost::add(readcost::AF_LIVE, cost_l);
@@ -1909,14 +1914,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             && let Some(fs) = volume.as_mut()
         {
             walk_slice(server, fs, &mut vwalk, &mut idle);
-            end_raise(wake);
+            end_raise(wake, |raise| raise.end_of_idle_step(raised));
             continue;
         }
         // The queue is empty (or holds only jobs that wait for a copy): the copy of a tail goes on.
         if let Some(fs) = volume.as_mut()
             && tail_slice(server, fs)
         {
-            end_raise(wake);
+            end_raise(wake, |raise| raise.end_of_idle_step(raised));
             continue;
         }
         // A walk beside the changes goes on a step at a time while the queue is empty, after the
@@ -1926,7 +1931,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             && !server.conversion_pending()
             && live_slice(server, fs, false)
         {
-            end_raise(wake);
+            end_raise(wake, |raise| raise.end_of_idle_step(raised));
             continue;
         }
         // The queue is empty. The first job after READY makes the hidden directory of the orphans: the
@@ -2104,9 +2109,9 @@ fn publish_walk(server: &Server, fs: &Volume, wake: &Handle<Channel>) {
     }
 }
 
-/// A unit of work is made: a raise of the worker (`BOOST`) ends here.
-fn end_raise(wake: &Handle<Channel>) {
-    if !cfg!(feature = "break-datafs-raise-kept") && BOOST.swap(false, AcqRel) {
+/// A unit of work is made: the raise of the worker (`BOOST`) that `end` answers for ends here.
+fn end_raise(wake: &Handle<Channel>, end: impl FnOnce(&datafs::watch::Raise) -> bool) {
+    if !cfg!(feature = "break-datafs-raise-kept") && end(&BOOST) {
         let _ = sys::notify(wake, 1);
     }
 }
