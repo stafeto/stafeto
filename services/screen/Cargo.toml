@@ -27,6 +27,8 @@ probe-crash = []
 probe-discard = []
 # Intake waits for the picture to be drawn: caught by a host test of the clocks.
 break-screen-draw-per-line = []
+# A scroll region a line of the log set stays: caught by a host test of the text.
+break-screen-keep-region = []
 # Planted faults, each caught by `cargo xtask screen-probe break`.
 break-screen-log-seen = []
 break-screen-needs-fb = []

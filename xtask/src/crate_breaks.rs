@@ -765,6 +765,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "tests::slow_drawing_does_not_delay_intake",
         "intake waits for the picture",
     ),
+    (
+        "screen/break-screen-keep-region",
+        "tests::a_scroll_region_of_a_line_ends_with_the_line",
+        "assertion `left == right` failed: row 1",
+    ),
     // textscreen
     (
         "textscreen/break-text-alpha",

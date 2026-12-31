@@ -21974,6 +21974,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "screen/probe-crash",
     "screen/probe-discard",
     "screen/break-screen-draw-per-line",
+    "screen/break-screen-keep-region",
     "virtio-input/probe-crash",
     "tty/probe-crash",
     "screen/break-screen-log-seen",
