@@ -1502,6 +1502,15 @@ const STAYS: &str = "nvme: the write cache is volatile: the service stays and an
 
 /// The writing boot of the probe on the NVMe disk, to the end of the probe.
 fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>, String> {
+    nvme_boot_with(programs, tag, &[])
+}
+
+/// `nvme_boot` on a machine with the further arguments `more` of QEMU.
+fn nvme_boot_with(
+    programs: &'static [ImageProgram],
+    tag: &str,
+    more: &[String],
+) -> Result<Vec<String>, String> {
     let env = [
         ("STAFETO_DATA_PROBE_MODE", "write"),
         ("STAFETO_DATA_PROBE_MIN", "0"),
@@ -1536,6 +1545,7 @@ fn nvme_boot(programs: &'static [ImageProgram], tag: &str) -> Result<Vec<String>
         "-device",
         "nvme,serial=stafeto-data,bus=pcie.0,addr=0x4,drive=data",
     ]);
+    cmd.args(more);
     let output = run_until(cmd, BOOT_TIMEOUT * 6, Some(ENDS), &kernel.elf)?;
     Ok(output.lines)
 }
@@ -1570,6 +1580,106 @@ fn reconnect_nvme() -> Result<(), String> {
     }
     println!(
         "data-probe reconnect: a failed NVMe controller with a volatile write cache leaves the disk service alive and the data service up with no volume: ok"
+    );
+    Ok(())
+}
+
+/// The programs of `data-probe walk` whose disk service does not check the name of its volume.
+const PROGRAMS_WALK_BROKEN: [ImageProgram; 5] = nvme_programs(
+    &["steps", "probe-restart", "probe-disk-crash"],
+    &["crash", "break-nvme-identity"],
+);
+
+/// The serial of the third volume of `data-probe walk`.
+const THIRD_SERIAL: &str = "stafeto-third";
+
+/// `data-probe walk [breaks]` (stafeto#431): the disk service of the data volume looks for the
+/// function whose controller has its name, the walk index of the table as a hint. The machine
+/// has a third volume, before the data disk in the walk and then after it, and runs the probe of
+/// `data-probe reconnect`, which crashes the disk service four times after the match. Before: the
+/// hint is the third volume, the ESP's controller comes next, the data disk last, and init prints
+/// each move. After: the hint is right and nothing moves. Each start after a crash is on the data
+/// disk, and the third volume's file keeps every byte. `breaks`: a disk service that does not
+/// check the name serves the third volume, and the case must fail.
+pub fn walk(breaks: bool) -> Result<(), String> {
+    let programs: &'static [ImageProgram] = if breaks {
+        &PROGRAMS_WALK_BROKEN
+    } else {
+        &PROGRAMS_RECONNECT_NVME
+    };
+    let cases: &[(&str, u8, usize)] = if breaks {
+        &[("walk-break", 3, 2)]
+    } else {
+        &[("walk-before", 3, 2), ("walk-after", 5, 0)]
+    };
+    for &(tag, at, moves) in cases {
+        let third = Disk::new(&format!("{tag}-third"));
+        qemu::store_file(&third.0, DISK_BYTES, true)?;
+        let read = || std::fs::read(&third.0).map_err(|e| format!("{}: {e}", third.0.display()));
+        let as_made = read()?;
+        let more = [
+            "-drive".to_string(),
+            format!("file={},if=none,format=raw,id=third", third.0.display()),
+            "-device".to_string(),
+            format!("nvme,serial={THIRD_SERIAL},bus=pcie.0,addr={at:#x},drive=third"),
+        ];
+        let lines = nvme_boot_with(programs, tag, &more)?;
+        let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+        let shown = || {
+            lines
+                .iter()
+                .filter(|l| l.contains("nvme: ") || l.contains("init: datadisk"))
+                .collect::<Vec<_>>()
+        };
+        let done = || -> Result<(), String> {
+            let served = count(" sn stafeto-data,");
+            if served != 5 {
+                return Err(format!(
+                    "{served} starts of the disk service on the data disk, 5 expected: {:?}",
+                    shown()
+                ));
+            }
+            need(&lines, &[ENDED.into()], tag)?;
+            let (crashed, again) = (count(CRASHED), count(CONNECTED_AGAIN));
+            if crashed != 4 || again != 4 || count(LOST) != 0 {
+                return Err(format!(
+                    "{crashed} crashes and {again} connections, 4 of each are asked for, and no disk lost"
+                ));
+            }
+            let taken = count("init: datadisk takes function #");
+            if count(crate::store_probe::OTHER_NAME) != moves || taken != moves {
+                return Err(format!("{moves} moves expected: {:?}", shown()));
+            }
+            if moves > 0 && count("init: datadisk stays at function #2, ") != 1 {
+                return Err(format!("no line that says where it stays: {:?}", shown()));
+            }
+            if read()? != as_made {
+                return Err("the third volume was written".to_string());
+            }
+            Ok(())
+        };
+        match done() {
+            Err(why) if breaks => {
+                let why = crate::caught::probe(
+                    Err(why),
+                    "break-nvme-identity",
+                    "starts of the disk service on the data disk",
+                )?;
+                println!("data-probe walk breaks: break-nvme-identity is caught: {why}");
+                return Ok(());
+            }
+            Ok(()) if breaks => return Err("data-probe walk: break-nvme-identity passed".into()),
+            other => other.map_err(|e| format!("data-probe walk ({tag}): {e}"))?,
+        }
+        for l in lines
+            .iter()
+            .filter(|l| l.contains(" ms after the first other name"))
+        {
+            println!("data-probe walk: {l}");
+        }
+    }
+    println!(
+        "data-probe walk: the data disk is found before and after a third volume, four crashes restart the service on the same function, and the third volume keeps every byte: ok"
     );
     Ok(())
 }
@@ -1808,6 +1918,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
         Some("reconnect") if args.len() == 1 => reconnect(),
         Some("reconnect") if args.len() == 2 && args[1] == "breaks" => reconnect_breaks(),
+        Some("walk") if args.len() == 1 => walk(false),
+        Some("walk") if args.len() == 2 && args[1] == "breaks" => walk(true),
         Some("fill") if args.len() == 1 => fill(),
         Some("fill") if args.len() == 2 && args[1] == "breaks" => fill_breaks(),
         Some(other) => Err(format!("data-probe: unknown argument {other}")),

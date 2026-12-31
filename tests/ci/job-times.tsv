@@ -543,3 +543,5 @@
 60	layer-posix lend-kill
 60	layer-posix lend-kill breaks
 90	store-probe busy-break
+20	data-probe walk
+10	data-probe walk breaks

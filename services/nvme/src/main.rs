@@ -445,6 +445,10 @@ fn main(_: u64) -> u64 {
     // operation, so no client reads it, writes it or formats it.
     let want = nvme_blk::Want::parse(own);
     let refused = !nvme_blk::matches(&found.serial, &found.vendor_name, &want);
+    if refused && nvme_blk::more(own) {
+        rt::println!("nvme: {DATA_NAME} has another name, the next function is tried");
+        return nvme_blk::NOT_THIS_VOLUME;
+    }
     if refused {
         rt::println!("nvme: {DATA_NAME} is not the data volume, left alone");
     }
@@ -507,6 +511,10 @@ fn main(_: u64) -> u64 {
         Err(_) => return BUDGET,
         // Kept to count the overruns of the budget (`Disk::budget_line`).
         Ok(kept) => disk.budget = kept,
+    }
+    // The identity is checked and the loop serves next: a client init held back for it goes on.
+    if rt::service::ready(&s.parent).is_err() {
+        return NOT_REGISTERED;
     }
     let _ = rt::service::run::<Disk, SESSIONS, 0>(&channel, &mut disk, config);
     STOPPED

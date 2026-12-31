@@ -2221,6 +2221,14 @@ fn nvme_key_without_volume(
             return Err(format!("{name}, {boot} boot: a key was kept or restored"));
         }
         let left = lines.iter().filter(|l| l.contains(LEFT_ALONE)).count();
+        // Two controllers have another name (the one at the hint, then the ESP's): one move, and
+        // the end of the last function is the service that refuses every request.
+        let tried = lines.iter().filter(|l| l.contains(OTHER_NAME)).count();
+        if matches!(case, KeyCase::WrongDisk | KeyCase::WrongBlank) && !breaks && tried != 1 {
+            return Err(format!(
+                "{name}, {boot} boot: {tried} lines {OTHER_NAME:?}, one expected"
+            ));
+        }
         match case {
             KeyCase::NoDisk if left != 0 || said(lines, "nvme: ") => Err(format!(
                 "{name}, {boot} boot: the disk service ran with no data controller"
@@ -2302,6 +2310,8 @@ fn nvme_key_without_volume(
     Ok(())
 }
 
+/// The line of the disk service that ends for a controller with another name.
+pub const OTHER_NAME: &str = "nvme: datadisk has another name, the next function is tried";
 /// `cargo xtask nvme-persist blk-probe`: the probe of the disk service (tests/blk-probe, the
 /// runs 1 and 2 of `cargo xtask blk-probe`) over the NVMe disk service on QEMU's machine with edk2:
 /// the refusals, a pattern written and flushed, CANCEL; then the machine again on the same file, the

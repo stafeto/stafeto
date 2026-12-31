@@ -438,9 +438,9 @@ pub const LAUNCHER: Record = Record {
 pub const EBS_NVME_ID: u32 = 0x1d0f_8061;
 /// The walk index of the data volume: the root volume is the function 0 (00:04.0) and the volume
 /// attached as `/dev/sdf` the function 1 (00:1f.0) in the measurement of the fixtures
-/// (`nvme-map.txt`). The index only places the record; the name EBS writes into Identify
-/// Controller decides which volume the service serves, so a volume in the wrong function is left
-/// alone.
+/// (`nvme-map.txt`). The index is a hint: the name EBS writes into Identify Controller decides
+/// which volume the service serves, and init tries the other functions for it
+/// (`resolve::places`).
 const DATA_INDEX: u8 = 1;
 /// The own arguments of `datadisk` after the addresses of its DMA objects: the kind 2 (the name of
 /// the block device in Identify Controller bytes 3072..3104) and the name `sdf`.
