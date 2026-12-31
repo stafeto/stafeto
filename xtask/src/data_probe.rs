@@ -1498,6 +1498,147 @@ const PROGRAMS_DOWN_EXITS: [ImageProgram; 5] = nvme_programs(
     &["probe-controller-down", "break-nvme-exit-with-cache"],
 );
 
+/// The programs of the cache rows: the disk service strikes with the features `nvme`, init
+/// carries the break `init` when a row names one.
+const fn cache_programs(
+    nvme: &'static [&'static str],
+    init: &'static [&'static str],
+) -> [ImageProgram; 5] {
+    let mut programs = nvme_programs(&["steps", "probe-restart"], nvme);
+    programs[0].3 = init;
+    programs
+}
+const INIT_CACHE: &[&str] = &["table-data-probe", "nvme-store"];
+const PROGRAMS_CACHE_RESET: [ImageProgram; 5] = cache_programs(&["probe-cache-reset"], INIT_CACHE);
+const PROGRAMS_CACHE_UNREADY: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-unready"], INIT_CACHE);
+const PROGRAMS_CACHE_CRASH: [ImageProgram; 5] = cache_programs(&["probe-cache-crash"], INIT_CACHE);
+const PROGRAMS_CACHE_RESET_CRASH: [ImageProgram; 5] =
+    cache_programs(&["probe-cache-reset", "probe-cache-crash"], INIT_CACHE);
+const PROGRAMS_CACHE_RESET_BROKEN: [ImageProgram; 5] = cache_programs(
+    &["probe-cache-reset", "break-nvme-reset-forgets"],
+    INIT_CACHE,
+);
+const PROGRAMS_CACHE_UNREADY_BROKEN: [ImageProgram; 5] = cache_programs(
+    &["probe-cache-unready"],
+    &["table-data-probe", "nvme-store", "break-init-skip-silent"],
+);
+const PROGRAMS_CACHE_RESET_CRASH_BROKEN: [ImageProgram; 5] = cache_programs(
+    &["probe-cache-reset", "probe-cache-crash"],
+    &["table-data-probe", "nvme-store", "break-init-debt-dropped"],
+);
+
+/// What the writer of a cache row says of its FSYNC.
+const FSYNC_EIO: &str = "data-probe: lost: fsync answers EIO";
+const FSYNC_OK: &str = "data-probe: lost: fsync answers success";
+/// The line of init for a disk whose next instance owes the error.
+const CARRIED: &str = "init: datadisk: answered writes may be gone, the next instance is told";
+
+/// The rows of the volatile write cache: the name, the programs, the line of the strike, what
+/// FSYNC answers and whether init carries the error to a new instance.
+type CacheRow = (
+    &'static str,
+    &'static [ImageProgram],
+    &'static str,
+    &'static str,
+    bool,
+);
+const CACHE_ROWS: [CacheRow; 4] = [
+    (
+        "cache-reset",
+        &PROGRAMS_CACHE_RESET,
+        "nvme: probe: the controller is reset in place",
+        FSYNC_EIO,
+        false,
+    ),
+    (
+        "cache-unready",
+        &PROGRAMS_CACHE_UNREADY,
+        "nvme: probe: crashed with the controller not ready",
+        FSYNC_EIO,
+        true,
+    ),
+    (
+        "cache-crash",
+        &PROGRAMS_CACHE_CRASH,
+        "nvme: probe: crashed with the controller ready",
+        FSYNC_OK,
+        false,
+    ),
+    (
+        "cache-reset-crash",
+        &PROGRAMS_CACHE_RESET_CRASH,
+        "nvme: probe: crashed with the controller ready",
+        FSYNC_EIO,
+        true,
+    ),
+];
+
+/// One boot of a cache row, and whether it holds: the strike, the answer of FSYNC, the error
+/// carried or not, and a write after it that is synced.
+fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, String> {
+    let (tag, _, strike, fsync, carried) = row;
+    let lines = nvme_boot_mode(programs, tag, "lost", &[], ENDS, BOOT_TIMEOUT * 6)?;
+    let has = |what: &str| lines.iter().any(|l| l.contains(what));
+    let holds = has(strike)
+        && has(fsync)
+        && has(CARRIED) == carried
+        && has("data-probe: lost: a write after it is synced")
+        && has(ENDED);
+    if !holds {
+        for line in lines.iter().filter(|l| {
+            ["nvme:", "datafs:", "data-probe:", "init:"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        }) {
+            println!("  {line}");
+        }
+    }
+    Ok(holds)
+}
+
+/// The cache rows of `data-probe reconnect` (stafeto#1768, stafeto#1687): a program's FSYNC
+/// hears of writes a reset may have dropped, and of nothing after a plain crash.
+fn cache_rows() -> Result<(), String> {
+    for row in CACHE_ROWS {
+        if !cache_row(row, row.1)? {
+            return Err(format!("data-probe reconnect: the row {} fails", row.0));
+        }
+        println!("data-probe reconnect: {}: ok", row.0);
+    }
+    Ok(())
+}
+
+/// Each break of the protection, seen by its row.
+fn cache_breaks() -> Result<(), String> {
+    for (row, programs, name) in [
+        (
+            CACHE_ROWS[0],
+            &PROGRAMS_CACHE_RESET_BROKEN,
+            "break-nvme-reset-forgets",
+        ),
+        (
+            CACHE_ROWS[1],
+            &PROGRAMS_CACHE_UNREADY_BROKEN,
+            "break-init-skip-silent",
+        ),
+        (
+            CACHE_ROWS[3],
+            &PROGRAMS_CACHE_RESET_CRASH_BROKEN,
+            "break-init-debt-dropped",
+        ),
+    ] {
+        if cache_row(row, programs)? {
+            return Err(format!(
+                "data-probe reconnect breaks: {name} is not caught by the row {}",
+                row.0
+            ));
+        }
+        println!("data-probe reconnect breaks: {name} is caught by {}", row.0);
+    }
+    Ok(())
+}
+
 const STAYS: &str = "nvme: the write cache is volatile: the service stays and answers IO";
 
 /// The writing boot of the probe on the NVMe disk, to the end of the probe.
@@ -1523,8 +1664,20 @@ fn nvme_boot_within(
     ends: &str,
     limit: std::time::Duration,
 ) -> Result<Vec<String>, String> {
+    nvme_boot_mode(programs, tag, "write", more, ends, limit)
+}
+
+/// `nvme_boot_within` with the probe in `mode`.
+fn nvme_boot_mode(
+    programs: &'static [ImageProgram],
+    tag: &str,
+    mode: &str,
+    more: &[String],
+    ends: &str,
+    limit: std::time::Duration,
+) -> Result<Vec<String>, String> {
     let env = [
-        ("STAFETO_DATA_PROBE_MODE", "write"),
+        ("STAFETO_DATA_PROBE_MODE", mode),
         ("STAFETO_DATA_PROBE_MIN", "0"),
         ("STAFETO_DATA_PROBE_WAIT_S", "0"),
         ("STAFETO_DATA_PROBE_V3", "1"),
@@ -1958,6 +2111,7 @@ pub fn reconnect() -> Result<(), String> {
     );
     writes_refused(&built, false)?;
     reconnect_nvme()?;
+    cache_rows()?;
     crate::store_probe::stop_with_the_disk_lost()?;
     Ok(())
 }
@@ -2069,6 +2223,7 @@ pub fn reconnect_breaks() -> Result<(), String> {
     println!(
         "data-probe reconnect breaks: break-nvme-exit-with-cache is caught: the volume follows a new instance over a lost cache"
     );
+    cache_breaks()?;
     for (feature, test, words) in BREAK_TESTS {
         crate::caught::host_break(
             &["-p", "datafs", "--features", feature, "--lib"],

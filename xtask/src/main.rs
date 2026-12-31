@@ -22097,6 +22097,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
+    "init/break-init-skip-silent",
+    "init/break-init-debt-dropped",
     "init/break-gpio-stop-blind",
     "init/break-console-line-strict",
     "init/break-gate-window-blind",
@@ -22256,6 +22258,11 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/crash",
     "nvme-blk/break-nvme-identity",
     "nvme-blk/break-nvme-write-offset",
+    "nvme-blk/break-nvme-reset-forgets",
+    "nvme-blk/break-nvme-told-still-owed",
+    "nvme-blk/probe-cache-reset",
+    "nvme-blk/probe-cache-unready",
+    "nvme-blk/probe-cache-crash",
     "nvme-blk/probe-controller-down",
     "nvme-blk/probe-slow-disk",
     "nvme-blk/probe-slow-fail",
