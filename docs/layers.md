@@ -29,6 +29,8 @@ The layers, the live layer and the volume under `/data` share one volume, so the
 
 | Limit | Value | At the limit |
 |---|---|---|
+| Places of the table of sessions of the RAM file service one tree of processes holds, its sessions and the images of its programs together | 272 | a CLONE of the tree is refused (`LIMIT_REACHED`, EAGAIN for `fork` and `posix_spawn`) |
+| Places of that table the clones of ordinary clients leave free | 32 | the same refusal; init's sessions, the loader's and the clones of a superuser's client of init take them |
 | Sessions of the data file service | 64 | a new session is refused with TABLE_FULL (ENFILE) |
 | Descriptions open in the data file service | 128 | ENFILE |
 | Descriptions one session of the data file service holds | 32 | EMFILE |

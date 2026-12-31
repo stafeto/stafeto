@@ -303,3 +303,44 @@ pub(crate) fn repeat_bundle() -> bool {
 pub(crate) fn omit_completion() -> bool {
     BUNDLE.load(Ordering::Acquire) == 4
 }
+
+/// The sessions `places_fill` holds: more than the RAM file service has places.
+static CHAIN: [AtomicU64; 400] = [const { AtomicU64::new(0) }; 400];
+
+/// A chain of clones of the RAM files' session, each bound to the process's identity and made
+/// through the one before it, until the service refuses one: the client that tries to take the whole table of places (#718). The
+/// process keeps the sessions; returns their number, or -1 with no session to start from.
+pub fn places_fill() -> i32 {
+    let Ok(files) = crate::shared::with_files(|fs| Ok(fs.sessions().0.raw())) else {
+        return -1;
+    };
+    let mut request = Writer::new();
+    if proto_fs::Method::Clone
+        .header()
+        .write(&mut request)
+        .and_then(|()| request.u32(0))
+        .is_err()
+    {
+        return -1;
+    }
+    let mut last = files;
+    let mut made = 0;
+    for kept in &CHAIN {
+        let from = Handle::<Channel>::borrowed(last);
+        let Ok(clone) = rt::fs::Files::clone_on(&from, request.as_bytes()) else {
+            break;
+        };
+        last = clone.raw();
+        kept.store(clone.into_raw().0, Ordering::Relaxed);
+        made += 1;
+        // A clone makes no clone of its own before it has a binding.
+        let next = core::mem::ManuallyDrop::new(rt::fs::Files::from_sessions(
+            Handle::from_raw(last),
+            None,
+        ));
+        if crate::process::identity().is_none_or(|identity| next.bind(identity).is_err()) {
+            break;
+        }
+    }
+    made
+}

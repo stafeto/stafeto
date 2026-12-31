@@ -207,6 +207,14 @@ mod tests {
             "### In the services",
             &[
                 (
+                    "Places of the table of sessions of the RAM file service one tree of processes holds, its sessions and the images of its programs together",
+                    source_const("services/ramfs/src/places.rs", "TREE_MOST"),
+                ),
+                (
+                    "Places of that table the clones of ordinary clients leave free",
+                    source_const("services/ramfs/src/places.rs", "RESERVE"),
+                ),
+                (
                     "Sessions of the data file service",
                     datafs::server::SESSIONS as u64,
                 ),

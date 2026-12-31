@@ -482,6 +482,15 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   `ENOSYS`.
 - 255 POSIX processes at once: the process service holds 256 records,
   and the RAM file and clock services keep 320 sessions each.
+  In the RAM file service a session and the image of a program each take a
+  place, one tree of processes (the descendants of one program `init`
+  started) holds 272 places at most, and the clones of ordinary clients
+  leave 32 free for init's sessions, the loader's and a superuser's program
+  that `init` started, so one tree cannot stop a set-ID start or a start by
+  such a program. Inside one tree a user at the share still stops the `fork`
+  of every other process of that tree (all the logins of one login server
+  are one tree), and users with several trees can fill every ordinary place:
+  there is no share for a user (stafeto#719).
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the

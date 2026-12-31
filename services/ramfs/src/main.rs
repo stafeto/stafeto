@@ -1536,6 +1536,9 @@ impl Fs {
             self.places.release(label);
             return Err(code);
         }
+        if let Some(who) = fds.binding.snapshot_ref() {
+            self.places.image_of(label, who.pid);
+        }
         let identity = child.authority_index;
         self.occupied.set(SESSIONS + Self::birth_index(label));
         self.births[Self::birth_index(label)] = Some((label, child));
@@ -2501,7 +2504,13 @@ impl Fs {
         if body.finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        if self.clones.room(r.label()).is_err() {
+        // Init's own client that acts for the superuser takes the places kept free.
+        let trusted = r.label() & proto_fs::OWN == 0
+            && fds
+                .binding
+                .snapshot_ref()
+                .is_none_or(|who| who.credentials.euid == 0);
+        if self.clones.room(r.label()).is_err() || !self.places.room_for_clone(r.label(), trusted) {
             return Answer::Status(Status::Kernel(rt::abi::Error::LimitReached));
         }
         let mut child = Fds::default();
@@ -2511,7 +2520,7 @@ impl Fs {
         if matches!(fds.binding, Binding::Boot) {
             child.binding = Binding::Boot;
         }
-        let Some(label) = self.places.issue(self.given) else {
+        let Some(label) = self.places.issue_clone(self.given, r.label()) else {
             self.ram.release(&mut child);
             return status(proto_fs::TOO_MANY_OPEN_FILES);
         };
@@ -5429,6 +5438,9 @@ impl Fs {
                     .as_ref()
                     .and_then(|offered| sys::copy_label(&self.channel, offered).ok());
                 let original = offered_label.and_then(|label| self.birth_slot(label));
+                if let Some(from) = offered_label {
+                    self.places.join(label, from, who.pid);
+                }
                 if binding.require && original.is_none() {
                     return self.reject_binding(fds);
                 }

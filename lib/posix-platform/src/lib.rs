@@ -2268,6 +2268,12 @@ pub extern "C" fn stafeto_probe_loader_start(mode: u32) -> c_int {
     posix_abi::loader_probe::start(mode)
 }
 
+/// Takes places of the RAM file service by a chain of clones (#718).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_places_fill() -> c_int {
+    posix_abi::loader_probe::places_fill()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_loader_listen() -> u32 {
     posix_abi::loader_probe::listen()
