@@ -1283,11 +1283,14 @@ pub fn dialog_break() -> Result<(), String> {
 /// The images of the probe of the feed (`cargo xtask pi5-feed`): a program at 31, a thread above
 /// the service and a restart of the file service; a hung init; an init that refuses; the same with
 /// the planted fault that feeds on no answer.
-pub const FEED_IMAGES: [&str; 4] = [
+pub const FEED_IMAGES: [&str; 7] = [
     "boot-pi5-feed-load.img",
     "boot-pi5-feed-hang.img",
     "boot-pi5-feed-refuse.img",
     "boot-pi5-feed-break.img",
+    "boot-pi5-feed-stop.img",
+    "boot-pi5-feed-stop-hang.img",
+    "boot-pi5-feed-stop-break.img",
 ];
 
 fn feed_programs(
@@ -1306,6 +1309,44 @@ fn feed_programs(
         }
     }
     programs
+}
+
+/// The time of the watchdog that the feed sets, and the planted stop of the probe.
+const WDOG_MS: u64 = 15_000;
+const HELD_STOP_MS: u64 = 20_000;
+
+/// The number before ` ms` in the line that starts with `prefix`.
+fn said_ms(line: &str, prefix: &str) -> Option<u64> {
+    line.strip_prefix(prefix)?.strip_suffix(" ms")?.parse().ok()
+}
+
+/// The model of the board's watchdog over a stop of the system that init held: no two feeds, and
+/// no feed and the end of the hold, lie more than `WDOG_MS` apart, and init's stop ran to its end.
+fn check_long_stop(lines: &[String]) -> Result<(), String> {
+    let over = lines
+        .iter()
+        .position(|l| said_ms(l, "init: the planted stop is over at ").is_some())
+        .ok_or("pi5-feed: the planted stop did not end")?;
+    let end = said_ms(&lines[over], "init: the planted stop is over at ").unwrap_or(0);
+    let mut times = fed_times(&lines[..over]);
+    times.push(end);
+    let gap = times.windows(2).map(|w| w[1].saturating_sub(w[0])).max();
+    let gap = gap.ok_or("pi5-feed: no feed before the stop ended")?;
+    if gap > WDOG_MS {
+        return Err(format!(
+            "pi5-feed: the watchdog bites, {gap} ms pass with no feed in the stop"
+        ));
+    }
+    let took = lines
+        .iter()
+        .find_map(|l| said_ms(l, "init: stopped in "))
+        .ok_or("pi5-feed: init did not finish the stop")?;
+    if took < HELD_STOP_MS {
+        return Err(format!(
+            "pi5-feed: the stop took {took} ms, the probe held none"
+        ));
+    }
+    Ok(())
 }
 
 /// The guest times (ms) of the lines `power: fed N at MS ms`.
@@ -1327,10 +1368,12 @@ fn fed_in(times: &[u64], from: u64, to: u64) -> usize {
 /// `cargo xtask pi5-feed [breaks]`: the rule that the power service feeds the watchdog only on
 /// init's answer to its last HEARTBEAT with status 0 and while the limit from the boot has not
 /// passed, on QEMU, with a counter standing for the register (`feed-counter`; a line a feed).
-/// Four things: a hung init stops the feed (and one that refuses every heartbeat); a program at
+/// Six things: a stop of the system of 20 s, longer than the watchdog's time, keeps the feed and
+/// ends; a hung init in such a stop stops the feed; a hung init stops the feed (and one that refuses every heartbeat); a program at
 /// level 31 that keeps the CPU does not; a thread above the service on its CPU does; a restart of
 /// the file service does not. `breaks` runs the init that refuses with the planted fault
-/// `break-feed-unanswered` and wants the probe to fail.
+/// `break-feed-unanswered`, and the long stop with `break-wdog-early-stop` (the power service
+/// stops with the others), and wants both to fail.
 pub fn feed(args: &[String]) -> Result<(), String> {
     let breaks = args.first().is_some_and(|a| a == "breaks");
     LIMIT_FILE
@@ -1404,7 +1447,46 @@ pub fn feed(args: &[String]) -> Result<(), String> {
             Ok(())
         }
     };
+    // A reset asked from the shell, with the planted long stop: the lines up to the exit of the
+    // machine, or for 30 s of wall time when init hangs.
+    let long_stop = |image: &'static str,
+                     init: &'static [&'static str],
+                     ends: bool|
+     -> Result<Vec<String>, String> {
+        let programs: &'static [ImageProgram] =
+            Box::leak(feed_programs(init, &["feed-counter"], false).into_boxed_slice());
+        let mut run = boot(image, programs, 1)?;
+        let driven = (|| {
+            run.expect("# ", BOOT_TIMEOUT)?;
+            run.send("touch /run/reboot")?;
+            if ends {
+                run.expect("init: stopped in ", std::time::Duration::from_secs(90))?;
+            } else {
+                run.expect("init: the planted hang", std::time::Duration::from_secs(60))?;
+                let _ = run.expect("no such line", std::time::Duration::from_secs(30));
+            }
+            Ok::<(), String>(())
+        })();
+        let outcome = run.stop();
+        driven?;
+        Ok(outcome.lines)
+    };
+    const INIT_HOLD: &[&str] = &["table-pi5", "pi5-qemu", "pi5-hold-stop"];
+    const INIT_HOLD_HANG: &[&str] = &["table-pi5", "pi5-qemu", "pi5-hang-stop"];
+    const INIT_EARLY: &[&str] = &[
+        "table-pi5",
+        "pi5-qemu",
+        "pi5-hold-stop",
+        "break-wdog-early-stop",
+    ];
     if breaks {
+        match check_long_stop(&long_stop(FEED_IMAGES[6], INIT_EARLY, true)?) {
+            Err(e) if e.contains("the watchdog bites") => {
+                println!("pi5-feed breaks: the power service that stops early is caught ({e})")
+            }
+            Err(e) => return Err(format!("pi5-feed breaks: the run failed: {e}")),
+            Ok(()) => return Err("pi5-feed breaks: the early stop of the feed went unseen".into()),
+        }
         const WDOG_BREAK: &[&str] = &["feed-counter", "break-feed-unanswered"];
         // Only the sign of the planted fault counts as caught: the feed goes on past 42 s. A failed
         // build, a failed boot or a feed that stopped early is an error of the probe.
@@ -1419,6 +1501,23 @@ pub fn feed(args: &[String]) -> Result<(), String> {
             Err(e) => Err(format!("pi5-feed breaks: the run failed: {e}")),
         };
     }
+    // A stop of the system longer than the watchdog's time, and the same with an init that
+    // hangs in it.
+    check_long_stop(&long_stop(FEED_IMAGES[4], INIT_HOLD, true)?)?;
+    println!("pi5-feed: the feed lasts through a stop of 20 s, and the stop ends");
+    let lines = long_stop(FEED_IMAGES[5], INIT_HOLD_HANG, false)?;
+    let hung = lines
+        .iter()
+        .find_map(|l| said_ms(l, "init: the planted hang in the stop at "))
+        .ok_or("pi5-feed: init did not hang in the stop")?;
+    let fed = fed_times(&lines);
+    let last = fed.last().copied().unwrap_or(0);
+    if last > hung + 1_000 || last + 1_000 < hung {
+        return Err(format!(
+            "pi5-feed: init hung at {hung} ms of the stop, the last feed at {last} ms"
+        ));
+    }
+    println!("pi5-feed: an init that hangs in the stop stops the feed");
     // 1. A hung init (it blocks in its answer) and an init that refuses.
     stops_with_init(stopped(FEED_IMAGES[1], INIT_HANG, &["feed-counter"])?)?;
     println!("pi5-feed: a hung init stops the feed");
