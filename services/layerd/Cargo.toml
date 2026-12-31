@@ -339,6 +339,9 @@ break-layerd-freeze-patient = []
 break-layerd-stat-in-request = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
+# `break-layerd-truncate-gap`: a TRUNCATE by path grows the file by any gap under the lock of the
+# changes (the host test `a_truncate_by_path_grows_by_one_slice_at_the_most`).
+break-layerd-truncate-gap = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

@@ -3092,6 +3092,55 @@ fn chmod_chown_utimensat_and_truncate_of_a_lower_file_copy_it_and_then_apply() {
     }
 }
 
+/// The longest gap of a TRUNCATE by path: a quarter of a cell of the data service.
+const SLICE: u64 = 16_384;
+
+#[test]
+fn a_truncate_by_path_grows_by_one_slice_at_the_most() {
+    let mut world = World::new();
+    let mut core = world.core(volume());
+    ready(&mut core);
+    change(&mut core, 0, ChangeOp::Truncate, 3, "/etc/own.conf", "").unwrap();
+    let path = "/.layers/00/etc/own.conf";
+    change(
+        &mut core,
+        0,
+        ChangeOp::Truncate,
+        3 + SLICE,
+        "/etc/own.conf",
+        "",
+    )
+    .unwrap();
+    assert_eq!(node(&core, path).unwrap().data.len() as u64, 3 + SLICE);
+    for far in [3 + 2 * SLICE + 1, 1 << 40, u64::MAX] {
+        assert_eq!(
+            change(&mut core, 0, ChangeOp::Truncate, far, "/etc/own.conf", "").err(),
+            Some(st(f::FILE_TOO_LARGE)),
+            "{far}"
+        );
+    }
+    assert_eq!(node(&core, path).unwrap().data.len() as u64, 3 + SLICE);
+    // No description stays behind, and a shorter size is taken as before.
+    assert!(core.volume.writing.is_empty());
+    change(&mut core, 0, ChangeOp::Truncate, 0, "/etc/own.conf", "").unwrap();
+    assert!(node(&core, path).unwrap().data.is_empty());
+    // A lower file is copied first, and the request sent again meets the same bound.
+    let far = 1 << 30;
+    let reply = change(&mut core, 0, ChangeOp::Truncate, far, "/etc/copyme", "").unwrap();
+    let ticket = copying(&reply);
+    settle(&mut core);
+    assert_eq!(core.copy_wait(ticket), Wait::Over(0));
+    let size = node(&core, "/.layers/00/etc/copyme").unwrap().data.len();
+    assert_eq!(
+        change(&mut core, 0, ChangeOp::Truncate, far, "/etc/copyme", "").err(),
+        Some(st(f::FILE_TOO_LARGE))
+    );
+    assert_eq!(
+        node(&core, "/.layers/00/etc/copyme").unwrap().data.len(),
+        size
+    );
+}
+
 #[test]
 fn the_rights_of_the_lower_attributes_are_checked_before_a_byte_is_copied() {
     let mut world = World::new();
@@ -7006,6 +7055,44 @@ mod walk_hold_tests {
             node(&core, "/.layers/00/etc/own.conf").unwrap().data.len(),
             2
         );
+    }
+
+    /// The size is read at the try that truncates: a file cut while the walk held the stage has a
+    /// longer gap.
+    #[test]
+    fn a_truncate_held_by_the_walk_looks_at_the_size_again() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        change(&mut core, 0, ChangeOp::Truncate, 100, "/etc/own.conf", "").unwrap();
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        crate::volume::Volume::walk_waits(&mut core.volume, false);
+        core.volume.walking_at = Some("truncate");
+        let mut job = J::new();
+        job.start(0, ChangeOp::Truncate, 100 + SLICE, 0, b"/etc/own.conf", b"")
+            .unwrap();
+        for _ in 0..1000 {
+            match core.change_step(&c, &mut job, &mut Writer::new()) {
+                ChangeStep::Walking => {
+                    core.walk_hold = false;
+                    core.volume
+                        .nodes
+                        .get_mut(&b"/.layers/00/etc/own.conf"[..])
+                        .unwrap()
+                        .data
+                        .clear();
+                }
+                ChangeStep::More | ChangeStep::Posted => {}
+                ChangeStep::Wait => panic!("the lock is free"),
+                ChangeStep::Done(r) => {
+                    assert_eq!(r.map(drop), Err(st(f::FILE_TOO_LARGE)));
+                    assert!(core.volume.writing.is_empty());
+                    return;
+                }
+            }
+        }
+        panic!("the job did not end");
     }
 
     #[test]

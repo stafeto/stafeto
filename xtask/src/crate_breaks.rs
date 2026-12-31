@@ -348,6 +348,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: []",
     ),
     (
+        "layerd/break-layerd-truncate-gap",
+        "change_tests::a_truncate_by_path_grows_by_one_slice_at_the_most",
+        "assertion `left == right` failed: 32772\n  left: None",
+    ),
+    (
         "layerd/break-layerd-unnamed-at-start",
         "change_tests::a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_files",
         "assertion `left == right` failed\n  left: (1, 2)",
