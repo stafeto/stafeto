@@ -17345,8 +17345,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ping-flood", || ping_flood::run(&[])),
         // What an ordinary user's requests to posix, clock and entropy take from CPU 0.
         job("user-flood", || user_flood::run(&[])),
-        // The boots beside the flood: the timer, the hung services, the failed loads and the
-        // allowance.
+        // The boots beside the flood: the timer, the hung services and the allowance.
         job("user-flood timer", user_flood::timer),
         // Each budget of the three services unbound, the cleanup at the budgeted level and init
         // that passes no `free`: a phase of the flood must fail its bound under each.

@@ -4077,6 +4077,7 @@ mod tests {
         let mut q = ReadyQueue::new();
         let shared = Shared(&raw mut q);
         let stop = core::sync::atomic::AtomicBool::new(false);
+        let reads = core::sync::atomic::AtomicBool::new(false);
         let seen = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let shared = shared;
@@ -4089,9 +4090,14 @@ mod tests {
                         Some(7) => seen[2] += 1,
                         Some(other) => panic!("a top of {other} was never there"),
                     }
+                    reads.store(true, Ordering::Relaxed);
                 }
                 seen
             });
+            // On a busy host the writer could end before the reader ran at all.
+            while !reads.load(Ordering::Relaxed) && !reader.is_finished() {
+                std::thread::yield_now();
+            }
             for _ in 0..200_000 {
                 // SAFETY: the items stay alive and in place; the levels
                 // are theirs.

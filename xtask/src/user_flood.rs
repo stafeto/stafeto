@@ -18,9 +18,9 @@
 //! (stafeto#1633).
 //!
 //! `cargo xtask user-flood` boots the flood. `cargo xtask user-flood timer` boots the rest: the
-//! lateness of a timer with no thread at 40; the process and clock services hung in a request;
-//! two failing spawns and two failing execs in a row under a flood; and an allowance of 4
-//! (`break-init-allowance-four`), which must be passed.
+//! lateness of a timer with no thread at 40; the process and clock services hung from a timer of
+//! their own; and an allowance of 4 (`break-init-allowance-four`), which must be passed. The end
+//! of an aborted exec under a flood has no boot yet (stafeto#1855).
 
 use std::time::Duration;
 
