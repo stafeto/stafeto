@@ -1404,6 +1404,44 @@ mod tests {
         assert_eq!(stuck.said.last(), Some(&("ecam", 4, 0)));
     }
 
+    /// A controller of which only CSTS.RDY matters to the stop.
+    struct ReadyRegs(bool);
+
+    impl crate::device::Regs for ReadyRegs {
+        fn write(&mut self, _: &Record, _: &Write) -> bool {
+            true
+        }
+
+        fn confirmed(&mut self, _: &Record, _: Confirm) -> bool {
+            true
+        }
+
+        fn gate_open(&mut self, _: &Record, _: Gate) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_stop_says_when_it_left_the_shutdown_of_a_controller_out() {
+        assert!(crate::device::keeps_cache_debt(&NVME_QEMU_DATA));
+        assert!(!crate::device::keeps_cache_debt(&SD_BLK));
+        for ready in [true, false] {
+            let mut skipped = false;
+            let held =
+                crate::device::stop_noting(&NVME_QEMU_DATA, &mut ReadyRegs(ready), &mut skipped);
+            assert!(held);
+            assert_eq!(skipped, !ready, "CSTS.RDY = {ready}");
+        }
+    }
+
+    #[test]
+    fn the_word_of_the_cache_debt_lies_in_the_queues_object() {
+        let queues = NVME_QEMU_BLK.dma[0];
+        assert_eq!(queues.name, "nvme");
+        assert!(queues.size >= proto_init::cache_debt::AT as u64 + 4);
+        assert_eq!(proto_init::cache_debt::AT, nvme::device::OWNER_AT + 0x1000);
+    }
+
     #[test]
     fn the_nvme_record_finds_the_second_controller_its_bar_and_its_two_vectors() {
         let table: Vec<Record> = STORE_PROBE_TABLE

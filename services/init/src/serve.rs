@@ -72,9 +72,7 @@ use proto_init::{
     Stats, VERSION, Work,
 };
 use proto_wire::{Name, Status};
-#[cfg(feature = "dma-watch")]
-use rt::handle::Memory;
-use rt::handle::{Any, Channel, MsiDevice, Outgoing, Process, Resource, Thread, Timer};
+use rt::handle::{Any, Channel, Memory, MsiDevice, Outgoing, Process, Resource, Thread, Timer};
 use rt::loader::Spawned;
 use rt::service::{Answer, Notice, Pending, Request, Service, Session};
 use rt::startup::Giver;
@@ -161,9 +159,9 @@ impl Instance {
         &self.process
     }
 
-    /// Init's handle to the instance's first DMA object, if any, which
-    /// the probe of a stop reads (feature `dma-watch`).
-    #[cfg(feature = "dma-watch")]
+    /// Init's handle to the instance's first DMA object, if any, which the worker reads once
+    /// the device stopped: the word of a disk's cache debt, and the probe of a stop (feature
+    /// `dma-watch`).
     pub fn dma(&self) -> Option<&Handle<Memory>> {
         self.dma.first().and_then(Option::as_ref)
     }

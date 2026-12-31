@@ -104,6 +104,10 @@ break-measure-twice = []
 break-no-enable = []
 break-no-start = []
 break-keep-master = []
+# The cache debt of an NVMe disk (`data-probe reconnect`): a shutdown left out is not counted,
+# and the word of the instance that follows is left unseeded.
+break-init-skip-silent = []
+break-init-debt-dropped = []
 break-master-left = []
 table-test = []
 # The probe of a service whose loop starts late because init holds back its CONNECT (xtask late-connect).

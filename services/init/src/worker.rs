@@ -1317,6 +1317,9 @@ fn start_data(
         // START_DATA_MAX keeps all of them within the giver's.
         let _ = spawned.giver.give(d.name, copy.erase());
         own[8 * i..8 * i + 8].copy_from_slice(&pa.to_le_bytes());
+        if i == 0 && init::device::keeps_cache_debt(record) {
+            seed_cache_debt(record, &object)?;
+        }
         kept[i] = Some(object);
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
@@ -1757,6 +1760,67 @@ pub const SETTLE_READS: u32 = 1_000_000;
 /// (`take_stuck`).
 static STUCK: AtomicU64 = AtomicU64::new(0);
 
+/// The records whose next disk service owes its client an error, a bit each by place
+/// (`proto_init::cache_debt`). `load` seeds the word of the instance from it, `stop` sets it
+/// again from the word the instance left, so it stands until a FLUSH was told.
+static CACHE_DEBT: AtomicU64 = AtomicU64::new(0);
+
+/// Where the worker maps the word of the cache debt.
+const DEBT_WINDOW: usize = 0x6f_0000_0000;
+
+/// The page of `object` that holds the word of the cache debt, for `use_word`; false when it
+/// does not map.
+fn with_debt_word(object: &Handle<Memory>, use_word: impl FnOnce(*mut u32)) -> bool {
+    let own = view::<Process>(OWN);
+    let page = proto_init::cache_debt::AT as u64 & !(PAGE - 1);
+    if sys::mem_map(&own, object, page, PAGE, DEBT_WINDOW, Access::ReadWrite).is_err() {
+        return false;
+    }
+    let at = DEBT_WINDOW + (proto_init::cache_debt::AT as u64 - page) as usize;
+    use_word(at as *mut u32);
+    // SAFETY: only the worker maps and uses DEBT_WINDOW.
+    let _ = unsafe { sys::mem_unmap(&own, DEBT_WINDOW, PAGE) };
+    true
+}
+
+/// Reads what the instance of the record at `place`, whose device stopped, left of the debt.
+fn note_cache_debt(place: usize, record: &Record, gone: &Instance, skipped: bool) {
+    if !init::device::keeps_cache_debt(record) {
+        return;
+    }
+    let Some(object) = gone.dma() else { return };
+    let mut word = 0;
+    // SAFETY: the word is mapped, and the instance and its device no longer write it.
+    let read = with_debt_word(object, |at| word = unsafe { at.read_volatile() });
+    // A word that cannot be read may owe.
+    if !read || proto_init::cache_debt::carried(word, skipped) {
+        CACHE_DEBT.fetch_or(1 << place, Ordering::AcqRel);
+        rt::println!(
+            "init: {}: answered writes may be gone, the next instance is told",
+            record.name
+        );
+    } else {
+        CACHE_DEBT.fetch_and(!(1 << place), Ordering::AcqRel);
+    }
+}
+
+/// Puts the debt of the record into the queues' object of the instance about to load.
+fn seed_cache_debt(record: &Record, object: &Handle<Memory>) -> Result<(), Error> {
+    let Some(place) = table::find(table::table(), record.name.as_bytes()) else {
+        return Ok(());
+    };
+    if CACHE_DEBT.load(Ordering::Acquire) & (1 << place) == 0
+        || cfg!(feature = "break-init-debt-dropped")
+    {
+        return Ok(());
+    }
+    // SAFETY: the word is mapped, and no instance runs yet.
+    let seeded = with_debt_word(object, |at| unsafe {
+        at.write_volatile(proto_init::cache_debt::OWED)
+    });
+    if seeded { Ok(()) } else { Err(Error::NoMemory) }
+}
+
 /// Whether the device of the record at `place` did not stop at the last
 /// teardown or kill; the mark goes.
 pub fn take_stuck(place: usize) -> bool {
@@ -1771,7 +1835,8 @@ pub fn take_stuck(place: usize) -> bool {
 /// is marked broken (`take_stuck`).
 fn stop(place: usize, mut gone: Instance) {
     let record = &table::table()[place];
-    let mut stopped = init::device::stop(record, &mut Hw);
+    let mut skipped = false;
+    let mut stopped = init::device::stop_noting(record, &mut Hw, &mut skipped);
     // The probe of a stop that does not confirm while the record looks for its function.
     if cfg!(feature = "probe-walk-stuck") && resolve::looking(place) {
         stopped = false;
@@ -1790,6 +1855,7 @@ fn stop(place: usize, mut gone: Instance) {
         // The memory of clients the dead service pinned goes back to the clients' owners only
         // now, with the device stopped (kernel decision llq, 2026-12-18).
         gone.unpin_all();
+        note_cache_debt(place, record, &gone, skipped);
     } else {
         gone.keep_dma();
         STUCK.fetch_or(1 << place, Ordering::AcqRel);
