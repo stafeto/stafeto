@@ -654,9 +654,20 @@ build gives 120 minutes at most for the job.
 
 ## The public AWS image (AMI)
 
-The [Mac release](release-local.md) stages the gated root and the empty data volume with
-`cargo xtask aws-layered-check --stage-disks`. The pack step includes
-`stafeto-<version>-aws-root.raw.xz` and `stafeto-<version>-aws-data.raw.xz` in `SHA256SUMS`.
+The [Mac release](release-local.md) stages the gated root, the empty data volume and the root of
+the [VPN image](vpn.md) with `cargo xtask aws-layered-check --stage-disks`. The pack step includes
+`stafeto-<version>-aws-root.raw.xz`, `stafeto-<version>-aws-data.raw.xz` and
+`stafeto-<version>-aws-vpn.raw.xz` in `SHA256SUMS`.
+
+From 0.12.0 `cargo xtask aws release <version>` registers two images: `stafeto-<version>` and
+`stafeto-vpn-<version>` (one root snapshot, NitroTPM, IMDSv2), with the same tags and the same
+protection from `clean` and `sweep`. `--public` makes the main image public and leaves the VPN
+image private: that one is published in a step of its own, after its checks
+([Publishing the VPN image](#publishing-the-vpn-image)). `--image main` or `--image vpn` takes
+one of the two; after a failure of the VPN image that left the main one registered, run again
+with a fresh session and `--image vpn`. Each id is written as soon as the image exists, to
+`target/aws/<S>/ami-release.txt` and `ami-vpn-release.txt`. When a later step fails, finish
+that image as the message says, with no second upload.
 The signer publishes the entire `dist` directory at `https://releases.stafeto.org/v<version>/`
 and keeps a local copy. Rebuild older cached signing inputs that lack these files.
 Account numbers, ids and addresses are never written in the notes, the repository or a
@@ -678,9 +689,9 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    encryption by default is on (the direct EBS API path wants it off), the serial console,
    the dry run of `run-instances` and the project resources that exist. Stop on any other answer.
 2. **Inspect.** `cargo xtask aws release 0.9.0 --session 9001 --dry-run` downloads the manifest
-   and both disks from `https://releases.stafeto.org/v0.9.0/`. For an offline preview append
+   and its disks from `https://releases.stafeto.org/v0.9.0/`. For an offline preview append
    `--from "$HOME/scratchpad/stafeto-release/v0.9.0/dist"`. The optional `--github` selects
-   the GitHub Actions release explicitly. Sources never mix. Both disks must pass SHA-256
+   the GitHub Actions release explicitly. Sources never mix. Every disk must pass SHA-256
    before unpacking. Preview prints each planned AWS call, including each nonzero block,
    assuming an empty sweep and encryption by default off. It makes no AWS calls.
    The manifest establishes consistency with the selected release; verify the publisher separately.
@@ -755,9 +766,40 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    volume too) or the `register-image` block of the 0.4.0 notes. The releases 0.5.1 to 0.6.1
    did not attach it; this step restores it.
 
+### Publishing the VPN image
+
+The boot check of the main image logs in over SSH, which this image does not have. Its steps
+take the place of 4 to 7 above; steps 1 to 3 are the same, and steps 8 and 9 apply to it too.
+
+4. **Boot check (manual).** Write the user data to `peers.txt` (the public key of a client made
+   for this check, address `10.8.0.2`) and run `cargo xtask aws boot --ami <ami> --try --session
+   <S> --lifetime-hours 3 --user-data peers.txt --end "wgd: ready" --timeout 900`. The console
+   shows `vpn: the server key comes from the TPM of this instance`, `vpn: user data read, 1
+   peers` and the public key.
+5. **The tunnel (manual).** Open UDP 51820 of the group of the try-out to your own address
+   (`aws ec2 authorize-security-group-ingress`). With a real client, a phone if there is one,
+   send all traffic through the tunnel: a name resolves, an HTTPS page opens and shows the
+   address of the instance, no IPv6 traffic goes around the tunnel, and
+   `http://169.254.169.254/` gives no answer. The group of a try-out lets the instance send
+   HTTPS and DNS only, so try no other port. Then reboot, and stop and start: the public key
+   stays and the client comes back. A second instance from the same image has another key.
+   Save the console after each of these and search it for the client's key, its two addresses
+   and a destination it visited: none is there.
+6. **No write to the disk (manual).** After the last stop wait 10 minutes and read
+   `VolumeWriteOps` and `VolumeWriteBytes` of each root volume (`aws cloudwatch
+   get-metric-statistics`, namespace `AWS/EBS`, period 60, statistic `Sum`): every value
+   returned is 0, and `VolumeReadOps` is above 0, which shows that the metrics are there. A
+   minute with no value is a gap: report it. Then `cargo xtask aws clean --session <S>
+   --keep-image`.
+7. **Make it public after owner approval.** Check the block of public images as in step 7
+   above, then `cargo xtask aws release <version> --session <S> --image vpn --public --ami
+   <ami>`. It checks that the id is the image `stafeto-vpn-<version>` of this account with the
+   tag of the version, and changes its launch permission. Nothing is uploaded.
+
 ### Closing the previous image
 
-Do it when the new image is public and checked, and the notes of the new release name it.
+Do it when the new image is public and checked, and the notes of the new release name it. The VPN image of the previous release is closed by the same
+steps, once the VPN image of the new release is public; until then it stays.
 
 1. **Take it off the public list (manual).** `aws ec2 modify-image-attribute --image-id
    <previous ami> --launch-permission "Remove=[{Group=all}]"`. A new launch from it by a stranger
