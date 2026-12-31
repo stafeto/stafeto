@@ -9076,14 +9076,14 @@ const CLONES_BREAKS: [ClonesBreak; 4] = [
             "posix-tty: clones of clock: an unsigned SET of user 1000 after the superuser's gave 3",
         ],
     },
-    // The tree alone holds user 1000: 253 clones, past its share of 192, and no other user
-    // of the tree forks.
+    // The tree alone holds user 1000: 233 clones beside the 20 idle children, past its share
+    // of 192, and no other user of the tree forks.
     ClonesBreak {
         command: "clones-break-pipe",
         image: "boot-posix-tty-clones-pipe.img",
         programs: &POSIX_TTY_CLONES_PIPE_PROGRAMS,
         failed: &[
-            "posix-tty: clones of pipe: the unnamed clones of user 1000 gave 25",
+            "posix-tty: clones of pipe: the unnamed clones of user 1000 gave 2",
             "posix-tty: clones of pipe: a fork of user 1001 beside it, errno gave 11",
         ],
     },
@@ -9092,7 +9092,7 @@ const CLONES_BREAKS: [ClonesBreak; 4] = [
         image: "boot-posix-tty-clones-terminal.img",
         programs: &POSIX_TTY_CLONES_TERMINAL_PROGRAMS,
         failed: &[
-            "posix-tty: clones of terminal: the unnamed clones of user 1000 gave 25",
+            "posix-tty: clones of terminal: the unnamed clones of user 1000 gave 2",
             "posix-tty: clones of terminal: a fork of user 1001 beside it, errno gave 11",
         ],
     },
