@@ -236,6 +236,7 @@ impl Lower for Ram {
                 uid: info.uid,
                 gid: info.gid,
                 ino: info.inode,
+                size: info.size,
                 atime: ns_of(info.access_time),
                 mtime: ns_of(info.modify_time),
             }))
