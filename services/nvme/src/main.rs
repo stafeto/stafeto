@@ -919,10 +919,7 @@ impl Disk {
         }
     }
 
-    /// Writes what the cache owes into the queues' object, where init finds it. Out of line: the
-    /// store of `rt::mmio` is hidden from the compiler's workaround of the Cortex-A53 erratum
-    /// 835769, so no multiply of a caller may follow it directly.
-    #[inline(never)]
+    /// Writes what the cache owes into the queues' object, where init finds it.
     fn publish(&self) {
         // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves
         // alone; init reads it once this process is gone.
