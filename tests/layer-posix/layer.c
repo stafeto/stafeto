@@ -2551,7 +2551,9 @@ static int more_files_than_places_for_copies_are_all_copied(void) {
     for (int i = 0; i < FILES_MORE; i++) {
         snprintf(tasks[i].path, sizeof tasks[i].path, "/race/f%02d", i);
         tasks[i].result = -1;
-        LP_CHECK(pthread_create(&threads[i], &attr, more_writer, &tasks[i]) == 0);
+        int made = pthread_create(&threads[i], &attr, more_writer, &tasks[i]);
+        if (made != 0) printf("layer-posix: pthread_create of thread %d of %d gives %d\n", i, FILES_MORE, made);
+        LP_CHECK(made == 0);
     }
     int bad = 0;
     for (int i = 0; i < FILES_MORE; i++) {
