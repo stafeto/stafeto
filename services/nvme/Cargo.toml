@@ -40,8 +40,25 @@ probe-slow-fail = []
 # another exit code (`fails`) or faults before it says so (`faults`): neither moves the record.
 probe-mismatch-fails = []
 probe-mismatch-faults = []
+# `break-nvme-reset-forgets`: a reset of the controller owes no FLUSH an error.
+# `break-nvme-told-still-owed`: a FLUSH the reset interrupted and told IO leaves the error owed.
+break-nvme-reset-forgets = []
+break-nvme-told-still-owed = []
+# The points at which the cache probes of `data-probe reconnect` strike: at the first FLUSH after
+# a write of the marker, in the first instance alone. `probe-cache-reset`: a reset in place.
+# `probe-cache-unready`: CC = 0 and a fault, so init finds the controller not ready and leaves
+# its shutdown out. `probe-cache-crash`: a fault with the controller ready. With
+# `probe-cache-reset` and `probe-cache-crash`: a reset in place and then the fault.
+probe-cache-reset = ["nvme/probe"]
+probe-cache-unready = []
+probe-cache-crash = []
 
 [dependencies]
+# The word of the cache debt, which the library and init share.
+proto-init = { path = "../../proto/init" }
+
+[dev-dependencies]
+nvme = { path = "../../lib/nvme", features = ["model"] }
 
 # The program alone runs on stafeto: the host tests of the library build without rt.
 [target.'cfg(target_os = "none")'.dependencies]
@@ -49,7 +66,6 @@ abi = { path = "../../lib/abi" }
 nvme = { path = "../../lib/nvme" }
 pci = { path = "../../lib/pci" }
 proto-blk = { path = "../../proto/blk" }
-proto-init = { path = "../../proto/init" }
 proto-wire = { path = "../../proto/wire" }
 rt = { path = "../../lib/rt" }
 virtio-blk = { path = "../virtio-blk" }

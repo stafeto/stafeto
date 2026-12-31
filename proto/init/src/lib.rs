@@ -1046,6 +1046,25 @@ pub const OWN_ARGS_MAX: usize = 232;
 /// The bytes of the arguments of a service before its own.
 pub const SERVICE_ARGS_FIXED: usize = 24;
 
+/// The word by which a disk service of a controller with a volatile write cache tells init, and
+/// init tells the instance that follows it, what the cache may owe (stafeto#1768). It lies in the
+/// first DMA object of the record, which init makes for each instance, seeds before the service
+/// runs and reads once the device of the instance stopped.
+pub mod cache_debt {
+    /// Where the word (u32) lies in the object: a page the driver's queues leave free.
+    pub const AT: usize = 0x7000;
+    /// A write ended well since the last FLUSH that did.
+    pub const UNFLUSHED: u32 = 1;
+    /// Answered writes may be gone: the next FLUSH answers IO, once.
+    pub const OWED: u32 = 2;
+
+    /// Whether the instance that follows owes its client the error. `word` is what the ended one
+    /// left; `skipped` says that init left out the shutdown that commits the cache.
+    pub const fn carried(word: u32, skipped: bool) -> bool {
+        word & OWED != 0 || skipped && word & UNFLUSHED != 0
+    }
+}
+
 /// The 16-bit epoch of the descriptions of a service instance, made from
 /// its `instance` (`ServiceArgs::instance`): never 0, and one more for each
 /// consecutive instance until 0xFFFF of them have passed.

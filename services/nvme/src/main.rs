@@ -33,6 +33,11 @@
 //! Init stops the controller (a normal shutdown, then CC = 0) before it lets the DMA objects of
 //! an instance that ended go.
 //!
+//! With a volatile write cache, a reset that no confirmed shutdown came before may drop writes
+//! the controller had answered. The service then answers IO to one FLUSH (`nvme_blk::Debt`), and
+//! keeps what it owes in a word of the queues' object (`proto_init::cache_debt`), which init
+//! carries to the instance that follows (stafeto#1768).
+//!
 //! A disk whose blocks are 4 KiB reports `block` 4096, and a request that does not begin and
 //! end on a block (a sector and a count that are multiples of 8) is INVALID.
 
@@ -47,7 +52,7 @@ use nvme::{Cause, Completion, Event, Nvme, Outcome as NvmeOutcome, Platform, Reg
 use proto_blk::{
     BUFFER_SIZE, CELL_BYTES, FLAG_FLUSH, Info, Io, Key, Method, SECTOR, VERSION, code, read_buffer,
 };
-use proto_init::ServiceArgs;
+use proto_init::{ServiceArgs, cache_debt};
 use proto_wire::{Status, long};
 use rt::handle::{Channel, Interrupt, Memory, Outgoing, Process, Resource, Timer};
 use rt::service::{
@@ -465,6 +470,14 @@ fn main(_: u64) -> u64 {
     let Some(found) = controller.info().copied() else {
         return NO_DEVICE;
     };
+    // What an earlier instance left, which init seeded in the queues' object.
+    // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves alone
+    // (`nvme::OWNER_AT`); init wrote it before this service ran.
+    let left = unsafe { core::ptr::read_volatile((NVME_AT + cache_debt::AT) as *const u32) };
+    let debt = nvme_blk::Debt::new(found.vwc, left);
+    if left & cache_debt::OWED != 0 && found.vwc {
+        rt::println!("nvme: writes answered before may be gone: the next FLUSH answers IO");
+    }
     let block = 1u32 << found.block_shift;
     let sectors = found.blocks << (found.block_shift - 9);
     rt::println!(
@@ -534,6 +547,18 @@ fn main(_: u64) -> u64 {
         },
         shift: found.block_shift,
         inflight: 0,
+        debt,
+        #[cfg(any(
+            feature = "probe-cache-reset",
+            feature = "probe-cache-unready",
+            feature = "probe-cache-crash"
+        ))]
+        strike: Strike {
+            armed: args.is_some_and(|a| a.instance == 0),
+            marked: false,
+        },
+        #[cfg(feature = "probe-cache-reset")]
+        level,
         up: true,
         down: false,
         #[cfg(feature = "probe-controller-down")]
@@ -560,6 +585,7 @@ fn main(_: u64) -> u64 {
         rt::service::report_steps(15);
         rt::service::table_steps();
     }
+    disk.publish();
     let config = Config {
         issued: 0,
         heartbeat: Some(Heartbeat {
@@ -605,6 +631,18 @@ struct Disk {
     inflight: u32,
     /// False from a reset in place until the queues are up again.
     up: bool,
+    /// What the volatile write cache may owe the client.
+    debt: nvme_blk::Debt,
+    /// The point the cache probes strike at.
+    #[cfg(any(
+        feature = "probe-cache-reset",
+        feature = "probe-cache-unready",
+        feature = "probe-cache-crash"
+    ))]
+    strike: Strike,
+    /// The level of the channel the reset of a probe sleeps on.
+    #[cfg(feature = "probe-cache-reset")]
+    level: u8,
     /// The controller is down for good and the service stays: every request of the disk is IO.
     down: bool,
     /// The volume of a client is open (its name was asked), for `probe-controller-down`.
@@ -638,6 +676,26 @@ struct Disk {
     /// The time of the last line of `gate_line`.
     closes_at: u64,
 }
+
+/// What the cache probes of `data-probe reconnect` watch for: a write of the marker, and then
+/// the first FLUSH.
+#[cfg(any(
+    feature = "probe-cache-reset",
+    feature = "probe-cache-unready",
+    feature = "probe-cache-crash"
+))]
+struct Strike {
+    armed: bool,
+    marked: bool,
+}
+
+/// The first bytes of a block of the probe's file.
+#[cfg(any(
+    feature = "probe-cache-reset",
+    feature = "probe-cache-unready",
+    feature = "probe-cache-crash"
+))]
+const MARKER: &[u8] = b"STAFETO-PROBE-CACHE";
 
 /// The least time between two lines about the overruns of the budget.
 const BUDGET_LINE_NS: u64 = 1_000_000_000;
@@ -745,6 +803,8 @@ impl Disk {
                         Cause::NotReady | Cause::NotCleared => "CSTS.RDY did not change",
                     };
                     self.up = false;
+                    self.debt.lost();
+                    self.publish();
                     rt::println!("nvme: reset in place: {why}");
                 }
                 Event::Failed(why) => {
@@ -773,6 +833,78 @@ impl Disk {
         }
         rt::println!("nvme: the write cache is volatile: the service stays and answers IO");
         self.down = true;
+        self.debt.lost();
+        self.publish();
+    }
+
+    /// Arms the point of the cache probes: a write of a block that begins with the marker.
+    #[cfg(any(
+        feature = "probe-cache-reset",
+        feature = "probe-cache-unready",
+        feature = "probe-cache-crash"
+    ))]
+    fn mark(&mut self, place: usize, count: u32) {
+        let cell = self.nvme.cell_va(place as u8) as *const u8;
+        for sector in 0..count as usize {
+            // SAFETY: the sector lies in the cell, which holds the `count` sectors just copied.
+            let head = unsafe {
+                core::ptr::read_volatile(cell.add(sector * SECTOR).cast::<[u8; MARKER.len()]>())
+            };
+            if self.strike.armed && head == *MARKER {
+                self.strike.armed = false;
+                self.strike.marked = true;
+                rt::println!("nvme: probe: the marker is written");
+            }
+        }
+    }
+
+    /// What the feature of the probe does to the controller before the FLUSH that follows the
+    /// marker.
+    #[cfg(any(
+        feature = "probe-cache-reset",
+        feature = "probe-cache-unready",
+        feature = "probe-cache-crash"
+    ))]
+    fn strike(&mut self) {
+        #[cfg(feature = "probe-cache-reset")]
+        {
+            rt::println!("nvme: probe: the controller is reset in place");
+            let level = self.level;
+            let Some(sleeper) = Sleeper::new(level) else {
+                return;
+            };
+            self.nvme.probe_reset();
+            self.up = false;
+            let began = now_ns();
+            while !self.up && now_ns() - began < BRINGUP_LIMIT_NS {
+                self.pump();
+                sleeper.sleep(BRINGUP_TICK_NS);
+            }
+        }
+        #[cfg(feature = "probe-cache-unready")]
+        {
+            rt::println!("nvme: probe: crashed with the controller not ready");
+            let bar = self.nvme.platform().bar;
+            bar.write32(nvme::regs::CC, 0);
+            while bar.read32(nvme::regs::CSTS) & nvme::regs::CSTS_RDY != 0 {
+                core::hint::spin_loop();
+            }
+            fault();
+        }
+        #[cfg(feature = "probe-cache-crash")]
+        {
+            rt::println!("nvme: probe: crashed with the controller ready");
+            fault();
+        }
+    }
+
+    /// Writes what the cache owes into the queues' object, where init finds it.
+    fn publish(&self) {
+        // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves
+        // alone; init reads it once this process is gone.
+        unsafe {
+            core::ptr::write_volatile((NVME_AT + cache_debt::AT) as *mut u32, self.debt.word());
+        }
     }
 
     /// The command that ended: its place tells the waiting client, or goes free.
@@ -796,6 +928,13 @@ impl Disk {
             NvmeOutcome::Ok => Outcome::Ok,
             NvmeOutcome::Error { .. } | NvmeOutcome::Aborted => Outcome::Io,
         };
+        // Before the client hears of it, the word says what a crash from here on would lose.
+        match (self.cells.request(place).0, outcome) {
+            (Kind::Write, Outcome::Ok) => self.debt.written(),
+            (Kind::Flush, Outcome::Ok) => self.debt.flushed(),
+            _ => {}
+        }
+        self.publish();
         if let Told::Tell { label, key } = self.cells.complete(place, outcome) {
             self.ops.tell(label, key);
         }
@@ -848,6 +987,12 @@ impl Disk {
         };
         if kind == Kind::Write {
             copy_cell(&self.nvme, place, io.count, false);
+            #[cfg(any(
+                feature = "probe-cache-reset",
+                feature = "probe-cache-unready",
+                feature = "probe-cache-crash"
+            ))]
+            self.mark(place, io.count);
         }
         if let Some(at) = self.slba.get_mut(place) {
             *at = lba;
@@ -889,11 +1034,24 @@ impl Disk {
             Err(refusal) => return self.refuse(refusal),
         };
         debug_assert_eq!(place, FLUSH_PLACE);
+        #[cfg(any(
+            feature = "probe-cache-reset",
+            feature = "probe-cache-unready",
+            feature = "probe-cache-crash"
+        ))]
+        if core::mem::take(&mut self.strike.marked) {
+            self.strike();
+        }
+        if self.debt.take() {
+            self.publish();
+            return Answer::Status(code(proto_blk::IO));
+        }
         let label = r.label();
         let key = match self.ops.start(&mut s.data, label) {
             Ok(key) => key,
             Err(error) => return Answer::Status(Status::Kernel(error)),
         };
+        self.debt.sent();
         if let Err(reject) = self.nvme.flush() {
             self.ops.finish(&mut s.data, label, key);
             return rejected(reject);
@@ -967,6 +1125,10 @@ impl Disk {
             Taken::Done(done) => {
                 self.ops.finish(&mut s.data, label, key);
                 if let Some(refusal) = done.outcome.refusal() {
+                    if done.kind == Kind::Flush {
+                        self.debt.told();
+                        self.publish();
+                    }
                     return Answer::Status(refusal);
                 }
                 if done.kind == Kind::Read {
@@ -1071,7 +1233,12 @@ const METHODS: &[u16] = &[
 ];
 
 /// Ends the service with a fault: a load from page 0, after which the thread never runs.
-#[cfg(any(feature = "crash", feature = "probe-mismatch-faults"))]
+#[cfg(any(
+    feature = "crash",
+    feature = "probe-mismatch-faults",
+    feature = "probe-cache-unready",
+    feature = "probe-cache-crash"
+))]
 fn fault() {
     // SAFETY: the load is the fault the callers exist for.
     unsafe {
@@ -1110,7 +1277,12 @@ impl Service<0> for Disk {
             self.named = true;
         }
         match Method::from_number(r.method()) {
-            Some(Method::Read | Method::Write | Method::Flush) if self.down => {
+            Some(method @ (Method::Read | Method::Write | Method::Flush)) if self.down => {
+                // A FLUSH that is told IO here has told the loss.
+                if method == Method::Flush {
+                    self.debt.take();
+                    self.publish();
+                }
                 Answer::Status(code(proto_blk::IO))
             }
             Some(Method::Info) => self.info(r),
