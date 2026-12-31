@@ -142,7 +142,7 @@ enum {
 	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
 	S_MIX = 'm', S_COUNT = 'v', S_ALIASES = 'h',
 	S_EARLY = 'e', S_SHORT = 'b', S_TCP_ID = 'j', S_STALL = 'z', S_CUT = 'k', S_EMPTY = 'w',
-	S_OWNER = 'o', S_UNREADABLE = 'g', S_UNASKED = 'y', S_LATE = 'p',
+	S_OWNER = 'o', S_UNREADABLE = 'g', S_UNASKED = 'y', S_LATE = 'p', S_LATE_FAILURE = 'F',
 };
 
 /* The interface's own address under QEMU's user network, 10.0.2.15: a second
@@ -312,10 +312,12 @@ static void responder(int rd, int wr, int s53, int s5353, int own)
 	/* At most 512 question bytes, eight aliases and 64 compressed A records. */
 	uint8_t q[512], r[512 + (8 + 64) * 16];
 	for (;;) {
-		struct pollfd p[3] = {
+		/* The second server's socket is read in one scenario only. */
+		struct pollfd p[4] = {
 			{ rd, POLLIN, 0 }, { s53, POLLIN, 0 }, { s5353, POLLIN, 0 },
+			{ scenario == S_LATE_FAILURE ? own : -1, POLLIN, 0 },
 		};
-		if (poll(p, 3, -1) < 0)
+		if (poll(p, 4, -1) < 0)
 			continue;
 		if (p[0].revents) {
 			char c;
@@ -344,6 +346,30 @@ static void responder(int rd, int wr, int s53, int s5353, int own)
 			socklen_t len = sizeof junk;
 			recvfrom(s5353, q, sizeof q, 0, (struct sockaddr *)&junk, &len);
 		}
+		if (p[3].revents) {
+			/* The second server is asked: the first one's failure comes late,
+			 * and the second one's answer half a second after it. */
+			struct sockaddr_in from;
+			socklen_t len = sizeof from;
+			ssize_t got = recvfrom(own, q, sizeof q, 0, (struct sockaddr *)&from, &len);
+			size_t qend = 12;
+			while (got >= 13 && qend < (size_t)got && q[qend])
+				qend += (size_t)q[qend] + 1;
+			qend += 5;
+			if (got < 13 || qend > (size_t)got)
+				continue;
+			unsigned id = (unsigned)q[0] << 8 | q[1];
+			count++;
+			size_t n = build(r, q, qend, id, 2, 0, RIGHT, 0, 0);
+			put(s53, r, n, &from);
+			nanosleep(&(struct timespec){0, 500000000}, NULL);
+			n = build(r, q, qend, id, 0, 1, RIGHT, 0, 0);
+			put(own, r, n, &from);
+			/* A query sent to the first server meanwhile is counted. */
+			uint8_t again[512];
+			while (recv(s53, again, sizeof again, MSG_DONTWAIT) > 0)
+				count++;
+		}
 		if (!p[1].revents)
 			continue;
 		struct sockaddr_in from;
@@ -363,6 +389,7 @@ static void responder(int rd, int wr, int s53, int s5353, int own)
 		size_t n;
 		switch (scenario) {
 		case S_SILENT:
+		case S_LATE_FAILURE:
 			break;
 		case S_RETRY:
 			if (count >= 2) {
@@ -911,6 +938,19 @@ static void c_unasked(void)
 	resolv_is("nameserver 127.0.0.1\n");
 }
 
+/* The first server says nothing for its five seconds and then fails while the
+ * second one is asked: the wait for the second goes on, and no query goes back
+ * to the first. */
+static void c_late_failure(void)
+{
+	uint8_t a[4]; long ms;
+	resolv_is("nameserver 127.0.0.1\nnameserver 10.0.2.15\n");
+	scenario(S_LATE_FAILURE);
+	want_right(ask("t.test", a, &ms), a);
+	REQUIRE(queries() == 2);
+	resolv_is("nameserver 127.0.0.1\n");
+}
+
 /* The source port of each lookup is drawn anew: ports that follow one another
  * would be a choice an attacker can guess. */
 static void c_port(void)
@@ -989,6 +1029,7 @@ static const struct {
 	{ "owner", c_owner },
 	{ "unreadable", c_unreadable },
 	{ "unasked", c_unasked },
+	{ "late-failure", c_late_failure },
 	{ "port", c_port },
 	{ "cancel", c_cancel },
 };

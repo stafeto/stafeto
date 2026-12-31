@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// The checks of `net-dns`, in the order the program runs them.
-pub const CHECKS: [&str; 34] = [
+pub const CHECKS: [&str; 35] = [
     "answer",
     "id",
     "source",
@@ -82,6 +82,7 @@ pub const CHECKS: [&str; 34] = [
     "owner",
     "unreadable",
     "unasked",
+    "late-failure",
     "port",
     "cancel",
 ];
