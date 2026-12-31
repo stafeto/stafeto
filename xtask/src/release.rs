@@ -458,7 +458,7 @@ pub fn pack_command(args: &[String]) -> Result<(), String> {
 
 /// Fails when a file under `paths` holds a path of the build machine
 /// (tools/check-build-paths.py).
-fn check_build_paths(paths: &[&Path]) -> Result<(), String> {
+pub(crate) fn check_build_paths(paths: &[&Path]) -> Result<(), String> {
     python(
         Command::new("python3")
             .arg(crate::root().join("tools/check-build-paths.py"))
