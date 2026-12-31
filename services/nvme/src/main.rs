@@ -475,7 +475,7 @@ fn main(_: u64) -> u64 {
     // (`nvme::OWNER_AT`); init wrote it before this service ran.
     let left = unsafe { rt::mmio::read32(NVME_AT + cache_debt::AT) };
     let debt = nvme_blk::Debt::new(found.vwc, left);
-    if left & cache_debt::OWED != 0 && found.vwc {
+    if left & cache_debt::OWED != 0 {
         rt::println!("nvme: writes answered before may be gone: the next FLUSH answers IO");
     }
     let block = 1u32 << found.block_shift;
@@ -551,7 +551,8 @@ fn main(_: u64) -> u64 {
         #[cfg(any(
             feature = "probe-cache-reset",
             feature = "probe-cache-unready",
-            feature = "probe-cache-crash"
+            feature = "probe-cache-crash",
+            feature = "probe-cache-down"
         ))]
         strike: Strike {
             armed: args.is_some_and(|a| a.instance == 0),
@@ -637,7 +638,8 @@ struct Disk {
     #[cfg(any(
         feature = "probe-cache-reset",
         feature = "probe-cache-unready",
-        feature = "probe-cache-crash"
+        feature = "probe-cache-crash",
+        feature = "probe-cache-down"
     ))]
     strike: Strike,
     /// The level of the channel the reset of a probe sleeps on.
@@ -682,7 +684,8 @@ struct Disk {
 #[cfg(any(
     feature = "probe-cache-reset",
     feature = "probe-cache-unready",
-    feature = "probe-cache-crash"
+    feature = "probe-cache-crash",
+    feature = "probe-cache-down"
 ))]
 struct Strike {
     armed: bool,
@@ -693,7 +696,8 @@ struct Strike {
 #[cfg(any(
     feature = "probe-cache-reset",
     feature = "probe-cache-unready",
-    feature = "probe-cache-crash"
+    feature = "probe-cache-crash",
+    feature = "probe-cache-down"
 ))]
 const MARKER: &[u8] = b"STAFETO-PROBE-CACHE";
 
@@ -814,6 +818,9 @@ impl Disk {
                 Event::Stopped => sys::process_exit(FAILED),
                 Event::Up => {
                     self.up = true;
+                    if let Some(info) = self.nvme.info() {
+                        self.debt.cache(info.vwc);
+                    }
                     rt::println!("nvme: the queues are up again");
                 }
                 Event::Working => {}
@@ -841,7 +848,8 @@ impl Disk {
     #[cfg(any(
         feature = "probe-cache-reset",
         feature = "probe-cache-unready",
-        feature = "probe-cache-crash"
+        feature = "probe-cache-crash",
+        feature = "probe-cache-down"
     ))]
     fn mark(&mut self, place: usize, count: u32) {
         let cell = self.nvme.cell_va(place as u8);
@@ -863,7 +871,8 @@ impl Disk {
     #[cfg(any(
         feature = "probe-cache-reset",
         feature = "probe-cache-unready",
-        feature = "probe-cache-crash"
+        feature = "probe-cache-crash",
+        feature = "probe-cache-down"
     ))]
     fn strike(&mut self) {
         #[cfg(feature = "probe-cache-reset")]
@@ -889,6 +898,18 @@ impl Disk {
             while bar.read32(nvme::regs::CSTS) & nvme::regs::CSTS_RDY != 0 {
                 core::hint::spin_loop();
             }
+            fault();
+        }
+        #[cfg(feature = "probe-cache-down")]
+        {
+            // The controller is given up while the service stays, and the service ends then.
+            let bar = self.nvme.platform().bar;
+            bar.write32(nvme::regs::CC, 0);
+            while bar.read32(nvme::regs::CSTS) & nvme::regs::CSTS_RDY != 0 {
+                core::hint::spin_loop();
+            }
+            self.controller_down();
+            rt::println!("nvme: probe: crashed with the controller declared down");
             fault();
         }
         #[cfg(feature = "probe-cache-crash")]
@@ -993,7 +1014,8 @@ impl Disk {
             #[cfg(any(
                 feature = "probe-cache-reset",
                 feature = "probe-cache-unready",
-                feature = "probe-cache-crash"
+                feature = "probe-cache-crash",
+                feature = "probe-cache-down"
             ))]
             self.mark(place, io.count);
         }
@@ -1040,16 +1062,20 @@ impl Disk {
         #[cfg(any(
             feature = "probe-cache-reset",
             feature = "probe-cache-unready",
-            feature = "probe-cache-crash"
+            feature = "probe-cache-crash",
+            feature = "probe-cache-down"
         ))]
         if core::mem::take(&mut self.strike.marked) {
             self.strike();
         }
+        // The debt is told to the client of the disk alone: the session that gave the buffer.
+        let label = r.label();
+        if self.buffer != Some(label) {
+            return self.refuse(Refusal::NoBuffer);
+        }
         if self.debt.take() {
-            self.publish();
             return Answer::Status(code(proto_blk::IO));
         }
-        let label = r.label();
         let key = match self.ops.start(&mut s.data, label) {
             Ok(key) => key,
             Err(error) => return Answer::Status(Status::Kernel(error)),
@@ -1130,7 +1156,6 @@ impl Disk {
                 if let Some(refusal) = done.outcome.refusal() {
                     if done.kind == Kind::Flush {
                         self.debt.told();
-                        self.publish();
                     }
                     return Answer::Status(refusal);
                 }
@@ -1240,7 +1265,8 @@ const METHODS: &[u16] = &[
     feature = "crash",
     feature = "probe-mismatch-faults",
     feature = "probe-cache-unready",
-    feature = "probe-cache-crash"
+    feature = "probe-cache-crash",
+    feature = "probe-cache-down"
 ))]
 fn fault() {
     // SAFETY: the load is the fault the callers exist for.
@@ -1275,6 +1301,10 @@ impl Service<0> for Disk {
         if self.refused {
             return Answer::Status(code(proto_blk::IO));
         }
+        let client = self.buffer == Some(r.label());
+        if client && self.debt.heard() {
+            self.publish();
+        }
         #[cfg(feature = "probe-controller-down")]
         if Method::from_number(r.method()) == Some(Method::Id) {
             self.named = true;
@@ -1282,9 +1312,8 @@ impl Service<0> for Disk {
         match Method::from_number(r.method()) {
             Some(method @ (Method::Read | Method::Write | Method::Flush)) if self.down => {
                 // A FLUSH that is told IO here has told the loss.
-                if method == Method::Flush {
+                if method == Method::Flush && client {
                     self.debt.take();
-                    self.publish();
                 }
                 Answer::Status(code(proto_blk::IO))
             }

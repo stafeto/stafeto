@@ -54,7 +54,11 @@
 //! device does. With every answered WRITE flushed, and on a device with no
 //! volatile write cache, no FLUSH answers IO for this. A client that gets IO
 //! from FLUSH takes it that any WRITE answered since its last FLUSH READY may
-//! be gone. The debt belongs to the disk, and the first FLUSH takes it.
+//! be gone. The debt belongs to the disk, and the first FLUSH takes it. The
+//! NVMe service answers NO_BUFFER to a FLUSH of a session that gave no
+//! buffer, so the session that reads and writes is the one told. It keeps the
+//! debt until that session sends its next request, so a service that ends
+//! between the answer and its delivery tells the loss again.
 
 #![cfg_attr(not(test), no_std)]
 

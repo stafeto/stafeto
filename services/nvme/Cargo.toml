@@ -44,14 +44,22 @@ probe-mismatch-faults = []
 # `break-nvme-told-still-owed`: a FLUSH the reset interrupted and told IO leaves the error owed.
 break-nvme-reset-forgets = []
 break-nvme-told-still-owed = []
+# `break-nvme-told-before-heard`: the word drops the debt when the answer is made.
+# `break-nvme-carried-needs-cache`: a carried debt is dropped by a controller with no volatile cache.
+# `break-nvme-vwc-kept`: the cache the controller reports after a reset is not taken.
+break-nvme-told-before-heard = []
+break-nvme-carried-needs-cache = []
+break-nvme-vwc-kept = []
 # The points at which the cache probes of `data-probe reconnect` strike: at the first FLUSH after
 # a write of the marker, in the first instance alone. `probe-cache-reset`: a reset in place.
 # `probe-cache-unready`: CC = 0 and a fault, so init finds the controller not ready and leaves
 # its shutdown out. `probe-cache-crash`: a fault with the controller ready. With
 # `probe-cache-reset` and `probe-cache-crash`: a reset in place and then the fault.
+# `probe-cache-down`: CC = 0, the service declares the controller down and stays, then a fault.
 probe-cache-reset = ["nvme/probe"]
 probe-cache-unready = []
 probe-cache-crash = []
+probe-cache-down = []
 
 [dependencies]
 # The word of the cache debt, which the library and init share.

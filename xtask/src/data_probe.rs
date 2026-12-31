@@ -1517,6 +1517,7 @@ const PROGRAMS_CACHE_UNREADY: [ImageProgram; 5] =
 const PROGRAMS_CACHE_CRASH: [ImageProgram; 5] = cache_programs(&["probe-cache-crash"], INIT_CACHE);
 const PROGRAMS_CACHE_RESET_CRASH: [ImageProgram; 5] =
     cache_programs(&["probe-cache-reset", "probe-cache-crash"], INIT_CACHE);
+const PROGRAMS_CACHE_DOWN: [ImageProgram; 5] = cache_programs(&["probe-cache-down"], INIT_CACHE);
 const PROGRAMS_CACHE_RESET_BROKEN: [ImageProgram; 5] = cache_programs(
     &["probe-cache-reset", "break-nvme-reset-forgets"],
     INIT_CACHE,
@@ -1548,7 +1549,7 @@ type CacheRow = (
     &'static str,
     bool,
 );
-const CACHE_ROWS: [CacheRow; 4] = [
+const CACHE_ROWS: [CacheRow; 5] = [
     (
         "cache-reset",
         &PROGRAMS_CACHE_RESET,
@@ -1574,6 +1575,13 @@ const CACHE_ROWS: [CacheRow; 4] = [
         "cache-reset-crash",
         &PROGRAMS_CACHE_RESET_CRASH,
         "nvme: probe: crashed with the controller ready",
+        FSYNC_EIO,
+        true,
+    ),
+    (
+        "cache-down",
+        &PROGRAMS_CACHE_DOWN,
+        "nvme: probe: crashed with the controller declared down",
         FSYNC_EIO,
         true,
     ),
