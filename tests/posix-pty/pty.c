@@ -441,6 +441,10 @@ static int spawn_actions(void) {
 }
 
 static int clone_chain_count;
+/* The chain fills the 320 places of the table, and an exit status holds 255:
+ * the child ends with the count less this. */
+#define CLONE_COUNT_BASE 100
+#define CLONE_COUNT_LEAST 300
 static int clone_full_table(void) {
     struct pair p;
     CHECK(make_pair(&p) == 0);
@@ -455,7 +459,7 @@ static int clone_full_table(void) {
             if (fds[i] < 0) _exit(72);
         }
         int used = stafeto_pty_clone_full(fds[0]);
-        if (used < 250) { stafeto_pty_clone_clear(); _exit(73); }
+        if (used < CLONE_COUNT_LEAST) { stafeto_pty_clone_clear(); _exit(73); }
         pid_t grandchild = fork();
         if (grandchild < 0) { stafeto_pty_clone_clear(); _exit(74); }
         if (grandchild == 0) {
@@ -472,16 +476,16 @@ static int clone_full_table(void) {
         stafeto_pty_clone_clear();
         if (waited != grandchild || !WIFEXITED(status) || WEXITSTATUS(status) != 0) _exit(76);
         for (unsigned i = 0; i < 32; i++) if (close(fds[i]) != 0) _exit(77);
-        _exit(used);
+        _exit(used - CLONE_COUNT_BASE);
     }
     int status;
     pid_t waited;
     do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
-    CHECK(waited == child && WIFEXITED(status) && WEXITSTATUS(status) >= 250);
-    clone_chain_count = WEXITSTATUS(status);
+    CHECK(waited == child && WIFEXITED(status) && WEXITSTATUS(status) >= CLONE_COUNT_LEAST - CLONE_COUNT_BASE);
+    clone_chain_count = WEXITSTATUS(status) + CLONE_COUNT_BASE;
     CHECK(close_pair(&p) == 0);
 #ifndef PTY_CLONE_STEPS
-    printf("posix-pty: 32 real descriptions survive a late fork after %d retained chain clones and limit refusal\n", clone_chain_count);
+    printf("posix-pty: 32 real descriptions survive a late fork after %d chain clones of a full table and its refusal\n", clone_chain_count);
 #endif
     return 0;
 }
