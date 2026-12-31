@@ -93,7 +93,7 @@ impl How {
             How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
             How::AtClient => "the request thread at the client's level, under its budget",
-            How::CutAtFree => "asks for this level, held at its record's `free`",
+            How::CutAtFree => "asks for this level, held at the free level of its record",
             How::WithBudget => "the other level once the budget is bound",
             How::ByJob => "set by the highest job",
             How::LowersForWalks => "lowered to the other level for terminal walks",

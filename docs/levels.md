@@ -37,9 +37,9 @@ The columns:
 | `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
 | `uart` | 56 | 56 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `posix` | 52 | 52 | 49 | 200 | 10000 | 32 | 0 | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
-| `posix-reaper` | 52 | 52 | - | - | - | - | - | asks for this level, held at its record's `free` | services/process/src/reaper.rs |
+| `posix-reaper` | 52 | 52 | - | - | - | - | - | asks for this level, held at the free level of its record | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | the request thread at the client's level, under its budget | services/process/src/make.rs |
-| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | asks for this level, held at its record's `free` | services/process/src/rejoiner.rs |
+| `posix-rejoiner` | 48 | 48 | - | - | - | - | - | asks for this level, held at the free level of its record | services/process/src/rejoiner.rs |
 | `tty` | 50 | 50 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs` | 48 | 48 | - | 250 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `ramfs-mapper` | 1 | 31 | - | - | - | - | - | raised to the client's level | lib/rt/src/mapper.rs |
