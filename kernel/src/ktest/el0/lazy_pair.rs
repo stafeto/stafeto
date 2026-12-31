@@ -22,8 +22,9 @@
 //! order (`widen`), so that the offsets find their range on a machine where one of the two
 //! steps takes far longer than the other.
 //!
-//! TLB maintenance is not covered: the touches call `lazy_fault` in the kernel, and the judge
-//! reads descriptors only, so a stale TLB entry after the unmap would go unseen.
+//! The races above call `lazy_fault` in the kernel and judge descriptors alone. TLB maintenance
+//! has a test of its own (`start_stale`): one thread reads a lazy page at EL0, a thread on the
+//! other CPU unmaps it while the first spins with no call, and the read that follows faults.
 //!
 //! The touches are made in the kernel (`process::lazy_fault` in a section, as the fault of a
 //! thread does), which gives the test the outcome of each; the unmapper is a program that makes
@@ -31,9 +32,10 @@
 //! (`calls::lazy_reference`), and the frames of the machine with those before the test.
 
 use super::{
-    FIFO, Fixture, HITS_BUSY, PAGE, PREPARING, PRIORITY, RACE_BASE, RACE_DATA, RACE_DIRTY,
-    RACE_LATE, RACE_OBJECT, RACE_VA, el0_pair_here, el0_pair_other, el0_pair_unmapper, here,
-    race_word, sched_process, sched_thread, set_args, shared, state, word,
+    FIFO, FIXTURE_FAULTS, Fixture, HITS_BUSY, PAGE, PREPARING, PRIORITY, RACE_BASE, RACE_DATA,
+    RACE_DIRTY, RACE_LATE, RACE_OBJECT, RACE_VA, check, el0_pair_here, el0_pair_other,
+    el0_pair_unmapper, el0_stale_reader, el0_stale_unmapper, here, judge as add_judge, race_word,
+    sched_process, sched_thread, set_args, shared, state, word,
 };
 use crate::arch::timer;
 use crate::cleanup;
@@ -50,6 +52,7 @@ use core::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use kcore::PAGE_SIZE;
+use kcore::esr;
 use kcore::layout::LINEAR_BASE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -624,6 +627,61 @@ fn quota(f: &Fixture, pair: &Pair) -> Result<(), &'static str> {
         return Err("the quota paid other than the same steps one after the other");
     }
     Ok(())
+}
+
+/// A lazy page read at EL0 and unmapped by a thread on the other CPU while the reader spins:
+/// the next read of the reader faults (`el0_stale_reader`), whatever its TLB held.
+pub(super) fn start_stale(f: &mut Fixture) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Err(crate::ktest::NEEDS_TWO_CPUS);
+    }
+    // As `start`: a thread of the test before may still be ending.
+    PREPARING.store(true, Relaxed);
+    let until = timer::now() + 2 * timer::frequency();
+    while (thread::in_use() != 0 || process::in_use() != 0) && timer::now() < until {
+        cleanup::drain();
+    }
+    PREPARING.store(false, Relaxed);
+    FRAMES.store(phys::free_frames() + pages::taken() as u64, Relaxed);
+    FIXTURE_FAULTS.store(true, Relaxed);
+    sched_process(f)?;
+    let p = f.processes[0].expect("the test's process");
+    let reader = sched_thread(f, 0, &raw const el0_stale_reader, PRIORITY, FIFO)?;
+    let unmapper = sched_thread(f, 2, &raw const el0_stale_unmapper, PRIORITY, FIFO)?;
+    let made = calls::lazy_race_setup(p, reader, 1, RACE_VA)?;
+    let slot = f
+        .handles
+        .iter()
+        .position(Option::is_none)
+        .expect("room for a handle");
+    f.handles[slot] = Some((p, made.own));
+    set_args(reader, &[word(0), RACE_VA as u64]);
+    set_args(
+        unmapper,
+        &[word(0), RACE_VA as u64, made.own.0, PAGE as u64],
+    );
+    thread::set_cpu(unmapper, usize::from(here() == 0));
+    // Both end by a fault or thread_exit; the judge below them runs after.
+    f.ends[0] = true;
+    f.ends[2] = true;
+    add_judge(f, 1)
+}
+
+/// The reader faulted on the page the other CPU unmapped. The shared page goes back with the
+/// faulted process, so the judge reads the end of the process alone.
+pub(super) fn done_stale(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    if f.slot(t) != 1 {
+        return Ok(());
+    }
+    let ProcessState::Fault { esr, far, .. } = state(f, 0) else {
+        return Err("a read after the unmap succeeded: the TLB kept the page");
+    };
+    check(
+        esr::ec(esr) == esr::EC_DABT_LOWER
+            && esr::is_translation_fault(esr)
+            && far == RACE_VA as u64,
+        "the reader did not fault on the unmapped page",
+    )
 }
 
 /// After the test went: the frames of the machine are those before it.

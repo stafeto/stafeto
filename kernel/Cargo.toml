@@ -403,6 +403,9 @@ break-lazy-no-alive = []
 # must fail.
 break-lazy-pair-taken = []
 break-lazy-unmap-keeps = []
+# A mem_unmap of a lazy object leaves the TLB entries of its pages: the test
+# lazy_pair_read_after_mem_unmap_on_another_cpu_faults must fail (xtask lazy-kernel).
+break-lazy-unmap-tlb = []
 break-lazy-fail-refund = []
 break-idle-bell = ["idle-probe", "window-probe"]
 break-idle-drain = ["idle-probe", "window-probe"]
