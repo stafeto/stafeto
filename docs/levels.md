@@ -104,13 +104,13 @@ replaces the estimate.
 
 The VPN image runs on one CPU. All its budgets stand on CPU 0: the console driver 1.5 %, the RAM
 files 5 %, the switch of the network service 22 %, its stack thread 2 %, `wgd-data` 30 % and
-`wgd-shake` 11 %. The sum is 71.5 %, 74.5 % with the reserve of the CPU. The split between the
+`wgd-shake` 11 %, the entropy service 0.5 %. The sum is 72 % on the AWS image. The split between the
 switch and `wgd-data` follows the instructions each takes for a packet in an emulator and waits
 for a measurement on the hardware: the two together take at most 52 %.
 
 ### The power service (`power`, level 45)
 
-The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service that keeps its CPU for good stops the feed, and the board resets. Real-time threads above 45 belong on CPUs 2 and 3. The shell and its commands stand on every CPU by default (`ALL_CPUS`, `docs/smp.md`), CPUs 2 and 3 among them: a real-time thread above 45 runs before them there. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
+The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service with no budget that keeps its CPU for good stops the feed, and the board resets. A service with a budget that hangs, posix, clock and entropy among them, runs at 32 once its budget is spent: the feed goes on, init's heartbeat finds the service silent, and the rule of its record applies. Real-time threads above 45 belong on CPUs 2 and 3. The shell and its commands stand on every CPU by default (`ALL_CPUS`, `docs/smp.md`), CPUs 2 and 3 among them: a real-time thread above 45 runs before them there. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
 
 ### The CloudWatch reporter (`cwrelay`, level 32)
 
@@ -350,19 +350,11 @@ What this leaves: a burst of 32 requests of one record holds CPU 0 for the time 
 
 ## A user's requests to posix, clock and entropy
 
-None of the three services has a budget or a limit to the requests of a session, and all run at 48 or above on CPU 0. `cargo xtask user-flood` measures what an ordinary user's threads on CPUs 1 to 3 take from a thread at 40 on CPU 0 when they send QUERY, GET or a FillCancel without a pause, on the shell image of the Raspberry Pi 5 on four CPUs of QEMU. The run of 2026-12-31 on a MacBook, share of CPU 0 the thread got in a phase of 2 s and the longest time between two feeds of the power service (it feeds every 250 ms):
+The three services run under kernel time budgets on CPU 0 (stafeto#1825): the process service 200 us of each 10 ms, the clock and entropy services 50 us each, and all three work at level 32 once a budget is spent. Their records may free at 32, so the service gives its other threads at most that level too. A user's requests therefore take 3 % of CPU 0 above 32 at most, and the rest of what they cause runs at 32, below the power service (45) and the real-time programs above it. The work the kernel does for a server that has spent its budget on a lower client (the release of the objects sent to it among it) runs at 32 as well: the level of a cleanup caused by a thread with a budget is 32 at most. A client above 32 still lends the service its level for its own request.
 
-| Threads on each of CPUs 1 to 3 | TCG share | HVF share | TCG feed gap | HVF feed gap |
-|---|---|---|---|---|
-| none | 93 % | 93 % | 0.26 s | 0.25 s |
-| one, spinning | 94 % | 95 % | 0.25 s | 0.25 s |
-| one, to posix, clock or entropy | 5 % | 0 % | 0.25 to 0.26 s | 0.28 to 0.34 s |
-| four, spinning | 93 % | 95 % | 0.25 s | 0.25 s |
-| four, to posix, clock or entropy | 0 % | 0 % | 1.8 to 2.2 s | 1.8 to 2.2 s |
+`cargo xtask user-flood` measures what an ordinary user's threads on CPUs 1 to 3 take from a thread at 40 on CPU 0 when they flood the services, on the shell image of the Raspberry Pi 5 on four CPUs of QEMU. Before the budgets the thread got under 4 % with four threads a CPU to clock, posix or entropy, and the power service gave no feed for the whole of a phase of 2 s. With the budgets the thread keeps at least 78 % in every phase on TCG and 91 % on HVF, and the power service feeds every 250 to 260 ms (the gate of 2026-12-31 on a MacBook). The probe's phases: the same request to posix, clock, entropy, ramfs, pipe and tty; a request with the last right to a new memory object of 4 MiB; such objects made and closed with no service; spawns of a file the loader refuses; notifications to the process service; all six services at once; requests a signal interrupts; and four senders to posix for 20 s. A second boot with no thread at 40 reads how late a SCHED_FIFO timer of 10 ms on CPU 1 comes.
 
-With four threads a CPU the power service gave no feed for the whole of a phase. On the board a flood of 15 s lets the watchdog reset it.
-
-The probe has more phases since: the same request to ramfs, pipe and tty, which have budgets; a request with the last right to a new memory object of 4 MiB; such objects made and closed with no service; spawns of a file the loader refuses; notifications to the process service; all six services at once; requests a signal interrupts; and four senders to posix for 20 s. A second boot with no thread at 40 reads how late a SCHED_FIFO timer of 10 ms on CPU 1 comes. Three runs of 2026-12-31 showed, on TCG and HVF: a thread at 40 keeps 82 % or more under the plain requests to ramfs, pipe and tty, 77 % or more while objects are made and closed, and under 4 % while clock, posix, entropy or ramfs close the objects sent to them with four threads a CPU (the cleanup runs at the service's level and no budget pays for it); pipe and tty keep it at 57 to 70 %.
+A flood costs the other users of a service its answers: under four threads a CPU to posix, the honest client of the probe and the timer of 10 ms get no answer within a phase of 2 s, before and after the budgets. The budgets bound the share of CPU 0 and give no fairness between users inside a service.
 
 ## Large frames in the step of the switch (step 4 of the parity plan)
 

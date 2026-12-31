@@ -303,8 +303,10 @@ pub const CLOCK: Row = row(
 /// The power service (EC2 and the Raspberry Pi 5, `services/init/src/table/pi5.rs`). Level 45 is
 /// above every program (1 to 31) and above the level a service falls to when its budget is spent
 /// (32), so a long computation of a program never stops the feed of the watchdog, and below the
-/// core services (48 and up), so a service that keeps its CPU for good stops it. Real-time
-/// threads above 45 stand on CPUs 2 and 3, apart from the CPUs of the services.
+/// core services (48 and up), so a service with no budget that keeps its CPU for good stops it.
+/// A service with a budget (posix, clock and entropy among them) that hangs works at 32 once the
+/// budget is spent and the feed goes on: init's heartbeat finds it silent. Real-time threads above
+/// 45 stand on CPUs 2 and 3, apart from the CPUs of the services.
 pub const POWER: Row = row(
     "power",
     45,
