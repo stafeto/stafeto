@@ -486,6 +486,28 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   `ENOSYS`.
 - 255 POSIX processes at once: the process service holds 256 records,
   and the RAM file and clock services keep 320 sessions each.
+  In the RAM file service a session and the image of a program each take a
+  place. A place counts for the real user ID that the process service
+  vouched for: a clone counts for its creator until a process binds it, and
+  a program under another effective ID counts for its caller. A user other
+  than 0 holds 192 places at most and leaves 32 free, which user 0 takes. So
+  one such user at its share leaves the `fork` and set-ID starts of user 0,
+  and the `fork` of another user, the places they need in this service. A
+  user at its share is refused its own starts and `exec` (EAGAIN); an `exec`
+  whose image still fit and whose new session does not ends the process with
+  status 127.
+  What still stops a start of others. In this service: several users other
+  than 0 can together take every place outside the 32, after which only user
+  0 starts programs, and a change of real user ID moves the places of a
+  process with no check. In the clock service a client has 48 clones and a
+  tree has no bound, so a chain of clones by one process takes all 320, and a
+  clone of the clock is the first step of every `fork` (stafeto#1835). The
+  terminal and pipe services bound a tree at 255 clones, and all the logins
+  below one program of `init` are one tree (stafeto#1835). The process
+  service has no limit for a user on its 256 records; the memory pool of the
+  processes has none either (31 programs of one user emptied it on a 512 MiB
+  machine); and the loader has 16 places for the loads under way, 2 for one
+  parent, which several parents can all hold (stafeto#719).
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
   (`proto_wire::clones::ROOT_PLACES`), in the table of sessions and in the
@@ -496,7 +518,10 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   it goes back to the reserve when that clone ends; another verification of
   the tree is refused when only the kept places are free. One tree of processes has 255 clones at most (64 for the root's own
   verification clones in the package service): the next CLONE of it is refused (`LIMIT_REACHED`, BUSY
-  in the package service) while other trees still get theirs. The layer
+  in the package service) while other trees still get theirs. All the logins
+  below one program of `init` are one tree, so one user of them can use up
+  the tree's clones of the pipe service and stop the `fork` of the others
+  that hold pipes. The layer
   service holds 192 sessions, 16 for a process, and the last 4 of them are
   for SESSION through its root.
 - Pipes: 64 of 4 KiB in the pipe service; one session (a process) has 16
