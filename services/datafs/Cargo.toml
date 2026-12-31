@@ -50,6 +50,8 @@ probe-disk-crash-every = []
 # The disk reads and refuses every write, on a volume an earlier boot made (`cargo xtask data-probe reconnect`).
 # `break-datafs-start-refused-ends`: the service ends at the first refused commit of its start, again and again.
 probe-writes-refused = []
+# The disk refuses every FLUSH of littlefs, on a volume an earlier boot made (the same command).
+probe-flush-refused = []
 break-datafs-start-refused-ends = []
 # The disk service is crashed at the first request of the disk after the stop notice; after an OPEN
 # of the name `.disk-die` it is crashed while this service waits for an answer of the disk
@@ -121,7 +123,7 @@ break-datafs-close-unsynced = ["datafs/break-datafs-close-unsynced"]
 # No FLUSH before the volume is opened: the IO a restarted disk service may owe meets the open
 # (`cargo xtask data-posix walk breaks`).
 break-datafs-open-flush = []
-break-datafs-flush-mark = ["datafs/break-datafs-flush-mark"]
+break-datafs-flush-goes-on = ["datafs/break-datafs-flush-goes-on"]
 break-datafs-statfs-walks = ["datafs/break-datafs-statfs-walks"]
 break-datafs-walk-wait-never-holds = ["datafs/break-datafs-walk-wait-never-holds"]
 break-datafs-walk-no-second-look = ["datafs/break-datafs-walk-no-second-look"]

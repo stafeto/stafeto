@@ -1918,13 +1918,13 @@ pub fn walk(brk: bool, machine: &qemu::Machine) -> Result<(), String> {
                 "-p",
                 "datafs",
                 "--features",
-                "break-datafs-flush-mark",
+                "break-datafs-flush-goes-on",
                 "--lib",
             ],
-            "tests_flush::a_flush_of_a_walk_that_fails_is_told_to_every_holder",
-            "the loss is not told",
+            "tests_flush::a_cache_lost_under_an_fsync_of_a_large_file_leaves_a_whole_volume",
+            "the walk of the volume",
         )?;
-        println!("data-posix walk breaks: break-datafs-flush-mark fails the host tests");
+        println!("data-posix walk breaks: break-datafs-flush-goes-on fails the host tests");
         crate::data_probe::owed_flush_break()?;
         println!("data-posix walk breaks: break-datafs-close-unsynced fails the host tests");
     }

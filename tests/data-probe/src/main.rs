@@ -416,14 +416,19 @@ fn lost(c: &Client, start: &rt::startup::Startup) -> Result<(), Fail> {
         Err(Status::Unknown(p::IO)) => rt::println!("data-probe: lost: fsync answers EIO"),
         Err(status) => rt::println!("data-probe: lost: fsync answers {}", status.code()),
     }
+    // The data service that met the failed FLUSH ends and mounts the volume again: the program
+    // goes on with a new session and opens again.
     let _ = c.close(handle);
     let level = sys::thread_info(&start.thread).map_or(1, |info| info.base);
     for _ in 0..AGAIN {
-        if c.put(path, 16 * 1024, 5).is_ok() {
+        sleep(level, 50_000_000);
+        let Ok(session) = rt::service::connect(&start.parent, "datafs") else {
+            continue;
+        };
+        if (Client { session }).put(path, 16 * 1024, 5).is_ok() {
             rt::println!("data-probe: lost: a write after it is synced");
             return Ok(());
         }
-        sleep(level, 50_000_000);
     }
     Err("lost: no write succeeds after the FSYNC")
 }

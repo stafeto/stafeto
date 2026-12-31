@@ -1466,6 +1466,8 @@ const PROGRAMS_RECONNECT_EVERY: [ImageProgram; 5] =
     reconnect_programs(&["steps", "probe-restart", "probe-disk-crash-every"]);
 const PROGRAMS_REFUSED: [ImageProgram; 5] =
     reconnect_programs(&["steps", "probe-restart", "probe-writes-refused"]);
+const PROGRAMS_FLUSH_REFUSED: [ImageProgram; 5] =
+    reconnect_programs(&["steps", "probe-restart", "probe-flush-refused"]);
 const PROGRAMS_REFUSED_ENDS: [ImageProgram; 5] = reconnect_programs(&[
     "steps",
     "probe-restart",
@@ -1531,6 +1533,9 @@ const PROGRAMS_CACHE_RESET_CRASH_BROKEN: [ImageProgram; 5] = cache_programs(
 /// What the writer of a cache row says of its FSYNC.
 const FSYNC_EIO: &str = "data-probe: lost: fsync answers EIO";
 const FSYNC_OK: &str = "data-probe: lost: fsync answers success";
+/// The line of a data service that met a failed FLUSH: it ends and mounts the volume again.
+const REMOUNTS: &str =
+    "datafs: the disk refused a commit, the service ends to mount the volume again";
 /// The line of init for a disk whose next instance owes the error.
 const CARRIED: &str = "init: datadisk: answered writes may be gone, the next instance is told";
 
@@ -1583,6 +1588,7 @@ fn cache_row(row: CacheRow, programs: &'static [ImageProgram]) -> Result<bool, S
     let holds = has(strike)
         && has(fsync)
         && has(CARRIED) == carried
+        && has(REMOUNTS) == (fsync == FSYNC_EIO)
         && has("data-probe: lost: a write after it is synced")
         && has(ENDED);
     if !holds {
@@ -2109,7 +2115,8 @@ pub fn reconnect() -> Result<(), String> {
     println!(
         "data-probe reconnect: a disk service that ends at every request loses the volume after two repeats, and the data service goes on answering: ok"
     );
-    writes_refused(&built, false)?;
+    writes_refused(&built, false, false)?;
+    writes_refused(&built, false, true)?;
     reconnect_nvme()?;
     cache_rows()?;
     crate::store_probe::stop_with_the_disk_lost()?;
@@ -2119,8 +2126,13 @@ pub fn reconnect() -> Result<(), String> {
 /// A disk that reads and refuses every write, with the volume of an earlier boot on it: the data service tries the
 /// volume a few times, stays with none, never ends, and answers every call (stafeto#1702). With `broken` it ends
 /// at the first refused commit, again and again, which the row must see.
-fn writes_refused(built: &Built, broken: bool) -> Result<(), String> {
-    let disk = Disk::new(if broken { "refused-break" } else { "refused" });
+fn writes_refused(built: &Built, broken: bool, flush: bool) -> Result<(), String> {
+    let what = if flush { "FLUSH" } else { "write" };
+    let disk = Disk::new(match (broken, flush) {
+        (true, _) => "refused-break",
+        (false, false) => "refused",
+        (false, true) => "flush-refused",
+    });
     qemu::store_file(&disk.0, DISK_BYTES, true)?;
     let name = "boot-data-probe-reconnect.img";
     let lines = reconnect_boot(built, &PROGRAMS, &disk.0, name)?;
@@ -2131,6 +2143,8 @@ fn writes_refused(built: &Built, broken: bool) -> Result<(), String> {
     )?;
     let (programs, name): (&[ImageProgram], _) = if broken {
         (&PROGRAMS_REFUSED_ENDS, "boot-data-probe-refused-break.img")
+    } else if flush {
+        (&PROGRAMS_FLUSH_REFUSED, "boot-data-probe-flush-refused.img")
     } else {
         (&PROGRAMS_REFUSED, "boot-data-probe-refused.img")
     };
@@ -2147,12 +2161,12 @@ fn writes_refused(built: &Built, broken: bool) -> Result<(), String> {
     };
     if !holds {
         return Err(format!(
-            "data-probe reconnect: a disk that refuses every write (broken: {broken}): {:?}",
+            "data-probe reconnect: a disk that refuses every {what} (broken: {broken}): {:?}",
             lines.iter().rev().take(30).collect::<Vec<_>>()
         ));
     }
     println!(
-        "data-probe reconnect: a disk that refuses every write {}: ok",
+        "data-probe reconnect: a disk that refuses every {what} {}: ok",
         if broken {
             "ends a service with break-datafs-start-refused-ends, and the row sees it"
         } else {
@@ -2212,7 +2226,7 @@ pub fn reconnect_breaks() -> Result<(), String> {
         ));
     }
     println!("data-probe reconnect breaks: break-follow-none is caught: the volume is lost");
-    writes_refused(&built, true)?;
+    writes_refused(&built, true, false)?;
     let lines = nvme_boot(&PROGRAMS_DOWN_EXITS, "controller-down-break")?;
     if controller_down_holds(&lines) || !lines.iter().any(|l| l.contains(CONNECTED_AGAIN)) {
         return Err(format!(

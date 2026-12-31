@@ -81,7 +81,6 @@ unsafe extern "C" {
         size: u32,
     ) -> i64;
     fn datafs_sync(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> c_int;
-    fn datafs_flush_failures(d: *const c_void) -> u32;
     fn datafs_seek(
         d: *mut c_void,
         ctx: *mut c_void,
@@ -687,12 +686,6 @@ impl<'a, D: Device> Fs<'a, D> {
     /// The device, for the tests that look at the medium.
     pub fn device(&mut self) -> &mut D {
         &mut self.device
-    }
-
-    /// The flushes of the device that failed since the volume was set up.
-    pub fn flush_failures(&self) -> u32 {
-        // SAFETY: the state is set up by `new`, and the function only reads a count of it.
-        unsafe { datafs_flush_failures(self.state.0.as_ptr().cast()) }
     }
 
     pub fn into_device(self) -> D {
