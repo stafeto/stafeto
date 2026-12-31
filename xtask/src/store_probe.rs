@@ -2959,6 +2959,7 @@ fn nvme_run_of(
     }
     let ends = format!("init: {probe} ended: ");
     let output = run_until(cmd, within, Some(&ends), elf)?;
+    crate::ping_flood::within_allowance(&output.lines)?;
     let failed_start = format!("{probe}: failed");
     if let Some(failed) = output.lines.iter().find(|l| l.starts_with(&failed_start)) {
         return Err(failed.clone());

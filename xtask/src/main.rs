@@ -21284,6 +21284,7 @@ fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
     failure_lines_name_the_reason_and_the_pause(&o.lines)?;
     the_watchdog_names_the_level_it_kills_from(&o.lines)?;
     a_client_that_ends_is_not_restarted(&o)?;
+    ping_flood::within_allowance(&o.lines)?;
     if r.total != Some(SVC_TESTS) {
         return Err(format!(
             "the checker has {:?} tests, {SVC_TESTS} expected",
@@ -22643,7 +22644,7 @@ fn ci_lints() -> Result<(), String> {
         "break-wdog-hung-worker",
         "break-wdog-arm-first,table-cycle",
         "break-wdog-no-retry,watchdog",
-        // The breaks of the allowance of requests to init (ping-flood, init-test).
+        // The breaks of the allowance of requests to init (ping-flood, user-flood).
         "break-init-allow-all,table-ping-flood",
         "break-init-allow-refused,table-ping-flood",
         "break-init-release-all,table-ping-flood",

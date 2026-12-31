@@ -123,7 +123,7 @@ break-init-allow-refused = []
 break-init-release-all = []
 # Deliberate breakage (cargo xtask ping-flood): a waiting request is never answered.
 break-init-held-lost = []
-# Deliberate breakage (cargo xtask init-test): a record has 4 requests at once, under what an
+# Deliberate breakage (cargo xtask user-flood): a record has 4 requests at once, under what an
 # honest one sends.
 break-init-allowance-four = []
 # The probe of the flood of a user (xtask user-flood), with `table-pi5` and `pi5-qemu`: the shell
