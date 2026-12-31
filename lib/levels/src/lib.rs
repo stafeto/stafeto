@@ -66,6 +66,10 @@ pub enum How {
     Lent,
     /// Raised to the level of the client it works for, cut at its ceiling.
     ToClient,
+    /// The request thread itself, at the level of the client it works for, under its budget.
+    AtClient,
+    /// Asks for `level` and has no budget: the kernel holds it at the `free` of its record.
+    CutAtFree,
     /// Stands at `other` once its budget is bound, at `level` with none.
     WithBudget,
     /// Set by the highest of the jobs it holds or waits for.
@@ -88,6 +92,8 @@ impl How {
             How::Fixed => "fixed",
             How::Lent => "base level, lent the level of the highest request it serves",
             How::ToClient => "raised to the client's level",
+            How::AtClient => "the request thread at the client's level, under its budget",
+            How::CutAtFree => "asks for this level, held at its record's `free`",
             How::WithBudget => "the other level once the budget is bound",
             How::ByJob => "set by the highest job",
             How::LowersForWalks => "lowered to the other level for terminal walks",
@@ -217,7 +223,7 @@ pub const POSIX_REAPER: Row = row(
     52,
     0,
     None,
-    How::ByJob,
+    How::CutAtFree,
     "services/process/src/reaper.rs",
 );
 /// The copy of a program's image, made on the loop's thread at the client's level.
@@ -227,7 +233,7 @@ pub const POSIX_COPY: Row = row(
     52,
     0,
     None,
-    How::ToClient,
+    How::AtClient,
     "services/process/src/make.rs",
 );
 /// The thread of the process service that takes a restarted service's POSIX processes back.
@@ -237,7 +243,7 @@ pub const POSIX_REJOINER: Row = row(
     ENTROPY.level,
     0,
     None,
-    How::Fixed,
+    How::CutAtFree,
     "services/process/src/rejoiner.rs",
 );
 /// The terminal service.
