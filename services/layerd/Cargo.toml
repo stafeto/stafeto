@@ -222,6 +222,10 @@ break-layerd-rollback-unsealed = []
 # keeps new jobs out for all of it (`cargo test -p layerd --features break-layerd-own-check-holds`
 # and `cargo xtask layer-posix restartloop`).
 break-layerd-own-check-holds = []
+# `break-layerd-freeze-stops-check`: a queued FREEZE stops the check the service queued itself, with
+# no count, so under writes and frequent FREEZEs a large layer is never checked (the host test
+# `queued_freezes_in_a_row_leave_the_check_to_end`).
+break-layerd-freeze-stops-check = []
 # `probe-slow-check`: the first job of a check waits 15 s before it starts, so that the check of the
 # service is still in work when the probe sends its ROLLBACK, on a host of any speed
 # (`cargo xtask layer-posix restartloop breaks`, the row of `break-layerd-own-check-holds`).
@@ -339,6 +343,25 @@ break-layerd-freeze-patient = []
 break-layerd-stat-in-request = []
 break-layerd-no-mark = []
 break-layerd-sticky = []
+# `break-layerd-truncate-gap`: a TRUNCATE by path grows the file by any gap under the lock of the
+# changes (the host test `a_truncate_by_path_grows_by_one_slice_at_the_most`).
+break-layerd-truncate-gap = []
+# `break-layerd-seal-behind-check`: a seal waits for the end of the layer the service's own check is
+# at (`cargo xtask layer-posix freeze breaks` and the host test
+# `the_services_own_check_gives_way_to_a_seal_queued_behind_it`).
+break-layerd-seal-behind-check = []
+# `break-layerd-held-unbounded`: one session holds as many untaken results as the service has places
+# (`cargo xtask layer-posix freeze breaks` and the host test
+# `a_session_with_two_keys_gets_no_third_one_and_another_session_does`).
+break-layerd-held-unbounded = []
+# `break-layerd-check-yields-for-ever`: the check of the service gives way to every seal, so a layer
+# whose check takes longer than the time between two FREEZEs is never checked (the host test
+# `the_check_ends_its_layer_after_it_gave_way_three_times`).
+break-layerd-check-yields-for-ever = []
+# `break-layerd-check-before-key`: a CHECK starts before its key is taken, so a refused one has
+# stopped the check of the service (the host test
+# `a_check_with_no_key_leaves_the_check_of_the_service`).
+break-layerd-check-before-key = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

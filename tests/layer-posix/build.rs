@@ -54,6 +54,9 @@ fn main() {
     if env::var_os("CARGO_FEATURE_PHASE_FREEZEREREAD").is_some() {
         mode = "freezereread".to_owned();
     }
+    if env::var_os("CARGO_FEATURE_PHASE_SEALFIRST").is_some() {
+        mode = "sealfirst".to_owned();
+    }
     // The probes of the races, of the full volume and of the cut (`cargo xtask layer-posix copy
     // race|full`, `cargo xtask layer-cut copy`).
     for (feature, name) in [

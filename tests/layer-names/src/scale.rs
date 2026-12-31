@@ -374,13 +374,17 @@ pub fn run() -> i32 {
 /// live layer is frozen, and a rename of a directory that has a frozen one below it is EXDEV.
 fn frozen(t: &mut Checks, names: &Handle<Channel>, data: &Handle<Channel>) {
     let name = "a file of 1 MiB of a frozen layer is copied up";
+    let four = if SEAL {
+        super::freeze::open_four()
+    } else {
+        None
+    };
     let began = begin_copy(names, FROZEN_BIG);
     // The copy keeps a FREEZE from starting: the FREEZE and three more orders (the stafeto#838
     // queue, four places) wait for it, and the service starts the FREEZE when the copy is over.
-    let held = if SEAL && began.is_ok() {
-        super::freeze::send_four(b"steps")
-    } else {
-        None
+    let held = match four {
+        Some(four) if began.is_ok() => super::freeze::send_four(four, b"steps"),
+        _ => None,
     };
     match began {
         Ok(ticket) => match wait_copy(names, ticket) {

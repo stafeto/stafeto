@@ -932,6 +932,7 @@ impl FakeLower {
             uid,
             gid,
             ino,
+            size: self.data.get(path).map_or(0, |d| d.len() as u64),
             atime,
             mtime,
         })

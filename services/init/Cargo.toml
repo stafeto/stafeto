@@ -43,6 +43,8 @@ break-beat-spin = []
 # failures in a minute again (`cargo test -p init --lib --features break-init-follow-counted` fails
 # `the_ends_of_the_data_service_never_mark_the_layer_service_broken`).
 break-init-follow-counted = []
+# A refused line of the polled console fails its REGISTER: caught by a host test of the table.
+break-console-line-strict = []
 # A heartbeat of the file service during the stop gives it no more time (`nvme-persist stop-handlers slow`).
 break-stop-no-more-time = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).

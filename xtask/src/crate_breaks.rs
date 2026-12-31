@@ -116,6 +116,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-console-line-strict",
+        "table::aws::tests::a_refused_line_of_the_polled_console_is_left_out",
+        "the console fails",
+    ),
+    (
         "init/break-gate-window-blind",
         "table::pi5::tests::a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone",
         "a write went through the window",
@@ -328,6 +333,26 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: with the orders posted\n  left: [0, 0]",
     ),
     (
+        "layerd/break-layerd-check-before-key",
+        "change_tests::hashing_tests::a_check_with_no_key_leaves_the_check_of_the_service",
+        "assertion failed: !core.hash.jobs.get(check.place).unwrap().cancelled",
+    ),
+    (
+        "layerd/break-layerd-freeze-stops-check",
+        "change_tests::hashing_tests::queued_freezes_in_a_row_leave_the_check_to_end",
+        "the check of the layer 00 did not end",
+    ),
+    (
+        "layerd/break-layerd-check-yields-for-ever",
+        "change_tests::hashing_tests::the_check_ends_its_layer_after_it_gave_way_three_times",
+        "assertion `left == right` failed\n  left: 6\n right: 3",
+    ),
+    (
+        "layerd/break-layerd-held-unbounded",
+        "queue::tests::a_session_with_two_keys_gets_no_third_one_and_another_session_does",
+        "assertion `left == right` failed\n  left: [Ok(1), Ok(2), Ok(3)]",
+    ),
+    (
         "layerd/break-layerd-jobs-unreserved",
         "jobs::tests::an_aged_session_gets_the_next_free_place_before_newcomers",
         "assertion `left == right` failed: a newcomer\n  left: Ok(3)",
@@ -338,6 +363,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed\n  left: Ok(3)",
     ),
     (
+        "layerd/break-layerd-seal-behind-check",
+        "change_tests::hashing_tests::the_services_own_check_gives_way_to_a_seal_queued_behind_it",
+        "assertion `left == right` failed\n  left: None\n right: Some(0)",
+    ),
+    (
         "layerd/break-layerd-sealed-unlent",
         "change_tests::hashing_tests::a_wait_for_a_seal_lends_until_it_ends_in_any_way",
         "assertion `left == right` failed: told\n  left: []",
@@ -346,6 +376,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "layerd/break-layerd-sealed-untold",
         "change_tests::hashing_tests::a_failed_seal_ends_the_wait_with_its_code",
         "assertion `left == right` failed\n  left: []",
+    ),
+    (
+        "layerd/break-layerd-truncate-gap",
+        "change_tests::a_truncate_by_path_grows_by_one_slice_at_the_most",
+        "assertion `left == right` failed: 32772\n  left: None",
     ),
     (
         "layerd/break-layerd-unnamed-at-start",
@@ -764,6 +799,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "screen/break-screen-draw-per-line",
         "tests::slow_drawing_does_not_delay_intake",
         "intake waits for the picture",
+    ),
+    (
+        "screen/break-screen-keep-region",
+        "tests::a_scroll_region_of_a_line_ends_with_the_line",
+        "assertion `left == right` failed: row 1",
     ),
     // textscreen
     (
