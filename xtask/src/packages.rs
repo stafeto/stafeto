@@ -1391,7 +1391,10 @@ files = [
         // none installs a file yet.
         assert_eq!(get("wayland").build_depends, ["libffi"]);
         let weston = get("weston");
-        assert_eq!(weston.build_depends, ["wayland", "xkbcommon", "pixman", "libffi"]);
+        assert_eq!(
+            weston.build_depends,
+            ["wayland", "xkbcommon", "pixman", "libffi"]
+        );
         assert_eq!(weston.group(), Group::Game);
         for name in ["libffi", "wayland", "xkbcommon", "weston"] {
             assert!(get(name).files.is_empty(), "{name}");
