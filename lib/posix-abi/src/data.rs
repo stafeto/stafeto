@@ -182,6 +182,8 @@ enum Attempt {
     Gone,
     /// The table of init has no data service (ABSENT): none will come.
     Absent,
+    /// The service has no volume now (NOT_READY): a disk may come later.
+    NoVolume,
     /// The errno of the failure.
     Failed(i32),
 }
@@ -256,6 +258,7 @@ fn take_session(root: &Handle<Channel>) -> Result<Handle<Channel>, Attempt> {
             Attempt::Failed(EIO)
         }),
         Ok(status) if status == busy_code() => Err(Attempt::Retry),
+        Ok(p::NOT_READY) => Err(Attempt::NoVolume),
         Ok(status) => {
             why!("SESSION refused with status {status}");
             Err(Attempt::Failed(errno_of(status)))
@@ -343,17 +346,25 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
                 NEVER.store(true, Ordering::Release);
                 return Err(EIO);
             }
+            Attempt::NoVolume => {
+                NO_VOLUME.store(true, Ordering::Release);
+                return Err(EIO);
+            }
             Attempt::Failed(errno) => return Err(errno),
         }
     }
 }
 
-/// Whether the image has the data volume: a session with its service is taken now when there is
-/// none yet, and only the answer that the image has no such service says no. A service that cannot
-/// be reached now leaves the volume where it is. The wait goes on at any handler.
+/// The last SESSION was answered NOT_READY (`present`).
+static NO_VOLUME: AtomicBool = AtomicBool::new(false);
+
+/// Whether there is a data volume: a session with its service is taken now when there is none
+/// yet, and only an image with no such service, or a service with no volume, says no. A service
+/// that cannot be reached now leaves the volume where it is. The wait goes on at any handler.
 #[cfg_attr(not(feature = "procfs"), allow(dead_code))]
 pub(crate) fn present() -> bool {
-    ensure(true).is_ok() || !NEVER.load(Ordering::Acquire)
+    NO_VOLUME.store(false, Ordering::Release);
+    ensure(true).is_ok() || !(NEVER.load(Ordering::Acquire) || NO_VOLUME.load(Ordering::Acquire))
 }
 
 /// Whether `session` is a session of a service that ended, and the request (`class` says its

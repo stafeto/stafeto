@@ -2230,11 +2230,21 @@ fn persist(
     );
 
     // 3. No second controller: the record is left out, the key is new.
-    let bare = boot(
+    // The image has a data service and the machine no volume: df answers (stafeto#1678) and
+    // lists no /data.
+    let bare = boot_with_volume(
+        &rig,
         &Volume::Absent,
         "absent",
         &[("the record left out", "init: left out: ")],
+        &|client, key| as_user(client, key, "df && cat /proc/mounts"),
     )?;
+    if !bare.extra.contains(" /proc proc ") || bare.extra.contains(" /data ") {
+        return Err(format!(
+            "with no volume df and /proc/mounts said {:?}",
+            bare.extra
+        ));
+    }
     if !bare.said("init: left out: datadisk") || !bare.said("datafs: no disk: ") {
         return Err("the boot with no volume did not leave datadisk out".into());
     }
