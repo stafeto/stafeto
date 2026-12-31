@@ -142,6 +142,11 @@ break-budget-merge-always = []
 break-budget-no-overrun = []
 break-budget-keep-level = []
 break-budget-keep-slot = []
+# The level a request tells once its send ended the budget (Node::asks_at) is the one the budget left.
+break-lent-low = []
+# That level is lost to a change of the client's base during the wait, or goes above what the client has itself.
+break-lent-forgets = []
+break-lent-over-claim = []
 break-budget-no-free = []
 # Deliberate breakage: a peek of another CPU's log ring leaves the `seen` cursor.
 break-log-seen = []

@@ -18639,6 +18639,104 @@ pub fn a_request_tells_its_level(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
+/// The ways a request reaches a receiver in the test below.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Queue,
+    Fast,
+    Slow,
+}
+
+/// x1 of the receiver of `l` that takes, the way `way`, a request of a client
+/// at 28 whose budget ends in its send, or ended before it when `before`.
+fn level_of_a_client_out_of_budget(
+    l: &Lent,
+    threads: &mut LentThreads,
+    way: Way,
+    before: bool,
+) -> Result<u64, &'static str> {
+    // At a base above the client the receiver takes the fast path whatever the
+    // client gives it.
+    let r = *threads[1].insert(thread_at(l.service, 32)?);
+    if way != Way::Queue {
+        thread::start(r).map_err(|_| "a thread did not start")?;
+        pick(r)?;
+        channel::receive(r, l.channel, true).map_err(|_| "the receiver did not wait")?;
+    }
+    let t = *threads[0].insert(running_at(l.client, 28)?);
+    let b = crate::budget::create(l.client, 0, SERVER_C, 1000 * SERVER_C, 1, 4, None)
+        .map_err(|_| "no budget")?;
+    let result = (|| {
+        crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
+        spin(2 * SERVER_C);
+        if before {
+            // SAFETY: the scheduler's threads are alive; `t` runs.
+            sched::locked(|k| unsafe { k.s.tick(timer::now()) });
+            pick(t)?;
+        }
+        if way == Way::Slow {
+            let above = *threads[2].insert(thread_at(l.client, 60)?);
+            thread::start(above).map_err(|_| "a thread did not start")?;
+        }
+        // The deadline passed while the client spun: the fast path looks at a
+        // pending interrupt.
+        timer::disarm();
+        // SAFETY: the test holds the thread.
+        let demoted = || unsafe { t.as_ref() }.sched.is_demoted();
+        check(
+            demoted() == before,
+            "the budget was not as the test wants it before the send",
+        )?;
+        let sent = channel::send(
+            t,
+            Via::Channel(l.channel),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(
+            sent == Ok(if way == Way::Fast { Some(r) } else { None }),
+            "the request did not go the way the test built",
+        )?;
+        check(demoted(), "the budget did not end in the send")?;
+        if way == Way::Queue {
+            thread::start(r).map_err(|_| "a thread did not start")?;
+            pick(r)?;
+            channel::receive(r, l.channel, false).map_err(|_| "the receive failed")?;
+        }
+        // SAFETY: the test holds the thread.
+        Ok(unsafe { r.as_ref() }.regs.x[1])
+    })();
+    // SAFETY: the test's reference goes.
+    unsafe { crate::budget::release(b, CAUSE) };
+    result
+}
+
+/// A client whose budget ends inside its `send` tells the level it sent at
+/// (stafeto#1821), on each way a request reaches a receiver: the client gets
+/// that level back at its replenishment, and a service that gave the request
+/// to a thread of its own has heard of `low` alone. A client that sent with
+/// its budget gone tells `low`.
+pub fn a_request_whose_send_ends_the_budget_tells_the_level_it_was_sent_at(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    for way in [Way::Queue, Way::Fast, Way::Slow] {
+        for (before, level) in [(false, 28u8), (true, 1)] {
+            with_lent(40, 20, true, |l, t| {
+                let x1 = level_of_a_client_out_of_budget(l, t, way, before)?;
+                check(
+                    x1 == u64::from(level) << abi::LEVEL_SHIFT,
+                    if before {
+                        "a request sent at low told another level"
+                    } else {
+                        "a request whose send ended the budget told another level"
+                    },
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// The level that a receive of a notification of the slot of label 0 tells:
 /// x1 of the receiver, which takes it from the queue or waits for it.
 fn level_of_a_notice(

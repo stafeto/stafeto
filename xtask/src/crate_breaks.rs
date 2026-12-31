@@ -167,6 +167,16 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // kcore
     (
+        "kcore/break-lent-forgets",
+        "sched::tests::a_new_base_during_the_wait_keeps_the_level_of_the_call",
+        "the base became 35",
+    ),
+    (
+        "kcore/break-lent-over-claim",
+        "sched::tests::a_level_of_a_sender_that_left_is_not_told",
+        "told a level nobody pays for",
+    ),
+    (
         "kcore/break-stamps-portion",
         "stamps::tests::a_dump_in_portions_loses_no_record_at_a_portion_edge",
         "assertion `left == right` failed\n  left: [[1000, 4294967296], [1001, 1108101562369], [1002, 2",
@@ -263,6 +273,21 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: not taken yet",
     ),
     (
+        "datafs/break-datafs-raise-any",
+        "watch::tests::a_raise_outlives_the_units_before_its_job",
+        "the step after an older job ended the raise",
+    ),
+    (
+        "datafs/break-datafs-raise-by-ticket",
+        "watch::tests::a_later_job_that_runs_first_leaves_the_raise",
+        "a part of a lease ended the raise of a job it went before",
+    ),
+    (
+        "datafs/break-datafs-raise-beat",
+        "watch::tests::a_beat_leaves_the_raise_of_a_job_that_is_not_begun",
+        "a beat ended the raise of a job that waits",
+    ),
+    (
         "datafs/break-datafs-worker-unboosted",
         "watch::tests::a_worker_quiet_for_five_seconds_with_a_job_is_raised_well_before_it_is_stuck",
         "assertion failed: must_boost(false, 6 * S, 0, 0, [0])",
@@ -285,7 +310,7 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     (
         "layerd/break-layerd-posted-unlent",
         "lent::tests::each_reason_makes_the_step_look_and_none_does_not",
-        "Look { posted: true, pending: false, commit_busy: false, build_moved: false }",
+        "Look { posted: true, pending: false, commit_busy: false, build_moved: false, waiting_moved: false }",
     ),
     (
         "layerd/break-layerd-remove-main",

@@ -345,7 +345,7 @@ pub const fn closers(sessions: usize, passes: usize, jobs: usize) -> usize {
 /// the end of a walk, at most `most`, and the ceiling while it is raised (`boost`). A request of a
 /// level above the programs, such as one of the layer service, may wait behind a growth of minutes or
 /// a walk of the volume, whose steps would all run above every real-time program: it raises the
-/// worker for one unit of work, and from then on it asks for `most`, the top of the programs.
+/// worker for one unit of its work (`watch::Raise`), and from then on it asks for `most`, the top of the programs.
 /// `lend` is the level a service client lent with LEND (`lends`), held to `most` as well.
 pub fn worker_level(jobs: u8, waiters: u8, lend: u8, boost: Option<u8>, most: u8) -> u8 {
     let waiters = if cfg!(feature = "break-datafs-walk-waiter-unlent") {
