@@ -17,6 +17,8 @@ test = false
 bench = false
 
 [features]
+# The request thread binds no budget.
+break-budget-unbound = []
 # The service says the rates of its requests (xtask user-flood, stafeto#1825).
 rate-stats = ["rt/rate-stats"]
 # The method DEBUG: debug sessions on programs (`cargo xtask debug`). Only the debug image

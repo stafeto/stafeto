@@ -36,7 +36,7 @@ The columns:
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
 | `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
 | `uart` | 56 | 56 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
-| `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
+| `posix` | 52 | 52 | 49 | 200 | 10000 | 32 | 0 | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
 | `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
 | `posix-rejoiner` | 48 | 48 | - | - | - | - | - | fixed | services/process/src/rejoiner.rs |
@@ -45,7 +45,7 @@ The columns:
 | `ramfs-mapper` | 1 | 31 | - | - | - | - | - | raised to the client's level | lib/rt/src/mapper.rs |
 | `pipe` | 48 | 48 | - | 75 | 5000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `pipe-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/pipe/src/main.rs |
-| `clock` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/ramfs.rs |
+| `clock` | 48 | 48 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
 | `power-poll` | 1 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
@@ -59,7 +59,7 @@ The columns:
 | `netd-stack1-frame` | 48 | 58 | - | 75 | 1000 | 1 | 1 | fixed | services/init/src/table/frame.rs |
 | `netd-switch-vpn` | 58 | 58 | - | 220 | 1000 | 1 | 0 | fixed | services/init/src/table/net.rs |
 | `netd-stack0-vpn` | 48 | 58 | - | 200 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
-| `entropy` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
+| `entropy` | 48 | 48 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/entropy.rs |
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 2 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
 | `datakey` | 32 | 32 | - | 100 | 10000 | 2 | 0 | fixed | services/init/src/table/pkg.rs |
@@ -171,33 +171,36 @@ Maximum conditional response across image sets, B = 390560 ns, C_spurious = 8000
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
 |---|---:|---:|---:|---:|---|---:|---:|---|---:|
-| `cwrelay` | 0 | 16926560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 105044560 |
-| `datafs` | 0 | 12202560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 53881560 |
+| `clock` | 0 | 16049560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 238947560 |
+| `cwrelay` | 0 | 27129560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1124943560 |
+| `datafs` | 0 | 20857560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 344901560 |
 | `datafs-worker` | 1 | 16198560 | - | - | no deadline | 0 | - | - | unbounded |
-| `datakey` | 0 | 17310560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 130966560 |
-| `layerd` | 0 | 16860560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 112927560 |
+| `datakey` | 0 | 31921560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1589995560 |
+| `entropy` | 0 | 16049560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 238947560 |
+| `layerd` | 0 | 30889560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 1242991560 |
 | `layerd-changes` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-data` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-hasher` | 1 | 22912560 | - | - | no deadline | 0 | - | - | unbounded |
 | `layerd-worker` | 1 | 33274560 | - | - | no deadline | 0 | - | - | unbounded |
-| `netd-stack0` | 0 | 4209560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 9909560 |
-| `netd-stack0-frame` | 0 | 1713560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2043560 |
-| `netd-stack0-vpn` | 0 | 1914560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2497560 |
+| `netd-stack0` | 0 | 6037560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 43977560 |
+| `netd-stack0-frame` | 0 | 1779560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2184560 |
+| `netd-stack0-vpn` | 0 | 1980560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2596560 |
 | `netd-stack1` | 1 | 790560 | - | - | no deadline | 0 | - | - | 955560 |
 | `netd-stack1-frame` | 1 | 601560 | - | - | no deadline | 0 | - | - | 733560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
 | `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
 | `netd-switch-vpn` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
-| `nvme` | 0 | 11270560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44060560 |
-| `pipe` | 0 | 9934560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34862560 |
-| `ramfs` | 0 | 7808560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23953560 |
+| `nvme` | 0 | 16931560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 268971560 |
+| `pipe` | 0 | 15085560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 193824560 |
+| `posix` | 0 | 2764560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 3724560 |
+| `ramfs` | 0 | 12107560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 119967560 |
 | `screen` | 1 | 1510560 | - | - | no deadline | 0 | - | - | 1807560 |
-| `traced` | 0 | 11922560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51929560 |
-| `tty` | 0 | 2159560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3053560 |
-| `uart` | 0 | 2084560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2945560 |
+| `traced` | 0 | 21041560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 272078560 |
+| `tty` | 0 | 2839560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3832560 |
+| `uart` | 0 | 2132560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2993560 |
 | `usb-input` | 0 | 610560 | - | - | no deadline | 0 | - | - | 742560 |
-| `wgd-data` | 0 | 2182560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3130560 |
-| `wgd-shake` | 0 | 21106560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35088560 |
+| `wgd-data` | 0 | 2248560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3449560 |
+| `wgd-shake` | 0 | 21856560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 36654560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->

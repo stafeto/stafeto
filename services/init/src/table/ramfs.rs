@@ -583,6 +583,8 @@ pub const POSIX_ABI_TABLE: &[Record] = &[
         program: "posix-process-service",
         priority: PROCESS_LEVEL,
         ceiling: PROCESS_LEVEL,
+        budgets: &[Budget::of("serve", levels::POSIX.budget())],
+        free: SERVICE_LOW,
         // Its own, and the eight objects of the pages of its records
         // (32 pages each); what its POSIX records take init adds.
         quota: 640 * PAGE,
@@ -601,6 +603,8 @@ pub const POSIX_ABI_TABLE: &[Record] = &[
     Record {
         name: "clock",
         program: "posix-clock-service",
+        budgets: &[Budget::of("serve", levels::CLOCK.budget())],
+        free: SERVICE_LOW,
         connects: &[],
         quota: 64 * PAGE,
         restart: Restart::Never,

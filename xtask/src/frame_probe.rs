@@ -1565,7 +1565,7 @@ mod tests {
     #[test]
     fn the_wait_of_the_call_to_the_driver_is_the_response_time_of_the_image() {
         let w = call_wait_bound(TABLE, "gpu", "display").unwrap();
-        assert_eq!(w, 527_932);
+        assert_eq!(w, 547_576);
         // It is a fixed point of the formula: the work and the interference of the sources
         // over the wait give the wait again, and one tick less does not.
         let level = level_of(TABLE, "display").unwrap();
@@ -1574,7 +1574,7 @@ mod tests {
             .filter(|r| matches!(r.kind, Kind::Service(_)) && r.priority > level)
             .map(|r| if r.budgets.is_empty() { 8_000 } else { 2_400 })
             .sum();
-        assert_eq!(signs, 6 * 2_400 + 2 * 8_000);
+        assert_eq!(signs, 7 * 2_400 + 8_000);
         let own = C_IPC + 2 * DRIVER + KERNEL + signs + 2 * STEP;
         let again = |w: u64, sources: &[Source]| {
             own + sources
@@ -1706,28 +1706,28 @@ mod tests {
         assert_eq!(own(Row::P) + prep_steps(1), own(Row::P) + STEP);
     }
 
-    /// The numbers of the analysis for the image of the frame (the heartbeat 46 400).
+    /// The numbers of the analysis for the image of the frame (the heartbeat 40 800).
     #[test]
     fn the_bounds_of_the_image_are_the_numbers_of_the_analysis() {
-        assert_eq!(heartbeat_ticks(), 46_400);
-        assert_eq!(bound_ticks(Row::P), Some(929_078));
-        assert_eq!(bound_ticks(Row::D), Some(747_093));
+        assert_eq!(heartbeat_ticks(), 40_800);
+        assert_eq!(bound_ticks(Row::P), Some(1_034_974));
+        assert_eq!(bound_ticks(Row::D), Some(795_175));
         // The whole screen by the service's own count of the bands of the frame: the
         // row follows it, and the rows of the analysis for the counts it has had.
         let n = u64::from(compositor::full_screen_bands(&proto_gpu::Mode::DEFAULT));
         assert!(bound_ticks(Row::F(n)).is_some());
         for (bands, own_ticks, bound) in [
-            (31, 644_681, 711_800),
-            (33, 677_337, 744_456),
-            (34, 693_665, 760_784),
-            (37, 742_649, 809_768),
+            (31, 639_081, 706_200),
+            (33, 671_737, 738_856),
+            (34, 688_065, 755_184),
+            (37, 737_049, 804_168),
         ] {
             assert_eq!(own(Row::F(bands)), own_ticks);
             assert_eq!(bound_ticks(Row::F(bands)), Some(bound));
         }
         // Under all the loads the whole screen has a bound past a period (1 041 667
         // ticks): the analysis does not promise this frame on time.
-        assert_eq!(bound_ticks(Row::FullLoaded(31)), Some(1_744_397));
+        assert_eq!(bound_ticks(Row::FullLoaded(31)), Some(1_799_354));
     }
 
     /// The limit of the whole screen holds the service's count of the bands and a bound inside
@@ -1870,22 +1870,22 @@ mod tests {
         assert!(record.args.is_empty());
     }
 
-    /// The counts the heartbeat is made of: three services above the
-    /// compositor with no budget and six with one.
+    /// The counts the heartbeat is made of: two services above the
+    /// compositor with no budget and seven with one.
     #[test]
     fn the_heartbeat_counts_the_services_of_the_table() {
         let above: Vec<_> = TABLE
             .iter()
             .filter(|r| matches!(r.kind, Kind::Service(_)) && r.priority > 32)
             .collect();
-        assert_eq!(above.iter().filter(|r| r.budgets.is_empty()).count(), 3);
-        assert_eq!(above.iter().filter(|r| !r.budgets.is_empty()).count(), 6);
+        assert_eq!(above.iter().filter(|r| r.budgets.is_empty()).count(), 2);
+        assert_eq!(above.iter().filter(|r| !r.budgets.is_empty()).count(), 7);
     }
 
     /// The budgets above the service take a third of CPU 0.
     #[test]
     fn the_budgets_above_the_service_are_a_third_of_the_cpu() {
-        assert_eq!(budgets_share_ppm(), 330_000);
+        assert_eq!(budgets_share_ppm(), 335_000);
     }
 
     /// The lines of a good run.
@@ -2310,12 +2310,12 @@ mod tests {
                 with_late(
                     "cpu",
                     &[
-                        "compositor: late frame period 7 take 38 us compose 14000 us device 19000 us frame 33038 us (the longest: device)",
+                        "compositor: late frame period 7 take 38 us compose 16000 us device 17000 us frame 33038 us (the longest: device)",
                     ],
                     1,
                     0,
                 ),
-                "over 13733 us of the bound",
+                "over 15427 us of the bound",
             ),
             // More periods skipped than the frame covers (19 451 us is one period, so none).
             (
@@ -2605,12 +2605,12 @@ mod tests {
             .iter_mut()
             .find(|l| l.starts_with("frame-load: phase cpu "))
             .unwrap();
-        // The bound of P is 14 865 us, and the phase's longest wake-up of the timer is 410 us, so
+        // The bound of P is 16 559 us, and the phase's longest wake-up of the timer is 410 us, so
         // 362 us of it (past the 48 us of the taking in the bound) are allowed.
-        *l = l.replace("compose-max-us 2950", "compose-max-us 15300");
+        *l = l.replace("compose-max-us 2950", "compose-max-us 17000");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.starts_with("cpu: TIMING: compose max 15300 us over the bound 14865 us"),
+            e.starts_with("cpu: TIMING: compose max 17000 us over the bound 16559 us"),
             "{e}"
         );
     }
@@ -2626,7 +2626,7 @@ mod tests {
             .iter_mut()
             .find(|l| l.starts_with("frame-load: phase cpu "))
             .unwrap();
-        *l = l.replace("compose-max-us 2950", "compose-max-us 15200");
+        *l = l.replace("compose-max-us 2950", "compose-max-us 16900");
         assert!(verdict(&lines, true).is_ok());
         let l = lines
             .iter_mut()
@@ -2635,7 +2635,7 @@ mod tests {
         *l = l.replace("take-max-us 410", "take-max-us 50");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.contains("compose max 15200 us over the bound 14865 us"),
+            e.contains("compose max 16900 us over the bound 16559 us"),
             "{e}"
         );
     }
@@ -3026,11 +3026,11 @@ mod tests {
             .iter_mut()
             .find(|l| l.starts_with("frame-load: phase full-loaded "))
             .unwrap();
-        // The bound of 40 bands is about 33 400 us.
-        *l = l.replace("compose-max-us 10000", "compose-max-us 34000");
+        // The bound of 40 bands is about 34 450 us.
+        *l = l.replace("compose-max-us 10000", "compose-max-us 35000");
         let e = verdict(&lines, true).unwrap_err();
         assert!(
-            e.starts_with("full-loaded: TIMING: compose max 34000 us over the bound 33"),
+            e.starts_with("full-loaded: TIMING: compose max 35000 us over the bound 34450"),
             "{e}"
         );
         assert!(e.contains("a finding for the design"));

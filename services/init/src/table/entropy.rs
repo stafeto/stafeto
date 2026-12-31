@@ -24,7 +24,9 @@
 //! the reset is done; on VZ the Virtio reset and the command word 0, as
 //! for the console (vz.rs).
 
-use super::{Binding, Dma, GENERAL_CPUS, Gate, Kind, Record, Restart, Shares, Window, Write};
+use super::{
+    Binding, Budget, Dma, GENERAL_CPUS, Gate, Kind, Record, Restart, Shares, Window, Write,
+};
 use crate::PAGE;
 use crate::watch::Watch;
 
@@ -191,6 +193,8 @@ pub const ENTROPY: Record = Record {
     }),
     priority: levels::ENTROPY.level,
     ceiling: levels::ENTROPY.ceiling,
+    budgets: &[Budget::of("serve", levels::ENTROPY.budget())],
+    free: levels::SERVICE_LOW,
     quota: 64 * PAGE,
     // A handle for each of the 64 seeds that may wait (the copy each
     // brings), beside the service's own.
@@ -214,8 +218,6 @@ pub const ENTROPY: Record = Record {
     shares: Shares::CREATOR,
     cpus: GENERAL_CPUS,
     waits: &[],
-    budgets: &[],
-    free: 0,
     broken_after: None,
     safe: crate::table::Safety::No,
     follows_exit: None,

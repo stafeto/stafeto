@@ -85,6 +85,12 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
     }
+    // The kernel time budget of the request thread (init's table).
+    let serve = if cfg!(feature = "break-budget-unbound") {
+        None
+    } else {
+        rt::budget::take(&mut start, rt::budget::SERVE)
+    };
     let period_ns = ServiceArgs::read(start.args())
         .ok()
         .map_or(0, |a| a.period_ns);
@@ -92,6 +98,11 @@ fn main(_: u64) -> u64 {
     let Ok(channel) = sys::channel_create(1) else {
         return 2;
     };
+    // The loop is this thread: it works under its budget before the service takes a request,
+    // and a budget the kernel refuses is a start error.
+    if rt::budget::bind("clock", "serve", serve, &start.thread).is_err() {
+        return 8;
+    }
     let Ok(mut registered) = rt::service::register(&start.parent, &channel) else {
         return 3;
     };
