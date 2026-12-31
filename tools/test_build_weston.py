@@ -243,7 +243,7 @@ class ConfigTests(unittest.TestCase):
 class RecordTests(unittest.TestCase):
     def test_the_record_names_what_weston_links(self):
         record = builder.PACKAGE
-        self.assertEqual(record["build_depends"], ["wayland", "xkbcommon"])
+        self.assertEqual(record["build_depends"], ["wayland", "xkbcommon", "pixman", "libffi"])
         self.assertEqual(record["build"], "tools/build-weston.py")
         self.assertIn("BSD-2-Clause", record["license"])
 

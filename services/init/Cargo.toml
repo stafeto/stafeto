@@ -311,6 +311,9 @@ table-posix-procs = []
 # The probe of the `free` level of a record at its descendants, in the table of
 # `table-posix-procs` (`cargo xtask posix-procs free`).
 procs-free = []
+# `cargo xtask posix-procs users`: the table of the probe with a pool past the 256 records of the
+# process service and the argument `users` (#719).
+procs-users = []
 table-posix-lock-ring = []
 table-posix-shares = []
 table-posix-native-vz = []
@@ -539,6 +542,11 @@ table-store-probe = []
 # The store probe on an NVMe disk found by the walk of QEMU's PCI bus under edk2 (xtask nvme-persist):
 # the disk service is the NVMe service and the platform is the one of the machines of `xtask efi`.
 nvme-store = []
+# The first stop of the data volume's disk service that looks for its function does not confirm
+# (`data-probe walk`).
+probe-walk-stuck = []
+# The search of that record has no bound (`data-probe walk breaks`).
+break-search-unbounded = []
 # The package service with a client that waits 3 s for its READY (xtask init-wait).
 table-init-wait = []
 # The package service and the probe of its session in fork, spawn and exec (xtask pkg-slot).

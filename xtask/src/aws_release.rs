@@ -66,7 +66,8 @@ pub(crate) fn stage_disks() -> Result<(), String> {
         xz(&raw, &out, "-c")?;
         fs::remove_file(raw).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    // release-build has run its check before these disks exist.
+    crate::release::check_build_paths(&[&dir.join("stage")])
 }
 
 fn xz(input: &Path, output: &Path, mode: &str) -> Result<(), String> {

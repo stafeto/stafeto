@@ -40,8 +40,10 @@ import subprocess
 import sys
 import tarfile
 import time
+import tomllib
 
 import importlib.util
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -92,6 +94,7 @@ GLUE = WORK / "ff_stafeto_glue.o"
 LAYER = WORK / "fast-layer.o"
 # The copyright lines and terms of the files the build compiled.
 NOTICES = WORK / "NOTICES"
+DESCRIPTION = ROOT / "packages" / "f-stack.toml"
 # What the tree needs to build: the library, its make fragments and the
 # FreeBSD sources, with the licence and the sample settings.
 MEMBERS = ("lib/", "mk/", "freebsd/", "LICENSE")
@@ -146,11 +149,12 @@ def relibc_commit() -> str:
 
 
 def stamp_text() -> str:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     own = sha256(b"".join((PORT / name).read_bytes()
                           for name in (*OWN, "stafeto.patch", "fstack.ini")))
     own.update(b"".join(source.read_bytes() for source in PROBE_SOURCES))
     own.update(GLUE_SOURCE.read_bytes() + LAYER_SOURCE.read_bytes())
+    own.update(DESCRIPTION.read_bytes())
     return (f"{VERSION} {SHA256} {script} {own.hexdigest()} relibc {relibc_commit()}"
             f"{' trace' if TRACE else ''}{' sendfile' if SENDFILE else ''}"
             f"{' file-test' if FILE_TEST else ''}\n")
@@ -209,7 +213,7 @@ def build(log: Path, jobs: int) -> None:
     # headers (lib/Makefile); the host half adds relibc's.
     cc = " ".join((str(clang), "--target=aarch64-linux-gnu", "-mno-outline-atomics",
                    "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
-                   A53_ERRATA, "-fPIC", "-MD"))
+                   A53_ERRATA, "-fPIC", "-MD", *build_paths.c_flags()))
     if FILE_TEST:
         cc += " -DSTAFETO_FILE_TEST"
     # The host half also reads the claim of the second device
@@ -364,6 +368,130 @@ ADVERTISING_FILES = {
 }
 
 
+# The licences each result of `licence_of` stands for. A result outside the
+# table fails `licenses`. "BSD-2-Clause-FreeBSD" is the old name of an SPDX
+# line whose files carry the two clauses alone.
+TAGS = {
+    "BSD-2-Clause": ("BSD-2-Clause",),
+    "BSD-2-Clause (no SPDX line)": ("BSD-2-Clause",),
+    "BSD-2-Clause-FreeBSD": ("BSD-2-Clause",),
+    "BSD-3-Clause": ("BSD-3-Clause",),
+    "BSD-3-Clause (no SPDX line)": ("BSD-3-Clause",),
+    "(BSD-3-Clause AND MIT-CMU)": ("BSD-3-Clause", "MIT-CMU"),
+    "advertising clause": ("BSD-4-Clause",),
+    "Beerware": ("Beerware",),
+    "ISC": ("ISC",),
+    "MIT": ("MIT",),
+    "MIT-CMU": ("MIT-CMU",),
+    "RSA-MD": ("RSA-MD",),
+    "no notice": (),
+}
+
+# The files whose notice the SPDX line or the BSD text leaves out, each
+# read and classified here: every licence the file carries. A file with a
+# notice of its own that is missing here fails `licenses`.
+_MIT_INSTITUTE = ("HPND",)
+FILE_LICENCES = {
+    # The University of Delaware's notice (David L. Mills).
+    "freebsd/kern/kern_ntptime.c": ("NTP",),
+    "freebsd/sys/timex.h": ("NTP",),
+    # Data tables the header says cannot be copyrighted.
+    "freebsd/libkern/bcd.c": (),
+    # The permission notice of the Massachusetts Institute of Technology.
+    "freebsd/libkern/inet_ntoa.c": _MIT_INSTITUTE,
+    "freebsd/net/if_mib.h": _MIT_INSTITUTE,
+    "freebsd/net/if_vlan.c": _MIT_INSTITUTE,
+    "freebsd/net/if_vlan_var.h": _MIT_INSTITUTE,
+    "freebsd/netinet/in_rmx.c": _MIT_INSTITUTE,
+    "lib/machine_include/machine/resource.h": _MIT_INSTITUTE,
+    # OpenBSD's ISC notices.
+    "freebsd/libkern/strlcpy.c": ("ISC",),
+    "freebsd/net/if_lagg.h": ("ISC",),
+    # "This source may be freely distributed" (Julian Onions).
+    "freebsd/net/if_tun.h": ("LicenseRef-Julian-Onions",),
+    # A second notice under the SPDX line or beside the BSD text.
+    "freebsd/netlink/netlink.h": ("BSD-2-Clause", "LicenseRef-Internet-Society"),
+    "freebsd/opencrypto/cryptodev.h": ("BSD-3-Clause", "LicenseRef-Angelos-Keromytis"),
+    "freebsd/vm/pmap.h": ("BSD-3-Clause", "MIT-CMU"),
+    # A clause of no endorsement under an SPDX line of two clauses.
+    "freebsd/sys/aio.h": ("BSD-3-Clause",),
+    "freebsd/sys/lock.h": ("BSD-3-Clause",),
+    # A licence named without its text: inih's "New BSD license" and the "BSD License" of
+    # Intel's tables beside Gary S. Brown's "as desired without restriction".
+    "lib/ff_ini_parser.c": ("BSD-3-Clause",),
+    "lib/ff_ini_parser.h": ("BSD-3-Clause",),
+    "freebsd/libkern/gsb_crc32.c": ("BSD-3-Clause",),
+    "freebsd/sys/gsb_crc32.h": (),
+    # The public domain, in the authors' words; the files of libalias carry the BSD text too.
+    "freebsd/libkern/jenkins_hash.c": (),
+    "freebsd/opencrypto/_cryptodev.h": (),
+    "freebsd/sys/_maxphys.h": (),
+    "freebsd/sys/_seqc.h": (),
+    "freebsd/sys/fnv_hash.h": (),
+    "freebsd/netinet/libalias/alias.h": ("BSD-2-Clause",),
+    "freebsd/netinet/libalias/alias_local.h": ("BSD-2-Clause",),
+    # It names "a BSD licensed implementation" in its account of the project.
+    "freebsd/netinet/libalias/alias_sctp.c": ("BSD-2-Clause",),
+}
+
+# The licences of the port's own files among those compiled.
+OWN_LICENCES = ("MIT",)
+
+# The words of a grant other than the BSD one, the licences that are such a
+# grant, and the words that name a licence or give one without its text. A
+# file with any of them that its tag does not account for needs a line above.
+GRANT = re.compile(r"permission is hereby granted, free of charge"
+                   r"|permission (is hereby|to (use|copy|modify|distribute))|free of charge"
+                   r"|freely (distributed|redistributable|used)", re.I)
+GRANTED = {"ISC", "MIT", "MIT-CMU"}
+NAMED = re.compile(r"(released|licen[cs]ed|distributed) (under|subject to)|\bBSD licen[cs]e"
+                   r"|public domain|without restriction|\bCC0\b", re.I)
+
+
+def second_notice(tags: tuple[str, ...], text: str) -> str | None:
+    """What `text`, the comments' stars and line breaks folded, holds beyond
+    the licences `tags` of its SPDX line or BSD text."""
+    grants = len(GRANT.findall(text))
+    if GRANTED.intersection(tags):
+        if grants > 1:
+            return "a second grant"
+        if not any(t.startswith("BSD") for t in tags) and REDISTRIBUTION.search(text):
+            return "the BSD terms"
+    elif grants:
+        return "a second grant"
+    if tags and set(tags) <= {"BSD-2-Clause"} and NEITHER.search(text):
+        return "a clause of no endorsement"
+    if NAMED.search(text):
+        return "a licence named in words"
+    return None
+
+
+def licences_of(name: str, path: Path) -> tuple[str, ...]:
+    """The licences of the compiled file `name`; SystemExit for a notice
+    that no table classifies."""
+    if name in FILE_LICENCES:
+        return FILE_LICENCES[name]
+    found = licence_of(path)
+    if found not in TAGS:
+        raise SystemExit(f"{name}: unclassified notice ({found}): read it and add the file "
+                         "to FILE_LICENCES of tools/build-fstack.py")
+    text = re.sub(r"\n[ \t]*\*+", " ", path.read_text(errors="replace"))
+    more = second_notice(TAGS[found], re.sub(r"\s+", " ", text))
+    if more:
+        raise SystemExit(f"{name}: {more} beside {found}: read it and add the file "
+                         "to FILE_LICENCES of tools/build-fstack.py")
+    return TAGS[found]
+
+
+def check_expression(used: set[str], description: str) -> None:
+    """The licence of packages/f-stack.toml names exactly `used`."""
+    named = set(tomllib.loads(description)["license"].split(" AND "))
+    if named != used:
+        raise SystemExit(f"packages/f-stack.toml: license misses {sorted(used - named)} and names "
+                         f"{sorted(named - used)} that no compiled file carries; packages/nginx-fast.toml "
+                         "carries the same list")
+
+
 def compiled_files() -> list[Path]:
     """Every file the build compiled: the sources and the headers each
     included, from the dependency files of the compiler (-MD)."""
@@ -388,7 +516,7 @@ def licence_of(path: Path) -> str:
         return found.group(1).strip()
     if REDISTRIBUTION.search(head):
         return "BSD-3-Clause (no SPDX line)" if NEITHER.search(head) else "BSD-2-Clause (no SPDX line)"
-    if "Copyright" in head or "copyright" in head:
+    if "copyright" in head.lower():
         return "other notice"
     return "no notice"
 
@@ -402,6 +530,9 @@ def licenses() -> None:
     for path in files:
         counts.setdefault(licence_of(path), []).append(path)
     root = SOURCE.resolve()
+    used = set(OWN_LICENCES)
+    for path in files:
+        used.update(licences_of(path.relative_to(root).as_posix(), path))
     sources = sum(1 for p in files if p.suffix in (".c", ".S"))
     lines = [f"f-stack: {len(files)} files compiled, {sources} of them sources"]
     for name, paths in sorted(counts.items(), key=lambda kv: (-len(kv[1]), kv[0])):
@@ -422,6 +553,7 @@ def licenses() -> None:
         raise SystemExit(f"the files with the advertising clause changed: new "
                          f"{sorted(found - set(ADVERTISING_FILES))}, gone "
                          f"{sorted(set(ADVERTISING_FILES) - found)}")
+    check_expression(used, DESCRIPTION.read_text())
 
 
 def file_notices(root: Path, paths: list[Path]) -> tuple[str, list[str]]:
@@ -434,7 +566,7 @@ def file_notices(root: Path, paths: list[Path]) -> tuple[str, list[str]]:
     blocks: dict[str, tuple[str, list[str]]] = {}
     bare: list[str] = []
     for path in sorted(set(paths)):
-        text = path.read_text(errors="replace")[:12000]
+        text = path.read_text(errors="replace")
         found = [b for b in re.findall(r"/\*.*?\*/", text, re.S)
                  if re.search(r"copyright|\(c\)|\u00a9|public domain|beer-ware|released under",
                               b, re.I)

@@ -235,8 +235,8 @@ mod tests {
             std::fs::read(target.join(BASE_IMAGE)),
         ) {
             assert_eq!(gnu_stack(&elf), Some(u64::from(PKG_STACK_SIZE)));
-            let mid = &elf[elf.len() / 2..elf.len() / 2 + 64];
-            let hits = img.windows(64).filter(|w| *w == mid).count();
+            // The whole file: a run of its code is in other programs as well.
+            let hits = img.windows(elf.len()).filter(|w| *w == elf).count();
             assert_eq!(
                 hits, 1,
                 "the bytes of pkg are in boot-base.img {hits} times"

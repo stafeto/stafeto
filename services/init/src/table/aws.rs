@@ -382,9 +382,10 @@ pub const COMMAND_QUOTA: u64 = super::fstack::FAST_COMMAND_QUOTA;
 /// nginx (a master and two workers), nginx-fast (a master and a worker), the SSH server and
 /// its sessions (two processes each: the server's child and the shell it starts), and the
 /// commands of the visitor (`pkg`, `openssl`, `curl`). Twenty-four hold that with room for
-/// four sessions; a fork that finds the pool empty fails with an out-of-memory error and the
-/// system goes on (a login then gets no answer until another session ends).
-pub const COMMANDS: u64 = 24;
+/// four sessions, and two more are the reserve of the superuser, which a process of another real
+/// user ID leaves free (#719). A fork that finds the pool empty fails with an out-of-memory
+/// error and the system goes on (a login then gets no answer until another session ends).
+pub const COMMANDS: u64 = 26;
 
 /// The process service of the shell on EC2: the pool of the shell's image, `COMMANDS`
 /// quotas of a command and the places of the grant of the worker of `nginx-fast`
@@ -458,9 +459,9 @@ pub const LAUNCHER: Record = Record {
 pub const EBS_NVME_ID: u32 = 0x1d0f_8061;
 /// The walk index of the data volume: the root volume is the function 0 (00:04.0) and the volume
 /// attached as `/dev/sdf` the function 1 (00:1f.0) in the measurement of the fixtures
-/// (`nvme-map.txt`). The index only places the record; the name EBS writes into Identify
-/// Controller decides which volume the service serves, so a volume in the wrong function is left
-/// alone.
+/// (`nvme-map.txt`). The index is a hint: the name EBS writes into Identify Controller decides
+/// which volume the service serves, and init tries the other functions for it
+/// (`resolve::places`).
 const DATA_INDEX: u8 = 1;
 /// The own arguments of `datadisk` after the addresses of its DMA objects: the kind 2 (the name of
 /// the block device in Identify Controller bytes 3072..3104) and the name `sdf`.

@@ -113,6 +113,10 @@ lane 0: posix-shared
 lane 0: posix-input
 lane 0: posix-interrupt
 lane 0: posix-tty
+lane 0: posix-tty clones-break-clock
+lane 0: posix-tty clones-break-identity
+lane 0: posix-tty clones-break-pipe
+lane 0: posix-tty clones-break-terminal
 lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
@@ -131,6 +135,11 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs cwd-break
+lane 0: posix-procs users
+lane 0: posix-procs user-records-break
+lane 0: posix-procs user-loaders-break
+lane 0: posix-procs user-loaders-each-break
+lane 0: posix-procs user-pool-break
 lane 0: posix-procs places-break
 lane 0: posix-procs places-bind-break
 lane 0: posix-procs kept-break
@@ -348,6 +357,9 @@ lane 0: blk-probe GICv3
 lane 0: blk-faults
 lane 0: store-probe
 lane 0: store-probe busy-break
+lane 0: store-probe reconnect
+lane 0: store-probe reconnect-break
+lane 0: store-probe other-disk
 lane 0: nvme-persist
 lane 0: nvme-persist breaks
 lane 0: nvme-persist lba4096
@@ -371,6 +383,8 @@ lane 0: data-probe lease break
 lane 0: data-probe lease turns break
 lane 0: data-probe reconnect
 lane 0: data-probe reconnect breaks
+lane 0: data-probe walk
+lane 0: data-probe walk breaks
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect

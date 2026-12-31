@@ -81,11 +81,15 @@ pub const FSTACK_DEVICE_TABLE: &[Record] = &[
 /// HTTP/2) run beside the shell.
 pub const FAST_COMMAND_QUOTA: u64 = 8192 * PAGE;
 
+/// The quotas of a command in the pool of the process service of the images of nginx on the
+/// stack: the shell, the master, the worker, the new worker of a reload and a command of the
+/// probe, and two that the superuser keeps from processes of other users (#719).
+const FAST_COMMANDS: u64 = 7;
+
 /// The process service of the image of nginx on the stack: the pool of the
-/// shell's image and five quotas of a command, for the shell, the master,
-/// the worker, the new worker of a reload and a command of the probe.
+/// shell's image and `FAST_COMMANDS` quotas of a command.
 const FAST_PROCESS_SERVICE: Record = Record {
-    quota: POSIX_ABI_TABLE[1].quota + BUSYBOX_DIALOG_POOL + 5 * FAST_COMMAND_QUOTA,
+    quota: POSIX_ABI_TABLE[1].quota + BUSYBOX_DIALOG_POOL + FAST_COMMANDS * FAST_COMMAND_QUOTA,
     ..super::net::NET_TWO_TABLE[2]
 };
 
@@ -110,7 +114,7 @@ pub const FAST_NGINX_TABLE: &[Record] = &[
 ];
 
 const FAST_VZ_PROCESS_SERVICE: Record = Record {
-    quota: POSIX_ABI_TABLE[1].quota + BUSYBOX_DIALOG_POOL + 5 * FAST_COMMAND_QUOTA,
+    quota: POSIX_ABI_TABLE[1].quota + BUSYBOX_DIALOG_POOL + FAST_COMMANDS * FAST_COMMAND_QUOTA,
     ..super::net::NET_VZ2_TABLE[2]
 };
 
@@ -234,12 +238,12 @@ pub const FAST_SCALE_VZ_TABLE: &[Record] = &[
 const SWITCH_COMMANDS: u64 = 10;
 
 const SWITCH_PROCESS_SERVICE: Record = Record {
-    quota: FAST_PROCESS_SERVICE.quota + (SWITCH_COMMANDS - 5) * FAST_COMMAND_QUOTA,
+    quota: FAST_PROCESS_SERVICE.quota + (SWITCH_COMMANDS - FAST_COMMANDS) * FAST_COMMAND_QUOTA,
     ..FAST_PROCESS_SERVICE
 };
 
 const SWITCH_VZ_PROCESS_SERVICE: Record = Record {
-    quota: FAST_VZ_PROCESS_SERVICE.quota + (SWITCH_COMMANDS - 5) * FAST_COMMAND_QUOTA,
+    quota: FAST_VZ_PROCESS_SERVICE.quota + (SWITCH_COMMANDS - FAST_COMMANDS) * FAST_COMMAND_QUOTA,
     ..FAST_VZ_PROCESS_SERVICE
 };
 

@@ -127,7 +127,10 @@ fn ready_utility_text(name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Whether the licence of the package, or of one it links in, is a GPL
-/// licence: such a package comes with a source archive.
+/// licence: such a package comes with a source archive. The match is on the
+/// letters "GPL", so `GPL-3.0-or-later WITH Bison-exception-2.2` (the parser
+/// Bison generates for weston) counts too: the exception asks for no source,
+/// and shipping it does no harm. `is_gpl` of tools/dist.py does the same.
 pub fn needs_source(p: &Package, all: &[Package]) -> bool {
     let gpl = |q: &Package| q.license.contains("GPL");
     gpl(p)

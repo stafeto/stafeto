@@ -3752,16 +3752,55 @@ impl Processes {
         self.start_child(index, birth, r)
     }
 
+    /// Whether a load for real user ID `uid` may take a place of the loaders (#719).
+    fn user_loader_room(&self, uid: u32) -> bool {
+        let records = &self.records;
+        self.loaders
+            .user_room(uid, |record| records.get(record).map(|r| r.credentials.uid))
+    }
+
+    /// Whether the pool has room for a process of `quota` bytes: past the places of the grants
+    /// that are free (not for a child that holds one) and `user` bytes that a user other than 0
+    /// leaves to user 0 (#719). A refusal is counted, by whether the room of user 0 alone made
+    /// it.
+    fn pool_room(&mut self, holder: bool, user: u64, quota: u64) -> bool {
+        let free = free_quota();
+        let records = &self.records;
+        let admits = |user| {
+            loaders::pool_admits(
+                free,
+                &self.grants,
+                |g| records.places_held(g),
+                holder,
+                user,
+                quota,
+            )
+        };
+        if admits(user) {
+            return true;
+        }
+        let reason = if admits(0) {
+            proto_process::REFUSED_USER_POOL
+        } else {
+            proto_process::REFUSED_POOL
+        };
+        self.refused[reason] += 1;
+        false
+    }
+
     /// The child of SpawnStart or ForkStart of the record in `index`: its
     /// record (LOADING, as Create makes it), its process with the parent's
     /// quota, room for handles and ceiling, the loader's session in its
     /// entry 0, its page as `birth` says before the record is a target of
     /// a walk, the loader mapped and its thread started at the caller's
     /// level; the reply waits for Boot. AGAIN while a load of the record
-    /// waits, past CHILDREN_MAX children or the 16 places of loaders;
-    /// PERMISSION for a group setpgid would refuse; NOT_FOUND without a
-    /// loader or a session of the loaders; NO_MEMORY past the pool. O(1)
-    /// but for the copy of the loader's data, a page.
+    /// waits, past CHILDREN_MAX children or the 16 places of loaders, and
+    /// past the share of a user other than 0 (#719: USER_PROCESSES records,
+    /// LOADERS_OF_USER places of loaders, none of the last LOADER_RESERVE); PERMISSION for a group
+    /// setpgid would refuse; NOT_FOUND without a loader or a session of the
+    /// loaders; NO_MEMORY past the pool, which such a user finds smaller by
+    /// USER_RESERVE_QUOTAS quotas. One walk of the records and the copy of
+    /// the loader's data, a page.
     fn start_child(&mut self, index: usize, birth: Birth, r: &mut Request<'_>) -> Answer {
         // A RAM file service that started again closed the session of
         // the loaders: the service asks init for the new one (init answers
@@ -3781,8 +3820,19 @@ impl Processes {
             self.refused[proto_process::REFUSED_CHILDREN] += 1;
             return refuse(proto_process::AGAIN);
         }
+        // The share of one user (#719), by the real user ID: a set-user-ID program counts
+        // for its caller.
+        if !self.records.user_room(index) {
+            self.refused[proto_process::REFUSED_USER] += 1;
+            return refuse(proto_process::AGAIN);
+        }
         if !self.loaders.room_for(index) {
             self.refused[proto_process::REFUSED_LOADERS] += 1;
+            return refuse(proto_process::AGAIN);
+        }
+        let uid = self.records.get(index).expect("the caller").credentials.uid;
+        if !self.user_loader_room(uid) {
+            self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
             return refuse(proto_process::AGAIN);
         }
         let Some(label) = self.records.next_label() else {
@@ -3865,14 +3915,8 @@ impl Processes {
         // the service keeps a reserve for its own records and loaders.
         // The pages of the free places of the grants are set apart: a child
         // that holds a place takes them, another child does not.
-        if !loaders::pool_admits(
-            free_quota(),
-            &self.grants,
-            |g| self.records.places_held(g),
-            holder.is_some(),
-            process_quota,
-        ) {
-            self.refused[proto_process::REFUSED_POOL] += 1;
+        let user = loaders::user_reserve(uid, create.quota);
+        if !self.pool_room(holder.is_some(), user, process_quota) {
             return kernel(abi::Error::NoMemory);
         }
         let place = records::exit_place(label, &create, self.level);
@@ -4394,17 +4438,18 @@ impl Processes {
         {
             return refuse(proto_process::AGAIN);
         }
+        let (uid, quota) = (record.credentials.uid, record.quota);
+        if !self.user_loader_room(uid) {
+            self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
+            return refuse(proto_process::AGAIN);
+        }
         // The pages of the free places of the grants are set apart for
-        // exec as they are for fork and posix_spawn.
-        if !loaders::pool_admits(
-            free_quota(),
-            &self.grants,
-            |g| self.records.places_held(g),
-            false,
-            record.quota,
-        ) {
+        // exec as they are for fork and posix_spawn, and so is the room
+        // for user 0 (#719).
+        if !self.pool_room(false, loaders::user_reserve(uid, quota), quota) {
             return kernel(abi::Error::NoMemory);
         }
+        let record = self.records.get(index).expect("the caller");
         let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
         let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);

@@ -345,6 +345,25 @@ class Stage(unittest.TestCase):
                                  ["stafeto-9-kernel/Image", "stafeto-9-kernel/kernel.elf"])
 
 
+class LicenceReferences(unittest.TestCase):
+    """SPDX 2.3 wants a definition of every `LicenseRef-` a document names."""
+
+    def test_the_sbom_of_every_package_defines_each_reference(self):
+        names = sorted(p.stem for p in (HERE.parent / "packages").glob("*.toml"))
+        document = dist.sbom("1.2.3", "0" * 40, names, {})
+        named = set()
+        for package in document["packages"]:
+            named.update(re.findall(r"LicenseRef-[A-Za-z0-9.-]+", package["licenseDeclared"]))
+        defined = {d["licenseId"]: d["extractedText"] for d in document["hasExtractedLicensingInfos"]}
+        self.assertIn("LicenseRef-Julian-Onions", named)
+        self.assertEqual(set(defined), named)
+        self.assertTrue(all(text.strip() for text in defined.values()))
+
+    def test_a_reference_with_no_text_stops_the_release(self):
+        with self.assertRaisesRegex(SystemExit, "LicenseRef-nobody has no text"):
+            dist.extracted_licences(["MIT AND LicenseRef-nobody"])
+
+
 class LocalRelibc(unittest.TestCase):
     def test_a_stamp_of_a_local_clone_ends_the_stage(self):
         with tempfile.TemporaryDirectory() as tmp:

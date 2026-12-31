@@ -31,7 +31,9 @@ use proto_tty::{
     SetAttr, VERSION, VSTART, VSTOP, WAITERS, Write,
 };
 use proto_uart::{ReadKey, ReadRequest, RoomReply, WriteReply, WriteRequest};
-use proto_wire::clones::{Clones, ROOTS};
+use proto_wire::clones::{
+    CLONE_ASKS, Clones, REPLACEMENT, ROOTS, Shares, assert_shares, clone_user, tree_most,
+};
 use proto_wire::{Status, Writer, long, watch};
 use rt::abi::{Error, MESSAGE_MAX, Rights, Source};
 use rt::handle::{Channel, Handle, Memory, Outgoing, Process, Timer};
@@ -55,10 +57,12 @@ const SESSIONS: usize = 320;
 const CLONES: usize = 320;
 /// The sets of holds: one for each clone, and one for each root.
 const HOLDSETS: usize = CLONES + ROOTS;
-/// The live clones of one root at most: one for each record of the process
-/// service, so that a tree of processes has a session each, and the other
-/// roots keep CLONES - ROOT_CLONES of them.
+/// The live clones of one root at most in an image with no process service:
+/// one for each record of that service, and the others' roots keep CLONES -
+/// ROOT_CLONES of them. With a process service a clone counts for a user
+/// (`Shares`, #1835) and has no bound of a tree (`tree_most`).
 const ROOT_CLONES: usize = 255;
+const _: () = assert_shares(CLONES);
 /// The long operations that wait in the service at most.
 const OPERATIONS: usize = 128;
 /// The bytes of input one step takes from the driver at most.
@@ -137,6 +141,8 @@ struct Tables {
     ops: LongOps<OPERATIONS>,
     watches: watch::Pool<OPERATIONS>,
     clones: Clones<CLONES>,
+    /// The user each place of `clones` counts for.
+    shares: Shares<CLONES>,
     devices: [Device; TERMINALS],
     endpoints: Endpoints,
     holdsets: HoldSets<CLONES, HOLDSETS>,
@@ -198,6 +204,7 @@ impl Tables {
             LongOps::initialize_at(addr_of_mut!((*tables).ops));
             watch::Pool::initialize_at(addr_of_mut!((*tables).watches));
             // A new table of clones is all zeros.
+            addr_of_mut!((*tables).shares).write(Shares::new());
             let devices = addr_of_mut!((*tables).devices).cast::<Device>();
             for i in 0..TERMINALS {
                 devices.add(i).write(Device::new());
@@ -265,6 +272,7 @@ fn main(_: u64) -> u64 {
         parent: Handle::borrowed(start.parent.raw()),
         level,
         clones: &mut tables.clones,
+        shares: &mut tables.shares,
         ops: &mut tables.ops,
         watches: &mut tables.watches,
         driver,
@@ -378,6 +386,7 @@ struct Tty {
     parent: ManuallyDrop<Handle<Channel>>,
     level: u8,
     clones: &'static mut Clones<CLONES>,
+    shares: &'static mut Shares<CLONES>,
     ops: &'static mut LongOps<OPERATIONS>,
     watches: &'static mut watch::Pool<OPERATIONS>,
     /// The session with the console's driver, and whether it keeps the
@@ -2270,18 +2279,24 @@ impl Tty {
     }
 
     /// CLONE: a session of the service's own label for a child of the
-    /// client.
-    fn clone_session(&mut self, s: &Session<Client, 0>, r: &mut Request<'_>) -> Answer {
-        if !r.handles.is_empty() {
+    /// client. The body names the descriptions the child keeps (count u32,
+    /// with the bit CLONE_ASKS, then each u32; none for all), and the
+    /// request brings a copy of the identity session of the process when the
+    /// service asked for it.
+    fn clone_session(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        if r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
+        let mut asks = false;
         let mut body = r.body();
         let parent = if body.left() == 0 {
             self.holdsets[s.data.holding].holds.clone()
         } else {
-            let Ok(count) = body.u32() else {
+            let Ok(word) = body.u32() else {
                 return Answer::Status(Status::BadSize);
             };
+            asks = word & CLONE_ASKS != 0;
+            let count = word & !CLONE_ASKS;
             if count as usize > tty::endpoints::HOLDS {
                 return status(INVALID);
             }
@@ -2303,15 +2318,39 @@ impl Tty {
                 Err(error) => return status(Self::endpoint_error(error)),
             }
         };
-        self.new_clone(s.data.root, &parent, r)
+        let offered = match r.handles.len() {
+            0 => None,
+            _ => match r.handles.take::<Channel>(0) {
+                Ok(channel) => Some(channel),
+                Err(e) => return Answer::Status(Status::Kernel(e)),
+            },
+        };
+        let creator = match self.creator(s, offered, asks) {
+            Ok(creator) => creator,
+            Err(code) => return status(code),
+        };
+        self.new_clone(s.data.root, &parent, creator, r)
     }
 
-    fn new_clone(&mut self, root: u64, parent: &Holds, r: &mut Request<'_>) -> Answer {
-        let Ok(label) = self.clones.give_within(OWN, root, ROOT_CLONES) else {
+    /// A clone with the holds of `parent` in the chain of `root`, counted for the user
+    /// `creator`.
+    fn new_clone(
+        &mut self,
+        root: u64,
+        parent: &Holds,
+        creator: Option<u32>,
+        r: &mut Request<'_>,
+    ) -> Answer {
+        let free = self.clones.free_places();
+        if !creator.is_none_or(|user| self.shares.room(user, free)) {
+            return Answer::Status(Status::Kernel(Error::LimitReached));
+        }
+        let most = tree_most(creator, ROOT_CLONES);
+        let Ok(label) = self.clones.give_within(OWN, root, most) else {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
         let Some(slot) = self.holdsets.take() else {
-            self.clones.gone(label);
+            self.end_clone(label);
             return Answer::Status(Status::Kernel(Error::LimitReached));
         };
         let priority = self.level.saturating_sub(1).max(1);
@@ -2324,7 +2363,7 @@ impl Tty {
             Ok(session) => session,
             Err(error) => {
                 self.holdsets.release(slot);
-                self.clones.gone(label);
+                self.end_clone(label);
                 return Answer::Status(Status::Kernel(error));
             }
         };
@@ -2334,7 +2373,7 @@ impl Tty {
             Ok(child) => child,
             Err(error) => {
                 self.holdsets.release(slot);
-                self.clones.gone(label);
+                self.end_clone(label);
                 return status(Self::endpoint_error(error));
             }
         };
@@ -2346,9 +2385,18 @@ impl Tty {
         };
         // `give_within` just gave the label a place.
         let place = self.clones.place_of(label).expect("a label just given");
+        self.shares.charge(place, creator);
         self.holdsets.bind_clone(place, slot);
         let _ = r.reply().u32(0);
         Answer::Reply([session.erase()].into())
+    }
+
+    /// The clone `label` ended: its place counts for no user.
+    fn end_clone(&mut self, label: u64) {
+        if let Some(place) = self.clones.place_of(label) {
+            self.shares.release(place);
+        }
+        self.clones.gone(label);
     }
 
     /// GET_ATTR: the settings of the terminal.
@@ -2662,25 +2710,7 @@ impl Tty {
             .filter(|w| !w.loader && self.word(w.index * 8) == w.generation);
         let who = match (current, offered) {
             (Some(who), _) => who,
-            (None, Some(identity)) => {
-                let notary = self.notary.as_ref().ok_or(NO_IDENTITY)?;
-                let request = proto_process::Method::Vouch.header().bytes();
-                let reply = sys::send_handles(notary, &request, [identity.erase()])
-                    .map_err(|_| NO_IDENTITY)?;
-                let mut buffer = [0; MESSAGE_MAX];
-                let said = proto_process::WhoReply::read(reply.bytes(&mut buffer))
-                    .map_err(|_| NO_IDENTITY)?;
-                Who {
-                    index: said.index as usize,
-                    pid: said.pid,
-                    generation: said.generation,
-                    loader: said.loader.is_some(),
-                    uid: said.credentials.uid,
-                    euid: said.credentials.euid,
-                    egid: said.credentials.egid,
-                    ctty: said.ctty,
-                }
-            }
+            (None, Some(identity)) => self.vouch(identity)?,
             (None, None) => return Err(NO_IDENTITY),
         };
         s.data.who = (!who.loader).then_some(who);
@@ -2695,6 +2725,57 @@ impl Tty {
             },
             who,
         ))
+    }
+
+    /// What the process service says of the process whose identity session `identity` copies.
+    fn vouch(&mut self, identity: Handle<Channel>) -> Result<Who, u32> {
+        let notary = self.notary.as_ref().ok_or(NO_IDENTITY)?;
+        let request = proto_process::Method::Vouch.header().bytes();
+        let reply =
+            sys::send_handles(notary, &request, [identity.erase()]).map_err(|_| NO_IDENTITY)?;
+        let mut buffer = [0; MESSAGE_MAX];
+        let said =
+            proto_process::WhoReply::read(reply.bytes(&mut buffer)).map_err(|_| NO_IDENTITY)?;
+        Ok(Who {
+            index: said.index as usize,
+            pid: said.pid,
+            generation: said.generation,
+            loader: said.loader.is_some(),
+            uid: said.credentials.uid,
+            euid: said.credentials.euid,
+            egid: said.credentials.egid,
+            ctty: said.ctty,
+        })
+    }
+
+    /// The user a Clone of the client of `s` counts for: its real user ID, as the process
+    /// service vouched for it (#1835). None in an image without the process service, where
+    /// the bound of a tree is the only one. NO_IDENTITY for a client that `asks` to be asked while
+    /// no identity of its is vouched for, a Vouch that just failed among the causes; a client
+    /// that does not ask, a program of the 0.11 series, is then `UNNAMED` (`clone_user`).
+    fn creator(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        offered: Option<Handle<Channel>>,
+        asks: bool,
+    ) -> Result<Option<u32>, u32> {
+        // Deliberate break: the clones count by their tree alone.
+        if cfg!(feature = "break-tty-clone-share") || self.notary().is_none() {
+            return Ok(None);
+        }
+        let who = match offered {
+            Some(identity) => self.vouch(identity).ok(),
+            None => s
+                .data
+                .who
+                .filter(|w| !w.loader && self.word(w.index * 8) == w.generation),
+        };
+        if let Some(who) = who {
+            s.data.who = (!who.loader).then_some(who);
+        }
+        clone_user(who.map(|who| who.uid), asks)
+            .map(Some)
+            .ok_or(NO_IDENTITY)
     }
 
     fn caller(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Result<Caller, u32> {
@@ -3187,7 +3268,12 @@ impl Service<0> for Tty {
                     // identity. Return an ordinary unique trusted clone.
                     drop(offered);
                     let parent = self.holdsets[s.data.holding].holds.clone();
-                    self.new_clone(s.data.root, &parent, r)
+                    // The replacement of a forged session counts in the share of the
+                    // replacements.
+                    let creator = (!cfg!(feature = "break-tty-clone-share")
+                        && self.notary().is_some())
+                    .then_some(REPLACEMENT);
+                    self.new_clone(s.data.root, &parent, creator, r)
                 }
             }
             Some(Method::GetAttr) => self.get_attr(s, r),
@@ -3233,7 +3319,7 @@ impl Service<0> for Tty {
         // place is free. It stays in the queue of retired sets until its
         // holds are closed, and only then is it free for another session.
         let set = self.holdsets.unbind(label, &*self.clones);
-        self.clones.gone(label);
+        self.end_clone(label);
         if let Some(slot) = set {
             self.retire_holds(slot);
         }

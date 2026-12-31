@@ -124,8 +124,9 @@ pub fn stop() -> u32 {
     0
 }
 
-/// Verifies a real session at the established per-client limit, including
-/// the RAM description's shared offset and release of all temporary handles.
+/// Verifies a real session beside PER_CLIENT clones, the most the file service
+/// gives one client, including the RAM description's shared offset and release
+/// of all temporary handles.
 pub fn full(slot: u32) -> i32 {
     let before = sys::process_handles(crate::allocation::process()).map(|info| info.live);
     let result = (|| {
@@ -168,14 +169,14 @@ pub fn full(slot: u32) -> i32 {
                 .map_err(|_| crate::constants::EIO)?,
             );
         }
-        if !matches!(
-            if slot == Slot::Files as u32 {
-                rt::fs::Files::clone_on(&root, request.as_bytes())
-            } else {
-                rt::service::clone_session(&root, request.as_bytes())
-            },
-            Err(Status::Kernel(Error::LimitReached))
-        ) {
+        // The clones of the clock take no place (#1835): the file service alone has a
+        // most to stand at.
+        if slot == Slot::Files as u32
+            && !matches!(
+                rt::fs::Files::clone_on(&root, request.as_bytes()),
+                Err(Status::Kernel(Error::LimitReached))
+            )
+        {
             return Err(crate::constants::EIO);
         }
         let mut verify = Writer::new();
@@ -243,14 +244,12 @@ pub fn full(slot: u32) -> i32 {
             }
             clones[0] = Some(returned);
         }
-        if !matches!(
-            if slot == Slot::Files as u32 {
-                rt::fs::Files::clone_on(&root, request.as_bytes())
-            } else {
-                rt::service::clone_session(&root, request.as_bytes())
-            },
-            Err(Status::Kernel(Error::LimitReached))
-        ) {
+        if slot == Slot::Files as u32
+            && !matches!(
+                rt::fs::Files::clone_on(&root, request.as_bytes()),
+                Err(Status::Kernel(Error::LimitReached))
+            )
+        {
             return Err(crate::constants::EIO);
         }
         drop(clones);
@@ -315,7 +314,9 @@ pub(crate) fn omit_completion() -> bool {
     BUNDLE.load(Ordering::Acquire) == 4
 }
 
-/// The sessions `places_fill` holds: more than the RAM file service has places.
+/// The sessions `places_fill` and `clones_fill` hold: more than the RAM file service has places
+/// and than any service gives one process. One array, so that the probes of the layer take no
+/// more memory of every program.
 static CHAIN: [AtomicU64; 400] = [const { AtomicU64::new(0) }; 400];
 
 /// Closes the last `count` clones of `places_fill`'s chain: their number.
@@ -332,6 +333,95 @@ pub fn places_drop(count: i32) -> i32 {
         }
     }
     dropped
+}
+
+/// The clones one call of `clones_fill` asks for at most: past the table of each service.
+const FILL_MOST: usize = CHAIN.len();
+
+/// A chain of clones of the process's session with the clock (`service` 0), pipe (1) or
+/// terminal (2) service, each made through the one before it, until the service refuses one
+/// (#1835). With `identified` each request brings the process's identity, as the layer does
+/// when the service asks; without it the request is the one a program of the 0.11 series
+/// sends. The process keeps the sessions. Returns their number, or -1 with no session to
+/// start from; `refusal` is what ended them: 0 for none, else the errno of a fork at it.
+pub fn clones_fill(service: u32, identified: bool, refusal: &mut i32) -> i32 {
+    *refusal = 0;
+    let own = match service {
+        0 => crate::clock::session().map(Handle::raw),
+        1 => crate::shared::with_files(|fs| Ok(fs.pipes().map(Handle::raw)))
+            .ok()
+            .flatten(),
+        _ => crate::shared::with_files(|fs| Ok(fs.terminal().map(Handle::raw)))
+            .ok()
+            .flatten(),
+    };
+    let Some(own) = own else {
+        return -1;
+    };
+    let mut request = Writer::new();
+    let header = match service {
+        0 => proto_clock::Method::Clone.header(),
+        1 => proto_pipe::Method::Clone.header(),
+        _ => proto_tty::Method::Clone.header(),
+    };
+    if header.write(&mut request).is_err() || service != 0 && request.u32(0).is_err() {
+        return -1;
+    }
+    let mut free = CHAIN
+        .iter()
+        .filter(|kept| kept.load(Ordering::Relaxed) == 0);
+    let mut last = own;
+    let mut made = 0;
+    while made < FILL_MOST {
+        let Some(kept) = free.next() else {
+            break;
+        };
+        let from = Handle::<Channel>::borrowed(last);
+        let clone = if identified {
+            let Some(identity) = crate::process::identity() else {
+                return -1;
+            };
+            crate::fork::clone_with(&from, request.as_bytes(), identity)
+        } else {
+            rt::service::clone_session(&from, request.as_bytes())
+        };
+        match clone {
+            Ok(clone) => {
+                last = clone.raw();
+                kept.store(clone.into_raw().0, Ordering::Relaxed);
+                made += 1;
+            }
+            Err(status) => {
+                *refusal = crate::process::clone_errno(status);
+                break;
+            }
+        }
+    }
+    made as i32
+}
+
+/// One CLONE through `from`, a session of a service that counts the clones of a user, with
+/// the process's identity in the request, as the layer sends it when the service asks.
+pub fn clone_identified(from: &Handle<Channel>, request: &[u8]) -> Result<Handle<Channel>, Status> {
+    let identity = crate::process::identity().ok_or(Status::Kernel(Error::BadState))?;
+    crate::fork::clone_with(from, request, identity)
+}
+
+/// SET of the realtime clock through the process's session with no identity in the request:
+/// the status the service answers (#1835). The session of a child is shared, so nothing one
+/// process showed the service may serve another.
+pub fn clock_set_unsigned() -> i32 {
+    let result = (|| {
+        let clock = crate::clock::session().ok_or(Status::Kernel(Error::BadState))?;
+        let mut request = Writer::new();
+        proto_clock::Method::Set.header().write(&mut request)?;
+        request.u64(1_800_000_000)?;
+        request.u64(0)?;
+        let reply = sys::send(clock, request.as_bytes()).map_err(Status::Kernel)?;
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        Reader::new(reply.bytes(&mut buffer)).u32()
+    })();
+    result.map_or_else(|status| status.code() as i32, |code| code as i32)
 }
 
 /// A chain of clones of the RAM files' session, each bound to the process's identity and made

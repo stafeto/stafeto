@@ -432,7 +432,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 123] = [
+const SYSTEM_PATHS: [&str; 124] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -504,6 +504,8 @@ const SYSTEM_PATHS: [&str; 123] = [
     "/etc/netd.conf",
     // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
     "/etc/wdog-limit",
+    // The image of the Raspberry Pi 5: what `poweroff` says there (`pi5_poweroff_note`).
+    "/etc/poweroff-note",
     // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
     "/etc/cwrelay-test",
     // The images with a safe mode: the start as the loader counted it and the file that shows
@@ -1247,6 +1249,27 @@ pub fn ena_notice() -> Vec<RootFile> {
     ]
 }
 
+/// Whether `name` is the VPN image, the released one or that of its check of writes.
+pub fn is_vpn_image(name: &str) -> bool {
+    matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img")
+}
+
+/// Where the offer of the source lies in an image with the notices of the system.
+pub const SOURCE_OFFER: &str = "/usr/share/licenses/stafeto/SOURCE";
+
+/// The text of `SOURCE_OFFER`: where the corresponding source of the system is.
+fn source_offer(version: &str, commit: &str) -> String {
+    format!(
+        "stafeto {version}, built at commit {commit}. The system is under GPL-3.0-or-later\n\
+         (LICENSE beside this file).\n\n\
+         The corresponding source is the archive stafeto-{version}-gpl-sources.tar.xz. It also\n\
+         holds the sources of the GPL packages in this image and of relibc:\n\n\
+         https://github.com/stafeto/stafeto/releases/tag/v{version}\n\
+         https://releases.stafeto.org/v{version}/stafeto-{version}-gpl-sources.tar.xz\n\n\
+         The tree at https://github.com/stafeto/stafeto holds the commit named above.\n"
+    )
+}
+
 /// Where the notice of the ENA driver lies in an image.
 pub const ENA_NOTICE: &str = "/usr/share/licenses/stafeto/ena-NOTICE";
 
@@ -1282,6 +1305,13 @@ pub fn system_notices(relibc: &'static [u8]) -> Result<Vec<RootFile>, String> {
             ),
         ));
     }
+    let offer = source_offer(env!("CARGO_PKG_VERSION"), &crate::rtbench2::commit());
+    files.push(of(
+        SOURCE_OFFER,
+        0o644,
+        ROOT,
+        Source::Bytes("stafeto-source", leak(offer).as_bytes()),
+    ));
     files.push(of(
         leak(format!("{base}/relibc-THIRD-PARTY-NOTICES")),
         0o644,
@@ -1844,6 +1874,21 @@ const NETD_CONF_STATIC: &[u8] = b"address 10.0.2.15/24\ngateway 10.0.2.2\ndns 10
 /// `/etc/netd.conf` of the VZ image with a static address for the second
 /// device: no address for the first, which keeps DHCP.
 const NETD_CONF_STATIC1: &[u8] = b"address1 192.168.64.250/24\n";
+
+/// What `poweroff` says on a Raspberry Pi 5 before it stops the system
+/// (tools/busybox/compat/sys/reboot.h): the kernel of the board resets where another powers
+/// off. stafeto#1737 makes the board switch off, and this file goes then.
+fn pi5_poweroff_note() -> RootFile {
+    of(
+        "/etc/poweroff-note",
+        0o644,
+        ROOT,
+        Source::Bytes(
+            "poweroff-note",
+            b"poweroff restarts this board; remove its power to switch it off (stafeto#1737)\n",
+        ),
+    )
+}
 
 /// `/etc/netd.conf` of the VZ images with one device: the segmentation offload on.
 const NETD_CONF_TSO: &[u8] = b"tso 1\n";
@@ -2596,6 +2641,11 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-kept.img",
     "boot-posix-procs-places.img",
     "boot-posix-procs-places-bind.img",
+    "boot-posix-procs-users.img",
+    "boot-posix-procs-user-records.img",
+    "boot-posix-procs-user-loaders.img",
+    "boot-posix-procs-user-loaders-each.img",
+    "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
     "boot-posix-procs-fork-stop.img",
@@ -2628,6 +2678,10 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-tty-steps.img",
     "boot-posix-tty-control-steps.img",
     "boot-posix-tty-vz.img",
+    "boot-posix-tty-clones-clock.img",
+    "boot-posix-tty-clones-identity.img",
+    "boot-posix-tty-clones-pipe.img",
+    "boot-posix-tty-clones-terminal.img",
     "rtbench-posix.img",
     "rtbench-posix-vz.img",
     "rtbench-posix-short.img",
@@ -2961,6 +3015,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                     .into_iter()
                     .filter(|f| f.path != "/etc/rc.d/ec2-key"),
             );
+            files.push(pi5_poweroff_note());
             files
         }
         // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).
@@ -2972,6 +3027,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 ROOT,
                 Source::Bytes("wdog-limit", crate::pi5::limit_file()),
             ));
+            files.push(pi5_poweroff_note());
             files
         }
         "boot-ash-dialog.img"
@@ -3506,6 +3562,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-kept.img"
         | "boot-posix-procs-places.img"
         | "boot-posix-procs-places-bind.img"
+        | "boot-posix-procs-users.img"
+        | "boot-posix-procs-user-records.img"
+        | "boot-posix-procs-user-loaders.img"
+        | "boot-posix-procs-user-loaders-each.img"
+        | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
         | "boot-posix-procs-fork-stop.img"
@@ -3997,7 +4058,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-posix-tty.img"
         | "boot-posix-tty-steps.img"
         | "boot-posix-tty-control-steps.img"
-        | "boot-posix-tty-vz.img" => posix_tty(),
+        | "boot-posix-tty-vz.img"
+        | "boot-posix-tty-clones-clock.img"
+        | "boot-posix-tty-clones-identity.img"
+        | "boot-posix-tty-clones-pipe.img"
+        | "boot-posix-tty-clones-terminal.img" => posix_tty(),
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
@@ -4036,7 +4101,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     // The VPN image has seven native programs and none of them reads an account database: its
     // files are `/etc/netd.conf` and the notice of the ENA driver.
-    if matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img") {
+    if is_vpn_image(name) {
         files.insert(0, dir("/etc"));
     } else {
         files.extend(accounts());
@@ -4738,6 +4803,23 @@ mod tests {
         );
     }
 
+    /// The note of `poweroff` is in the images of the Raspberry Pi 5 and in no other.
+    #[test]
+    fn the_poweroff_note_is_in_the_images_of_the_pi() {
+        for (image, note) in [
+            ("boot-pi5.img", true),
+            ("boot-pi5-shell-net.img", true),
+            ("boot-ash-dialog.img", false),
+            ("boot-base.img", false),
+            ("boot-aws.img", false),
+        ] {
+            let there = files_of(image)
+                .iter()
+                .any(|f| f.path == "/etc/poweroff-note");
+            assert_eq!(there, note, "{image}");
+        }
+    }
+
     /// `/etc/boot-mode` and `/etc/profile` are in the images whose init table has a safe mode
     /// (`init::safe::has_modes`: the tables of the try-out) and in no other: the boot script of an
     /// image without the file starts as ever, and the loader says the image has no safe mode.
@@ -5024,6 +5106,13 @@ mod tests {
                 | "boot-posix-procs-places.img"
                 | "boot-posix-procs-places-bind.img"
                 | "boot-posix-jobs.img" => &crate::POSIX_PROCS_PROGRAMS,
+                "boot-posix-procs-users.img" => &crate::POSIX_USERS_PROGRAMS,
+                "boot-posix-procs-user-records.img" => &crate::POSIX_USER_RECORDS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-loaders.img" => &crate::POSIX_USER_LOADERS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-loaders-each.img" => {
+                    &crate::POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS
+                }
+                "boot-posix-procs-user-pool.img" => &crate::POSIX_USER_POOL_BREAK_PROGRAMS,
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
                 "boot-sched-recipe.img" => &crate::SCHED_RECIPE_PROGRAMS,
                 "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
@@ -5052,6 +5141,10 @@ mod tests {
                 "boot-posix-tty-steps.img" => &crate::POSIX_TTY_STEPS_PROGRAMS,
                 "boot-posix-tty-control-steps.img" => &crate::POSIX_TTY_CONTROL_PROGRAMS,
                 "boot-posix-tty-vz.img" => &crate::POSIX_TTY_VZ_PROGRAMS,
+                "boot-posix-tty-clones-clock.img"
+                | "boot-posix-tty-clones-identity.img"
+                | "boot-posix-tty-clones-pipe.img"
+                | "boot-posix-tty-clones-terminal.img" => &crate::POSIX_TTY_PROGRAMS,
                 "rtbench-posix.img" | "rtbench-posix-short.img" => &crate::RTBENCH_POSIX_PROGRAMS,
                 "rtbench-posix-vz.img" => &crate::RTBENCH_POSIX_VZ_PROGRAMS,
                 other => panic!("no programs known for {other}"),

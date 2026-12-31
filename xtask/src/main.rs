@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod build_paths;
 mod low_lpi;
 #[macro_use]
 mod out;
@@ -852,6 +853,31 @@ const POSIX_TTY_PROGRAMS: [ImageProgram; 12] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `posix-tty clones-break-clock`: each clone of the clock takes one of 320 places.
+const POSIX_TTY_CLONES_CLOCK_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[6].3 = &["break-clock-clone-places"];
+    programs
+};
+/// `posix-tty clones-break-identity`: the session the clones of the clock share keeps the
+/// identity one process showed.
+const POSIX_TTY_CLONES_IDENTITY_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[6].3 = &["break-clock-shared-identity"];
+    programs
+};
+/// `posix-tty clones-break-pipe`: a pipe service whose clones count by their tree alone.
+const POSIX_TTY_CLONES_PIPE_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[4].3 = &["break-pipe-clone-share"];
+    programs
+};
+/// `posix-tty clones-break-terminal`: the same of the terminal service.
+const POSIX_TTY_CLONES_TERMINAL_PROGRAMS: [ImageProgram; 12] = {
+    let mut programs = POSIX_TTY_PROGRAMS;
+    programs[2].3 = &["trust-probe", "break-tty-clone-share"];
+    programs
+};
 const POSIX_TTY_STEPS_PROGRAMS: [ImageProgram; 12] = {
     let mut programs = POSIX_TTY_PROGRAMS;
     programs[1].3 = &["steps"];
@@ -1174,6 +1200,39 @@ const POSIX_PLACES_BIND_BREAK_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+/// `posix-procs users`: the probe's users case on a pool that holds more bare children of fork
+/// than the process service has records (#719).
+const POSIX_USERS_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-users"];
+    programs
+};
+/// `posix-procs user-records-break`: a process service with no share of records for a user.
+const POSIX_USER_RECORDS_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_USERS_PROGRAMS;
+    programs[3].3 = &["break-user-records"];
+    programs
+};
+/// `posix-procs user-loaders-break`: a process service that leaves no places of the loaders
+/// free of users.
+const POSIX_USER_LOADERS_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[3].3 = &["break-user-loaders"];
+    programs
+};
+/// `posix-procs user-loaders-each-break`: a process service that lets one user hold every place
+/// of the loaders that users may hold.
+const POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[3].3 = &["break-user-loaders-each"];
+    programs
+};
+/// `posix-procs user-pool-break`: a process service that keeps no room of its pool for user 0.
+const POSIX_USER_POOL_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[3].3 = &["break-user-pool"];
     programs
 };
 const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
@@ -3956,6 +4015,13 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
+  posix-procs users        the share of one user of the process service beside the
+                           superuser, on a pool past its records (2 GiB)
+  posix-procs user-records-break | user-loaders-break | user-loaders-each-break
+              | user-pool-break
+                           the probe on a process service with no share of records, no
+                           free places of loaders, no share of them for each user or no
+                           reserve of the pool for user 0 (each must be caught)
   posix-procs places-break  the probe on a RAM file service with no share for a user and
                            no reserve: the chain of one user takes the whole table and
                            the superuser's set-ID start beside it fails (must be caught)
@@ -4094,6 +4160,9 @@ commands:
   os-test-headers compile and link the pinned include corpus and check namespace
   posix-tty run the C probe of the terminal: termios, isatty, ttyname and the
             names of terminals through the terminal service, with typed input
+  posix-tty clones-break-clock | clones-break-identity | clones-break-pipe |
+  clones-break-terminal  the probe on a clock, pipe or terminal service without its share
+                  of the clones of a user (#1835; must be caught)
   posix-tty-control-steps measure full terminal control with sixteen live clients
   posix-tty-steps measure controlling terminal, last-slot groups and full walks
             under -icount; startup dependency waits are printed separately
@@ -4130,12 +4199,15 @@ commands:
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
   sd-probe      the disk service over a partition of an SD card (services/sd-blk) on QEMU: the block probe, a restart under writes, a card taken out, refused cards, the data volume; `sd-breaks` its deliberate breaks
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch, `data-probe lease turns break` the same with no turns between a lease's holder and the other jobs; `data-probe reconnect` crashes of the disk service that the data service follows, `data-probe reconnect breaks` its breaks; `data-probe walk` the disk service on NVMe finds the data volume among three controllers (before and after a third volume, which keeps every byte), `data-probe walk breaks` the same without the check of the name, which must fail; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
             changes and removals runs on a disk of zeros and again after a restart;
             steps: the service's steps under -icount
+            reconnect: the disk service crashed at rest and in installations, followed by the
+            package service; reconnect-break and other-disk: the run without the following,
+            and a new instance that shows another disk
             doom [--hvf]: Doom (freedoom and doomgeneric from target/pkg) installed on
             a disk of zeros and found after a restart, the start time of the service,
             on QEMU's emulation or under HVF
@@ -4909,6 +4981,21 @@ fn main() {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
                 }
+                if args[1..] == ["users"] {
+                    return posix_procs_users(&qemu::VIRT_2G);
+                }
+                if args[1..] == ["user-records-break"] {
+                    return posix_procs_user_records_break(&qemu::VIRT_2G);
+                }
+                if args[1..] == ["user-loaders-break"] {
+                    return posix_procs_user_loaders_break(machine);
+                }
+                if args[1..] == ["user-loaders-each-break"] {
+                    return posix_procs_user_loaders_each_break(machine);
+                }
+                if args[1..] == ["user-pool-break"] {
+                    return posix_procs_user_pool_break(machine);
+                }
                 if args[1..] == ["places-break"] {
                     return posix_procs_places_break(machine);
                 }
@@ -5089,7 +5176,10 @@ fn main() {
         Some("doom-measure") => qemu::machine(args.get(1)).and_then(doom::doom_measure),
         Some("doom") => doom::doom_window(&args[1..]),
         Some("ls") => ls_probe(),
-        Some("posix-tty") => posix_tty_probe(false, false),
+        Some("posix-tty") => match args.get(1).map(String::as_str) {
+            None => posix_tty_probe(false, false),
+            Some(name) => posix_tty_clones_break(name),
+        },
         Some("posix-tty-vz") => posix_tty_probe(true, false),
         Some("posix-tty-steps") => posix_tty_probe(false, true),
         Some("tty") => tty_probe(false),
@@ -5619,6 +5709,7 @@ fn fuzz(args: &[String]) -> Result<(), String> {
 fn cargo() -> Command {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     c.current_dir(root());
+    build_paths::apply(&mut c);
     c
 }
 
@@ -5644,6 +5735,7 @@ fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     c.arg(script)
         .env("SOURCE_DATE_EPOCH", PROGRAM_EPOCH)
         .env("PYTHONHASHSEED", "0");
+    build_paths::apply(&mut c);
     c
 }
 
@@ -5661,6 +5753,7 @@ fn cargo_build_line(cmd: &Command, took: Duration) -> Option<String> {
     }
     let set: Vec<String> = cmd
         .get_envs()
+        .filter(|(name, _)| !name.to_str().is_some_and(build_paths::sets))
         .filter_map(|(name, value)| {
             Some(format!(
                 "{}={}",
@@ -7661,8 +7754,11 @@ fn write_elf_image(
     }
     // An image with a layer holds the notices of relibc for the programs of
     // its packages, and of the system under /usr/share/licenses/stafeto/,
-    // where the table names the file of the image that holds them.
-    let relibc = relibc || !layers.is_empty();
+    // where the table names the file of the image that holds them. The VPN
+    // image has no layer and holds them too: the notices of the crates its
+    // programs link go with the binaries.
+    let system_licences = !layers.is_empty() || rootfs::is_vpn_image(name);
+    let relibc = relibc || system_licences;
 
     // An image with a program on relibc carries relibc's licence notices.
     let notices = if relibc {
@@ -7674,7 +7770,7 @@ fn write_elf_image(
         None
     };
     if let Some(notices) = &notices
-        && layers.is_empty()
+        && !system_licences
     {
         list.push((NOTICES, notices.as_slice()));
     }
@@ -7848,7 +7944,7 @@ fn write_elf_image(
     // ELF files of the other programs of stack 0 (the loader, `loader.elf`),
     // then the table (rootfs.rs).
     let mut listed = system;
-    if !layers.is_empty() {
+    if system_licences {
         let relibc: &'static [u8] = Box::leak(
             notices
                 .clone()
@@ -8825,6 +8921,8 @@ fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
     const ENDED: &str = "init: posix-tty ended: exit code 0, not restarted";
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let result = (|| {
+        // The clones of the clock, pipe and terminal services one user takes (#1835).
+        run.expect("posix-tty: clone shares ok", CROWD_STEP)?;
         run.expect(
             "posix-tty: getlogin_r leaves the walk of getutxent where it stood ok",
             BOOT_TIMEOUT,
@@ -9013,6 +9111,82 @@ fn posix_tty_probe(vz: bool, measure: bool) -> Result<(), String> {
         if vz { "the Virtio console" } else { "the UART" }
     );
     Ok(())
+}
+
+/// A break of the shares of the clones (#1835): the image, its programs and the lines of the
+/// checks of tests/posix-tty/clones.c that must fail, in order.
+struct ClonesBreak {
+    command: &'static str,
+    image: &'static str,
+    programs: &'static [ImageProgram],
+    failed: &'static [&'static str],
+}
+
+const CLONES_BREAKS: [ClonesBreak; 4] = [
+    // EAGAIN (11) before the 400 clones the probe asks for; the count in the line is what the
+    // forks before it left of the 320 places.
+    ClonesBreak {
+        command: "clones-break-clock",
+        image: "boot-posix-tty-clones-clock.img",
+        programs: &POSIX_TTY_CLONES_CLOCK_PROGRAMS,
+        failed: &[
+            "posix-tty: clones of clock: the clones of user 1000 gave ",
+            "posix-tty: clones of clock: the refusal of user 1000 gave 11",
+        ],
+    },
+    ClonesBreak {
+        command: "clones-break-identity",
+        image: "boot-posix-tty-clones-identity.img",
+        programs: &POSIX_TTY_CLONES_IDENTITY_PROGRAMS,
+        failed: &[
+            "posix-tty: clones of clock: an unsigned SET of user 1000 after the superuser's gave 3",
+        ],
+    },
+    // The tree alone holds user 1000: 233 clones beside the 20 idle children, past its share
+    // of 192, and no other user of the tree forks.
+    ClonesBreak {
+        command: "clones-break-pipe",
+        image: "boot-posix-tty-clones-pipe.img",
+        programs: &POSIX_TTY_CLONES_PIPE_PROGRAMS,
+        failed: &[
+            "posix-tty: clones of pipe: the unnamed clones of user 1000 gave 2",
+            "posix-tty: clones of pipe: a fork of user 1001 beside it, errno gave 11",
+        ],
+    },
+    ClonesBreak {
+        command: "clones-break-terminal",
+        image: "boot-posix-tty-clones-terminal.img",
+        programs: &POSIX_TTY_CLONES_TERMINAL_PROGRAMS,
+        failed: &[
+            "posix-tty: clones of terminal: the unnamed clones of user 1000 gave 2",
+            "posix-tty: clones of terminal: a fork of user 1001 beside it, errno gave 11",
+        ],
+    },
+];
+
+/// `cargo xtask posix-tty clones-break-*`: the probe on a service with one of the deliberate
+/// breaks of #1835, which the named checks must catch.
+fn posix_tty_clones_break(command: &str) -> Result<(), String> {
+    let Some(broken) = CLONES_BREAKS.iter().find(|b| b.command == command) else {
+        return Err(
+            "usage: posix-tty [clones-break-clock | clones-break-identity | clones-break-pipe | clones-break-terminal]"
+                .into(),
+        );
+    };
+    relibc()?;
+    let image = build_boot_image(broken.image, broken.programs, BOOT_PROFILE)?;
+    let (cmd, _) = probe_command(&image, false)?;
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let result = broken.failed.iter().try_for_each(|start| {
+        run.expect_line(
+            "a check of the clones to fail",
+            |line| line.starts_with(start),
+            CROWD_STEP,
+        )
+        .map(|_| ())
+    });
+    run.stop();
+    result.map(|()| println!("posix-tty {command}: the break is caught"))
 }
 
 fn posix_interrupt_probe(vz: bool) -> Result<(), String> {
@@ -11509,7 +11683,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | users | user-records-break | user-loaders-break | user-loaders-each-break | user-pool-break | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11543,7 +11717,7 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
 /// `cargo xtask posix-procs places-break`: with `break-ramfs-places-share` the chain of clones of
 /// one user passes its share, and the superuser's set-ID start beside it fails (#718).
 fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
-    posix_procs_places_caught(
+    posix_procs_share_caught(
         machine,
         &POSIX_PLACES_BREAK_PROGRAMS,
         "boot-posix-procs-places.img",
@@ -11560,7 +11734,7 @@ fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
 /// forged Files channel pass the share of their user (#718). Its one failed check is the count of
 /// those starts: the programs take the memory of the machine before the whole table.
 fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> {
-    posix_procs_places_caught(
+    posix_procs_share_caught(
         machine,
         &POSIX_PLACES_BIND_BREAK_PROGRAMS,
         "boot-posix-procs-places-bind.img",
@@ -11574,9 +11748,100 @@ fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> 
     Ok(())
 }
 
-/// Boots the probe with `programs` and waits for the lines of the failed checks `checks`, in
-/// their order.
-fn posix_procs_places_caught(
+/// `cargo xtask posix-procs users`: one user takes its share of the records of the process
+/// service, beside which the superuser forks and makes a set-ID start and another user forks
+/// (#719). The guest has 2 GiB.
+fn posix_procs_users(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_USERS_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-users.img",
+        &POSIX_USERS_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let done = run.expect_line(
+        "the superuser's starts beside a full share of records",
+        |line| line == "posix-procs: users: the superuser starts beside a full share ok",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    done.map(|_| ())
+}
+
+/// `cargo xtask posix-procs user-records-break`: with `break-user-records` one user takes the
+/// whole table, the superuser's fork fails with EAGAIN and no share is counted (#719).
+fn posix_procs_user_records_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_RECORDS_BREAK_PROGRAMS,
+        "boot-posix-procs-user-records.img",
+        &[
+            "posix-procs: users: records: a fork by the superuser gave 11 ",
+            "posix-procs: users: records: refused[2] of the superuser gave ",
+        ],
+    )?;
+    println!("posix-procs user-records-break: break-user-records is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-loaders-break`: with `break-user-loaders` three users hold
+/// all the places of the loaders and the superuser's fork fails with EAGAIN (#719).
+fn posix_procs_user_loaders_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_LOADERS_BREAK_PROGRAMS,
+        "boot-posix-procs-user-loaders.img",
+        &[
+            "posix-procs: users: loaders: a fork by the superuser gave 11 ",
+            "posix-procs: users: loaders: refused[1] of the superuser gave ",
+            "posix-procs: users: loaders: the loads they hold gave 16 ",
+        ],
+    )?;
+    println!("posix-procs user-loaders-break: break-user-loaders is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-loaders-each-break`: with `break-user-loaders-each` one user
+/// holds all the places that users may hold, and another user's start fails with EAGAIN (#719).
+fn posix_procs_user_loaders_each_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_LOADERS_EACH_BREAK_PROGRAMS,
+        "boot-posix-procs-user-loaders-each.img",
+        &[
+            "posix-procs: users: loaders of one user: a start by user 1001 gave 11 ",
+            "posix-procs: users: loaders of one user: refusals of user 1001 gave 1 ",
+            "posix-procs: users: loaders of one user: the loads they hold gave 12 ",
+        ],
+    )?;
+    println!("posix-procs user-loaders-each-break: break-user-loaders-each is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs user-pool-break`: with `break-user-pool` one user empties the pool
+/// and the superuser's fork fails with ENOMEM (#719).
+fn posix_procs_user_pool_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_share_caught(
+        machine,
+        &POSIX_USER_POOL_BREAK_PROGRAMS,
+        "boot-posix-procs-user-pool.img",
+        &[
+            "posix-procs: users: memory: a fork by the superuser gave 12 ",
+            "posix-procs: users: memory: refused[4] of the superuser gave ",
+        ],
+    )?;
+    println!("posix-procs user-pool-break: break-user-pool is caught");
+    Ok(())
+}
+
+/// Boots the probe with `programs` and waits for the lines of failed checks that start as
+/// `checks` say, in their order.
+fn posix_procs_share_caught(
     machine: &qemu::Machine,
     programs: &'static [ImageProgram],
     name: &'static str,
@@ -11591,7 +11856,7 @@ fn posix_procs_places_caught(
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let failed = checks.iter().try_for_each(|start| {
         run.expect_line(
-            "the check of the places beside the holder to fail",
+            "a check of a user's share to fail",
             |line| line.starts_with(start),
             PROCS_TIMEOUT,
         )
@@ -12021,6 +12286,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
         // The pipe service (5e) registered with init.
         "pipe: ready",
         "posix-procs: places: starts beside a full share ok",
+        "posix-procs: users: the superuser starts beside a full share ok",
         "posix-procs: a child inherits the mask and SIG_IGN",
         "posix-procs: a thread took SIGUSR1 after main left",
         "posix-procs: the last thread ran atexit",
@@ -16669,6 +16935,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-input", || posix_input_probe(false)),
         job("posix-interrupt", || posix_interrupt_probe(false)),
         job("posix-tty", || posix_tty_probe(false, false)),
+        job("posix-tty clones-break-clock", || {
+            posix_tty_clones_break("clones-break-clock")
+        }),
+        job("posix-tty clones-break-identity", || {
+            posix_tty_clones_break("clones-break-identity")
+        }),
+        job("posix-tty clones-break-pipe", || {
+            posix_tty_clones_break("clones-break-pipe")
+        }),
+        job("posix-tty clones-break-terminal", || {
+            posix_tty_clones_break("clones-break-terminal")
+        }),
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
@@ -16692,6 +16970,19 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
         job("posix-procs cwd-break", || {
             posix_procs_cwd_break(&qemu::VIRT)
+        }),
+        job("posix-procs users", || posix_procs_users(&qemu::VIRT_2G)),
+        job("posix-procs user-records-break", || {
+            posix_procs_user_records_break(&qemu::VIRT_2G)
+        }),
+        job("posix-procs user-loaders-break", || {
+            posix_procs_user_loaders_break(&qemu::VIRT)
+        }),
+        job("posix-procs user-loaders-each-break", || {
+            posix_procs_user_loaders_each_break(&qemu::VIRT)
+        }),
+        job("posix-procs user-pool-break", || {
+            posix_procs_user_pool_break(&qemu::VIRT)
         }),
         job("posix-procs places-break", || {
             posix_procs_places_break(&qemu::VIRT)
@@ -17076,6 +17367,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("store-probe busy-break", || {
             store_probe::command(&["busy-break".into()])
         }),
+        // The disk service crashed under the package service, which follows it (stafeto#1688).
+        job("store-probe reconnect", || {
+            store_probe::command(&["reconnect".into()])
+        }),
+        job("store-probe reconnect-break", || {
+            store_probe::command(&["reconnect-break".into()])
+        }),
+        job("store-probe other-disk", || {
+            store_probe::command(&["other-disk".into()])
+        }),
         job("nvme-persist", || store_probe::nvme_persist(&[])),
         job("nvme-persist breaks", || {
             store_probe::nvme_persist(&["breaks".to_string()])
@@ -17177,6 +17478,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // instance (stafeto#1683).
         job("data-probe reconnect", data_probe::reconnect),
         job("data-probe reconnect breaks", data_probe::reconnect_breaks),
+        job("data-probe walk", || data_probe::walk(false)),
+        job("data-probe walk breaks", || data_probe::walk(true)),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -22140,6 +22443,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/probe-rp1-follow",
     "posix-clock-service/publish-delay",
     "posix-clock-service/break-publish-late",
+    "posix-clock-service/break-clock-clone-places",
+    "posix-clock-service/break-clock-shared-identity",
+    "pipe/break-pipe-clone-share",
+    "tty/break-tty-clone-share",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",
@@ -22257,12 +22564,20 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "nvme-blk/break-nvme-identity",
     "nvme-blk/break-nvme-write-offset",
     "nvme-blk/probe-controller-down",
+    "nvme-blk/probe-slow-disk",
+    "nvme-blk/probe-slow-fail",
+    "nvme-blk/probe-mismatch-fails",
+    "nvme-blk/probe-mismatch-faults",
     "nvme-blk/break-nvme-exit-with-cache",
     "datafsd/probe-disk-crash-stop",
+    "datafsd/break-datafs-connect-first",
     "pkgd/steps",
     "pkgd/crash",
     "pkgd/no-ready",
     "pkgd/break-pkgd-busy-yields",
+    "pkgd/probe-disk-crash",
+    "pkgd/probe-other-disk",
+    "pkgd/break-follow-none",
     "datafsd/steps",
     "datafsd/crash",
     "layerd/steps",
@@ -22423,6 +22738,10 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "ramfs/break-ramfs-capacity-signal",
     "ramfs/break-ramfs-places-share",
     "ramfs/break-ramfs-places-bind",
+    "posix-process-service/break-user-records",
+    "posix-process-service/break-user-loaders",
+    "posix-process-service/break-user-loaders-each",
+    "posix-process-service/break-user-pool",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",
@@ -22451,6 +22770,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-boot-kill-behind-worker",
     "netd/break-join-answers-early",
     "init/probe-beat-spin",
+    "init/probe-walk-stuck",
+    "init/break-search-unbounded",
     "init/break-rp1-plain",
     "init/break-datakey-plain",
     "posix-abi/break-protect-unprivileged",
