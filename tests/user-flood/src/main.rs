@@ -23,8 +23,9 @@
 //! which say five times a second how late their latest expiry came. In the image of the timer
 //! boot the record allows CPU 1 alone, so the main thread, which takes the signals of the process,
 //! is off CPU 0 too (stafeto#1845), and a thread at SCHED_FIFO 21 beside them is a witness: it
-//! sleeps 10 ms with clock_nanosleep, which goes to the kernel with no service, so it is late only
-//! when the machine is. Each expiry and each sleep over 12 ms late has a line of its own.
+//! sleeps 1 ms with clock_nanosleep, which goes to the kernel with no service, so it is late only
+//! when the machine is. Each expiry over 12 ms late and each sleep over 2 ms late has a line of
+//! its own.
 
 #![no_std]
 #![no_main]
@@ -84,8 +85,11 @@ const SIG_BLOCK: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 1;
 const SCHED_FIFO: c_int = 1;
 const TIMER_ABSTIME: c_int = 1;
-/// A wake this late has a line of its own.
+/// A signal of a timer this late has a line of its own.
 const LATE_NS: u64 = 12 * MS;
+/// The sleep of a witness, and the lateness from which it has a line.
+const WITNESS_NS: u64 = MS;
+const WITNESS_LATE_NS: u64 = 2 * MS;
 const O_WRONLY_CREAT_TRUNC: c_int = 0o1101;
 
 unsafe extern "C" {
@@ -481,7 +485,7 @@ extern "C" fn timed(arg: *mut c_void) -> *mut c_void {
         let now = now_ns();
         let late = now.saturating_sub(next);
         worst = worst.max(late);
-        over("timer", now, late);
+        over("timer", now, late, LATE_NS);
         while next <= now {
             next += 10 * MS;
         }
@@ -496,9 +500,9 @@ extern "C" fn timed(arg: *mut c_void) -> *mut c_void {
     }
 }
 
-/// A line of its own for a wake over `LATE_NS` late.
-fn over(who: &str, now: u64, late: u64) {
-    if late > LATE_NS {
+/// A line of its own for a wake over `bound` late.
+fn over(who: &str, now: u64, late: u64, bound: u64) {
+    if late > bound {
         println!(
             "user-flood: slow {who} at {} late {}",
             now / MS,
@@ -507,7 +511,7 @@ fn over(who: &str, now: u64, late: u64) {
     }
 }
 
-/// The witness of CPU 1: sleeps of 10 ms at SCHED_FIFO 21.
+/// The witness of CPU 1: sleeps of 1 ms at SCHED_FIFO 21.
 extern "C" fn witness(_: *mut c_void) -> *mut c_void {
     let param = SchedParam { priority: 21 };
     // SAFETY: the value lives through the call, which changes this thread.
@@ -517,7 +521,7 @@ extern "C" fn witness(_: *mut c_void) -> *mut c_void {
     }
     let (mut worst, mut said) = (0, now_ns());
     loop {
-        let until = now_ns() + 10 * MS;
+        let until = now_ns() + WITNESS_NS;
         let request = Timespec {
             sec: (until / 1_000_000_000) as i64,
             nsec: (until % 1_000_000_000) as i64,
@@ -534,7 +538,7 @@ extern "C" fn witness(_: *mut c_void) -> *mut c_void {
         let now = now_ns();
         let late = now.saturating_sub(until);
         worst = worst.max(late);
-        over("witness1", now, late);
+        over("witness1", now, late, WITNESS_LATE_NS);
         if now - said >= 200 * MS {
             println!(
                 "user-flood: witness 1 at {} late {}",

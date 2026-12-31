@@ -581,7 +581,7 @@ fn hung(lines: &[String]) -> Result<(), String> {
 
 /// The lateness of the root program's timer of 10 ms in each phase, from a boot with no thread
 /// at 40 and with the program on CPU 1, main thread and all, beside two witnesses that sleep
-/// 10 ms with no service: a program's thread on CPU 1 and a service at 53 on CPU 0.
+/// 1 ms with no service: a program's thread on CPU 1 and a service at 53 on CPU 0.
 fn timer_boots() -> Result<(), String> {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
     let programs = LIST.get_or_init(|| {

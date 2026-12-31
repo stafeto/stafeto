@@ -14,21 +14,21 @@ const SLOT_NS: u64 = 100 * MS;
 const SPIN_NS: u64 = 70 * MS;
 /// A gap between two looks at the counter longer than this is time it did not run.
 const GAP_NS: u64 = 20_000;
-/// The witness of CPU 0 in the timer boot of `user-flood`: sleeps of 10 ms of the kernel's own
+/// The witness of CPU 0 in the timer boot of `user-flood`: sleeps of 1 ms of the kernel's own
 /// timer at a level above the services, which say how late the machine woke it.
 pub fn witness(mut s: Startup) -> u64 {
     late::console(&mut s);
     let mut worst = 0;
     let mut said = now_ns();
     loop {
-        let until = now_ns() + 10 * MS;
-        if !late::sleep(&s, 10 * MS) {
+        let until = now_ns() + MS;
+        if !late::sleep(&s, MS) {
             return crate::FAILED;
         }
         let now = now_ns();
         let late = now.saturating_sub(until);
         worst = worst.max(late);
-        if late > 12 * MS {
+        if late > 2 * MS {
             println!(
                 "user-flood: slow witness0 at {} late {}",
                 now / MS,
