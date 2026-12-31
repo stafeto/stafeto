@@ -6839,6 +6839,62 @@ mod walk_hold_tests {
     }
 
     #[test]
+    fn a_link_whose_bytes_meet_the_walk_is_whole() {
+        for call in ["write", "fsync", "chown", "chmod", "rename"] {
+            let mut world = World::new();
+            let mut core = world.core(volume());
+            ready(&mut core);
+            // The first name made writes the counter of the numbers, with calls of its own.
+            change(&mut core, 0, ChangeOp::Symlink, 0, "/etc/before", "to").unwrap();
+            let (made, walked) = held(
+                &mut core,
+                ChangeOp::Symlink,
+                0,
+                "/etc/link",
+                "a/long/target",
+                call,
+            );
+            assert_eq!((made, walked), (Ok(()), 1), "{call}");
+            let file = node(&core, "/.layers/00/etc/.wh..wh.lnk.link");
+            assert_eq!(
+                file.map(|n| n.data.clone()),
+                Some(b"a/long/target".to_vec()),
+                "{call}"
+            );
+        }
+    }
+
+    /// The pass of a create whose rename fails goes with the job, and not with the next job of its
+    /// place.
+    #[test]
+    fn a_create_that_fails_after_the_export_keeps_no_pass() {
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        open(&mut core, 0, creating(f::WRITE_ONLY, 0o644), "/etc/before").unwrap();
+        core.volume.refuse_at = Some(("rename", st(d::NO_SPACE)));
+        let v = who(0);
+        let c = Client { owner: 40, who: &v };
+        let mut job = J::new();
+        job.start_create(0, creating(f::WRITE_ONLY, 0o644), b"/etc/fresh", false)
+            .unwrap();
+        let mut held = false;
+        for _ in 0..1000 {
+            match core.change_step(&c, &mut job, &mut Writer::new()) {
+                ChangeStep::Done(r) => {
+                    assert_eq!(r.err(), Some(st(f::NO_SPACE)));
+                    assert!(held, "the pass was taken before the rename");
+                    assert!(!job.holds_a_pass());
+                    return;
+                }
+                ChangeStep::More | ChangeStep::Posted => held |= job.holds_a_pass(),
+                ChangeStep::Wait | ChangeStep::Walking => panic!(),
+            }
+        }
+        panic!("the job did not end");
+    }
+
+    #[test]
     fn an_open_with_truncate_that_meets_the_walk_is_answered_walking_and_asked_again() {
         let mut world = World::new();
         let mut core = world.core(volume());

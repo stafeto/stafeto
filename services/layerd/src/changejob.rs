@@ -360,6 +360,12 @@ struct Rn {
     lower_src: bool,
 }
 
+/// Whether the call that gave `status` is to be made again by the same step: the answer of its order
+/// is not there yet, or the data service walks its volume and did nothing.
+fn asks_again(status: &Status) -> bool {
+    crate::volume::is_wait(status) || *status == Status::Unknown(d::WALKING)
+}
+
 const NO_STAGE: Stage = Stage::Attr;
 const STAGES: usize = 12;
 
@@ -647,6 +653,11 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn holds_a_pass(&self) -> bool {
+        self.pass.is_some()
+    }
+
     /// The copy a commit job works for.
     pub fn commit_of(&self) -> Option<(u8, u32)> {
         self.commit_of
@@ -894,6 +905,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         if let Some(link) = job.lprobe.take() {
             self.lower.readlink_cancel(link);
         }
+        // A pass that is not handed on (a stage after the EXPORT failed) goes now: the place of the
+        // job may stay unused for long, and the data service counts the pass against all.
+        job.pass = None;
         if job.locked {
             self.work.unlock(job.id);
             job.locked = false;
@@ -2917,9 +2931,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
     }
 
     fn scrub_fail(&mut self, job: &ChangeJob<V, L>, dir: bool, e: Status) -> Stop {
-        // The answer of an order is not there yet, or the data service walks its volume: nothing
-        // failed, the step asks again and needs the item.
-        if crate::volume::is_wait(&e) || e == Status::Unknown(d::WALKING) {
+        // Nothing failed: the step asks again and needs the item.
+        if asks_again(&e) {
             return Stop::Status(e);
         }
         let (work, len) = Self::work_path_of(job.work);
@@ -3439,7 +3452,8 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
 
     /// A file or a link at the leaf of the first leg, with the text of a link for its bytes,
     /// prepared in `work/`: the number from the counter of COMPOSITION (written back, in steps, when
-    /// its block is used up), the file, its bytes, its owner and mode, the rename.
+    /// its block is used up), the file, its bytes, its owner and mode, the pass of a file that an
+    /// OPEN makes (`open`), the rename.
     fn stage_file(
         &mut self,
         job: &mut ChangeJob<V, L>,
@@ -3495,7 +3509,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     }
                     let at = text_from + job.written;
                     match self.volume.write(job.handle, &job.req[at..text_to]) {
-                        Err(e) if crate::volume::is_wait(&e) => return Err(Stop::Status(e)),
+                        Err(e) if asks_again(&e) => return Err(Stop::Status(e)),
                         Ok(0) => {
                             job.err = Some(st(d::NO_SPACE));
                             job.dsub = 4;
@@ -3511,7 +3525,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 3 => {
                     if link {
                         if let Err(e) = self.volume.fsync(job.handle) {
-                            if crate::volume::is_wait(&e) {
+                            if asks_again(&e) {
                                 return Err(Stop::Status(e));
                             }
                             job.err = Some(e);
@@ -3524,6 +3538,11 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 }
                 4 => {
                     let closed = self.volume.close(job.handle);
+                    if let Err(e) = closed
+                        && asks_again(&e)
+                    {
+                        return Err(Stop::Status(e));
+                    }
                     if let Some(e) = job.err.take() {
                         return Err(self.scrub_fail(job, false, e));
                     }
@@ -3590,10 +3609,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     let (work, wl) = Self::work_path_of(job.work);
                     let mut live = [0u8; 512];
                     let n = self.leg_vpath(&job.a, job.a.parts.len, link, &mut live)?;
-                    let item = if self.volume.rename(&live[..n], &work[..wl]).is_ok() {
-                        &work[..wl]
-                    } else {
-                        &live[..n]
+                    let item = match self.volume.rename(&live[..n], &work[..wl]) {
+                        Ok(()) => &work[..wl],
+                        Err(e) if asks_again(&e) => return Err(Stop::Status(e)),
+                        Err(_) => &live[..n],
                     };
                     let _ = self.work.push(item, false, 0);
                     return fail(proto_fs::NO_SPACE);
