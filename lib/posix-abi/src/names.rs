@@ -571,6 +571,15 @@ fn unlinkat_once(dirfd: c_int, path: &[u8], flags: c_int) -> Result<(), c_int> {
     if flags & !AT_REMOVEDIR != 0 {
         return Err(EINVAL);
     }
+    // A directory named by a dot leaf is refused before routing can simplify the path into the
+    // name of a directory (`..` of a directory of /proc would be /proc itself).
+    if flags & AT_REMOVEDIR != 0 {
+        match path.rsplit(|&b| b == b'/').find(|part| !part.is_empty()) {
+            Some(b".") => return Err(EINVAL),
+            Some(b"..") => return Err(ENOTEMPTY),
+            _ => {}
+        }
+    }
     if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::unlink(&vol, flags & AT_REMOVEDIR != 0);
     }

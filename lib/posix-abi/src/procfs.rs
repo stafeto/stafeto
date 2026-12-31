@@ -249,7 +249,13 @@ pub fn absolute(path: &[u8]) -> Option<Absolute> {
     let mut out = Absolute {
         bytes: [0; crate::names::MAX_PATH + 1],
         length: 0,
-        from_proc: is_under(resolved.as_bytes()),
+        // `resolve` has applied a `..` that leaves `/proc`: the text it got says where it began.
+        from_proc: is_under(resolved.as_bytes())
+            || if path.first() == Some(&b'/') {
+                is_under(path)
+            } else {
+                crate::shared::with_files(|files| Ok(is_under(files.cwd()))).ok()?
+            },
     };
     out.length = posix_path::simplify(resolved.as_bytes(), &mut out.bytes);
     Some(out)

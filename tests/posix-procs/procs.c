@@ -252,6 +252,8 @@ size_t stafeto_probe_memory_map(unsigned long long *out, size_t max);
 unsigned long long stafeto_probe_memory_used(void);
 unsigned long long stafeto_probe_memory_quota(void);
 
+static int spawnp_with(const char *file, const char *search, const char *name,
+                       const posix_spawn_file_actions_t *actions, int *status);
 static void expect(const char *what, int got, int want) {
     if (got != want) {
         printf("posix-procs: %s gave %d (%s), expected %d\n", what, got, strerror(got), want);
@@ -3696,6 +3698,25 @@ static int proc_descriptions(void) {
         /* The same from a directory that chdir made current. */
         expect("chdir to the process", chdir(path), 0);
         expect("a path out of /proc after chdir", stat("../../etc/passwd", &motd) == 0 && S_ISREG(motd.st_mode), 1);
+        /* A ".." past a directory of a process, anywhere in the path. */
+        snprintf(path, sizeof path, "/proc/%d/../../etc/passwd", (int)getpid());
+        expect("a path through a directory of /proc and out", stat(path, &motd) == 0 && S_ISREG(motd.st_mode), 1);
+        snprintf(path, sizeof path, "/proc/%d", (int)getpid());
+        expect("chdir to the process again", chdir(path), 0);
+        char round[48];
+        snprintf(round, sizeof round, "../%d/..", (int)getpid());
+        expect("a path back into the process and out", stat(round, &above) == 0 && stat("/proc", &proc) == 0 && above.st_ino == proc.st_ino, 1);
+        /* A dot leaf names no directory to remove. */
+        expect("rmdir of ..", rmdir("..") == -1 ? errno : 0, ENOTEMPTY);
+        expect("rmdir of .", rmdir(".") == -1 ? errno : 0, EINVAL);
+        /* The file actions of a spawn take the same way out. */
+        posix_spawn_file_actions_t actions;
+        int status = -1;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addchdir(&actions, "../../bin");
+        expect("posix_spawnp from a directory beside /proc", spawnp_with("procs-child", ".", "cwd", &actions, &status), 0);
+        expect("and that child stands in /bin", status, 0);
+        posix_spawn_file_actions_destroy(&actions);
         expect("back to the root", chdir("/"), 0);
         expect("the directory at /proc gone", rmdir("/proc"), 0);
     }
