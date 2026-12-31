@@ -87,10 +87,13 @@ pub fn fork_mark(
 }
 
 /// The quotas of a command that a user other than 0 leaves in the pool past RESERVE (#719):
-/// what a fork and the exec of its child hold at once, so the superuser's shell starts a
-/// program and a set-ID start goes through. A login over SSH forks the server and execs the
-/// shell within them. More takes sessions from the users: with 4 the image with the network
-/// gave a user 5 sessions with a terminal of the 7 that `net-ssh` asks for.
+/// what a fork and the exec of its child hold at once, so a process of user 0 that exists
+/// already, such as the console's shell, starts a program and a set-ID start goes through.
+/// Root cannot log in over SSH in the images that ship (Dropbear runs with `-w`): the owner logs
+/// in as `user` and reaches root with `doas`, and such a login takes its processes from the part
+/// that users share, so the reserve does not help it (stafeto#1840). More takes sessions from
+/// the users: with 4 the image with the network gave a user 5 sessions with a terminal of the 7
+/// that `net-ssh` asks for.
 pub const USER_RESERVE_QUOTAS: u64 = 2;
 
 /// The bytes of the pool a start by real user ID `uid` leaves for user 0, when the record of

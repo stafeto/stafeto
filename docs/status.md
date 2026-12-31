@@ -497,25 +497,38 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
 - A share of the process service for one user (stafeto#719), by real user ID,
   so a set-ID program counts for its caller. A user other than 0 has 160
   processes at most, zombies and loads among them, and takes none of the last
-  48 of the 256 records (EAGAIN). The 16 places of the loaders and the pool of
-  memory are shared by all users other than 0 together: they leave 4 places
-  free (EAGAIN) and 2 quotas of the caller's record in the pool (ENOMEM), for
-  `fork`, `posix_spawn` and `exec`. The pool of the image with the network has
-  two quotas of a command more, so its users keep seven sessions with a
-  terminal; the other images with a pool of a fixed size give their users two
-  quotas less. So `posix-procs` shows that one user at its
-  share leaves user 0 a `fork` and a set-ID start in each of the three cases;
-  another user forks beside a full share of records, and is refused beside
-  a full share of places or of the pool. Programs that `init` loads skip the
-  checks. What stays open: a change of real user ID moves a process with no
-  check, so a user may pass 160; a load has no time limit, so a user may hold
-  its places for as long as it lives; the reserve of the pool is measured by
-  the quota of the caller's record, so it is small for user 0 whose programs
-  have a larger quota; two quotas hold one fork and the exec of its child, so a
-  login of user 0 over SSH that goes on to run a command of its shell may find
-  the pool empty; a server that forks as user 0 for a user (an SSH server
-  before it drops its user) takes from the reserve; several users together take
-  what the first one leaves;
+  48 of the 256 records (EAGAIN). One such user holds 6 of the 16 places of the
+  loaders at most, and all of them together leave 4 places free (EAGAIN).
+  Together they leave 2 quotas of the caller's record in the pool of memory
+  (ENOMEM). The loaders and the pool are checked for `fork`, `posix_spawn` and
+  `exec`. `posix-procs` shows that each limit reached by users leaves user 0 a
+  `fork` and a set-ID start; user 1001 starts a program beside a full share of
+  records and beside user 1000 at its share of places, and is refused beside
+  three users who hold the 12 places or beside a full pool. `net-ssh` shows that
+  with the pool filled by a session of `user` the console's shell, root's, runs
+  an external command. Programs that `init` loads skip the checks.
+  Pools of a fixed size: the images with the network and the image of EC2 grew
+  by two quotas of a command (EC2 has 26), the images of `nginx-fast` from 5 to
+  7. The release for the Raspberry Pi 5 keeps 24, since 1 GiB has no memory for
+  two more, so users have 22 of them there. The images of the switch keep 10,
+  those of the F-Stack probe keep 4 (users have 2), and the dialog of the shell,
+  the screen and the games images keep theirs (users have two quotas less). The
+  base and full images size the pool at boot, and users have two quotas less
+  than it holds. What stays open:
+  the reserve helps only processes of user 0 that exist already: root cannot
+  log in over SSH, and when users have filled the pool a new login of `user`
+  fails, so the owner gets in by a session or a console that is open
+  (stafeto#1840, a share of memory for each user);
+  idle SSH connections of an account hold memory, and repeated ones keep logins
+  out (stafeto#1841);
+  a change of real user ID (`setuid`) moves a process with no check, so a user
+  may pass 160 processes;
+  a load has no time limit, so a user may hold its places for as long as it
+  lives;
+  the reserve of the pool is measured by the quota of the caller's record, so it
+  is small for user 0 whose programs have a larger quota;
+  a server that forks as user 0 for a user (an SSH server before it drops its
+  user) takes from the reserve;
   and `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root
