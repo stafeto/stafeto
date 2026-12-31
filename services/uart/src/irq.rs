@@ -27,6 +27,27 @@ pub const TX_PASS: usize = 32;
 /// The gap between transmit portions, in absolute timer nanoseconds.
 pub const TX_GAP_NS: u64 = 1_000_000;
 
+/// The interrupts in a row with no input after which the driver gives up the line of a
+/// polled port. A line that another device holds up would otherwise bring the driver back
+/// without end.
+pub const STRAY_LIMIT: u32 = 64;
+
+/// The count of a polled port's interrupts in a row that found no input.
+#[derive(Default)]
+pub struct Stray(u32);
+
+impl Stray {
+    pub const fn new() -> Stray {
+        Stray(0)
+    }
+
+    /// An interrupt came and found input or none. True once STRAY_LIMIT in a row found none.
+    pub fn gives_up(&mut self, input: bool) -> bool {
+        self.0 = if input { 0 } else { self.0.saturating_add(1) };
+        self.0 >= STRAY_LIMIT
+    }
+}
+
 /// What the end of a pass writes: ICR first, then IMSC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct End {
@@ -263,6 +284,19 @@ pub fn transmit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_brings_no_input_is_given_up_after_the_limit() {
+        let mut stray = Stray::new();
+        for _ in 1..STRAY_LIMIT {
+            assert!(!stray.gives_up(false));
+        }
+        assert!(!stray.gives_up(true), "input starts the count over");
+        for _ in 1..STRAY_LIMIT {
+            assert!(!stray.gives_up(false));
+        }
+        assert!(stray.gives_up(false));
+    }
     use crate::regs::{FE, OE, RT, RX};
 
     #[test]

@@ -4466,7 +4466,7 @@ commands:
   budget-break-unbound the share probe of the network service fails on the image with no budget bound
   its-breaks the deliberate breaks of the ITS command counter and the portions of teardown fail their host tests
   rp1-window-breaks the planted faults of the RAM kept from the RP1's USB and of its window
-  uart-breaks the deliberate break of the driver (break-uart-poll) fails the host test of the polled 16550
+  uart-breaks the deliberate breaks of the driver fail the host tests of the 16550: break-uart-poll, break-uart-no-receive-interrupt
   aws       the disk of the EFI loader on EC2 with guards: check, image, boot, dump, neighbour, clean, sweep
   help      this text";
 
@@ -5844,6 +5844,18 @@ fn uart_breaks() -> Result<(), String> {
         "assertion failed: polls(KIND_16550)",
     )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
+    caught::host_break(
+        &[
+            "-p",
+            "uart",
+            "--lib",
+            "--features",
+            "break-uart-no-receive-interrupt",
+        ],
+        "view16550::tests::a_paste_of_a_kib_at_line_rate_arrives_whole",
+        "bytes dropped at the port",
+    )?;
+    println!("uart-breaks: break-uart-no-receive-interrupt is caught by the host tests");
     Ok(())
 }
 
@@ -22028,6 +22040,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/probe-gem-no-iack",
     "uart/crash",
     "uart/restart-probe",
+    "uart/break-uart-no-receive-interrupt",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",

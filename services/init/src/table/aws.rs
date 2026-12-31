@@ -30,6 +30,8 @@ const MS: u64 = 1_000_000;
 /// The console port of the SPCR of a t4g.small: a 16550 with byte
 /// registers one apart (`boot/firmware-tree/tests/fixtures/graviton-t4g`).
 pub const SPCR_PORT: u64 = 0x090a_0000;
+/// The interrupt of the console port, level-triggered: GSIV 37 of the SPCR (INTID 37, SPI 5).
+const SPCR_LINE: u32 = 37;
 /// The ECAM of a t4g.small as its MCFG names it: segment 0, buses 0 to 255
 /// from 0x20000000 (`fixtures/graviton-t4g/04-MCFG.bin`).
 pub const ECAM: Ecam = Ecam {
@@ -264,7 +266,8 @@ const ARGS: [u8; 11] = {
     ]
 };
 
-/// The driver of the console: its window over the port, no binding.
+/// The driver of the console: its window over the port and the binding of the port's line, on
+/// which it takes input; it polls the port as well.
 pub const CONSOLE: Record = Record {
     name: "uart",
     program: "uart",
@@ -290,7 +293,12 @@ pub const CONSOLE: Record = Record {
         write_combine: false,
         at: crate::table::At::Fixed,
     }],
-    bindings: &[],
+    bindings: &[Binding {
+        name: "irq",
+        line: SPCR_LINE,
+        edge: false,
+        of: None,
+    }],
     connects: &[],
     args: &ARGS,
     dma: &[],
@@ -953,6 +961,7 @@ mod tests {
                 let known = match r.name {
                     "net" => b.of.is_some_and(|(id, _)| id == ENA_ID),
                     "power" => b.line == GPIO_LINE && b.of.is_none(),
+                    "uart" => b.line == SPCR_LINE && b.of.is_none(),
                     _ => false,
                 };
                 if !known {
@@ -1034,7 +1043,13 @@ mod tests {
         // The access size of the SPCR is one byte, the registers one apart.
         assert_eq!((CONSOLE.args[9], CONSOLE.args[10]), (0, 1));
         assert_eq!(spcr[43], 1, "GAS access size: byte");
-        assert!(CONSOLE.bindings.is_empty());
+        // GSIV of the SPCR, with the interrupt type of an Arm GIC.
+        assert_eq!(spcr[52], 8);
+        let gsiv = u32::from_le_bytes(spcr[54..58].try_into().unwrap());
+        let [irq] = CONSOLE.bindings else {
+            panic!("the console binds one line");
+        };
+        assert_eq!((irq.name, irq.line, irq.edge), ("irq", gsiv, false));
     }
 
     #[test]
@@ -1197,7 +1212,12 @@ mod tests {
                 assert_eq!(r.bindings.len(), 1);
             } else {
                 assert!(r.windows.iter().all(|w| w.base == SPCR_PORT));
-                assert!(r.bindings.is_empty());
+                assert_eq!(
+                    r.bindings.len(),
+                    usize::from(r.name == "uart"),
+                    "{}",
+                    r.name
+                );
             }
         }
     }
