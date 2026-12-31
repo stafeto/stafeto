@@ -1538,7 +1538,8 @@ const FSYNC_OK: &str = "data-probe: lost: fsync answers success";
 const REMOUNTS: &str =
     "datafs: the disk refused a commit, the service ends to mount the volume again";
 /// The line of init for a disk whose next instance owes the error.
-const CARRIED: &str = "init: datadisk: answered writes may be gone, the next instance is told";
+const CARRIED: &str =
+    "init: datadisk: answered writes may be gone; a next instance would report it";
 
 /// The rows of the volatile write cache: the name, the programs, the line of the strike, what
 /// FSYNC answers and whether init carries the error to a new instance.

@@ -1796,7 +1796,7 @@ fn note_cache_debt(place: usize, record: &Record, gone: &Instance, skipped: bool
     if !read || proto_init::cache_debt::carried(word, skipped) {
         CACHE_DEBT.fetch_or(1 << place, Ordering::AcqRel);
         rt::println!(
-            "init: {}: answered writes may be gone, the next instance is told",
+            "init: {}: answered writes may be gone; a next instance would report it",
             record.name
         );
     } else {
