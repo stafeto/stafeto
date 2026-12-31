@@ -53,6 +53,9 @@ static int accepts(const char *key, const char *field)
 	return out != NULL && strcmp(out, field) == 0;
 }
 
+/* argon2id of "pw" with the salt "somesalt", m 64, t 2, p 1 (OpenSSL's ARGON2ID). */
+#define ARGON2_HASH "GYbLuujpP8d4s64Z62Nb7xCVgGhyuP5dYNeOx26Wr0E"
+
 static void probe_crypt(void)
 {
 	static const size_t lengths[] = { 257, 300, 512, 1024 };
@@ -106,6 +109,29 @@ static void probe_crypt(void)
 	check(refused("pw", "$7$CCCCC\xc3\xa9" "aaaaaaaaa"), "a $7$ salt with a byte outside ASCII gives EINVAL");
 	check(refused("pw", "\xff\xfe"), "a setting that is not UTF-8 gives EINVAL");
 	check(refused("pw", "$9$abc"), "an unknown algorithm $9$ gives EINVAL");
+	for (j = 0; j < ARRAY_SIZE(fields); j++)
+		check(!accepts("pw", fields[j]) && !accepts("", fields[j]),
+			"a short key against a locked field gives no string equal to it");
+	/* One past each limit on the cost. */
+	check(refused("pw", "$8$989680$salt"), "$8$ with 10,000,000 iterations gives EINVAL");
+	check(refused("pw", "$7$G6..../....SodiumChloride"),
+		"$7$ with N of 2^18 and r of 8 gives EINVAL");
+	check(refused("pw", "$7$C6....//..SodiumChloride"),
+		"$7$ with N of 2^14, r of 8 and p of 65 gives EINVAL");
+	check(refused("pw", "$argon2id$v=19$m=4194304,t=1,p=1$c29tZXNhbHQ$" ARGON2_HASH),
+		"$argon2 with 4 GiB of memory gives EINVAL");
+	check(refused("pw", "$argon2id$v=19$m=64,t=4294967295,p=1$c29tZXNhbHQ$" ARGON2_HASH),
+		"$argon2 with 4294967295 passes gives EINVAL");
+	/* Within the limits. */
+	check(crypt("pw", "$8$3e8$salt") != NULL, "$8$ with 1000 iterations hashes");
+	check(crypt("pw", "$7$86..../....SodiumChloride") != NULL,
+		"$7$ with N of 2^10 and r of 8 hashes");
+	/* 16 MiB of work memory: a hash, or ENOMEM in a process with less room. */
+	errno = 0;
+	check(crypt("pw", "$7$C6..../....SodiumChloride") != NULL || errno == ENOMEM,
+		"$7$ with the default cost of scrypt hashes or gives ENOMEM");
+	check(accepts("pw", "$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQ$" ARGON2_HASH),
+		"$argon2id of a password verifies");
 	check(refused("pw", "$6$rounds=abc$x") && refused("pw", "$6$rounds=+5000$x"),
 		"rounds that do not start with a digit give EINVAL");
 	check(refused("pw", "$6$a:b"), "a colon in the salt gives EINVAL");

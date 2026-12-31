@@ -259,6 +259,7 @@ command loader-info
 command posix-files ARGS
 command ramfs-gc
 command relibc-threads break-create-waits-child
+command relibc-threads break-timer-firing
 command relibc-threads break-timer-gone
 command relibc-threads break-timer-section
 command rust-overflow

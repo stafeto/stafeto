@@ -3894,7 +3894,7 @@ commands:
   smp-speedup-efi read FILE CPUS
                       judge the console of a real machine: at least 0.75 of one thread for each CPU
   smp-speedup-hvf [--gate] the same on the host's processor, on 1, 2 and 4 CPUs
-  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing] run relibc's pthreads, waits, cancellation and signals
   core FILE [--exe ELF] [--pid N] [--batch]
             open the core file of a crashed program, or the dump in a log of the
             console, in lldb or gdb with its symbols (docs/crash-core.md)
@@ -4961,7 +4961,8 @@ fn main() {
             Some("breaks") => relibc_threads_lazy_breaks(),
             Some("break-timer-gone") => relibc_threads_timer_break(TIMER_GONE_BREAK),
             Some("break-timer-section") => relibc_threads_timer_break(TIMER_SECTION_BREAK),
-            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section]"
+            Some("break-timer-firing") => relibc_threads_timer_break(TIMER_FIRING_BREAK),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks | break-timer-gone | break-timer-section | break-timer-firing]"
                 .to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
@@ -9510,7 +9511,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:461: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:463: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -11883,7 +11884,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         outcome,
-        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams ok",
+        "posix-procs: libc: exit, fclose, exec of scripts, fork locks, atomics, memory streams, execvpe, wait4 ok",
     )?;
     qemu::expect_marker(outcome, "posix-procs: ok")?;
     qemu::expect_marker(outcome, "posix-procs: the last image ran")?;
@@ -14484,7 +14485,15 @@ const TIMER_SECTION_BREAK: (&str, &str) = (
     "relibc-threads: a handler that calls a timer function while its thread holds the timers' lock did not return",
 );
 
-/// `cargo xtask relibc-threads break-timer-gone` and `break-timer-section`: one
+/// `break-timer-firing`: a call on a one-shot timer does not wait for the
+/// signal of its expiry.
+const TIMER_FIRING_BREAK: (&str, &str) = (
+    "break-timer-firing",
+    "relibc-threads: a one-shot timer read as expired with no signal",
+);
+
+/// `cargo xtask relibc-threads break-timer-gone`, `break-timer-section` and
+/// `break-timer-firing`: one
 /// break in a run of xtask, since a run builds the probe once.
 fn relibc_threads_timer_break((feature, said): (&str, &str)) -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
@@ -15275,6 +15284,10 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"/libexec/crypt-probe crypt"#,
         &[
             r#"crypt-probe: a key of 257 to 1024 bytes against *, !, x, an empty field and a borrowed $6$ salt is refused: ok"#,
+            r#"crypt-probe: $8$ with 10,000,000 iterations gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 4 GiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $7$ with the default cost of scrypt hashes or gives ENOMEM: ok"#,
+            r#"crypt-probe: $argon2id of a password verifies: ok"#,
             r#"crypt-probe: 0 failures"#,
         ],
     ),

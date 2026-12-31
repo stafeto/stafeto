@@ -11,6 +11,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <langinfo.h>
+#include <locale.h>
 #include <complex.h>
 #include <sys/select.h>
 #include <math.h>
@@ -499,6 +501,50 @@ _Static_assert(_POSIX_VERSION == 202405L, "_POSIX_VERSION is not POSIX.1-2024");
 #include <pthread.h>
 _Static_assert(_POSIX_THREADS == 202405L, "_POSIX_THREADS changed with the include order");
 
+/* setlocale reads the variable of each category, a query of LC_ALL gives a
+ * string that restores the categories, and CODESET follows the encoding of
+ * LC_CTYPE (POSIX setlocale; ASCII in the C locale, as in musl). Prints
+ * "relibc-hello: locales ok" and returns 0, or names the first failure. */
+static int locales(void) {
+#define LOCALE(code, cond)                                                                      \
+    do {                                                                                        \
+        if (!(cond)) {                                                                          \
+            printf("relibc-hello: locales: %s\n", #cond);                                       \
+            return (code);                                                                      \
+        }                                                                                       \
+    } while (0)
+    LOCALE(40, strcmp(nl_langinfo(CODESET), "ASCII") == 0 && MB_CUR_MAX == 1);
+    LOCALE(41, setlocale(LC_CTYPE, "C.UTF-8") != NULL);
+    LOCALE(42, strcmp(nl_langinfo(CODESET), "UTF-8") == 0);
+    /* The categories differ: the string of LC_ALL names them all and restores them. */
+    char mixed[128];
+    const char *all = setlocale(LC_ALL, NULL);
+    LOCALE(43, all != NULL && strcmp(all, "C") != 0 && strlen(all) < sizeof mixed);
+    strcpy(mixed, all);
+    LOCALE(44, setlocale(LC_ALL, "C") != NULL && strcmp(setlocale(LC_ALL, NULL), "C") == 0);
+    LOCALE(45, strcmp(nl_langinfo(CODESET), "ASCII") == 0);
+    LOCALE(46, setlocale(LC_ALL, mixed) != NULL);
+    LOCALE(47, strcmp(setlocale(LC_CTYPE, NULL), "C.UTF-8") == 0 &&
+                   strcmp(setlocale(LC_NUMERIC, NULL), "C") == 0);
+    /* "" reads LC_ALL, then the category's variable, then LANG. */
+    unsetenv("LC_ALL");
+    LOCALE(48, setenv("LANG", "C", 1) == 0 && setenv("LC_CTYPE", "C.UTF-8", 1) == 0 &&
+                   setenv("LC_MESSAGES", "POSIX", 1) == 0);
+    LOCALE(49, setlocale(LC_ALL, "C") != NULL && setlocale(LC_ALL, "") != NULL);
+    LOCALE(50, strcmp(setlocale(LC_CTYPE, NULL), "C.UTF-8") == 0);
+    LOCALE(51, strcmp(setlocale(LC_MESSAGES, NULL), "POSIX") == 0);
+    LOCALE(52, strcmp(setlocale(LC_TIME, NULL), "C") == 0);
+    LOCALE(53, setlocale(LC_ALL, "C") != NULL);
+    unsetenv("LANG");
+    unsetenv("LC_CTYPE");
+    unsetenv("LC_MESSAGES");
+    /* {CHILD_MAX}: the number a program may count on. */
+    LOCALE(54, sysconf(_SC_CHILD_MAX) == 160);
+#undef LOCALE
+    printf("relibc-hello: locales ok\n");
+    return 0;
+}
+
 static int constants(void) {
     struct {
         const char *name;
@@ -950,6 +996,8 @@ int main(int argc, char **argv) {
     status = thread_timers();
     if (status) return status;
     status = constants();
+    if (status) return status;
+    status = locales();
     if (status) return status;
     /* The image has the entropy service (a program on relibc needs it for its stack canary). */
     unsigned char random_bytes[16];
