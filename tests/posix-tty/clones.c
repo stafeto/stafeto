@@ -18,6 +18,9 @@ enum {
     USER_SHARE = 192, UNNAMED_SHARE = 48,
     /* More than the 320 places of the table of each service. */
     ALL_CLONES = 400,
+    /* The superuser's children that wait in the same tree: with them the hog's share and
+     * the unnamed clones pass the 255 of one tree. */
+    IDLE = 20,
 };
 
 struct filled {
@@ -112,10 +115,30 @@ static void share_check(const char *what, const char *service, int got, int ok) 
     wrong++;
 }
 
+/* Children of the caller that hold their sessions and wait to be killed. */
+static int idle_start(pid_t *idle) {
+    for (int i = 0; i < IDLE; i++) {
+        idle[i] = fork();
+        if (idle[i] == 0)
+            for (;;) pause();
+        if (idle[i] < 0) return errno;
+    }
+    return 0;
+}
+
+static void idle_end(const pid_t *idle) {
+    int status = 0;
+    for (int i = 0; i < IDLE; i++)
+        if (idle[i] > 0 && kill(idle[i], SIGKILL) == 0) waitpid(idle[i], &status, 0);
+}
+
 static int clone_shares_of(unsigned service) {
     const char *name = SERVICE_NAMES[service];
     struct filled first, second;
     int release = -1, other_release = -1;
+    pid_t idle[IDLE] = {0};
+    int started = idle_start(idle);
+    share_check("the start of the idle children, errno", name, started, started == 0);
     pid_t hog = holder(1000, service, &first, &release);
     say("posix-tty: clones of %s: user 1000 holds %d (errno %d) and %d unnamed (errno %d)\n",
         name, first.named, first.named_refusal, first.unnamed, first.unnamed_refusal);
@@ -155,6 +178,7 @@ static int clone_shares_of(unsigned service) {
     share_check("the clones after the holder ended", name, second.named,
                 second.named == first.named);
     if (hog > 0) end_holder(hog, release);
+    idle_end(idle);
     return 0;
 }
 
