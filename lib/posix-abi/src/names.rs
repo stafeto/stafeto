@@ -493,7 +493,7 @@ macro_rules! out_of_proc {
         let left = crate::procfs::leaving($dirfd, $path);
         #[cfg(feature = "procfs")]
         let ($dirfd, $path) = match &left {
-            Some(absolute) => (AT_FDCWD, absolute.bytes()),
+            Some(absolute) => (AT_FDCWD, absolute.as_bytes()),
             None => ($dirfd, $path),
         };
     };
@@ -1069,6 +1069,15 @@ fn metadata_once(
 ) -> Result<(), c_int> {
     if at_flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(EINVAL);
+    }
+    // /proc is read only: a node of it that exists takes no change.
+    #[cfg(feature = "procfs")]
+    if !cfg!(feature = "break-proc-access")
+        && !path.is_empty()
+        && let Some(path) = proc_path(dirfd, path)
+    {
+        crate::procfs::stat(path.bytes())?;
+        return Err(EROFS);
     }
     if (!path.is_empty() || at_flags & AT_EMPTY_PATH != 0)
         && crate::data::change(op, dirfd, path, args)?

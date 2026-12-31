@@ -1669,6 +1669,11 @@ static int leads_to_the_mounts(const char *path) {
     LP_CHECK(realpath(path, buf) != NULL && !strcmp(buf, "/proc/mounts"));
     LP_CHECK(FAILS(open(path, O_RDONLY | O_NOFOLLOW), ELOOP));
     LP_CHECK(FAILS(open(path, O_WRONLY), EROFS));
+    /* No file of /proc is a program. */
+    pid_t child;
+    char *argv[] = {"mtab", NULL};
+    LP_CHECK(posix_spawn(&child, path, NULL, NULL, argv, NULL) == EACCES);
+    LP_CHECK(FAILS(chmod(path, 0644), EROFS));
     return 0;
 }
 

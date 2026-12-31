@@ -3608,6 +3608,14 @@ static void proc_names(void) {
     expect("readlinkat of a file of a process", readlinkat(held, "stat", out, sizeof out) == -1 ? errno : 0, EINVAL);
     expect("readlink of the directory of a process", readlink(dir, out, sizeof out) == -1 ? errno : 0, EINVAL);
     expect("readlink of a missing process", readlink(missing, out, sizeof out) == -1 ? errno : 0, ENOENT);
+    expect("open of a file of /proc with a slash", open("/proc/cpuinfo/", O_RDONLY) == -1 ? errno : 0, ENOTDIR);
+    expect("openat of a file of a process with a slash", openat(held, "stat/", O_RDONLY) == -1 ? errno : 0, ENOTDIR);
+    struct stat st;
+    expect("stat of a file of /proc with a slash", stat("/proc/cpuinfo/", &st) == -1 ? errno : 0, ENOTDIR);
+    expect("chmod of a file of /proc", chmod("/proc/cpuinfo", 0644) == -1 ? errno : 0, EROFS);
+    expect("chown of a file of /proc", chown("/proc/cpuinfo", 0, 0) == -1 ? errno : 0, EROFS);
+    expect("utimensat of a file of /proc", utimensat(AT_FDCWD, "/proc/cpuinfo", NULL, 0) == -1 ? errno : 0, EROFS);
+    expect("chmod of a missing process", chmod(missing, 0644) == -1 ? errno : 0, ENOENT);
     close(held);
     expect("realpath of a file of /proc", realpath("/proc//cpuinfo", out) && !strcmp(out, "/proc/cpuinfo"), 1);
     expect("realpath of the directory of a process", realpath(dir, out) && !strcmp(out, dir), 1);
@@ -3643,6 +3651,30 @@ static void proc_parents(void) {
     int back = openat(held, name, O_RDONLY);
     expect("out of /proc and in again", back >= 0 ? 0 : errno, 0);
     close(back);
+    /* What comes out of /proc is walked by the file service: a `..` after a link goes up from
+     * where the link leads, and a name that is missing stops the walk. */
+    expect("a directory for the walk", mkdir("/pl-dir", 0755) | mkdir("/pl-dir/sub", 0755), 0);
+    expect("a link to it", symlink("/pl-dir/sub", "/pl-link"), 0);
+    int made = open("/pl-dir/target", O_WRONLY | O_CREAT, 0644);
+    expect("a file beside its target", made >= 0, 1);
+    close(made);
+    int through = openat(held, "../../pl-link/../target", O_RDONLY);
+    expect("openat out of /proc through a link and ..", through >= 0 ? 0 : errno, 0);
+    close(through);
+    expect("fstatat out of /proc through a link and ..",
+           fstatat(held, "../../pl-link/../target", &above, 0) ? errno : 0, 0);
+    expect("openat out of /proc past a missing name",
+           openat(held, "../../pl-missing/../etc/passwd", O_RDONLY) == -1 ? errno : 0, ENOENT);
+    made = openat(held, "../../pl-link/../made", O_WRONLY | O_CREAT, 0644);
+    expect("openat with O_CREAT out of /proc through a link and ..", made >= 0 ? 0 : errno, 0);
+    close(made);
+    expect("the file is made beside the target of the link", stat("/pl-dir/made", &above) ? errno : 0, 0);
+    expect("no file is made at the root", stat("/made", &above) == -1 ? errno : 0, ENOENT);
+    unlink("/made");
+    unlink("/pl-dir/made");
+    unlink("/pl-dir/target");
+    unlink("/pl-link");
+    expect("the walk's directories go", rmdir("/pl-dir/sub") | rmdir("/pl-dir"), 0);
     close(held);
 }
 
@@ -3665,6 +3697,10 @@ static void proc_links(void) {
     expect("realpath through a link into /proc", realpath("/proc-link", out) && !strcmp(out, "/proc/mounts"), 1);
     expect("O_NOFOLLOW of a link into /proc", open("/proc-link", O_RDONLY | O_NOFOLLOW) == -1 ? errno : 0, ELOOP);
     expect("open to write through the link", open("/proc-link", O_WRONLY) == -1 ? errno : 0, EROFS);
+    expect("chmod through a link into /proc", chmod("/proc-link", 0644) == -1 ? errno : 0, EROFS);
+    expect("chown through a link into /proc", chown("/proc-link", 0, 0) == -1 ? errno : 0, EROFS);
+    expect("utimensat through a link into /proc",
+           utimensat(AT_FDCWD, "/proc-link", NULL, 0) == -1 ? errno : 0, EROFS);
     fd = open("/proc-rel/l", O_RDONLY);
     expect("a relative link into /proc is followed", fd >= 0 ? 0 : errno, 0);
     close(fd);

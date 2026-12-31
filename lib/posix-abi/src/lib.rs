@@ -481,7 +481,7 @@ pub fn openat_policy(
     // A `..` that comes out of a directory of a process of /proc is an absolute path.
     #[cfg(feature = "procfs")]
     if let Some(path) = procfs::leaving(dirfd, name) {
-        return open_policy(path.bytes(), flags, mode, umask);
+        return open_policy(path.as_bytes(), flags, mode, umask);
     }
     let given = flags;
     let flags = flags & !(O_SYNC | O_SEARCH);

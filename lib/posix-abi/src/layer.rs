@@ -1481,7 +1481,7 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                 };
                 let info = match target {
                     #[cfg(feature = "procfs")]
-                    _ if in_proc(&path) => crate::procfs::node_of(path.bytes())?,
+                    _ if in_proc(&path) => crate::procfs::stat(path.bytes())?,
                     proto_fs::REDIRECT_RAM => {
                         crate::names::fstatat_ram(crate::names::AT_FDCWD, path.bytes(), flags)
                             .map_err(ram)?
@@ -1593,7 +1593,7 @@ pub fn directory(abs: &Abs, out: &mut [u8; WIDE]) -> Result<usize, i32> {
             Answered::Redirect { target, path } => match target {
                 #[cfg(feature = "procfs")]
                 _ if in_proc(&path) => {
-                    if crate::procfs::node_of(path.bytes())?.kind != 1 {
+                    if crate::procfs::stat(path.bytes())?.kind != 1 {
                         return Err(ENOTDIR.into());
                     }
                     Ok(crate::procfs::realpath(path.bytes(), out)?)
@@ -1672,6 +1672,12 @@ pub fn runnable(abs: &Abs) -> Result<Runnable, i32> {
             n::write_stat(0, a.bytes(), w).map_err(write_failed)
         })? {
             Answered::Done(_) => Ok(Runnable::Layer),
+            // No file of `/proc` is a program.
+            #[cfg(feature = "procfs")]
+            Answered::Redirect { path, .. } if in_proc(&path) => {
+                crate::procfs::stat(path.bytes())?;
+                Err(EACCES.into())
+            }
             Answered::Redirect {
                 target: proto_fs::REDIRECT_RAM,
                 path,

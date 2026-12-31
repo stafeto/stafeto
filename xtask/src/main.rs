@@ -11531,6 +11531,7 @@ fn posix_procs_cwd_break(machine: &qemu::Machine) -> Result<(), String> {
         "posix-procs: fchdir of the directory of a process gave 0 ",
         "posix-procs: a path out of /proc after chdir gave 0 ",
         "posix-procs: access of /proc/cpuinfo gave 2 ",
+        "posix-procs: chmod of a file of /proc gave 2 ",
         "posix-procs: openat of .. of a directory of a process gave 20 ",
         "posix-procs: open through a link into /proc gave 2 ",
     ]

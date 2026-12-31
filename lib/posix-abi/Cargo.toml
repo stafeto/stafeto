@@ -19,8 +19,8 @@ break-fork-copies-ended = []
 # and a relative path does not leave /proc by "..".
 break-proc-fchdir = []
 break-proc-dot-dot = ["posix-fs/break-proc-dot-dot"]
-# Deliberate breaks (`cargo xtask posix-procs cwd-break`): access, readlink and realpath do not
-# know /proc; a `..` that comes out of a directory of a process gives ENOTDIR (#1822, #1824).
+# Deliberate breaks (`cargo xtask posix-procs cwd-break`): access, readlink, realpath and the
+# changes of attributes do not know /proc; a `..` that comes out of a directory of a process gives ENOTDIR (#1822, #1824).
 break-proc-access = []
 break-proc-leaving = []
 # Deliberate break (`cargo xtask layer-posix breaks`): the layered root sends a link into /proc to
