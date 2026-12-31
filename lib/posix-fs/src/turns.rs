@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The order between the threads of one program for a place among the jobs of the layer service
+//! (stafeto#1815). The service answers STARTING to a request that finds no place and keeps the last
+//! free place for the session that has waited longest. The threads of a program share a session, and
+//! each admission of the session ends its wait, so a thread could be refused without limit while the
+//! other threads of its program got their places. A thread that has been refused for `AGED_MS`
+//! stands in this table, and before a request the other threads of the program let it go first:
+//! those of a lower level, and those of its level whose own wait is younger. A thread of a higher
+//! level lets nothing of a lower one go first.
+
+/// A call refused for this long stands in the table.
+pub const AGED_MS: u64 = 500;
+/// An entry whose thread has not looked at the table for this long holds nobody back: the thread
+/// sleeps in a signal handler, was stopped, or is gone. A thread looks every 32 ms at most while it
+/// waits.
+pub const SILENT_MS: u64 = 500;
+/// The threads that stand in the table at once. A thread over this number waits with no order until
+/// an entry goes.
+pub const TURNS: usize = 16;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// The thread.
+    key: u64,
+    /// Its level.
+    level: u8,
+    /// The first refusal of the call it makes, and its last look at the table, in ms.
+    since: u64,
+    last: u64,
+    /// Its request is with the service, which decides: nothing is held back for it meanwhile.
+    asking: bool,
+}
+
+impl Entry {
+    /// Whether this entry goes before a thread `key` of `level` that stands in the table since
+    /// `since` (None: it does not stand there).
+    fn precedes(&self, key: u64, level: u8, since: Option<u64>) -> bool {
+        self.level > level
+            || (self.level == level && since.is_none_or(|s| (self.since, self.key) < (s, key)))
+    }
+
+    fn silent(&self, now: u64) -> bool {
+        !self.asking && now.saturating_sub(self.last) >= SILENT_MS
+    }
+}
+
+/// The table of one program.
+pub struct Turns {
+    list: [Option<Entry>; TURNS],
+}
+
+impl Default for Turns {
+    fn default() -> Turns {
+        Turns::new()
+    }
+}
+
+impl Turns {
+    pub const fn new() -> Turns {
+        Turns {
+            list: [None; TURNS],
+        }
+    }
+
+    /// The threads that stand in the table.
+    pub fn len(&self) -> usize {
+        self.list.iter().flatten().count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn own(&mut self, key: u64) -> Option<&mut Entry> {
+        self.list.iter_mut().flatten().find(|e| e.key == key)
+    }
+
+    /// Whether the thread `key` of `level` sends its request now; false: an older or higher one
+    /// goes first, and the thread pauses and asks again.
+    pub fn may_send(&mut self, key: u64, level: u8, now: u64) -> bool {
+        let since = self.own(key).map(|e| {
+            e.last = now;
+            e.since
+        });
+        // The deliberate break: no thread lets another go first.
+        let held = !cfg!(feature = "break-posix-starting-turns")
+            && self.list.iter().flatten().any(|e| {
+                e.key != key && !e.asking && !e.silent(now) && e.precedes(key, level, since)
+            });
+        if !held && let Some(own) = self.own(key) {
+            own.asking = true;
+        }
+        !held
+    }
+
+    /// The service refused the request of the thread `key` for lack of a place; `since` is the first
+    /// refusal of its call.
+    pub fn refused(&mut self, key: u64, level: u8, since: u64, now: u64) {
+        for entry in &mut self.list {
+            if entry.is_some_and(|e| e.key != key && e.silent(now)) {
+                *entry = None;
+            }
+        }
+        if now.saturating_sub(since) < AGED_MS {
+            return;
+        }
+        let new = Entry {
+            key,
+            level,
+            since,
+            last: now,
+            asking: false,
+        };
+        if let Some(own) = self.own(key) {
+            *own = new;
+            return;
+        }
+        if let Some(free) = self.list.iter_mut().find(|e| e.is_none()) {
+            *free = Some(new);
+            return;
+        }
+        // A full table: the entry that goes last gives its place to one that goes before it.
+        if let Some(last) = self
+            .list
+            .iter_mut()
+            .max_by_key(|e| e.map(|e| (core::cmp::Reverse(e.level), e.since, e.key)))
+            && last.is_some_and(|e| !e.precedes(key, level, Some(since)))
+        {
+            *last = Some(new);
+        }
+    }
+
+    /// The call of the thread `key` waits for a place no more: it was answered, or it gave up.
+    pub fn leave(&mut self, key: u64) {
+        for entry in &mut self.list {
+            if entry.is_some_and(|e| e.key == key) {
+                *entry = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    #[test]
+    fn a_young_refusal_holds_nobody_and_an_aged_one_holds_its_level_and_below() {
+        let mut t = Turns::new();
+        t.refused(1, 30, 0, AGED_MS - 1);
+        assert!(t.is_empty());
+        t.refused(1, 30, 0, AGED_MS);
+        assert_eq!(t.len(), 1);
+        let held = cfg!(feature = "break-posix-starting-turns");
+        assert_eq!(t.may_send(2, 30, AGED_MS + 1), held);
+        assert_eq!(t.may_send(3, 29, AGED_MS + 1), held);
+        assert!(t.may_send(4, 31, AGED_MS + 1), "a higher level goes");
+        assert!(t.may_send(1, 30, AGED_MS + 2), "the waiter itself goes");
+        // Its request is with the service.
+        assert!(t.may_send(2, 30, AGED_MS + 3));
+    }
+
+    #[test]
+    fn two_aged_threads_go_oldest_first_and_a_higher_level_before_an_older_one() {
+        let mut t = Turns::new();
+        t.refused(2, 30, 100, 700);
+        t.refused(1, 30, 0, 700);
+        assert!(t.may_send(1, 30, 701));
+        t.refused(1, 30, 0, 702);
+        assert_eq!(
+            t.may_send(2, 30, 703),
+            cfg!(feature = "break-posix-starting-turns")
+        );
+        t.refused(3, 31, 650, 1_200);
+        assert!(t.may_send(3, 31, 1_201), "the higher one goes first");
+    }
+
+    #[test]
+    fn a_silent_entry_and_one_that_left_hold_nobody() {
+        let mut t = Turns::new();
+        t.refused(1, 30, 0, 600);
+        assert!(t.may_send(2, 30, 600 + SILENT_MS));
+        t.refused(1, 30, 0, 2_000);
+        t.leave(1);
+        assert!(t.may_send(2, 30, 2_001));
+    }
+
+    #[test]
+    fn a_full_table_keeps_those_that_go_first() {
+        let mut t = Turns::new();
+        for key in 0..TURNS as u64 {
+            t.refused(key, 30, 100 + key, 700);
+        }
+        t.refused(100, 30, 200, 700);
+        assert!(t.list.iter().flatten().all(|e| e.key != 100), "younger");
+        t.refused(101, 30, 0, 700);
+        assert!(t.list.iter().flatten().any(|e| e.key == 101), "older");
+        t.refused(102, 31, 200, 700);
+        assert!(t.list.iter().flatten().any(|e| e.key == 102), "higher");
+        assert_eq!(t.len(), TURNS);
+    }
+
+    /// The service's admission (`layerd::jobs::admit`) with programs of several threads, a
+    /// millisecond a turn: the longest time a request of any thread waited for its place.
+    fn longest_wait(threads: &[(u64, usize)], job_ms: u64, run_ms: u64) -> u64 {
+        use layerd::jobs::{JOBS, Waiting, admit};
+        #[derive(Clone, Copy)]
+        struct Thread {
+            session: u64,
+            /// The job in work, and the time it ends.
+            job: Option<(usize, u64)>,
+            wake: u64,
+            delay: u64,
+            /// The first try of the request and its first refusal.
+            asked: Option<u64>,
+            refused: Option<u64>,
+        }
+        let mut list: Vec<Thread> = threads
+            .iter()
+            .flat_map(|&(session, count)| {
+                std::iter::repeat_n(
+                    Thread {
+                        session,
+                        job: None,
+                        wake: 0,
+                        delay: 1,
+                        asked: None,
+                        refused: None,
+                    },
+                    count,
+                )
+            })
+            .collect();
+        let mut held: [Option<u64>; JOBS] = [None; JOBS];
+        let mut waiting = Waiting::new();
+        let mut turns: std::collections::BTreeMap<u64, Turns> = Default::default();
+        let mut longest = 0;
+        for now in 0..run_ms {
+            for (key, t) in list.iter_mut().enumerate() {
+                let key = key as u64;
+                if let Some((place, end)) = t.job {
+                    if now < end {
+                        continue;
+                    }
+                    held[place] = None;
+                    t.job = None;
+                }
+                if now < t.wake {
+                    continue;
+                }
+                let table = turns.entry(t.session).or_default();
+                let asked = *t.asked.get_or_insert(now);
+                longest = longest.max(now - asked);
+                if !table.may_send(key, 30, now) {
+                    t.wake = now + 1;
+                    continue;
+                }
+                match admit(&held, t.session, 30, false, &mut waiting, now) {
+                    Ok(place) => {
+                        table.leave(key);
+                        held[place] = Some(t.session);
+                        t.job = Some((place, now + job_ms));
+                        t.asked = None;
+                        t.refused = None;
+                        t.delay = 1;
+                    }
+                    Err(_) => {
+                        let since = *t.refused.get_or_insert(now);
+                        table.refused(key, 30, since, now);
+                        t.wake = now + t.delay;
+                        t.delay = (t.delay * 2).min(32);
+                    }
+                }
+            }
+        }
+        longest
+    }
+
+    /// Six sessions keep the eight places full, one of them with 3, 8 or 16 threads. No request
+    /// waits as long as half of the window of 6.2 s its program gives it.
+    #[test]
+    fn a_thread_gets_its_place_beside_the_other_threads_of_its_program() {
+        for threads in [3, 8, 16] {
+            let mut programs: Vec<(u64, usize)> = (2..=6).map(|s| (s, 2)).collect();
+            programs.push((1, threads));
+            for job_ms in [7, 20, 45, 100] {
+                let longest = longest_wait(&programs, job_ms, 60_000);
+                assert!(
+                    longest < 3_100,
+                    "{threads} threads, jobs of {job_ms} ms: {longest} ms"
+                );
+            }
+        }
+    }
+}

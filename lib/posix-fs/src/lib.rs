@@ -22,6 +22,7 @@ pub mod open;
 pub mod script;
 pub mod session;
 mod target;
+pub mod turns;
 pub mod windows;
 pub use target::{FifoTarget, RamTarget};
 

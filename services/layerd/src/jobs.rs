@@ -44,11 +44,18 @@ struct Waiter {
     last: u64,
     /// The level of its last request.
     level: u8,
+    /// An aged session that got a place: it keeps no place until it is refused again.
+    served: bool,
 }
 
 /// The sessions a full table refused (stafeto#1253). A place that frees goes to whoever asks next,
 /// and a program that sleeps between tries could lose it without limit until its window of 6.2 s
 /// ended in EIO. With the list, one aged session is sure of a place.
+///
+/// An aged session that gets a place stays in the list, aged and behind those that wait now: it may
+/// have more threads that wait, which the service cannot tell apart, and their program lets the
+/// oldest go first (`posix_fs::turns`, stafeto#1815). Were its age lost, each of them would wait
+/// `AGED_MS` anew after the one before it.
 pub struct Waiting {
     list: [Option<Waiter>; WAITERS],
 }
@@ -66,7 +73,7 @@ impl Waiting {
         }
     }
 
-    /// The session `label` waits no more: it was admitted, or it closed.
+    /// The session `label` closed.
     pub fn forget(&mut self, label: u64) {
         for entry in &mut self.list {
             if entry.is_some_and(|w| w.label == label) {
@@ -90,6 +97,7 @@ impl Waiting {
         };
         w.last = now;
         w.level = level;
+        w.served = false;
         true
     }
 
@@ -102,7 +110,38 @@ impl Waiting {
                 first: now,
                 last: now,
                 level,
+                served: false,
             });
+        }
+    }
+
+    /// The session `label` got a place. One that had aged stays, behind the sessions aged now.
+    fn admitted(&mut self, label: u64, now: u64) {
+        for entry in &mut self.list {
+            if let Some(w) = entry
+                && w.label == label
+            {
+                // The deliberate break: the age goes with each admission.
+                if now.saturating_sub(w.first) < AGED_MS
+                    || cfg!(feature = "break-layerd-jobs-age-lost")
+                {
+                    *entry = None;
+                } else {
+                    w.first = now - AGED_MS;
+                    w.last = now;
+                    w.served = true;
+                }
+            }
+        }
+    }
+
+    /// The session `label` holds its share of places: it does not wait for one. The age of one that
+    /// got a place already is kept.
+    fn at_share(&mut self, label: u64) {
+        for entry in &mut self.list {
+            if entry.is_some_and(|w| w.label == label && !w.served) {
+                *entry = None;
+            }
         }
     }
 
@@ -110,7 +149,7 @@ impl Waiting {
         self.list
             .iter()
             .flatten()
-            .filter(|w| now.saturating_sub(w.first) >= AGED_MS)
+            .filter(|w| !w.served && now.saturating_sub(w.first) >= AGED_MS)
             .min_by_key(|w| w.first)
             .copied()
     }
@@ -140,7 +179,7 @@ pub fn admit(
     let at = match place(held, label) {
         Ok(at) => at,
         Err(Refused::PerSession) => {
-            waiting.forget(label);
+            waiting.at_share(label);
             return Err(crate::starting::Cause::Jobs);
         }
         Err(Refused::Full) => {
@@ -159,7 +198,7 @@ pub fn admit(
         waiting.refused(label, level, now);
         return Err(crate::starting::Cause::Jobs);
     }
-    waiting.forget(label);
+    waiting.admitted(label, now);
     Ok(at)
 }
 
@@ -208,8 +247,28 @@ mod tests {
             "a newcomer"
         );
         assert_eq!(ask(&one_free(), &mut w, 1, 610), Ok(3), "the aged one");
-        // Its entry went with its admission.
+        // It waits no more: its entry keeps no place.
         assert_eq!(ask(&one_free(), &mut w, 2, 620), Ok(3));
+    }
+
+    #[test]
+    fn an_aged_session_that_got_a_place_is_aged_at_its_next_refusal() {
+        let mut w = Waiting::new();
+        refuse(&mut w, &[1], 500);
+        assert_eq!(ask(&one_free(), &mut w, 1, 610), Ok(3));
+        // Another thread of its program is refused, and then a newcomer asks.
+        assert_eq!(ask(&full(), &mut w, 1, 620), Err(Cause::Jobs));
+        assert_eq!(ask(&one_free(), &mut w, 2, 630), Err(Cause::Jobs));
+        assert_eq!(ask(&one_free(), &mut w, 1, 640), Ok(3));
+        // Its own share is no end of its age.
+        let mut share = one_free();
+        share[0] = Some(1);
+        share[1] = Some(1);
+        assert_eq!(ask(&share, &mut w, 1, 650), Err(Cause::Jobs));
+        assert_eq!(ask(&full(), &mut w, 1, 660), Err(Cause::Jobs));
+        assert_eq!(ask(&one_free(), &mut w, 2, 670), Err(Cause::Jobs));
+        // Silent for long: the entry goes.
+        assert_eq!(ask(&one_free(), &mut w, 2, 660 + SILENT_MS), Ok(3));
     }
 
     #[test]

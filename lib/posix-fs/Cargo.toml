@@ -28,6 +28,9 @@ break-posix-one-resend = []
 # Deliberate breakage (the row `poison` of the layer probe): no limit on the deaths of the sessions a
 # call obtained itself, only the window of 6.2 s ends the resends.
 break-posix-poison-resend = []
+# Deliberate breakage (cargo test -p posix-fs --features break-posix-starting-turns): no thread of a
+# program lets one that waits for a place in the layer service go first.
+break-posix-starting-turns = []
 
 [dependencies]
 entries = { path = "../entries" }
@@ -44,6 +47,8 @@ proto-process = { path = "../../proto/process" }
 proto-tty = { path = "../../proto/tty" }
 
 [dev-dependencies]
+# The admission of the jobs that `turns.rs` is tried against.
+layerd = { path = "../../services/layerd" }
 rt = { path = "../rt", features = ["host-tests"] }
 # The code of STARTING that `layer.rs` keeps is the service's.
 proto-layer = { path = "../../proto/layer" }

@@ -22161,6 +22161,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-beat-drops-lend",
     "layerd/break-layerd-posted-unlent",
     "layerd/break-layerd-jobs-unreserved",
+    "layerd/break-layerd-jobs-age-lost",
     "layerd/break-layerd-sealed-untold",
     "layerd/break-layerd-freeze-waits-seal",
     "layerd/break-layerd-rollback-unsealed",
