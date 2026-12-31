@@ -76,7 +76,9 @@
    the panics above, as before.
 
    An SError or FIQ taken at EL0 stops the machine. The report starts with
-   the line `device windows mapped in the running process N: M; ...`, where
+   the line `system error: ESR=0x... FAR=0x...`, so that the syndrome is out
+   before the kernel reads anything of the process. Then comes the line
+   `device windows mapped in the running process N: M; ...`, where
    N is the number of the process in the order of creation, and up to 16
    lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of
    the handle each was mapped through (`handle r` or `handle rw`; a window may be mapped for less

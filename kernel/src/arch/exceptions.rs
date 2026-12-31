@@ -16,7 +16,7 @@ use super::user::UserRegs;
 use crate::process::{self, Process};
 use crate::thread::{self, Thread};
 use abi::{ProcessState, Rights};
-use core::fmt::Write;
+use core::fmt::{self, Write};
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 use karch::exceptions::{
@@ -306,20 +306,30 @@ fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
 /// program did not cause. The report shows that program all the same, with
 /// its number and the device windows it maps (spec 7.9): a write to
 /// Device-nGnRE memory is acknowledged early, and its error may come after
-/// a switch, so the windows are a hint and name no culprit. The machine
-/// stops.
+/// a switch, so the windows are a hint and name no culprit. The syndrome
+/// goes out first: the walk of the windows reads memory that another CPU
+/// may be changing, and a fault inside it still leaves the syndrome on the
+/// port. The machine stops.
 fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
     crate::panicking::begin_report();
     // SAFETY: the running thread is alive and holds its process.
     let running = unsafe { thread.as_ref() }.process();
-    print_windows(running);
-    report_el0(
-        thread,
-        "system error",
-        index,
-        syndrome,
-        registers::far_el1(),
-    )
+    let far = registers::far_el1();
+    system_error_lines(running, syndrome, far, &mut |line| kprintln!("{line}"));
+    report_el0(thread, "system error", index, syndrome, far)
+}
+
+/// The lines of the report of an SError that stand before the program's
+/// registers, each to `line`: the syndrome, then the device windows of
+/// `running`.
+pub(crate) fn system_error_lines(
+    running: NonNull<Process>,
+    syndrome: u64,
+    far: u64,
+    line: &mut dyn FnMut(fmt::Arguments<'_>),
+) {
+    line(format_args!("system error: ESR={syndrome:#x} FAR={far:#x}"));
+    print_windows(running, line);
 }
 
 /// The windows the report of an SError lists at most.
@@ -327,12 +337,12 @@ const WINDOWS_SHOWN: usize = 16;
 
 /// The device windows of `running`, one a line, for the report of an SError.
 /// Takes no lock: another CPU may hold one.
-fn print_windows(running: NonNull<Process>) {
+fn print_windows(running: NonNull<Process>, line: &mut dyn FnMut(fmt::Arguments<'_>)) {
     let serial = process::serial(running);
     let windows = process::device_windows(running);
-    kprintln!(
+    line(format_args!(
         "device windows mapped in the running process {serial}: {windows}; the error is asynchronous and may come from an earlier access"
-    );
+    ));
     for w in process::windows(running).take(WINDOWS_SHOWN) {
         let rights = if w.rights.contains(Rights::MAP_WRITE) {
             "rw"
@@ -341,15 +351,13 @@ fn print_windows(running: NonNull<Process>) {
         };
         // The rights of the handle the window was mapped through: the page may be mapped for
         // less.
-        kprintln!(
+        line(format_args!(
             "  window va {:#x} pa {:#x} len {:#x} handle {rights}",
-            w.va,
-            w.pa,
-            w.len
-        );
+            w.va, w.pa, w.len
+        ));
     }
     if windows > WINDOWS_SHOWN {
-        kprintln!("  and {} more", windows - WINDOWS_SHOWN);
+        line(format_args!("  and {} more", windows - WINDOWS_SHOWN));
     }
 }
 

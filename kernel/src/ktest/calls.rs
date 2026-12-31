@@ -8654,6 +8654,60 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
     })
 }
 
+/// The first line of the report of an SError holds the syndrome and FAR, and
+/// the windows of the running process follow it.
+pub fn the_report_of_an_serror_starts_with_the_syndrome(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (w, _) = window_of(c, RTC, 1)?;
+        let (t, th) = target_of(c)?;
+        let lines = (|| {
+            map_whole(c, th, w, 1, USER_VA, Access::Read)?;
+            let mut first = [0u8; 80];
+            let mut length = 0;
+            let mut count = 0;
+            let mut named = false;
+            crate::arch::exceptions::system_error_lines(t, 0xbe00_0011, 0x1234, &mut |line| {
+                let mut text = Lines {
+                    bytes: [0; 160],
+                    len: 0,
+                };
+                // A line past the buffer is cut, which the checks below see.
+                let _ = core::fmt::Write::write_fmt(&mut text, line);
+                if count == 0 {
+                    length = text.len.min(first.len());
+                    first[..length].copy_from_slice(&text.bytes[..length]);
+                }
+                count += 1;
+                named |= text.bytes[..text.len].starts_with(b"  window va ");
+            });
+            check(
+                &first[..length] == b"system error: ESR=0xbe000011 FAR=0x1234",
+                "the report does not start with the syndrome",
+            )?;
+            check(count == 3 && named, "the window is not named after it")
+        })();
+        c.close(th)?;
+        c.close(w)?;
+        release_target(t);
+        lines
+    })
+}
+
+/// A line of a report, kept for a test.
+struct Lines {
+    bytes: [u8; 160],
+    len: usize,
+}
+
+impl core::fmt::Write for Lines {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let n = s.len().min(self.bytes.len() - self.len);
+        self.bytes[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
 // The longest portions of the long calls of memory objects (spec 7.7,
 // 15.3), in their worst cases, under -icount.
 

@@ -507,6 +507,18 @@ pub fn is_window(m: NonNull<Memory>) -> bool {
     matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Device { .. })
 }
 
+/// The first address of the device registers of `m`, which the caller holds,
+/// when it is a device window: the kind and the base from one look at the
+/// backing, with no list walk.
+pub fn window_base(m: NonNull<Memory>) -> Option<u64> {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    match unsafe { &(*m.as_ptr()).backing } {
+        Backing::Device { base, .. } => Some(*base),
+        _ => None,
+    }
+}
+
 /// Whether `m`, which the caller holds, is over the boot image.
 pub fn is_boot(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds a reference to the object; only the field is
