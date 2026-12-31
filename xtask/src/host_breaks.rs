@@ -1115,7 +1115,7 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 52] = [
     (
         "break-datafs-pred-error",
         "tests_pred::a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk",
-        "mkdir, flush 1: the calls differ",
+        "the map outlives a failed commit",
     ),
     (
         "break-datafs-commit-again",

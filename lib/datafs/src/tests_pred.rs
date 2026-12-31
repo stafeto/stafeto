@@ -491,6 +491,12 @@ fn a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk() {
                 fs.device().fail_flush_after(Some(k));
                 op(&mut fs);
                 fs.device().fail_flush_after(None);
+                // The volume takes no change after a commit the disk refused, so the calls below do
+                // not tell a map that stayed: it is asked for.
+                assert!(
+                    !fs.commit_failed() || fs.pairs_from_map().is_none(),
+                    "{name}, flush {k}: the map outlives a failed commit"
+                );
                 let log = follow(&mut fs);
                 let (tree, disk) = finish(fs);
                 (log, tree, disk)
