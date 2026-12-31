@@ -75,12 +75,6 @@ mod rejoiner;
 mod replace;
 use core::mem::{ManuallyDrop, MaybeUninit};
 rt::entry!(main);
-
-/// Kills the process of `record` with its teardown at the process's level (spec 7.7): the
-/// service's own level of cleanup is that of its budget, 32, above every POSIX process.
-fn kill_record(record: &Record<Handle<Process>>) {
-    let _ = sys::process_kill_at(&record.process, record.level);
-}
 /// The sessions of the loop: those of the service's own threads through
 /// the channel with no label at place 0, a record's at its index plus 1,
 /// a loader's after them (`Service::place`), and a few for labels no
@@ -1049,7 +1043,7 @@ impl Processes {
         // The second portion makes the page and the sessions and answers.
         let Some(pending) = r.defer() else {
             let record = self.records.get(index).expect("a new record");
-            kill_record(record);
+            let _ = sys::process_kill(&record.process);
             return Answer::Status(Status::BadSize);
         };
         self.creating = Some(Creating {
@@ -1118,7 +1112,7 @@ impl Processes {
         let (copy, session, who) = match (copy, session, who) {
             (Ok(copy), Ok(session), Ok(who)) => (copy, session, who),
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                kill_record(record);
+                let _ = sys::process_kill(&record.process);
                 return answer(pending, Status::Kernel(e));
             }
         };
@@ -1132,11 +1126,11 @@ impl Processes {
                 let sent =
                     pending.answer(w.as_bytes(), [copy.erase(), session.erase(), who.erase()]);
                 if sent.is_err() {
-                    kill_record(record);
+                    let _ = sys::process_kill(&record.process);
                 }
             }
             Err(status) => {
-                let _ = sys::process_kill_at(&copy, record.level);
+                let _ = sys::process_kill(&copy);
                 answer(pending, status);
             }
         }
@@ -1192,7 +1186,7 @@ impl Processes {
         else {
             return refuse(proto_process::UNREGISTERED);
         };
-        kill_record(record);
+        let _ = sys::process_kill(&record.process);
         Answer::Status(Status::Ok)
     }
 }
@@ -3973,7 +3967,7 @@ impl Processes {
         // level of the one who asked (`next_portion`).
         let Some(pending) = r.defer() else {
             let record = self.records.get(child).expect("a new record");
-            kill_record(record);
+            let _ = sys::process_kill(&record.process);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -3991,7 +3985,7 @@ impl Processes {
         };
         let Some(slot) = self.loaders.take(child, index, proto_process::IMAGE, held) else {
             let record = self.records.get(child).expect("a new record");
-            kill_record(record);
+            let _ = sys::process_kill(&record.process);
             return Answer::Deferred;
         };
         self.loaders.get_mut(slot).expect("a new place").stage = Stage::Making;
@@ -4467,7 +4461,7 @@ impl Processes {
                 .store(start.sched, core::sync::atomic::Ordering::Release);
         }
         let Some(pending) = r.defer() else {
-            let _ = sys::process_kill_at(&process, priority);
+            let _ = sys::process_kill(&process);
             return Answer::Status(Status::BadSize);
         };
         let held = Held {
@@ -4750,7 +4744,7 @@ impl Processes {
         if let Some(record) = self.records.get(child)
             && record.state == State::Loading
         {
-            kill_record(record);
+            let _ = sys::process_kill(&record.process);
         }
     }
 
