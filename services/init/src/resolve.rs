@@ -747,8 +747,36 @@ pub fn keep(places: &Places) {
 /// twice what the disk service gives one bring-up of its controller (60 s), so that an honest
 /// slow disk that takes a whole bring-up is still found. A controller that fails slowly never
 /// reaches BREAK_AFTER failures within WINDOW_NS, and without this bound the clients init holds
-/// back would wait for good. The record that passes it is broken at its next failure.
+/// back would wait for good. The record that passes it is broken at its next failure
+/// (`search_ends`).
 pub const SEARCH_NS: u64 = 120_000_000_000;
+
+/// The first start of that search, as a reading of the counter (`rt::time::now`, ticks). The
+/// reading stays inside, so that no time in nanoseconds is ever taken from it.
+#[derive(Clone, Copy)]
+pub struct SearchStart(u64);
+
+impl SearchStart {
+    /// The search that began when the counter read `ticks`.
+    pub const fn at(ticks: u64) -> SearchStart {
+        SearchStart(ticks)
+    }
+}
+
+/// Whether the failure with exit code `code` ends the search: SEARCH_NS have passed since
+/// `start` when the counter reads `now`, both in ticks that `ticks_to_ns` scales. A move to the
+/// next function (NOT_THIS_VOLUME while one is left) never ends it: the search has
+/// MAX_CANDIDATES functions at most and ends by itself.
+pub fn search_ends(
+    start: Option<SearchStart>,
+    code: Option<u64>,
+    has_next: bool,
+    now: u64,
+    ticks_to_ns: impl FnOnce(u64) -> u64,
+) -> bool {
+    let moves = code == Some(NOT_THIS_VOLUME) && has_next;
+    !moves && start.is_some_and(|s| ticks_to_ns(now.saturating_sub(s.0)) >= SEARCH_NS)
+}
 
 /// Whether the record at `place` of the table still looks for its function: it has more places
 /// than one and no instance of it said READY.
@@ -1592,5 +1620,25 @@ mod tests {
     fn init_and_the_disk_service_share_the_bit_and_the_exit_code() {
         assert_eq!(MORE, nvme_blk::MORE);
         assert_eq!(NOT_THIS_VOLUME, nvme_blk::NOT_THIS_VOLUME);
+    }
+
+    /// The bound of the search counts from the first start on the scale of the counter: a start
+    /// far from counter zero, at 62.5 MHz, and a move never ends the search (stafeto#431).
+    #[test]
+    fn the_search_ends_after_its_bound_from_the_first_start() {
+        const HZ: u64 = 62_500_000;
+        let ns = |ticks: u64| ticks * (1_000_000_000 / HZ);
+        let began = 1_000 * HZ;
+        let start = Some(SearchStart::at(began));
+        let failed = Some(6);
+        let ends = |code, has_next, after_s: u64| {
+            search_ends(start, code, has_next, began + after_s * HZ, ns)
+        };
+        assert!(!ends(failed, true, 16));
+        assert!(!ends(failed, true, 119));
+        assert!(ends(failed, true, 120));
+        assert!(!ends(Some(NOT_THIS_VOLUME), true, 1_000));
+        assert!(ends(Some(NOT_THIS_VOLUME), false, 120));
+        assert!(!search_ends(None, failed, true, began, ns));
     }
 }

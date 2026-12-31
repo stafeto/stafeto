@@ -332,7 +332,7 @@ struct Entry {
     /// The time of the first such end, for the line that says what the moves took.
     first_miss: u64,
     /// The first start of a record that looks for its function (`resolve::SEARCH_NS`).
-    search_since: u64,
+    search_since: Option<resolve::SearchStart>,
     /// Some instance of the service said READY (kept when it ends, for a record that comes to
     /// its gate later and need not say the service ended before READY).
     was_ready: bool,
@@ -363,7 +363,7 @@ impl Entry {
         was_ready: false,
         move_on: false,
         first_miss: 0,
-        search_since: 0,
+        search_since: None,
     };
 }
 
@@ -974,8 +974,8 @@ impl Init {
             return;
         }
         self.entries[place].state = State::Loading;
-        if resolve::looking(place) && self.entries[place].search_since == 0 {
-            self.entries[place].search_since = time::now();
+        if resolve::looking(place) && self.entries[place].search_since.is_none() {
+            self.entries[place].search_since = Some(resolve::SearchStart::at(time::now()));
         }
         if !table::table()[place].waits.is_empty() && !self.entries[place].passed {
             self.stamp(Stamp::Held, place, time::now());
@@ -2580,7 +2580,13 @@ impl Init {
         // refused and go on without it, and the teardown stops the controller.
         if self.stopping.is_none()
             && resolve::looking(place)
-            && now.saturating_sub(self.entries[place].search_since) >= resolve::SEARCH_NS
+            && resolve::search_ends(
+                self.entries[place].search_since,
+                code,
+                resolve::has_next(place),
+                time::now(),
+                time::ticks_to_ns,
+            )
             && !cfg!(feature = "break-search-unbounded")
         {
             println!(
