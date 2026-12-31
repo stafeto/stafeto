@@ -104,6 +104,7 @@ const NO_STAT: LowerStat = LowerStat {
     uid: 0,
     gid: 0,
     ino: 0,
+    size: 0,
     atime: 0,
     mtime: 0,
 };

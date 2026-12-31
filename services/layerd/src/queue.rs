@@ -16,6 +16,28 @@ use proto_layer as l;
 /// The orders that wait at most.
 pub const QUEUE_MAX: usize = 4;
 
+/// The keys of long operations (under way, or ended and not taken) one session holds at the most
+/// (#857). The service has `JOBS_MAX` of them in all, and each result nobody takes keeps its place
+/// until the session ends. With the cap one session keeps two of the places at the most; four
+/// sessions with two each still fill the table, and every other session is BUSY until one of the
+/// four takes a result or ends.
+pub const HELD_MAX: usize = 2;
+
+/// Whether a session that holds `held` keys may have one more: a FREEZE, ROLLBACK, REMOVE, SQUASH,
+/// CHECK or a SEALED that waits is BUSY otherwise.
+pub fn may_hold(held: usize) -> bool {
+    held < HELD_MAX || cfg!(feature = "break-layerd-held-unbounded")
+}
+
+/// A new key for a session that holds `held`, taken by `start`, which answers None when the table of
+/// long operations is full: BUSY for both refusals.
+pub fn new_key(held: usize, start: impl FnOnce() -> Option<u64>) -> Result<u64, u32> {
+    if !may_hold(held) {
+        return Err(l::BUSY);
+    }
+    start().ok_or(l::BUSY)
+}
+
 /// An order that waits, with what is needed to start it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -179,12 +201,16 @@ pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
     matches!(head, Some(Order::Rollback(_) | Order::Remove(_))) && jobs_and_copies_alone(held)
 }
 
-/// The `check_op` flag of `Held`: a check is in work, whoever asked for it. A queued order waits for
+/// The `check_op` flag of `Held`: a check the head of the queue waits for. A queued order waits for
 /// a check of a session (it has a client) and the service's own check gives way to it, and neither
 /// is a reason to keep new jobs out: `check_in_work` of the core is true from the run to the end of
-/// its job at the hasher.
-pub fn check_held(session_check: bool, check_in_work: bool) -> bool {
-    if cfg!(feature = "break-layerd-own-check-holds") {
+/// its job at the hasher. A FREEZE does not look at the service's own check (`freeze_start` reads no
+/// state of a check), so that check is no hold for it and runs on beside it.
+/// (`break-layerd-freeze-stops-check`: a FREEZE is treated as the other orders are.)
+pub fn check_held(head: Option<&Order>, session_check: bool, check_in_work: bool) -> bool {
+    let passes = matches!(head, Some(Order::Freeze { .. }))
+        && !cfg!(feature = "break-layerd-freeze-stops-check");
+    if passes || cfg!(feature = "break-layerd-own-check-holds") {
         return session_check;
     }
     session_check || check_in_work
@@ -289,7 +315,7 @@ pub fn body_of(bytes: &[u8]) -> Body {
 
 /// The result of a long operation that has ended, kept until its client takes it (TAKE or CANCEL)
 /// or goes. The operation itself is over: it holds no lock and no turn, so an order of another
-/// session starts at once, and a client that never takes its result stops nobody. Each result
+/// session starts at once, and a client that never takes its result holds up no order. Each result
 /// holds a key of the service's table of long operations, which has `JOBS_MAX` places, as many as
 /// this table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,6 +411,27 @@ mod tests {
 
     fn rollback(n: u32) -> Order {
         Order::Rollback(l::Selector::Number(n))
+    }
+
+    /// Three orders of one session that takes no result: the third gets no key, and the places
+    /// that stay serve another session.
+    #[test]
+    fn a_session_with_two_keys_gets_no_third_one_and_another_session_does() {
+        let mut held = [0usize; 2];
+        let mut next = 0;
+        let mut give = |session: usize| {
+            let key = new_key(held[session], || {
+                next += 1;
+                Some(next)
+            });
+            held[session] += usize::from(key.is_ok());
+            key
+        };
+        assert_eq!([give(0), give(0), give(0)], [Ok(1), Ok(2), Err(l::BUSY)]);
+        assert_eq!(give(1), Ok(3));
+        // A full table is BUSY as well.
+        assert_eq!(new_key(0, || None), Err(l::BUSY));
+        const { assert!(HELD_MAX * QUEUE_MAX <= l::JOBS_MAX as usize) };
     }
 
     #[test]
@@ -774,20 +821,20 @@ mod tests {
         // session (`check_op` of the loop is false), and `check_held` counts it all the same.
         let rollback = Order::Rollback(proto_layer::Selector::Number(0));
         let held = Held {
-            check_op: check_held(false, true),
+            check_op: check_held(Some(&rollback), false, true),
             ..Held::default()
         };
         assert!(!holds_copies(Some(&rollback), &held));
         assert!(!quiescing(Some(&rollback), &held));
         // Behind a check of a session as well.
         let held = Held {
-            check_op: check_held(true, true),
+            check_op: check_held(Some(&rollback), true, true),
             ..Held::default()
         };
         assert!(!quiescing(Some(&rollback), &held));
         // With no check in work the jobs alone are in the way and are held out, as in #853.
         let jobs = Held {
-            check_op: check_held(false, false),
+            check_op: check_held(Some(&rollback), false, false),
             jobs: true,
             ..Held::default()
         };

@@ -319,6 +319,8 @@ struct AttrPlan {
     atime: i64,
     mtime: i64,
     size: u64,
+    /// A truncation refused at the file: its gap is past `TRUNCATE_GAP`.
+    long: bool,
     /// The entry the operation acts on was made by this job (the copy of a lower directory or
     /// link): `Stage::Attr` takes its id from `made` and its path from the first leg.
     fresh: bool,
@@ -337,6 +339,7 @@ const NO_ATTR: AttrPlan = AttrPlan {
     atime: 0,
     mtime: 0,
     size: 0,
+    long: false,
     fresh: false,
     link: false,
 };
@@ -364,6 +367,19 @@ struct Rn {
 /// is not there yet, or the data service walks its volume and did nothing.
 fn asks_again(status: &Status) -> bool {
     crate::volume::is_wait(status) || *status == Status::Unknown(d::WALKING)
+}
+
+/// The longest gap a TRUNCATE by path fills: one growth slice of the data service (its
+/// `GROW_SLICE`, a quarter of a cell). The change thread waits for the answer of the data service
+/// under the lock of the changes, and a longer gap would hold every change of a name for as long as
+/// the file grows (about 90 s for each GiB, #1804). `ftruncate` goes to the data service by the
+/// descriptor and grows in slices.
+const TRUNCATE_GAP: u64 = (d::CELL_BYTES / 4) as u64;
+
+/// Whether a truncation to `to` of a file of `size` bytes is past `TRUNCATE_GAP`
+/// (`break-layerd-truncate-gap` says never).
+fn gap_too_long(to: u64, size: u64) -> bool {
+    to.saturating_sub(size) > TRUNCATE_GAP && !cfg!(feature = "break-layerd-truncate-gap")
 }
 
 const NO_STAGE: Stage = Stage::Attr;
@@ -540,6 +556,7 @@ impl<V: Volume, L: Lower> ChangeJob<V, L> {
                 uid: 0,
                 gid: 0,
                 ino: 0,
+                size: 0,
                 atime: 0,
                 mtime: 0,
             },
@@ -1331,6 +1348,7 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     uid: s.uid,
                     gid: s.gid,
                     ino: s.ino,
+                    size: s.size,
                     atime: s.atime,
                     mtime: s.mtime,
                 }));
@@ -2633,6 +2651,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 // The rights are those of the lower attributes: the request that fails fails now,
                 // before a byte is copied.
                 Self::attr_plan(c, job, 0, Kind::File, &attr, ls.ino)?;
+                if job.op == ChangeOp::Truncate && gap_too_long(job.a_val, ls.size) {
+                    return fail(proto_fs::FILE_TOO_LARGE);
+                }
                 self.plan_copy(job, ls, crate::copy::Kind::Whole)
             }
             5 => {
@@ -4108,19 +4129,39 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                     job.dsub = 1;
                     Ok(Flow::Call)
                 }
+                // The size is read at each try: a program may cut the file meanwhile.
                 1 => {
+                    match self.volume.stat(&job.b.plain[..n]) {
+                        Ok(stat) => {
+                            job.attr.long = gap_too_long(plan.size, stat.size);
+                            job.dsub = if job.attr.long { 3 } else { 2 };
+                        }
+                        Err(e) => {
+                            if e == Status::Unknown(d::WALKING) || crate::volume::is_wait(&e) {
+                                return Err(Stop::Status(e));
+                            }
+                            job.err = Some(e);
+                            job.dsub = 3;
+                        }
+                    }
+                    Ok(Flow::Call)
+                }
+                2 => {
                     if let Err(e) = self.volume.truncate(job.handle, plan.size) {
                         // The data service walks its volume: the stage stays, with the file open,
                         // and the truncation is made at the next try.
-                        if (e == Status::Unknown(d::WALKING)
-                            && !cfg!(feature = "break-layerd-walk-stored"))
-                            || crate::volume::is_wait(&e)
+                        if e == Status::Unknown(d::WALKING)
+                            && !cfg!(feature = "break-layerd-walk-stored")
                         {
+                            job.dsub = 1;
+                            return Err(Stop::Status(e));
+                        }
+                        if crate::volume::is_wait(&e) {
                             return Err(Stop::Status(e));
                         }
                         job.err = Some(e);
                     }
-                    job.dsub = 2;
+                    job.dsub = 3;
                     Ok(Flow::Call)
                 }
                 _ => {
@@ -4128,6 +4169,9 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                         && crate::volume::is_wait(&e)
                     {
                         return Err(Stop::Status(e));
+                    }
+                    if plan.long {
+                        return fail(proto_fs::FILE_TOO_LARGE);
                     }
                     match job.err.take() {
                         Some(e) => Err(Stop::Status(from_volume(e))),
