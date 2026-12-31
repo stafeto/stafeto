@@ -2585,6 +2585,10 @@ pub const IMAGES: &[&str] = &[
     "boot-posix-procs-kept.img",
     "boot-posix-procs-places.img",
     "boot-posix-procs-places-bind.img",
+    "boot-posix-procs-users.img",
+    "boot-posix-procs-user-records.img",
+    "boot-posix-procs-user-loaders.img",
+    "boot-posix-procs-user-pool.img",
     "boot-posix-procs-free.img",
     "boot-posix-procs-free-break.img",
     "boot-posix-procs-fork-stop.img",
@@ -3489,6 +3493,10 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-posix-procs-kept.img"
         | "boot-posix-procs-places.img"
         | "boot-posix-procs-places-bind.img"
+        | "boot-posix-procs-users.img"
+        | "boot-posix-procs-user-records.img"
+        | "boot-posix-procs-user-loaders.img"
+        | "boot-posix-procs-user-pool.img"
         | "boot-posix-procs-free.img"
         | "boot-posix-procs-free-break.img"
         | "boot-posix-procs-fork-stop.img"
@@ -5007,6 +5015,10 @@ mod tests {
                 | "boot-posix-procs-places.img"
                 | "boot-posix-procs-places-bind.img"
                 | "boot-posix-jobs.img" => &crate::POSIX_PROCS_PROGRAMS,
+                "boot-posix-procs-users.img" => &crate::POSIX_USERS_PROGRAMS,
+                "boot-posix-procs-user-records.img" => &crate::POSIX_USER_RECORDS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-loaders.img" => &crate::POSIX_USER_LOADERS_BREAK_PROGRAMS,
+                "boot-posix-procs-user-pool.img" => &crate::POSIX_USER_POOL_BREAK_PROGRAMS,
                 "boot-sporadic.img" => &crate::SPORADIC_PROGRAMS,
                 "boot-sched-recipe.img" => &crate::SCHED_RECIPE_PROGRAMS,
                 "boot-sched-recipe-break.img" => &crate::SCHED_RECIPE_BREAK_PROGRAMS,
