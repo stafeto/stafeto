@@ -874,7 +874,9 @@ impl Disk {
 pub(crate) const PROBE_DISK_DELAY_US: u64 = if cfg!(feature = "probe-stop-silent") {
     60_000_000
 } else if cfg!(feature = "probe-stop-slow") {
-    20_000
+    // The stop takes more than 33 s, so it passes the end init gives a stop in which the file
+    // service shows no work.
+    32_000
 } else {
     600
 };
