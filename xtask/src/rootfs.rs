@@ -1262,9 +1262,11 @@ fn source_offer(version: &str, commit: &str) -> String {
     format!(
         "stafeto {version}, built at commit {commit}. The system is under GPL-3.0-or-later\n\
          (LICENSE beside this file).\n\n\
-         Its corresponding source is the archive stafeto-{version}-gpl-sources.tar.xz of the\n\
-         release v{version} at https://github.com/stafeto/stafeto/releases, beside the images,\n\
-         and the tree at https://github.com/stafeto/stafeto holds the commit named above.\n"
+         The corresponding source is the archive stafeto-{version}-gpl-sources.tar.xz. It also\n\
+         holds the sources of the GPL packages in this image and of relibc:\n\n\
+         https://github.com/stafeto/stafeto/releases/tag/v{version}\n\
+         https://releases.stafeto.org/v{version}/stafeto-{version}-gpl-sources.tar.xz\n\n\
+         The tree at https://github.com/stafeto/stafeto holds the commit named above.\n"
     )
 }
 

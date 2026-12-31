@@ -566,7 +566,7 @@ def file_notices(root: Path, paths: list[Path]) -> tuple[str, list[str]]:
     blocks: dict[str, tuple[str, list[str]]] = {}
     bare: list[str] = []
     for path in sorted(set(paths)):
-        text = path.read_text(errors="replace")[:12000]
+        text = path.read_text(errors="replace")
         found = [b for b in re.findall(r"/\*.*?\*/", text, re.S)
                  if re.search(r"copyright|\(c\)|\u00a9|public domain|beer-ware|released under",
                               b, re.I)
