@@ -521,6 +521,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-threads-spread-breaks", 60),
     ("posix-threads-handler-breaks", 200),
     ("posix-threads-break-lock-hook", 60),
+    ("posix-threads-break-adopt", 40),
     ("posix-threads-break-lock-wait", 40),
     ("posix-cancel-input", 31),
     ("posix-shared", 38),

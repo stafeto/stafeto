@@ -119,6 +119,9 @@ break-init-allow-all = []
 # Deliberate breakage (cargo xtask ping-flood): a request that init refuses for its header
 # takes nothing from the allowance.
 break-init-allow-refused = []
+# The fault of xtask posix-threads: init answers the first ADOPT LIMIT_REACHED, which the process
+# service must ask again after.
+adoption-limited = []
 # Deliberate breakage (cargo xtask ping-flood): a period answers every waiting request.
 break-init-release-all = []
 # Deliberate breakage (cargo xtask ping-flood): a waiting request is never answered.

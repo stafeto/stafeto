@@ -2113,7 +2113,7 @@ impl Init {
         if r.body().finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        if self.adoption.is_some() {
+        if self.adoption.is_some() || first_adopt_refused() {
             return refuse(Error::LimitReached);
         }
         self.adoption = r.defer();
@@ -3702,6 +3702,13 @@ fn refuse(e: Error) -> Answer {
 /// The records whose serial init told on the console (SERIALS, feature `trace`), a bit each.
 #[cfg(feature = "trace")]
 static TOLD: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The fault of `adoption-limited`: the first ADOPT is answered LIMIT_REACHED, as one past the
+/// allowance of the record of the process service is.
+fn first_adopt_refused() -> bool {
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    cfg!(feature = "adoption-limited") && !REFUSED.swap(true, Ordering::Relaxed)
+}
 
 /// The waiting replies of the requests past the allowance of their record (init::allowance):
 /// a queue for each record and one for the labels no record holds, and a place for every thread

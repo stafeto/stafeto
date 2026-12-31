@@ -74,7 +74,9 @@ extern "C" fn receiver(_: u64) -> ! {
         let bytes = reply.bytes(&mut buffer);
         // Past the allowance of requests of its record init runs no ADOPT and answers
         // LIMIT_REACHED, each reply in its turn: the service asks again, for LIMITED_NS at most.
-        if make::status(bytes) == Ok(Status::Kernel(abi::Error::LimitReached)) {
+        if !cfg!(feature = "break-adopt-no-retry")
+            && make::status(bytes) == Ok(Status::Kernel(abi::Error::LimitReached))
+        {
             let now = time::ticks_to_ns(time::now());
             if now - *limited.get_or_insert(now) < LIMITED_NS {
                 continue;

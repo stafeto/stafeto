@@ -625,7 +625,12 @@ const POSIX_ORPHAN_PROGRAMS: [ImageProgram; 9] = [
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
 const POSIX_THREAD_PROGRAMS: [ImageProgram; 9] = [
-    ("init", "init", INIT_STACK_SIZE, &["table-posix-abi"]),
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-posix-abi", "adoption-limited"],
+    ),
     ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
     (
         "posix-process-service",
@@ -657,6 +662,13 @@ const POSIX_THREAD_REST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-
 /// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
 const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-stat-limit-retry", "rounds-rest"]);
+/// `POSIX_THREAD_PROGRAMS` with a process service that does not ask ADOPT again after the
+/// LIMIT_REACHED that init answers the first one with (`adoption-limited`).
+const POSIX_THREAD_ADOPT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = POSIX_THREAD_PROGRAMS;
+    programs[2].3 = &["adoption-refusals", "break-adopt-no-retry"];
+    programs
+};
 /// `POSIX_THREAD_PROGRAMS` with a break of the placement of threads in the probe.
 const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
     thread_programs(&["break-threads-stay", "rounds-rest"]);
@@ -4988,6 +5000,7 @@ fn main() {
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
         Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
+        Some("posix-threads-break-adopt") => posix_thread_adopt_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-abi-strict") => posix_abi_strict(),
@@ -8457,6 +8470,26 @@ fn posix_thread_spread_breaks() -> Result<(), String> {
 }
 
 /// The second boot of the probe of the threads with `break-lock-wait-spin`:
+/// The process service built with `break-adopt-no-retry` ends at the first ADOPT of this image,
+/// which init answers LIMIT_REACHED.
+fn posix_thread_adopt_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-adopt-break.img",
+        &POSIX_THREAD_ADOPT_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    run_until(
+        cmd,
+        boot_timeout(),
+        Some("init: posix ended: exit code 8"),
+        &kernel.elf,
+    )
+    .map_err(|why| format!("posix-threads-break-adopt: not caught: {why}"))?;
+    println!("posix-threads-break-adopt: break-adopt-no-retry is caught");
+    Ok(())
+}
+
 /// the waiter for the files' lock with deferred entries spins, and the check
 /// of rt (`check-retries`) must stop it.
 fn posix_thread_lock_wait_break() -> Result<(), String> {
@@ -16524,6 +16557,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             "posix-threads-break-lock-hook",
             posix_thread_lock_hook_break,
         ),
+        job("posix-threads-break-adopt", posix_thread_adopt_break),
         job(
             "posix-threads-break-lock-wait",
             posix_thread_lock_wait_break,
@@ -22055,6 +22089,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-restart-silent",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
+    "posix-process-service/break-adopt-no-retry",
     "posix-process-service/break-child-kept",
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
@@ -22065,6 +22100,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-abi/break-proc-dot-dot",
     "posix-abi/rtbench",
     "init/cost",
+    "init/adoption-limited",
     "netd/profile",
     "virtio-rng/crash",
     "virtio-rng/steps",

@@ -46,6 +46,9 @@ break-serials-off = ["trace"]
 # adopter sends them to init first and says how they went (xtask
 # posix-threads).
 adoption-refusals = []
+# Deliberate breakage (xtask posix-threads, whose init answers the first ADOPT LIMIT_REACHED):
+# the service ends on that answer.
+break-adopt-no-retry = []
 # The probe of POSIX processes whose service ended: the service ends before
 # it registers (xtask posix-orphans).
 exit-early = []
