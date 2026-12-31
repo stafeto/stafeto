@@ -43,6 +43,8 @@ break-cq-interrupt-first = []
 # names no reason (`cargo xtask ena-breaks`).
 break-cq-fallback-needs-vector = []
 break-cq-refusal-unsaid = []
+# An owner that polls leaves the Enable bit of MSI-X as it found it (`cargo xtask ena-breaks`).
+break-msix-left-on = []
 break-head-zero = []
 break-msix-order = []
 break-rx-continuation = []

@@ -1023,12 +1023,19 @@ mod data {
             })
         );
         assert_eq!(asked(&r), [POLLS, INTERRUPTS].repeat(3));
-        let why = "ena: the tx completion queue was refused with interrupts too (status 6) and there is no MSI-X vector: no network";
-        let said = r.model.log_lines().iter().filter(|l| *l == why).count();
+        let count = |line: &str| r.model.log_lines().iter().filter(|l| *l == line).count();
+        let attempt =
+            "ena: the tx completion queue was refused with interrupts (status 6), MSI-X off";
         assert_eq!(
-            said,
+            count(attempt),
             3,
             "no line with the reason: {:?}",
+            r.model.log_lines()
+        );
+        assert_eq!(
+            count("ena: the completion queues were refused, MSI-X off: no network"),
+            1,
+            "{:?}",
             r.model.log_lines()
         );
     }
@@ -1503,6 +1510,17 @@ mod data {
         r.model.inject(&frame(1, 64));
         assert!(r.model.fired().is_empty());
         assert!(io.rx_pop().unwrap().is_some());
+    }
+
+    /// The Enable bit may stand from before: an owner that polls clears it. Fails under
+    /// `break-msix-left-on`.
+    #[test]
+    fn a_device_that_polls_turns_msix_off() {
+        use crate::Platform;
+        let mut r = rig_with([None, None], Scenario::default());
+        r.model.platform().msix_control(true, false);
+        let _io = r.up();
+        assert!(!r.model.msix_on(), "MSI-X stayed on");
     }
 
     #[test]

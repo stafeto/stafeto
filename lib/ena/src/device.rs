@@ -819,7 +819,18 @@ impl<P: Platform> Ena<P> {
             _ => self.p.log(format_args!("ena: bring-up failed {failure:?}")),
         }
         match self.start_reset(regs::RESET_INIT_ERR, now) {
-            Event::Failed(_) => self.fail(failure),
+            Event::Failed(_) => {
+                // The last attempt, refused by an owner that has no vector.
+                if matches!(failure, Failure::Admin { opcode: adm::CREATE_CQ, status } if status != 0xFF)
+                    && self.tx_cq_again
+                    && self.p.msi(PAIR_VECTOR).is_none()
+                {
+                    self.p.log(format_args!(
+                        "ena: the completion queues were refused, MSI-X off: no network"
+                    ));
+                }
+                self.fail(failure)
+            }
             e => e,
         }
     }
@@ -1661,7 +1672,7 @@ impl<P: Platform> Ena<P> {
             // A completion queue asked for with interrupts by an owner with no vector.
             if at < 2 && self.tx_cq_again && !msi && !cfg!(feature = "break-cq-refusal-unsaid") {
                 self.p.log(format_args!(
-                    "ena: the {queue} queue was refused with interrupts too (status {status}) and there is no MSI-X vector: no network"
+                    "ena: the {queue} queue was refused with interrupts (status {status}), MSI-X off"
                 ));
             } else {
                 self.p
@@ -1731,6 +1742,10 @@ impl<P: Platform> Ena<P> {
             if self.msix_table.is_some() && self.p.msi(0).is_some() {
                 Stage::Msix { at: 0 }
             } else {
+                // The Enable bit may stand from an earlier owner: polling turns MSI-X off.
+                if !cfg!(feature = "break-msix-left-on") {
+                    self.p.msix_control(false, false);
+                }
                 return self.up(now);
             }
         };
