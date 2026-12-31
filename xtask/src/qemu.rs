@@ -1080,6 +1080,8 @@ pub struct Run {
     /// The command, for the new boot after a time-out of the firmware (`loader_watch`).
     cmd: Command,
     loader: Loader,
+    /// Where the one new boot of the process is given out.
+    new_boot: &'static std::sync::OnceLock<String>,
     began: Instant,
 }
 
@@ -1426,19 +1428,20 @@ impl Run {
             _clock: clock,
             cmd,
             loader: Loader::default(),
+            new_boot: &loader_watch::NEW_BOOT,
             began: Instant::now(),
         })
     }
 
     /// Ends the machine of a boot whose firmware timed out and boots it again: the lines of that
     /// boot, printed already, are left out of the lines a probe judges.
-    fn boot_again(&mut self, number: u32) -> Result<(), String> {
+    fn boot_again(&mut self) -> Result<(), String> {
         let after = self.began.elapsed().as_secs_f64();
         if let Some(clock) = &self._clock {
             clock.print_host();
         }
         println!(
-            "xtask: EFI-NEW-BOOT {number} of this run of xtask: the firmware's NVMe command timed out before the first line of the kernel ({FAILED_MARKER} {after:.1} s after the start of QEMU); the host's disk: {}; one new boot",
+            "xtask: EFI-NEW-BOOT: the firmware's NVMe command timed out before the first line of the kernel ({FAILED_MARKER} {after:.1} s after the start of QEMU); the host's disk: {}; the one new boot of this run of xtask",
             loader_watch::host_disk()
         );
         let _ = self.child.kill();
@@ -1531,8 +1534,8 @@ impl Run {
                         watch.hear();
                     }
                     self.take(&piece);
-                    if let Some(number) = self.loader.take_new_boot()
-                        && let Err(e) = self.boot_again(number)
+                    if self.loader.take_new_boot(self.new_boot)
+                        && let Err(e) = self.boot_again()
                     {
                         println!("xtask: the new boot did not start: {e}");
                         return Wait::Ended;
@@ -2953,7 +2956,8 @@ mod tests {
         run.stop();
     }
 
-    /// A time-out of the firmware boots the machine once more; a second time-out fails the wait.
+    /// A time-out of the firmware boots the machine once more; a second row with a time-out
+    /// fails.
     #[test]
     fn a_time_out_of_the_firmware_boots_the_machine_once_more() {
         let dir = std::env::temp_dir().join(format!("stafeto-new-boot-{}", crate::unique_id()));
@@ -2961,16 +2965,18 @@ mod tests {
         let timed_out = "echo 'NvmExpressPassThru: Timeout occurs for an NVMe command.'; \
              echo 'efi-loader: refused: cannot read stafeto: UEFI Error TIMEOUT: ()'; \
              echo STAFETO-EFI-LOADER-FAILED";
-        for (second, boots) in [("echo 'stafeto booting'", true), (timed_out, false)] {
-            let mark = dir.join(if boots { "once" } else { "twice" });
+        let given: &'static std::sync::OnceLock<String> = Box::leak(Box::default());
+        for first in [true, false] {
+            let mark = dir.join(if first { "first" } else { "second" });
             let script = format!(
-                "if [ -e '{0}' ]; then {second}; else : > '{0}'; {timed_out}; fi; exec sleep 60",
+                "if [ -e '{0}' ]; then echo 'stafeto booting'; else : > '{0}'; {timed_out}; fi; exec sleep 60",
                 mark.display()
             );
             let mut run = Run::start(sh(&script), Input::Null).unwrap();
+            run.new_boot = given;
             let waited = run.expect_seen("stafeto booting", Duration::from_secs(60));
             let lines = run.stop().lines;
-            if boots {
+            if first {
                 waited.unwrap();
                 assert!(!lines.iter().any(|l| l.contains("refused")), "{lines:?}");
             } else {

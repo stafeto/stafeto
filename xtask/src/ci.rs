@@ -2983,7 +2983,7 @@ fn run_step(step: Step, earlier: &[Report]) -> Report {
         };
     }
     let began = Instant::now();
-    let result = (step.run)();
+    let result = crate::loader_watch::in_row(&step.name, step.run);
     let took = began.elapsed();
     let outcome = match result {
         Ok(()) => Outcome::Ok,

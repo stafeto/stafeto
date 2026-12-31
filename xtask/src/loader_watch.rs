@@ -6,10 +6,12 @@
 //! The loader ends a failed run with a fixed marker and powers the machine off, or waits for
 //! good; a run that waits for a line of the kernel has nothing left to wait for. One failure is
 //! the host's: the firmware's NVMe command times out, the loader cannot read its file and
-//! refuses. Such a run gets one new boot, said in the output and counted. Every other failure of
-//! the loader, and a second time-out, fails the run.
+//! refuses. One run of one process of xtask gets one new boot for that, said in the output and in
+//! the summary with its row. Every other failure of the loader, a second time-out and a second
+//! row with a time-out fail.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::RefCell;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// The line the loader ends a failed run with (`boot/efi-loader`, `FAILED_MARKER`).
@@ -22,15 +24,39 @@ const NVME_TIMEOUT: &str = "NvmExpressPassThru: Timeout occurs for an NVMe comma
 /// before it powers off.
 pub const AFTER_FAILURE: Duration = Duration::from_secs(20);
 
-/// The new boots this run of xtask has made.
-static NEW_BOOTS: AtomicU32 = AtomicU32::new(0);
+/// The row that was given the one new boot of this process of xtask.
+pub static NEW_BOOT: OnceLock<String> = OnceLock::new();
+
+thread_local! {
+    /// The name of the job or step of ci this thread runs.
+    static ROW: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` as the row `name`.
+pub fn in_row<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    let before = ROW.replace(Some(name.to_owned()));
+    let result = f();
+    ROW.set(before);
+    result
+}
+
+/// The row this thread runs: the job or step of ci, or the command of xtask outside them.
+fn row() -> String {
+    ROW.with_borrow(Clone::clone).unwrap_or_else(|| {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        format!("xtask {}", args.join(" "))
+    })
+}
 
 /// The line of the summary of a run of ci, when a boot was made again.
 pub fn new_boot_summary() -> Option<String> {
-    let n = NEW_BOOTS.load(Ordering::Relaxed);
-    (n > 0).then(|| {
+    summary(&NEW_BOOT)
+}
+
+fn summary(given: &OnceLock<String>) -> Option<String> {
+    given.get().map(|row| {
         format!(
-            "EFI-NEW-BOOT: {n} boot(s) made again after a time-out of the firmware's NVMe command"
+            "EFI-NEW-BOOT: 1 boot made again after a time-out of the firmware's NVMe command, in the row {row}"
         )
     })
 }
@@ -43,8 +69,6 @@ pub struct Loader {
     booted: bool,
     /// When the marker came.
     failed: Option<Instant>,
-    /// This run has had its new boot.
-    again: bool,
 }
 
 impl Loader {
@@ -62,22 +86,18 @@ impl Loader {
         self.failed
     }
 
-    /// Whether the run gets its one new boot now; a true answer is counted and given once, and
-    /// the facts of the failed boot are cleared. Gives the number of new boots of this run of
-    /// xtask.
-    pub fn take_new_boot(&mut self) -> Option<u32> {
-        let due = !self.again
-            && self.failed.is_some()
+    /// Whether the run gets the new boot of `given` now. A true answer is given once for one
+    /// `given`, names this row in it and clears the facts of the failed boot.
+    pub fn take_new_boot(&mut self, given: &OnceLock<String>) -> bool {
+        let due = self.failed.is_some()
             && self.nvme_timeout
             && self.refused_for_timeout
-            && !self.booted;
-        due.then(|| {
-            *self = Loader {
-                again: true,
-                ..Loader::default()
-            };
-            NEW_BOOTS.fetch_add(1, Ordering::Relaxed) + 1
-        })
+            && !self.booted
+            && given.set(row()).is_ok();
+        if due {
+            *self = Loader::default();
+        }
+        due
     }
 }
 
@@ -121,12 +141,18 @@ mod tests {
 
     #[test]
     fn a_time_out_of_the_firmware_before_the_kernel_gives_one_new_boot() {
+        let given = OnceLock::new();
+        assert_eq!(summary(&given), None);
         let mut loader = read(&TIMED_OUT);
-        assert!(loader.take_new_boot().is_some());
+        assert!(in_row("efi one", || loader.take_new_boot(&given)));
         assert!(loader.failed().is_none());
         TIMED_OUT.iter().for_each(|l| loader.line(l));
-        assert!(loader.take_new_boot().is_none());
+        assert!(!loader.take_new_boot(&given));
         assert!(loader.failed().is_some());
+        // Another row of the same process that needs a new boot gets none.
+        assert!(!in_row("efi two", || read(&TIMED_OUT).take_new_boot(&given)));
+        let said = summary(&given).unwrap();
+        assert!(said.ends_with("in the row efi one"), "{said}");
     }
 
     #[test]
@@ -149,7 +175,7 @@ mod tests {
             &[TIMED_OUT[0], TIMED_OUT[1]],
         ];
         for lines in cases {
-            assert!(read(lines).take_new_boot().is_none(), "{lines:?}");
+            assert!(!read(lines).take_new_boot(&OnceLock::new()), "{lines:?}");
         }
     }
 
