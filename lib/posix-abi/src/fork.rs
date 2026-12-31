@@ -23,7 +23,7 @@
 //! before it returns.
 
 use crate::constants::*;
-use crate::process::{ask, ask_loader, client, load_errno, request, start_errno};
+use crate::process::{ask, ask_loader, load_errno, request, start_errno};
 use core::cell::UnsafeCell;
 #[cfg(feature = "fork-observe")]
 use core::sync::atomic::AtomicUsize;
