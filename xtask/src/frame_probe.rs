@@ -1712,6 +1712,9 @@ mod tests {
         assert_eq!(heartbeat_ticks(), 40_800);
         assert_eq!(bound_ticks(Row::P), Some(1_034_974));
         assert_eq!(bound_ticks(Row::D), Some(795_175));
+        // The frame of the scene P under all the loads is bounded within a period.
+        let period = compositor::frame::DEFAULT_PERIOD_NS / TICK_NS;
+        assert!(bound_ticks(Row::P).is_some_and(|p| p <= period));
         // The whole screen by the service's own count of the bands of the frame: the
         // row follows it, and the rows of the analysis for the counts it has had.
         let n = u64::from(compositor::full_screen_bands(&proto_gpu::Mode::DEFAULT));
