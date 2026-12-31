@@ -1791,6 +1791,7 @@ pub fn diechain(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// The checks of the clone-share role.
+#[cfg(test)]
 const CLONE_SHARE_CHECKS: [&str; 2] = [
     "a user that clones leaves the others their forks",
     "a user that takes sessions leaves the others their forks",
