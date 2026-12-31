@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import tarfile
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -242,7 +243,8 @@ class Build:
         self.clang, self.lld, self.ar, self.objcopy = clang, lld, ar, objcopy
         self.base = ["--target=aarch64-linux-gnu", "-nostdinc", f"-isystem{include}",
                      f"-idirafter{COMPAT}", f"-idirafter{BUSYBOX_COMPAT}", "-mno-outline-atomics", "-fstack-protector-strong",
-                     "-ffunction-sections", "-fdata-sections", "-Os", "-w", *flags]
+                     "-ffunction-sections", "-fdata-sections", "-Os", "-w",
+                     *build_paths.c_flags(), *flags]
         self.log = work / "build" / "build.log"
         # The text of the notices in the files of the sources built here
         # (UTILITIES-LICENSE carries it).
@@ -496,7 +498,7 @@ def build(work: Path, archive: Path, flags: list[str], include: Path, stamp_extr
     # tput and tabs link the ncurses of the shell image.
     ncurses = load_ncurses()
     ncurses.main()
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     headers = sorted([*COMPAT.rglob("*"), *CONFIG.rglob("*"), *BUSYBOX_COMPAT.rglob("*")])
     compat = sha256(b"".join(path.read_bytes() for path in headers if path.is_file())).hexdigest()
     pins = " ".join(f"{name} {SOURCES[name][1]}" for name in SOURCES)

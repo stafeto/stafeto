@@ -39,6 +39,9 @@
 //!    its terminal again.
 //! 8. The server's log on the console says what happened (a public key
 //!    accepted, no password accepted) and the guest did not fault.
+//! 9. `user` fills the pool of the process service from a session: a
+//!    subshell forks until a fork fails, and the console's shell, root's,
+//!    still runs an external command from the two quotas kept for user 0.
 //!
 //! The host needs `ssh` and `ssh-keygen` of OpenSSH. The ports of the host
 //! are free ports xtask took and gave back just before QEMU starts.
@@ -606,6 +609,60 @@ pub(crate) fn sessions_ended(run: &mut qemu::Run) -> Result<Duration, String> {
     }
 }
 
+/// What the session of step 9 runs: a subshell forks readers of a FIFO, which hold their
+/// processes with no exec, until a fork fails and ends it; the shell then waits for a line.
+const FILL_THE_POOL: &str = "mkfifo /tmp/held || exit 9; (i=0; while [ $i -lt 100 ]; do read x </tmp/held >/dev/null 2>&1 & i=$((i+1)); echo held-$i; done); echo full-$((6*7)); read y";
+
+/// Step 9: `user` holds all the processes the pool gives it, and root's console still starts
+/// a program (#719).
+fn full_pool(run: &mut qemu::Run, client: &Client, key: &Path) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    let mut command = client.command("user", Some(key), true);
+    command
+        .arg(FILL_THE_POOL)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|e| format!("ssh: {e}"))?;
+    let out = child.stdout.take().ok_or("ssh: no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(line.trim().to_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut held = 0;
+    let filled = loop {
+        match rx.recv_timeout(LOGIN_WITHIN) {
+            Ok(line) if line == "full-42" => break Ok(()),
+            Ok(line) => held += usize::from(line.starts_with("held-")),
+            Err(e) => break Err(format!("the pool was not filled, {held} forks: {e}")),
+        }
+    };
+    let ran = filled.and_then(|()| {
+        if held >= 100 {
+            return Err("every fork went through: the pool did not fill".to_owned());
+        }
+        guest(
+            run,
+            "/bin/busybox ash -c 'echo root-ran'; echo rc=$?",
+            "full-pool",
+        )
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    let ran = ran?;
+    if !ran.iter().any(|l| l == "root-ran") {
+        return Err(format!(
+            "beside {held} processes of user the console's shell ran no program: {ran:?}"
+        ));
+    }
+    println!("net-ssh: beside {held} held processes of user the console's shell runs a program");
+    Ok(())
+}
+
 /// Step 6: sessions with a terminal until one gets none.
 fn terminals(client: &Client, key: &Path) -> Result<usize, String> {
     use std::io::{BufRead, BufReader};
@@ -993,6 +1050,8 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         if said.code != Some(0) || !said.text().contains("last-42") {
             return Err(format!("the last login: {:?} {:?}", said.code, said.stderr));
         }
+        // 9.
+        full_pool(&mut run, &client, &good)?;
         Ok::<(), String>(())
     })();
     let output = run.stop();

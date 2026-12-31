@@ -1,0 +1,3 @@
+Files under this reference are in the public domain by the statement of their
+authors, and no copyright licence applies to them. The statement of each file
+is in the notices of the package that holds it.

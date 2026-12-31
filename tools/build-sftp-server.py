@@ -25,6 +25,7 @@ import subprocess
 import tarfile
 import time
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -94,7 +95,7 @@ def ncurses_module():
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
         raise SystemExit("build relibc with cargo xtask relibc first")
@@ -124,7 +125,8 @@ def main() -> None:
     cc = " ".join((str(clang), "--target=aarch64-linux-gnu", "-nostdinc",
                    f"-isystem {RELIBC / 'include'}", f"-idirafter {INCLUDE}", "-mno-outline-atomics",
                    "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
-                   A53_ERRATA, *LINUX_CONSTANTS, "-fPIC", *UNWIND_CFLAGS))
+                   A53_ERRATA, *LINUX_CONSTANTS, "-fPIC", *UNWIND_CFLAGS,
+                   *build_paths.c_flags()))
     env = dict(os.environ, **CACHE, CC=cc, CFLAGS="-Os -w",
                LDFLAGS=f"-static -nostdlib --ld-path={lld} -L{RELIBC / 'lib'} {stub}",
                LIBS="-lc", AR=str(ar), RANLIB=str(ranlib))

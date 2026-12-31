@@ -1312,6 +1312,14 @@ pub unsafe extern "C" fn stafeto_probe_fork_abort(pid: *mut c_int) -> c_int {
     result
 }
 
+/// Holds loads of ForkStart open until one is refused
+/// (posix_abi::fork::probe_hold_loads): the number held in the low byte and
+/// the errno above it.
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_hold_loads() -> c_int {
+    call(|| Ok::<_, c_int>(posix_abi::fork::probe_hold_loads())).unwrap_or(EINVAL << 8)
+}
+
 /// Holds a lock of the layer for `us` microseconds
 /// (posix_abi::fork::probe_hold): 0 the heap's, 1 the files', 2 a bucket's.
 #[unsafe(no_mangle)]
@@ -2266,6 +2274,31 @@ pub unsafe extern "C" fn stafeto_setcanceltype(kind: c_int, old: *mut c_int) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_loader_start(mode: u32) -> c_int {
     posix_abi::loader_probe::start(mode)
+}
+
+/// Takes clones of the clock, pipe or terminal service by a chain (#1835).
+///
+/// # Safety
+/// `refusal` is null or points at an int the caller owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_probe_clones_fill(
+    service: u32,
+    identified: c_int,
+    refusal: *mut c_int,
+) -> c_int {
+    let mut errno = 0;
+    let made = posix_abi::loader_probe::clones_fill(service, identified != 0, &mut errno);
+    // SAFETY: the caller's promise.
+    if let Some(refusal) = unsafe { refusal.as_mut() } {
+        *refusal = errno;
+    }
+    made
+}
+
+/// SET of the clock with no identity in the request (#1835).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_clock_set_unsigned() -> c_int {
+    posix_abi::loader_probe::clock_set_unsigned()
 }
 
 /// Takes places of the RAM file service by a chain of clones (#718).

@@ -14,7 +14,7 @@ script applies tools/nginx/cross-autotest.patch (the three files of
 tools/nginx/autotest-answer.py answers: sizes and the byte order from the
 compiler, every other probe from its table with a reason. A probe the table
 does not know stops the build. No other file of nginx changes. Every step
-compiles with target/nginx/cc, clang for the target with relibc's headers
+compiles with target/nginx/target-cc, clang for the target with relibc's headers
 alone, so that the probes see the same headers on any host.
 
 The modules of TLS (`http_ssl_module`) and HTTP/2 (`http_v2_module`) are in.
@@ -51,6 +51,7 @@ import subprocess
 import sys
 import tarfile
 
+import build_paths
 import buildlog
 import netfetch
 import pkgdesc
@@ -171,7 +172,9 @@ def relocatable_link(makefile: Path) -> None:
     if found != 1:
         raise SystemExit(f"{makefile}: the link of objs/nginx asks OpenSSL {found} times")
     for i in range(recipe, end + 1):
-        lines[i] = lines[i].replace("-Wl,-E", "").replace(f"-L{OPENSSL / 'lib'}", "")
+        # configure got OpenSSL's directory by its path from the source.
+        openssl = os.path.relpath(OPENSSL, makefile.parent.parent)
+        lines[i] = lines[i].replace("-Wl,-E", "").replace(f"-L{openssl}/lib", "")
         lines[i] = lines[i].replace(asked, "".join(f" {archive}" for archive in SSL_ARCHIVES))
         if " -l" in lines[i]:
             raise SystemExit(f"{makefile}: the link of objs/nginx asks a library: {lines[i]!r}")
@@ -195,7 +198,8 @@ for arg in "$@"; do
     esac
 done
 set -- --target=aarch64-linux-gnu --sysroot={RELIBC} -Qunused-arguments --ld-path={lld} \\
-    -nostdinc -isystem {RELIBC / 'include'} -idirafter {COMPAT} "$@"
+    -nostdinc -isystem {RELIBC / 'include'} -idirafter {COMPAT} \\
+    {' '.join(build_paths.c_flags())} "$@"
 if [ $link = yes ]; then
     set -- "$@" -static -nostdlib -L{RELIBC / 'lib'} {stub} -lc
 fi
@@ -215,7 +219,7 @@ def pcre2_options(makefile: Path) -> None:
 
 
 def main() -> None:
-    script = sha256(Path(__file__).read_bytes()).hexdigest()
+    script = sha256(Path(__file__).read_bytes() + Path(build_paths.__file__).read_bytes()).hexdigest()
     libc = RELIBC / "lib" / "libc.a"
     if not (RELIBC / "include" / "stdio.h").exists() or not libc.exists():
         raise SystemExit("build relibc with cargo xtask relibc first")
@@ -249,7 +253,7 @@ def main() -> None:
     ar, ranlib = tool("llvm-ar", "llvm"), tool("llvm-ranlib", "llvm")
     stub = WORK / "stubs.o"
     ncurses_module().stubs(log, clang, nm, libc, stub)
-    cc = WORK / "cc"
+    cc = WORK / "target-cc"
     compiler(cc, clang, lld, stub)
     flags = " ".join(("-mno-outline-atomics", "-fstack-protector-strong", "-ffunction-sections",
                       "-fdata-sections", A53_ERRATA, "-fPIC", *UNWIND_CFLAGS, "-Os"))
@@ -260,11 +264,14 @@ def main() -> None:
                NGX_AUTOTEST_CC=f"{cc} {flags} -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64",
                NGX_AUTOTEST_UNKNOWN=str(UNKNOWN), NGX_AUTOTEST_LOG=str(ANSWERS),
                AR=str(ar), RANLIB=str(ranlib))
+    # nginx writes its configure arguments into the program: the compiler by
+    # its name, OpenSSL and PCRE2 by their paths from the source.
+    openssl = os.path.relpath(OPENSSL, source)
     run(log, "./configure", *CONFIGURE,
-        f"--with-cc={cc}",
-        f"--with-cc-opt={flags} {' '.join(MACHINE)} -I{OPENSSL / 'include'} -Wno-error",
-        f"--with-ld-opt=-L{OPENSSL / 'lib'}",
-        f"--with-pcre={pcre2}", f"--with-pcre-opt={flags}",
+        f"--with-cc={build_paths.bare_compiler(WORK, cc.name, env)}",
+        f"--with-cc-opt={flags} {' '.join(MACHINE)} -I{openssl}/include -Wno-error",
+        f"--with-ld-opt=-L{openssl}/lib",
+        f"--with-pcre={os.path.relpath(pcre2, source)}", f"--with-pcre-opt={flags}",
         cwd=source, env=env)
     unknown = UNKNOWN.read_text().split("\n")
     if any(unknown):

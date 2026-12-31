@@ -1236,13 +1236,15 @@ static void priorities(void) {
     printf("relibc-threads: a spin lock held below its waiter is waited for\n");
     /* A thread that computes and makes no call, with asynchronous
      * cancellation, is cancelled at once. Its count grows before the request,
-     * so it is in its loop; the wait for its cleanup handler has a bound, so
-     * that a request that does not reach it fails here. */
+     * so it is in its loop: the wait for that has a bound of its own, since a
+     * stall of the host can take the whole of one short sleep. The wait for
+     * its cleanup handler has a bound too, so that a request that does not
+     * reach it fails here. */
     async_started = async_cleaned = 0;
     pthread_t busy = spawn_at(15, async_busy, NULL);
     while (!async_started) sleep_ms(1);
     unsigned long counted = async_past;
-    sleep_ms(2);
+    for (int i = 0; i < 1000 && async_past == counted; i++) sleep_ms(2);
     CHECK(async_past > counted);
     CHECK(pthread_cancel(busy) == 0);
     for (int i = 0; i < 1000 && !async_cleaned; i++) sleep_ms(2);

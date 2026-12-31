@@ -29,6 +29,14 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 
 The weekly signature of every supported series with an anchor is the job of launchd on the same Mac, a LaunchAgent of the owner's user (`docs/release-local.md`, "The weekly signature"): `resign` signs the index the host serves again with a new serial and a new term, and the index lives 30 days. A series with no anchor, as on a new Mac, is seeded from the files the package host serves (`stafeto-sign seed`), which works for the series 0.8 and later.
 
+## No path of the build machine
+
+No release file may name a directory of the machine that built it. The builds give the tree, the registry of crates and the toolchain fixed names (`tools/build_paths.py`), and `tools/check-build-paths.py` fails on a file that holds the home folder, the tree, CARGO_HOME, RUSTUP_HOME or the temporary folder of the machine it runs on, or a path of their shape from any machine. `release-build` runs it over `target/stafeto-release` (the machine that built knows its own paths), `aws-layered-check --stage-disks` over the disks of EC2 it adds there, and `release-pack` over `target/dist`. By hand: `python3 tools/check-build-paths.py target/dist`.
+
+The check unpacks tar archives and compressed files. In the source archives it searches our files for the paths of the machine and only reads the names inside the archives of sources (upstream code holds paths of its own authors' machines). It reads bytes as they lie, as ASCII and as UTF-16, so a path inside a compressed section of another format would pass.
+
+The same commit built in two folders gives the same bytes. Compared on 31 December 2026: `openssl.o`, `libcrypto.a`, `libssl.a`, `dropbear.o`, the programs `openssl` and `dropbear`, `netd`, `libc.so`, `stafeto.elf`, `stafeto.img`, and the 24 `.stpkg` files of `release-build`. The packages are equal up to their last page, which holds the signature of a key each build makes for itself. The archives of `release-pack` and the disks of EC2 were not compared.
+
 ## Before the tag
 
 Do these in this order, and set no tag before every line holds. The version bump is a commit of its own, so the checks of the commit to be tagged come after it.

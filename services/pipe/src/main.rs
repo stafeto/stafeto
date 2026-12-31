@@ -21,6 +21,7 @@ use pipe::carry::{self, Carries, Carry};
 use pipe::ipc::{Block, Flow, IPC_TAG, Out};
 use pipe::sockets::Cred;
 use pipe::{Held, Pipes, Roots, Wakes};
+use posix_credentials::Credentials;
 use posix_credentials::known::Known;
 use proto_init::ServiceArgs;
 use proto_pipe::ipc::{Call, NEED_ID, Who, op as ipc_op};
@@ -28,7 +29,10 @@ use proto_pipe::sock::{
     Addr, PASS, PASSES_MAX, PASSES_PER_MESSAGE, Received, Recv, SEND_MAX, Send,
 };
 use proto_pipe::{Cancel, HELD_MAX, MAX_READ, Method, OWN, Read, VERSION, Write};
-use proto_wire::clones::{Clones, ROOT_PLACES, assert_room};
+use proto_wire::clones::{
+    CLONE_ASKS, Clones, REPLACEMENT, ROOT_PLACES, Shares, assert_room, assert_shares, clone_user,
+    tree_most,
+};
 use proto_wire::{Status, long, watch};
 use rt::abi::{Error, ObjectKind, Rights, Source};
 use rt::handle::{Channel, Handle, Memory, Outgoing, Process, Resource};
@@ -69,10 +73,12 @@ const SESSIONS: usize = 320 + ROOT_PLACES;
 /// sessions sent nothing yet (births).
 const CLONES: usize = 320 + ROOT_PLACES;
 const _: () = assert_room(SESSIONS, CLONES, ROOT_CLONES);
+const _: () = assert_shares(CLONES);
 const BIRTHS: usize = CLONES;
-/// The live clones of one root at most: one for each record of the process
-/// service, so that a tree of processes has a session each, and the
-/// others' roots keep CLONES - ROOT_CLONES of them.
+/// The live clones of one root at most in an image with no process service:
+/// one for each record of that service, and the others' roots keep CLONES -
+/// ROOT_CLONES of them. With a process service a clone counts for a user
+/// (`Shares`, #1835) and has no bound of a tree (`tree_most`).
 const ROOT_CLONES: usize = 255;
 /// The long operations that wait in the service at most.
 const OPERATIONS: usize = 128;
@@ -115,6 +121,8 @@ struct Tables {
     watches: pipe::watches::Pool<OPERATIONS>,
     roots: Roots<OPERATIONS>,
     clones: Clones<CLONES>,
+    /// The user each place of `clones` counts for.
+    shares: Shares<CLONES>,
     named: Admissions<Handle<Channel>>,
     io: [IoCapture; OPERATIONS],
     /// The handles of the passes (sockets of the network service in messages),
@@ -154,6 +162,7 @@ impl Tables {
             pipe::watches::Pool::initialize_at(addr_of_mut!((*tables).watches));
             addr_of_mut!((*tables).roots).write(Roots::new());
             // A new table of clones is all zeros.
+            addr_of_mut!((*tables).shares).write(Shares::new());
             Admissions::initialize_at(addr_of_mut!((*tables).named));
             rt::bss::fill(addr_of_mut!((*tables).io), IoCapture::EMPTY);
         }
@@ -212,6 +221,7 @@ fn main(_: u64) -> u64 {
         level,
         births: &mut tables.births,
         clones: &mut tables.clones,
+        shares: &mut tables.shares,
         named: &mut tables.named,
         io: &mut tables.io,
         passes: &mut tables.passes,
@@ -291,6 +301,7 @@ struct PipeService {
     /// end of its last copy lets go of them.
     births: &'static mut [Option<Birth>; BIRTHS],
     clones: &'static mut Clones<CLONES>,
+    shares: &'static mut Shares<CLONES>,
     named: &'static mut Admissions<Handle<Channel>>,
     io: &'static mut [IoCapture; OPERATIONS],
     passes: &'static mut [Option<Handle<Channel>>; PASSES_MAX],
@@ -473,6 +484,22 @@ impl PipeService {
         s: &mut Session<Client, 0>,
         offered: Option<Handle<Channel>>,
     ) -> Result<Who, u32> {
+        let credentials = self.credentials_of(s, offered)?;
+        Ok(Who {
+            uid: credentials.euid,
+            gid: credentials.egid,
+            pid: s.data.known.pid().unwrap_or(0),
+            ceiling: s.data.known.ceiling().unwrap_or(0),
+            hold: false,
+        })
+    }
+
+    /// The credentials of the client of `s`, as `who` learns them.
+    fn credentials_of(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        offered: Option<Handle<Channel>>,
+    ) -> Result<Credentials, u32> {
         if let Some(channel) = offered {
             s.data.identity = Some(channel);
             s.data.known = Known::new();
@@ -512,14 +539,34 @@ impl PipeService {
                 let _ = unsafe { sys::mem_unmap(&self.process, GENERATIONS_ADDRESS, 4096) };
             }
         }
-        let credentials = credentials.ok_or(NOT_ALLOWED)?;
-        Ok(Who {
-            uid: credentials.euid,
-            gid: credentials.egid,
-            pid: s.data.known.pid().unwrap_or(0),
-            ceiling: s.data.known.ceiling().unwrap_or(0),
-            hold: false,
-        })
+        credentials.ok_or(NOT_ALLOWED)
+    }
+
+    /// The user a Clone of the client of `s` counts for: its real user ID, as the process
+    /// service vouched for it (#1835). None in an image without the process service, where
+    /// the bound of a tree is the only one. NEED_ID for a client that `asks` to be asked while
+    /// no identity of its is vouched for, a Vouch that just failed among the causes; a client
+    /// that does not ask, a program of the 0.11 series, is then `UNNAMED` (`clone_user`).
+    fn creator(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        offered: Option<Handle<Channel>>,
+        asks: bool,
+    ) -> Result<Option<u32>, u32> {
+        // Deliberate break: the clones count by their tree alone.
+        if cfg!(feature = "break-pipe-clone-share") || !PROCESS_SERVICE_UP.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let vouched = self.credentials_of(s, offered).ok().map(|c| c.uid);
+        clone_user(vouched, asks).map(Some).ok_or(NEED_ID)
+    }
+
+    /// The clone `label` ended: its place counts for no user.
+    fn end_clone(&mut self, label: u64) {
+        if let Some(place) = self.clones.place_of(label) {
+            self.shares.release(place);
+        }
+        self.clones.gone(label);
     }
 
     /// Whether the client of `s` holds, for writing, the shared object the
@@ -2003,15 +2050,23 @@ impl PipeService {
         }
     }
 
-    /// CLONE with a list of the session's descriptions (count u32, then
-    /// each u32): a session of the service's own label that holds them;
-    /// BAD_FD for one it does not hold, LIMIT_REACHED with BIRTHS clones
-    /// that sent nothing yet or the clones of its root at their most.
-    fn clone_session(&mut self, held: &Held, root: u64, r: &mut Request<'_>) -> Answer {
+    /// CLONE with a list of the session's descriptions (count u32, with the bit CLONE_ASKS,
+    /// then each u32) and, when the service asked for it, a copy of the identity session of the
+    /// process: a session of the service's own label that holds them; BAD_FD for one it does
+    /// not hold, NEED_ID for a client to name itself, LIMIT_REACHED with BIRTHS clones that
+    /// sent nothing yet, the clones of its root at their most or its user at its share.
+    fn clone_session(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        held: &Held,
+        root: u64,
+        r: &mut Request<'_>,
+    ) -> Answer {
         let mut body = r.body();
         let mut list = [Endpoint::default(); HELD_MAX];
-        let count = body.u32().unwrap_or(u32::MAX) as usize;
-        if count > list.len() || !r.handles.is_empty() {
+        let word = body.u32().unwrap_or(u32::MAX);
+        let count = (word & !CLONE_ASKS) as usize;
+        if count > list.len() || r.handles.len() > 1 {
             return Answer::Status(Status::BadSize);
         }
         for d in &mut list[..count] {
@@ -2023,27 +2078,47 @@ impl PipeService {
         if body.finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        self.new_clone(held, root, &list[..count], false, r)
+        let offered = match r.handles.len() {
+            0 => None,
+            _ => match r.handles.take::<Channel>(0) {
+                Ok(channel) => Some(channel),
+                Err(e) => return Answer::Status(Status::Kernel(e)),
+            },
+        };
+        let creator = match self.creator(s, offered, word & CLONE_ASKS != 0) {
+            Ok(creator) => creator,
+            Err(code) => return status(code),
+        };
+        self.new_clone(held, root, &list[..count], false, creator, r)
     }
 
     /// A new session of the service's own label that holds the descriptions
-    /// of `held` that `list` names, in the chain of `root`.
+    /// of `held` that `list` names, in the chain of `root`, counted for the
+    /// user `creator`.
     fn new_clone(
         &mut self,
         held: &Held,
         root: u64,
         list: &[Endpoint],
         verified: bool,
+        creator: Option<u32>,
         r: &mut Request<'_>,
     ) -> Answer {
+        let most = tree_most(creator, ROOT_CLONES);
         // A verification through the root may take the places kept for it.
-        let room = if verified {
-            self.clones.room_verified(root, ROOT_CLONES)
+        let (room, shared) = if verified {
+            (
+                self.clones.room_verified(root, most),
+                creator.is_none_or(|user| self.shares.below_share(user)),
+            )
         } else {
-            self.clones
-                .room_within_keeping(root, ROOT_CLONES, ROOT_PLACES)
+            let free = self.clones.free_places();
+            (
+                self.clones.room_within_keeping(root, most, ROOT_PLACES),
+                creator.is_none_or(|user| self.shares.room(user, free)),
+            )
         };
-        if room.is_err() || !self.pipes.ipc_inherit_room(r.label()) {
+        if room.is_err() || !shared || !self.pipes.ipc_inherit_room(r.label()) {
             return Answer::Status(Status::Kernel(Error::LimitReached));
         }
         let mut child = match self.pipes.clone_endpoints(held, list) {
@@ -2053,10 +2128,10 @@ impl PipeService {
         // The room was just checked, so the label comes; its place is the
         // birth's.
         let given = if verified {
-            self.clones.give_verified(OWN, root, ROOT_CLONES)
+            self.clones.give_verified(OWN, root, most)
         } else {
             self.clones
-                .give_within_keeping(OWN, root, ROOT_CLONES, ROOT_PLACES)
+                .give_within_keeping(OWN, root, most, ROOT_PLACES)
         };
         let Ok(label) = given else {
             if self.pipes.gone(&mut child) {
@@ -2075,12 +2150,13 @@ impl PipeService {
                 // The child holds the segments and semaphores its parent does.
                 self.pipes.ipc_inherit(r.label(), label);
                 if let Some(place) = self.clones.place_of(label) {
+                    self.shares.charge(place, creator);
                     self.births[place] = Some((label, child, root));
                 }
                 Answer::Reply([session.erase()].into())
             }
             other => {
-                self.clones.gone(label);
+                self.end_clone(label);
                 if self.pipes.gone(&mut child) {
                     self.kick();
                 }
@@ -2121,7 +2197,11 @@ impl PipeService {
             return Answer::Reply([offered.erase()].into());
         }
         drop(offered);
-        self.new_clone(&Held::default(), proto_pipe::ROOT, &[], true, r)
+        // The replacement of a forged session counts in the share of the replacements.
+        let creator = (!cfg!(feature = "break-pipe-clone-share")
+            && PROCESS_SERVICE_UP.load(Ordering::Acquire))
+        .then_some(REPLACEMENT);
+        self.new_clone(&Held::default(), proto_pipe::ROOT, &[], true, creator, r)
     }
 }
 
@@ -2325,7 +2405,7 @@ impl Service<0> for PipeService {
             }
             Some(Method::Clone) => {
                 let (held, root) = (s.data.held, s.data.root);
-                self.clone_session(&held, root, r)
+                self.clone_session(s, &held, root, r)
             }
             Some(Method::GetFlags) => match end_body(r, false) {
                 Ok((end, _)) => match self.pipes.flags_endpoint(&s.data.held, end) {
@@ -2441,7 +2521,7 @@ impl Service<0> for PipeService {
             .clones
             .place_of(label)
             .and_then(|place| self.births[place].take_if(|b| b.0 == label));
-        self.clones.gone(label);
+        self.end_clone(label);
         if self.pipes.ipc_gone(label) {
             self.kick();
         }

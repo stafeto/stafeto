@@ -192,7 +192,7 @@ class DescriptionTests(unittest.TestCase):
     def test_the_package_description_is_the_planned_one(self):
         package = builder.PACKAGE
         self.assertEqual(package["version"], "9.6.0")
-        self.assertEqual(package["license"], "MIT AND OFL-1.1")
+        self.assertEqual(package["license"], "MIT AND OFL-1.1 AND FTL")
         self.assertEqual(package["license_file"], "LICENCE.txt")
         self.assertEqual(package["build_depends"], ["freetype"])
         self.assertEqual(len(package["sha256"]), 64)

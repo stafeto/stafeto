@@ -132,7 +132,9 @@ class Netfetch(unittest.TestCase):
     def test_a_wrong_file_never_gets_the_name(self):
         server = self.server("wrong")
         error = self.refused(server.url)
-        self.assertIn("unexpected SHA-256", str(error))
+        wrong = b"another file\n"
+        self.assertIn(f"unexpected SHA-256: got {sha256(wrong).hexdigest()}, {len(wrong)} bytes, "
+                      f"content type 'none', starting {wrong!r}", str(error))
         self.assertIn(SUM, str(error))
         self.assertEqual(len(server.requests), 3)
 
