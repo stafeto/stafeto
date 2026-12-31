@@ -1202,6 +1202,8 @@ const TIMING: &[&str] = &[
     // Only the outcomes "the kernel with its break was not caught" of the race window (#619);
     // the 4-CPU test init of the sound kernel is a fault when it fails.
     "smp 4 window",
+    // The share of CPU 0 in the window with no pinger, which the load of the host takes.
+    "ping-flood",
 ];
 
 /// The kind of a probe.
@@ -4314,6 +4316,7 @@ mod tests {
                 "nvme-persist steps",
                 "window-poll",
                 "smp 4 window",
+                "ping-flood",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

@@ -374,7 +374,7 @@ lane 0: late-connect
 lane 0: late-connect breaks
 lane 0: watch-slow
 lane 0: watch-slow breaks
-lane 0: ping-flood
+lane 2: ping-flood
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot

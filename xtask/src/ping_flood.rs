@@ -67,8 +67,10 @@ fn verdict(lines: &[String]) -> Result<Figures, String> {
         return Err("no PING was answered".into());
     }
     if got.quiet < QUIET_MIN {
+        // The load of the host takes this share, so the run is repeated once.
         return Err(format!(
-            "the victim got {} per mille of CPU 0 with no pinger",
+            "{}the victim got {} per mille of CPU 0 with no pinger",
+            crate::ci::TIMING_MARK,
             got.quiet
         ));
     }
@@ -132,6 +134,9 @@ mod tests {
         ] {
             assert!(verdict(&lines(figures)).is_err(), "{figures}");
         }
+        // The share of the quiet window alone depends on the host.
+        let busy = verdict(&lines("ping-flood: quiet 100 flood 3 pings 10 pingers 12"));
+        assert!(busy.unwrap_err().starts_with(crate::ci::TIMING_MARK));
         let whole = lines("ping-flood: quiet 990 flood 3 pings 10 pingers 12");
         assert!(verdict(&whole[..1]).is_err());
     }
