@@ -147,17 +147,44 @@ const BASE_TABLE: &[Record] = &[
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The flood of the probe `user-flood` (tests/user-flood, stafeto#1825): a POSIX program of an
-/// ordinary user that sends requests from its threads on the other CPUs.
+/// ordinary user that loads the services from its threads on the other CPUs.
 #[cfg(feature = "pi5-user-flood")]
 const USER_FLOOD: Record = Record {
     name: "user-flood",
     program: "user-flood",
     args: b"user-flood\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy", "pipe", "tty"],
+    cpus: super::ALL_CPUS,
+    restart: Restart::Never,
+    // An ordinary user: the image has one root process, the timer of the probe.
+    root: false,
+    // Twelve threads hold an object of 4 MiB each.
+    quota: 16384 * crate::PAGE,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The same program for the failing spawns: a child gets the quota of its parent's record.
+#[cfg(feature = "pi5-user-flood")]
+const USER_FAIL: Record = Record {
+    name: "user-fail",
+    program: "user-flood",
+    args: b"user-flood\0fail\0",
     connects: &["ramfs", "uart", "clock", "posix", "entropy"],
     cpus: super::ALL_CPUS,
     restart: Restart::Never,
-    // An ordinary user: the image has one root process, the shell's launcher.
     root: false,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The same program as root, with a SCHED_FIFO timer of 10 ms on CPU 1.
+#[cfg(feature = "pi5-user-flood")]
+const USER_TIMER: Record = Record {
+    name: "user-timer",
+    program: "user-flood",
+    args: b"user-flood\0timer\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy"],
+    cpus: super::ALL_CPUS,
+    restart: Restart::Never,
     ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
 };
 
@@ -184,14 +211,30 @@ const VICTIM: Record = Record {
 #[cfg(feature = "pi5-user-flood")]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
-    let mut out = [BASE_TABLE[0]; N + 2];
-    let mut at = 0;
-    while at < N {
-        out[at] = BASE_TABLE[at];
-        at += 1;
+    // The shell's launcher leaves its place to the timer: a table has one root process.
+    // With `pi5-user-timer` there is no victim: the thread at 40 keeps the timer's signal
+    // waiting for it, so the lateness is read in a boot of its own.
+    const M: usize = if cfg!(feature = "pi5-user-timer") {
+        N + 2
+    } else {
+        N + 3
+    };
+    let mut out = [BASE_TABLE[0]; M];
+    let (mut from, mut at) = (0, 0);
+    while from < N {
+        if !matches!(BASE_TABLE[from].name.as_bytes(), b"busybox-probe") {
+            out[at] = BASE_TABLE[from];
+            at += 1;
+        }
+        from += 1;
     }
-    out[N] = USER_FLOOD;
-    out[N + 1] = VICTIM;
+    assert!(at == N - 1);
+    out[at] = USER_TIMER;
+    out[at + 1] = USER_FLOOD;
+    out[at + 2] = USER_FAIL;
+    if !cfg!(feature = "pi5-user-timer") {
+        out[at + 3] = VICTIM;
+    }
     out
 };
 

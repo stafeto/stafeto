@@ -2882,6 +2882,7 @@ dependencies = [
  "posix-crt",
  "proto-clock",
  "proto-entropy",
+ "proto-process",
  "rt",
 ]
 

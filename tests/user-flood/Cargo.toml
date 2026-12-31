@@ -18,4 +18,5 @@ posix-abi = { path = "../../lib/posix-abi" }
 posix-crt = { path = "../../lib/posix-crt" }
 proto-clock = { path = "../../proto/clock" }
 proto-entropy = { path = "../../proto/entropy" }
+proto-process = { path = "../../proto/process" }
 rt = { path = "../../lib/rt" }

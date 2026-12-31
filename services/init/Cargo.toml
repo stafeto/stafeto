@@ -131,6 +131,7 @@ break-init-held-lost = []
 break-init-allowance-four = []
 # The probe of the flood of a user (xtask user-flood), with `table-pi5` and `pi5-qemu`: the shell
 # image of the Raspberry Pi 5 on QEMU with the flood program and its victim.
+pi5-user-timer = ["pi5-user-flood"]
 pi5-user-flood = []
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []

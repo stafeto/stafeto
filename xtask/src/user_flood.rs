@@ -23,16 +23,15 @@ use crate::{
 /// The boot image of the probe; its files are those of the board's shell image (rootfs.rs).
 const IMAGE: &str = "boot-user-flood.img";
 const BREAK_IMAGE: &str = "boot-user-flood-allowance.img";
+const TIMER_IMAGE: &str = "boot-user-flood-timer.img";
 /// The boot images of the probe, which get the files of the board's shell image.
-pub const IMAGES: [&str; 2] = [IMAGE, BREAK_IMAGE];
+pub const IMAGES: [&str; 3] = [IMAGE, BREAK_IMAGE, TIMER_IMAGE];
 const TIMEOUT: Duration = Duration::from_secs(400);
 const OVER: &str = "user-flood: victim done";
 const CPUS: usize = 4;
 /// The share of the victim in the quiet phase at least, per mille.
 const QUIET_MIN: u64 = 300;
-/// The slots of a phase of 2 s that lie whole in it, at least.
-const SLOTS_MIN: usize = 18;
-const PHASES: [&str; 9] = [
+const PHASES: [&str; 25] = [
     "quiet",
     "spin-1",
     "posix-1",
@@ -42,6 +41,22 @@ const PHASES: [&str; 9] = [
     "posix-4",
     "clock-4",
     "entropy-4",
+    "ramfs-4",
+    "pipe-4",
+    "tty-4",
+    "make-4",
+    "close-clock-1",
+    "close-clock-4",
+    "close-posix-4",
+    "close-entropy-4",
+    "close-ramfs-4",
+    "close-pipe-4",
+    "close-tty-4",
+    "load-fail-4",
+    "notify-4",
+    "all-4",
+    "interrupt-4",
+    "posix-20s",
 ];
 
 fn programs() -> &'static [ImageProgram] {
@@ -67,6 +82,11 @@ struct Phase {
     /// The share of CPU 0 the victim got, per mille of the time it asked for.
     share: u64,
     answered: u64,
+    failed: u64,
+    /// The honest client's requests, their median and longest round trip in us.
+    honest: [u64; 3],
+    /// The latest expiry of the root timer said in the phase, in us.
+    late: u64,
     /// The longest time between two feeds that overlaps the phase, in ms.
     feed_gap: u64,
 }
@@ -99,10 +119,33 @@ fn figures(lines: &[String]) -> Result<Vec<Phase>, String> {
             .find_map(|l| l.split_once(&start).map(|(_, r)| r))
             .ok_or_else(|| format!("no line of the phase {name}"))?;
         let words: Vec<&str> = rest.split_whitespace().collect();
-        let [from, "to", to, "answered", answered, ..] = words[..] else {
+        let [
+            from,
+            "to",
+            to,
+            "answered",
+            answered,
+            "failed",
+            failed,
+            "honest",
+            trips,
+            "median",
+            median,
+            "max",
+            max,
+        ] = words[..]
+        else {
             return Err(format!("a line of a phase of another form: {rest:?}"));
         };
-        let (Some(from), Some(to), Some(answered)) = (number(from), number(to), number(answered))
+        let [
+            Some(from),
+            Some(to),
+            Some(answered),
+            Some(failed),
+            Some(trips),
+            Some(median),
+            Some(max),
+        ] = [from, to, answered, failed, trips, median, max].map(number)
         else {
             return Err(format!("a line of a phase with no numbers: {rest:?}"));
         };
@@ -111,7 +154,8 @@ fn figures(lines: &[String]) -> Result<Vec<Phase>, String> {
             .filter(|(at, _)| *at >= from && at + 100 <= to)
             .map(|&(_, share)| share)
             .collect();
-        if inside.len() < SLOTS_MIN {
+        // All but two of the slots of the phase lie whole in it.
+        if (inside.len() as u64) < (to - from) / 100 - 2 {
             return Err(format!("{name}: {} slots of the victim", inside.len()));
         }
         let feed_gap = feeds
@@ -124,6 +168,9 @@ fn figures(lines: &[String]) -> Result<Vec<Phase>, String> {
             name: name.to_owned(),
             share: inside.iter().sum::<u64>() / inside.len() as u64,
             answered,
+            failed,
+            honest: [trips, median, max],
+            late: latest(lines, from, to),
             feed_gap,
         });
     }
@@ -161,11 +208,11 @@ pub fn run(_: &[String]) -> Result<(), String> {
             cmd.args(qemu::HEADLESS);
             qemu::run_until(cmd, TIMEOUT, Some(OVER))
         })?;
-        for l in outcome
-            .lines
-            .iter()
-            .filter(|l| l.contains("user-flood:") && !l.contains("user-flood: slots"))
-        {
+        for l in outcome.lines.iter().filter(|l| {
+            (l.contains("user-flood:") || l.starts_with("init: "))
+                && !l.contains("user-flood: slots")
+                && !l.contains("user-flood: timer at")
+        }) {
             println!("  {l}");
         }
         crate::ping_flood::within_allowance(&outcome.lines)
@@ -174,13 +221,89 @@ pub fn run(_: &[String]) -> Result<(), String> {
             figures(&outcome.lines).map_err(|e| format!("user-flood on {}: {e}", m.name))?;
         for p in phases {
             println!(
-                "user-flood on {}: {:<9} thread at 40 got {:>4} per mille of CPU 0, {:>7} \
-                 requests answered in 2 s, longest time between feeds {} ms",
-                m.name, p.name, p.share, p.answered, p.feed_gap
+                "user-flood on {}: {:<15} at 40 {:>4} of 1000, feeds {:>5} ms, done {:>7} \
+                 failed {:>6}, honest {:>4} median {:>6} us max {:>8} us, timer late {:>8} us",
+                m.name,
+                p.name,
+                p.share,
+                p.feed_gap,
+                p.answered,
+                p.failed,
+                p.honest[0],
+                p.honest[1],
+                p.honest[2],
+                p.late
             );
         }
     }
+    timer_boots()?;
     allowance_break()
+}
+
+/// The lateness of the root program's timer of 10 ms in each phase, from a boot with no thread
+/// at 40 on CPU 0: that thread keeps the signal of an expiry waiting while it spins.
+fn timer_boots() -> Result<(), String> {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let programs = LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0].3 = &["table-pi5", "pi5-qemu", "pi5-user-timer"];
+        programs
+    });
+    let image = build_boot_image(TIMER_IMAGE, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
+    let mut machines = vec![&qemu::VIRT_V3];
+    if hvf_host().is_ok() {
+        machines.push(&qemu::HVF_V3);
+    }
+    for m in machines {
+        let outcome = qemu::on_cpus(CPUS, || {
+            let mut cmd = qemu::command(m, &kernel.image, Some(&image));
+            cmd.args(qemu::HEADLESS);
+            qemu::run_until(cmd, TIMEOUT, Some("user-flood: over"))
+        })?;
+        for name in PHASES {
+            let start = format!("user-flood: phase {name} from ");
+            let Some(rest) = outcome
+                .lines
+                .iter()
+                .find_map(|l| l.split_once(&start).map(|(_, r)| r))
+            else {
+                return Err(format!("user-flood timer: no line of the phase {name}"));
+            };
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let (Some(from), Some(to)) = (
+                words.first().and_then(|w| number(w)),
+                words.get(2).and_then(|w| number(w)),
+            ) else {
+                return Err(format!(
+                    "user-flood timer: a line of another form: {rest:?}"
+                ));
+            };
+            println!(
+                "user-flood timer on {}: {name:<15} late {:>8} us: {rest}",
+                m.name,
+                latest(&outcome.lines, from, to)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The latest expiry the timer said in a phase from `from` to `to`, in us.
+fn latest(lines: &[String], from: u64, to: u64) -> u64 {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words[..] {
+                ["user-flood:", "timer", "at", at, "late", us] => number(at).zip(number(us)),
+                _ => None,
+            }
+        })
+        .filter(|&(at, _)| at > from && at <= to + 200)
+        .map(|(_, us)| us)
+        .max()
+        .unwrap_or(0)
 }
 
 /// The image of the probe with an allowance of 4 requests, which its POSIX programs pass.
@@ -201,7 +324,8 @@ fn allowance_break() -> Result<(), String> {
     let outcome = qemu::on_cpus(CPUS, || {
         let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
-        qemu::run_until(cmd, TIMEOUT, Some(OVER))
+        // The programs pass the allowance at their start.
+        qemu::run_until(cmd, TIMEOUT, Some("requests past its allowance wait"))
     })?;
     match crate::ping_flood::within_allowance(&outcome.lines) {
         Err(e) => {
@@ -223,14 +347,15 @@ mod tests {
         for (i, name) in PHASES.iter().enumerate() {
             let from = 1000 + 3000 * i as u64;
             lines.push(format!(
-                "user-flood: phase {name} from {from} to {} answered {answered}",
+                "user-flood: phase {name} from {from} to {} answered {answered} failed 0 honest 2 median 3 max 4",
                 from + 2000
             ));
             for slot in 0..20 {
                 lines.push(format!("user-flood: slots {} {quiet}", from + 100 * slot));
             }
         }
-        for feed in 0..120 {
+        lines.push("user-flood: timer at 4100 late 9".to_owned());
+        for feed in 0..320 {
             lines.push(format!("power: fed {feed} at {} ms", 250 * feed));
         }
         lines
@@ -239,13 +364,16 @@ mod tests {
     #[test]
     fn the_figures_are_read() {
         let phases = figures(&lines(990, 7)).unwrap();
-        assert_eq!(phases.len(), 9);
+        assert_eq!(phases.len(), 25);
         assert_eq!(
             phases[1],
             Phase {
                 name: "spin-1".to_owned(),
                 share: 990,
                 answered: 7,
+                failed: 0,
+                honest: [2, 3, 4],
+                late: 9,
                 feed_gap: 250
             }
         );

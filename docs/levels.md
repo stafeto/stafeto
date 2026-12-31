@@ -359,6 +359,8 @@ None of the three services has a budget or a limit to the requests of a session,
 
 With four threads a CPU the power service gave no feed for the whole of a phase. On the board a flood of 15 s lets the watchdog reset it.
 
+The probe has more phases since: the same request to ramfs, pipe and tty, which have budgets; a request with the last right to a new memory object of 4 MiB; such objects made and closed with no service; spawns of a file the loader refuses; notifications to the process service; all six services at once; requests a signal interrupts; and four senders to posix for 20 s. A second boot with no thread at 40 reads how late a SCHED_FIFO timer of 10 ms on CPU 1 comes. Three runs of 2026-12-31 showed, on TCG and HVF: a thread at 40 keeps 82 % or more under the plain requests to ramfs, pipe and tty, 77 % or more while objects are made and closed, and under 4 % while clock, posix, entropy or ramfs close the objects sent to them with four threads a CPU (the cleanup runs at the service's level and no budget pays for it); pipe and tty keep it at 57 to 70 %.
+
 ## Large frames in the step of the switch (step 4 of the parity plan)
 
 With `jumbo 1` in `netd.conf` the ENA device is given the MTU of the VPC (9 001) and the consumers' interfaces take frames up to 9 015 bytes. Without the row nothing here applies: every length, ring layout and bound is the old one. The QEMU Virtio path has no large frames, and the images that count steps (`steps`) never meet one.
