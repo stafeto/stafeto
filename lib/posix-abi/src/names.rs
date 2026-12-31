@@ -1429,14 +1429,25 @@ fn statvfs_once(path: &[u8]) -> Result<Statvfs, c_int> {
         crate::data::stat(&vol)?;
         return crate::data::statvfs();
     }
-    // A path of the layered root exists when the layer service says so; the file system is the
-    // file service's own (the lower set is its, and the layer of the user has no block counts of
-    // its own to give a program that asks `df`).
+    // A path of the layered root exists when the layer service says so; its changes go to the
+    // layer of the user on the data volume, so the room is the volume's.
     if let Some(abs) = crate::layer::route(AT_FDCWD, path)? {
         crate::layer::stat(&abs, true)?;
-        return statvfs_ram(b"/");
+        return statvfs_layered();
     }
     statvfs_ram(path)
+}
+
+/// The file system of the layered root: the figures of the data volume, which holds what is
+/// written. A set-ID program of the root runs, so it has no flag.
+fn statvfs_layered() -> Result<Statvfs, c_int> {
+    // The deliberate break: the figures of the file service, which holds the lower set alone.
+    if cfg!(feature = "break-layer-statvfs") {
+        return statvfs_ram(b"/");
+    }
+    let mut words = crate::data::statvfs()?;
+    words[9] = 0;
+    Ok(words)
 }
 
 /// The file system of a path of the file service.
@@ -1454,6 +1465,10 @@ pub fn fstatvfs(fd: c_int) -> Result<Statvfs, c_int> {
     let fd = u32::try_from(fd).map_err(|_| EBADF)?;
     let target = crate::shared::with_fd(fd, |files| files.target(fd).map_err(error))?;
     let base = match target {
+        // A file of the lower set that the layered root opened.
+        Target::Ram(ram) if posix_fs::layer::is_marked_ram(ram.fd(), ram.generation()) => {
+            return statvfs_layered();
+        }
         target if target.ram_target().is_some() => {
             let target = target.ram_target().ok_or(ENOTDIR)?;
             Base::Fd {
@@ -1462,7 +1477,7 @@ pub fn fstatvfs(fd: c_int) -> Result<Statvfs, c_int> {
             }
         }
         Target::Data(_) => return crate::data::statvfs(),
-        Target::Layer(_) => return Ok(NO_FILESYSTEM),
+        Target::Layer(_) => return statvfs_layered(),
         _ => return Ok(NO_FILESYSTEM),
     };
     let placed = Placed {

@@ -628,12 +628,34 @@ fn content(node: &Node, out: &mut [u8]) -> Result<usize, i32> {
         }
         Node::Budgets => budgets_text(&mut text)?,
         Node::Mounts => {
-            // The root of the image is the file service's; /proc is this.
-            let _ = write!(text, "ramfs / ramfs rw 0 0\nproc /proc proc ro 0 0\n");
+            mounts_text(&mut text);
         }
         Node::Process(_) | Node::TaskDir(_) | Node::Task(..) => return Err(EINVAL),
     }
     Ok(text.len)
+}
+
+/// `/proc/mounts`: the root is the file service's, or on the layered root the layers over the
+/// data volume, where the file service keeps /tmp; the data volume is at /data in a program that
+/// has a session with its service; /proc is this.
+fn mounts_text(text: &mut Text) {
+    let layered = matches!(
+        crate::layer::route(crate::names::AT_FDCWD, b"/"),
+        Ok(Some(_))
+    );
+    let root = if layered {
+        "overlay / overlay rw 0 0\n"
+    } else {
+        "ramfs / ramfs rw 0 0\n"
+    };
+    let _ = text.write_str(root);
+    if crate::data::present() {
+        let _ = text.write_str("datafs /data datafs rw,nosuid 0 0\n");
+    }
+    if layered {
+        let _ = text.write_str("ramfs /tmp ramfs rw 0 0\n");
+    }
+    let _ = text.write_str("proc /proc proc ro 0 0\n");
 }
 
 /// The descriptions of the open files and directories of `/proc` (the

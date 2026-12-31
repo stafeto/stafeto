@@ -348,6 +348,13 @@ pub(crate) fn ensure(firm: bool) -> Result<rt::abi::Handle, i32> {
     }
 }
 
+/// Whether the process has the data volume: a session with its service, taken now when there is
+/// none yet.
+#[cfg_attr(not(feature = "procfs"), allow(dead_code))]
+pub(crate) fn present() -> bool {
+    ensure(false).is_ok()
+}
+
 /// Whether `session` is a session of a service that ended, and the request (`class` says its
 /// class) changes: the one case where the question is worth a system call. The kernel marks a channel
 /// closed when its last handle with RECEIVE goes (the service's own end: its exit), the same state

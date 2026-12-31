@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <mntent.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -46,6 +47,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -218,6 +220,43 @@ static int lower_file(void) {
     LP_CHECK(st.st_ino == fst.st_ino && (st.st_ino >> 62) == 0);
     LP_CHECK(stat("/bin/layer-posix", &st) == 0 && S_ISREG(st.st_mode) &&
              (st.st_mode & 07777) == 0755 && st.st_dev == LAYERED_DEVICE);
+    return 0;
+}
+
+/* The room of a name of the layered root is the data volume's, where what is written goes, and
+ * `df` finds the file system of a name through /proc/mounts by its st_dev (stafeto#1678). */
+static int room_is(const struct statvfs *got, const struct statvfs *want) {
+    return got->f_blocks == want->f_blocks && got->f_bsize == want->f_bsize &&
+           got->f_frsize == want->f_frsize;
+}
+
+static int the_room_of_the_root_is_the_volumes(void) {
+    struct statvfs data, tmp, at;
+    LP_CHECK(statvfs("/data", &data) == 0 && data.f_blocks > 0 && data.f_bavail > 0);
+    LP_CHECK(statvfs("/tmp", &tmp) == 0 && !room_is(&tmp, &data));
+    static const char *const names[] = {"/", "/etc", "/etc/layer-own", "/lower/keep"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        LP_CHECK(statvfs(names[i], &at) == 0 && room_is(&at, &data));
+        int fd = open(names[i], O_RDONLY);
+        LP_CHECK(fd >= 0 && fstatvfs(fd, &at) == 0 && room_is(&at, &data) && close(fd) == 0);
+    }
+    /* Each file system that `df` lists, and the one it names for a path. */
+    static const struct {
+        const char *path, *mount;
+    } wanted[] = {{"/lower/keep", "/"}, {"/etc", "/"}, {"/data", "/data"}, {"/tmp", "/tmp"}};
+    for (unsigned i = 0; i < sizeof wanted / sizeof *wanted; i++) {
+        struct stat st, dir;
+        LP_CHECK(stat(wanted[i].path, &st) == 0);
+        FILE *table = setmntent("/proc/mounts", "r");
+        LP_CHECK(table != NULL);
+        int found = 0;
+        struct mntent *m;
+        while (!found && (m = getmntent(table)) != NULL)
+            found = stat(m->mnt_dir, &dir) == 0 && dir.st_dev == st.st_dev &&
+                    !strcmp(m->mnt_dir, wanted[i].mount);
+        endmntent(table);
+        LP_CHECK(found);
+    }
     return 0;
 }
 
@@ -1645,6 +1684,7 @@ static int first(void) {
     }
     run_check("a file of the layer of the user is read", upper_file);
     run_check("a lower file is read", lower_file);
+    run_check("the room of the root is the data volume's", the_room_of_the_root_is_the_volumes);
     run_check("pathnames of 4000 bytes on the layered root", long_paths_on_the_layered_root);
     run_check("a short relative path with a long current directory", long_cwd_with_a_short_relative_path);
     run_check("the 32nd supplementary group counts on the layered root", group_32_of_the_layered_root);

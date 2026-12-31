@@ -337,7 +337,7 @@ UTILITIES = tuple(name.upper() for name in (
     "mkfifo mv nice nohup od paste patch printf pwd readlink realpath renice rm rmdir sed "
     "sleep sort split strings stty tail tee test time timeout touch tr true tsort tty uname "
     "uncompress unexpand uniq uudecode uuencode xargs zcat busybox desktop ntpd feature_ntpd_conf httpd wget feature_wget_https feature_wget_timeout nslookup feature_nslookup_big dnsd ps feature_ps_wide feature_ps_long feature_ps_time feature_ps_additional_columns feature_ls_username feature_seamless_z feature_seamless_gz "
-    "feature_mtab_support feature_awk_libm feature_awk_gnu_extensions feature_date_compat "
+    "feature_awk_libm feature_awk_gnu_extensions feature_date_compat "
     "feature_date_isofmt feature_date_nano feature_dd_ibs_obs feature_dd_status feature_df_fancy "
     "feature_diff_dir feature_find_amin feature_find_atime "
     "feature_find_cmin feature_find_ctime feature_find_delete feature_find_depth "
