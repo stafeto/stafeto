@@ -1770,14 +1770,14 @@ const DEBT_WINDOW: usize = 0x6f_0000_0000;
 
 /// The page of `object` that holds the word of the cache debt, for `use_word`; false when it
 /// does not map.
-fn with_debt_word(object: &Handle<Memory>, use_word: impl FnOnce(*mut u32)) -> bool {
+fn with_debt_word(object: &Handle<Memory>, use_word: impl FnOnce(usize)) -> bool {
     let own = view::<Process>(OWN);
     let page = proto_init::cache_debt::AT as u64 & !(PAGE - 1);
     if sys::mem_map(&own, object, page, PAGE, DEBT_WINDOW, Access::ReadWrite).is_err() {
         return false;
     }
     let at = DEBT_WINDOW + (proto_init::cache_debt::AT as u64 - page) as usize;
-    use_word(at as *mut u32);
+    use_word(at);
     // SAFETY: only the worker maps and uses DEBT_WINDOW.
     let _ = unsafe { sys::mem_unmap(&own, DEBT_WINDOW, PAGE) };
     true
@@ -1791,7 +1791,7 @@ fn note_cache_debt(place: usize, record: &Record, gone: &Instance, skipped: bool
     let Some(object) = gone.dma() else { return };
     let mut word = 0;
     // SAFETY: the word is mapped, and the instance and its device no longer write it.
-    let read = with_debt_word(object, |at| word = unsafe { at.read_volatile() });
+    let read = with_debt_word(object, |at| word = unsafe { mmio::read32(at) });
     // A word that cannot be read may owe.
     if !read || proto_init::cache_debt::carried(word, skipped) {
         CACHE_DEBT.fetch_or(1 << place, Ordering::AcqRel);
@@ -1816,7 +1816,7 @@ fn seed_cache_debt(record: &Record, object: &Handle<Memory>) -> Result<(), Error
     }
     // SAFETY: the word is mapped, and no instance runs yet.
     let seeded = with_debt_word(object, |at| unsafe {
-        at.write_volatile(proto_init::cache_debt::OWED)
+        mmio::write32(at, proto_init::cache_debt::OWED)
     });
     if seeded { Ok(()) } else { Err(Error::NoMemory) }
 }

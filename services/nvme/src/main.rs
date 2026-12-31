@@ -473,7 +473,7 @@ fn main(_: u64) -> u64 {
     // What an earlier instance left, which init seeded in the queues' object.
     // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves alone
     // (`nvme::OWNER_AT`); init wrote it before this service ran.
-    let left = unsafe { core::ptr::read_volatile((NVME_AT + cache_debt::AT) as *const u32) };
+    let left = unsafe { rt::mmio::read32(NVME_AT + cache_debt::AT) };
     let debt = nvme_blk::Debt::new(found.vwc, left);
     if left & cache_debt::OWED != 0 && found.vwc {
         rt::println!("nvme: writes answered before may be gone: the next FLUSH answers IO");
@@ -844,12 +844,12 @@ impl Disk {
         feature = "probe-cache-crash"
     ))]
     fn mark(&mut self, place: usize, count: u32) {
-        let cell = self.nvme.cell_va(place as u8) as *const u8;
+        let cell = self.nvme.cell_va(place as u8) as usize;
         for sector in 0..count as usize {
+            let at = cell + sector * SECTOR;
             // SAFETY: the sector lies in the cell, which holds the `count` sectors just copied.
-            let head = unsafe {
-                core::ptr::read_volatile(cell.add(sector * SECTOR).cast::<[u8; MARKER.len()]>())
-            };
+            let head: [u8; MARKER.len()] =
+                core::array::from_fn(|i| unsafe { rt::mmio::read8(at + i) });
             if self.strike.armed && head == *MARKER {
                 self.strike.armed = false;
                 self.strike.marked = true;
@@ -903,7 +903,7 @@ impl Disk {
         // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves
         // alone; init reads it once this process is gone.
         unsafe {
-            core::ptr::write_volatile((NVME_AT + cache_debt::AT) as *mut u32, self.debt.word());
+            rt::mmio::write32(NVME_AT + cache_debt::AT, self.debt.word());
         }
     }
 
