@@ -370,12 +370,12 @@ fn cancelled_from_the_console(artifacts: &Artifacts) -> Result<(), String> {
 }
 
 /// `reboot` of the console alone, typed as `command`: the restart, and `note` among the lines
-/// before it where the note has a reader.
+/// before it where the note has a reader. Returns the lines of the run.
 fn reboots_from_the_console(
     artifacts: &Artifacts,
     command: &str,
     note: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let mut run = console_alone(artifacts)?;
     let checked = (|| {
         wait_for(&mut run, "rc: Start 9 in a row", 1, BOOT_WITHIN)?;
@@ -394,8 +394,8 @@ fn reboots_from_the_console(
             EXIT_WITHIN,
         )
     })();
-    run.stop();
-    checked
+    let output = run.stop();
+    checked.map(|()| output.lines)
 }
 
 /// The console alone restarts although the file is there, when the look at it never returns.
@@ -443,6 +443,35 @@ fn console() -> Result<(), String> {
     // The reader of the pipe is gone before `reboot` writes its note.
     reboots_from_the_console(&short, "{ sleep 2; reboot; } 2>&1 | true", None)?;
     println!("safe-mode: reboot with a note nobody reads restarts the machine");
+    // The signal of a lost session comes in the second after the note: the reader of the pipe
+    // sends it at the first line, to the process that the shell has put in a file.
+    reboots_from_the_console(
+        &short,
+        "ash -c 'echo $$ >/run/rpid; exec reboot' 2>&1 | \
+         { read line; kill -HUP $(cat /run/rpid) && echo sent-hup-$((6*7)); }",
+        Some("sent-hup-42"),
+    )?;
+    println!("safe-mode: reboot goes on over a lost session");
+    // A pipe that is full and not read: the note is dropped, and the stop comes. Writes of one
+    // byte leave no room at all.
+    reboots_from_the_console(
+        &short,
+        "{ dd if=/dev/zero bs=1 count=200000 >&2 & sleep 15; reboot; } 2>&1 | sleep 600",
+        None,
+    )?;
+    println!("safe-mode: reboot with a full pipe for its note restarts the machine");
+    // A note that is no regular file is not read: this one is a pipe that holds words, which
+    // a reader that reads nothing keeps there.
+    let lines = reboots_from_the_console(
+        &short,
+        "rm /run/reboot-note; mkfifo /run/reboot-note; sleep 200 </run/reboot-note & exec 3>/run/reboot-note; \
+         echo from-a-fifo-$((6*7)) >&3; reboot",
+        None,
+    )?;
+    if lines.iter().any(|l| l.contains("from-a-fifo-42")) {
+        return Err("reboot read its note from a pipe".to_owned());
+    }
+    println!("safe-mode: reboot reads a note from a regular file alone");
     println!("safe-mode: touch /run/stay-safe at the console keeps the mode");
     let hung = rig.build(&programs(SHORT, HUNG), "boot-safe-hung.img")?;
     restarts_when_the_look_fails(&hung)?;

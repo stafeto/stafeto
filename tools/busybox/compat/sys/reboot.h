@@ -24,8 +24,9 @@
 #define RB_POWER_OFF 0x4321fedc
 
 /* The note never stands in the way of the stop: it is read from a regular file
- * alone, standard error is written without blocking, and a reader that is gone
- * raises no SIGPIPE. */
+ * alone, standard error is written without blocking, a reader that is gone
+ * raises no SIGPIPE, a session that closes during the wait no SIGHUP, and a
+ * terminal with `tostop` no SIGTTOU for a command in the background. */
 static inline void stafeto_note(const char *path)
 {
 	char text[512];
@@ -39,6 +40,8 @@ static inline void stafeto_note(const char *path)
 		return;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, SIG_IGN);
+	signal(SIGTTOU, SIG_IGN);
 	flags = fcntl(STDERR_FILENO, F_GETFL);
 	if (flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0) {
 		while ((n = read(fd, text, sizeof text)) > 0)

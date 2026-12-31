@@ -65,8 +65,8 @@ if [ "$mode" != 0 ] || [ "$count" -ge 4 ]; then
     text="Start $count in a row: the starts before it were less than 10 minutes apart. $why"
     case $mode in
         0) text="$text A restart after more than 10 minutes of running gives a normal start." ;;
-        1) text="$text The machine restarts by itself after an hour; touch /run/stay-safe to cancel, and restart it from outside later." ;;
-        *) text="$text The machine restarts by itself after 11 minutes; touch /run/stay-safe to cancel, and then there is no network until you restart it from outside." ;;
+        1) text="$text The machine restarts by itself after an hour; touch /run/stay-safe to cancel, and restart it later with reboot or from outside." ;;
+        *) text="$text The machine restarts by itself after 11 minutes; touch /run/stay-safe to cancel, and then there is no network until you restart it with reboot or from outside." ;;
     esac
     echo "$text" >/run/boot-banner
     echo "rc: $text"
