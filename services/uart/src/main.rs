@@ -693,11 +693,13 @@ impl Uart {
         self.refresh_drain();
         let State { output, input, .. } = &mut *self.state;
         let end = self.irqs.end(mis, input.is_full(), output.is_idle());
-        self.regs.write(ICR, end.icr);
-        self.regs.write(IMSC, end.imsc);
-        self.regs.read(IMSC);
-        // The binding lives as long as the driver.
-        self.ack();
+        irq::finish(
+            end,
+            |reg, value| self.regs.write(reg, value),
+            |reg| self.regs.read(reg),
+            // The binding lives as long as the driver.
+            || self.ack(),
+        );
         self.defer_output(false);
     }
 

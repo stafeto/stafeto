@@ -146,7 +146,12 @@ impl<B: Bus> View<B> {
     pub fn read(&self, reg: usize) -> u32 {
         match reg {
             DR => return self.bus.read(RBR_THR) & 0xFF,
-            IMSC => return self.imsc.get(),
+            // The copy of the mask answers; the read of IER makes sure the write of the mask
+            // has reached the port.
+            IMSC => {
+                let _ = self.bus.read(IER);
+                return self.imsc.get();
+            }
             _ => {}
         }
         let lsr = self.lsr();
@@ -677,5 +682,36 @@ mod tests {
         assert_eq!(view.line_errors(), [0; 4]);
         let mut line = irq::PortLine::new();
         assert_eq!(line.interrupt(false, view.dead()), irq::Seen::GiveUp);
+    }
+
+    /// Keeps the order of the accesses to IER and of the acknowledge.
+    struct Order<'a>(&'a RefCell<Vec<&'static str>>);
+
+    impl Bus for Order<'_> {
+        fn read(&self, reg: usize) -> u32 {
+            if reg == IER {
+                self.0.borrow_mut().push("read IER");
+            }
+            0
+        }
+        fn write(&self, reg: usize, _: u32) {
+            if reg == IER {
+                self.0.borrow_mut().push("write IER");
+            }
+        }
+    }
+
+    #[test]
+    fn the_mask_is_in_the_port_before_the_line_is_acknowledged() {
+        let seen = RefCell::new(Vec::new());
+        let view = View::new(Order(&seen));
+        let end = Irq::new().end(0, true, true);
+        irq::finish(
+            end,
+            |reg, value| view.write(reg, value),
+            |reg| view.read(reg),
+            || seen.borrow_mut().push("ack"),
+        );
+        assert_eq!(*seen.borrow(), ["write IER", "read IER", "ack"]);
     }
 }

@@ -18,7 +18,7 @@
 
 use crate::input::Input;
 use crate::output::Output;
-use crate::regs::{CR_ON, ERRORS, INPUT, LCR_H_FEN, LCR_H_WLEN_8, TX};
+use crate::regs::{CR_ON, ERRORS, ICR, IMSC, INPUT, LCR_H_FEN, LCR_H_WLEN_8, TX};
 
 /// The most bytes a pass reads from the receive FIFO.
 pub const RX_PASS: usize = 32;
@@ -222,6 +222,21 @@ impl Default for Irq {
     fn default() -> Irq {
         Irq::new()
     }
+}
+
+/// Closes a pass: writes ICR, then IMSC, reads IMSC back, so that the mask is in the device
+/// [G34], and then acknowledges the line through `ack`. A line opened before its mask arrived
+/// brings an interrupt with nothing to do.
+pub fn finish(
+    end: End,
+    mut write: impl FnMut(usize, u32),
+    read: impl FnOnce(usize) -> u32,
+    ack: impl FnOnce(),
+) {
+    write(ICR, end.icr);
+    write(IMSC, end.imsc);
+    read(IMSC);
+    ack();
 }
 
 /// Reads the receive FIFO into `input`: up to `limit` bytes, while
