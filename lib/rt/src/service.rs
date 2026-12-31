@@ -226,6 +226,64 @@ pub struct Config<'a> {
     pub heartbeat: Option<Heartbeat<'a>>,
 }
 
+/// The requests a service takes, for the rates of an honest load (stafeto#1825): the count of
+/// them, the most in one window of 100 ms and in one of 1 s of the counter, said on the console
+/// at most once a second. A service names itself (`rate_name`); one with no name counts nothing.
+#[cfg(feature = "rate-stats")]
+mod rates {
+    use crate::{println, time};
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+    pub(super) static NAME: AtomicUsize = AtomicUsize::new(0);
+    static NAMES: [&str; 4] = ["", "posix", "clock", "entropy"];
+    /// The window now and its count, for 100 ms and for 1 s; the peaks; the total; the second
+    /// of the last line.
+    static SHORT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    static LONG: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    static TOTAL: AtomicU64 = AtomicU64::new(0);
+    static SAID: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn code(name: &str) -> usize {
+        NAMES.iter().position(|n| *n == name).unwrap_or(0)
+    }
+
+    /// Counts one request in the windows of `ns` of `of`: the window, its count, the peak.
+    fn count(of: &[AtomicU64; 3], now: u64, ns: u64) -> u64 {
+        if of[0].swap(now / ns, Relaxed) != now / ns {
+            of[1].store(0, Relaxed);
+        }
+        let count = of[1].load(Relaxed) + 1;
+        of[1].store(count, Relaxed);
+        let peak = of[2].load(Relaxed).max(count);
+        of[2].store(peak, Relaxed);
+        peak
+    }
+
+    pub(super) fn request() {
+        let name = NAME.load(Relaxed);
+        if name == 0 {
+            return;
+        }
+        let now = time::ticks_to_ns(time::now());
+        let short = count(&SHORT, now, 100_000_000);
+        let long = count(&LONG, now, 1_000_000_000);
+        let total = TOTAL.load(Relaxed) + 1;
+        TOTAL.store(total, Relaxed);
+        if SAID.swap(now / 1_000_000_000, Relaxed) != now / 1_000_000_000 {
+            println!(
+                "rate: {} total {total} peak100 {short} peak1000 {long}",
+                NAMES[name]
+            );
+        }
+    }
+}
+
+/// Names the service for the counts of its requests (feature `rate-stats`).
+#[cfg(feature = "rate-stats")]
+pub fn rate_name(name: &str) {
+    rates::NAME.store(rates::code(name), core::sync::atomic::Ordering::Relaxed);
+}
+
 static NAME_BEATING_THREAD: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
@@ -556,6 +614,8 @@ pub fn run_in<S: Service<K>, const K: usize>(
                     msgbuf::read(0, bytes);
                 }
                 let kind = steps::kind_of(bytes);
+                #[cfg(feature = "rate-stats")]
+                rates::request();
                 service.before_request();
                 #[cfg(not(feature = "step-stats"))]
                 let began = steps::begin();

@@ -264,6 +264,8 @@ fn main(_: u64) -> u64 {
     };
     // SAFETY: only the main thread reaches TABLE, here once.
     let table = unsafe { &mut *TABLE.0.get() };
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("entropy");
     let _ = rt::service::run_in(&channel, &mut service, config, table);
     STOPPED
 }

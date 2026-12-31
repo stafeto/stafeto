@@ -753,6 +753,8 @@ fn main(_: u64) -> u64 {
             "absent"
         }
     );
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("posix");
     let _ = rt::service::run::<Processes, SESSIONS, 0>(&channel, owner, config);
     5
 }

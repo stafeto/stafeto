@@ -123,6 +123,8 @@ fn main(_: u64) -> u64 {
         }
         None => rt::println!("clock: ready (unsynchronized start)"),
     }
+    #[cfg(feature = "rate-stats")]
+    rt::service::rate_name("clock");
     let _ = rt::service::run::<Clocks, SESSIONS, 0>(
         &channel,
         &mut Clocks {
