@@ -201,12 +201,16 @@ pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
     matches!(head, Some(Order::Rollback(_) | Order::Remove(_))) && jobs_and_copies_alone(held)
 }
 
-/// The `check_op` flag of `Held`: a check is in work, whoever asked for it. A queued order waits for
+/// The `check_op` flag of `Held`: a check the head of the queue waits for. A queued order waits for
 /// a check of a session (it has a client) and the service's own check gives way to it, and neither
 /// is a reason to keep new jobs out: `check_in_work` of the core is true from the run to the end of
-/// its job at the hasher.
-pub fn check_held(session_check: bool, check_in_work: bool) -> bool {
-    if cfg!(feature = "break-layerd-own-check-holds") {
+/// its job at the hasher. A FREEZE does not look at the service's own check (`freeze_start` reads no
+/// state of a check), so that check is no hold for it and runs on beside it.
+/// (`break-layerd-freeze-stops-check`: a FREEZE is treated as the other orders are.)
+pub fn check_held(head: Option<&Order>, session_check: bool, check_in_work: bool) -> bool {
+    let passes = matches!(head, Some(Order::Freeze { .. }))
+        && !cfg!(feature = "break-layerd-freeze-stops-check");
+    if passes || cfg!(feature = "break-layerd-own-check-holds") {
         return session_check;
     }
     session_check || check_in_work
@@ -817,20 +821,20 @@ mod tests {
         // session (`check_op` of the loop is false), and `check_held` counts it all the same.
         let rollback = Order::Rollback(proto_layer::Selector::Number(0));
         let held = Held {
-            check_op: check_held(false, true),
+            check_op: check_held(Some(&rollback), false, true),
             ..Held::default()
         };
         assert!(!holds_copies(Some(&rollback), &held));
         assert!(!quiescing(Some(&rollback), &held));
         // Behind a check of a session as well.
         let held = Held {
-            check_op: check_held(true, true),
+            check_op: check_held(Some(&rollback), true, true),
             ..Held::default()
         };
         assert!(!quiescing(Some(&rollback), &held));
         // With no check in work the jobs alone are in the way and are held out, as in #853.
         let jobs = Held {
-            check_op: check_held(false, false),
+            check_op: check_held(Some(&rollback), false, false),
             jobs: true,
             ..Held::default()
         };

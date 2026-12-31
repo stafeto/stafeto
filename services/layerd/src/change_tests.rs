@@ -5595,6 +5595,58 @@ mod hashing_tests {
         );
     }
 
+    /// FREEZEs that wait in the queue, one after the other: none stops the check of the service, so
+    /// the check ends its layer, through the yields to their seals and their count.
+    #[test]
+    fn queued_freezes_in_a_row_leave_the_check_to_end() {
+        let mut world = World::new();
+        let mut core = stack_core(&mut world);
+        settle_hash(&mut core);
+        events(&mut core);
+        let freeze = crate::queue::Order::freeze(b"queued");
+        let mut ended = false;
+        for _ in 0..8 {
+            core.check_begin(&proto_layer::Selector::All, None).unwrap();
+            let check = core.check_wanted().unwrap();
+            assert_eq!(check.layer, 0);
+            core.job_started(check.place);
+            // The step of the orders looks at the FREEZE that waits.
+            if core.check_yield_to_order(&freeze).is_some() {
+                cancelled(&mut core, &check);
+                continue;
+            }
+            assert!(!crate::queue::check_held(
+                Some(&freeze),
+                false,
+                core.check_in_work()
+            ));
+            // It starts, and its seal stands behind the check.
+            freeze_with(&mut core, b"queued").unwrap();
+            let seal = core.seal_wanted().unwrap();
+            if core.check_yield_to_seal().is_none() {
+                let e = run_job(&mut core, &check);
+                core.job_ended(&e);
+                ended = true;
+                break;
+            }
+            cancelled(&mut core, &check);
+            core.job_started(seal.place);
+            let e = run_job(&mut core, &seal);
+            core.job_ended(&e);
+            settle_until(&mut core, |c| c.hash.check.is_none() && !c.sealing());
+        }
+        assert!(ended, "the check of the layer 00 did not end");
+        assert!(
+            events(&mut core)
+                .iter()
+                .any(|e| matches!(e, Event::Clean(0, _)))
+        );
+        // The other orders stop the check as before.
+        core.check_begin(&proto_layer::Selector::All, None).unwrap();
+        let rollback = crate::queue::Order::Rollback(proto_layer::Selector::Number(0));
+        assert!(core.check_yield_to_order(&rollback).is_some());
+    }
+
     /// A CHECK of a session that holds its most keys is refused before anything changes.
     #[test]
     fn a_check_with_no_key_leaves_the_check_of_the_service() {
@@ -5680,7 +5732,12 @@ mod hashing_tests {
             core.rollback_start(&proto_layer::Selector::Number(0)).err(),
             Some(proto_layer::BUSY)
         );
-        assert!(crate::queue::check_held(true, core.check_in_work()));
+        let rollback = crate::queue::Order::Rollback(proto_layer::Selector::Number(0));
+        assert!(crate::queue::check_held(
+            Some(&rollback),
+            true,
+            core.check_in_work()
+        ));
     }
 
     /// A layer frozen and not sealed yet: its number.

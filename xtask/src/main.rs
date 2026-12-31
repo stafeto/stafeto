@@ -22239,6 +22239,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-queued-unlent",
     "layerd/break-layerd-build-data-unlent",
     "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-freeze-stops-check",
     "layerd/break-layerd-seal-behind-check",
     "layerd/break-layerd-held-unbounded",
     "layerd/break-layerd-check-yields-for-ever",

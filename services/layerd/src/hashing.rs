@@ -868,6 +868,20 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         layer
     }
 
+    /// The service's own check gives way to the queued order at the head, as `check_yield` answers.
+    /// A FREEZE needs no check stopped and stops none: a program that writes queues FREEZE after
+    /// FREEZE, and a check that began its layer again for each would never end it. The seal of the
+    /// layer the FREEZE makes has its own counted way ahead (`check_yield_to_seal`).
+    /// (`break-layerd-freeze-stops-check`: a queued FREEZE stops it as the other orders do.)
+    pub fn check_yield_to_order(&mut self, order: &crate::queue::Order) -> Option<u8> {
+        if matches!(order, crate::queue::Order::Freeze { .. })
+            && !cfg!(feature = "break-layerd-freeze-stops-check")
+        {
+            return None;
+        }
+        self.check_yield()
+    }
+
     /// The service's own check gives way to a seal that waits behind it: the seals go ahead of the
     /// checks in the order of the hasher (`turns::pick`), and a check job the hasher has taken keeps
     /// its turn to the end of its layer. A client waits for the seal after a FREEZE (SEALED). The

@@ -333,6 +333,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion failed: !core.hash.jobs.get(check.place).unwrap().cancelled",
     ),
     (
+        "layerd/break-layerd-freeze-stops-check",
+        "change_tests::hashing_tests::queued_freezes_in_a_row_leave_the_check_to_end",
+        "the check of the layer 00 did not end",
+    ),
+    (
         "layerd/break-layerd-check-yields-for-ever",
         "change_tests::hashing_tests::the_check_ends_its_layer_after_it_gave_way_three_times",
         "assertion `left == right` failed\n  left: 6\n right: 3",

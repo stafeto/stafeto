@@ -2687,7 +2687,7 @@ impl Layerd {
         {
             return;
         }
-        let Some(layer) = self.core.check_yield() else {
+        let Some(layer) = self.core.check_yield_to_order(order) else {
             return;
         };
         let what = match order {
@@ -2737,7 +2737,11 @@ impl Layerd {
         layerd::queue::Held {
             layer_op: self.layer_op.is_some(),
             freeze_op: self.freeze_op.is_some(),
-            check_op: layerd::queue::check_held(self.check_op.is_some(), self.core.check_in_work()),
+            check_op: layerd::queue::check_held(
+                self.queue.front().as_ref().map(|w| &w.order),
+                self.check_op.is_some(),
+                self.core.check_in_work(),
+            ),
             composition: self.core.hash.committing || !worker::commit_free(),
             sealing: self.core.sealing(),
             reaping: self.core.reaping(),

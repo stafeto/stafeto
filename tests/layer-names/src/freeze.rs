@@ -404,9 +404,11 @@ pub fn queued(note: &[u8]) -> i32 {
 
 /// `hoard`: a session freezes twice and takes neither result. Its third FREEZE, a CHECK and a
 /// SEALED of a layer in its seal are BUSY, another session's FREEZE is taken, and once the results
-/// are taken the first session is served again (#857). The seals are held by the first job of the
-/// service's own check (`probe-slow-check`), so the SEALED meets a seal that has not ended. It ends
-/// when every layer is sealed, and prints `hoard ok`.
+/// are taken the first session is served again (#857). The first job of the service's own check
+/// holds the hasher (`probe-slow-check`), so the SEALED meets a seal that has not ended. On a host
+/// so slow that the hold is over by then, the SEALED is answered READY with the record of the sealed
+/// layer: the reply itself says that the hasher went past the held check and ran the seal, and it
+/// is taken, with a line. It ends when every layer is sealed, and prints `hoard ok`.
 pub fn hoard() -> i32 {
     let (Some(a), Some(b)) = (open_session(), open_session()) else {
         say(format_args!("hoard FAILED: no session"));
@@ -460,6 +462,13 @@ pub fn hoard() -> i32 {
             say(format_args!("hoard FAILED: no answer to the {what}"));
             return 1;
         };
+        if what == "sealed"
+            && answer.status() == 0
+            && matches!(long::Reply::read(answer.all()), Ok(long::Reply::Ready(_)))
+        {
+            say(format_args!("hoard: the layer was sealed before SEALED"));
+            continue;
+        }
         if answer.status() != l::BUSY {
             say(format_args!(
                 "hoard FAILED: the {what} was answered {}",
