@@ -146,7 +146,7 @@ Unused capacity can cross a period boundary. In `kcore/src/budget.rs`, `Server::
 
 Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q starting at zero in the level-i busy period. Start each solve at `B + (q+1) C_i` and iterate `w' = B + (q+1) C_i + sum_j ceil((w + J_j) / T_j) C_j` to equality for the other servers. Record `R(q) = w + E_i - q T_i`. Stop at the first `R(q) <= T_i`; the next job begins outside this busy period. Use `R_i = max_q R(q)` even with no deadline or `D_i > T_i`. Slack is `D_i - R_i` only where D is specified. Overflow or failure to converge gives an error.
 
-For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, message copying outside B, the interrupts of lines and timers, context switches and cache refill.
+For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. Each response also pays once, with B, C_spurious = 8 us for the one entry a timer that fired and was then disarmed can cost ([WCET](wcet.md)), an estimate equal to that of a command interrupt. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, message copying outside B, the interrupts of lines and timers, context switches and cache refill.
 
 The commands of the other CPU (`docs/smp.md`) count as follows. Each job of a server is woken from the other CPU once: C_wake = 16 us. A server whose process has a ceiling of 32 or above (`init`'s record) is served on arrival at any level, so the wakes of every such server of the CPU, those below the one analysed among them, add ceil((w + E + B) / T) * C_wake, E being its external release delay. For a level of 32 or above the ordinary commands add (floor(w / W) + 1) * C_section + (floor(w / W) + 2) * (N - 1) * C_sgi, with W = 10 ms, N = 2 CPUs, C_section = 80 us (the interrupt, the copies and one hold of `OBJ`) and C_sgi = 8 us. All three costs are estimates; a wake that arms the event of a budget is not measured. An image of one CPU gets no such command, and these terms only raise its bound.
 
@@ -160,44 +160,44 @@ These terms leave out, so that with them the figures are no upper bound on two C
 - the interrupts that the mark of a deferring CPU does not hold back: the request of an upcall (one at most for each thread while its request stands), the ring of a raised cleanup, the rings of a grace period (`qsbr`), and `START`, `LEVEL` and `EXIT` of the processes at the services' levels, which come with a change of mode;
 - for a level below 32, the ordinary commands: they have no bound there, so the row assumes quiet programs.
 
-The last column adds the message interrupts of each CPU at the kernel's limit of 16 in a window of W = 250 us (`docs/smp.md`): I_lpi(w) = (ceil(w / W) + 1) * (16 * C_lpi + C_gate) on every CPU and for every level. C_lpi is the cost of one LPI from the entry of the kernel to EL0 with no switch of threads, and C_gate the cost of closing and opening the gate; both are estimates (2 us and 1 us, `xtask/src/rta.rs`) until they are measured on a Neoverse N1. A role with no fixed point, or with a response past 10 s, shows `unbounded`. The column bounds the count of LPIs and their own cost alone: on two CPUs it leaves out the waits of LPIs for `OBJ` (one hold of the other CPU for each), the switches of the drivers they wake and the delay of an LPI the gate holds (up to 250 us, more beside a flooding neighbour). `netd-switch` has no bound with or without LPIs, since nothing caps its demand (below). The threshold for C_lpi asks that the switch still gets its budget with the LPIs at the limit: L(C) <= T, where L(C) is the time the switch (the top level of CPU 0, C = 400 us, T = 1 ms) needs to run its whole budget, blocking and LPIs included. Without that its burst has no bound at all. L(C) is 955,560 ns at the estimate of 2 us, 995,560 ns at 2.5 us and 999,960 ns at 2.555 us; at 2.556 us a sixth batch falls into the window and there is no bound (C_gate = 1 us in all four). So a measured 99.9th percentile times 1.5 has to stay at or under 2.5 us, about 1.7 us measured. A limit of 32 a window would break even at 1.277 us. L(C) here leaves the commands of the other CPU out. With them a burst has no count of wakes, so the analysis gives the switch with a mean demand no bound in either column.
+The last column adds the message interrupts of each CPU at the kernel's limit of 16 in a window of W = 250 us (`docs/smp.md`): I_lpi(w) = (ceil(w / W) + 1) * (16 * C_lpi + C_gate) on every CPU and for every level. C_lpi is the cost of one LPI from the entry of the kernel to EL0 with no switch of threads, and C_gate the cost of closing and opening the gate; both are estimates (2 us and 1 us, `xtask/src/rta.rs`) until they are measured on a Neoverse N1. A role with no fixed point, or with a response past 10 s, shows `unbounded`. The column bounds the count of LPIs and their own cost alone: on two CPUs it leaves out the waits of LPIs for `OBJ` (one hold of the other CPU for each), the switches of the drivers they wake and the delay of an LPI the gate holds (up to 250 us, more beside a flooding neighbour). `netd-switch` has no bound with or without LPIs, since nothing caps its demand (below). The threshold for C_lpi asks that the switch still gets its budget with the LPIs at the limit: L(C) <= T, where L(C) is the time the switch (the top level of CPU 0, C = 400 us, T = 1 ms) needs to run its whole budget, blocking, the spurious entry and LPIs included. Without that its burst has no bound at all. L(C) is 963,560 ns at the estimate of 2 us, 995,560 ns at 2.4 us and 999,960 ns at 2.455 us; at 2.456 us a sixth batch falls into the window and there is no bound (C_gate = 1 us in all four). So a measured 99.9th percentile times 1.5 has to stay at or under 2.4 us, about 1.6 us measured. A limit of 32 a window would break even at 1.227 us. L(C) here leaves the commands of the other CPU out. With them a burst has no count of wakes, so the analysis gives the switch with a mean demand no bound in either column.
 
 CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline.
 
 `cargo test -p xtask rta::tests` checks the generated block and the blocking allowance. Refresh the block from the end of the command output after reviewing changes.
 
 <!-- rta:start -->
-Maximum conditional response across image sets, B = 390560 ns.
+Maximum conditional response across image sets, B = 390560 ns, C_spurious = 8000 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
 |---|---:|---:|---:|---:|---|---:|---:|---|---:|
-| `cwrelay` | 0 | 16918560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 105036560 |
-| `datafs` | 0 | 11994560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 53873560 |
-| `datafs-worker` | 1 | 16190560 | - | - | no deadline | 0 | - | - | unbounded |
-| `datakey` | 0 | 17302560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 130958560 |
-| `layerd` | 0 | 16852560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 112919560 |
-| `layerd-changes` | 1 | 43644560 | - | - | no deadline | 0 | - | - | unbounded |
-| `layerd-data` | 1 | 43644560 | - | - | no deadline | 0 | - | - | unbounded |
-| `layerd-hasher` | 1 | 22904560 | - | - | no deadline | 0 | - | - | unbounded |
-| `layerd-worker` | 1 | 33266560 | - | - | no deadline | 0 | - | - | unbounded |
-| `netd-stack0` | 0 | 4201560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 9901560 |
-| `netd-stack0-frame` | 0 | 1705560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2035560 |
-| `netd-stack0-vpn` | 0 | 1906560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2489560 |
-| `netd-stack1` | 1 | 782560 | - | - | no deadline | 0 | - | - | 947560 |
-| `netd-stack1-frame` | 1 | 593560 | - | - | no deadline | 0 | - | - | 725560 |
+| `cwrelay` | 0 | 16926560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 105044560 |
+| `datafs` | 0 | 12202560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 53881560 |
+| `datafs-worker` | 1 | 16198560 | - | - | no deadline | 0 | - | - | unbounded |
+| `datakey` | 0 | 17310560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 130966560 |
+| `layerd` | 0 | 16860560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 112927560 |
+| `layerd-changes` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
+| `layerd-data` | 1 | 43652560 | - | - | no deadline | 0 | - | - | unbounded |
+| `layerd-hasher` | 1 | 22912560 | - | - | no deadline | 0 | - | - | unbounded |
+| `layerd-worker` | 1 | 33274560 | - | - | no deadline | 0 | - | - | unbounded |
+| `netd-stack0` | 0 | 4209560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 9909560 |
+| `netd-stack0-frame` | 0 | 1713560 | - | - | no deadline; if `netd-switch-frame` wakes once a period | 0 | - | - | 2043560 |
+| `netd-stack0-vpn` | 0 | 1914560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 2497560 |
+| `netd-stack1` | 1 | 790560 | - | - | no deadline | 0 | - | - | 955560 |
+| `netd-stack1-frame` | 1 | 601560 | - | - | no deadline | 0 | - | - | 733560 |
 | `netd-switch` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
 | `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
 | `netd-switch-vpn` | 0 | - | 1000000 | - | no bound | uncapped | - | nothing caps the demand of the wire | - |
-| `nvme` | 0 | 11262560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44052560 |
-| `pipe` | 0 | 9926560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34854560 |
-| `ramfs` | 0 | 7800560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23945560 |
-| `screen` | 1 | 1502560 | - | - | no deadline | 0 | - | - | 1799560 |
-| `traced` | 0 | 11914560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51921560 |
-| `tty` | 0 | 2151560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3045560 |
-| `uart` | 0 | 2076560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2937560 |
-| `usb-input` | 0 | 602560 | - | - | no deadline | 0 | - | - | 734560 |
-| `wgd-data` | 0 | 2174560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3122560 |
-| `wgd-shake` | 0 | 21098560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35080560 |
+| `nvme` | 0 | 11270560 | - | - | no deadline; if `netd-switch` wakes once a period | 0 | - | - | 44060560 |
+| `pipe` | 0 | 9934560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 34862560 |
+| `ramfs` | 0 | 7808560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 23953560 |
+| `screen` | 1 | 1510560 | - | - | no deadline | 0 | - | - | 1807560 |
+| `traced` | 0 | 11922560 | - | - | no deadline; if `netd-switch` wakes once a period; if programs are quiet | 0 | - | - | 51929560 |
+| `tty` | 0 | 2159560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame` wake once a period | 0 | - | - | 3053560 |
+| `uart` | 0 | 2084560 | - | - | no deadline; if `netd-switch`, `netd-switch-frame`, `netd-switch-vpn` wake once a period | 0 | - | - | 2945560 |
+| `usb-input` | 0 | 610560 | - | - | no deadline | 0 | - | - | 742560 |
+| `wgd-data` | 0 | 2182560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 3130560 |
+| `wgd-shake` | 0 | 21106560 | - | - | no deadline; if `netd-switch-vpn` wakes once a period | 0 | - | - | 35088560 |
 
 `netd-switch` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level.
 <!-- rta:end -->

@@ -283,6 +283,15 @@ its locked portion. Review this witness rule when moving lock boundaries.
 
 ### Limits
 
+- A timer that fired and was then disarmed can still cost one interrupt entry:
+  the line reaches the CPU after the disarm, the kernel finds the timer off,
+  treats INTID 27 as spurious and gives it its EOI (`karch::timer::fired`; the
+  kernel test `timer_line_without_istatus_is_spurious`). The entry runs no path
+  of the timers. Under HVF with QEMU's GIC the stale signal stays in ISR_EL1
+  until the next exit to QEMU, such as a read of a register of the GIC, and there
+  the kernel can also start a long call over or queue a sender without a hand off
+  (#1601). No row of `wcet bound` holds the entry; `cargo xtask rta` charges it
+  once in each response (C_spurious, an estimate).
 - Calls and jumps through a register are followed only where an annotation
   names the targets or the pattern of a `match` is read from the image. Other
   ones (the calls of `dyn` traits) are listed and count nothing; their

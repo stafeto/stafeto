@@ -11,6 +11,15 @@ use std::fmt::Write;
 
 const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
+/// The one entry a timer that fired and was then disarmed can cost: the line
+/// reaches the CPU after the disarm, and the kernel gives it its EOI and nothing
+/// else (docs/wcet.md). The model charges no timer interrupt, so this entry has
+/// a term of its own, the figure of an interrupt with nothing to serve. An
+/// estimate.
+const C_SPURIOUS_NS: u64 = CMD_SGI_NS;
+/// What a response pays once in a busy period: the blocking, and the spurious
+/// entry that the kernel's section can leave behind it.
+const BLOCKING_NS: u64 = BLOCK_NS + C_SPURIOUS_NS;
 /// The longest portion of the firing of a level of timers, with interrupts masked: the limit of
 /// the row `fire` of the timer portions (`wake_rows`).
 const FIRE_NS: u64 = crate::wake_rows::TIMER_FIRE_MAX * TICK_NS;
@@ -22,7 +31,7 @@ const LPI_WINDOW_NS: u64 = kcore::gic::LPI_WINDOW_US * 1_000;
 /// The cost of one LPI, from the entry of the kernel to EL0 with no switch of
 /// threads. An estimate, to be measured on a Neoverse N1 (c6g.medium, image
 /// with stamps, the 99.9th percentile of 100 000 LPIs and half of it on top).
-/// Up to 2.5 us `netd-switch` still gets its budget within its period with the
+/// Up to 2.4 us `netd-switch` still gets its budget within its period with the
 /// LPIs at the limit (docs/levels.md).
 const C_LPI_NS: u64 = 2_000;
 /// The cost of closing and opening the gate once. An estimate, measured as
@@ -675,7 +684,7 @@ fn band(contracts: &BTreeMap<&'static str, Task>) -> Result<String, String> {
         .collect();
     tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
     let mut out = "\nImage of the wake-up latency (a thread in the band), left out of the maxima: CPU level role C T R (ns)\n".to_owned();
-    match solve(&mut tasks, BLOCK_NS) {
+    match solve(&mut tasks, BLOCKING_NS) {
         Ok(times) => {
             for (i, r) in tasks.iter().zip(times) {
                 let said = match (i.evidence.has_burst(), i.deadline) {
@@ -717,7 +726,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R adds the wakes and the commands of the other CPU (C_wake = {C_WAKE_NS} ns a wake, C_section = {C_SECTION_NS} ns a window, estimates) without their waits for OBJ, and leaves every other interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R adds the wakes and the commands of the other CPU (C_wake = {C_WAKE_NS} ns a wake, C_section = {C_SECTION_NS} ns a window, estimates) without their waits for OBJ, and adds once C_spurious = {C_SPURIOUS_NS} ns (an estimate) for the entry a disarmed timer can cost, and leaves every other interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
     );
     // The largest over the image sets; None once one set has no bound.
     let mut worst = BTreeMap::<_, Option<u64>>::new();
@@ -739,8 +748,8 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
             })
             .collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
-        let flooded = solve_lpi(tasks.clone(), BLOCK_NS, 10_000);
-        let times = solve(&mut tasks, BLOCK_NS)?;
+        let flooded = solve_lpi(tasks.clone(), BLOCKING_NS, 10_000);
+        let times = solve(&mut tasks, BLOCKING_NS)?;
         if let Some(stack) = tasks.iter().find(|t| t.name == levels::NETD_STACK0.name) {
             let utilization: f64 = tasks
                 .iter()
@@ -766,7 +775,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
                 .extend(others.map(|k| k.name));
         }
         for ((i, r), lpi) in tasks.iter().zip(times).zip(flooded) {
-            let r = reported(*i, &tasks, r, BLOCK_NS, false)?;
+            let r = reported(*i, &tasks, r, BLOCKING_NS, false)?;
             worst_lpi
                 .entry(i.name)
                 .and_modify(|w| *w = w.zip(lpi).map(|(a, b)| a.max(b)))
@@ -829,7 +838,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     out.push_str("\n<!-- rta:start -->\n");
     writeln!(
         out,
-        "Maximum conditional response across image sets, B = {BLOCK_NS} ns.\n"
+        "Maximum conditional response across image sets, B = {BLOCK_NS} ns, C_spurious = {C_SPURIOUS_NS} ns.\n"
     )
     .unwrap();
     out.push_str(
@@ -1018,7 +1027,7 @@ mod tests {
         let switch = contracts(text).unwrap()[levels::NETD_SWITCH.name];
         // L(C) with nothing above the switch on its CPU, up to just past T.
         let needs = |c_lpi| {
-            let base = BLOCK_NS + switch.budget;
+            let base = BLOCKING_NS + switch.budget;
             let mut w = base;
             while w <= switch.period {
                 let next = base + lpi_interference_at(w, c_lpi).unwrap();
@@ -1029,10 +1038,27 @@ mod tests {
             }
             w
         };
-        assert_eq!(needs(C_LPI_NS), 955_560);
-        assert_eq!(needs(2_500), 995_560);
-        assert_eq!(needs(2_555), 999_960);
-        assert!(needs(2_556) > switch.period);
+        assert_eq!(needs(C_LPI_NS), 963_560);
+        assert_eq!(needs(2_400), 995_560);
+        assert_eq!(needs(2_455), 999_960);
+        assert!(needs(2_456) > switch.period);
+    }
+
+    /// Each response of the report pays the spurious entry of a disarmed timer
+    /// once, with the blocking: a server that nothing on its CPU delays has R =
+    /// B + C_spurious + C + C_wake and the commands of one window.
+    #[test]
+    fn a_response_pays_the_spurious_timer_entry_once() {
+        let text = &with_the_mean_of_969();
+        let out = report(text).unwrap();
+        let usb = contracts(text).unwrap()[levels::USB_INPUT.name];
+        let commands = C_SECTION_NS + 2 * CMD_SGI_NS;
+        let want = BLOCK_NS + C_SPURIOUS_NS + usb.cost + C_WAKE_NS + commands;
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("| `usb-input` |"))
+            .unwrap();
+        assert!(row.contains(&format!("| {want} |")), "{row}, {want}");
     }
 
     /// A server of a CPU that gets commands from the other one.
