@@ -204,6 +204,11 @@ impl Regs {
         }
     }
 
+    /// Whether the last status read of a 16550 found no port there.
+    fn dead(&self) -> bool {
+        self.view.as_ref().is_some_and(View::dead)
+    }
+
     /// Whether the transmit FIFO is full: a 16550 reads its status once for a FIFO of bytes.
     fn tx_full(&self) -> bool {
         match &self.view {
@@ -355,7 +360,7 @@ fn main(_: u64) -> u64 {
             first_reasons: [0; REASONS],
         },
         irqs: Irq::new(),
-        stray: irq::Stray::new(),
+        port_line: irq::PortLine::new(),
         stop_by: None,
         state,
     };
@@ -513,8 +518,8 @@ struct Uart {
     #[cfg(feature = "quiet-probe")]
     probe: Probe,
     irqs: Irq,
-    /// The interrupts of a polled port's line that found no input.
-    stray: irq::Stray,
+    /// What the interrupts of a polled port's line found.
+    port_line: irq::PortLine,
     /// Init asked the driver to stop: the time by which it exits whether
     /// or not the log reached the port (`stop`).
     stop_by: Option<u64>,
@@ -696,14 +701,23 @@ impl Uart {
         self.defer_output(false);
     }
 
-    /// Lets the line of a polled port go once its interrupts bring no input
-    /// (uart::irq::Stray): the binding closes, and the poll alone takes input.
+    /// Watches the line of a polled port (uart::irq::PortLine): says the first input it brought,
+    /// and lets it go once it brings none or the port is dead, so that the binding closes and the
+    /// poll alone takes input.
     fn watch_line(&mut self) {
         let input = self.regs.read(MIS) & INPUT != 0;
-        if self.stray.gives_up(input) && self.irq.take().is_some() {
-            self.say_log(format_args!(
-                "uart: the port's line brings no input, polling alone\n"
-            ));
+        match self.port_line.interrupt(input, self.regs.dead()) {
+            irq::Seen::Nothing => {}
+            irq::Seen::FirstInput => {
+                self.say_log(format_args!("uart: input came on the port's interrupt\n"));
+            }
+            irq::Seen::GiveUp => {
+                if self.irq.take().is_some() {
+                    self.say_log(format_args!(
+                        "uart: the port's line brings no input, polling alone\n"
+                    ));
+                }
+            }
         }
     }
 

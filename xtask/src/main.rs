@@ -21965,6 +21965,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
     "init/break-gpio-stop-blind",
+    "init/break-console-line-strict",
     "init/break-gate-window-blind",
     "init/break-watch-band-thread",
     "gpio/hang",

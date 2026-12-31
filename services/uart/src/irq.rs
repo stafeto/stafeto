@@ -32,19 +32,51 @@ pub const TX_GAP_NS: u64 = 1_000_000;
 /// without end.
 pub const STRAY_LIMIT: u32 = 64;
 
-/// The count of a polled port's interrupts in a row that found no input.
-#[derive(Default)]
-pub struct Stray(u32);
+/// What an interrupt of a polled port's line tells the driver.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// Nothing to say.
+    Nothing,
+    /// The first interrupt that found input: said once.
+    FirstInput,
+    /// Let the line go and poll alone.
+    GiveUp,
+}
 
-impl Stray {
-    pub const fn new() -> Stray {
-        Stray(0)
+/// What the driver has seen of a polled port's line.
+#[derive(Default)]
+pub struct PortLine {
+    stray: u32,
+    brought_input: bool,
+}
+
+impl PortLine {
+    pub const fn new() -> PortLine {
+        PortLine {
+            stray: 0,
+            brought_input: false,
+        }
     }
 
-    /// An interrupt came and found input or none. True once STRAY_LIMIT in a row found none.
-    pub fn gives_up(&mut self, input: bool) -> bool {
-        self.0 = if input { 0 } else { self.0.saturating_add(1) };
-        self.0 >= STRAY_LIMIT
+    /// An interrupt came and found input or none, from a port that answers or is dead. A dead
+    /// port gives up at once, a line that brought no input STRAY_LIMIT times in a row too.
+    pub fn interrupt(&mut self, input: bool, dead: bool) -> Seen {
+        if dead {
+            return Seen::GiveUp;
+        }
+        if input {
+            self.stray = 0;
+            if !core::mem::replace(&mut self.brought_input, true) {
+                return Seen::FirstInput;
+            }
+            return Seen::Nothing;
+        }
+        self.stray = self.stray.saturating_add(1);
+        if self.stray >= STRAY_LIMIT {
+            Seen::GiveUp
+        } else {
+            Seen::Nothing
+        }
     }
 }
 
@@ -287,15 +319,22 @@ mod tests {
 
     #[test]
     fn a_line_that_brings_no_input_is_given_up_after_the_limit() {
-        let mut stray = Stray::new();
+        let mut line = PortLine::new();
         for _ in 1..STRAY_LIMIT {
-            assert!(!stray.gives_up(false));
+            assert_eq!(line.interrupt(false, false), Seen::Nothing);
         }
-        assert!(!stray.gives_up(true), "input starts the count over");
+        assert_eq!(line.interrupt(true, false), Seen::FirstInput);
         for _ in 1..STRAY_LIMIT {
-            assert!(!stray.gives_up(false));
+            assert_eq!(line.interrupt(false, false), Seen::Nothing);
         }
-        assert!(stray.gives_up(false));
+        assert_eq!(line.interrupt(false, false), Seen::GiveUp);
+    }
+
+    #[test]
+    fn the_first_input_of_a_line_is_said_once() {
+        let mut line = PortLine::new();
+        assert_eq!(line.interrupt(true, false), Seen::FirstInput);
+        assert_eq!(line.interrupt(true, false), Seen::Nothing);
     }
     use crate::regs::{FE, OE, RT, RX};
 

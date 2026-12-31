@@ -266,6 +266,18 @@ const ARGS: [u8; 11] = {
     ]
 };
 
+/// What a refused binding of a line of `record` does. The console of the 16550 polls its port
+/// as well, so it starts without the line and the machine keeps its shell; every other record
+/// fails its REGISTER with the error.
+pub fn refused_line<E>(record: &Record, error: E) -> Result<(), E> {
+    let polled = record.program == "uart" && record.args.get(8) == Some(&KIND_16550);
+    if polled && !cfg!(feature = "break-console-line-strict") {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
 /// The driver of the console: its window over the port and the binding of the port's line, on
 /// which it takes input; it polls the port as well.
 pub const CONSOLE: Record = Record {
@@ -1029,6 +1041,18 @@ mod tests {
             0
         );
     }
+
+    /// A machine that refuses the console's line still gets its console, which polls.
+    #[test]
+    fn a_refused_line_of_the_polled_console_is_left_out() {
+        assert_eq!(refused_line(&CONSOLE, 7), Ok(()), "the console fails");
+        assert_eq!(refused_line(&POWER, 7), Err(7));
+        // The console of a PL011 has no poll to go on with.
+        let mut pl011 = CONSOLE;
+        pl011.args = &ARGS_OF_A_PL011;
+        assert_eq!(refused_line(&pl011, 7), Err(7));
+    }
+    const ARGS_OF_A_PL011: [u8; 8] = [0; 8];
 
     #[test]
     fn the_console_window_is_the_address_of_the_spcr_of_a_t4g() {

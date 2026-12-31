@@ -116,6 +116,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
     ),
     // init
     (
+        "init/break-console-line-strict",
+        "table::aws::tests::a_refused_line_of_the_polled_console_is_left_out",
+        "the console fails",
+    ),
+    (
         "init/break-gate-window-blind",
         "table::pi5::tests::a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone",
         "a write went through the window",

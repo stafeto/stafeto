@@ -47,6 +47,8 @@ const LCR: usize = 3;
 const MCR: usize = 4;
 const LSR_REG: usize = 5;
 const LSR_DR: u32 = 1;
+/// What a status register with no port behind it reads: every bit set.
+const LSR_NO_PORT: u32 = 0xFF;
 /// IER: the interrupt for received data, and for bytes that wait short of the trigger.
 const IER_RECEIVE: u32 = 1;
 const LSR_ERRORS: u32 = 0x1E;
@@ -75,6 +77,7 @@ pub struct View<B: Bus> {
     imsc: Cell<u32>,
     depth: Cell<u8>,
     errors: [Cell<u32>; 4],
+    dead: Cell<bool>,
 }
 
 impl<B: Bus> View<B> {
@@ -85,12 +88,18 @@ impl<B: Bus> View<B> {
             imsc: Cell::new(0),
             depth: Cell::new(1),
             errors: [const { Cell::new(0) }; 4],
+            dead: Cell::new(false),
         }
     }
 
-    /// LSR, with the error bits it showed counted: reading it clears them.
+    /// LSR, with the error bits it showed counted: reading it clears them. A port that is not
+    /// there reads as one that received nothing and takes what is written.
     fn lsr(&self) -> u32 {
         let lsr = self.bus.read(LSR_REG);
+        self.dead.set(lsr & LSR_NO_PORT == LSR_NO_PORT);
+        if self.dead.get() {
+            return LSR_THRE | LSR_TEMT;
+        }
         for (n, count) in self.errors.iter().enumerate() {
             if lsr & (LSR_ERRORS & (2 << n)) != 0 {
                 count.set(count.get().saturating_add(1));
@@ -107,6 +116,11 @@ impl<B: Bus> View<B> {
             self.errors[2].get(),
             self.errors[3].get(),
         ]
+    }
+
+    /// Whether the last read of LSR found no port.
+    pub fn dead(&self) -> bool {
+        self.dead.get()
     }
 
     /// The depth of the transmit FIFO the setup found.
@@ -127,8 +141,14 @@ impl<B: Bus> View<B> {
         self.read(FR) & FR_TXFF != 0
     }
 
-    /// The register `reg` of the PL011, as the driver reads it.
+    /// The register `reg` of the PL011, as the driver reads it. A byte of input costs two
+    /// reads of the port: the flags, from LSR, and the data.
     pub fn read(&self, reg: usize) -> u32 {
+        match reg {
+            DR => return self.bus.read(RBR_THR) & 0xFF,
+            IMSC => return self.imsc.get(),
+            _ => {}
+        }
         let lsr = self.lsr();
         match reg {
             FR => {
@@ -153,7 +173,6 @@ impl<B: Bus> View<B> {
                         FR_BUSY
                     }
             }
-            DR => self.bus.read(RBR_THR) & 0xFF,
             MIS => {
                 let mut raw = 0;
                 if lsr & LSR_DR != 0 {
@@ -164,7 +183,6 @@ impl<B: Bus> View<B> {
                 }
                 raw & self.imsc.get()
             }
-            IMSC => self.imsc.get(),
             _ => 0,
         }
     }
@@ -594,5 +612,70 @@ mod tests {
         assert_eq!(wire.ier.get(), 1);
         view.write(IMSC, TX);
         assert_eq!(wire.ier.get(), 0, "a full ring of input");
+    }
+
+    /// Counts the reads of a wire's registers, or answers every read with all ones.
+    struct Probe<'a> {
+        wire: &'a Wire,
+        reads: Cell<u32>,
+        dead: bool,
+    }
+
+    impl Bus for Probe<'_> {
+        fn read(&self, reg: usize) -> u32 {
+            self.reads.set(self.reads.get() + 1);
+            if self.dead {
+                return 0xFFFF_FFFF;
+            }
+            self.wire.read(reg)
+        }
+        fn write(&self, reg: usize, value: u32) {
+            self.wire.write(reg, value)
+        }
+    }
+
+    /// One pass of input as the driver makes it.
+    fn take(view: &View<Probe<'_>>, input: &mut Input<(), ()>) -> usize {
+        irq::receive(
+            irq::RX_PASS,
+            || view.read(FR) & FR_RXFE != 0,
+            || view.read(DR),
+            input,
+        )
+    }
+
+    #[test]
+    fn a_byte_of_input_costs_two_reads_of_the_port() {
+        let wire = Wire::new();
+        let view = View::new(Probe {
+            wire: &wire,
+            reads: Cell::new(0),
+            dead: false,
+        });
+        for b in 0..FIFO_DEPTH {
+            wire.arrive(Some(b));
+        }
+        let mut input = Input::new();
+        assert_eq!(take(&view, &mut input), 16);
+        // One more read of LSR finds the FIFO empty.
+        assert_eq!(view.bus.reads.get(), 2 * 16 + 1);
+    }
+
+    #[test]
+    fn a_dead_port_gives_no_input() {
+        let wire = Wire::new();
+        let view = View::new(Probe {
+            wire: &wire,
+            reads: Cell::new(0),
+            dead: true,
+        });
+        view.write(IMSC, RX | RT);
+        let mut input = Input::new();
+        assert_eq!(take(&view, &mut input), 0, "bytes of all ones");
+        assert_eq!(view.read(MIS) & (RX | RT), 0);
+        assert!(view.dead());
+        assert_eq!(view.line_errors(), [0; 4]);
+        let mut line = irq::PortLine::new();
+        assert_eq!(line.interrupt(false, view.dead()), irq::Seen::GiveUp);
     }
 }
