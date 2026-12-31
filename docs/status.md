@@ -499,7 +499,7 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   processes at most, zombies and loads among them, and takes none of the last
   48 of the 256 records (EAGAIN). The 16 places of the loaders and the pool of
   memory are shared by all users other than 0 together: they leave 4 places
-  free (EAGAIN) and 4 quotas of the caller's record in the pool (ENOMEM), for
+  free (EAGAIN) and 2 quotas of the caller's record in the pool (ENOMEM), for
   `fork`, `posix_spawn` and `exec`. So `posix-procs` shows that one user at its
   share leaves user 0 a `fork` and a set-ID start in each of the three cases;
   another user forks beside a full share of records, and is refused beside
@@ -508,7 +508,11 @@ full run of GitHub Actions, and a tag needs a green full run on its commit
   check, so a user may pass 160; a load has no time limit, so a user may hold
   its places for as long as it lives; the reserve of the pool is measured by
   the quota of the caller's record, so it is small for user 0 whose programs
-  have a larger quota; several users together take what the first one leaves;
+  have a larger quota; two quotas hold one fork and the exec of its child, so a
+  login of user 0 over SSH that goes on to run a command of its shell may find
+  the pool empty; a server that forks as user 0 for a user (an SSH server
+  before it drops its user) takes from the reserve; several users together take
+  what the first one leaves;
   and `sysconf(_SC_CHILD_MAX)` of the pinned relibc still answers 65536.
 - Sessions of the services with a root (pipe, network, entropy and
   package): 320 for clients and 4 more kept for the root

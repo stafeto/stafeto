@@ -2130,23 +2130,23 @@ static int fork_bare(void) {
     return failures;
 }
 
-/* Role forkpool, while a sleeper of its parent's lives, run as user 65534: 27 bare children
+/* Role forkpool, while a sleeper of its parent's lives, run as user 65534: 29 bare children
  * take what the process service's pool has for a user (33 quotas of the probe's, tests/init's
- * table, less the 4 that stay for user 0, #719), and the 28th fork, which the service's limit
+ * table, less the 2 that stay for user 0, #719), and the 30th fork, which the service's limit
  * of children would take, is ENOMEM. */
 static int fork_pool(void) {
-    int pids[27], live = 0;
-    for (; live < 27; live++) {
+    int pids[29], live = 0;
+    for (; live < 29; live++) {
         pids[live] = stafeto_probe_fork_bare(bare_park, NULL, NULL);
         if (pids[live] <= 0) {
-            printf("posix-procs: bare child %d of 27 gave %d\n", live + 1, pids[live]);
+            printf("posix-procs: bare child %d of 29 gave %d\n", live + 1, pids[live]);
             failures++;
             break;
         }
     }
-    if (live == 27) expect("a fork past the pool", stafeto_probe_fork_bare(bare_park, NULL, NULL), -ENOMEM);
+    if (live == 29) expect("a fork past the pool", stafeto_probe_fork_bare(bare_park, NULL, NULL), -ENOMEM);
     for (int i = 0; i < live; i++) kill(pids[i], SIGKILL);
-    for (int i = 0; i < live; i++) reap("one of 27 bare children", pids[i], 0, SIGKILL);
+    for (int i = 0; i < live; i++) reap("one of 29 bare children", pids[i], 0, SIGKILL);
     return failures;
 }
 

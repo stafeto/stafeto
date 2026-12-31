@@ -87,9 +87,11 @@ pub fn fork_mark(
 }
 
 /// The quotas of a command that a user other than 0 leaves in the pool past RESERVE (#719):
-/// a login of the superuser over SSH holds the server's child, the shell and a command of the
-/// shell at once, and an exec needs one more while both images live.
-pub const USER_RESERVE_QUOTAS: u64 = 4;
+/// what a fork and the exec of its child hold at once, so the superuser's shell starts a
+/// program and a set-ID start goes through. A login over SSH forks the server and execs the
+/// shell within them. More takes sessions from the users: with 4 the image with the network
+/// gave a user 5 sessions with a terminal of the 7 that `net-ssh` asks for.
+pub const USER_RESERVE_QUOTAS: u64 = 2;
 
 /// The bytes of the pool a start by real user ID `uid` leaves for user 0, when the record of
 /// the caller has `quota` bytes: the programs below one launcher have its quota.
@@ -642,8 +644,8 @@ mod tests {
         let none = |_| 0;
         assert_eq!(user_reserve(0, quota), 0);
         let keep = user_reserve(1000, quota);
-        assert_eq!(keep, 4 * quota);
-        // A user starts a child while four quotas stay after it; user 0 takes them.
+        assert_eq!(keep, 2 * quota);
+        // A user starts a child while two quotas stay after it; user 0 takes them.
         let free = RESERVE + keep + quota;
         assert!(pool_admits(free, &no, none, false, keep, quota));
         assert!(!pool_admits(free - page, &no, none, false, keep, quota));
