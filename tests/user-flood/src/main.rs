@@ -10,14 +10,17 @@
 //! services at once; requests a signal interrupts. The control is threads that spin. Each phase
 //! runs between two times of the counter fixed before its threads start, and the line of the
 //! phase names them, so that the victim of the probe (tests/svc, role `V`) and the probe can set
-//! their figures beside it. The main thread is the honest client: a request every 10 ms.
+//! their figures beside it. Two threads are the honest clients, one on CPU 0 and one on CPU 1: a
+//! request every 10 ms each. They are made after the affinity is set, since a thread that runs
+//! stays on its CPU under sched_setaffinity (stafeto#670).
 //!
 //! With the argument `fail` the program runs the phase of the failing spawns alone, at a time of
 //! its own before the others: a child of a spawn has the quota of its parent's record, and the
 //! record of the other phases, with its memory objects, is larger than the process service gives.
 //!
-//! With the argument `timer` the program is another one, run as root: a SCHED_FIFO thread on CPU 1
-//! with a timer_create of 10 ms, which says once a second how late its latest expiry came.
+//! With the argument `timer` the program is another one, run as root: two SCHED_FIFO threads, on
+//! CPU 0 and on CPU 1, each with a timer_create of 10 ms and a signal of its own, which say five
+//! times a second how late their latest expiry came.
 
 #![no_std]
 #![no_main]
@@ -43,6 +46,15 @@ struct Itimerspec {
     value: Timespec,
 }
 
+/// musl's struct sigevent of 64 bytes, for a signal to the process.
+#[repr(C)]
+struct SigEvent {
+    value: u64,
+    signal: c_int,
+    notify: c_int,
+    rest: [u64; 6],
+}
+
 #[repr(C)]
 struct SchedParam {
     priority: c_int,
@@ -61,7 +73,9 @@ struct SigAction {
 }
 
 const SIGUSR1: c_int = 10;
+const SIGUSR2: c_int = 12;
 const SIGALRM: c_int = 14;
+const SIGEV_SIGNAL: c_int = 0;
 const SIG_BLOCK: c_int = 0;
 const CLOCK_MONOTONIC: c_int = 1;
 const SCHED_FIFO: c_int = 1;
@@ -128,7 +142,9 @@ const OBJECT: u64 = 4 << 20;
 /// and the earliest start of the other phases, past its end.
 const FAIL_AT_NS: u64 = 8000 * MS;
 const OTHERS_AT_NS: u64 = 13_000 * MS;
-/// The honest client's samples of a phase at most.
+/// The CPUs of the honest clients and of the timers.
+const WATCHED: usize = 2;
+/// An honest client's samples of a phase at most.
 const SAMPLES: usize = 2048;
 const FAILS: &CStr = c"/tmp/load-fail";
 
@@ -232,6 +248,8 @@ static TO: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static SENDERS: [AtomicUsize; THREADS] = [const { AtomicUsize::new(0) }; THREADS];
+/// What each honest client measured in the phase: its samples, their median and longest in us.
+static HONEST: [[AtomicU64; 3]; WATCHED] = [const { [const { AtomicU64::new(0) }; 3] }; WATCHED];
 /// The sessions with ramfs, pipe and tty, connected once by the main thread.
 static SESSIONS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
@@ -379,11 +397,23 @@ fn write_failing() -> bool {
     }
 }
 
-/// The program of the role `timer`.
-fn timer() -> c_int {
+/// The signal of the timer of CPU `cpu`.
+fn signal_of(cpu: usize) -> c_int {
+    [SIGALRM, SIGUSR2][cpu]
+}
+
+/// A timer thread of CPU `cpu`, made with its signal blocked: a timer of 10 ms and the lateness
+/// of its expiries.
+extern "C" fn timed(arg: *mut c_void) -> *mut c_void {
+    let cpu = arg as usize;
     let mut set: SigSet = [0; 16];
-    set[0] = 1 << (SIGALRM - 1);
-    let param = SchedParam { priority: 20 };
+    set[0] = 1 << (signal_of(cpu) - 1);
+    let event = SigEvent {
+        value: 0,
+        signal: signal_of(cpu),
+        notify: SIGEV_SIGNAL,
+        rest: [0; 6],
+    };
     let ten = || Timespec {
         sec: 0,
         nsec: 10_000_000,
@@ -393,27 +423,24 @@ fn timer() -> c_int {
         value: ten(),
     };
     let mut id = core::ptr::null_mut();
-    // SAFETY: each call takes values that live through it.
-    let ready = unsafe {
-        pin(1)
-            && sched_setscheduler(0, SCHED_FIFO, &param) == 0
-            && pthread_sigmask(SIG_BLOCK, &set, core::ptr::null_mut()) == 0
-            && timer_create(CLOCK_MONOTONIC, core::ptr::null(), &mut id) == 0
-    };
     let mut next = now_ns() + 10 * MS;
-    // SAFETY: the timer was made above.
-    if !ready || unsafe { timer_settime(id, 0, &times, core::ptr::null_mut()) } != 0 {
-        println!("user-flood: the timer did not start");
-        return 1;
+    // SAFETY: each call takes values that live through it; the timer is set once it is made.
+    let ready = unsafe {
+        timer_create(CLOCK_MONOTONIC, (&raw const event).cast(), &mut id) == 0
+            && timer_settime(id, 0, &times, core::ptr::null_mut()) == 0
+    };
+    if !ready {
+        println!("user-flood: the timer of CPU {cpu} did not start");
+        return core::ptr::null_mut();
     }
-    println!("user-flood: the timer runs");
+    println!("user-flood: the timer of CPU {cpu} runs");
     let (mut worst, mut said) = (0, now_ns());
     loop {
         let mut signal = 0;
         // SAFETY: the set lives through the call, which writes the signal.
         if unsafe { sigwait(&set, &mut signal) } != 0 {
             println!("user-flood: sigwait failed");
-            return 1;
+            return core::ptr::null_mut();
         }
         let now = now_ns();
         worst = worst.max(now.saturating_sub(next));
@@ -421,10 +448,80 @@ fn timer() -> c_int {
             next += 10 * MS;
         }
         if now - said >= 200 * MS {
-            println!("user-flood: timer at {} late {}", now / MS, worst / 1000);
+            println!(
+                "user-flood: timer {cpu} at {} late {}",
+                now / MS,
+                worst / 1000
+            );
             (worst, said) = (0, now);
         }
     }
+}
+
+/// The program of the role `timer`.
+fn timer() -> c_int {
+    let mut set: SigSet = [0; 16];
+    set[0] = (1 << (SIGALRM - 1)) | (1 << (SIGUSR2 - 1));
+    let param = SchedParam { priority: 20 };
+    // SAFETY: each call takes values that live through it; the threads made below inherit the
+    // policy and the mask.
+    let ready = unsafe {
+        sched_setscheduler(0, SCHED_FIFO, &param) == 0
+            && pthread_sigmask(SIG_BLOCK, &set, core::ptr::null_mut()) == 0
+    };
+    if !ready {
+        println!("user-flood: the timer did not start");
+        return 1;
+    }
+    let mut threads = [core::ptr::null_mut(); WATCHED];
+    for (cpu, thread) in threads.iter_mut().enumerate() {
+        // SAFETY: the entry takes the CPU as its argument.
+        if !pin(cpu)
+            || unsafe { pthread_create(thread, core::ptr::null(), timed, cpu as *mut c_void) } != 0
+        {
+            println!("user-flood: no timer thread of CPU {cpu}");
+            return 1;
+        }
+    }
+    for thread in threads {
+        // SAFETY: each thread was made above and is joined once.
+        unsafe { pthread_join(thread, core::ptr::null_mut()) };
+    }
+    1
+}
+
+/// The honest client of CPU `cpu` in the phase `i`: a request every 10 ms of the phase, its
+/// round trip kept.
+extern "C" fn honest(arg: *mut c_void) -> *mut c_void {
+    let (i, cpu) = (arg as usize >> 8, arg as usize & 0xff);
+    let target = match PHASES[i].kind {
+        Kind::Ask(t) | Kind::Close(t) => t,
+        _ => Target::Posix,
+    };
+    let (from, to) = (FROM.load(Relaxed), TO.load(Relaxed));
+    let mut trips = [0u32; SAMPLES];
+    let mut taken = 0;
+    while now_ns() < to {
+        // SAFETY: a pause of the thread.
+        unsafe { usleep(10_000) };
+        let before = now_ns();
+        if before >= from && before < to && taken < SAMPLES && ask(target) {
+            trips[taken] = ((now_ns() - before) / 1000).min(u64::from(u32::MAX)) as u32;
+            taken += 1;
+        }
+    }
+    trips[..taken].sort_unstable();
+    let [samples, median, max] = &HONEST[cpu];
+    samples.store(taken as u64, Relaxed);
+    median.store(
+        u64::from(if taken == 0 { 0 } else { trips[taken / 2] }),
+        Relaxed,
+    );
+    max.store(
+        u64::from(if taken == 0 { 0 } else { trips[taken - 1] }),
+        Relaxed,
+    );
+    core::ptr::null_mut()
 }
 
 #[unsafe(no_mangle)]
@@ -514,40 +611,37 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char, _: *const *const c_c
                 }
             }
         }
-        pin(1);
-        // The honest client: a request every 10 ms of the phase, its round trip kept.
-        let honest = match p.kind {
-            Kind::Ask(t) | Kind::Close(t) => t,
-            _ => Target::Posix,
-        };
-        let mut trips = [0u32; SAMPLES];
-        let mut taken = 0;
-        while now_ns() < to {
-            // SAFETY: a pause of the thread.
-            unsafe { usleep(10_000) };
-            let before = now_ns();
-            if before >= from && before < to && taken < SAMPLES && ask(honest) {
-                trips[taken] = ((now_ns() - before) / 1000).min(u64::from(u32::MAX)) as u32;
-                taken += 1;
+        let mut clients = [core::ptr::null_mut(); WATCHED];
+        for (cpu, thread) in clients.iter_mut().enumerate() {
+            let arg = ((i << 8) | cpu) as *mut c_void;
+            // SAFETY: the entry takes the numbers of a phase and a CPU as its argument.
+            if !pin(cpu) || unsafe { pthread_create(thread, attr, honest, arg) } != 0 {
+                println!("user-flood: no honest client of CPU {cpu}");
+                return 1;
             }
         }
-        for thread in extra.iter().chain(threads.iter().take(count)) {
+        let made = clients.iter().chain(extra.iter());
+        for thread in made.chain(threads.iter().take(count)) {
             if !thread.is_null() {
                 // SAFETY: each thread was made above and is joined once.
                 unsafe { pthread_join(*thread, core::ptr::null_mut()) };
             }
         }
-        trips[..taken].sort_unstable();
+        let [a, b] = [0, 1].map(|cpu: usize| HONEST[cpu].each_ref().map(|v| v.load(Relaxed)));
         println!(
-            "user-flood: phase {} from {} to {} answered {} failed {} honest {taken} median {} \
-             max {}",
+            "user-flood: phase {} from {} to {} answered {} failed {} honest0 {} {} {} \
+             honest1 {} {} {}",
             p.name,
             from / MS,
             to / MS,
             ANSWERED.load(Relaxed),
             FAILED.load(Relaxed),
-            if taken == 0 { 0 } else { trips[taken / 2] },
-            if taken == 0 { 0 } else { trips[taken - 1] },
+            a[0],
+            a[1],
+            a[2],
+            b[0],
+            b[1],
+            b[2],
         );
     }
     if !fails {

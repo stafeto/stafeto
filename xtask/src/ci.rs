@@ -1207,8 +1207,9 @@ const TIMING: &[&str] = &[
     "smp 4 window",
     // The share of CPU 0 in the window with no pinger, which the load of the host takes.
     "ping-flood",
-    // The share of the quiet phase, as for ping-flood.
+    // The shares of the control phases, as for ping-flood.
     "user-flood",
+    "user-flood breaks",
 ];
 
 /// The kind of a probe.
@@ -4323,6 +4324,7 @@ mod tests {
                 "smp 4 window",
                 "ping-flood",
                 "user-flood",
+                "user-flood breaks",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.

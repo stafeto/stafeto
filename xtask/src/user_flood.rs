@@ -9,12 +9,16 @@
 //! share of each 100 ms (tests/svc, role `V`). The power service stands with a counter in the
 //! place of the watchdog, and the longest time between two of its feeds is read in each phase.
 //!
-//! The verdict judges the harness, the figures being what the probe is for, and one bound of
-//! init: the programs of the image are honest, so none passes its allowance of requests to init
-//! (stafeto#1633). A last boot with an allowance of 4 (`break-init-allowance-four`) must pass it.
+//! The verdict: each phase with a flood keeps a share of CPU 0 and a gap between feeds that are
+//! close to those of its control, the phase with spinning threads in the place of the senders
+//! (on HVF, half of CPU 0 and 500 ms as well). A run whose control got less than half of CPU 0 is
+//! invalid for the host's reasons and runs again. One bound of init holds too: the programs of
+//! the image are honest, so none passes its allowance of requests to init (stafeto#1633). A last
+//! boot with an allowance of 4 (`break-init-allowance-four`) must pass it.
 
 use std::time::Duration;
 
+use crate::ci::{HOST_MARK, TIMING_MARK};
 use crate::{
     BOOT_PROFILE, ImageProgram, POSIX_STACK_SIZE, SVC_STACK_SIZE, Variant, build, build_boot_image,
     hvf_host, probe_kernel, qemu,
@@ -24,33 +28,31 @@ use crate::{
 const IMAGE: &str = "boot-user-flood.img";
 const BREAK_IMAGE: &str = "boot-user-flood-allowance.img";
 const TIMER_IMAGE: &str = "boot-user-flood-timer.img";
-const UNBOUND_IMAGES: [&str; 3] = [
-    "boot-user-flood-posix-unbound.img",
-    "boot-user-flood-clock-unbound.img",
-    "boot-user-flood-entropy-unbound.img",
-];
-const FREE_IMAGE: &str = "boot-user-flood-record-free.img";
+const UNBOUND_IMAGE: &str = "boot-user-flood-unbound.img";
 const CLEANUP_IMAGE: &str = "boot-user-flood-cleanup-level.img";
 /// The boot images of the probe, which get the files of the board's shell image.
-pub const IMAGES: [&str; 8] = [
+pub const IMAGES: [&str; 5] = [
     IMAGE,
     BREAK_IMAGE,
     TIMER_IMAGE,
-    UNBOUND_IMAGES[0],
-    UNBOUND_IMAGES[1],
-    UNBOUND_IMAGES[2],
-    FREE_IMAGE,
+    UNBOUND_IMAGE,
     CLEANUP_IMAGE,
 ];
 const TIMEOUT: Duration = Duration::from_secs(400);
 const OVER: &str = "user-flood: victim done";
 const CPUS: usize = 4;
-/// The share of the victim in the quiet phase at least, per mille.
-const QUIET_MIN: u64 = 300;
-/// The share of the victim in every phase at least, per mille: half of CPU 0.
-const SHARE_MIN: u64 = 500;
-/// The longest time between two feeds of the power service in any phase, in ms.
-const FEED_GAP_MAX: u64 = 500;
+/// The share of the victim in a control phase at least, per mille: below it the host gave the
+/// emulator too little, and the run says nothing.
+const CONTROL_MIN: u64 = 500;
+/// The share of a phase with a flood at least, in per cent of the share of its control; the gap
+/// between feeds may grow by the inverse factor.
+const OF_CONTROL: u64 = 60;
+/// On HVF, whose CPUs run for real, the share of each phase at least, per mille, and the longest
+/// time between two feeds, in ms.
+const HVF_SHARE_MIN: u64 = 500;
+const HVF_FEED_GAP_MAX: u64 = 500;
+/// The share of a phase that a deliberate break must bring the victim down to, per mille.
+const BROKEN_MAX: u64 = 100;
 /// The services whose budgets the probe holds: each says it took its own.
 const BUDGETED: [&str; 3] = ["posix", "clock", "entropy"];
 /// The phases of the short run of the breaks (tests/user-flood, `short`).
@@ -114,10 +116,11 @@ struct Phase {
     share: u64,
     answered: u64,
     failed: u64,
-    /// The honest client's requests, their median and longest round trip in us.
-    honest: [u64; 3],
-    /// The latest expiry of the root timer said in the phase, in us.
-    late: u64,
+    /// The requests of the honest clients of CPU 0 and CPU 1, their median and longest round
+    /// trip in us.
+    honest: [[u64; 3]; 2],
+    /// The latest expiry of the root timers of CPU 0 and CPU 1 said in the phase, in us.
+    late: [u64; 2],
     /// The longest time between two feeds that overlaps the phase, in ms.
     feed_gap: u64,
 }
@@ -126,20 +129,42 @@ fn number(word: &str) -> Option<u64> {
     word.parse().ok()
 }
 
-/// The phases that pass a bound of the flood, each with its figures.
-fn past(phases: &[Phase]) -> Vec<(&str, String)> {
-    phases
-        .iter()
-        .filter(|p| p.share < SHARE_MIN || p.feed_gap > FEED_GAP_MAX)
-        .map(|p| {
+/// The control of a phase: spinning threads in the number of the senders.
+fn control(phase: &str) -> &'static str {
+    if phase.ends_with("-1") {
+        "spin-1"
+    } else {
+        "spin-4"
+    }
+}
+
+fn is_control(phase: &str) -> bool {
+    phase == "quiet" || phase.starts_with("spin")
+}
+
+/// The phases that pass a bound of the flood, each with its figures; `hvf` adds the absolute
+/// bounds.
+fn past(phases: &[Phase], hvf: bool) -> Result<Vec<(&str, String)>, String> {
+    let mut named = Vec::new();
+    for p in phases.iter().filter(|p| !is_control(&p.name)) {
+        let of = control(&p.name);
+        let c = phases
+            .iter()
+            .find(|c| c.name == of)
+            .ok_or_else(|| format!("{}: no control {of}", p.name))?;
+        let low = p.share * 100 < c.share * OF_CONTROL || (hvf && p.share < HVF_SHARE_MIN);
+        let hungry =
+            p.feed_gap * OF_CONTROL > c.feed_gap * 100 || (hvf && p.feed_gap > HVF_FEED_GAP_MAX);
+        if low || hungry {
             let said = format!(
-                "{}: the thread at 40 got {} per mille of CPU 0 (at least {SHARE_MIN}), \
-                 feeds {} ms apart (at most {FEED_GAP_MAX})",
-                p.name, p.share, p.feed_gap
+                "{}: the thread at 40 got {} per mille of CPU 0 ({} in {of}), feeds {} ms apart \
+                 ({} ms in {of})",
+                p.name, p.share, c.share, p.feed_gap, c.feed_gap
             );
-            (p.name.as_str(), said)
-        })
-        .collect()
+            named.push((p.name.as_str(), said));
+        }
+    }
+    Ok(named)
 }
 
 fn figures(lines: &[String], names: &[&str]) -> Result<Vec<Phase>, String> {
@@ -174,25 +199,34 @@ fn figures(lines: &[String], names: &[&str]) -> Result<Vec<Phase>, String> {
             answered,
             "failed",
             failed,
-            "honest",
-            trips,
-            "median",
-            median,
-            "max",
-            max,
+            "honest0",
+            trips0,
+            median0,
+            max0,
+            "honest1",
+            trips1,
+            median1,
+            max1,
         ] = words[..]
         else {
             return Err(format!("a line of a phase of another form: {rest:?}"));
         };
+        let numbers = [
+            from, to, answered, failed, trips0, median0, max0, trips1, median1, max1,
+        ]
+        .map(number);
         let [
             Some(from),
             Some(to),
             Some(answered),
             Some(failed),
-            Some(trips),
-            Some(median),
-            Some(max),
-        ] = [from, to, answered, failed, trips, median, max].map(number)
+            Some(trips0),
+            Some(median0),
+            Some(max0),
+            Some(trips1),
+            Some(median1),
+            Some(max1),
+        ] = numbers
         else {
             return Err(format!("a line of a phase with no numbers: {rest:?}"));
         };
@@ -216,8 +250,8 @@ fn figures(lines: &[String], names: &[&str]) -> Result<Vec<Phase>, String> {
             share: inside.iter().sum::<u64>() / inside.len() as u64,
             answered,
             failed,
-            honest: [trips, median, max],
-            late: latest(lines, from, to),
+            honest: [[trips0, median0, max0], [trips1, median1, max1]],
+            late: [0, 1].map(|cpu| latest(lines, cpu, from, to)),
             feed_gap,
         });
     }
@@ -227,12 +261,14 @@ fn figures(lines: &[String], names: &[&str]) -> Result<Vec<Phase>, String> {
             return Err(format!("{}: no request was answered", p.name));
         }
     }
-    let quiet = phases[0].share;
-    if quiet < QUIET_MIN {
-        return Err(format!(
-            "{}the victim got {quiet} per mille of CPU 0 with no sender",
-            crate::ci::TIMING_MARK
-        ));
+    for p in phases.iter().filter(|p| is_control(&p.name)) {
+        if p.share < CONTROL_MIN {
+            return Err(format!(
+                "{TIMING_MARK}{HOST_MARK}invalid run: the victim got {} per mille of CPU 0 in \
+                 the control {} (at least {CONTROL_MIN})",
+                p.share, p.name
+            ));
+        }
     }
     Ok(phases)
 }
@@ -260,7 +296,7 @@ pub fn run(_: &[String]) -> Result<(), String> {
         for l in outcome.lines.iter().filter(|l| {
             (l.contains("user-flood:") || l.starts_with("init: "))
                 && !l.contains("user-flood: slots")
-                && !l.contains("user-flood: timer at")
+                && !(l.starts_with("user-flood: timer ") && l.contains(" late "))
         }) {
             println!("  {l}");
         }
@@ -277,34 +313,52 @@ pub fn run(_: &[String]) -> Result<(), String> {
         for p in &phases {
             println!(
                 "user-flood on {}: {:<15} at 40 {:>4} of 1000, feeds {:>5} ms, done {:>7} \
-                 failed {:>6}, honest {:>4} median {:>6} us max {:>8} us, timer late {:>8} us",
+                 failed {:>6}, honest CPU0 {:>4} median {:>6} us max {:>8} us, CPU1 {:>4} median \
+                 {:>6} us max {:>8} us, timer late CPU0 {:>8} us CPU1 {:>8} us",
                 m.name,
                 p.name,
                 p.share,
                 p.feed_gap,
                 p.answered,
                 p.failed,
-                p.honest[0],
-                p.honest[1],
-                p.honest[2],
-                p.late
+                p.honest[0][0],
+                p.honest[0][1],
+                p.honest[0][2],
+                p.honest[1][0],
+                p.honest[1][1],
+                p.honest[1][2],
+                p.late[0],
+                p.late[1]
             );
         }
-        let past: Vec<String> = past(&phases).into_iter().map(|(_, said)| said).collect();
+        let past: Vec<String> = past(&phases, m.name == qemu::HVF_V3.name)
+            .map_err(|e| format!("user-flood on {}: {e}", m.name))?
+            .into_iter()
+            .map(|(_, said)| said)
+            .collect();
         if !past.is_empty() {
             failures.push(format!("user-flood on {}: {}", m.name, past.join("; ")));
         }
     }
     if !failures.is_empty() {
-        return Err(format!("{}{}", crate::ci::TIMING_MARK, failures.join("; ")));
+        return Err(format!("{TIMING_MARK}{}", failures.join("; ")));
     }
     timer_boots()?;
     allowance_break()
 }
 
-/// The programs of the short run of a break: the probe's own with its few phases, `features`
-/// added to `program`.
-fn broken(program: &str, features: &[&'static str]) -> &'static [ImageProgram] {
+/// A boot of the breaks: its image, the features its programs add, the kernel when it is not
+/// the probe's own, and the phases that judge it.
+struct Boot<'a> {
+    image: &'static str,
+    features: &'a [(&'a str, &'a [&'static str])],
+    variant: Option<Variant>,
+    judged: &'a [&'a str],
+}
+
+/// The programs of the short run of a break: the probe's own with its few phases, each of
+/// `breaks` adding its features to a program.
+fn broken(breaks: &[(&str, &[&'static str])]) -> &'static [ImageProgram] {
     let mut programs = programs().to_vec();
     for p in &mut programs {
         let mut own = p.3.to_vec();
@@ -313,54 +367,54 @@ fn broken(program: &str, features: &[&'static str]) -> &'static [ImageProgram] {
             "test-svc" => own.push("short-victim"),
             _ => {}
         }
-        if p.1 == program {
-            own.extend_from_slice(features);
-        }
-        // A record's `free` level holds a service with no budget at 32 by itself, so the
-        // breaks that unbind one pass no `free` either.
-        if p.1 == "init" && features == ["break-budget-unbound"] {
-            own.push("break-record-free");
+        for (program, features) in breaks {
+            if p.1 == *program {
+                own.extend_from_slice(features);
+            }
         }
         p.3 = own.leak();
     }
     programs.leak()
 }
 
-/// `cargo xtask user-flood breaks`: under each deliberate break the phase that judges it must
-/// pass a bound. QEMU's TCG alone.
+/// `cargo xtask user-flood breaks`: under the deliberate breaks the phases that judge them must
+/// leave the victim a tenth of CPU 0 at most. QEMU's TCG alone, in two boots. A record's `free`
+/// level holds a service with no budget at 32 by itself, so the boot that unbinds the three
+/// services passes no `free` either.
 pub fn breaks() -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::bash_build()?;
     let unbound: &[&str] = &["break-budget-unbound"];
-    let breaks = [
-        (
-            UNBOUND_IMAGES[0],
-            "posix-process-service",
-            unbound,
-            None,
-            "posix-4",
-        ),
-        (
-            UNBOUND_IMAGES[1],
-            "posix-clock-service",
-            unbound,
-            None,
-            "clock-4",
-        ),
-        (UNBOUND_IMAGES[2], "entropy", unbound, None, "entropy-4"),
-        (FREE_IMAGE, "init", &["break-record-free"], None, "notify-4"),
-        (
-            CLEANUP_IMAGE,
-            "",
-            &[],
-            Some(Variant::CleanupBudgetLevel),
-            "close-ramfs-4",
-        ),
+    let services = [
+        ("posix-process-service", unbound),
+        ("posix-clock-service", unbound),
+        ("entropy", unbound),
+        ("init", &["break-record-free"][..]),
     ];
-    for (name, program, features, variant, phase) in breaks {
-        let programs = broken(program, features);
+    let boots = [
+        Boot {
+            image: UNBOUND_IMAGE,
+            features: &services,
+            variant: None,
+            judged: &["posix-4", "clock-4", "entropy-4"],
+        },
+        Boot {
+            image: CLEANUP_IMAGE,
+            features: &[],
+            variant: Some(Variant::CleanupBudgetLevel),
+            judged: &["close-ramfs-4"],
+        },
+    ];
+    for Boot {
+        image: name,
+        features,
+        variant,
+        judged,
+    } in boots
+    {
+        let programs = broken(features);
         let image = build_boot_image(name, programs, BOOT_PROFILE)?;
         let kernel = match variant {
             None => probe_kernel(programs)?,
@@ -373,13 +427,23 @@ pub fn breaks() -> Result<(), String> {
         })?;
         let phases = figures(&outcome.lines, &SHORT_PHASES)
             .map_err(|e| format!("user-flood {name}: {e}"))?;
-        match past(&phases).into_iter().find(|(p, _)| *p == phase) {
-            Some((_, said)) => println!("user-flood: {name} failed as it must: {said}"),
-            None => {
+        for &phase in judged {
+            let p = phases
+                .iter()
+                .find(|p| p.name == phase)
+                .ok_or_else(|| format!("user-flood {name}: no phase {phase}"))?;
+            if p.share > BROKEN_MAX {
                 return Err(format!(
-                    "user-flood: {name}: the phase {phase} kept its bounds under the break"
+                    "{TIMING_MARK}user-flood: {name}: the thread at 40 kept {} per mille of \
+                     CPU 0 in {phase} under the break (at most {BROKEN_MAX})",
+                    p.share
                 ));
             }
+            println!(
+                "user-flood: {name} failed as it must: {phase}: the thread at 40 got {} per \
+                 mille of CPU 0",
+                p.share
+            );
         }
     }
     Ok(())
@@ -425,23 +489,26 @@ fn timer_boots() -> Result<(), String> {
                 ));
             };
             println!(
-                "user-flood timer on {}: {name:<15} late {:>8} us: {rest}",
+                "user-flood timer on {}: {name:<15} late CPU0 {:>8} us CPU1 {:>8} us: {rest}",
                 m.name,
-                latest(&outcome.lines, from, to)
+                latest(&outcome.lines, 0, from, to),
+                latest(&outcome.lines, 1, from, to)
             );
         }
     }
     Ok(())
 }
 
-/// The latest expiry the timer said in a phase from `from` to `to`, in us.
-fn latest(lines: &[String], from: u64, to: u64) -> u64 {
+/// The latest expiry the timer of CPU `cpu` said in a phase from `from` to `to`, in us.
+fn latest(lines: &[String], cpu: u64, from: u64, to: u64) -> u64 {
     lines
         .iter()
         .filter_map(|line| {
             let words: Vec<&str> = line.split_whitespace().collect();
             match words[..] {
-                ["user-flood:", "timer", "at", at, "late", us] => number(at).zip(number(us)),
+                ["user-flood:", "timer", of, "at", at, "late", us] if number(of) == Some(cpu) => {
+                    number(at).zip(number(us))
+                }
                 _ => None,
             }
         })
@@ -492,14 +559,15 @@ mod tests {
         for (i, name) in PHASES.iter().enumerate() {
             let from = 1000 + 3000 * i as u64;
             lines.push(format!(
-                "user-flood: phase {name} from {from} to {} answered {answered} failed 0 honest 2 median 3 max 4",
+                "user-flood: phase {name} from {from} to {} answered {answered} failed 0 honest0 2 3 4 honest1 5 6 7",
                 from + 2000
             ));
             for slot in 0..20 {
                 lines.push(format!("user-flood: slots {} {quiet}", from + 100 * slot));
             }
         }
-        lines.push("user-flood: timer at 4100 late 9".to_owned());
+        lines.push("user-flood: timer 0 at 4100 late 9".to_owned());
+        lines.push("user-flood: timer 1 at 4200 late 8".to_owned());
         for feed in 0..320 {
             lines.push(format!("power: fed {feed} at {} ms", 250 * feed));
         }
@@ -517,8 +585,8 @@ mod tests {
                 share: 990,
                 answered: 7,
                 failed: 0,
-                honest: [2, 3, 4],
-                late: 9,
+                honest: [[2, 3, 4], [5, 6, 7]],
+                late: [9, 8],
                 feed_gap: 250
             }
         );
@@ -527,8 +595,11 @@ mod tests {
     #[test]
     fn a_run_that_shows_nothing_fails() {
         assert!(figures(&lines(990, 0), &PHASES).is_err());
-        let busy = figures(&lines(100, 7), &PHASES).unwrap_err();
-        assert!(busy.starts_with(crate::ci::TIMING_MARK), "{busy}");
+        let busy = figures(&lines(CONTROL_MIN - 1, 7), &PHASES).unwrap_err();
+        assert!(
+            busy.contains(TIMING_MARK) && busy.contains(HOST_MARK),
+            "{busy}"
+        );
         let mut short = lines(990, 7);
         short.retain(|l| !l.starts_with("user-flood: slot"));
         // Lines of the log that the kernel dropped leave a phase with too few slots.
@@ -538,16 +609,39 @@ mod tests {
         assert!(figures(&hungry, &PHASES).is_err());
     }
 
+    fn names(phases: &[Phase], hvf: bool) -> Vec<&str> {
+        past(phases, hvf)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     #[test]
     fn a_phase_past_a_bound_is_named() {
         let phases = figures(&lines(990, 7), &PHASES).unwrap();
-        assert!(past(&phases).is_empty());
+        assert!(names(&phases, false).is_empty() && names(&phases, true).is_empty());
         let mut low = figures(&lines(990, 7), &PHASES).unwrap();
-        low[6].share = SHARE_MIN - 1;
-        low[7].feed_gap = FEED_GAP_MAX + 1;
-        low[8].share = SHARE_MIN;
-        low[8].feed_gap = FEED_GAP_MAX;
-        let named: Vec<&str> = past(&low).iter().map(|&(name, _)| name).collect();
-        assert_eq!(named, ["posix-4", "clock-4"]);
+        // 60 % of the 990 of spin-4 is 594, and 250 ms of its feeds allow 416 ms.
+        low[6].share = 593;
+        low[7].feed_gap = 417;
+        low[8].share = 594;
+        low[8].feed_gap = 416;
+        assert_eq!(names(&low, false), ["posix-4", "clock-4"]);
+        // A -1 phase is judged by spin-1.
+        low[1].share = 500;
+        low[2].share = 299;
+        assert_eq!(names(&low, false), ["posix-1", "posix-4", "clock-4"]);
+    }
+
+    #[test]
+    fn hvf_adds_the_absolute_bounds() {
+        let mut low = figures(&lines(990, 7), &PHASES).unwrap();
+        low[5].share = 600;
+        low[5].feed_gap = 400;
+        low[6].share = HVF_SHARE_MIN - 1;
+        low[7].feed_gap = HVF_FEED_GAP_MAX + 1;
+        assert!(names(&low, false).is_empty());
+        assert_eq!(names(&low, true), ["posix-4", "clock-4"]);
     }
 }

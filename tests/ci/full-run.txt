@@ -378,7 +378,7 @@ lane 0: watch-slow
 lane 0: watch-slow breaks
 lane 2: ping-flood
 lane 2: user-flood
-lane 0: user-flood breaks
+lane 2: user-flood breaks
 lane 0: never-policy
 lane 0: never-policy breaks
 lane 0: pkg-slot
