@@ -16,6 +16,90 @@ pub const PER_CLIENT: usize = 48;
 /// is walked whole.
 pub const ROOTS: usize = 32;
 
+/// The clones of one service that the processes of one user other than 0
+/// hold at most, by the real user ID that the process service vouched for
+/// (#1835).
+pub const USER_MOST: usize = 192;
+
+/// The places of a table of clones that the users other than 0 leave free.
+pub const RESERVE: usize = 32;
+
+/// The user of a clone whose request came with no identity that the
+/// process service vouches for: a program of the 0.11 series, and a forged
+/// session that VerifySession replaced. All of them share UNNAMED_MOST.
+pub const UNNAMED: u32 = u32::MAX;
+
+/// The clones of `UNNAMED` at most. Beside `USER_MOST` they stay below the
+/// bound of one tree of processes.
+pub const UNNAMED_MOST: usize = PER_CLIENT;
+
+/// The bit of the count word of CLONE by which a client says it sends its
+/// identity when the service asks for it (the pipe and terminal services).
+pub const CLONE_ASKS: u32 = 1 << 31;
+
+/// The clones one tree of processes holds at most for a Clone of `user`,
+/// where `tree` is the bound of the service: user 0 is exempt.
+pub const fn tree_most(user: Option<u32>, tree: usize) -> usize {
+    match user {
+        Some(0) => usize::MAX,
+        _ => tree,
+    }
+}
+
+/// The user each place of a table of N clones counts for.
+pub struct Shares<const N: usize> {
+    of: [Option<u32>; N],
+}
+
+impl<const N: usize> Default for Shares<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> Shares<N> {
+    pub const fn new() -> Self {
+        Self { of: [None; N] }
+    }
+
+    /// The places that count for `user`. The walk reads each place once.
+    pub fn held_by(&self, user: u32) -> usize {
+        self.of.iter().filter(|&&of| of == Some(user)).count()
+    }
+
+    /// Whether `user` has fewer clones than its share.
+    pub fn below_share(&self, user: u32) -> bool {
+        let most = if user == UNNAMED {
+            UNNAMED_MOST
+        } else {
+            USER_MOST
+        };
+        user == 0 || self.held_by(user) < most
+    }
+
+    /// Whether `user` may take one of the `free` places of the table: user 0
+    /// any of them, another one below its share and above the reserve.
+    pub fn room(&self, user: u32, free: usize) -> bool {
+        if user == 0 {
+            return free != 0;
+        }
+        free > RESERVE && self.below_share(user)
+    }
+
+    /// The clone at `place` counts for `user`; None for a service with no
+    /// process service to name it.
+    pub fn charge(&mut self, place: usize, user: Option<u32>) {
+        if let Some(of) = self.of.get_mut(place) {
+            *of = user;
+        }
+    }
+
+    /// The clone at `place` ended.
+    pub fn release(&mut self, place: usize) {
+        self.charge(place, None);
+    }
+}
+
 /// The places of a service's table of sessions, and of its table of clones,
 /// kept for its root (spec 3.7, issue 575): the root's own session, and the
 /// clones a verification through the root makes for the programs a loader
@@ -149,6 +233,11 @@ impl<const N: usize, const BITS: u32> Clones<N, BITS> {
             #[cfg(test)]
             probes: core::cell::Cell::new(0),
         }
+    }
+
+    /// The places of the table that hold no clone.
+    pub fn free_places(&self) -> usize {
+        N - usize::from(self.live)
     }
 
     /// The place of the live clone `label`: the place its bits name, if the
@@ -466,6 +555,79 @@ mod tests {
     use super::*;
 
     const TAG: u64 = 1 << 63;
+
+    /// Gives clones to `user` in one chain while its share has room: their number.
+    fn take<const N: usize>(c: &mut Clones<N>, shares: &mut Shares<N>, user: u32) -> usize {
+        let mut made = 0;
+        while shares.room(user, c.free_places()) {
+            let Ok(label) = c.give_within(TAG, 7, tree_most(Some(user), N - 1)) else {
+                break;
+            };
+            shares.charge(c.place_of(label).unwrap(), Some(user));
+            made += 1;
+        }
+        made
+    }
+
+    #[test]
+    fn a_user_stops_at_its_share_and_leaves_another_user_room() {
+        let (mut c, mut shares) = (Clones::<320>::new(), Shares::<320>::new());
+        assert_eq!(take(&mut c, &mut shares, 1000), USER_MOST);
+        assert!(shares.room(1001, c.free_places()));
+        assert!(shares.room(0, c.free_places()));
+        assert!(!shares.room(1000, c.free_places()));
+    }
+
+    #[test]
+    fn the_requests_with_no_identity_have_one_small_share() {
+        let (mut c, mut shares) = (Clones::<320>::new(), Shares::<320>::new());
+        assert_eq!(take(&mut c, &mut shares, 1000), USER_MOST);
+        assert_eq!(take(&mut c, &mut shares, UNNAMED), UNNAMED_MOST);
+        // What one user takes both ways stays below the bound of one tree of the pipe and
+        // terminal services (255), so another user of the same tree still has room.
+        assert_eq!(USER_MOST + UNNAMED_MOST, 240);
+        assert!(shares.room(1001, c.free_places()));
+    }
+
+    #[test]
+    fn users_other_than_0_leave_the_reserve_to_user_0() {
+        let (mut c, mut shares) = (Clones::<320>::new(), Shares::<320>::new());
+        take(&mut c, &mut shares, 1000);
+        take(&mut c, &mut shares, 1001);
+        assert_eq!(c.free_places(), RESERVE);
+        for user in [1000, 1001, 1002, UNNAMED] {
+            assert!(!shares.room(user, c.free_places()));
+        }
+        // User 0 takes what is left, past the bound of a tree as well.
+        assert_eq!(take(&mut c, &mut shares, 0), RESERVE);
+        assert_eq!(c.free_places(), 0);
+    }
+
+    #[test]
+    fn user_0_is_exempt_from_the_bound_of_a_tree() {
+        assert_eq!(tree_most(Some(0), 255), usize::MAX);
+        for user in [Some(1000), Some(UNNAMED), None] {
+            assert_eq!(tree_most(user, 255), 255);
+        }
+        let (mut c, mut shares) = (Clones::<320>::new(), Shares::<320>::new());
+        assert_eq!(take(&mut c, &mut shares, 0), 320);
+    }
+
+    #[test]
+    fn a_share_comes_back_as_clones_end_and_a_new_clone_has_no_user() {
+        let (mut c, mut shares) = (Clones::<8>::new(), Shares::<8>::new());
+        let label = c.give(TAG, 7).unwrap();
+        let place = c.place_of(label).unwrap();
+        shares.charge(place, Some(1000));
+        assert_eq!(shares.held_by(1000), 1);
+        shares.release(place);
+        c.gone(label);
+        assert_eq!(shares.held_by(1000), 0);
+        assert_eq!(c.free_places(), 8);
+        // A service with no process service charges nobody.
+        shares.charge(0, None);
+        assert_eq!(shares.held_by(UNNAMED), 0);
+    }
 
     /// A client has PER_CLIENT live clones: the next is refused until one
     /// goes; the service's N bound all clients.
