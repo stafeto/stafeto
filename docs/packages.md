@@ -1269,7 +1269,7 @@ group, and every later request that needs the disk is `IO` at once. Such a servi
 
 **A disk service that init started again** (stafeto#1688). A request that the service left unanswered because it ended is sent again to the new
 instance on a new connection, by the rules `datafs` has (`lib/blk-follow`): two times at most for one request and with no new try after 15 s (a CONNECT that init holds and the BUFFER call have no deadline, so this bounds no wait), and the
-package service prints `pkgd: connected to the disk service again`. The restart is followed once the store is open: a disk service that ends while the package service starts, before it has read the superblock, is not followed, and the store is lost for this run. The new instance has to show the same disk: the number of sectors, the
+package service prints `pkgd: connected to the disk service again`. The restart is followed once the store is open: a disk service that ends while the package service starts, before it has loaded all the packages, is not followed, and the store is lost for this run. The new instance has to show the same disk: the number of sectors, the
 block size, the flags, the name of the device, and the current superblock as it was last flushed. Anything else, a service init no longer
 starts, and the limits above end the store for this run: `pkgd: the disk is lost until the machine starts again: <why>`, the job ends with
 `IO`, and so does every later one. An installation or a removal that meets the restart goes on and succeeds. A program of an installed

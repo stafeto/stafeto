@@ -3188,6 +3188,13 @@ fn other_disk() -> Result<(), String> {
             "{LOST}the new instance of its service serves another disk"
         )],
     )?;
+    // Nothing says the refused disk is connected.
+    if lines
+        .iter()
+        .any(|l| l.contains("connected to the disk service again"))
+    {
+        return Err("store-probe other-disk: a refused disk is said to be connected".to_owned());
+    }
     println!("store-probe other-disk: a disk that shows another superblock is refused: ok");
     Ok(())
 }
