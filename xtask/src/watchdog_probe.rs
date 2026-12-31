@@ -518,7 +518,7 @@ fn second_boot_from_disk() -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     // The files of the image go by its name (rootfs.rs): the try-out's own.
     let image = net_try::image_with_programs(programs)?;
-    let dir = target_dir().join("watchdog-efi");
+    let dir = crate::row_lock::own("watchdog-efi")?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let volume = dir.join("data.raw");

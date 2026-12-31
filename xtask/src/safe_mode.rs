@@ -48,14 +48,15 @@ fn programs(init: &[&'static str], power: &[&'static str]) -> Vec<ImageProgram> 
 }
 
 struct Rig {
-    dir: PathBuf,
+    /// The folder of the job, locked for as long as the rig lives.
+    dir: crate::row_lock::Owned,
     key: PathBuf,
 }
 
 impl Rig {
     /// `part` names the job: each empties a folder of its own.
     fn new(part: &str) -> Result<Rig, String> {
-        let dir = crate::target_dir().join("safe-mode").join(part);
+        let dir = crate::row_lock::own(&format!("safe-mode/{part}"))?;
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // The key of the run goes first: the script of the image that writes it is made once.

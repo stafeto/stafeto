@@ -17,6 +17,10 @@ use std::io::{Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long `own` tries a lock that is held before it refuses the name.
+const AGAIN_FOR: Duration = Duration::from_secs(1);
 
 /// The locks of one directory and this process's share in them.
 struct Rows {
@@ -71,7 +75,18 @@ impl Rows {
             .truncate(false)
             .open(&path)
             .map_err(err)?;
-        match file.try_lock() {
+        // A child of this run that stands between fork and exec has a copy of every open
+        // file, so a lock this run just dropped can be held for a moment more.
+        let until = Instant::now() + AGAIN_FOR;
+        let locked = loop {
+            match file.try_lock() {
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                locked => break locked,
+            }
+        };
+        match locked {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 let mut by = String::new();
@@ -185,6 +200,75 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn a_lock_given_up_a_moment_later_is_taken() {
+        let dir = crate::target_dir().join(format!("row-lock-test-{}", crate::unique_id()));
+        let first = Rows::new(dir.clone(), "the first run".to_owned());
+        let second = Rows::new(dir.clone(), "the second run".to_owned());
+        let held = first.own("efi-disk-x.raw").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            drop(second.own("efi-disk-x.raw").unwrap());
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The names of `NAMES` that `text`, a source with no white space, joins to the target
+    /// directory: written in the call, or held in a variable bound before it.
+    fn bare_joins(text: &str) -> Vec<&'static str> {
+        const NAMES: [&str; 5] = [
+            "\"efi-disk",
+            "\"vpn-writes",
+            "\"net-try",
+            "\"layer-",
+            "\"sched-load-{",
+        ];
+        let mut bare = Vec::new();
+        for (at, lead) in text.match_indices("target_dir().join(") {
+            let argument = &text[at + lead.len()..];
+            let written = argument.strip_prefix("format!(").unwrap_or(argument);
+            if let Some(name) = NAMES.iter().find(|n| written.starts_with(*n)) {
+                bare.push(*name);
+                continue;
+            }
+            let variable: String = argument
+                .trim_start_matches('&')
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if variable.is_empty()
+                || !argument.trim_start_matches('&')[variable.len()..].starts_with(')')
+            {
+                continue;
+            }
+            let Some(bound) = text[..at].rfind(&format!("let{variable}=")) else {
+                continue;
+            };
+            let value = &text[bound + variable.len() + 4..at];
+            let value = value.split(';').next().unwrap_or_default();
+            // A name with the number of the run is the run's own.
+            if value.contains("unique_id()") {
+                continue;
+            }
+            bare.extend(NAMES.iter().find(|n| value.contains(*n)));
+        }
+        bare
+    }
+
+    #[test]
+    fn a_name_held_in_a_variable_is_found() {
+        let held = "lettag=1;letesp_name=format!(\"efi-disk-x{tag}.raw\");letesp=target_dir().join(&esp_name);";
+        assert_eq!(bare_joins(held), ["\"efi-disk"]);
+        let locked = "letesp_name=format!(\"efi-disk-x.raw\");letesp=row_lock::own(&esp_name)?;";
+        assert!(bare_joins(locked).is_empty());
+        let own =
+            "lettag=format!(\"layer-x-{}\",crate::unique_id());letdir=target_dir().join(&tag);";
+        assert!(bare_joins(own).is_empty());
+    }
+
     /// Every disk of the loader that a row writes under the target directory comes from `own`.
     #[test]
     fn every_disk_of_a_row_is_locked() {
@@ -202,18 +286,8 @@ mod tests {
                 .unwrap()
                 .split_whitespace()
                 .collect();
-            for start in ["target_dir().join(", "target_dir().join(format!("] {
-                for name in [
-                    "\"efi-disk",
-                    "\"vpn-writes",
-                    "\"net-try",
-                    "\"layer-",
-                    "\"sched-load-{",
-                ] {
-                    if text.contains(&format!("{start}{name}")) {
-                        bare.push(format!("{}: {start}{name}", path.display()));
-                    }
-                }
+            for name in bare_joins(&text) {
+                bare.push(format!("{}: {name}", path.display()));
             }
         }
         assert!(bare.is_empty(), "take these from row_lock::own: {bare:?}");

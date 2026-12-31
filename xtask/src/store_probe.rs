@@ -1324,7 +1324,7 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
     let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let esp = target_dir().join(&esp_name);
+    let esp = crate::row_lock::own(&esp_name)?;
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
