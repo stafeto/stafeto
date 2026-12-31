@@ -4147,7 +4147,7 @@ struct claim {
 };
 
 /* The holders one case starts at most, and the counters of refused starts. */
-enum { HOLDERS_MOST = 10, REFUSAL_COUNTS = 16 };
+enum { HOLDERS_MOST = 16, REFUSAL_COUNTS = 16 };
 
 /* The indices of the counters of refused starts (proto_process REFUSED_*). */
 enum { REFUSED_OF_USER = 7, REFUSED_OF_USER_LOADERS = 8, REFUSED_OF_USER_POOL = 9 };
@@ -4159,11 +4159,11 @@ static int users_execed_role(void) {
     for (;;) pause();
 }
 
-/* User 1000 in a group of its own, which ends with SIGKILL: bare forks up to 32, or loads held
+/* User `uid` in a group of its own, which ends with SIGKILL: bare forks up to 32, or loads held
  * open. After a refusal it tries an exec. */
-static int users_hog_role(int loads) {
+static int users_hog_role(uid_t uid, int loads) {
     struct claim said = {0, 0, 0};
-    if (setpgid(0, 0) != 0 || setuid(1000) != 0) return 2;
+    if (setpgid(0, 0) != 0 || setuid(uid) != 0) return 2;
     if (loads) {
         int held = stafeto_probe_hold_loads();
         said.made = held & 0xff;
@@ -4189,13 +4189,17 @@ static int users_hog_role(int loads) {
     for (;;) pause();
 }
 
-/* Another user forks: its exit status is the errno of the fork, 0 when it forked. */
+/* Another user forks and starts a program: its exit status is the errno of the first that
+ * fails, 0 when both went through. */
 static int users_other_role(void) {
     if (setuid(1001) != 0) return 200;
     pid_t pid = fork();
     if (pid == 0) _exit(0);
     if (pid < 0) return errno;
     reap("the fork of user 1001", pid, 0, 0);
+    int e = spawn(&pid, "exit7", NULL, NULL);
+    if (e != 0) return e;
+    reap("the program of user 1001", pid, 7, 0);
     return failures ? 201 : 0;
 }
 
@@ -4205,36 +4209,39 @@ struct claims {
     int holders, made, refusal, exec, start;
 };
 
-static void users_claim(struct claims *all, const char *role_name) {
+/* The holders of each of the `count` roles in turn. */
+static void users_claim(struct claims *all, const char *const *roles, int count) {
     *all = (struct claims){.exec = -1};
-    while (all->holders < HOLDERS_MOST) {
-        int up[2];
-        if (pipe(up) != 0) return;
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_adddup2(&actions, up[1], 10);
-        posix_spawn_file_actions_addclose(&actions, up[0]);
-        posix_spawn_file_actions_addclose(&actions, up[1]);
-        pid_t pid = -1;
-        all->start = spawn(&pid, role_name, &actions, NULL);
-        posix_spawn_file_actions_destroy(&actions);
-        close(up[1]);
-        if (all->start != 0) {
+    for (int r = 0; r < count; r++) {
+        while (all->holders < HOLDERS_MOST) {
+            int up[2];
+            if (pipe(up) != 0) return;
+            posix_spawn_file_actions_t actions;
+            posix_spawn_file_actions_init(&actions);
+            posix_spawn_file_actions_adddup2(&actions, up[1], 10);
+            posix_spawn_file_actions_addclose(&actions, up[0]);
+            posix_spawn_file_actions_addclose(&actions, up[1]);
+            pid_t pid = -1;
+            all->start = spawn(&pid, roles[r], &actions, NULL);
+            posix_spawn_file_actions_destroy(&actions);
+            close(up[1]);
+            if (all->start != 0) {
+                close(up[0]);
+                return;
+            }
+            all->holder[all->holders++] = pid;
+            struct claim said = {0, -1, 0};
+            if (read(up[0], &said, sizeof said) != sizeof said) said.refusal = -1;
+            all->made += said.made;
+            if (said.refusal > 0) {
+                all->refusal = said.refusal;
+                int e = -1;
+                if (read(up[0], &e, sizeof e) != sizeof e) e = -1;
+                all->exec = e;
+            }
             close(up[0]);
-            return;
+            if (said.made == 0) break;
         }
-        all->holder[all->holders++] = pid;
-        struct claim said = {0, -1, 0};
-        if (read(up[0], &said, sizeof said) != sizeof said) said.refusal = -1;
-        all->made += said.made;
-        if (said.refusal > 0) {
-            all->refusal = said.refusal;
-            int e = -1;
-            if (read(up[0], &e, sizeof e) != sizeof e) e = -1;
-            all->exec = e;
-        }
-        close(up[0]);
-        if (said.made == 0) return;
     }
 }
 
@@ -4258,15 +4265,24 @@ static int users_other(void) {
     return WEXITSTATUS(status);
 }
 
-/* One case: the holders take all they can of `what`, then the superuser forks and makes a
- * set-ID start and user 1001 forks. `counter` is the refusal the holders met, `refusal` its
- * errno, `other` what user 1001's fork comes to. */
-static void users_case(const char *what, const char *role_name, int counter, int refusal,
-                       int other) {
-    unsigned long long before[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
+/* The holders of one case: whom they are, the counter of the refusal they meet, its errno,
+ * what user 1001's fork and start come to, and what they make (0: the case says nothing). */
+struct share {
+    const char *what;
+    const char *roles[3];
+    int count, counter, refusal, other, made;
+};
+
+/* One case: the holders take all they can, then the superuser forks and makes a set-ID start
+ * and user 1001 forks and starts a program. No limit refuses the superuser. */
+static void users_case(const struct share *share) {
+    const char *what = share->what;
+    unsigned long long before[REFUSAL_COUNTS] = {0}, held[REFUSAL_COUNTS] = {0};
+    unsigned long long rooted[REFUSAL_COUNTS] = {0}, after[REFUSAL_COUNTS] = {0};
     unsigned long counts = stafeto_probe_start_refusals(before, REFUSAL_COUNTS);
     struct claims all;
-    users_claim(&all, role_name);
+    users_claim(&all, share->roles, share->count);
+    stafeto_probe_start_refusals(held, REFUSAL_COUNTS);
 
     pid_t child = fork();
     if (child == 0) _exit(7);
@@ -4277,11 +4293,12 @@ static void users_case(const char *what, const char *role_name, int counter, int
     pid_t setid = -1;
     int started = posix_spawn(&setid, "/bin/procs-setid", NULL, NULL, argv, envp);
     if (started == 0) reap("the set-ID program beside the holders", setid, 7, 0);
+    stafeto_probe_start_refusals(rooted, REFUSAL_COUNTS);
     int second = users_other();
     stafeto_probe_start_refusals(after, REFUSAL_COUNTS);
 
-    printf("posix-procs: users: %s: %d holders of user 1000 made %d, refusal %d, exec %d, "
-           "a holder start %d; root fork %d, set-ID %d; user 1001 %d; refused",
+    printf("posix-procs: users: %s: %d holders made %d, refusal %d, exec %d, a holder start %d; "
+           "root fork %d, set-ID %d; user 1001 %d; refused",
            what, all.holders, all.made, all.refusal, all.exec, all.start, forked, started,
            second);
     for (unsigned long k = 0; k < counts; k++) printf(" %llu", after[k] - before[k]);
@@ -4292,30 +4309,35 @@ static void users_case(const char *what, const char *role_name, int counter, int
     (snprintf(name, sizeof name, "users: %s: %s", what, text), expect(name, got, want))
     USERS_EXPECT("a fork by the superuser", forked, 0);
     USERS_EXPECT("a set-ID start", started, 0);
-    USERS_EXPECT("a fork by user 1001", second, other);
-    USERS_EXPECT("the refusal of user 1000", all.refusal, refusal);
-    USERS_EXPECT("its refusal is counted", after[counter] > before[counter], 1);
+    USERS_EXPECT("a start by user 1001", second, share->other);
+    USERS_EXPECT("the refusal of the holders", all.refusal, share->refusal);
+    USERS_EXPECT("their refusal is counted", held[share->counter] > before[share->counter], 1);
     int others = 0;
-    for (unsigned long k = 0; k < counts; k++)
-        if (k != (unsigned long)counter && k != 0 && after[k] != before[k] && other == 0) others++;
-    USERS_EXPECT("no other limit refused", others, 0);
-    if (counter == REFUSED_OF_USER) {
+    for (unsigned long k = 0; k < counts; k++) {
+        others += (int)(after[k] - rooted[k]);
+        if (rooted[k] != held[k]) {
+            snprintf(name, sizeof name, "users: %s: refused[%lu] of the superuser", what, k);
+            expect(name, (int)(rooted[k] - held[k]), 0);
+        }
+    }
+    USERS_EXPECT("refusals of user 1001", others > 0, share->other != 0);
+    if (share->counter == REFUSED_OF_USER) {
         /* 160 records of user 1000: the holders and their forks; a holder that made nothing
          * changed its user with the share full. */
         USERS_EXPECT("the records of user 1000", all.made + all.holders - 1, 160);
-    } else if (counter == REFUSED_OF_USER_LOADERS) {
-        USERS_EXPECT("the loads user 1000 holds", all.made, 12);
-        USERS_EXPECT("an exec of user 1000", all.exec, EAGAIN);
+    } else if (share->counter == REFUSED_OF_USER_LOADERS) {
+        USERS_EXPECT("the loads they hold", all.made, share->made);
+        USERS_EXPECT("an exec of a holder", all.exec, EAGAIN);
     } else {
-        USERS_EXPECT("user 1000 made programs", all.made > 0, 1);
-        USERS_EXPECT("an exec of user 1000", all.exec, ENOMEM);
+        USERS_EXPECT("the holders made programs", all.made > 0, 1);
+        USERS_EXPECT("an exec of a holder", all.exec, ENOMEM);
     }
     users_release(&all);
 
     /* What an ended holder took comes back in the service's own work. */
     int made = all.made;
     for (int try = 0;; try++) {
-        users_claim(&all, role_name);
+        users_claim(&all, share->roles, share->count);
         users_release(&all);
         if (all.made == made || try == 50) break;
         pause_ms(20);
@@ -4327,11 +4349,19 @@ static void users_case(const char *what, const char *role_name, int counter, int
 /* A superuser's child of init's client, as an SSH server is. `big`: the image whose pool holds
  * more programs than one user may have. */
 static int users_root_role(int big) {
+    static const struct share records = {"records", {"usersforks"}, 1, REFUSED_OF_USER, EAGAIN, 0, 0};
+    static const struct share memory = {"memory", {"usersforks"}, 1, REFUSED_OF_USER_POOL, ENOMEM,
+                                        ENOMEM, 0};
+    static const struct share one = {"loaders of one user", {"usersloads"}, 1,
+                                     REFUSED_OF_USER_LOADERS, EAGAIN, 0, 6};
+    static const struct share three = {"loaders", {"usersloads", "usersloads2", "usersloads3"}, 3,
+                                       REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN, 12};
     if (big) {
-        users_case("records", "usersforks", REFUSED_OF_USER, EAGAIN, 0);
+        users_case(&records);
     } else {
-        users_case("memory", "usersforks", REFUSED_OF_USER_POOL, ENOMEM, ENOMEM);
-        users_case("loaders", "usersloads", REFUSED_OF_USER_LOADERS, EAGAIN, EAGAIN);
+        users_case(&memory);
+        users_case(&one);
+        users_case(&three);
     }
     if (!failures) printf("posix-procs: users: the superuser starts beside a full share ok\n");
     return failures ? 1 : 0;
@@ -4488,8 +4518,10 @@ static int role(const char *name) {
     if (strcmp(name, "placesother") == 0) return places_other_role();
     if (strcmp(name, "usersroot") == 0) return users_root_role(0);
     if (strcmp(name, "usersbig") == 0) return users_root_role(1);
-    if (strcmp(name, "usersforks") == 0) return users_hog_role(0);
-    if (strcmp(name, "usersloads") == 0) return users_hog_role(1);
+    if (strcmp(name, "usersforks") == 0) return users_hog_role(1000, 0);
+    if (strcmp(name, "usersloads") == 0) return users_hog_role(1000, 1);
+    if (strcmp(name, "usersloads2") == 0) return users_hog_role(1002, 1);
+    if (strcmp(name, "usersloads3") == 0) return users_hog_role(1003, 1);
     if (strcmp(name, "usersexeced") == 0) return users_execed_role();
     if (strcmp(name, "usersother") == 0) return users_other_role();
 #endif

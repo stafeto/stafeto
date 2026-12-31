@@ -227,6 +227,10 @@ mod tests {
                     source_const("services/process/src/loaders.rs", "LOADER_RESERVE"),
                 ),
                 (
+                    "Places of the loaders one real user ID other than 0 holds at once, committed loads that wait for their take among them",
+                    source_const("services/process/src/loaders.rs", "LOADERS_OF_USER"),
+                ),
+                (
                     "Quotas of the caller's record that a start by a user other than 0 leaves in the pool of the process service",
                     source_const("services/process/src/loaders.rs", "USER_RESERVE_QUOTAS"),
                 ),

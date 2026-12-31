@@ -3752,6 +3752,13 @@ impl Processes {
         self.start_child(index, birth, r)
     }
 
+    /// Whether a load for real user ID `uid` may take a place of the loaders (#719).
+    fn user_loader_room(&self, uid: u32) -> bool {
+        let records = &self.records;
+        self.loaders
+            .user_room(uid, |record| records.get(record).map(|r| r.credentials.uid))
+    }
+
     /// Whether the pool has room for a process of `quota` bytes: past the places of the grants
     /// that are free (not for a child that holds one) and `user` bytes that a user other than 0
     /// leaves to user 0 (#719). A refusal is counted, by whether the room of user 0 alone made
@@ -3789,7 +3796,7 @@ impl Processes {
     /// level; the reply waits for Boot. AGAIN while a load of the record
     /// waits, past CHILDREN_MAX children or the 16 places of loaders, and
     /// past the share of a user other than 0 (#719: USER_PROCESSES records,
-    /// all places of loaders but LOADER_RESERVE); PERMISSION for a group
+    /// LOADERS_OF_USER places of loaders, none of the last LOADER_RESERVE); PERMISSION for a group
     /// setpgid would refuse; NOT_FOUND without a loader or a session of the
     /// loaders; NO_MEMORY past the pool, which such a user finds smaller by
     /// USER_RESERVE_QUOTAS quotas. One walk of the records and the copy of
@@ -3824,7 +3831,7 @@ impl Processes {
             return refuse(proto_process::AGAIN);
         }
         let uid = self.records.get(index).expect("the caller").credentials.uid;
-        if !self.loaders.user_room(uid) {
+        if !self.user_loader_room(uid) {
             self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
             return refuse(proto_process::AGAIN);
         }
@@ -4432,7 +4439,7 @@ impl Processes {
             return refuse(proto_process::AGAIN);
         }
         let (uid, quota) = (record.credentials.uid, record.quota);
-        if !self.loaders.user_room(uid) {
+        if !self.user_loader_room(uid) {
             self.refused[proto_process::REFUSED_USER_LOADERS] += 1;
             return refuse(proto_process::AGAIN);
         }

@@ -224,9 +224,12 @@ pub const LOADERS: usize = 16;
 /// children's loaders lag may hold many of them for a short time.
 pub const LOADERS_OF_PARENT: usize = 2;
 
-/// The places of the loaders a user other than 0 leaves free (#719): a process holds
+/// The places of the loaders that users other than 0 leave free (#719): a process holds
 /// LOADERS_OF_PARENT of them, so eight processes of one user held all, with no end in time.
 pub const LOADER_RESERVE: usize = 4;
+/// The places of the loaders one real user ID other than 0 holds at most (#719): half of those
+/// past LOADER_RESERVE, so that one such user leaves places for another.
+pub const LOADERS_OF_USER: usize = 6;
 
 /// Where a load is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,19 +320,25 @@ impl<T> Loaders<T> {
     }
 
     /// Whether a load of a process of real user ID `uid` may take a place: any free one for
-    /// user 0, else one of those past LOADER_RESERVE.
-    pub fn user_room(&self, uid: u32) -> bool {
-        // Deliberate breakage (`cargo xtask posix-procs user-loaders-break`): no places are
-        // left free, so one user holds them all.
-        uid == 0
-            || cfg!(feature = "break-user-loaders")
-            || self
-                .places
-                .iter()
-                .zip(&self.generations)
-                .filter(|&(place, &generation)| place.is_none() && generation != u32::MAX)
-                .count()
-                > LOADER_RESERVE
+    /// user 0, else one of those past LOADER_RESERVE while the user holds fewer than
+    /// LOADERS_OF_USER. `uid_of` gives the real user ID of the record a place loads. One walk
+    /// of the LOADERS places.
+    pub fn user_room(&self, uid: u32, uid_of: impl Fn(usize) -> Option<u32>) -> bool {
+        if uid == 0 {
+            return true;
+        }
+        let (mut free, mut own) = (0, 0);
+        for (place, &generation) in self.places.iter().zip(&self.generations) {
+            match place {
+                Some(place) if uid_of(place.record) == Some(uid) => own += 1,
+                None if generation != u32::MAX => free += 1,
+                _ => {}
+            }
+        }
+        // Deliberate breakages (`cargo xtask posix-procs user-loaders-break`: no places are
+        // left free of users; `user-loaders-each-break`: one user takes all of them).
+        (cfg!(feature = "break-user-loaders") || free > LOADER_RESERVE)
+            && (cfg!(feature = "break-user-loaders-each") || own < LOADERS_OF_USER)
     }
 
     /// Whether the record in `parent` may start another load: a place is
@@ -840,21 +849,52 @@ mod tests {
     }
 
     #[test]
-    fn a_user_leaves_four_places_free() {
+    fn users_leave_four_places_free() {
         let mut t = Loaders::<()>::new();
+        // The record a place loads, and the real user ID of that record.
+        let uid_of = |record: usize| {
+            Some(if record <= LOADERS_OF_USER {
+                1000
+            } else {
+                1002
+            })
+        };
         for record in 1..=LOADERS - LOADER_RESERVE {
-            assert!(t.user_room(1000), "place {record}");
+            assert!(
+                t.user_room(uid_of(record).unwrap(), uid_of),
+                "place {record}"
+            );
             assert!(t.take(record, record + 100, 1, ()).is_some());
         }
-        assert!(!t.user_room(1000));
-        assert!(!t.user_room(65534));
+        assert!(!t.user_room(1001, uid_of));
+        assert!(!t.user_room(65534, uid_of));
         for record in LOADERS - LOADER_RESERVE + 1..=LOADERS {
-            assert!(t.user_room(0));
+            assert!(t.user_room(0, uid_of));
             assert!(t.take(record, record + 100, 1, ()).is_some());
         }
         assert!(!t.room());
         t.free(1);
-        assert!(t.user_room(0) && !t.user_room(1000));
+        assert!(t.user_room(0, uid_of) && !t.user_room(1001, uid_of));
+    }
+
+    #[test]
+    fn one_user_holds_six_places_at_most() {
+        let mut t = Loaders::<()>::new();
+        let uid_of = |_| Some(1000);
+        for record in 1..=LOADERS_OF_USER {
+            assert!(t.user_room(1000, uid_of), "place {record}");
+            assert!(t.take(record, record + 100, 1, ()).is_some());
+        }
+        assert!(!t.user_room(1000, uid_of));
+        assert!(t.user_room(1001, uid_of), "another user's");
+        assert!(t.user_room(0, uid_of));
+        // A committed place counts until its Take.
+        let slot = t.of(1).unwrap();
+        t.get_mut(slot).unwrap().stage = Stage::Loaded;
+        t.commit(1).unwrap();
+        assert!(!t.user_room(1000, uid_of));
+        t.free(1);
+        assert!(t.user_room(1000, uid_of));
     }
 
     /// Places the parent committed (Ready) wait for the child's Take and do

@@ -134,6 +134,7 @@ lane 0: posix-procs cwd-break
 lane 0: posix-procs users
 lane 0: posix-procs user-records-break
 lane 0: posix-procs user-loaders-break
+lane 0: posix-procs user-loaders-each-break
 lane 0: posix-procs user-pool-break
 lane 0: posix-procs places-break
 lane 0: posix-procs places-bind-break
