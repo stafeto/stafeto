@@ -606,6 +606,41 @@ pub fn probe_abort(pid: &mut i32) -> i32 {
     }
 }
 
+/// Loads of ForkStart the caller leaves open, with no commit and no abort,
+/// until the service refuses one: the client that holds places of the
+/// loaders (#719). The copies of C are kept, so the loads end with the
+/// process alone. The number held in the low byte and the errno of the
+/// refusal above it (0 for none in `HELD_MOST` calls).
+pub fn probe_hold_loads() -> i32 {
+    use proto_process::Method::ForkStart;
+    const HELD_MOST: i32 = 8;
+    let start = proto_process::ForkStart {
+        level: crate::threads::own_block()
+            .base_level
+            .load(Ordering::Relaxed) as u8,
+        ignored: 0,
+        caught: 0,
+        flags: 0,
+    };
+    let mut w = Writer::new();
+    if ForkStart.header().write(&mut w).is_err() || start.write(&mut w).is_err() {
+        return EIO << 8;
+    }
+    for held in 0..HELD_MOST {
+        let mut buffer = [0; rt::abi::MESSAGE_MAX];
+        let Ok(mut reply) = crate::process::send_again(&w) else {
+            return held | EIO << 8;
+        };
+        let mut r = proto_wire::Reader::new(reply.bytes(&mut buffer));
+        let status = Status::from_code(r.u32().unwrap_or(proto_wire::BAD_SIZE));
+        if status != Status::Ok {
+            return held | start_errno(status) << 8;
+        }
+        core::mem::forget(reply.handles.take::<Channel>(0));
+    }
+    HELD_MOST
+}
+
 /// How many shared objects the memory map holds, for the probes.
 pub fn probe_shared_objects() -> u64 {
     crate::allocation::regions(|map| map.objects().filter(|(_, o)| o.shared).count() as u64)

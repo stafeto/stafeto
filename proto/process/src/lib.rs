@@ -128,8 +128,8 @@
 //! service's quota left for the children past its reserve, what a probe
 //! reads to see that ended loads gave their quota back; then REFUSALS u64,
 //! the counts of the starts a child the service refused, by reason
-//! (REFUSED_*), for the probe that tells which limit a refused fork or
-//! spawn met.
+//! (REFUSED_*; the share of a user counts refused execs too), for the probe
+//! that tells which limit a refused fork or spawn met.
 //!
 //! Replace, through the channel with no label, from the service's own
 //! thread that tells init of an exec (replace.rs): body the session label
@@ -1802,8 +1802,13 @@ pub const REFUSED_GENERATIONS: usize = 3;
 pub const REFUSED_POOL: usize = 4;
 pub const REFUSED_CREATE: usize = 5;
 pub const REFUSED_PIECE: usize = 6;
+/// The share of a user other than 0 (#719): its records, its places of the loaders, and the
+/// room in the pool it leaves for user 0. The last two count refused execs too.
+pub const REFUSED_USER: usize = 7;
+pub const REFUSED_USER_LOADERS: usize = 8;
+pub const REFUSED_USER_POOL: usize = 9;
 /// The number of reasons.
-pub const REFUSALS: usize = 7;
+pub const REFUSALS: usize = 10;
 
 /// The memory the process service has to give to processes: its quota, and
 /// the part of it that no process holds. The tail of a List reply.
