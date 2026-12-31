@@ -412,7 +412,7 @@ pub fn clock_set_unsigned() -> i32 {
         request.u64(0)?;
         let reply = sys::send(clock, request.as_bytes()).map_err(Status::Kernel)?;
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
-        Ok::<_, Status>(Reader::new(reply.bytes(&mut buffer)).u32()?)
+        Reader::new(reply.bytes(&mut buffer)).u32()
     })();
     result.map_or_else(|status| status.code() as i32, |code| code as i32)
 }
