@@ -141,9 +141,59 @@ const BASE_TABLE: &[Record] = &[
     feature = "pi5-rp1-phy",
     feature = "pi5-fb-probe",
     feature = "pi5-screen",
-    feature = "pi5-gpio"
+    feature = "pi5-gpio",
+    feature = "pi5-user-flood"
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The flood of the probe `user-flood` (tests/user-flood, stafeto#1825): a POSIX program of an
+/// ordinary user that sends requests from its threads on the other CPUs.
+#[cfg(feature = "pi5-user-flood")]
+const USER_FLOOD: Record = Record {
+    name: "user-flood",
+    program: "user-flood",
+    args: b"user-flood\0",
+    connects: &["ramfs", "uart", "clock", "posix", "entropy"],
+    cpus: super::ALL_CPUS,
+    restart: Restart::Never,
+    // An ordinary user: the image has one root process, the shell's launcher.
+    root: false,
+    ..named(super::ramfs::POSIX_DIALOG_TABLE, "posix-probe")
+};
+
+/// The thread of that probe whose share of CPU 0 is counted (tests/svc, role `V`): at 40, below
+/// the services it measures, above every program.
+#[cfg(feature = "pi5-user-flood")]
+const VICTIM: Record = Record {
+    kind: super::Kind::Client,
+    restart: Restart::Never,
+    console: true,
+    cpus: 1,
+    ..super::test::echo(
+        "victim",
+        40,
+        crate::watch::Watch {
+            period_ns: 250_000_000,
+            deadline_ns: 1_000_000_000,
+        },
+        b"V",
+    )
+};
+
+/// The shell image of the board with the probe `user-flood`.
+#[cfg(feature = "pi5-user-flood")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = USER_FLOOD;
+    out[N + 1] = VICTIM;
+    out
+};
 
 /// Where the bridge's outbound window has to lie for the addresses of this table to reach the RP1:
 /// 0x1c_0000_0000, as `rp1` checks before its first write (`rp1::arm`): the low bits of the base in

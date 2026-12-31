@@ -254,6 +254,7 @@ mod symbolize;
 mod tree_lock;
 mod untag;
 mod usb_input_probe;
+mod user_flood;
 mod users;
 mod vi_dialog;
 mod vpn_boot_data;
@@ -4456,6 +4457,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; prints the share a thread at 40 keeps and the feeds of the power service
   ping-flood    what threads of one program on other CPUs take from CPU 0 when they send PING to init without a pause, on four CPUs; prints the share a thread on CPU 0 keeps
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
@@ -4710,6 +4712,7 @@ fn main() {
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
         },
         Some("ping-flood") => ping_flood::run(&args[1..]),
+        Some("user-flood") => user_flood::run(&args[1..]),
         Some("watch-slow") => match args.get(1).map(String::as_str) {
             Some("breaks") => watch_slow::breaks(),
             _ => watch_slow::run(&args[1..]),
@@ -17047,6 +17050,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("watch-slow breaks", watch_slow::breaks),
         // What PING from threads on other CPUs takes from CPU 0, as a figure.
         job("ping-flood", || ping_flood::run(&[])),
+        // What an ordinary user's requests to posix, clock and entropy take from CPU 0.
+        job("user-flood", || user_flood::run(&[])),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -22687,6 +22692,8 @@ fn ci_lints() -> Result<(), String> {
         "os-test-run",
         "--package",
         "posix-random-probe",
+        "--package",
+        "user-flood",
         "--package",
         "posix-display-probe",
         "--package",

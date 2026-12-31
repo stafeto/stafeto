@@ -341,6 +341,20 @@ Init answers every request at 63 on CPU 0 and sets no limit to the PINGs of a se
 
 With threads in the place of the pingers that spin and send nothing, the thread on CPU 0 kept its share (81 % on TCG). So one program can take the whole of CPU 0 from every level below 63 for as long as it sends. The probe prints the figure in every run of ci and sets no bound on it.
 
+## A user's requests to posix, clock and entropy
+
+None of the three services has a budget or a limit to the requests of a session, and all run at 48 or above on CPU 0. `cargo xtask user-flood` measures what an ordinary user's threads on CPUs 1 to 3 take from a thread at 40 on CPU 0 when they send QUERY, GET or a FillCancel without a pause, on the shell image of the Raspberry Pi 5 on four CPUs of QEMU. The run of 2026-12-31 on a MacBook, share of CPU 0 the thread got in a phase of 2 s and the longest time between two feeds of the power service (it feeds every 250 ms):
+
+| Threads on each of CPUs 1 to 3 | TCG share | HVF share | TCG feed gap | HVF feed gap |
+|---|---|---|---|---|
+| none | 93 % | 93 % | 0.26 s | 0.25 s |
+| one, spinning | 94 % | 95 % | 0.25 s | 0.25 s |
+| one, to posix, clock or entropy | 5 % | 0 % | 0.25 to 0.26 s | 0.28 to 0.34 s |
+| four, spinning | 93 % | 95 % | 0.25 s | 0.25 s |
+| four, to posix, clock or entropy | 0 % | 0 % | 1.8 to 2.2 s | 1.8 to 2.2 s |
+
+With four threads a CPU the power service gave no feed for the whole of a phase. On the board a flood of 15 s lets the watchdog reset it.
+
 ## Large frames in the step of the switch (step 4 of the parity plan)
 
 With `jumbo 1` in `netd.conf` the ENA device is given the MTU of the VPC (9 001) and the consumers' interfaces take frames up to 9 015 bytes. Without the row nothing here applies: every length, ring layout and bound is the old one. The QEMU Virtio path has no large frames, and the images that count steps (`steps`) never meet one.

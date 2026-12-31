@@ -720,6 +720,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("watch-slow", 20),
     ("watch-slow breaks", 40),
     ("ping-flood", 15),
+    ("user-flood", 80),
     ("never-policy", 12),
     ("never-policy breaks", 114),
     ("pkg-slot", 35),
@@ -1204,6 +1205,8 @@ const TIMING: &[&str] = &[
     "smp 4 window",
     // The share of CPU 0 in the window with no pinger, which the load of the host takes.
     "ping-flood",
+    // The share of the quiet phase, as for ping-flood.
+    "user-flood",
 ];
 
 /// The kind of a probe.
@@ -4317,6 +4320,7 @@ mod tests {
                 "window-poll",
                 "smp 4 window",
                 "ping-flood",
+                "user-flood",
             ]
         );
         // A step past its bound is the defect the step probes exist to catch.
