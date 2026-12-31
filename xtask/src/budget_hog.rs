@@ -751,6 +751,21 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "deferred commands with no deadline",
         ),
         (
+            Variant::CmdUnstampedTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "a turn of commands that leaves the time of the last drain",
+        ),
+        (
+            Variant::CmdTimersLastTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "a dying timer behind the commands of threads",
+        ),
+        (
+            Variant::CmdUnmarkedTest,
+            "ordinary_commands_wait_for_the_services_levels",
+            "a turn of commands that passes no quiescent point",
+        ),
+        (
             Variant::BoostKeepReviewTest,
             "a_boost_of_another_cpu_is_asked_once_for_each_rise",
             "a level a replenishment took and no boost asked again",

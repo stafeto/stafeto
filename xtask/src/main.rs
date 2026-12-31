@@ -86,6 +86,7 @@ mod console_lines;
 mod core_dump;
 mod cpus_dialog;
 mod crate_breaks;
+mod ctl_loop;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
@@ -2961,6 +2962,12 @@ enum Variant {
     CmdNoDeferTest,
     CmdStaysParkedTest,
     CmdNoDueTest,
+    /// A turn of the ordinary commands that leaves the time of the last drain
+    /// (`break-cmd-turn-unstamped`), lets a dying timer wait behind threads
+    /// (`break-cmd-timers-last`) or passes no quiescent point (`break-cmd-turn-unmarked`).
+    CmdUnstampedTest,
+    CmdTimersLastTest,
+    CmdUnmarkedTest,
     /// A review of the level keeps the record of the boost asked
     /// (`break-boost-keep-review`): the test of the record must catch it.
     BoostKeepReviewTest,
@@ -2982,7 +2989,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 250] = [
+    const ALL: [Variant; 253] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3226,6 +3233,9 @@ impl Variant {
         Variant::CmdNoDeferTest,
         Variant::CmdStaysParkedTest,
         Variant::CmdNoDueTest,
+        Variant::CmdUnstampedTest,
+        Variant::CmdTimersLastTest,
+        Variant::CmdUnmarkedTest,
         Variant::BoostKeepReviewTest,
         Variant::RingEveryRequestTest,
         Variant::RingEqualLevelTest,
@@ -3458,6 +3468,9 @@ impl Variant {
             Variant::CmdNoDeferTest => Some("ktest,break-cmd-no-defer"),
             Variant::CmdStaysParkedTest => Some("ktest,break-cmd-stays-parked"),
             Variant::CmdNoDueTest => Some("ktest,break-cmd-no-due"),
+            Variant::CmdUnstampedTest => Some("ktest,break-cmd-turn-unstamped"),
+            Variant::CmdTimersLastTest => Some("ktest,break-cmd-timers-last"),
+            Variant::CmdUnmarkedTest => Some("ktest,break-cmd-turn-unmarked"),
             Variant::BoostKeepReviewTest => Some("ktest,break-boost-keep-review"),
             Variant::RingEveryRequestTest => Some("ktest,break-ring-every-request"),
             Variant::RingEqualLevelTest => Some("ktest,break-ring-equal-level"),
@@ -3703,6 +3716,9 @@ impl Variant {
             Variant::CmdNoDeferTest => "stafeto-ktest-cmd-no-defer",
             Variant::CmdStaysParkedTest => "stafeto-ktest-cmd-stays-parked",
             Variant::CmdNoDueTest => "stafeto-ktest-cmd-no-due",
+            Variant::CmdUnstampedTest => "stafeto-ktest-cmd-turn-unstamped",
+            Variant::CmdTimersLastTest => "stafeto-ktest-cmd-timers-last",
+            Variant::CmdUnmarkedTest => "stafeto-ktest-cmd-turn-unmarked",
             Variant::BoostKeepReviewTest => "stafeto-ktest-boost-keep-review",
             Variant::RingEveryRequestTest => "stafeto-ktest-ring-every-request",
             Variant::RingEqualLevelTest => "stafeto-ktest-ring-equal-level",
@@ -4284,6 +4300,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
+  net-try rt-lend [break]: a loop and a reader of 32 files, both at SCHED_RR 1, on the layered image on one CPU; the reads come while the loop runs; `break` builds the layer service that lends nothing for a posted order, and the first read then comes after the loop
   net-try beside: ten logins with a listing of /proc and /etc/passwd beside a busy shell loop on the layered image on one CPU, each within 20 s
   net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
@@ -4364,6 +4381,9 @@ commands:
   posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
+  ctl-loop [break | kept | smp | hang | hang-break] the control loop of 1 ms on the model of the pins: on one CPU with counted instructions no step may be late beside
+            a rival above the services; with break the loop stays low and must be late; smp judges the steps on 4 CPUs and prints the times;
+            hang stops the service inside a call, and init has to end it
   gpio-probe [break | measure] the pins of the Raspberry Pi 5's header in QEMU, on a model of the bank: the command
             gpio, <stafeto/gpio.h>, the end of a holder and a new instance of the service
   usb-breaks  the deliberate breaks of lib/usb fail its host tests
@@ -4516,6 +4536,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("gpio-probe") => gpio_probe::command(&args[1..]),
+        Some("ctl-loop") => ctl_loop::command(&args[1..]),
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-fb") => pi5::fb_qemu(&args[1..]),
         Some("screen-probe") => screen_probe::run(&args[1..]),
@@ -9360,6 +9381,8 @@ fn relibc_hello_probe() -> Result<(), String> {
             qemu::cpus()
         ),
         "relibc-hello: constants: _POSIX_VERSION 202405, _POSIX_SUBPROFILE 1, 28 options claimed, timers 202405",
+        "relibc-hello: an input stream with no buffer ok",
+        "relibc-hello: lines after a byte pushed back, and the end of a file ok",
         "relibc-hello: getentropy gives bytes from the service",
         "relibc-hello: ok",
         "RELIBC PANIC: ",
@@ -10725,9 +10748,17 @@ fn posix_fifo_break() -> Result<(), String> {
         Some("init: posix-procs ended:"),
         &kernel.elf,
     )?;
-    let said = "posix-fifo: an open under 4000 signals gave errno 11";
-    qemu::expect_marker(&outcome, said)?;
-    println!("posix-fifo break: break-fifo-notices-kept is caught: {said}");
+    let said = "of 4000 with errno 11";
+    let ended = |l: &&String| l.contains("posix-fifo: an open ended at signal") && l.contains(said);
+    let line = outcome
+        .lines
+        .iter()
+        .find(ended)
+        .ok_or_else(|| format!("posix-fifo break: no open ended at a signal {said}"))?;
+    println!(
+        "posix-fifo break: break-fifo-notices-kept is caught: {}",
+        line.trim()
+    );
     Ok(())
 }
 
@@ -14858,6 +14889,16 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"dd if=/dev/urandom bs=1 count=5 2>/dev/null | wc -c; printf 'ab' | od -An -tx1"#,
         &[r#"=5"#, r#"=61 62"#],
     ),
+    // `od -N` takes the buffer of its input away (#1704).
+    (
+        r#"printf ABCDEFGHIJKLMNOP > /tmp/od; od -An -tu4 -j8 -N8 /tmp/od; od -tx1 -N3 /tmp/od; head -c 5 /tmp/od | od -An -to2 -N4"#,
+        &[
+            r#"=1280002633 1347374669"#,
+            r#"=0000000 41 42 43"#,
+            r#"=0000003"#,
+            r#"=041101 042103"#,
+        ],
+    ),
     (
         r#"uname -s; id -u; id -un"#,
         &[r#"stafeto"#, r#"0"#, r#"root"#],
@@ -17390,6 +17431,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // the orders it posts (stafeto#1754).
         job("net-try beside", || {
             net_try::command(&["beside".to_owned()])
+        }),
+        // A real-time reader beside a real-time loop of its level on one CPU: it gets its files
+        // through the lend of the layer service (stafeto#1758).
+        job("net-try rt-lend", || {
+            net_try::command(&["rt-lend".to_owned()])
+        }),
+        job("net-try rt-lend break", || {
+            net_try::command(&["rt-lend".to_owned(), "break".to_owned()])
         }),
         // The stamps of a start of that image through the EFI loader, to the first command over
         // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
@@ -21688,6 +21737,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pc-capture",
     "obj-watch",
     "wake-latency",
+    "ctl-loop",
     "rp1-probe",
     "fb-probe",
     "screen",
@@ -21734,7 +21784,16 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-band-no-budget",
     "init/break-gpio-stop-blind",
+    "init/break-gate-window-blind",
+    "init/break-watch-band-thread",
+    "gpio/hang",
+    "gpio/count",
+    "gpio/break-gpio-band-kept",
+    "ctl-loop/check",
+    "ctl-loop/break-loop-low",
+    "gpio/measure",
     "gpio/break-gpio-foreign-pin",
+    "gpio/break-gpio-band-freed-early",
     "gpio/break-gpio-output-kept",
     "screen/break-screen-winsize",
     "tty/break-tty-master-any",
@@ -22025,6 +22084,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-conn-scan-whole",
     "netd/break-census-unasked",
     "netd/break-census-counted-early",
+    "netd/break-census-wakes-each",
     "netd/census-count",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",

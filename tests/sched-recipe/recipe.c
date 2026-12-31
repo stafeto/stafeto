@@ -41,7 +41,12 @@
  *
  * With the arguments `loop PRIORITY PERIODS CPU` the program is that loop
  * alone, at SCHED_FIFO PRIORITY on CPU, and prints one line (cargo xtask
- * sched-load). */
+ * sched-load).
+ *
+ * With the arguments `lent SECONDS DIR COUNT` a loop and a reader, both at
+ * SCHED_RR 1, run for SECONDS: the reader stats, opens and reads the files
+ * DIR/0 to DIR/COUNT-1, and the program prints when the first and the last of
+ * them came (cargo xtask net-try rt-lend). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -495,7 +500,56 @@ static void calls_row(int cpu, int cpus) {
     }
 }
 
+/* The mode `lent`: the loop of `lent` counts the time it was on the CPU, the
+ * gaps under 1 ms between two readings of the clock. */
+static long long lent_until;
+
+static void *lent_loop(void *arg) {
+    long long held = 0, last = now();
+    while (last < lent_until) {
+        long long t = now();
+        if (t - last < 1000000LL) held += t - last;
+        last = t;
+    }
+    *(long long *)arg = held;
+    return NULL;
+}
+
+static int lent(int seconds, const char *dir, int count) {
+    struct sched_param p = {.sched_priority = 1};
+    CHECK(count > 0);
+    CHECK(sched_setscheduler(0, SCHED_RR, &p) == SCHED_OTHER);
+    long long from = now(), first = 0, last = 0, held = 0;
+    lent_until = from + seconds * 1000000000LL;
+    pthread_attr_t attr;
+    pthread_t loop;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+    CHECK(pthread_attr_setschedpolicy(&attr, SCHED_RR) == 0);
+    CHECK(pthread_attr_setschedparam(&attr, &p) == 0);
+    CHECK(pthread_create(&loop, &attr, lent_loop, &held) == 0);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    sleep_until(from + 1000000000LL);
+    for (int i = 0; i < count; i++) {
+        char path[128], text[32];
+        struct stat st;
+        CHECK(snprintf(path, sizeof path, "%s/%d", dir, i) < (int)sizeof path);
+        CHECK(stat(path, &st) == 0);
+        int file = open(path, O_RDONLY);
+        CHECK(file >= 0);
+        CHECK(read(file, text, sizeof text) > 0);
+        CHECK(close(file) == 0);
+        last = (now() - from) / 1000000LL;
+        if (i == 0) first = last;
+    }
+    CHECK(pthread_join(loop, NULL) == 0);
+    printf("lent: the loop held the CPU %lld ms of %d ms\n", held / 1000000LL, seconds * 1000);
+    printf("lent: %d reads, the first at %lld ms, the last at %lld ms\n", count, first, last);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 4 && strcmp(argv[1], "lent") == 0) return lent(atoi(argv[2]), argv[3], atoi(argv[4]));
     if (argc > 1 && strcmp(argv[1], "ceiling") == 0) return ceiling_child();
     if (argc > 4 && strcmp(argv[1], "loop") == 0) return alone_loop(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
     if (argc > 1 && strcmp(argv[1], "quit") == 0) return 0;

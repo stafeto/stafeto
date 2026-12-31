@@ -193,7 +193,11 @@ from the interrupt that brought such work until a turn finds none left, and a
 sender of ordinary commands alone does not ring a marked CPU. So under a busy
 service or a program at a service's level, the commands of other CPUs for ordinary
 programs take one section of at most 8 units in each 10 ms, and a command waits
-one such window for each section before its own. The rate of urgent commands has no bound.
+one such window for each section before its own. A section takes one dying timer at least beside the
+threads, which goes to the cleanup of its level, and the CPU passes a quiescent point after it for the CPUs
+that wait for one (`qsbr::mark`). A stream of such commands without a pause still keeps a CPU with
+nothing at level 32 or above from its cleanup, as it keeps it from its threads. The rate of urgent commands has
+no bound.
 
 Two waits follow from that. A direct hand-off of a message (`fast_send`) chooses
 its receiver with no look at the ordinary queue: when a thread at 32 or above
@@ -207,9 +211,11 @@ threads of one process take 16 windows (160 ms) at weight 1 and 128 windows
 system take 1.28 s and 10.24 s.
 
 Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,839
+and the heap of the events full, the longest hold of a section of threads is 3,839
 instructions: one server whose event moves and whose chain of 8 holders is
-lifted (`drain sections ticks: move_and_lift`). The local
+lifted (`drain sections ticks: move_and_lift`). A dying timer beside it in a
+section of the ordinary queue adds 52 (`one_timer` less `no_timer`), 3,891 by
+addition. The local
 thread_set_priority runs the same `set_priority` and requeue as the command
 row, with less around them.
 

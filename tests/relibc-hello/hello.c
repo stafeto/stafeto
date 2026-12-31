@@ -808,6 +808,97 @@ static int small_calls(void) {
     return 0;
 }
 
+/* A byte pushed back is part of the next line, the end of the file stays, and a line read from a
+ * standard stream leaves the stream what it was. */
+static int pushed_back(void) {
+    char line[32], *grown = NULL;
+    size_t room = 0;
+    int number;
+    FILE *f = fopen("/tmp/hello-lines", "w+");
+    if (!f || fputs("12\nnext\n7\nlast\n5\n", f) < 0) return 80;
+    rewind(f);
+    if (fscanf(f, "%d", &number) != 1 || number != 12) return 81;
+    if (!fgets(line, sizeof line, f) || strcmp(line, "\n")) {
+        printf("relibc-hello: FAIL the rest of a line after fscanf is \"%s\"\n", line);
+        return 82;
+    }
+    if (!fgets(line, sizeof line, f) || strcmp(line, "next\n")) return 83;
+    if (fscanf(f, "%d", &number) != 1 || number != 7) return 84;
+    if (getline(&grown, &room, f) != 1 || strcmp(grown, "\n")) {
+        printf("relibc-hello: FAIL getline after fscanf gave \"%s\"\n", grown);
+        return 85;
+    }
+    if (getline(&grown, &room, f) != 5 || strcmp(grown, "last\n") || feof(f)) return 86;
+    if (fscanf(f, "%d", &number) != 1 || !fgets(line, sizeof line, f) || strcmp(line, "\n")) return 87;
+    /* Nothing is left: the end is told, stays when the file grows, and goes with ungetc. */
+    if (fgetc(f) != EOF || !feof(f) || ungetc(EOF, f) != EOF || !feof(f)) return 88;
+    int fd = open("/tmp/hello-lines", O_WRONLY | O_APPEND);
+    if (fd < 0 || write(fd, "more", 4) != 4 || close(fd) || fgetc(f) != EOF) return 89;
+    if (ungetc('x', f) != 'x' || feof(f) || fgetc(f) != 'x' || fgetc(f) != 'm') return 90;
+    /* fgets with nothing left leaves the array alone; one byte of room holds the empty string. */
+    while (fgetc(f) != EOF) {}
+    strcpy(line, "kept");
+    if (fgets(line, sizeof line, f) || strcmp(line, "kept")) return 95;
+    if (fseek(f, 0, SEEK_SET) || !fgets(line, 1, f) || line[0]) return 96;
+    /* Another file under the same stream: nothing of the first is left, the end of it neither. */
+    FILE *other = fopen("/tmp/hello-other", "w");
+    if (!other || fputs("other\n", other) < 0 || fclose(other)) return 97;
+    if (fgetc(f) != '1' || ungetc('Q', f) != 'Q' || !freopen("/tmp/hello-other", "r", f)) return 98;
+    if (!fgets(line, sizeof line, f) || strcmp(line, "other\n")) {
+        printf("relibc-hello: FAIL after freopen the first line is \"%s\"\n", line);
+        return 99;
+    }
+    if (fgetc(f) != EOF || !freopen("/tmp/hello-other", "r", f) || feof(f) || fgetc(f) != 'o') return 100;
+    if (!freopen(NULL, "r", f) || fgetc(f) != 't' || unlink("/tmp/hello-other")) return 101;
+    if (fclose(f)) return 91;
+    /* The standard input: after a getline it is still no stream of the heap. */
+    if (!freopen("/tmp/hello-lines", "r", stdin) || getline(&grown, &room, stdin) != 3) return 92;
+    if (fclose(stdin) || unlink("/tmp/hello-lines")) return 93;
+    free(grown);
+    void *after = malloc(64);
+    if (!after) return 94;
+    free(after);
+    printf("relibc-hello: lines after a byte pushed back, and the end of a file ok\n");
+    return 0;
+}
+
+/* An input stream with no buffer reads its file and takes no more of it than it gives. */
+static int unbuffered_input(void) {
+    static const char text[] = "abcdef\nsecond line\nend";
+    char got[32] = {0};
+    FILE *f = fopen("/tmp/hello-unbuffered", "w");
+    if (!f || fwrite(text, 1, sizeof text - 1, f) != sizeof text - 1 || fclose(f)) return 60;
+    f = fopen("/tmp/hello-unbuffered", "r");
+    if (!f) return 61;
+    setbuf(f, NULL);
+    size_t n = fread(got, 1, 3, f);
+    if (n != 3 || memcmp(got, "abc", 3) || lseek(fileno(f), 0, SEEK_CUR) != 3) {
+        printf("relibc-hello: FAIL an unbuffered fread gave %zu bytes\n", n);
+        return 62;
+    }
+    if (fgetc(f) != 'd' || ungetc('D', f) != 'D' || fgetc(f) != 'D') return 63;
+    if (!fgets(got, sizeof got, f) || strcmp(got, "ef\n") || lseek(fileno(f), 0, SEEK_CUR) != 7) return 64;
+    char word[8];
+    if (fscanf(f, "%7s", word) != 1 || strcmp(word, "second")) return 65;
+    /* A buffer given later starts empty: what follows comes from the file. */
+    if (setvbuf(f, NULL, _IOFBF, 16)) return 66;
+    n = fread(got, 1, sizeof got, f);
+    if (n != 9 || memcmp(got + n - 3, "end", 3) || !feof(f) || ferror(f)) {
+        printf("relibc-hello: FAIL %zu bytes after a new buffer\n", n);
+        return 67;
+    }
+    if (fclose(f)) return 68;
+    /* The end of the file, met with no buffer, and the one buffered byte a new buffer drops. */
+    f = fopen("/tmp/hello-unbuffered", "r");
+    if (!f || setvbuf(f, NULL, _IONBF, 0) || fseek(f, -1, SEEK_END)) return 69;
+    if (fgetc(f) != 'd' || feof(f) || fgetc(f) != EOF || !feof(f) || ferror(f)) return 70;
+    if (fclose(f) || !(f = fopen("/tmp/hello-unbuffered", "r")) || fgetc(f) != 'a') return 71;
+    if (setvbuf(f, NULL, _IOFBF, 4) || fgetc(f) != EOF) return 72;
+    if (fclose(f) || unlink("/tmp/hello-unbuffered")) return 73;
+    printf("relibc-hello: an input stream with no buffer ok\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return end_badly(argv[1]);
     printf("relibc-hello: printf argc=%d argv0=%s pi=%.3f\n", argc, argv[0], 3.14159);
@@ -846,7 +937,9 @@ int main(int argc, char **argv) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return 8;
     printf("relibc-hello: monotonic %lld.%09ld\n", (long long)now.tv_sec, now.tv_nsec);
-    int status = small_calls();
+    int status = unbuffered_input();
+    if (status) return status;
+    status = small_calls();
     if (status) return status;
     status = files();
     if (status) return status;
@@ -868,6 +961,9 @@ int main(int argc, char **argv) {
         return 9;
     }
     printf("relibc-hello: getentropy gives bytes from the service\n");
+    /* The last of all: it closes the standard input. */
+    status = pushed_back();
+    if (status) return status;
     printf("relibc-hello: ok\n");
     return 0;
 }

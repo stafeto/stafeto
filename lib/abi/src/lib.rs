@@ -1346,9 +1346,12 @@ pub const INFO_BUDGET: u64 = 19;
 /// began its idle loop. x8 is the number of threads that stand in the queues of commands to the
 /// CPU of x1.
 ///
-/// A thread is stuck in the sense of a lost wake-up only when two readings at least 10 ms apart
+/// A thread is stuck in the sense of a lost wake-up only when two readings at least 25 ms apart
 /// both give x2 = 4 with the same x3 and the x6 of the second is at least that of the first plus
-/// the time between them. A single x2 = 4 is the way every wake-up from another CPU passes.
+/// the time between them. A single x2 = 4 is the way every wake-up from another CPU passes. A CPU
+/// with a thread at the services' levels serves the commands for threads of ordinary programs a
+/// section in each 10 ms, so such a command may stand for several of these windows behind others:
+/// x6 starts anew with each section.
 /// Pictures: x2 = 4, x8 > 0, `PLACE_IDLE` and `PLACE_BELL` set and `PLACE_POLLING` clear: the CPU
 /// was rung and sleeps in `wfi` with no SGI sent or arrived; x2 = 4, x8 > 0, `PLACE_BELL` clear
 /// and x6 growing: the poll took the bell and the commands were not served; x2 = 4 and x8 = 0:

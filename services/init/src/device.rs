@@ -17,8 +17,8 @@ pub trait Regs {
     /// Whether the register of `c` shows its state within the time the worker
     /// allows; false when it does not or the window does not come.
     fn confirmed(&mut self, record: &Record, c: Confirm) -> bool;
-    /// Whether the register of `g` shows one of its bits; a register that
-    /// cannot be read counts as open.
+    /// Whether the register of `g` shows one of its bits and the words it names beside
+    /// it stand (`Gate::open`); a register that cannot be read counts as open.
     fn gate_open(&mut self, record: &Record, g: Gate) -> bool;
 }
 

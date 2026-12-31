@@ -719,14 +719,25 @@ pub const DESK: Row = row(
     How::Fixed,
     "services/init/src/table/desk.rs",
 );
-/// The pin service of the Raspberry Pi 5: at the top of the programs, whose requests it serves, and
-/// with a hundredth of CPU 0 there.
+/// The main thread of the pin service of the Raspberry Pi 5: at the top of the programs, whose requests
+/// it serves. It has no budget: the record's `free` holds it here, under its base in the band.
 pub const GPIO: Row = row(
     "gpio",
     POSIX_CEILING,
-    POSIX_CEILING,
+    BAND_LOW + 1,
     0,
-    budget(0, 100, T10, ORDINARY),
+    None,
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
+);
+/// Its thread in the band, which a control loop at 59 calls: a write and two reads of the pins. The budget
+/// is more than twice what two calls in a row took on a board beside programs that start and end.
+pub const GPIO_BAND: Row = row(
+    "gpio-band",
+    BAND_LOW + 1,
+    BAND_LOW + 1,
+    0,
+    budget(3, 100, T1, SERVICE_LOW),
     How::Fixed,
     "services/init/src/table/pi5.rs",
 );
@@ -741,6 +752,17 @@ pub const WAKE_LATENCY: Row = row(
     budget(0, 100, T1, 30),
     How::Fixed,
     "services/init/src/table/aws.rs",
+);
+/// The control loop of the Raspberry Pi 5 (tests/ctl-loop): a step of 1 ms that calls `gpio-band`. Once
+/// its budget is spent it stands under the pin service's main thread, so the heartbeat goes on.
+pub const CTL_LOOP: Row = row(
+    "ctl-loop",
+    BAND_LOW,
+    BAND_LOW,
+    0,
+    budget(3, 100, T1, 30),
+    How::Fixed,
+    "services/init/src/table/pi5.rs",
 );
 /// A POSIX program.
 pub const POSIX_PROGRAM: Row = row(
@@ -807,6 +829,8 @@ pub const TABLE: &[Row] = &[
     COMPOSITOR_PREP,
     DESK,
     GPIO,
+    GPIO_BAND,
+    CTL_LOOP,
     WAKE_LATENCY,
     POSIX_PROGRAM,
 ];

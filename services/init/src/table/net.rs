@@ -259,6 +259,7 @@ const fn pci_stop(bar: u64, ecam: u64) -> [Write; 2] {
                 window: "ecam",
                 offset: ecam + COMMAND,
                 bits: MEMORY,
+                stands: &[],
             }),
             confirm: None,
         },

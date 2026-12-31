@@ -612,6 +612,29 @@ pub struct Gate {
     pub window: &'static str,
     pub offset: u64,
     pub bits: u32,
+    /// Words of the same page of the window that must stand as well, looked at only when the bit
+    /// is there: where a bridge leads, for a device behind it (stafeto#1800).
+    pub stands: &'static [Stands],
+}
+
+/// A word at `offset` whose bits `mask` are `value`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands {
+    pub offset: u64,
+    pub mask: u32,
+    pub value: u32,
+}
+
+impl Gate {
+    /// Whether the write goes, by the words `read` gives for their offsets in the window.
+    pub fn open(&self, mut read: impl FnMut(u64) -> u32) -> bool {
+        read(self.offset) & self.bits != 0
+            && (cfg!(feature = "break-gate-window-blind")
+                || self
+                    .stands
+                    .iter()
+                    .all(|s| read(s.offset) & s.mask == s.value))
+    }
 }
 
 /// The share of a CPU the budgets of the records above `levels::SERVICE_LOW` may take together,
@@ -1991,6 +2014,9 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
                     && !w.write_combine
                     && g.offset.is_multiple_of(4)
                     && g.offset + 4 <= w.len
+                    && g.stands
+                        .iter()
+                        .all(|s| s.offset.is_multiple_of(4) && s.offset / PAGE == g.offset / PAGE)
             })
         });
         let confirm = q.confirm.is_none_or(|c| {
@@ -4245,6 +4271,7 @@ mod tests {
                     window: "rtc",
                     offset: 4,
                     bits: 2,
+                    stands: &[],
                 }),
                 ..STOP
             }],
@@ -4322,6 +4349,7 @@ mod tests {
                     window: "regs",
                     offset: 4,
                     bits: 2,
+                    stands: &[],
                 }),
                 ..STOP
             },
@@ -4330,6 +4358,34 @@ mod tests {
                     window: "rtc",
                     offset: 2,
                     bits: 2,
+                    stands: &[],
+                }),
+                ..STOP
+            },
+            // A word beside the gate on another page, and one that is no word.
+            Write {
+                only_if: Some(Gate {
+                    window: "rtc",
+                    offset: 4,
+                    bits: 2,
+                    stands: &[Stands {
+                        offset: PAGE,
+                        mask: 1,
+                        value: 0,
+                    }],
+                }),
+                ..STOP
+            },
+            Write {
+                only_if: Some(Gate {
+                    window: "rtc",
+                    offset: 4,
+                    bits: 2,
+                    stands: &[Stands {
+                        offset: 6,
+                        mask: 1,
+                        value: 0,
+                    }],
                 }),
                 ..STOP
             },
@@ -6105,6 +6161,7 @@ mod tests {
                 window: "llq",
                 offset: 0,
                 bits: 32,
+                stands: &[],
             }),
             ..aws::NET.quiesce[0]
         }];
@@ -6326,8 +6383,8 @@ mod tests {
             pkg::LAYERD.broken_after,
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
-        // No other record names an exit code but the data file service's stuck exit and the early
-        // stop of the Pi 5's `rp1`.
+        // No other record names an exit code but the data file service's stuck exit, the early
+        // stop of the Pi 5's `rp1` and the pin service that finds no bank.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
@@ -6336,7 +6393,7 @@ mod tests {
         assert!(
             named
                 .iter()
-                .all(|n| ["layerd", "datafs", "rp1"].contains(n)),
+                .all(|n| ["layerd", "datafs", "rp1", "gpio"].contains(n)),
             "{named:?}"
         );
     }

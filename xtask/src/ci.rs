@@ -279,7 +279,7 @@ pub fn deep(args: &[String]) -> Result<(), String> {
 /// The probes that are steps running xtask again, `screen-probe` with them. Each probe of the Raspberry Pi 5 that boots on
 /// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
 /// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
-pub(crate) const OWN_STEPS: [&[&str]; 21] = [
+pub(crate) const OWN_STEPS: [&[&str]; 27] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
@@ -293,6 +293,12 @@ pub(crate) const OWN_STEPS: [&[&str]; 21] = [
     &["gpio-probe"],
     &["gpio-probe", "break"],
     &["gpio-probe", "measure"],
+    &["ctl-loop"],
+    &["ctl-loop", "break"],
+    &["ctl-loop", "kept"],
+    &["ctl-loop", "smp"],
+    &["ctl-loop", "hang"],
+    &["ctl-loop", "hang-break"],
     &["pi5-fb"],
     &["pi5-fb", "break"],
     &["screen-probe"],
@@ -886,6 +892,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-try restart", 68),
     ("net-try walk", 180),
     ("net-try beside", 150),
+    ("net-try rt-lend", 150),
+    ("net-try rt-lend break", 150),
     ("net-boot-timeline", 120),
     ("net-probe", 303),
     ("fstack-device", 235),
@@ -2553,6 +2561,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             if n.starts_with("pi5-")
                 || n.starts_with("screen-probe")
                 || n.starts_with("gpio-probe")
+                || n.starts_with("ctl-loop")
                 || n.starts_with("posix-so tls-") =>
         {
             Stage::Tail
@@ -3418,6 +3427,8 @@ mod tests {
                 "net-try restart",
                 "net-try walk",
                 "net-try beside",
+                "net-try rt-lend",
+                "net-try rt-lend break",
                 "net-boot-timeline",
                 "net-tls",
                 "posix-net",

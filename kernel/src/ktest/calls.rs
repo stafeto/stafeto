@@ -5330,7 +5330,33 @@ pub fn ordinary_commands_wait_for_the_services_levels(_: &Boot) -> Result<(), &'
     while timer::now() < began + window + window / 8 {
         core::hint::spin_loop();
     }
-    check(cmd::ordinary_turn(), "a window that passed took no section")?;
+    // A timer whose last reference went on another CPU waits beside a queue that fills a section, and
+    // another CPU waits for this one to pass a quiescent point.
+    let channel = owned_channel(low)?;
+    let timer = timers::create(low, channel, 0, 10).map_err(|_| "no timer")?;
+    timers::set(timer, timer::now() + 1_000_000_000, CAUSE).map_err(|_| "a timer was not armed")?;
+    {
+        let _section = obj::lock();
+        // SAFETY: the reference is the test's; the CPU named is none of the machine's timers'.
+        unsafe { crate::timer::release_on(timer, CAUSE, me + 1) };
+    }
+    check(crate::timer::reaps_waiting(), "the timer is in no chain")?;
+    crate::qsbr::begin_wait_in(1u32 << me);
+    let turned = cmd::ordinary_turn();
+    let asked = crate::qsbr::wanted();
+    crate::qsbr::mark();
+    crate::qsbr::end_wait_in();
+    check(turned, "a window that passed took no section")?;
+    check(!asked, "a turn of the commands passed no quiescent point")?;
+    check(
+        !crate::timer::reaps_waiting(),
+        "a dying timer waits behind the commands of threads",
+    )?;
+    let (_, drained, _) = crate::local::local().place.read(timer::now);
+    check(
+        drained < window / 2,
+        "a turn that served commands left the time of the last drain",
+    )?;
     check(cmd::is_parked(), "a due section took the mark down")?;
     check(
         !cmd::ordinary_turn() && queued() == (N - cmd::DRAIN_BATCH) as u64,
@@ -17936,6 +17962,35 @@ fn drain_sections_by_weight(_: &Boot) -> Result<(), &'static str> {
             "a lift did not reach the whole chain",
         )
     })?;
+    // A section of the ordinary queue takes one timer beside the threads whatever they weigh: the ticks
+    // of an empty one and of one with a timer, whose difference stands on top of the rows above.
+    {
+        let section = || {
+            let began = timer::now();
+            let left = cmd::serve_section(cmd::ORDINARY);
+            (timer::now() - began, left)
+        };
+        let p = process::create_root(QUOTA, 4, 20).map_err(|_| "no process")?;
+        let channel = owned_channel(p)?;
+        let t = timers::create(p, channel, 0, 10).map_err(|_| "no timer")?;
+        timers::set(t, timer::now() + 1_000_000_000, CAUSE).map_err(|_| "no arming")?;
+        let (empty, _) = section();
+        {
+            let _section = obj::lock();
+            // SAFETY: the reference is the test's; the CPU named holds no timer.
+            unsafe { timers::release_on(t, CAUSE, me + 1) };
+        }
+        let (one, left) = section();
+        kprintln!("drain sections ticks: no_timer={empty} one_timer={one}");
+        check(
+            !left && !timers::reaps_waiting(),
+            "a section left the one timer",
+        )?;
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+        cleanup::drain();
+        take_command_sgi()?;
+    }
     // A woken thread whose message is not copied yet stays at the head.
     Chains::with(|w| {
         let t = w.running(w.client, 20)?;

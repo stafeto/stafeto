@@ -1583,15 +1583,15 @@ impl Server {
                 if !d.write {
                     return Err(bad_handle());
                 }
-                if size > p::FILE_MAX {
-                    return Err(p::code(p::TOO_BIG));
-                }
                 let ni = usize::from(d.object);
                 let current = self.size_of(fs, ni)?;
                 // The limit is for a file that grows past it: a file already larger may be made
                 // smaller (the check of `inode_newsize_ok` of Linux, XSH `ftruncate()`).
                 if size > current && size > caller.fsize_limit {
                     return Err(p::code(p::FILE_SIZE_LIMIT));
+                }
+                if size > p::FILE_MAX {
+                    return Err(p::code(p::TOO_BIG));
                 }
                 if size > current {
                     // Growing is blocks: the reserve and the room apply as to a write.
@@ -2288,6 +2288,8 @@ impl Server {
                     // layer returns their sum and no later part will.
                     if self.leases[slot].sync && self.leases[slot].write {
                         let ni = usize::from(self.leases[slot].node);
+                        // Without the growth made for the part that failed.
+                        self.grow_abort(fs, ni);
                         let _ = self.sync_node(fs, ni);
                     }
                     self.lease_end(fs, slot);

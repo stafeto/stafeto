@@ -611,18 +611,30 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
         Vec::new(),
     )?;
     let kernel = probe_kernel(&programs)?;
-    let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-data-posix-{}-{}.img",
-        crate::unique_id(),
-        row.role
-    )));
-    crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
-    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS)
-        .args(qemu::store(&disk.0, None))
-        .args(["-smp", "1"]);
-    let limit = std::time::Duration::from_secs(5 * 60);
-    let output = run_until(cmd, limit, Some(ENDS), &kernel.elf)?;
+    let boot = || {
+        let disk = Disk(std::env::temp_dir().join(format!(
+            "stafeto-data-posix-{}-{}.img",
+            crate::unique_id(),
+            row.role
+        )));
+        crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS)
+            .args(qemu::store(&disk.0, None))
+            .args(["-smp", "1"]);
+        let limit = std::time::Duration::from_secs(5 * 60);
+        run_until(cmd, limit, Some(ENDS), &kernel.elf)
+    };
+    let mut output = boot()?;
+    // The busy loop may start while the ordinary program copies what it read: then no job waits beside the
+    // loop, the row passes and says nothing of the fault. One boot that catches it is the proof.
+    for _ in 0..if brk { 2 } else { 0 } {
+        if !output.lines.iter().any(|l| l.contains(row.passed)) {
+            break;
+        }
+        println!("data-posix {} break: the row passed, once more", row.role);
+        output = boot()?;
+    }
     let said = |what: &str| output.lines.iter().any(|l| l.contains(what));
     if brk {
         if said(row.passed) || !row.caught.iter().any(|what| said(what)) {
@@ -645,10 +657,43 @@ fn lend(row: &Lend, brk: bool, machine: &qemu::Machine) -> Result<(), String> {
                 tail(&output.lines)
             ));
         }
+        // The two rows of `stuck_lend_body` in the probe say it.
+        if [STUCK_LEND.role, CRASH_LEND.role].contains(&row.role)
+            && let Some(why) = short_of_memory(&output.lines)
+        {
+            return Err(format!("data-posix {}: {why}", row.role));
+        }
         qemu::expect_stopped_on(&output, ENDED)?;
         println!("data-posix {} on {}: ok", row.role, machine.name);
     }
     Ok(())
+}
+
+/// The pages of the probe's quota (`DATA_POSIX_QUOTA` of init's tables).
+const QUOTA_PAGES: u64 = 1152;
+
+/// The most a line of the probe says it uses, when that leaves less than a tenth of the quota: the next
+/// buffer would fail a row with a message of something else (stafeto#1791).
+fn short_of_memory(lines: &[String]) -> Option<String> {
+    let used = lines
+        .iter()
+        .filter_map(|l| {
+            l.strip_prefix("posix-data: memory: ")?
+                .strip_suffix(" pages")
+        })
+        .filter_map(|n| n.parse::<u64>().ok())
+        .filter(|n| *n != 0)
+        .max();
+    let Some(used) = used else {
+        return Some("the probe did not say what memory it uses".to_owned());
+    };
+    println!(
+        "data-posix: the probe uses {used} of {QUOTA_PAGES} pages, {} are free",
+        QUOTA_PAGES.saturating_sub(used)
+    );
+    (used * 10 > QUOTA_PAGES * 9).then(|| {
+        format!("the probe uses {used} of {QUOTA_PAGES} pages: raise its quota (DATA_POSIX_QUOTA)")
+    })
 }
 
 /// How a boot differs from the plain one: the CPUs (0 for the machine's own), the clock that follows
@@ -1914,6 +1959,17 @@ pub fn crash(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_near_its_quota_is_told() {
+        let line = |n: u64| vec![format!("posix-data: memory: {n} pages")];
+        assert_eq!(short_of_memory(&line(QUOTA_PAGES * 9 / 10)), None);
+        assert!(short_of_memory(&[]).is_some() && short_of_memory(&line(0)).is_some());
+        assert!(short_of_memory(&line(QUOTA_PAGES * 9 / 10 + 1)).is_some());
+        let record = init::table::ramfs::DATA_POSIX_TABLE;
+        let probe = record.iter().find(|r| r.name == "posix-data").unwrap();
+        assert_eq!(probe.quota, QUOTA_PAGES * 4096);
+    }
 
     fn good() -> Vec<String> {
         good_of(Mode::Read)

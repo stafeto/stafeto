@@ -333,6 +333,16 @@ pub fn retain(t: NonNull<Timer>) {
 /// The reference is the caller's, and the caller does not use it
 /// afterwards.
 pub unsafe fn release(t: NonNull<Timer>, cause: u8) {
+    // SAFETY: the caller's promise.
+    unsafe { release_on(t, cause, crate::arch::cpu::this().index()) }
+}
+
+/// `release` on the CPU `me`: the tests name another CPU than the one that holds the timer.
+///
+/// # Safety
+/// As `release`.
+#[inline(always)]
+pub unsafe fn release_on(t: NonNull<Timer>, cause: u8, me: usize) {
     // SAFETY: the caller's reference keeps the timer alive until here; the
     // pool keeps it in place until its portion.
     unsafe {
@@ -340,7 +350,7 @@ pub unsafe fn release(t: NonNull<Timer>, cause: u8) {
             let p = t.as_ptr();
             (*p).dying = true;
             let owner = (*p).cpu;
-            if owner != NO_CPU && usize::from(owner) != crate::arch::cpu::this().index() {
+            if owner != NO_CPU && usize::from(owner) != me {
                 // The heap that holds it is another CPU's: that CPU takes
                 // it off and queues it (`reap`).
                 (*p).cause = cause;

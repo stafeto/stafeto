@@ -18,9 +18,18 @@ crash = []
 break-gpio-output-kept = ["gpio-bank/break-gpio-output-kept"]
 # A session may name a pin of another (`cargo xtask crate-breaks`).
 break-gpio-foreign-pin = []
+# The pins of a session are free while the thread of the band still has them (`cargo xtask crate-breaks`).
+break-gpio-band-freed-early = []
 
 # The service times the registers of the bank before it serves (`cargo xtask pi5 --gpio-measure`).
 measure = []
+
+# The thread of the band counts what each call takes of its CPU: a call of the kernel more in each.
+count = []
+# The pins of the band never come back (`cargo xtask ctl-loop kept`).
+break-gpio-band-kept = []
+# The thread of the band stops for good inside its call number 1000 (`cargo xtask ctl-loop hang`).
+hang = []
 
 [lib]
 bench = false
@@ -32,6 +41,7 @@ bench = false
 
 [dependencies]
 abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
 posix-fs = { path = "../../lib/posix-fs" }
 proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init" }

@@ -5,13 +5,15 @@
 //! its own places a portion at a step and publishes its counts when a walk is complete; STATS
 //! adds up what the instances published and asks each of them for a new walk. A walk starts
 //! only when STATS was asked since the last start, once in `EVERY_NS` at most, so a service
-//! that nobody asks walks nothing. The counts of a reply are those of the walk that the STATS
-//! before it asked for, and a reply says that nothing is counted until every instance has
+//! that nobody asks walks nothing. STATS wakes the instances for it once in `WAKE_EVERY_NS`: a
+//! STATS that comes sooner leaves its walk to an instance that is awake, and to the first STATS
+//! after that time. So the counts of a reply are those of the last walk, which a program that asks
+//! every 1.1 s or less often finds to be the one of its last STATS. A reply says that nothing is counted until every instance has
 //! walked once. Counts and states only: no address and no port.
 
 use crate::switchlogic::tables::MAX_INSTANCES;
 use core::sync::atomic::{
-    AtomicU32,
+    AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -19,6 +21,9 @@ use core::sync::atomic::{
 pub const PORTION: usize = 64;
 /// The shortest time from the start of a walk to the start of the next one.
 pub const EVERY_NS: u64 = 1_000_000_000;
+/// The least time between two wakes of the instances for a walk: `EVERY_NS`, and the time an instance
+/// may take from its wake to the start of its walk, so that the next wake finds the walk due.
+const WAKE_EVERY_NS: u64 = EVERY_NS + EVERY_NS / 10;
 
 /// The states that are counted, in the order of the counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +120,8 @@ impl Census {
 pub struct Published {
     counts: [[AtomicU32; STATES]; MAX_INSTANCES],
     asked: AtomicU32,
+    /// When the instances were last woken for a walk, in nanoseconds; 0 before the first time.
+    woken: AtomicU64,
     /// A bit for each instance that has published.
     walked: AtomicU32,
 }
@@ -126,13 +133,25 @@ impl Published {
         Published {
             counts: [const { [const { AtomicU32::new(0) }; STATES] }; MAX_INSTANCES],
             asked: AtomicU32::new(0),
+            woken: AtomicU64::new(0),
             walked: AtomicU32::new(0),
         }
     }
 
-    /// STATS was asked: every instance has a walk to make.
-    pub fn ask(&self) {
+    /// STATS was asked at `now`: every instance has a walk to make. Whether the instances are to be
+    /// woken for it: in the time after the last wake no walk may start, and a wake would only cost
+    /// the CPUs a step each. An instance that is awake anyway walks when its time comes.
+    pub fn ask(&self, now: u64) -> bool {
         self.asked.fetch_add(1, Relaxed);
+        let last = self.woken.load(Relaxed);
+        if last != 0
+            && now.saturating_sub(last) < WAKE_EVERY_NS
+            && !cfg!(feature = "break-census-wakes-each")
+        {
+            return false;
+        }
+        self.woken.store(now.max(1), Relaxed);
+        true
     }
 
     pub fn asked(&self) -> u32 {
@@ -233,15 +252,35 @@ mod tests {
             !census.due(5, published.asked()),
             "a walk with no STATS asked"
         );
-        published.ask();
+        assert!(published.ask(5));
         assert!(census.due(5, published.asked()));
         while census.step(PLACES, state_of).is_none() {}
         assert!(
             !census.due(5 + 2 * EVERY_NS, published.asked()),
             "a second walk for one STATS"
         );
-        published.ask();
+        assert!(published.ask(5 + 2 * EVERY_NS));
         assert!(census.due(5 + 2 * EVERY_NS, published.asked()));
+    }
+
+    /// A program that asks in a loop wakes the instances once for each walk they may make.
+    #[test]
+    fn the_instances_are_woken_only_when_a_walk_may_start() {
+        let published = Published::new();
+        let mut census = Census::new();
+        let (mut wakes, mut walks) = (0, 0);
+        for ms in 1..=5_500u64 {
+            let now = ms * 1_000_000;
+            if published.ask(now) {
+                wakes += 1;
+                // The instance runs a while after its wake.
+                if census.due(now + EVERY_NS / 20, published.asked()) {
+                    walks += 1;
+                    while census.step(PLACES, state_of).is_none() {}
+                }
+            }
+        }
+        assert_eq!((wakes, walks), (5, 5), "wakes that start no walk");
     }
 
     #[test]

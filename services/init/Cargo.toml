@@ -231,8 +231,16 @@ pi5-screen = ["table-pi5"]
 # The shell image with the pins of the header for programs (`cargo xtask pi5 --gpio`); with `pi5-qemu` a
 # model of the bank stands in the service (`cargo xtask gpio-probe`).
 pi5-gpio = ["pi5-rp1-phy"]
+# That image with a control loop of 1 ms on GPIO17 and GPIO27 (tests/ctl-loop, `cargo xtask pi5 --ctl-loop`).
+pi5-ctl = ["pi5-gpio"]
+# The same on CPU 0 beside a rival above the services, for a machine of one CPU (`cargo xtask ctl-loop`).
+pi5-ctl-one = ["pi5-ctl", "pi5-qemu"]
 # Init stops the pins behind a dead link too (`cargo xtask crate-breaks`).
 break-gpio-stop-blind = []
+# A thread of a service in the band that hangs is taken for a busy machine (`cargo xtask ctl-loop hang-break`).
+break-watch-band-thread = []
+# Init stops a device behind a bridge whose window leads elsewhere (`cargo xtask crate-breaks`).
+break-gate-window-blind = []
 # The modes of the double of the probe on QEMU (`cargo xtask pi5-fb`); without them the
 # mode is 1920x1080 in 16 bits with lines of 1984 pixels.
 pi5-fb-mode-32 = ["pi5-fb-probe"]
@@ -659,6 +667,8 @@ rt = { path = "../../lib/rt" }
 # The tests compare the PCI numbers of the network records with the service's
 # (netd::pci).
 [dev-dependencies]
+# The window in which a busy CPU serves the commands of others, for the rule of a lost wake.
+kcore = { path = "../../kcore" }
 # The tests of the reader of the device tree write trees of their own.
 kboot = { path = "../../kboot", features = ["builder"] }
 # The tests of the safe mode write boot images of their own.

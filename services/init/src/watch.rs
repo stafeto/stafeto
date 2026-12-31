@@ -21,7 +21,8 @@
 //! * the service had little time to answer: less than a quarter of the window was spare, the
 //!   sleep of the CPU where its beating thread stands plus the time that thread ran (`Reading`);
 //!   as many times in a row as the deadline holds periods. A service that spins uses the time
-//!   itself and is judged; one kept off its CPU by others is found silent at the latest one
+//!   itself and is judged (of a service in the band of the real-time programs, whose threads all stand
+//!   on that CPU, the time of all of them counts); one kept off its CPU by others is found silent at the latest one
 //!   deadline later than on a machine with time to spare. A slow host (TCG on a shared runner)
 //!   is such a machine for whole seconds;
 //! * init itself ran on that CPU for three quarters of the window or more: the service is not

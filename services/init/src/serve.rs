@@ -56,8 +56,8 @@ use init::quota::{self, Start};
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
 use init::silent::{
-    Beat, BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, PlaceLook,
-    PlaceReading, STUCK_GAP_US, ThreadLook, TimersLook, TimersReading,
+    Beat, BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, OVERDUE_US,
+    PlaceLook, PlaceReading, STUCK_GAP_US, ThreadLook, TimersLook, TimersReading,
 };
 use init::stamps::{self, Kind as Stamp, Stamps};
 use init::table::{self, At, MAX_RECORDS, Record, Restart};
@@ -2436,7 +2436,7 @@ impl Init {
                             .zip(channel)
                             .map(|(t, c)| t.state == ThreadState::Receiving && c.queued == 0),
                         refused,
-                        min_age: time::ns_to_ticks(STUCK_GAP_US * 1000),
+                        min_age: time::ns_to_ticks(OVERDUE_US * 1000),
                     },
                     to_us: |ticks| time::ticks_to_ns(ticks) / 1000,
                 })
@@ -2820,7 +2820,17 @@ impl Init {
                 cpu
             }
         };
-        let ran = sys::thread_ran(thread).ok().map(time::ticks_to_ns);
+        // Every thread of a record in the band stands on the one CPU of its budget: what another of
+        // them took of it, the service had, so one that hangs there is no reason to wait longer.
+        let whole =
+            table::in_band(&table::table()[place]) && !cfg!(feature = "break-watch-band-thread");
+        let ran = if whole {
+            sys::process_time(&instance.process)
+        } else {
+            sys::thread_ran(thread)
+        }
+        .ok()
+        .map(time::ticks_to_ns);
         let here = sys::cpu_info(cpu).ok()?;
         let init = if here.current == cpu {
             time::ticks_to_ns(sys::thread_ran(&self.thread).ok()?)

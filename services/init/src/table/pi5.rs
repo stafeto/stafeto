@@ -145,6 +145,28 @@ const BASE_TABLE: &[Record] = &[
 )))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
+/// Where the bridge's outbound window has to lie for the addresses of this table to reach the RP1:
+/// 0x1c_0000_0000, as `rp1` checks before its first write (`rp1::arm`): the low bits of the base in
+/// the word 0x4070, the high ones in 0x4080.
+#[cfg(any(
+    test,
+    feature = "pi5-gpio",
+    feature = "pi5-gem",
+    feature = "pi5-gem-net"
+))]
+const RP1_WINDOW: [super::Stands; 2] = [
+    super::Stands {
+        offset: 0x70,
+        mask: 0xfff0,
+        value: 0,
+    },
+    super::Stands {
+        offset: 0x80,
+        mask: u32::MAX,
+        value: 0x1c,
+    },
+];
+
 /// The offset of the link's state in the page of the bridge from 0x4000, and the bit that says the
 /// PCIe link carries data.
 #[cfg(any(test, feature = "pi5-gpio"))]
@@ -178,6 +200,7 @@ const fn pins_write(window: &'static str, offset: u64, settled: u32) -> super::W
                 window: "link",
                 offset: LINK_STATUS,
                 bits: LINK_ACTIVE,
+                stands: &RP1_WINDOW,
             })
         },
         confirm: None,
@@ -193,6 +216,10 @@ const GPIO_NO_BANK: u64 = 5;
 /// starts after `rp1` said READY or ended for good, or at its deadline of 40 s when the PHY of the
 /// network does not answer, and asks it whether the RP1 may be reached.
 /// On QEMU it has no window and serves a model of the bank.
+///
+/// Its base stands in the band of the real-time programs for its one thread there, which has the budget
+/// and serves a control loop at 59. The main thread has none, so `free` holds it at 31. Both are on CPU 3:
+/// with fewer CPUs init does not start the service.
 #[cfg(feature = "pi5-gpio")]
 pub const GPIO: Record = Record {
     name: super::PIN_SERVICE,
@@ -201,8 +228,8 @@ pub const GPIO: Record = Record {
         period_ns: 2_000_000_000,
         deadline_ns: 6_000_000_000,
     }),
-    priority: levels::GPIO.level,
-    ceiling: levels::GPIO.ceiling,
+    priority: levels::GPIO_BAND.level,
+    ceiling: levels::GPIO_BAND.ceiling,
     quota: 96 * crate::PAGE,
     handle_limit: 48,
     restart: Restart::Always,
@@ -243,9 +270,68 @@ pub const GPIO: Record = Record {
         deadline_ms: 40_000,
     }],
     args: &[],
-    budgets: &[crate::table::Budget::of("serve", levels::GPIO.budget())],
-    free: levels::ORDINARY,
+    budgets: &[on_band_cpu(levels::GPIO_BAND.budget())],
+    free: levels::GPIO.level,
+    calls_at: levels::GPIO.level,
+    cpus: 1 << BAND_CPU,
     ..super::aws::CONSOLE
+};
+
+/// The CPU of the band's records: 3, but for the probe on a machine of one CPU.
+#[cfg(feature = "pi5-gpio")]
+const BAND_CPU: u8 = if cfg!(feature = "pi5-ctl-one") {
+    0
+} else {
+    levels::GPIO_BAND.budget().cpu
+};
+
+#[cfg(feature = "pi5-gpio")]
+const fn on_band_cpu(budget: levels::Budget) -> super::Budget {
+    // An instruction takes 16 ns on that machine, by an estimate some ten times what it takes on the board.
+    let share = if cfg!(feature = "pi5-ctl-one") { 2 } else { 1 };
+    super::Budget {
+        cpu: BAND_CPU,
+        c_ns: share * budget.c_ns,
+        ..super::Budget::of("band", budget)
+    }
+}
+
+/// The control loop of 1 ms (tests/ctl-loop, stafeto#1778): a client of the pin service that calls its
+/// thread in the band from there. It opens its pins and prints at 30.
+#[cfg(feature = "pi5-ctl")]
+pub const CTL_LOOP: Record = Record {
+    name: "ctl-loop",
+    program: "ctl-loop",
+    connects: &[super::PIN_SERVICE],
+    quota: 96 * crate::PAGE,
+    handle_limit: 24,
+    cpus: 1 << BAND_CPU,
+    log: false,
+    priority: levels::CTL_LOOP.level,
+    ceiling: levels::CTL_LOOP.ceiling,
+    free: levels::CTL_LOOP.budget().low,
+    calls_at: levels::CTL_LOOP.budget().low,
+    band_calls: Some(super::PIN_SERVICE),
+    // The end of the pin service under it is that service's failure.
+    restart: Restart::Always,
+    follows_exit: Some(4),
+    budgets: &[on_band_cpu(levels::CTL_LOOP.budget())],
+    ..super::pc_probe::PROBE
+};
+
+/// The load of the probe on one CPU: a thread at the level of the process service that runs 3 ms of each
+/// 10 ms. A loop outside the band is late behind it.
+#[cfg(feature = "pi5-ctl-one")]
+const RIVAL: Record = Record {
+    name: "ctl-rival",
+    program: "ctl-loop",
+    args: b"rival",
+    quota: 96 * crate::PAGE,
+    cpus: 1,
+    log: false,
+    priority: levels::POSIX.level,
+    ceiling: levels::POSIX.level,
+    ..super::pc_probe::PROBE
 };
 
 /// The shell image of the board with the pin service; on the board `rp1` stands beside it.
@@ -253,7 +339,8 @@ pub const GPIO: Record = Record {
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     const RP1: usize = cfg!(not(feature = "pi5-qemu")) as usize;
-    let mut out = [BASE_TABLE[0]; N + 1 + RP1];
+    const LOOP: usize = cfg!(feature = "pi5-ctl") as usize + cfg!(feature = "pi5-ctl-one") as usize;
+    let mut out = [BASE_TABLE[0]; N + 1 + RP1 + LOOP];
     let mut at = 0;
     while at < N {
         out[at] = BASE_TABLE[at];
@@ -264,6 +351,14 @@ pub const TABLE: &[Record] = &{
         out[N] = RP1_SERVICE;
     }
     out[N + RP1] = GPIO;
+    #[cfg(feature = "pi5-ctl")]
+    {
+        out[N + RP1 + 1] = CTL_LOOP;
+    }
+    #[cfg(feature = "pi5-ctl-one")]
+    {
+        out[N + RP1 + 2] = RIVAL;
+    }
     out
 };
 
@@ -756,7 +851,8 @@ const GEM_DMA: &[super::Dma] = &[
 /// Stops the controller when the instance that drives it ends, before init takes the DMA objects
 /// back (design of the driver, section 12.2, finding 2): receiving and sending off (the management
 /// port stays), then the wait until the transmitter is idle (TXSR.TXGO = 0). Both only while the
-/// PCIe link is up: a register of the RP1 behind a dead link must not be touched.
+/// PCIe link is up and the bridge leads to the RP1 (`RP1_WINDOW`): a register behind a dead link must
+/// not be touched, and another address is not this device's.
 #[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
 const GEM_STOP: [super::Write; 1] = [super::Write {
     window: "gem",
@@ -768,6 +864,7 @@ const GEM_STOP: [super::Write; 1] = [super::Write {
         window: "bridge",
         offset: BRIDGE_STATUS,
         bits: BRIDGE_DL_ACTIVE,
+        stands: &RP1_WINDOW,
     }),
     confirm: Some(super::Confirm {
         window: "gem",
@@ -785,7 +882,7 @@ const BRIDGE_STATUS: u64 = 0x68;
 const BRIDGE_DL_ACTIVE: u32 = 1 << 5;
 
 /// The stop of the network service's controller: its interrupts off (IDR, and `ENABLE` of the
-/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only over a live link.
+/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only while its gate is open.
 #[cfg(any(test, feature = "pi5-gem-net"))]
 const GEM_NET_STOP: [super::Write; 3] = [
     live_write("gem", 0x2c, 0xffff_ffff),
@@ -1168,10 +1265,22 @@ mod tests {
         assert!(RP1_SERVICE.trusted);
     }
 
+    /// The bridge's words: the link's state and the place of the outbound window (`window`, the high
+    /// word of its base).
+    fn bridge(at: u64, link: bool, window: u32) -> u32 {
+        match at {
+            0x68 => u32::from(link) << 5 | 1 << 4,
+            0x70 => 0x3ff0_0000,
+            0x80 => window,
+            _ => panic!("the gate read {at:#x}"),
+        }
+    }
+
     /// A controller behind the bridge: whether the link is up and the transmitter still busy, and
     /// what init wrote.
     struct Model {
         link: bool,
+        window: u32,
         busy: bool,
         writes: Vec<(&'static str, u64, u32)>,
     }
@@ -1186,12 +1295,16 @@ mod tests {
             !self.busy
         }
         fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
-            assert_eq!((g.window, g.offset, g.bits), ("bridge", 0x68, 1 << 5));
-            self.link
+            assert_eq!(g.window, "bridge");
+            g.open(|at| bridge(at, self.link, self.window))
         }
     }
 
     fn stop(link: bool, busy: bool) -> (bool, Model) {
+        stop_at(link, 0x1c, busy)
+    }
+
+    fn stop_at(link: bool, window: u32, busy: bool) -> (bool, Model) {
         let record = Record {
             quiesce: &GEM_NET_STOP,
             release: &GEM_CLOSE,
@@ -1199,6 +1312,7 @@ mod tests {
         };
         let mut model = Model {
             link,
+            window,
             busy,
             writes: Vec::new(),
         };
@@ -1209,6 +1323,7 @@ mod tests {
     /// The pins behind the bridge: what init wrote, with the PCIe link up or down.
     struct Pins {
         link: bool,
+        window: u32,
         writes: Vec<(&'static str, u64, u32, u32)>,
     }
 
@@ -1221,8 +1336,8 @@ mod tests {
             false
         }
         fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
-            assert_eq!((g.window, g.offset, g.bits), ("link", 0x68, 1 << 5));
-            self.link
+            assert_eq!(g.window, "link");
+            g.open(|at| bridge(at, self.link, self.window))
         }
     }
 
@@ -1232,16 +1347,20 @@ mod tests {
             release: &PINS_OFF,
             ..crate::table::aws::CONSOLE
         };
-        for link in [true, false] {
+        for (link, window) in [(true, 0x1c), (false, 0x1c), (true, 0x1f)] {
             let mut pins = Pins {
                 link,
+                window,
                 writes: Vec::new(),
             };
             assert!(crate::device::stop(&record, &mut pins));
             // The outputs go first, and the write is read back.
             let off = [("rio", 0x4, 0, 0xfff_ffff), ("io", 0x11c, 0, 0xfff_ffff)];
-            let want: &[_] = if link { &off } else { &[] };
-            assert_eq!(pins.writes, want, "with the link up: {link}");
+            let want: &[_] = if link && window == 0x1c { &off } else { &[] };
+            assert_eq!(
+                pins.writes, want,
+                "with the link up: {link}, the window at {window:#x}"
+            );
         }
     }
 
@@ -1322,6 +1441,14 @@ mod tests {
         let (held, model) = stop(true, true);
         assert!(!held);
         assert_eq!(model.writes[3..], CLOSE);
+    }
+
+    /// The window of the bridge itself is closed all the same: that write stays on this side of it.
+    #[test]
+    fn a_bridge_that_leads_elsewhere_leaves_the_address_of_the_controller_alone() {
+        let (held, model) = stop_at(true, 0x1f, true);
+        assert_eq!(model.writes[..], CLOSE, "a write went through the window");
+        assert!(held);
     }
 
     #[test]

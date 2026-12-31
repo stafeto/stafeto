@@ -68,7 +68,7 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 72] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 73] = [
     (
         "pci",
         "break-measure-console",
@@ -476,6 +476,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 72] = [
         "break-census-counted-early",
         "census::tests::the_counts_say_nothing_until_every_instance_has_walked",
         "counted before any walk",
+    ),
+    (
+        "netd",
+        "break-census-wakes-each",
+        "census::tests::the_instances_are_woken_only_when_a_walk_may_start",
+        "wakes that start no walk",
     ),
     (
         "netd",

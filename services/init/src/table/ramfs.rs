@@ -1434,6 +1434,12 @@ pub const POSIX_DISPLAY_TABLE: &[Record] = &[
     super::entropy::ENTROPY,
 ];
 
+/// The quota of the probe of the data volume, with a reserve of its own (stafeto#1791): beside
+/// `PROCS_QUOTA`, 832 pages, fewer than 16 were free at its tightest point, and one more buffer of
+/// 64 KiB made four groups of rows fail with messages of something else. The rows of the lends print what
+/// the probe uses with its threads and caches (`posix-data: memory`), and the harness wants a tenth free.
+const DATA_POSIX_QUOTA: u64 = 1152 * PAGE;
+
 /// The probe of the reading paths of `/data` in the POSIX layer (tests/posix-data): the RAM files, the
 /// process and clock services, the pipe service, the disk service of the data volume and the data
 /// file service (which has the clock too, and asks the process service who a client is), and the
@@ -1444,7 +1450,7 @@ pub const POSIX_DISPLAY_TABLE: &[Record] = &[
 pub const DATA_POSIX_TABLE: &[Record] = &[
     RAM_FIFO_CLOCKED,
     Record {
-        quota: POSIX_ABI_TABLE[1].quota + 6 * PROCS_QUOTA + 384 * PAGE,
+        quota: POSIX_ABI_TABLE[1].quota + 6 * DATA_POSIX_QUOTA + 384 * PAGE,
         ..POSIX_ABI_TABLE[1]
     },
     POSIX_ABI_TABLE[2],
@@ -1457,7 +1463,7 @@ pub const DATA_POSIX_TABLE: &[Record] = &[
         args: b"posix-data\0",
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         root: true,
-        quota: PROCS_QUOTA,
+        quota: DATA_POSIX_QUOTA,
         waits: &[super::Wait {
             service: "datafs",
             deadline_ms: 30_000,

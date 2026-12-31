@@ -201,6 +201,7 @@ impl Server {
 
     /// The request of `job` was answered with `reply`: after an error the growth made for it is
     /// given up, so that a request that failed leaves the old size.
+    /// The end of the lease of a call gives it up by itself, before its `SYNC` (`lease_lapse`).
     pub fn grow_end<D: Device>(
         &mut self,
         fs: &mut Fs<'_, D>,

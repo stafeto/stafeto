@@ -871,6 +871,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["beside"] {
         return beside();
     }
+    if args == ["rt-lend"] {
+        return rt_lend(None);
+    }
+    if args == ["rt-lend", "break"] {
+        return rt_lend_break();
+    }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
         _ => (false, args),
@@ -921,8 +927,24 @@ static ONE_CPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// stops at the first late login: a login that hangs keeps its connection, and `dropbear` then
 /// refuses the ones after it at once, so they would say nothing more.
 fn beside() -> Result<(), String> {
+    one_cpu_boot("beside", None, &logins_beside_a_loop)?;
+    println!(
+        "net-try beside: {BESIDE_LOGINS} logins with a listing of /proc and /etc/passwd beside a busy loop, each within {} s",
+        BESIDE_WITHIN.as_secs()
+    );
+    Ok(())
+}
+
+/// Boots the layered image of the try-out on one CPU over a blank data volume, the layer service
+/// built with `fault`, and runs `session` in it.
+fn one_cpu_boot(
+    row: &str,
+    fault: Option<&'static str>,
+    session: &dyn Fn(&Client, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     println!("net-try: host client {}", host_ssh()?);
-    let dir = crate::target_dir().join("net-try-beside");
+    let tag = fault.map_or("sound", |_| "broken");
+    let dir = crate::target_dir().join(format!("net-try-{row}-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let good = crate::net_ssh::run_key()?;
@@ -932,10 +954,17 @@ fn beside() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let programs = crate::aws_qemu_program_list(true, false);
+    let mut programs = crate::aws_qemu_program_list(true, false);
+    if let Some(feature) = fault {
+        for p in programs.iter_mut().filter(|p| p.1 == "layerd") {
+            let mut features = p.3.to_vec();
+            features.push(feature);
+            p.3 = Box::leak(features.into_boxed_slice());
+        }
+    }
     let kernel = probe_kernel(&programs)?;
     let image = image_with_programs(&programs)?;
-    let esp = crate::target_dir().join("efi-disk-net-try-beside.raw");
+    let esp = crate::target_dir().join(format!("efi-disk-net-try-{row}-{tag}.raw"));
     let artifacts = Artifacts {
         boot_image: image,
         ..kernel.clone()
@@ -954,14 +983,101 @@ fn beside() -> Result<(), String> {
     boot_with_volume(
         &rig,
         &Volume::Serial(DATA_SERIAL, &volume),
-        "beside",
+        row,
         &[],
-        &|client, key| logins_beside_a_loop(client, key).map(|()| String::new()),
+        &|client, key| session(client, key).map(|()| String::new()),
     )?;
-    println!(
-        "net-try beside: {BESIDE_LOGINS} logins with a listing of /proc and /etc/passwd beside a busy loop, each within {} s",
-        BESIDE_WITHIN.as_secs()
+    Ok(())
+}
+
+/// How long the loop of `net-try rt-lend` runs, and the files its reader reads.
+const RT_LOOP_SECS: u64 = 30;
+const RT_FILES: u32 = 32;
+/// The fault of the break of that row.
+const RT_BREAK: &str = "break-layerd-posted-unlent";
+/// What the row says when the first read came only after the loop, which the break wants.
+const RT_LATE: &str = "the first read came only after the loop ended";
+
+/// `cargo xtask net-try rt-lend [break]`: the layered image on one CPU, a loop and a reader both
+/// at SCHED_RR 1 (stafeto#1758). The threads of the layer service have no budget there and stand
+/// below that priority, so the reader gets its files only through the lend of its level. No login
+/// falls inside the measurement: the program prints its times after the loop has ended.
+fn rt_lend(fault: Option<&'static str>) -> Result<(), String> {
+    one_cpu_boot("rt-lend", fault, &reads_beside_a_loop)
+}
+
+/// The break: the step that posted an order lends nothing, so a read waits for the end of the loop.
+fn rt_lend_break() -> Result<(), String> {
+    match rt_lend(Some(RT_BREAK)) {
+        Err(e) if e.contains(RT_LATE) => {
+            println!("net-try rt-lend break: {RT_BREAK} fails the row: {e}");
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "net-try rt-lend break: {RT_BREAK} failed the row at the wrong place: {e}"
+        )),
+        Ok(()) => Err(format!(
+            "net-try rt-lend break: {RT_BREAK} did not fail the row"
+        )),
+    }
+}
+
+fn reads_beside_a_loop(client: &Client, key: &Path) -> Result<(), String> {
+    // The program names files of the layered root, so its layer asks the layer service.
+    let program = sched_load::loop_program(&["posix-crt/layer"])?;
+    sched_load::put(client, key, "/tmp/rtloop", &program)?;
+    // Files of the live layer: each stat and open of them is an order to the data file service.
+    guest_ok(
+        client,
+        key,
+        &format!(
+            "mkdir /root/rt && i=0; while [ $i -lt {RT_FILES} ]; do echo $i >/root/rt/$i; i=$((i+1)); done; sync; ls /root/rt 2>&1 | wc -l; nproc"
+        ),
+        SSH_WITHIN,
+    )
+    .and_then(|said| match said.trim() {
+        said if said.split_whitespace().eq([RT_FILES.to_string().as_str(), "1"]) => Ok(()),
+        other => Err(format!(
+            "net-try rt-lend: wanted {RT_FILES} files and one CPU, got {other:?}"
+        )),
+    })?;
+    let said = guest_ok(
+        client,
+        key,
+        &format!("/tmp/rtloop lent {RT_LOOP_SECS} /root/rt {RT_FILES}"),
+        SSH_WITHIN,
+    )?;
+    let number = |after: &str| {
+        said.lines()
+            .filter(|l| l.starts_with("lent: "))
+            .find_map(|l| l.split_once(after))
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or_else(|| format!("net-try rt-lend: no \"{after}\" in {said:?}"))
+    };
+    let (held, first, last) = (
+        number("held the CPU ")?,
+        number("the first at ")?,
+        number("the last at ")?,
     );
+    println!(
+        "net-try rt-lend: the loop held the CPU {held} ms of {} ms; {RT_FILES} reads, the first at {first} ms, the last at {last} ms",
+        RT_LOOP_SECS * 1000
+    );
+    let ran = RT_LOOP_SECS * 1000;
+    if held < ran / 2 {
+        return Err(format!(
+            "net-try rt-lend: the loop held the CPU {held} ms of {ran} ms only"
+        ));
+    }
+    if first >= ran {
+        return Err(format!("net-try rt-lend: {RT_LATE}: at {first} ms"));
+    }
+    if last > ran / 2 {
+        return Err(format!(
+            "net-try rt-lend: the last read came at {last} ms, over half of the {ran} ms of the loop"
+        ));
+    }
     Ok(())
 }
 

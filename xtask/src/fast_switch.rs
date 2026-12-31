@@ -1583,7 +1583,7 @@ fn steps(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Res
     run.expect("ngx-wget-end", Duration::from_secs(60))?;
     notes.push("20 pages and a wget of the guest to the shared address under -icount".to_owned());
     // A worker killed: its ring is detached and unmapped in steps, a new one attaches.
-    let (_, workers) = fast_nginx::master_and_workers(run, "sw", false)?;
+    let (_, workers) = all_workers(run, 4)?;
     run.send(&format!("kill -9 {}", workers[0]))?;
     run.expect_line(
         "the new worker",
@@ -1658,7 +1658,7 @@ fn parking_case(
         4,
     )
     .map_err(|e| format!("the probe's sequencing: a request before the kill did not end: {e}"))?;
-    let (_, workers) = fast_nginx::master_and_workers(run, "sp", false)?;
+    let (_, workers) = all_workers(run, 4)?;
     let list: Vec<String> = workers.iter().map(u32::to_string).collect();
     run.send(&format!(
         "kill -9 {}; n=0; while [ $n -lt 55 ]; do a=0; for p in {}; do kill -0 $p 2>/dev/null && a=1; done; [ $a = 0 ] && break; n=$((n+1)); sleep 1; done; if [ $a = 0 ]; then echo sp-workers-\"gone\"; else echo sp-workers-\"alive\"; fi",

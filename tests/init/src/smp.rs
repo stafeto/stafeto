@@ -2487,9 +2487,9 @@ fn place_until(
 
 /// The least time between two readings for the rule of a stuck wake-up, in nanoseconds
 /// (abi::INFO_THREAD_PLACE).
-const PLACE_GAP_NS: u64 = 10_000_000;
+const PLACE_GAP_NS: u64 = 25_000_000;
 
-/// The rule of abi::INFO_THREAD_PLACE for a wake-up that is lost: two readings at least 10 ms
+/// The rule of abi::INFO_THREAD_PLACE for a wake-up that is lost: two readings at least 25 ms
 /// apart, both with the wake standing and the same flags, and the CPU served no commands between
 /// them. `gap` is the counter ticks from the end of the first call to the start of the second.
 /// Init's own copy of the rule (services/init/src/silent.rs) has its tests on the host; this one
@@ -2503,7 +2503,7 @@ fn wake_is_stuck(first: &abi::ThreadPlace, second: &abi::ThreadPlace, gap: u64) 
         && second.drained_ticks >= first.drained_ticks.saturating_add(gap)
 }
 
-/// Two readings of `t` 10 ms apart and the rule over them.
+/// Two readings of `t` 25 ms apart and the rule over them.
 fn place_twice(
     t: &Handle<Thread>,
 ) -> Result<(abi::ThreadPlace, abi::ThreadPlace, bool), &'static str> {
@@ -2518,7 +2518,7 @@ fn place_twice(
 
 /// Rounds of the place test with a thread on CPU 1 woken from CPU 0.
 const PLACE_ROUNDS: u32 = 1000;
-/// The rule is run on the first of the readings of a standing wake-up: each takes 10 ms.
+/// The rule is run on the first of the readings of a standing wake-up: each takes 25 ms.
 const PLACE_JUDGED: u32 = 60;
 
 /// object_info THREAD_PLACE of a thread of CPU 1 that waits in `receive` and is woken from CPU 0:
@@ -2770,7 +2770,7 @@ fn place_under_a_spinner(
 
 /// The break of this kernel (1 `break-idle-drain`, 2 `break-idle-bell`) loses a wake-up from CPU 0
 /// to a thread on CPU 1, and THREAD_PLACE shows it: the state 4 with the flag of the wake, one thread
-/// in the queues to CPU 1, and for two readings 10 ms apart the rule of a stuck wake-up; the pictures
+/// in the queues to CPU 1, and for two readings 25 ms apart the rule of a stuck wake-up; the pictures
 /// of the two breaks differ in the bell (x5 bit 2). Then the break is lifted, `cmd::kick` asks CPU 1
 /// into the kernel, and the thread is back in `receive` at once. A kernel with no break passes
 /// at once. The break acts from `arm-place` to `disarm`, so that the pairs after this test arm it anew.

@@ -104,6 +104,7 @@ pub const CONSOLE: Record = Record {
                 window: "ecam",
                 offset: COMMAND,
                 bits: MEMORY,
+                stands: &[],
             }),
             confirm: None,
         },

@@ -84,6 +84,7 @@ const fn halt(controller: usize) -> Write {
             window: "ecam",
             offset: config(controller) + COMMAND,
             bits: pci::MEMORY,
+            stands: &[],
         }),
         confirm: Some(Confirm {
             window: "usb",

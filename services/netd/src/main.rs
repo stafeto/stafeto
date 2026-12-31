@@ -1750,10 +1750,12 @@ impl Driver<'_> {
         false
     }
 
-    /// STATS was asked: each instance is told, so that an idle one walks too. A walk starts
-    /// after the notification, in `start_census`.
+    /// STATS was asked: each instance is told when a walk may start, so that an idle one walks too.
+    /// A walk starts after the notification, in `start_census`.
     fn ask_census(&mut self) {
-        netd::census::CONNECTIONS.ask();
+        if !netd::census::CONNECTIONS.ask(now_ns()) {
+            return;
+        }
         for k in 0..self.instances {
             switch::INNER.lanes[k].poke(CENSUS);
         }

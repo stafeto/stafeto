@@ -78,6 +78,12 @@ tail step: pi5-dialog-break
 tail step: gpio-probe
 tail step: gpio-probe break
 tail step: gpio-probe measure
+tail step: ctl-loop
+tail step: ctl-loop break
+tail step: ctl-loop kept
+tail step: ctl-loop smp
+tail step: ctl-loop hang
+tail step: ctl-loop hang-break
 tail step: pi5-fb
 tail step: pi5-fb break
 tail step: screen-probe
@@ -533,6 +539,8 @@ lane 0: net-try
 lane 0: net-try restart
 lane 0: net-try walk
 lane 0: net-try beside
+lane 0: net-try rt-lend
+lane 0: net-try rt-lend break
 lane 0: net-boot-timeline
 lane 0: users
 lane 0: reboot

@@ -163,6 +163,7 @@ pub const RNG_VZ: Record = Record {
                 window: "ecam",
                 offset: COMMAND,
                 bits: MEMORY,
+                stands: &[],
             }),
             confirm: None,
         },

@@ -1878,13 +1878,11 @@ impl init::device::Regs for Hw {
         if sys::mem_map(&own, &window, 0, PAGE, QUIESCE_WINDOW, Access::Read).is_err() {
             return true;
         }
-        // SAFETY: the window maps the register's page at QUIESCE_WINDOW as
-        // device memory; the register is a word within it (the checks of the
-        // table).
-        let value = unsafe { mmio::read32(QUIESCE_WINDOW + (g.offset - page) as usize) };
+        // SAFETY: the window maps the page of the gate's words at QUIESCE_WINDOW as
+        // device memory; each is a word within it (the checks of the table).
+        let open = g.open(|at| unsafe { mmio::read32(QUIESCE_WINDOW + (at - page) as usize) });
         // SAFETY: only the worker maps and uses QUIESCE_WINDOW.
         let _ = unsafe { sys::mem_unmap(&own, QUIESCE_WINDOW, PAGE) };
-        let open = value & g.bits != 0;
         if !open && w.at == At::Kept {
             rt::println!(
                 "init: {} is out of reach, a write that stops its device is left out",

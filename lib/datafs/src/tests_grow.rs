@@ -498,6 +498,69 @@ fn a_request_answered_with_an_error_after_its_growth_leaves_the_old_size() {
     assert_eq!(size(&mut rig, b"/d/f"), 3);
 }
 
+/// A call in parts that has the short parts it may have, and then one past the end by a megabyte: the
+/// lease does not go on, and the part is answered with status 0, `LAPSED` and no bytes.
+fn lapse_past_the_end(rig: &mut Rig, flags: u32) {
+    let f = rig
+        .open(
+            OWNER,
+            b"/d/f",
+            p::READ | p::WRITE | p::CREATE | flags,
+            0o666,
+        )
+        .unwrap();
+    let part = |offset: u64, lease: u32| p::Part {
+        handle: f,
+        count: 4,
+        offset,
+        cell: p::INLINE,
+        flags: p::MORE,
+        lease,
+    };
+    let reply = |bytes: &[u8]| {
+        let r = p::read_part_reply(proto_wire::Reader::new(bytes), false).unwrap();
+        (r.count, r.flags, r.lease)
+    };
+    let first = rig.ok(OWNER, |w| p::pwrite_from(&part(0, 0), b"abcd", w));
+    let lease = reply(&first).2;
+    assert_ne!(lease, 0, "the call has a lease");
+    for n in 1..u64::from(crate::server::LEASE_SHORT_PARTS) {
+        rig.ok(OWNER, |w| p::pwrite_from(&part(4 * n, lease), b"abcd", w));
+    }
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::pwrite_from(&part(MIB, lease), b"abcd", w));
+    let log = q.drain(rig);
+    assert!(log.len() > 2, "the part grew the file in steps");
+    let answer = log.last().unwrap().answer.clone().unwrap().unwrap();
+    let (count, flags, _) = reply(&answer);
+    assert_eq!((count, flags & p::LAPSED), (0, p::LAPSED));
+}
+
+const SHORT_PARTS: u64 = 4 * crate::server::LEASE_SHORT_PARTS as u64;
+
+/// The growth made for a part that did not run goes with its lease (stafeto#1779).
+#[test]
+fn a_part_that_lapsed_after_its_growth_leaves_the_old_size() {
+    let mut rig = rig();
+    lapse_past_the_end(&mut rig, 0);
+    assert_eq!(size(&mut rig, b"/d/f"), SHORT_PARTS, "the growth was kept");
+}
+
+/// The end of a lease with `SYNC` makes the parts before it durable, and not the growth.
+#[test]
+fn the_sync_of_a_lapsed_call_commits_no_growth() {
+    let mut rig = rig();
+    lapse_past_the_end(&mut rig, p::SYNC);
+    let Rig { fs, .. } = rig;
+    let mut device = fs.into_device();
+    device.power_cycle(Survive::None);
+    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let mut fs = Fs::new(device, state).unwrap();
+    fs.mount().unwrap();
+    let file = fs.open(b"/d/f", crate::fs::Open::READ).unwrap();
+    assert_eq!(fs.size(file).unwrap(), SHORT_PARTS);
+}
+
 /// A file closed with no commit has no file of littlefs any more, and the next file opened gets
 /// its slot: an open of the old name reaches the old file.
 #[test]

@@ -370,3 +370,68 @@ fn a_slow_signal_is_never_noise() {
 fn overtaken(model: &mut Model) {
     model.read(Block::Io, PCIE_INTE);
 }
+
+/// The thread of the band flips a pin and goes. The next output starts at the level it is given.
+#[test]
+fn an_output_after_the_band_starts_at_the_level_it_was_given() {
+    let (mut model, mut bank) = started();
+    bank.drive(&mut model, bit(A), 0, None).unwrap();
+    let place = band::Place::new();
+    assert_eq!(place.take(), None);
+    assert!(place.lend(bank.lent(bit(A) | bit(B))));
+    assert!(!place.lend(bank.lent(bit(C))), "one loan at a time");
+    let mut lent = place.take().unwrap();
+    assert!(lent.write(&mut model, bit(A), bit(A)));
+    assert_eq!(lent.read_after_write(&mut model), bit(A));
+    assert!(model.level(A));
+    assert!(!place.back());
+    assert!(lent.end(&mut model));
+    place.done();
+    assert!(place.back() && !place.back(), "each loan comes back once");
+    bank.returned(&mut model, bit(A) | bit(B)).unwrap();
+    assert_eq!((model.drives_now(A), bank.driven()), (None, 0));
+    model.drives.clear();
+    bank.drive(&mut model, bit(A), 0, None).unwrap();
+    model.level(A);
+    let drives: Vec<_> = model.drives.iter().collect();
+    assert_eq!(drives, [(A, false)], "a level the band left behind");
+}
+
+#[test]
+fn the_band_reaches_the_outputs_lent_to_it_alone() {
+    let (mut model, mut bank) = started();
+    bank.drive(&mut model, bit(A) | bit(C), 0, None).unwrap();
+    let mut lent = bank.lent(bit(A) | bit(B));
+    assert_eq!((lent.pins, lent.driven), (bit(A) | bit(B), bit(A)));
+    assert!(
+        !lent.write(&mut model, bit(A) | bit(C), ALL),
+        "another's pin"
+    );
+    assert!(!lent.write(&mut model, bit(B), ALL), "an input");
+    assert!(!model.level(A) && !model.level(C), "nothing changed");
+    model.outside(B, Some(true));
+    assert_eq!(lent.read(&mut model), bit(B));
+}
+
+/// The model of the service: two threads, one wire, the edges of the band's writes.
+#[test]
+fn the_shared_words_of_the_model_show_the_band_and_the_bank_the_same_pins() {
+    static SHARED: model::Shared = model::Shared::new((A, B));
+    let mut model = Model::new();
+    model.shared = Some(&SHARED);
+    model.wires.push((A, B));
+    let mut bank = Bank::start(&mut model, config()).unwrap();
+    bank.drive(&mut model, bit(A), 0, None).unwrap();
+    bank.watch(&mut model, bit(B), bit(B), bit(B));
+    bank.arm(&mut model, 0);
+    model.arrive();
+    let mut lent = bank.lent(bit(A) | bit(B));
+    let mut band = &SHARED;
+    assert!(lent.write(&mut band, bit(A), bit(A)));
+    assert_eq!(lent.read(&mut band), bit(A) | bit(B));
+    assert_eq!(bank.read(&mut model) & bit(B), bit(B));
+    assert_eq!(model.messages, 1, "the edge of the band's write");
+    assert_eq!(bank.take(&mut model, 5).rises, bit(B));
+    assert!(lent.end(&mut band));
+    assert_eq!(model.drives_now(A), None);
+}
