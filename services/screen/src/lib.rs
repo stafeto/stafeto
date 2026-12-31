@@ -42,7 +42,11 @@ pub fn grid(layout: &Layout) -> (usize, usize) {
     (cols.min(MAX_COLS), rows.min(MAX_ROWS))
 }
 
-/// The bytes of text the service holds between steps: the worst of one batch of the log.
+/// The bytes of text the service holds between steps. A line feed takes LINE_END and itself, 10
+/// bytes. A batch of twelve records of 64 line feeds fits. A record that ends held lines puts out
+/// up to console_line::RECORD_OUT (359) bytes, so a batch can carry 4,308 bytes of text, which
+/// fits with about 430 line feeds among them. What does not fit of a piece of text is left out,
+/// with nothing on the screen to say so; the serial port has it.
 pub const PENDING: usize = 8 * 1024;
 
 /// What goes before a line feed of the log: CAN (it ends a sequence or a string of the parser
