@@ -508,6 +508,12 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "switchlogic::tests::the_switch_thread_is_above_the_stack",
         "the switch is above the stack",
     ),
+    // nvme-blk
+    (
+        "nvme-blk/break-nvme-told-still-owed",
+        "debt::a_flush_the_reset_interrupted_and_told_settles_it",
+        "the client was told already",
+    ),
     // pipe
     (
         "pipe/break-fifo-partner-gone",
