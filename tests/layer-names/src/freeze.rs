@@ -402,6 +402,98 @@ pub fn queued(note: &[u8]) -> i32 {
     0
 }
 
+/// `hoard`: a session freezes twice and takes neither result; its third FREEZE is BUSY, another
+/// session's is taken, and once the results are taken the first session is served again (#857).
+/// Prints `hoard ok`.
+pub fn hoard() -> i32 {
+    let (Some(a), Some(b)) = (open_session(), open_session()) else {
+        say(format_args!("hoard FAILED: no session"));
+        return 1;
+    };
+    let mut freeze = Writer::new();
+    if l::write_freeze(b"hoard", &mut freeze).is_err() {
+        return 1;
+    }
+    let mut keys = [0; 2];
+    for key in &mut keys {
+        let Some(frozen) = frozen_count(&a) else {
+            return 1;
+        };
+        let Some(k) = start_long(&a, freeze.as_bytes(), "hoard freeze") else {
+            return 1;
+        };
+        *key = k;
+        // The FREEZE has its result once its layer stands in STATUS.
+        if !wait_frozen(&a, frozen + 1) {
+            say(format_args!("hoard FAILED: the freeze did not end"));
+            return 1;
+        }
+    }
+    let Some(third) = call(&a, freeze.as_bytes(), rt::handle::Outgoing::new()) else {
+        say(format_args!("hoard FAILED: no answer to the third freeze"));
+        return 1;
+    };
+    if third.status() != l::BUSY {
+        say(format_args!(
+            "hoard FAILED: the third freeze was answered {}",
+            third.status()
+        ));
+        return 1;
+    }
+    let Some(other) = start_long(&b, freeze.as_bytes(), "hoard other") else {
+        return 1;
+    };
+    if take_key(&b, other, "hoard other").is_err()
+        || keys.iter().any(|&k| take_key(&a, k, "hoard").is_err())
+        || take_long(&a, freeze.as_bytes(), "hoard after").is_err()
+    {
+        return 1;
+    }
+    say(format_args!("hoard ok"));
+    0
+}
+
+fn stat_of(s: &rt::handle::Handle<rt::handle::Channel>) -> Option<l::Stat> {
+    let mut w = Writer::new();
+    l::write_empty(l::Method::Status, &mut w).ok()?;
+    let a = call(s, w.as_bytes(), rt::handle::Outgoing::new())?;
+    l::Stat::read(a.all()).ok()
+}
+
+fn frozen_count(s: &rt::handle::Handle<rt::handle::Channel>) -> Option<u32> {
+    stat_of(s).map(|st| st.frozen)
+}
+
+/// STATUS until `count` layers are frozen and all of them are sealed, up to about three minutes.
+fn wait_frozen(s: &rt::handle::Handle<rt::handle::Channel>, count: u32) -> bool {
+    for _ in 0..36_000 {
+        match stat_of(s) {
+            Some(st) if st.frozen >= count && st.flags & l::STATUS_UNSEALED == 0 => return true,
+            _ => {
+                unsafe extern "C" {
+                    fn usleep(micros: u32) -> core::ffi::c_int;
+                }
+                // SAFETY: a plain call.
+                unsafe { usleep(5_000) };
+            }
+        }
+    }
+    false
+}
+
+/// The four sessions of `send_four`, opened before the service is held busy: a session opened
+/// while the copy is in work may come after its end on a fast host, and then no order waits.
+pub struct Sessions([rt::handle::Handle<rt::handle::Channel>; 4]);
+
+pub fn open_four() -> Option<Sessions> {
+    Some(Sessions([
+        open_session()?,
+        open_session()?,
+        open_session()?,
+        open_session()?,
+    ]))
+}
+
 /// The four orders of `send_four`: the session and key of each.
 pub struct Four([(rt::handle::Handle<rt::handle::Channel>, u64); 4]);
 
@@ -411,13 +503,8 @@ pub struct Four([(rt::handle::Handle<rt::handle::Channel>, u64); 4]);
 /// order behind a waiting one waits) all four wait in the queue of the service, which prints
 /// `a squash waits for its turn, 4 in the queue` for the last (stafeto#838). The probe of the steps
 /// measures the start of the first of them with the other three behind it.
-pub fn send_four(note: &[u8]) -> Option<Four> {
-    let (a, b, c, d) = (
-        open_session()?,
-        open_session()?,
-        open_session()?,
-        open_session()?,
-    );
+pub fn send_four(sessions: Sessions, note: &[u8]) -> Option<Four> {
+    let [a, b, c, d] = sessions.0;
     let (mut freeze, mut rollback, mut remove, mut squash) =
         (Writer::new(), Writer::new(), Writer::new(), Writer::new());
     l::write_freeze(note, &mut freeze).ok()?;

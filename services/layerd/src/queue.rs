@@ -16,6 +16,17 @@ use proto_layer as l;
 /// The orders that wait at most.
 pub const QUEUE_MAX: usize = 4;
 
+/// The keys of long operations (under way, or ended and not taken) one session holds at the most
+/// (#857). The service has `JOBS_MAX` of them in all, and each result nobody takes keeps its place
+/// until the session ends: with the cap one session leaves places to the others.
+pub const HELD_MAX: usize = 2;
+
+/// Whether a session that holds `held` keys may have one more: a FREEZE, ROLLBACK, REMOVE, SQUASH,
+/// CHECK or a SEALED that waits is BUSY otherwise.
+pub fn may_hold(held: usize) -> bool {
+    held < HELD_MAX || cfg!(feature = "break-layerd-held-unbounded")
+}
+
 /// An order that waits, with what is needed to start it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
@@ -385,6 +396,21 @@ mod tests {
 
     fn rollback(n: u32) -> Order {
         Order::Rollback(l::Selector::Number(n))
+    }
+
+    /// Three orders of one session that takes no result: the third gets no key, and the places
+    /// that stay serve another session.
+    #[test]
+    fn a_session_with_two_keys_gets_no_third_one_and_another_session_does() {
+        let mut held = [0usize; 2];
+        let mut give = |session: usize| {
+            let may = may_hold(held[session]);
+            held[session] += usize::from(may);
+            may
+        };
+        assert_eq!([give(0), give(0), give(0)], [true, true, false]);
+        assert!(give(1));
+        const { assert!(HELD_MAX * QUEUE_MAX <= l::JOBS_MAX as usize) };
     }
 
     #[test]

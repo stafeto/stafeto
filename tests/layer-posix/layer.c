@@ -3354,8 +3354,15 @@ static int a_freeze_beside_the_check_of_the_service_is_sealed(void) {
     return 0;
 }
 
+/* One session takes no result of two freezes: it gets no third key, and another session does. */
+static int a_session_that_takes_no_result_holds_two_and_another_is_served(void) {
+    LP_CHECK(run_helper("hoard", NULL, NULL) == 0);
+    return 0;
+}
+
 static int sealfirst_first(void) {
     run_check("a freeze beside the check of the service is sealed", a_freeze_beside_the_check_of_the_service_is_sealed);
+    run_check("a session that takes no result holds two and another is served", a_session_that_takes_no_result_holds_two_and_another_is_served);
     if (failures != 0) {
         printf("layer-posix: %d checks failed\n", failures);
         return 20;

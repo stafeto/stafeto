@@ -2474,8 +2474,28 @@ impl Layerd {
             buf[..bytes.len()].copy_from_slice(bytes);
             Ok(bytes.len())
         });
+        self.told_or_lost(kept, label, key);
+    }
+
+    /// The key of a new long operation of the session in `place`; BUSY when the session holds its
+    /// most (`queue::HELD_MAX`) or the service has no place left.
+    fn new_key(&mut self, place: usize, label: u64) -> Result<u64, u32> {
+        let rec = self.sessions[place].as_mut().ok_or(l::NOT_ALLOWED)?;
+        if !layerd::queue::may_hold(rec.long.count()) {
+            return Err(l::BUSY);
+        }
+        self.ops.start(&mut rec.long, label).map_err(|_| l::BUSY)
+    }
+
+    /// Tells the session of a result that was kept. The table of results has a place for each long
+    /// operation, so a result it did not take is a fault of the service: its client's TAKE would
+    /// stay ARMED for ever, and the line says which operation it was.
+    fn told_or_lost(&mut self, kept: bool, label: u64, key: u64) {
         if kept {
             self.ops.tell(label, key);
+        } else {
+            rt::println!("layerd: the result of a long operation {key:#x} was lost");
+            debug_assert!(kept, "a result of a long operation was lost");
         }
     }
 
@@ -2489,9 +2509,8 @@ impl Layerd {
         if self.slot_of(label).is_none() {
             return;
         }
-        if self.finished.put(label, key, result) {
-            self.ops.tell(label, key);
-        }
+        let kept = self.finished.put(label, key, result);
+        self.told_or_lost(kept, label, key);
     }
 
     /// The result of the operation `key` of the session `label`, if it has ended.
@@ -2535,11 +2554,9 @@ impl Layerd {
         if self.kick.is_none() {
             return st(l::NO_STORE);
         }
-        let Some(rec) = self.sessions[place].as_mut() else {
-            return st(l::NOT_ALLOWED);
-        };
-        let Ok(key) = self.ops.start(&mut rec.long, label) else {
-            return st(l::BUSY);
+        let key = match self.new_key(place, label) {
+            Ok(key) => key,
+            Err(code) => return st(code),
         };
         let go = if self.queue.is_empty() {
             self.order_go(label, key, r.level(), &order)
@@ -3099,9 +3116,7 @@ impl Layerd {
                 buf[..bytes.len()].copy_from_slice(bytes);
                 Ok(bytes.len())
             });
-            if kept {
-                self.ops.tell(label, key);
-            }
+            self.told_or_lost(kept, label, key);
         }
     }
 
@@ -3336,11 +3351,9 @@ impl Layerd {
                 None => return st(l::NOT_FOUND),
             },
         };
-        let Some(rec) = self.sessions[place].as_mut() else {
-            return st(l::NOT_ALLOWED);
-        };
-        let Ok(key) = self.ops.start(&mut rec.long, label) else {
-            return st(l::BUSY);
+        let key = match self.new_key(place, label) {
+            Ok(key) => key,
+            Err(code) => return st(code),
         };
         if !self.seal_waits.add(label, key, layer, r.level()) {
             if let Some(rec) = self.sessions[place].as_mut() {
@@ -3381,12 +3394,12 @@ impl Layerd {
                 hasher::cancel_job(place);
             }
         }
-        let Some(rec) = self.sessions[place].as_mut() else {
-            return st(l::NOT_ALLOWED);
-        };
-        let Ok(key) = self.ops.start(&mut rec.long, label) else {
-            self.core.check_depart(label, |_, _| {});
-            return st(l::BUSY);
+        let key = match self.new_key(place, label) {
+            Ok(key) => key,
+            Err(code) => {
+                self.core.check_depart(label, |_, _| {});
+                return st(code);
+            }
         };
         self.check_op = Some((label, key));
         self.check_level = r.level();

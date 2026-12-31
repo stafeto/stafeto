@@ -346,6 +346,10 @@ break-layerd-truncate-gap = []
 # at (`cargo xtask layer-posix freeze breaks` and the host test
 # `the_services_own_check_gives_way_to_a_seal_queued_behind_it`).
 break-layerd-seal-behind-check = []
+# `break-layerd-held-unbounded`: one session holds as many untaken results as the service has places
+# (`cargo xtask layer-posix freeze breaks` and the host test
+# `a_session_with_two_keys_gets_no_third_one_and_another_session_does`).
+break-layerd-held-unbounded = []
 
 [dependencies]
 levels = { path = "../../lib/levels" }

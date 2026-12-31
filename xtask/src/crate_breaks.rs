@@ -328,6 +328,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "assertion `left == right` failed: with the orders posted\n  left: [0, 0]",
     ),
     (
+        "layerd/break-layerd-held-unbounded",
+        "queue::tests::a_session_with_two_keys_gets_no_third_one_and_another_session_does",
+        "assertion `left == right` failed\n  left: [true, true, true]",
+    ),
+    (
         "layerd/break-layerd-jobs-unreserved",
         "jobs::tests::an_aged_session_gets_the_next_free_place_before_newcomers",
         "assertion `left == right` failed: a newcomer\n  left: Ok(3)",

@@ -3303,7 +3303,10 @@ pub const FREEZE_CHECKS: [&str; 11] = [
 pub const FREEZE_REREAD_CHECKS: [&str; 1] = ["the stack of layers is the same after a restart"];
 
 /// The check of the third boot, on the same disk.
-pub const SEAL_FIRST_CHECKS: [&str; 1] = ["a freeze beside the check of the service is sealed"];
+pub const SEAL_FIRST_CHECKS: [&str; 2] = [
+    "a freeze beside the check of the service is sealed",
+    "a session that takes no result holds two and another is served",
+];
 
 /// The breaks the freeze probe must catch: the feature, the program it is a feature of (`layerd` or
 /// `datafsd`), whether the check is of the second boot, and the check that must fail.
@@ -3354,6 +3357,7 @@ pub const FREEZE_BREAKS: [(&str, &str, bool, &str); 6] = [
 
 const FREEZE_PROBE: &[&str] = &["phase-freeze"];
 const FREEZE_REREAD_PROBE: &[&str] = &["phase-freezereread"];
+const SEAL_FIRST_PROBE: &[&str] = &["phase-sealfirst"];
 
 /// The probe of the stack of layers: a freeze and the names over the frozen layer (one boot), and a
 /// second boot on the disk the first one left, which builds the stack from the volume.
@@ -3457,7 +3461,7 @@ fn seal_first(
     let (output, seconds) = boot_on(
         machine,
         Build {
-            probe: &["phase-sealfirst"],
+            probe: SEAL_FIRST_PROBE,
             layerd,
             ..Build::default()
         },
@@ -3506,6 +3510,29 @@ fn seal_first_break(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// `break-layerd-held-unbounded`: the third FREEZE of the session that takes no result is accepted.
+fn held_break(machine: &qemu::Machine) -> Result<(), String> {
+    let disk = new_disk()?;
+    let build = |probe: &'static [&'static str]| Build {
+        probe,
+        layerd: &["break-layerd-held-unbounded"],
+        ..Build::default()
+    };
+    boot_on(machine, build(FREEZE_PROBE), &disk)?;
+    let (output, seconds) = boot_on(machine, build(SEAL_FIRST_PROBE), &disk)?;
+    let wanted = format!("{} FAILED", SEAL_FIRST_CHECKS[1]);
+    if !mine(&output.lines).iter().any(|l| l.starts_with(&wanted)) {
+        return Err(
+            "layer-posix freeze breaks: break-layerd-held-unbounded did not fail the row".into(),
+        );
+    }
+    println!(
+        "layer-posix freeze breaks: break-layerd-held-unbounded is caught by {:?} (in {seconds} s)",
+        SEAL_FIRST_CHECKS[1]
+    );
+    Ok(())
+}
+
 /// Each break of the stack, one or two boots each: the probe must fail and name the check the break is
 /// for.
 pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
@@ -3516,7 +3543,8 @@ pub fn freeze_breaks(machine: &qemu::Machine) -> Result<(), String> {
         (FREEZE_PROBE, FREEZE_REREAD_PROBE),
         (PASSED_FREEZE, PASSED_FREEZE_REREAD),
     )?;
-    seal_first_break(machine)
+    seal_first_break(machine)?;
+    held_break(machine)
 }
 
 /// The breaks of a probe of one boot or two: the feature, the program it is a feature of, whether
