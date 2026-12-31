@@ -46,9 +46,11 @@ pub const fn tree_most(user: Option<u32>, tree: usize) -> usize {
     }
 }
 
-/// The user each place of a table of N clones counts for.
+/// The user each place of a table of N clones counts for, 0 for a place
+/// that counts for none: the clones of user 0 have no share to keep, so
+/// their places count for none either.
 pub struct Shares<const N: usize> {
-    of: [Option<u32>; N],
+    of: [u32; N],
 }
 
 impl<const N: usize> Default for Shares<N> {
@@ -59,12 +61,13 @@ impl<const N: usize> Default for Shares<N> {
 
 impl<const N: usize> Shares<N> {
     pub const fn new() -> Self {
-        Self { of: [None; N] }
+        Self { of: [0; N] }
     }
 
-    /// The places that count for `user`. The walk reads each place once.
+    /// The places that count for `user`, other than 0. The walk reads each
+    /// place once, with no branch on what it reads.
     pub fn held_by(&self, user: u32) -> usize {
-        self.of.iter().filter(|&&of| of == Some(user)).count()
+        self.of.iter().map(|&of| usize::from(of == user)).sum()
     }
 
     /// Whether `user` has fewer clones than its share.
@@ -90,7 +93,7 @@ impl<const N: usize> Shares<N> {
     /// process service to name it.
     pub fn charge(&mut self, place: usize, user: Option<u32>) {
         if let Some(of) = self.of.get_mut(place) {
-            *of = user;
+            *of = user.unwrap_or(0);
         }
     }
 
