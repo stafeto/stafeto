@@ -175,6 +175,8 @@ pub struct Wire<P: Platform + Clone> {
     /// Whether `tick` ran before, and the time since the step before.
     ticked: bool,
     gap_ns: u64,
+    /// The frames got new stamps after a gap and no completion was reaped since.
+    restamped: bool,
     /// The last reclaim took all it may: more completions may be waiting.
     reclaim_full: bool,
     /// The longest frame the wire takes in: the Ethernet header and the MTU the device was
@@ -251,6 +253,7 @@ impl<P: Platform + Clone> Wire<P> {
             clock: 0,
             ticked: false,
             gap_ns: 0,
+            restamped: false,
             reclaim_full: false,
             frame_max: frames::MAX_FRAME,
             big: [0; PIECES_MAX * PIECE_LEN],
@@ -298,8 +301,13 @@ impl<P: Platform + Clone> Wire<P> {
         // This thread was away for longer than a timeout: completions that are waiting in the
         // queue would count as missing. The frames get new stamps (the reference driver asks
         // for twice the timeout and resets for suspected poll starvation, reason 15).
-        if self.gap_ns > policy.timeout_ns.max(2 * ena::txwd::CHECK_NS) {
+        // One new stamp until a completion is reaped: gaps that follow one another would
+        // put off the reset of a stuck queue without end.
+        if self.gap_ns > policy.timeout_ns.max(2 * ena::txwd::CHECK_NS)
+            && (!self.restamped || cfg!(feature = "break-txwd-restamp-always"))
+        {
             self.watch.restamp(self.clock);
+            self.restamped = true;
             return false;
         }
         let check = self.watch.check(self.clock, link_up, policy);
@@ -344,6 +352,7 @@ impl<P: Platform + Clone> Wire<P> {
         let had = self.io.take().is_some();
         self.epoch = epoch;
         self.watch.clear();
+        self.restamped = false;
         self.chain_len = [0; RX_BUFFERS];
         self.zc_tok = [false; RX_BUFFERS];
         // The buffers of sending the old pair held went without a confirmation.
@@ -600,6 +609,7 @@ impl<P: Platform + Clone> Wire<P> {
             let i = usize::from(n).wrapping_sub(RX_BUFFERS);
             if i < RX_BUFFERS && bit(&self.tx_out, i) {
                 set(&mut self.tx_out, i, false);
+                self.restamped = false;
                 if self.watch.done(i) {
                     self.counts.tx_late += 1;
                 }
@@ -1780,6 +1790,68 @@ mod tests {
         // The frames really are stuck: they count a timeout after the new stamps.
         assert!(r.watch_for(3_000, true).is_some());
         assert_eq!(r.wire.counts().tx_missing, 3);
+    }
+
+    /// The thread is away for longer than the timeout before every check, and nothing
+    /// completes: one new stamp, then the frames age. Fails under `break-txwd-restamp-always`.
+    #[test]
+    fn repeated_gaps_do_not_hide_a_stuck_queue() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        let hints = r.ena.info().tx_hints;
+        let reset = (0..12).find(|_| {
+            r.run(3_000);
+            r.step();
+            r.wire.watch(true, hints)
+        });
+        assert!(reset.is_some(), "the gaps hid a stuck queue");
+        assert_eq!(r.wire.counts().tx_resets, 1);
+    }
+
+    /// The same starvation with a queue that works: completions wait through each gap and are
+    /// reaped before the check, more of them than one step takes.
+    #[test]
+    fn repeated_gaps_with_a_healthy_queue_ask_for_no_reset() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        let hints = r.ena.info().tx_hints;
+        for n in [3, 20, 1, 40, 0, 0, 5, 3, 3, 3] {
+            r.send(n);
+            r.run(3_000);
+            r.step();
+            assert!(!r.wire.watch(true, hints), "a reset after {n} frames");
+        }
+        assert_eq!(
+            (r.wire.counts().tx_missing, r.wire.counts().tx_resets),
+            (0, 0)
+        );
+    }
+
+    /// A completion between two gaps allows a new stamp: a lone lost frame in a flowing queue
+    /// stays young.
+    #[test]
+    fn a_completion_allows_the_next_gap_to_stamp_again() {
+        let mut r = rig_with(|s| {
+            s.hint_missing_tx_ms = 2_000;
+            s.hint_missing_tx_count = 1;
+        });
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.send(3);
+        r.model.set(|s| s.lose_tx_completions = false);
+        let hints = r.ena.info().tx_hints;
+        for _ in 0..10 {
+            r.send(1);
+            r.run(3_000);
+            r.step();
+            assert!(!r.wire.watch(true, hints));
+        }
+        assert_eq!(r.wire.counts().tx_missing, 0);
     }
 
     #[test]
