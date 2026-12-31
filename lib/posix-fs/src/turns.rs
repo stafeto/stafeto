@@ -9,13 +9,20 @@
 //! stands in this table, and before a request the other threads of the program let it go first:
 //! those of a lower level, and those of its level whose own wait is younger. A thread of a higher
 //! level lets nothing of a lower one go first.
+//!
+//! The order narrows the wait and promises no bound: the service admits sessions, and a program
+//! with many threads beside many busy programs waits as long as its places come. The hold has a
+//! bound of its own (`HOLD_MS`), after which the thread sends whatever the table says, so that no
+//! call waits for ever because of the table.
 
 /// A call refused for this long stands in the table.
 pub const AGED_MS: u64 = 500;
-/// An entry whose thread has not looked at the table for this long holds nobody back: the thread
-/// sleeps in a signal handler, was stopped, or is gone. A thread looks every 32 ms at most while it
-/// waits.
+/// An entry whose thread has not looked at the table for this long leaves it: the thread sleeps in
+/// a signal handler or in a long request, was stopped, or is gone. A thread looks every 32 ms at
+/// most while it waits, and its next refusal puts it in again.
 pub const SILENT_MS: u64 = 500;
+/// The time one call is held back in all. Past it the call sends at once.
+pub const HOLD_MS: u64 = 5_000;
 /// The threads that stand in the table at once. A thread over this number waits with no order until
 /// an entry goes.
 pub const TURNS: usize = 16;
@@ -39,10 +46,6 @@ impl Entry {
     fn precedes(&self, key: u64, level: u8, since: Option<u64>) -> bool {
         self.level > level
             || (self.level == level && since.is_none_or(|s| (self.since, self.key) < (s, key)))
-    }
-
-    fn silent(&self, now: u64) -> bool {
-        !self.asking && now.saturating_sub(self.last) >= SILENT_MS
     }
 }
 
@@ -77,32 +80,45 @@ impl Turns {
         self.list.iter_mut().flatten().find(|e| e.key == key)
     }
 
-    /// Whether the thread `key` of `level` sends its request now; false: an older or higher one
-    /// goes first, and the thread pauses and asks again.
-    pub fn may_send(&mut self, key: u64, level: u8, now: u64) -> bool {
+    /// The entries of the other threads that stopped looking leave the table.
+    fn sweep(&mut self, key: u64, now: u64) {
+        for entry in &mut self.list {
+            if entry.is_some_and(|e| e.key != key && now.saturating_sub(e.last) >= SILENT_MS) {
+                *entry = None;
+            }
+        }
+    }
+
+    /// Whether the thread `key` of `level` (its level at this look) sends its request now; false:
+    /// an older or higher one goes first, and the thread pauses and asks again. `held` is the time
+    /// the call has been held in all, in ms.
+    pub fn may_send(&mut self, key: u64, level: u8, now: u64, held: u64) -> bool {
+        self.sweep(key, now);
+        // The level may have changed since the entry was made: an entry with an old one would put
+        // two threads before each other.
         let since = self.own(key).map(|e| {
             e.last = now;
+            e.level = level;
             e.since
         });
         // The deliberate break: no thread lets another go first.
-        let held = !cfg!(feature = "break-posix-starting-turns")
-            && self.list.iter().flatten().any(|e| {
-                e.key != key && !e.asking && !e.silent(now) && e.precedes(key, level, since)
-            });
-        if !held && let Some(own) = self.own(key) {
+        let wait = !cfg!(feature = "break-posix-starting-turns")
+            && held < HOLD_MS
+            && self
+                .list
+                .iter()
+                .flatten()
+                .any(|e| e.key != key && !e.asking && e.precedes(key, level, since));
+        if !wait && let Some(own) = self.own(key) {
             own.asking = true;
         }
-        !held
+        !wait
     }
 
     /// The service refused the request of the thread `key` for lack of a place; `since` is the first
     /// refusal of its call.
     pub fn refused(&mut self, key: u64, level: u8, since: u64, now: u64) {
-        for entry in &mut self.list {
-            if entry.is_some_and(|e| e.key != key && e.silent(now)) {
-                *entry = None;
-            }
-        }
+        self.sweep(key, now);
         if now.saturating_sub(since) < AGED_MS {
             return;
         }
@@ -156,12 +172,12 @@ mod tests {
         t.refused(1, 30, 0, AGED_MS);
         assert_eq!(t.len(), 1);
         let held = cfg!(feature = "break-posix-starting-turns");
-        assert_eq!(t.may_send(2, 30, AGED_MS + 1), held);
-        assert_eq!(t.may_send(3, 29, AGED_MS + 1), held);
-        assert!(t.may_send(4, 31, AGED_MS + 1), "a higher level goes");
-        assert!(t.may_send(1, 30, AGED_MS + 2), "the waiter itself goes");
+        assert_eq!(t.may_send(2, 30, AGED_MS + 1, 0), held);
+        assert_eq!(t.may_send(3, 29, AGED_MS + 1, 0), held);
+        assert!(t.may_send(4, 31, AGED_MS + 1, 0), "a higher level goes");
+        assert!(t.may_send(1, 30, AGED_MS + 2, 0), "the waiter itself goes");
         // Its request is with the service.
-        assert!(t.may_send(2, 30, AGED_MS + 3));
+        assert!(t.may_send(2, 30, AGED_MS + 3, 0));
     }
 
     #[test]
@@ -169,24 +185,66 @@ mod tests {
         let mut t = Turns::new();
         t.refused(2, 30, 100, 700);
         t.refused(1, 30, 0, 700);
-        assert!(t.may_send(1, 30, 701));
+        assert!(t.may_send(1, 30, 701, 0));
         t.refused(1, 30, 0, 702);
         assert_eq!(
-            t.may_send(2, 30, 703),
+            t.may_send(2, 30, 703, 0),
             cfg!(feature = "break-posix-starting-turns")
         );
         t.refused(3, 31, 650, 1_200);
-        assert!(t.may_send(3, 31, 1_201), "the higher one goes first");
+        assert!(t.may_send(3, 31, 1_201, 0), "the higher one goes first");
     }
 
     #[test]
     fn a_silent_entry_and_one_that_left_hold_nobody() {
         let mut t = Turns::new();
         t.refused(1, 30, 0, 600);
-        assert!(t.may_send(2, 30, 600 + SILENT_MS));
+        assert!(t.may_send(2, 30, 600 + SILENT_MS, 0));
         t.refused(1, 30, 0, 2_000);
         t.leave(1);
-        assert!(t.may_send(2, 30, 2_001));
+        assert!(t.may_send(2, 30, 2_001, 0));
+    }
+
+    #[test]
+    fn a_level_that_fell_is_seen_by_the_others() {
+        let mut t = Turns::new();
+        t.refused(1, 30, 0, 600);
+        t.refused(2, 25, 0, 601);
+        assert_eq!(
+            t.may_send(2, 25, 602, 0),
+            cfg!(feature = "break-posix-starting-turns")
+        );
+        // The first thread's level falls (pthread_setschedparam, or a mutex it gave back).
+        let mut sent = [false; 3];
+        for now in 603..640 {
+            for (key, level) in [(1, 20), (2, 25), (3, 25)] {
+                sent[key as usize - 1] |= t.may_send(key, level, now, 0);
+            }
+        }
+        assert_eq!(sent, [true; 3]);
+    }
+
+    #[test]
+    fn a_thread_held_for_the_bound_sends() {
+        let mut t = Turns::new();
+        t.refused(1, 31, 0, 600);
+        assert_eq!(
+            t.may_send(2, 30, 601, HOLD_MS - 1),
+            cfg!(feature = "break-posix-starting-turns")
+        );
+        assert!(t.may_send(2, 30, 602, HOLD_MS));
+    }
+
+    #[test]
+    fn the_entries_of_threads_that_are_gone_free_the_table() {
+        let mut t = Turns::new();
+        for key in 0..TURNS as u64 {
+            t.refused(key, 31, 0, 600);
+            // Each was with the service when it ended.
+            t.list[key as usize].as_mut().unwrap().asking = true;
+        }
+        t.refused(100, 30, 100, 600 + SILENT_MS);
+        assert_eq!(t.len(), 1);
     }
 
     #[test]
@@ -218,6 +276,8 @@ mod tests {
             /// The first try of the request and its first refusal.
             asked: Option<u64>,
             refused: Option<u64>,
+            /// The time the request was held back, in ms.
+            held: u64,
         }
         let mut list: Vec<Thread> = threads
             .iter()
@@ -230,6 +290,7 @@ mod tests {
                         delay: 1,
                         asked: None,
                         refused: None,
+                        held: 0,
                     },
                     count,
                 )
@@ -255,7 +316,8 @@ mod tests {
                 let table = turns.entry(t.session).or_default();
                 let asked = *t.asked.get_or_insert(now);
                 longest = longest.max(now - asked);
-                if !table.may_send(key, 30, now) {
+                if !table.may_send(key, 30, now, t.held) {
+                    t.held += 1;
                     t.wake = now + 1;
                     continue;
                 }
@@ -266,6 +328,7 @@ mod tests {
                         t.job = Some((place, now + job_ms));
                         t.asked = None;
                         t.refused = None;
+                        t.held = 0;
                         t.delay = 1;
                     }
                     Err(_) => {
@@ -280,8 +343,10 @@ mod tests {
         longest
     }
 
-    /// Six sessions keep the eight places full, one of them with 3, 8 or 16 threads. No request
-    /// waits as long as half of the window of 6.2 s its program gives it.
+    /// The load of this test, all at one level: six sessions keep the eight places full, one of
+    /// them with 3, 8 or 16 threads and the others with 2, with jobs of at most 100 ms. No request
+    /// waits as long as half of the window of 6.2 s. A heavier load (more sessions, more threads,
+    /// longer jobs) waits longer: the table promises no bound.
     #[test]
     fn a_thread_gets_its_place_beside_the_other_threads_of_its_program() {
         for threads in [3, 8, 16] {

@@ -557,34 +557,59 @@ impl TurnTable {
 struct Turn {
     /// The first refusal of the call for lack of a place, in ms.
     since: Option<u64>,
+    /// The time the call has been held back, in ms.
+    held: u64,
 }
 
-/// The thread, its level and the time in ms.
+/// The thread, the level it runs at now (a mutex it holds may lend it one) and the time in ms.
 fn turn_of() -> (u64, u8, u64) {
     let block = crate::threads::own_block();
     (
         core::ptr::from_ref(block) as u64,
-        block.base_level.load(Ordering::Relaxed) as u8,
+        posix_thread::effective_level(block),
         crate::threads::sleep::now_ns() / 1_000_000,
     )
 }
 
 impl Turn {
+    /// A thread that left a call by `siglongjmp` out of a handler, or an ended thread whose block
+    /// this one took, may have left an entry: it goes before the call begins.
     fn new() -> Turn {
-        Turn { since: None }
+        let turn = Turn {
+            since: None,
+            held: 0,
+        };
+        turn.forget_own();
+        turn
+    }
+
+    /// The entry of this thread leaves the table.
+    fn forget_own(&self) {
+        if TURNS.count.load(Ordering::Acquire) != 0 {
+            let key = turn_of().0;
+            TURNS.with(|turns| turns.leave(key));
+        }
     }
 
     /// Waits while a thread of the program that has waited longer, or a higher one, is to send its
-    /// request first. `firm`: at any handler.
-    fn wait(&self, firm: bool) -> Result<(), i32> {
+    /// request first, up to `posix_fs::turns::HOLD_MS` in all for the call; how long this wait was,
+    /// in ns. A request that takes no job of the service does not wait. `firm`: at any handler.
+    fn wait(&mut self, request: &[u8], firm: bool) -> Result<u64, i32> {
+        if TURNS.count.load(Ordering::Acquire) == 0 || !pure::takes_job(request) {
+            return Ok(0);
+        }
+        let start = turn_of().2;
+        let mut waited = 0;
         while TURNS.count.load(Ordering::Acquire) != 0 {
             let (key, level, now) = turn_of();
-            if TURNS.with(|turns| turns.may_send(key, level, now)) {
+            waited = now - start;
+            if TURNS.with(|turns| turns.may_send(key, level, now, self.held + waited)) {
                 break;
             }
             crate::data::pause_for(1_000_000, firm)?;
         }
-        Ok(())
+        self.held += waited;
+        Ok(waited * 1_000_000)
     }
 
     /// The service answered that it has no place for the request now.
@@ -598,20 +623,14 @@ impl Turn {
 
     /// The call waits for a place no more.
     fn leave(&mut self) {
-        if self
-            .since
-            .take()
-            .is_some_and(|_| TURNS.count.load(Ordering::Acquire) != 0)
-        {
-            let key = turn_of().0;
-            TURNS.with(|turns| turns.leave(key));
-        }
+        self.since = None;
+        self.forget_own();
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.leave();
+        self.forget_own();
     }
 }
 
@@ -657,6 +676,13 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
     let mut sweep = posix_fs::session::Sweep::new(take, false);
     let mut turn = Turn::new();
     loop {
+        // The turn comes first: a session looked at before a long hold may be dead at the send.
+        // The window of the retries and of the resends does not count the hold.
+        let held_ns = turn.wait(request, firm || !interruptible)?;
+        if held_ns != 0 {
+            busy.held(held_ns);
+            first_closed = first_closed.map(|first| first + held_ns);
+        }
         let session = if take {
             ensure(firm)?
         } else {
@@ -671,7 +697,6 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             forget(session);
             continue;
         }
-        turn.wait(firm || !interruptible)?;
         let mut reply = match rt::sys::send(&channel, request) {
             Ok(reply) => reply,
             Err(Error::Interrupted) => continue,

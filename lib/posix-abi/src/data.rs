@@ -455,6 +455,11 @@ impl Busy {
         self.delay = 1_000_000;
     }
 
+    /// The window leaves out `ns` of the time that passed: the call was held back before it sent.
+    pub(crate) fn held(&mut self, ns: u64) {
+        self.start += ns;
+    }
+
     /// The same wait with `firm` set: for an operation that has no EINTR in POSIX.
     pub(crate) fn firm(mut self, firm: bool) -> Busy {
         self.firm = firm;
