@@ -5,41 +5,24 @@
 //! who may change it. Starts at 2026-01-01 00:00:00 UTC until explicitly set.
 #![no_std]
 #![no_main]
-use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
+use posix_clock_service::{SHARED, keeps_identity, watch_place};
 use posix_credentials::known::Known;
 use posix_time::{Clock, Error, Snapshot, Time};
 use proto_clock::page::{self, Anchor};
 use proto_clock::{Method, adjust};
 use proto_init::ServiceArgs;
 use proto_wire::Status;
-use proto_wire::clones::Clones;
 use rt::abi::Access;
 use rt::handle::{Channel, Handle, Memory, Outgoing, Process, Resource};
 use rt::service::{Answer, Config, Heartbeat, Request, Service, Session};
 use rt::sys;
 rt::entry!(main);
 
-/// The sessions: the POSIX processes init starts and their children, each
-/// with a session of its own (Clone): the 255 records of the process
-/// service and the services beside them.
+/// The sessions: init's clients that call the clock, each with a session of
+/// its own, and the one session all their children share (Clone).
 const SESSIONS: usize = 320;
-/// The clones the service keeps alive at most, for all its clients: one
-/// for each record of the process service and room beside them.
-const CLONES: usize = 320;
-/// The mark of the labels the service gives itself (Clone): bit 63, which
-/// no label of init has.
-const OWN: u64 = 1 << 63;
-/// The table of the clones, outside the loop's stack: about 6.7 K bytes of
-/// places and roots, with no guard page below the stack.
-struct CloneTable(UnsafeCell<Clones<CLONES>>);
-
-// SAFETY: only the main thread reaches it, once.
-unsafe impl Sync for CloneTable {}
-
-static CLONE_TABLE: CloneTable = CloneTable(UnsafeCell::new(Clones::new()));
-
 /// The calendar at the service's start: 2026-01-01 00:00:00 UTC, as the system
 /// has no battery clock (a program that reads zero seconds finds no time).
 const START_SECONDS: i64 = 1_767_225_600;
@@ -123,13 +106,18 @@ fn main(_: u64) -> u64 {
         }
         None => rt::println!("clock: ready (unsynchronized start)"),
     }
+    // The one handle every Clone copies; the service holds it for its life.
+    let rights = rt::abi::Rights::SEND | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
+    let Ok(shared) = sys::handle_label(&channel, rights, SHARED, level) else {
+        return 8;
+    };
     let _ = rt::service::run::<Clocks, SESSIONS, 0>(
         &channel,
         &mut Clocks {
             channel: Handle::borrowed(channel.raw()),
-            level,
-            // SAFETY: only the main thread reaches CLONE_TABLE, here once.
-            clones: unsafe { &mut *CLONE_TABLE.0.get() },
+            shared,
+            #[cfg(feature = "break-clock-clone-places")]
+            places: 0,
             clock,
             page,
             watches: core::array::from_fn(|_| None),
@@ -159,12 +147,14 @@ struct Identity {
     known: Known,
 }
 struct Clocks {
-    /// The service's channel, which the sessions Clone gives are copies
-    /// of, at the loop's level, and how many it gave.
+    /// The service's channel.
     channel: ManuallyDrop<Handle<Channel>>,
-    level: u8,
-    /// The sessions Clone gave that live, bounded for each client.
-    clones: &'static mut Clones<CLONES>,
+    /// The session of the label `SHARED`, at the loop's level: CLONE
+    /// gives a copy of it.
+    shared: Handle<Channel>,
+    /// Deliberate break: each clone takes a place of the service.
+    #[cfg(feature = "break-clock-clone-places")]
+    places: usize,
     clock: Clock,
     page: Page,
     watches: [Option<Watch>; 8],
@@ -266,6 +256,14 @@ impl Clocks {
     fn may_set(&mut self, label: u64, offered: Option<Handle<Channel>>) -> bool {
         if !self.notary() {
             return false;
+        }
+        if !keeps_identity(label) {
+            // Nothing a process showed serves a later request: the request
+            // brings the identity it is made by, or has no right.
+            let notary = self.notary.as_ref().expect("the notary session");
+            return offered
+                .and_then(|channel| vouch(notary, &channel))
+                .is_some_and(|who| who.credentials.euid == 0);
         }
         let found = self
             .identities
@@ -393,22 +391,22 @@ fn stall() {
 
 impl Clocks {
     fn clone_session(&mut self, r: &mut Request<'_>) -> Answer {
-        let Ok(label) = self.clones.give(OWN, r.label()) else {
-            return Answer::Status(Status::Kernel(rt::abi::Error::LimitReached));
-        };
+        #[cfg(feature = "break-clock-clone-places")]
+        {
+            if self.places >= 320 {
+                return Answer::Status(Status::Kernel(rt::abi::Error::LimitReached));
+            }
+            self.places += 1;
+        }
         let rights = rt::abi::Rights::SEND | rt::abi::Rights::TRANSFER;
-        match sys::handle_label(&self.channel, rights, label, self.level) {
+        match sys::handle_duplicate(&self.shared, rights) {
             Ok(session) => {
                 if r.reply().u32(0).is_err() {
-                    self.clones.gone(label);
                     return Answer::Status(Status::BadSize);
                 }
                 Answer::Reply([session.erase()].into())
             }
-            Err(e) => {
-                self.clones.gone(label);
-                Answer::Status(Status::Kernel(e))
-            }
+            Err(e) => Answer::Status(Status::Kernel(e)),
         }
     }
 
@@ -475,6 +473,12 @@ impl Clocks {
             generation: self.clock.anchor().generation,
         })
     }
+    fn watch_index(&self, label: u64) -> Option<usize> {
+        watch_place(
+            self.watches.iter().map(|w| w.as_ref().map(|w| w.label)),
+            label,
+        )
+    }
     fn changed(&mut self) {
         for slot in &mut self.watches {
             if slot
@@ -528,11 +532,14 @@ impl Service<0> for Clocks {
             let Ok(channel) = r.handles.take::<Channel>(0) else {
                 return Answer::Status(Status::BadSize);
             };
-            let index = self
-                .watches
-                .iter()
-                .position(|w| w.as_ref().is_some_and(|w| w.label == r.label()))
-                .or_else(|| self.watches.iter().position(Option::is_none));
+            let label = r.label();
+            let mut index = self.watch_index(label);
+            if index.is_none() {
+                // A subscriber that ended and whose session is shared goes at the next change:
+                // a notice with no change wakes the others, which read the page again.
+                self.changed();
+                index = self.watch_index(label);
+            }
             let Some(index) = index else {
                 return status(Err(Error::Full));
             };
@@ -653,10 +660,6 @@ impl Service<0> for Clocks {
             }
         }
     }
-    /// The last copy of a session Clone gave went.
-    fn closed(&mut self, label: u64) {
-        self.clones.gone(label);
-    }
     fn gone(&mut self, s: &mut Session<(), 0>) {
         for slot in &mut self.identities {
             if slot.as_ref().is_some_and(|i| i.label == s.label()) {
@@ -672,6 +675,5 @@ impl Service<0> for Clocks {
 }
 
 /// The loop's structure stays small, as the stack is its home and has no
-/// guard page: it takes 1 040 bytes with the clones in `CLONE_TABLE`, and
-/// would take several K more with the table in it.
+/// guard page.
 const _: () = assert!(core::mem::size_of::<Clocks>() <= 2048);

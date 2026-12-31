@@ -2268,6 +2268,31 @@ pub extern "C" fn stafeto_probe_loader_start(mode: u32) -> c_int {
     posix_abi::loader_probe::start(mode)
 }
 
+/// Takes clones of the clock, pipe or terminal service by a chain (#1835).
+///
+/// # Safety
+/// `refusal` is null or points at an int the caller owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_probe_clones_fill(
+    service: u32,
+    identified: c_int,
+    refusal: *mut c_int,
+) -> c_int {
+    let mut errno = 0;
+    let made = posix_abi::loader_probe::clones_fill(service, identified != 0, &mut errno);
+    // SAFETY: the caller's promise.
+    if let Some(refusal) = unsafe { refusal.as_mut() } {
+        *refusal = errno;
+    }
+    made
+}
+
+/// SET of the clock with no identity in the request (#1835).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_clock_set_unsigned() -> c_int {
+    posix_abi::loader_probe::clock_set_unsigned()
+}
+
 /// Takes places of the RAM file service by a chain of clones (#718).
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_places_fill() -> c_int {

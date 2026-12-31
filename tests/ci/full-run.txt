@@ -113,6 +113,10 @@ lane 0: posix-shared
 lane 0: posix-input
 lane 0: posix-interrupt
 lane 0: posix-tty
+lane 0: posix-tty clones-break-clock
+lane 0: posix-tty clones-break-identity
+lane 0: posix-tty clones-break-pipe
+lane 0: posix-tty clones-break-terminal
 lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
