@@ -768,8 +768,49 @@ fn growth_boot(
     )
 }
 
+/// One break of the growth in the data file service: a call of the other program waited for the growth.
+fn growth_break(machine: &qemu::Machine, feature: &'static str) -> Result<(), String> {
+    let datafs: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
+    let (output, seconds) = growth_boot(machine, &["phase-growth", "growth-small"], datafs)?;
+    let failed = format!("{GROWTH_CHECK} FAILED");
+    let lines = mine(&output.lines);
+    if !lines.iter().any(|l| l.starts_with(&failed)) {
+        return Err(format!(
+            "layer-posix growth breaks: {feature} did not fail {GROWTH_CHECK:?}: {lines:?}"
+        ));
+    }
+    // The row has to fail for the reason it is there for: a call waited for the growth.
+    let between = |l: &&str, from: &str, to: &str| -> Option<u64> {
+        l.split_once(from)?.1.split_once(to)?.0.parse().ok()
+    };
+    let number = |from: &str, to: &str| lines.iter().find_map(|l| between(l, from, to));
+    let waited = number(" rounds in ", " ms").map(|took| {
+        let longest = [
+            (" ms, longest call on /data ", " ms, on"),
+            (" ms, on the layered root ", " ms"),
+            ("longest stat of the growing file ", " ms"),
+        ]
+        .into_iter()
+        .filter_map(|(from, to)| {
+            lines
+                .iter()
+                .filter(|l| !l.contains("with nothing growing"))
+                .find_map(|l| between(l, from, to))
+        });
+        (took, longest.max().unwrap_or(0))
+    });
+    if !waited.is_some_and(|(took, longest)| 2 * longest >= took) {
+        return Err(format!(
+            "layer-posix growth breaks: {feature}: no call waited for half of the growth: {lines:?}"
+        ));
+    }
+    println!("layer-posix growth breaks: {feature} is caught by {GROWTH_CHECK:?} (in {seconds} s)");
+    Ok(())
+}
+
 /// `layer-posix growth`: a user grows a file of the layered root to 1 GiB with `ftruncate` while another
-/// program stats it and makes files on /data and on the layered root, and none of those calls waits for the
+/// program stats it, makes files on /data and on the layered root, renames and unlinks the growing file and
+/// opens it with truncation, and none of those calls but the open waits for the
 /// growth (each takes under an eighth of the time of the growth, whatever the speed of the host).
 pub fn growth(machine: &qemu::Machine) -> Result<(), String> {
     let (output, seconds) = growth_boot(machine, &["phase-growth"], &[])?;
@@ -787,43 +828,16 @@ pub fn growth(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// The break of `layer-posix growth`: the data file service fills the gap in one job, and the calls
-/// of the other program wait for it.
+/// The breaks of `layer-posix growth`: the data file service fills the gap in one job, or holds a change of
+/// the file's name or an open with truncation for the whole growth, and the calls of the other program
+/// wait for it.
 pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
-    let (output, seconds) = growth_boot(
-        machine,
-        &["phase-growth", "growth-small"],
-        &["break-grow-whole"],
-    )?;
-    let failed = format!("{GROWTH_CHECK} FAILED");
-    let lines = mine(&output.lines);
-    if !lines.iter().any(|l| l.starts_with(&failed)) {
-        return Err(format!(
-            "layer-posix growth breaks: break-grow-whole did not fail {GROWTH_CHECK:?}: {lines:?}"
-        ));
-    }
-    println!(
-        "layer-posix growth breaks: break-grow-whole is caught by {GROWTH_CHECK:?} (in {seconds} s)"
-    );
-    // The row has to fail for the reason it is there for: a call waited for the growth.
-    let waited = lines.iter().find_map(|l| {
-        let (took, longest) = l
-            .strip_prefix("growth: ")?
-            .split_once(" rounds in ")?
-            .1
-            .split_once(" ms, longest call on /data ")?;
-        let (data, root) = longest.split_once(" ms, on the layered root ")?;
-        Some((
-            took.parse::<u64>().ok()?,
-            data.parse::<u64>()
-                .ok()?
-                .max(root.strip_suffix(" ms")?.parse().ok()?),
-        ))
-    });
-    if !waited.is_some_and(|(took, longest)| 2 * longest >= took) {
-        return Err(format!(
-            "layer-posix growth breaks: no call waited for half of the growth: {lines:?}"
-        ));
+    for feature in [
+        "break-grow-whole",
+        "break-grow-move-held",
+        "break-grow-trunc-held",
+    ] {
+        growth_break(machine, feature)?;
     }
     // What a job of a growing file and a walk beside the changes do.
     for (feature, test, words) in [
@@ -861,6 +875,16 @@ pub fn growth_breaks(machine: &qemu::Machine) -> Result<(), String> {
             "break-grow-discard-silent",
             "a_growth_that_cannot_be_cut_back_tells_each_close_of_the_loss",
             "the close told nothing of the loss",
+        ),
+        (
+            "break-grow-move-syncs",
+            "a_cut_in_the_change_of_a_growing_name_leaves_one_name_and_the_old_size",
+            "change 0",
+        ),
+        (
+            "break-grow-attach-kept",
+            "a_growing_file_that_loses_its_entry_answers_io",
+            "the growth and the rename",
         ),
         (
             "break-datafs-broken-open",

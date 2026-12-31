@@ -91,6 +91,8 @@ unsafe extern "C" {
     ) -> i64;
     fn datafs_tail(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_flush_step(d: *mut c_void, ctx: *mut c_void, slot: c_int, blocks: u32) -> c_int;
+    fn datafs_commit_failed(d: *const c_void) -> c_int;
+    fn datafs_attach(d: *mut c_void, ctx: *mut c_void, slot: c_int, path: *const c_char) -> c_int;
     fn datafs_truncate(d: *mut c_void, ctx: *mut c_void, slot: c_int, size: u32) -> c_int;
     fn datafs_size(d: *mut c_void, ctx: *mut c_void, slot: c_int) -> i64;
     fn datafs_mkdir(d: *mut c_void, ctx: *mut c_void, path: *const c_char) -> c_int;
@@ -1156,6 +1158,14 @@ impl<'a, D: Device> Fs<'a, D> {
         .map(|more| more > 0)
     }
 
+    /// Whether the device refused a part of a commit since the mount. What the disk has of that commit is
+    /// known only to the next mount, so every later change answers `Io` and the tree in memory is not to be
+    /// trusted: the volume has to be mounted again.
+    pub fn commit_failed(&self) -> bool {
+        // SAFETY: the state is the one `Fs::new` set up; only the flag is read.
+        self.is_mounted() && unsafe { datafs_commit_failed(self.state.0.as_ptr().cast()) } != 0
+    }
+
     /// Closes a file with nothing committed of what was written since its last sync.
     pub fn discard(&mut self, file: File) -> Res<()> {
         // SAFETY: the state is the one `Fs::new` set up.
@@ -1478,9 +1488,23 @@ impl<'a, D: Device> Fs<'a, D> {
         if r >= 0 {
             self.cut_chains(from_bytes);
             self.cut_chains(to_bytes);
-            self.walk_entries_moved();
         }
+        // A move that failed half way has its entry at the new place as well.
+        self.walk_entries_moved();
         self.after_change(check(r).map(drop))
+    }
+
+    /// The open file takes the entry at `path`, where `rename` moved the one it was opened at: nothing
+    /// is written, and what the file holds since its last sync stays uncommitted. After an error it has
+    /// no entry, and `discard` is all that is left for it.
+    pub fn attach(&mut self, file: File, path: &[u8]) -> Res<()> {
+        self.hints(&[path], |c| c - 1);
+        let path = CPath::new(path)?;
+        // SAFETY: as above.
+        let r =
+            self.call(|d, ctx| unsafe { datafs_attach(d, ctx, c_int::from(file.0), path.ptr()) });
+        self.unhint();
+        check(r).map(drop)
     }
 
     pub fn stat(&mut self, path: &[u8]) -> Res<Info> {

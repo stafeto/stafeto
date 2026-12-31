@@ -18,7 +18,7 @@ use crate::{
     busybox_build, nano_build, net_ssh, net_tls, probe_kernel, qemu, relibc, symbolize,
 };
 
-/// The stop of the system takes 30 s at most (init's `OVERALL_NS`), and the start after it.
+/// The stop of the system takes a few seconds with no large file to write out, and then comes the start.
 const STOP_WITHIN: Duration = Duration::from_secs(120);
 const REFUSED: &str = "Operation not permitted";
 const RESET: &str = "init: stopping the system (reset)";

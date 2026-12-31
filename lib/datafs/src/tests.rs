@@ -1007,7 +1007,7 @@ mod served {
                 at += n;
             }
             if stop {
-                assert_eq!(server.close_all(&mut fs), 0);
+                assert_eq!(server.close_all(&mut fs, || true), 0);
                 assert_eq!(server.open_count(), 0);
                 fs.unmount().unwrap();
                 fs.device().flush().unwrap();
@@ -1206,6 +1206,50 @@ mod volumes {
             Some(Refusal::NoPartition)
         );
         assert_eq!(disk.medium(), &before[..]);
+    }
+
+    /// A move that stopped between its two commits is finished by the mount, and the disk refuses that as
+    /// well: the volume is not damaged, and the next try mounts it.
+    #[test]
+    fn a_disk_that_refuses_the_repair_of_the_mount_is_tried_again() {
+        let mut waited = 0;
+        for at in 0..40 {
+            let mut state = storage();
+            let (mut fs, ..) = volume::open(MemDevice::new(131_072), &mut state, 5).unwrap();
+            for dir in [&b"/a"[..], b"/b", b"/a/x"] {
+                fs.mkdir(dir).unwrap();
+            }
+            fs.device().device.fail_write_after(Some(at));
+            let _ = fs.rename(b"/a/x", b"/b/x");
+            let refused = fs.commit_failed();
+            let mut disk = fs.into_device().device;
+            if !refused {
+                break;
+            }
+            disk.fail_write_after(Some(0));
+            let mut state = storage();
+            if let Err(refusal) = volume::open(&mut disk, &mut state, 1) {
+                assert_eq!(refusal, Refusal::Failing, "write {at}");
+                waited += 1;
+            }
+            // The same try goes on when the disk is well at its third look.
+            let mut state = storage();
+            let mut tries = 0;
+            let (mut fs, ..) = volume::open_again(&mut disk, &mut state, 1, |disk| {
+                tries += 1;
+                if tries == 2 {
+                    disk.fail_write_after(None);
+                }
+                tries < 5
+            })
+            .unwrap();
+            fs.device().device.fail_write_after(None);
+            assert!(
+                fs.stat(b"/a/x").is_ok() != fs.stat(b"/b/x").is_ok(),
+                "write {at}"
+            );
+        }
+        assert!(waited > 0, "no mount met a repair");
     }
 
     #[test]

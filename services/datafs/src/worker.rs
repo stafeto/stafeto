@@ -473,7 +473,14 @@ impl Link for Disk {
     }
 
     fn pause(&mut self) {
-        let until = self.now_ns() + DISK_PAUSE_NS;
+        self.sleep(DISK_PAUSE_NS);
+    }
+}
+
+impl Disk {
+    /// Waits `ns` on the timer of the disk.
+    fn sleep(&mut self, ns: u64) {
+        let until = now_ns() + ns;
         if sys::timer_set(&self.timer, until).is_err() {
             return;
         }
@@ -674,6 +681,7 @@ impl Disk {
             Err(End::Failed) => Err(DeviceError),
             Err(End::Lost(why)) => {
                 if !self.dead.swap(true, Release) {
+                    DISK_LOST.store(true, Release);
                     rt::println!(
                         "datafs: the disk is lost until the machine starts again: {}",
                         why.text()
@@ -840,6 +848,9 @@ impl Disk {
     /// an EBS volume: the CPU is free meanwhile).
     #[cfg(feature = "probe-disk-delay")]
     fn delay_until(&self, sent: u64) {
+        if cfg!(feature = "probe-stop-slow") && !STOPPING.load(Acquire) {
+            return;
+        }
         let until = rt::time::ticks_to_ns(sent) + PROBE_DISK_DELAY_US * 1000;
         if rt::time::reached(until) || sys::timer_set(&self.timer, until).is_err() {
             return;
@@ -860,7 +871,15 @@ impl Disk {
 /// How long a read of the disk takes at the least in a build with `probe-disk-delay`, in microseconds
 /// from the request that goes out (a gp3 volume answers in about 600).
 #[cfg(feature = "probe-disk-delay")]
-pub(crate) const PROBE_DISK_DELAY_US: u64 = 600;
+pub(crate) const PROBE_DISK_DELAY_US: u64 = if cfg!(feature = "probe-stop-silent") {
+    60_000_000
+} else if cfg!(feature = "probe-stop-slow") {
+    // The stop takes more than 33 s, so it passes the end init gives a stop in which the file
+    // service shows no work.
+    32_000
+} else {
+    600
+};
 
 impl Device for Disk {
     fn sectors(&self) -> u64 {
@@ -919,6 +938,9 @@ impl Device for Disk {
 
     fn write(&mut self, sector: u64, data: &[u8]) -> Result<(), DeviceError> {
         self.writes += 1;
+        if cfg!(feature = "probe-writes-refused") {
+            return Err(DeviceError);
+        }
         #[cfg(feature = "steps")]
         stretch::end();
         for (i, chunk) in data.chunks(CELL_BYTES as usize).enumerate() {
@@ -955,6 +977,10 @@ impl Device for Disk {
 
     fn flush(&mut self) -> Result<(), DeviceError> {
         self.flushes += 1;
+        #[cfg(feature = "probe-restart")]
+        if REFUSE_FLUSH.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            return Err(DeviceError);
+        }
         #[cfg(feature = "steps")]
         stretch::end();
         let done = self.request(Blk::Flush, 0, 0);
@@ -1089,10 +1115,11 @@ extern "C" fn work(_: u64) -> ! {
     let process = view::<Process>(PROCESS);
     let began = rt::time::ticks_to_ns(rt::time::now());
     let mut disk = false;
+    let mut tries = 0;
     let volume = match connect_disk(&process) {
         Ok(found) => {
             disk = true;
-            open_volume(found)
+            open_volume(found, &mut tries)
         }
         Err(why) => {
             rt::println!("datafs: no disk: {why}");
@@ -1105,6 +1132,18 @@ extern "C" fn work(_: u64) -> ! {
         rt::println!("datafs: no clock service, the times of files are the count since boot");
     }
     mount_work(&mut volume, &mut clock, began);
+    // A disk that reads and refuses every write mounts, and the first commit of the start fails. A new instance
+    // would meet the same, for ever: the volume is mounted again here, and after the tries there is none.
+    while mount_again(&volume) && !cfg!(feature = "break-datafs-start-refused-ends") {
+        let Some(fs) = volume.take() else { break };
+        let mut found = fs.into_device().device;
+        if !another_try(&mut found, &mut tries) {
+            rt::println!("datafs: the disk refuses the first change of the volume, no data volume");
+            break;
+        }
+        volume = open_volume(found, &mut tries);
+        mount_work(&mut volume, &mut clock, began);
+    }
     TALLY.started(disk, volume.as_ref().map(|fs| fs.blocks()));
     tell_pairs();
     if let Some(fs) = volume.as_mut() {
@@ -1126,7 +1165,18 @@ extern "C" fn work(_: u64) -> ! {
     serve(volume, clock, &wake)
 }
 
-fn open_volume(disk: Disk) -> Option<Volume> {
+/// Whether the start tries the disk once more after a failure, and the pause before it: five times in about 3 s
+/// for one instance.
+fn another_try(disk: &mut Disk, tries: &mut u32) -> bool {
+    *tries += 1;
+    if *tries > 5 || DISK_LOST.load(Acquire) || STOPPING.load(Acquire) {
+        return false;
+    }
+    disk.sleep(50_000_000 << *tries);
+    true
+}
+
+fn open_volume(disk: Disk, tries: &mut u32) -> Option<Volume> {
     if !disk.flush {
         rt::println!("datafs: the disk has no flush, no data volume");
         return None;
@@ -1135,7 +1185,9 @@ fn open_volume(disk: Disk) -> Option<Volume> {
     let seed = rt::time::now() ^ disk.sectors;
     // SAFETY: the storage is the worker's alone, and lives for the life of the process.
     let storage = unsafe { &mut *STORAGE.get() };
-    match volume::open(disk, storage, seed) {
+    // A disk that fails the mount gets more tries. After them the service stays with no volume and answers
+    // NOT_READY, so the layered root goes on in memory (stafeto#1702).
+    match volume::open_again(disk, storage, seed, |disk| another_try(disk, tries)) {
         Ok((mut fs, did, part)) => {
             fs.device().device.remember();
             // No count of the blocks in use here: that is a walk of the whole volume, which the
@@ -1323,6 +1375,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         loop {
             #[cfg(feature = "read-cost")]
             let cost_next = readcost::now();
+            if mount_again(&volume) {
+                break;
+            }
             let Some(i) = next_job(server, &mut volume) else {
                 break;
             };
@@ -1446,8 +1501,20 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                         job.reply_len = bytes.len();
                     }
                 }
+                // After a refused commit the tree in memory is not to be trusted: at the stop, which goes
+                // on to its end, the jobs left get the status of every request after the notice, and on a
+                // lost disk every request gets IO.
+                (Some(fs), REQUEST) if fs.commit_failed() => {
+                    let bytes = proto_wire::reply(if STOPPING.load(Acquire) {
+                        Status::Kernel(abi::Error::BadState)
+                    } else {
+                        Status::Unknown(proto_data::IO)
+                    });
+                    job.reply[..bytes.len()].copy_from_slice(&bytes);
+                    job.reply_len = bytes.len();
+                }
                 // At the stop a job that would take blocks from an empty window would walk the
-                // whole volume inside the 3 s of the stop (a walk that wrote and was aborted leaves the window empty):
+                // whole volume inside the time of the stop (a walk that wrote and was aborted leaves the window empty):
                 // it gets the status the service gives every request after the notice.
                 (Some(fs), REQUEST)
                     if STOPPING.load(Acquire)
@@ -1490,6 +1557,14 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                             "datafs: probe-restart: the service ends with the exit code 1"
                         );
                         sys::process_exit(1);
+                    }
+                    // The next flush of the disk fails, which is that of the next commit.
+                    #[cfg(feature = "probe-restart")]
+                    if request.len() > 12
+                        && u16::from_le_bytes([request[0], request[1]]) == 1
+                        && request.ends_with(b"/.refuse")
+                    {
+                        REFUSE_FLUSH.store(true, Release);
                     }
                     // The probe of a clean stop: the volume is put away as at the stop of init (the
                     // window is saved and the volume unmounted) and the service ends with the exit
@@ -1804,6 +1879,15 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
         // waits: a lapse is seen within a beat.)
         if let (Some(timer), Some(at)) = (&lease_timer, server.next_lease_expiry()) {
             let _ = sys::timer_set(timer, at.max(now_ns() + 1));
+        }
+        // A refused commit was the last one: nothing more runs here, and the main thread ends the process
+        // once it has sent the replies.
+        if mount_again(&volume) {
+            REFUSED.store(true, Release);
+            let _ = sys::notify(wake, 1);
+            loop {
+                let _ = sys::receive(&kicks);
+            }
         }
         if STOPPING.load(Acquire) {
             put_away(server, &mut volume);
@@ -2483,6 +2567,13 @@ impl core::fmt::Display for AbortedTries {
     }
 }
 
+/// Whether the service has to end after a refused commit, so that a new instance mounts the volume again.
+fn mount_again(volume: &Option<Volume>) -> bool {
+    volume.as_ref().is_some_and(|fs| fs.commit_failed())
+        && !STOPPING.load(Acquire)
+        && !DISK_LOST.load(Acquire)
+}
+
 /// The drain step for the jobs queued now, after the time since the stop notice.
 fn stop_decision() -> Drain {
     let queued = (0..JOBS).filter(|&i| waiting_job(i)).count();
@@ -2495,6 +2586,10 @@ fn stop_decision() -> Drain {
     };
     datafs::stop::drain(queued, rt::time::ticks_to_ns(since))
 }
+
+/// The next flush of the disk fails (`probe-restart`).
+#[cfg(feature = "probe-restart")]
+static REFUSE_FLUSH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The first change of the mount has told its reads (`probe-restart`).
 #[cfg(feature = "probe-restart")]
@@ -2513,9 +2608,14 @@ fn put_away(server: &mut Server, volume: &mut Option<Volume>) {
 
 /// `put_away` of a volume.
 fn put_volume(server: &mut Server, fs: &mut Volume) {
-    let failed = server.close_all(fs);
+    // Past the time of the drain a file whose copy is not done stays as it was synced, so that the volume is
+    // unmounted clean before init's last word.
+    let failed = server.close_all(fs, || {
+        let since = rt::time::now().saturating_sub(STOP_AT.load(Acquire));
+        !STOPPING.load(Acquire) || rt::time::ticks_to_ns(since) < datafs::stop::DRAIN_NS
+    });
     if failed > 0 {
-        rt::println!("datafs: {failed} files did not close");
+        rt::println!("datafs: {failed} files did not close or were not written out in time");
     }
     // A walk beside the changes ends with no window made: the window in use is the allocator's own
     // and goes in the record of the root, marked clean: the next mount does not walk.
@@ -2605,7 +2705,11 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
                 ticket: job.ticket.load(Acquire),
                 owner: job.owner,
                 queued_at: job.queued_at.load(Acquire),
-                request: &job.request[..job.request_len],
+                request: if job.kind == GONE {
+                    datafs::server::GONE_REQUEST
+                } else {
+                    &job.request[..job.request_len]
+                },
             };
             n += 1;
         }
@@ -2628,11 +2732,14 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
         readcost::add(readcost::NJ_TAILS, cost_t);
     } else {
         server.grows_abort(fs);
-        server.tails_finish(fs);
     }
     #[cfg(feature = "read-cost")]
     let cost_p = readcost::now();
-    let choice = server.pick(&seen[..n]);
+    let choice = if STOPPING.load(Acquire) {
+        server.stop_pick(fs, &seen[..n], || stop_decision() == Drain::Run)
+    } else {
+        server.pick(&seen[..n])
+    };
     #[cfg(feature = "read-cost")]
     readcost::add(readcost::NJ_PICK, cost_p);
     #[cfg(feature = "read-cost")]

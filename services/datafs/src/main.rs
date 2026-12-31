@@ -378,10 +378,21 @@ impl Datafs {
     /// The heartbeat proves the worker as well as the request thread: while a job is in the table
     /// and no disk call and no job has completed for `STUCK_NS`, the service ends, and init starts a new one.
     fn watch_worker(&mut self) {
+        let now = now_ns();
+        let progress = PROGRESS.last();
+        // While the service stops the check is another: each heartbeat gives it more time at init, so it
+        // ends by itself once the disk is silent, during the mount too (a stuck exit outside a stop is unchanged).
+        let stopping = STOPPING.load(Acquire);
+        if stopping {
+            let noticed = rt::time::ticks_to_ns(STOP_AT.load(Acquire));
+            if datafs::stop::silent(now, noticed, progress) && !UNMOUNTED.load(Acquire) {
+                rt::println!("datafs: the disk does not answer, the stop is given up");
+                sys::process_exit(STUCK);
+            }
+        }
         if STARTING.load(Acquire) {
             return;
         }
-        let now = now_ns();
         if self.since == 0 {
             self.since = now;
         }
@@ -389,10 +400,6 @@ impl Datafs {
             .filter(|&i| waiting_job(i))
             // SAFETY: the instant is written before the job is QUEUED; it is read through the atomic.
             .map(|i| unsafe { (*job(i)).queued_at.load(Acquire) });
-        let progress = PROGRESS.last();
-        // While the service stops the check is off: the drain waits on the disk, and init's deadline
-        // of 3 s bounds it (a stuck exit outside a stop is unchanged).
-        let stopping = STOPPING.load(Acquire);
         let queued: [Option<u64>; JOBS] = {
             let mut it = queued;
             core::array::from_fn(|_| it.next())
@@ -1054,6 +1061,12 @@ impl Service<0> for Datafs {
             self.tell_walkers();
             // The worker may have ended a raise with no job done (a step of the walk).
             self.relend();
+            if REFUSED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
+                rt::println!(
+                    "datafs: the disk refused a commit, the service ends to mount the volume again"
+                );
+                sys::process_exit(REFUSED_COMMIT);
+            }
             // The worker put the volume away and every reply it made has gone: the service ends.
             if UNMOUNTED.load(Acquire) && (0..JOBS).all(|i| state(i).load(Acquire) != DONE) {
                 rt::println!("datafs: stopped, {} jobs finished", STOP_JOBS.load(Acquire));
@@ -1070,10 +1083,14 @@ impl Service<0> for Datafs {
         // the stop handlers (xtask nvme-persist stop-handlers breaks) must catch it.
         #[cfg(feature = "break-datafs-stop")]
         sys::process_exit(0);
-        // The other break image never answers the notice: init waits for its deadline and kills the
+        // The other break image hangs at the notice, heartbeats and all: init waits for its deadline and kills the
         // service (the probe of the stop handlers judges that wait by the instruction count).
         #[cfg(feature = "break-datafs-stop-ignored")]
-        return;
+        if let Ok(hole) = sys::channel_create(1) {
+            loop {
+                let _ = sys::receive(&hole);
+            }
+        }
         // The time first: the worker reads it as soon as it sees the flag.
         #[cfg(not(any(feature = "break-datafs-stop", feature = "break-datafs-stop-ignored")))]
         {

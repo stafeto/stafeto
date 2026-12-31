@@ -122,6 +122,15 @@ pub static READY: AtomicBool = AtomicBool::new(false);
 /// watch does not fire while this is set (`datafs::watch::must_exit`): a drain that waits on the
 /// disk is the stop at work. The disk calls of the stop still stamp `PROGRESS`.
 pub static STOPPING: AtomicBool = AtomicBool::new(false);
+/// The exit code when the disk refused a commit: a new instance mounts the volume
+/// again, and init never marks the service broken for it (`follows_exit` of its record).
+pub const REFUSED_COMMIT: u64 = 7;
+/// The disk refused a part of a commit (`Fs::commit_failed`): the tree in memory is not to be trusted, and
+/// the service ends once the replies are out, so that init starts one that mounts the volume again.
+pub static REFUSED: AtomicBool = AtomicBool::new(false);
+/// The disk is lost until the machine starts again. No mount brings the volume back, so a refused commit does not
+/// end the service: it stays and answers IO.
+pub static DISK_LOST: AtomicBool = AtomicBool::new(false);
 /// The counter tick of the stop notice, stored before `STOPPING`; 0 means not yet.
 pub static STOP_AT: AtomicU64 = AtomicU64::new(0);
 /// The jobs the worker finished since the stop notice.

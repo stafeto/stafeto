@@ -51,7 +51,7 @@ pub use lease::{
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
 pub use owed::quiet_request;
-pub use tail::TAIL_SLICE_BLOCKS;
+pub use tail::{GONE_REQUEST, TAIL_SLICE_BLOCKS};
 
 /// The memory of one cell of a window for the job of one part (`Server::handle_with`): the worker
 /// maps the cell for the job, read only for a part that writes the file and read-write for a part
@@ -456,6 +456,8 @@ pub struct Server {
     lapse: lease::Lapse,
     /// The numbers of the last call in parts that ended (`call_told`).
     call: Option<lease::Call>,
+    /// The service stops: a copy goes on to its end before that of another file.
+    tail_whole: bool,
     /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     tail_after: usize,
     /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
@@ -783,6 +785,7 @@ impl Server {
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
             call: None,
+            tail_whole: false,
             tail_after: 0,
             tail_hint: false,
             lease_hint: false,
@@ -1007,19 +1010,44 @@ impl Server {
     }
 
     /// Closes every file and directory still open, for the stop of the service: a file's data
-    /// reaches the volume when it is closed. The number of the descriptions that did not close.
-    pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> usize {
+    /// reaches the volume when it is closed. The files with nothing to copy go first. The tails of the others
+    /// are copied in steps while `more` says that there is time, and each file is closed before the copy of the
+    /// next begins, so that the time is not spent on several halves; a file whose copy is not done by then keeps what was last synced. The number of the descriptions that did not close whole.
+    pub fn close_all<D: Device>(&mut self, fs: &mut Fs<'_, D>, more: impl Fn() -> bool) -> usize {
         self.grows_abort(fs);
         self.leases_end_all(fs);
         let mut failed = 0;
+        let mut kept = 0u64;
+        const _: () = assert!(DESCRIPTIONS <= 128);
+        let mut large = 0u128;
         for i in 0..DESCRIPTIONS {
-            if self.descriptions[i].used {
-                self.descriptions[i].refs = 1;
-                if self.deref(fs, i).is_err() {
-                    failed += 1;
-                }
+            let d = &self.descriptions[i];
+            if !d.used {
+                continue;
             }
+            if !cfg!(feature = "break-datafs-stop-tails-first") && self.holds_tail(fs, d) {
+                large |= 1 << i;
+                continue;
+            }
+            failed += usize::from(!self.close_last(fs, i));
         }
+        self.tail_whole = true;
+        for i in (0..DESCRIPTIONS).filter(|i| large & (1 << i) != 0) {
+            let ni = usize::from(self.descriptions[i].object);
+            self.tail_begin(fs, ni);
+            self.tail_after = ni;
+            while self.nodes[ni].tail == tail::Tail::Running && more() {
+                self.tail_step(fs);
+            }
+            if self.nodes[ni].tail == tail::Tail::Running {
+                let _ = fs.discard(File(self.nodes[ni].slot));
+                self.nodes[ni].broken = true;
+                self.nodes[ni].tail = tail::Tail::None;
+                kept += 1;
+            }
+            failed += usize::from(!self.close_last(fs, i));
+        }
+        let failed = failed + kept as usize;
         for s in &mut self.sessions {
             s.held = 0;
         }
@@ -1027,6 +1055,22 @@ impl Server {
             pass.used = false;
         }
         failed
+    }
+
+    /// Closes description `i` whoever shares it. Whether it closed.
+    fn close_last<D: Device>(&mut self, fs: &mut Fs<'_, D>, i: usize) -> bool {
+        self.descriptions[i].refs = 1;
+        self.deref(fs, i).is_ok()
+    }
+
+    /// Whether the last close of the description's file would copy the tail of a rewrite. A file with no name
+    /// left is not written out.
+    fn holds_tail<D: Device>(&self, fs: &mut Fs<'_, D>, d: &Description) -> bool {
+        let n = &self.nodes[usize::from(d.object)];
+        d.kind == Kind::File
+            && !n.broken
+            && !n.orphan
+            && fs.tail(File(n.slot)).is_ok_and(|left| left > 0)
     }
 
     pub fn publish_generations(&mut self, page: &'static p::generations::Page) {
@@ -1115,7 +1159,12 @@ impl Server {
             } else {
                 Ok(())
             };
-            let closed = synced.and(fs.close(File(n.slot)));
+            // What was written to a file with no name left goes with it.
+            let closed = if n.orphan && !cfg!(feature = "break-datafs-orphan-copied") {
+                fs.discard(File(n.slot))
+            } else {
+                synced.and(fs.close(File(n.slot)))
+            };
             // The node is free, its slot of `nodes` still holds what `deref` asks about.
             if n.unsynced && !n.orphan && fs.flush_failures() != n.since {
                 self.nodes[ni].lost = fs.flush_failures();
@@ -1161,7 +1210,8 @@ impl Server {
     /// The open file `ni` is synced (what the descriptions wrote reaches the volume; a failure
     /// here leaves the node as it was), closed, moved by the volume to `to` and opened again there.
     /// When the move happened the call is Ok and the node has its new path, whether or not it could
-    /// be opened again: if it could not, it is broken and answers IO. With `home`, the file carries
+    /// be opened again: if it could not, it is broken and answers IO. A file that grows is neither synced nor
+    /// closed: its handle follows the name, and the volume keeps the old size under it. With `home`, the file carries
     /// a mark (the `token` and the home name) from before the move, for the recovery at the next
     /// mount (`recover_orphans`).
     fn move_node<D: Device>(
@@ -1174,6 +1224,33 @@ impl Server {
         let node = self.nodes[ni];
         if node.broken {
             return Err(p::code(p::IO));
+        }
+        // A file that grows keeps its handle: a sync, or a close, would commit the size it has by now.
+        if node.grow.is_some() && !cfg!(feature = "break-grow-move-syncs") {
+            if !cfg!(feature = "break-generation-move") {
+                self.invalidate(ni);
+            }
+            let moved = Self::rename_marked(fs, node.path.get(), to, home);
+            if moved.is_ok() {
+                let n = &mut self.nodes[ni];
+                n.path.set(to);
+                n.orphan = hidden(to);
+            }
+            // The entry left the handle with the first commit of the move, also when a later one
+            // failed: it is looked up again under the name the file has now.
+            #[cfg(test)]
+            let lost = self.fail_reopen;
+            #[cfg(not(test))]
+            let lost = false;
+            if (lost
+                || fs
+                    .attach(File(node.slot), self.nodes[ni].path.get())
+                    .is_err())
+                && !cfg!(feature = "break-grow-attach-kept")
+            {
+                self.grow_lose(fs, ni);
+            }
+            return volume(moved);
         }
         // littlefs drops a file at close even when the sync inside it fails, so sync first.
         let done = fs.sync(File(node.slot));
@@ -1188,16 +1265,7 @@ impl Server {
         }
         self.nodes[ni].broken = true;
         volume(fs.close(File(node.slot)))?;
-        let moved = match home {
-            Some((token, home)) => {
-                let mut mark = [0u8; 8 + MAX_PATH];
-                mark[..8].copy_from_slice(&token.to_le_bytes());
-                mark[8..8 + home.len()].copy_from_slice(home);
-                fs.setattr(node.path.get(), ATTR_HOME, &mark[..8 + home.len()])
-                    .and_then(|()| fs.rename(node.path.get(), to))
-            }
-            None => fs.rename(node.path.get(), to),
-        };
+        let moved = Self::rename_marked(fs, node.path.get(), to, home);
         let n = &mut self.nodes[ni];
         if moved.is_ok() {
             n.path.set(to);
@@ -1222,6 +1290,22 @@ impl Server {
             Err(_) => {}
         }
         volume(moved)
+    }
+
+    /// Renames the file at `from` to `to`, with the mark of its home (`move_node`) set before it.
+    fn rename_marked<D: Device>(
+        fs: &mut Fs<'_, D>,
+        from: &[u8],
+        to: &[u8],
+        home: Option<(u64, &[u8])>,
+    ) -> Result<(), Error> {
+        if let Some((token, home)) = home {
+            let mut mark = [0u8; 8 + MAX_PATH];
+            mark[..8].copy_from_slice(&token.to_le_bytes());
+            mark[8..8 + home.len()].copy_from_slice(home);
+            fs.setattr(from, ATTR_HOME, &mark[..8 + home.len()])?;
+        }
+        fs.rename(from, to)
     }
 
     /// A token for a new orphan: the epoch of the instance and a count, which no earlier instance

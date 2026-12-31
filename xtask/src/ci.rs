@@ -159,12 +159,12 @@ fn nightly_all_for(stress: &[(&str, &[&str])]) -> Vec<String> {
         .collect()
 }
 
-/// The boots that run in the nightly run and in no request: 9 of the 21 variants of
+/// The boots that run in the nightly run and in no request: 9 of the 22 variants of
 /// `nvme-persist`, the ones on the key and the volume of the data disk (a missing, a foreign and a
 /// wrong disk, the image of the AMI) and the probe of the disk service over NVMe. A request keeps
-/// the plain run, `breaks`, `steps`, `key` and `upgrade`, and five that guard paths a change of a
-/// request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues
-/// #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain
+/// the plain run, `breaks`, `steps`, `key` and `upgrade`, and six that guard paths a change of a
+/// request touches: `stop-handlers`, `stop-handlers breaks`, `stop-handlers slow` and `shutdown`
+/// (the stop path, issues #670, #539 and #1685), `mdts1` (split transfers) and `lba4096` (another block size), which the plain
 /// run never takes.
 const NIGHTLY_BOOTS: [&str; 9] = [
     "nvme-persist key nodisk",
@@ -706,6 +706,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("nvme-persist shutdown", 13),
     ("nvme-persist stop-handlers", 20),
     ("nvme-persist stop-handlers breaks", 54),
+    ("nvme-persist stop-handlers slow", 40),
     ("store-crash", 358),
     ("data-probe", 38),
     ("data-probe reconnect", 120),
@@ -3588,6 +3589,7 @@ mod tests {
             "nvme-persist shutdown",
             "nvme-persist stop-handlers",
             "nvme-persist stop-handlers breaks",
+            "nvme-persist stop-handlers slow",
             "nvme-persist",
             "nvme-persist breaks",
             "nvme-persist steps",
@@ -3597,12 +3599,12 @@ mod tests {
             assert!(!is_nightly(stays), "{stays}");
             assert!(names.iter().any(|n| n == stays), "{stays}");
         }
-        // 21 variants of the family in all, 12 in a request, 9 in the night.
+        // 22 variants of the family in all, 13 in a request, 9 in the night.
         let family = names
             .iter()
             .filter(|n| n.starts_with("nvme-persist"))
             .count();
-        assert_eq!(family, 21);
+        assert_eq!(family, 22);
         assert_eq!(
             nightly
                 .iter()

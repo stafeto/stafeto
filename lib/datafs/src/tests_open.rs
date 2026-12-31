@@ -1004,7 +1004,7 @@ mod served {
         t.call(1, 800, |w| p::handle_call(p::Method::Export, g, w))
             .unwrap();
         assert_eq!(t.server.node_count(), 2);
-        assert_eq!(t.server.close_all(&mut t.fs), 0);
+        assert_eq!(t.server.close_all(&mut t.fs, || true), 0);
         assert_eq!(
             (
                 t.server.open_count(),

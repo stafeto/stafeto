@@ -513,6 +513,8 @@ pub struct Init {
     cells: Cells,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
+    /// The timer of the whole stop (`arm_overall`), which moves with `Stop::ends`.
+    stop_timer: Option<Handle<Timer>>,
     /// The ends of the tunnel service the stop probe of the VPN image has seen
     /// (feature `vpn-stop-probe`).
     #[cfg(feature = "vpn-stop-probe")]
@@ -657,6 +659,7 @@ impl Init {
                 overruns
             },
             stopping: None,
+            stop_timer: None,
             #[cfg(feature = "vpn-stop-probe")]
             tunnel_ends: 0,
             pool: None,
@@ -825,7 +828,7 @@ impl Init {
                     self.next_feed(now() + feed::INTERVAL_NS);
                     return;
                 }
-                Some(stopping) if shutdown::overall_over(now(), stopping.began) => {
+                Some(stopping) if stopping.over(now()) => {
                     self.stop_without_worker(stopping);
                 }
                 Some(_) => {}
@@ -1260,7 +1263,8 @@ impl Init {
         }
     }
 
-    /// Arms the timer of the whole stop (shutdown::OVERALL_NS from `began`) on
+    /// Arms the timer of the whole stop (shutdown::OVERALL_NS from `began`; a heartbeat of the file
+    /// service that writes out moves it) on
     /// init's channel at its own level, above every record's ceiling, and
     /// returns its label, 0 when it could not be made (the deadlines of the
     /// records then end the stop). The handles live as long as init.
@@ -1272,9 +1276,9 @@ impl Init {
             .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
         match made {
             Ok((view, timer)) => {
-                let _ = sys::timer_set(&timer, Stop::new(0, began, label).overall_at());
+                let _ = sys::timer_set(&timer, Stop::new(0, began, label).ends);
                 mem::forget(view);
-                mem::forget(timer);
+                self.stop_timer = Some(timer);
                 label
             }
             Err(e) => {
@@ -1304,7 +1308,7 @@ impl Init {
             let Some(stopping) = self.stopping else {
                 return;
             };
-            if shutdown::overall_over(now(), stopping.began) {
+            if stopping.over(now()) {
                 for place in 0..table::table().len() {
                     let what = format_args!("did not stop within the whole stop, killed");
                     self.kill_stopping(place, what);
@@ -1329,13 +1333,13 @@ impl Init {
     /// The records of `wave` get their notice (`notify_stop`) and a deadline;
     /// a client, a service that has no channel and a record after the whole
     /// stop are killed at once. The process of a POSIX record ends with the
-    /// process service, which has the longest bound: it gets that deadline.
+    /// process service, which bounds how long they live: it gets that deadline.
     fn start_wave(&mut self, wave: Mask, stopping: Stop) {
         if let Some(own) = self.stopping.as_mut() {
             own.notice(wave);
         }
         let now = now();
-        let over = shutdown::overall_over(now, stopping.began);
+        let over = stopping.over(now);
         for place in 0..table::table().len() {
             if wave & (1 << place) == 0 {
                 continue;
@@ -1353,7 +1357,7 @@ impl Init {
             if record.is_posix() {
                 let process = table::find(table::table(), table::PROCESS_SERVICE.as_bytes());
                 let to = process.map_or(record, |p| &table::table()[p]);
-                let at = shutdown::deadline(now, stopping.began, to);
+                let at = shutdown::deadline(now, stopping.ends, to);
                 self.entries[place].watch = None;
                 self.set_deadline(place, at);
                 continue;
@@ -1361,7 +1365,7 @@ impl Init {
             let noticed = !over && !record.is_client() && instance.channel.is_some();
             if noticed && self.notify_stop(place) {
                 println!("init: stopping {}", record.name);
-                let at = shutdown::deadline(now, stopping.began, record);
+                let at = shutdown::deadline(now, stopping.ends, record);
                 // From the notice on the deadline of the stop replaces the
                 // watchdog, whose heartbeats would move it.
                 self.entries[place].watch = None;
@@ -1455,7 +1459,13 @@ impl Init {
     /// instance that still runs is killed, and its device stops all the same.
     fn stop_expired(&mut self, place: usize) {
         let ms = shutdown::stop_ns(&table::table()[place]) / MS;
-        self.kill_stopping(place, format_args!("did not stop in {ms} ms, killed"));
+        let all = self
+            .stopping
+            .map_or(0, |s| now().saturating_sub(s.began) / MS);
+        self.kill_stopping(
+            place,
+            format_args!("did not stop in {ms} ms, killed {all} ms into the stop"),
+        );
         self.advance();
     }
 
@@ -3448,7 +3458,20 @@ impl Init {
                 silent_ns / MS
             );
         }
-        if let Some(at) = self.entries[place].watch.as_mut().map(|w| w.beat(at)) {
+        if let Some(stopping) = self.stopping
+            && stopping.expiry(place) == Expiry::Deadline
+        {
+            let record = &table::table()[place];
+            if let Some(at) = shutdown::working(at, stopping.began, record) {
+                self.set_deadline(place, at);
+                if let Some(stop) = self.stopping.as_mut() {
+                    stop.works(at);
+                    if let Some(timer) = self.stop_timer.as_ref() {
+                        let _ = sys::timer_set(timer, stop.ends);
+                    }
+                }
+            }
+        } else if let Some(at) = self.entries[place].watch.as_mut().map(|w| w.beat(at)) {
             self.set_deadline(place, at);
         }
         self.flush_overruns(place);

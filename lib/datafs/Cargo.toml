@@ -64,6 +64,16 @@ break-datafs-trust-prog = []
 # `break-datafs-tail-whole`: the copy of the tail of a rewrite never begins in steps, so the job that flushes the
 # node copies it whole (as before issue #626).
 break-datafs-tail-whole = []
+# `break-datafs-stop-tails-first`: at the stop of the system the tails are copied before the small files are written.
+break-datafs-stop-tails-first = []
+# `break-datafs-stop-in-turn`: the copies of the stop take turns.
+break-datafs-stop-in-turn = []
+# `break-datafs-gone-one-open`: a file the program opened twice is copied whole at its end.
+break-datafs-gone-one-open = []
+# `break-datafs-gone-whole`: the end of a session copies the tail of its file in one job; `break-datafs-orphan-copied`:
+# the last close of a file with no name copies its tail first.
+break-datafs-gone-whole = []
+break-datafs-orphan-copied = []
 # `break-datafs-layers-visible`: the directory `/.layers` of the layered root is visible to every session.
 break-datafs-layers-visible = []
 # The deliberate breaks of the leases (tests_lease.rs): `break-datafs-lease-hold` no lease holds a
@@ -88,6 +98,13 @@ break-grow-walk-syncs = []
 # `break-datafs-broken-open`: an open takes the node of a file that was closed with no commit.
 break-grow-kept = []
 break-grow-discard-silent = []
+# An unlink or a rename of a growing file (stafeto#1702) waits for its growth (`break-grow-move-held`),
+# commits the size it has by then (`break-grow-move-syncs`), or leaves a handle with no entry in use
+# (`break-grow-attach-kept`); an open with truncation for a program waits (`break-grow-trunc-held`).
+break-grow-move-held = []
+break-grow-move-syncs = []
+break-grow-attach-kept = []
+break-grow-trunc-held = []
 break-datafs-broken-open = []
 # `break-datafs-walk-file-whole`: a file the walk counts with no commit is counted in one step.
 break-datafs-walk-file-whole = []
@@ -158,6 +175,13 @@ break-datafs-pred-reset = []
 break-datafs-pred-insert = []
 break-datafs-pred-error = []
 break-datafs-pred-tail = []
+# After a commit the device refused the volume takes further ones (`break-datafs-commit-again`).
+break-datafs-commit-again = []
+# A move whose second commit failed before it wrote stays half made in a volume that goes on
+# (`break-datafs-move-half`); a disk that fails at the mount makes the volume a damaged one
+# (`break-datafs-mount-once`).
+break-datafs-move-half = []
+break-datafs-mount-once = []
 # The reads of a step of the worker (issue #749, `tests_reads`): `break-datafs-step-uncapped` gives the
 # steps of a walk of a deep path no budget of reads, so that one step walks the whole path;
 # `break-datafs-walk-whole-tree` leaves the map of predecessors off, so that the removal of a

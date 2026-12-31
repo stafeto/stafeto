@@ -357,6 +357,7 @@ lane 0: nvme-persist upgrade
 lane 0: nvme-persist shutdown
 lane 0: nvme-persist stop-handlers
 lane 0: nvme-persist stop-handlers breaks
+lane 0: nvme-persist stop-handlers slow
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe

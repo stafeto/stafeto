@@ -915,6 +915,9 @@ int datafs_mount(struct datafs *d, void *ctx)
     return err;
 }
 
+// Whether the device refused a part of a commit since the mount: nothing is committed after it.
+int datafs_commit_failed(const struct datafs *d) { return d->lfs.commit_failed; }
+
 int datafs_unmount(struct datafs *d, void *ctx)
 {
     d->ctx = ctx;
@@ -1131,6 +1134,16 @@ int datafs_discard(struct datafs *d, void *ctx, int slot)
     }
     d->file[slot].flags |= LFS_F_ERRED;
     return datafs_close(d, ctx, slot);
+}
+
+// The open file takes the entry at `path`, where a rename put it (see lfs_file_attach).
+int datafs_attach(struct datafs *d, void *ctx, int slot, const char *path)
+{
+    d->ctx = ctx;
+    if (!file_ok(d, slot)) {
+        return LFS_ERR_BADF;
+    }
+    return lfs_file_attach(&d->lfs, &d->file[slot], path);
 }
 
 int datafs_flush_step(struct datafs *d, void *ctx, int slot, uint32_t blocks)

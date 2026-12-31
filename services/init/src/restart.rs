@@ -225,11 +225,30 @@ mod tests {
     }
 
     /// The record of the layer service follows the exit code the service gives when the data
-    /// service goes (`layerd::DATA_GONE`, 6), and no other record follows one.
+    /// service goes (`layerd::DATA_GONE`, 6), and that of the data service follows the disk that refused a
+    /// commit (7): a dozen of these in a row restart it, and two stuck exits still mark it broken.
     #[test]
-    fn only_the_layer_service_follows_the_end_of_the_data_service() {
+    fn the_layer_service_follows_the_data_service_and_that_one_the_disk() {
         assert_eq!(crate::table::pkg::LAYERD.follows_exit, Some(6));
-        assert!(crate::table::pkg::DATAFS_CLOCKED.follows_exit.is_none());
+        let record = &crate::table::pkg::DATAFS_CLOCKED;
+        assert_eq!(record.follows_exit, Some(7));
+        let mut f = Failures::new();
+        let mut now = 0;
+        let mut ends = |f: &mut Failures, code| {
+            now += S;
+            f.failed_following(
+                now,
+                MS,
+                Some(code),
+                record.broken_after,
+                record.follows_exit,
+            )
+        };
+        for _ in 0..12 {
+            assert!(matches!(ends(&mut f, 7), Verdict::Restart { .. }));
+        }
+        assert!(matches!(ends(&mut f, 6), Verdict::Restart { .. }));
+        assert!(!matches!(ends(&mut f, 6), Verdict::Restart { .. }));
     }
 
     #[test]

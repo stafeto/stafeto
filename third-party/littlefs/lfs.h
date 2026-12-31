@@ -521,6 +521,11 @@ typedef struct lfs {
     lfs_gstate_t gdisk;
     lfs_gstate_t gdelta;
 
+    // A change of stafeto: how many programs and erases were asked of the device, and whether one
+    // of them, or the sync after them, failed inside a commit. Nothing is committed after that.
+    uint32_t programs;
+    bool commit_failed;
+
     struct lfs_lookahead {
         lfs_block_t start;
         lfs_block_t size;
@@ -856,6 +861,12 @@ lfs_ssize_t lfs_file_tail(lfs_t *lfs, lfs_file_t *file);
 // is done (the file then waits for lfs_file_sync to commit it), or a negative
 // error. Any other call on the file finishes a flush that is half done.
 int lfs_file_flush_step(lfs_t *lfs, lfs_file_t *file, lfs_size_t blocks);
+
+// stafeto: gives an open file the entry at path, after lfs_rename moved the
+// entry it was opened at. Nothing is written, and what was written to the file
+// since its last sync stays uncommitted. A negative error code on failure: the
+// file then has no entry, and only a close is left.
+int lfs_file_attach(lfs_t *lfs, lfs_file_t *file, const char *path);
 
 // Read data from file
 //

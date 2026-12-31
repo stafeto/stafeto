@@ -1260,6 +1260,7 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
         Some("blk-probe") if args.len() == 1 => return nvme_blk_probe(),
         Some("shutdown") if args.len() == 1 => return nvme_shutdown(),
         Some("stop-handlers") if args.len() == 1 => return nvme_stop_handlers(false),
+        Some("stop-handlers") if args.len() == 2 && args[1] == "slow" => return nvme_stop_slow(),
         Some("stop-handlers") if args.len() == 2 && args[1] == "breaks" => {
             return nvme_stop_handlers(true);
         }
@@ -2520,12 +2521,30 @@ pub(crate) fn stop_with_the_disk_lost() -> Result<(), String> {
 /// stopped, so the file is closed by the stop handler of `datafs` (`close_all`); the cleanup of a
 /// session that went never gets to close it. With `breaks` the stop handler of `datafs` exits at once
 /// (`break-datafs-stop`) and the run must fail: the file is short or missing after the next boot.
+///
+/// Beside it `stop-writer` leaves `/stop/big`, 1 MiB, synced and then rewritten in its first bytes: its last
+/// close copies the rest. `slow` is the same stop on a disk whose reads take 20 ms from the notice on, so that
+/// the copy takes longer than the 3 s init gives from one heartbeat to the next (stafeto#1685). Its break,
+/// `break-stop-no-more-time` in init, must lose the rewrite and keep the small file and every synced byte; a
+/// disk that does not answer at all must end the service by itself, with every synced byte of the large file left on the volume.
 fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
     if !breaks {
         return stop_handlers_run(None);
     }
     for feature in ["break-datafs-stop", "break-datafs-stop-ignored"] {
         stop_handlers_run(Some(feature))?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask nvme-persist stop-handlers slow` (see `nvme_stop_handlers`).
+fn nvme_stop_slow() -> Result<(), String> {
+    for case in [
+        "probe-stop-slow",
+        "break-stop-no-more-time",
+        "probe-stop-silent",
+    ] {
+        stop_handlers_run(Some(case))?;
     }
     Ok(())
 }
@@ -2544,7 +2563,17 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
         let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
         for program in &mut list {
             if program.0 == "datafsd" {
-                program.3 = features;
+                program.3 = match feature {
+                    "break-stop-no-more-time" => &["probe-stop-slow"],
+                    _ => features,
+                };
+            }
+            if program.0 == "init" && feature == "break-stop-no-more-time" {
+                program.3 = &[
+                    "table-stop-handlers",
+                    "nvme-store",
+                    "break-stop-no-more-time",
+                ];
             }
             if program.0 == "nvme-blk" && feature == "probe-disk-crash-stop" {
                 program.3 = &["crash"];
@@ -2556,6 +2585,9 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
         None => "",
         Some("break-datafs-stop") => "-break",
         Some("probe-disk-crash-stop") => "-disk-lost",
+        Some("probe-stop-slow") => "-slow",
+        Some("break-stop-no-more-time") => "-slow-break",
+        Some("probe-stop-silent") => "-silent",
         Some(_) => "-ignored",
     };
     let image_name: &'static str = Box::leak(format!("boot-nvme-stop-handlers{tag}.img").into());
@@ -2708,6 +2740,61 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
             ),
         };
     }
+    if let Some(case @ ("probe-stop-slow" | "break-stop-no-more-time" | "probe-stop-silent")) =
+        broken
+    {
+        let has = |text: &str| first.iter().any(|l| l.contains(text));
+        let killed = has("init: datafs did not stop in ");
+        let gave_up = has("datafs: the disk does not answer, the stop is given up");
+        let (want_killed, want_given_up, start) = match case {
+            "probe-stop-slow" => (false, false, "new"),
+            "break-stop-no-more-time" => (true, false, "old"),
+            _ => (false, true, "old"),
+        };
+        if (killed, gave_up) != (want_killed, want_given_up) {
+            return Err(format!(
+                "nvme-persist stop-handlers slow: {case}: init killed the service: {killed}, the service gave up: {gave_up}: {:?}",
+                first
+                    .iter()
+                    .filter(|l| l.contains("datafs") || l.contains("init: stop"))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        let took = first
+            .iter()
+            .find_map(|l| l.split("init: stopped in ").nth(1))
+            .and_then(|l| l.split(' ').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .ok_or("nvme-persist stop-handlers slow: no time of the stop")?;
+        // A stop within 30 s would not show that the work of the service moves the end of the whole stop.
+        if case == "probe-stop-slow" && took < 33_000 {
+            return Err(format!(
+                "nvme-persist stop-handlers slow: the stop took {took} ms, the copy was too short"
+            ));
+        }
+        let second = boot("second boot")?;
+        // A disk that never answers loses the small file as well: it is not on the medium yet.
+        let small = "stop-writer: /stop/f whole, 20000 bytes";
+        let big = format!("stop-writer: /stop/big whole, its start is the {start} one");
+        for wanted in [big.as_str(), small] {
+            if wanted == small && case == "probe-stop-silent" {
+                continue;
+            }
+            if !second.iter().any(|l| l.contains(wanted)) {
+                return Err(format!(
+                    "nvme-persist stop-handlers slow: {case}: no line {wanted:?} on the second boot: {:?}",
+                    second
+                        .iter()
+                        .filter(|l| l.contains("stop-writer:"))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+        println!(
+            "nvme-persist stop-handlers slow: {case}: the stop took {took} ms, the start of the large file is the {start} one, every synced byte is there: ok"
+        );
+        return Ok(());
+    }
     if breaks {
         let second = boot("second boot")?;
         // The writer must have spoken: a silent console would let any run pass.
@@ -2735,6 +2822,7 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
     for wanted in [
         "datafs: partition table written, data volume formatted",
         "stop-writer: wrote /stop/f, 20000 bytes, no sync and no close",
+        "stop-writer: rewrote the start of /stop/big, no sync and no close",
     ] {
         if !first.iter().any(|l| l.contains(wanted)) {
             return Err(format!("first boot: no line {wanted:?}"));
@@ -2751,6 +2839,9 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
     if !second
         .iter()
         .any(|l| l.contains("stop-writer: /stop/f whole, 20000 bytes"))
+        || !second
+            .iter()
+            .any(|l| l.contains("stop-writer: /stop/big whole, its start is the new one"))
     {
         return Err(format!(
             "second boot: the file written just before the stop did not read back whole: {:?}",

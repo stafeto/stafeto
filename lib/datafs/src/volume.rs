@@ -14,7 +14,7 @@
 
 use crate::fs::{BLOCKS_MAX, Fs, Storage};
 use crate::gpt::{self, Class, FORMATTED, Found, Partition, TYPE_DATA};
-use crate::{BLOCK_SECTORS, BLOCKS_MIN, Device, Window};
+use crate::{BLOCK_SECTORS, BLOCKS_MIN, Device, Error, Window};
 
 /// Why no volume was opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +33,8 @@ pub enum Refusal {
     Damaged,
     /// The disk is too small for a table, or failed.
     Device,
+    /// A call of the disk failed while the file system mounted: another try may find it well.
+    Failing,
 }
 
 impl Refusal {
@@ -48,6 +50,7 @@ impl Refusal {
             }
             Self::Damaged => "the data volume does not mount, left alone",
             Self::Device => "the disk failed or is too small",
+            Self::Failing => "the disk failed at every try of the mount, no data volume",
         }
     }
 }
@@ -67,12 +70,31 @@ pub enum Did {
 
 /// Opens the data volume of `device` into `state`, `seed` making the GUIDs of a new table.
 pub fn open<D: Device>(
-    mut device: D,
+    device: D,
     state: &mut Storage,
     seed: u64,
 ) -> Result<(Fs<'_, Window<D>>, Did, Partition), Refusal> {
+    open_again(device, state, seed, |_| false)
+}
+
+/// `open`, where a read of the partition table and a mount that the disk fails are tried once more each time
+/// `again` says so: a disk that refused a commit may be well a moment later, and what the commit left is
+/// finished by the mount.
+pub fn open_again<D: Device>(
+    mut device: D,
+    state: &mut Storage,
+    seed: u64,
+    mut again: impl FnMut(&mut D) -> bool,
+) -> Result<(Fs<'_, Window<D>>, Did, Partition), Refusal> {
     let mut did = Did::Mounted;
-    let table = match gpt::classify(&mut device).map_err(|_| Refusal::Device)? {
+    let class = loop {
+        match gpt::classify(&mut device) {
+            Ok(class) => break class,
+            Err(_) if again(&mut device) => {}
+            Err(_) => return Err(Refusal::Device),
+        }
+    };
+    let table = match class {
         Class::Gpt(table) => table,
         Class::Foreign(found) => return Err(Refusal::Foreign(found)),
         Class::Blank => {
@@ -116,7 +138,14 @@ pub fn open<D: Device>(
             did = Did::Formatted;
         }
     } else {
-        fs.mount().map_err(|_| Refusal::Damaged)?;
+        while let Err(e) = fs.mount() {
+            if e != Error::Io || cfg!(feature = "break-datafs-mount-once") {
+                return Err(Refusal::Damaged);
+            }
+            if !again(&mut fs.device().device) {
+                return Err(Refusal::Failing);
+            }
+        }
     }
     // A table of ours (it has our data partition) on a volume that grew gets its backup copy moved,
     // once the volume is known to be one that is used: a volume that is refused is not written. A

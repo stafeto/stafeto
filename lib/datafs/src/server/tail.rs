@@ -29,14 +29,17 @@
 //! than one step after a job and do not starve the other files, and the jobs of other files cannot
 //! starve a tail, which gets its step after every one of them. A job that waits for a node waits for
 //! the steps of every tail that runs, its own included: `ceil(blocks of all the tails / 16)` steps,
-//! with a job of another file between two. When the service stops, `tails_finish` runs every copy
-//! whole before the jobs that are queued (the stop must run them all inside its time).
+//! with a job of another file between two. When the service stops, `stop_pick` runs the jobs no copy
+//! holds back first and the steps of the copies after them, for as long as the stop has time.
 
 use super::*;
 
 /// The blocks one step copies: the bytes of a part of a full cell (`proto_data::CELL_BYTES`), so
 /// that a step costs about what a part costs.
 pub const TAIL_SLICE_BLOCKS: u32 = (p::CELL_BYTES / BLOCK) as u32;
+
+/// What a `Candidate` has as its request for the end of a session or of a pass, which has no message.
+pub const GONE_REQUEST: &[u8] = &[0xff];
 
 /// What the handle of a node is known to hold.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,12 +94,71 @@ impl Server {
             return;
         }
         for j in jobs.iter().take(CANDIDATES_MAX) {
+            if j.request == GONE_REQUEST {
+                for di in 0..DESCRIPTIONS {
+                    if let Some(ni) = self.gone_closes(j.owner, di) {
+                        self.tail_begin_unleased(fs, ni);
+                    }
+                }
+                continue;
+            }
             for (ni, continues) in self.flush_of(j.owner, j.request).into_iter().flatten() {
                 if !continues {
                     self.tail_begin_unleased(fs, ni);
                 }
             }
         }
+    }
+
+    /// The file that ends with description `di` when the session or the pass `label` goes, if it still has a name.
+    fn gone_closes(&self, label: u64, di: usize) -> Option<usize> {
+        let holds = self
+            .sessions
+            .iter()
+            .any(|s| s.used && s.label == label && s.held & (1 << di) != 0)
+            || self
+                .passes
+                .iter()
+                .any(|p| p.used && p.label == label && usize::from(p.description) == di);
+        let d = &self.descriptions[di];
+        let ni = usize::from(d.object);
+        // The descriptions of the file that this session alone holds: a program may have opened it more than once.
+        let own = self.sessions.iter().find(|s| s.used && s.label == label);
+        let ends = own.map_or(1, |s| {
+            self.descriptions
+                .iter()
+                .enumerate()
+                .filter(|(i, o)| {
+                    s.held & (1 << i) != 0
+                        && o.used
+                        && o.kind == Kind::File
+                        && o.refs <= 1
+                        && usize::from(o.object) == ni
+                })
+                .count()
+        });
+        let ends = if cfg!(feature = "break-datafs-gone-one-open") {
+            1
+        } else {
+            ends
+        };
+        (holds
+            && d.used
+            && d.kind == Kind::File
+            && d.refs <= 1
+            && usize::from(self.nodes[ni].refs) <= ends
+            && !self.nodes[ni].orphan)
+            .then_some(ni)
+    }
+
+    /// Whether the end of the session or the pass `label` waits for a copy that runs: a program that ends with a
+    /// large file rewritten and not synced holds nobody back for the time of the copy (stafeto#1685).
+    pub(super) fn gone_waits(&self, label: u64) -> bool {
+        !cfg!(feature = "break-datafs-gone-whole")
+            && (0..DESCRIPTIONS).any(|di| {
+                self.gone_closes(label, di)
+                    .is_some_and(|ni| self.nodes[ni].tail == Tail::Running)
+            })
     }
 
     /// Whether a copy is running.
@@ -109,7 +171,8 @@ impl Server {
     /// error on the node, which the next job that flushes it answers (the close included).
     pub fn tail_step<D: Device>(&mut self, fs: &mut Fs<'_, D>) -> bool {
         let count = self.nodes.len();
-        for k in 1..=count {
+        let first = usize::from(!self.tail_whole || cfg!(feature = "break-datafs-stop-in-turn"));
+        for k in first..first + count {
             let ni = (self.tail_after + k) % count;
             if !self.nodes[ni].used || self.nodes[ni].tail != Tail::Running {
                 continue;
@@ -144,8 +207,24 @@ impl Server {
         false
     }
 
-    /// Every copy that runs is done at once (the service stops, so that every job runs).
-    pub fn tails_finish<D: Device>(&mut self, fs: &mut Fs<'_, D>) {
-        while self.tail_step(fs) {}
+    /// The next job while the service stops. The jobs that no copy of a tail holds back run first, so that the
+    /// small files are safe before a large one is copied. When none is left the copies go on, a step at a time,
+    /// until a job is free or `more` says that the time is out.
+    pub fn stop_pick<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        jobs: &[Candidate<'_>],
+        more: impl Fn() -> bool,
+    ) -> Pick {
+        self.tail_whole = true;
+        self.tails_start(fs, jobs);
+        if cfg!(feature = "break-datafs-stop-tails-first") {
+            while self.tail_step(fs) {}
+        }
+        let mut choice = self.pick(jobs);
+        while choice.run.is_none() && !jobs.is_empty() && more() && self.tail_step(fs) {
+            choice = self.pick(jobs);
+        }
+        choice
     }
 }

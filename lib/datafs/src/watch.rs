@@ -72,8 +72,7 @@ pub fn stuck(
 }
 
 /// Whether the service ends for a stuck worker: `stuck`, except while the service stops. During the
-/// stop init holds the deadline (3 s, far under `limit`), and a worker that waits on the disk is the
-/// stop at work.
+/// stop the look is `stop::silent`, which is stricter.
 pub fn must_exit(
     stopping: bool,
     now: u64,

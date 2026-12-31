@@ -192,6 +192,7 @@ static int lfs_bd_flush(lfs_t *lfs,
     if (pcache->block != LFS_BLOCK_NULL && pcache->block != LFS_BLOCK_INLINE) {
         LFS_ASSERT(pcache->block < lfs->block_count);
         lfs_size_t diff = lfs_alignup(pcache->size, lfs->cfg->prog_size);
+        lfs->programs += 1;
         int err = lfs->cfg->prog(lfs->cfg, pcache->block,
                 pcache->off, pcache->buffer, diff);
         LFS_ASSERT(err <= 0);
@@ -297,6 +298,7 @@ static int lfs_bd_prog(lfs_t *lfs,
 #ifndef LFS_READONLY
 static int lfs_bd_erase(lfs_t *lfs, lfs_block_t block) {
     LFS_ASSERT(block < lfs->block_count);
+    lfs->programs += 1;
     int err = lfs->cfg->erase(lfs->cfg, block);
     LFS_ASSERT(err <= 0);
     return err;
@@ -2803,9 +2805,31 @@ static int lfs_dir_relocatingcommit(lfs_t *lfs, lfs_mdir_t *dir,
         lfs_mdir_t *pdir) {
     lfs_block_t po[2] = {pair[0], pair[1]};
     lfs_block_t to[2] = {dir->tail[0], dir->tail[1]};
+    // stafeto: the device refused a part of a commit. What the disk has of the
+    // commit, of the move in the global state and of the ids of the entries is
+    // known only to the next mount, which finds what a loss of the power
+    // leaves, so nothing is committed on top of it.
+    if (lfs->commit_failed) {
+        return LFS_ERR_IO;
+    }
+    lfs_gstate_t gdisk = lfs->gdisk;
+    uint32_t programs = lfs->programs;
     int state = lfs_dir_relocatingcommit_(lfs, dir, pair, attrs, attrcount, pdir);
     if (state < 0) {
         lfs_pred_failed(lfs);
+#ifndef LFS_COMMIT_AGAIN_BREAK
+        if (state != LFS_ERR_NOSPC && lfs->programs != programs) {
+            lfs->commit_failed = true;
+        }
+#endif
+        // the first half of a split may have been told as written, and its
+        // tail is in no list; the state a drop took over is taken again by the
+        // next one
+        lfs->gdisk = gdisk;
+        lfs->gdelta = (lfs_gstate_t){0};
+        // what the device refused stays in the program cache, and the next
+        // flush would write a commit whose failure was told
+        lfs_cache_zero(lfs, &lfs->pcache);
         return state;
     }
     if (state != LFS_OK_DROPPED) {
@@ -3812,6 +3836,28 @@ static int lfs_file_open_(lfs_t *lfs, lfs_file_t *file,
 }
 #endif
 
+// stafeto: a rename moves the entry of an open file, and the commit that takes
+// the old entry away leaves the handle with no entry (its pair is null, so no
+// sync commits it). This gives it the entry at path, with nothing written and
+// what the handle holds uncommitted left as it is.
+static int lfs_file_attach_(lfs_t *lfs, lfs_file_t *file, const char *path) {
+    file->m.pair[0] = LFS_BLOCK_NULL;
+    file->m.pair[1] = LFS_BLOCK_NULL;
+
+    lfs_mdir_t dir;
+    lfs_stag_t tag = lfs_dir_find(lfs, &dir, &path, NULL);
+    if (tag < 0) {
+        return tag;
+    }
+    if (lfs_tag_type3(tag) != LFS_TYPE_REG) {
+        return LFS_ERR_ISDIR;
+    }
+
+    file->m = dir;
+    file->id = lfs_tag_id(tag);
+    return 0;
+}
+
 static int lfs_file_close_(lfs_t *lfs, lfs_file_t *file) {
     int err = 0;
 #ifndef LFS_READONLY
@@ -4711,6 +4757,16 @@ static int lfs_remove_(lfs_t *lfs, const char *path) {
 #endif
 
 #ifndef LFS_READONLY
+// stafeto: the first commit of a move failed and wrote nothing that counts (no
+// room, or a read before it): the move leaves the state in memory, or the next
+// commit of any pair would write it and hide the old entry. (No move stands on
+// the disk while the volume takes commits.)
+static void lfs_fs_undomove(lfs_t *lfs) {
+    lfs_fs_prepmove(lfs, 0x3ff, NULL);
+}
+#endif
+
+#ifndef LFS_READONLY
 static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
     // deorphan if we haven't yet, needed at most once after poweron
     int err = lfs_fs_forceconsistency(lfs);
@@ -4814,6 +4870,7 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
             {LFS_MKTAG_IF(samepair,
                 LFS_TYPE_DELETE, newoldid, 0), NULL}));
     if (err) {
+        lfs_fs_undomove(lfs);
         lfs->mlist = prevdir.next;
         return err;
     }
@@ -4826,6 +4883,12 @@ static int lfs_rename_(lfs_t *lfs, const char *oldpath, const char *newpath) {
         err = lfs_dir_commit(lfs, &oldcwd, LFS_MKATTRS(
                 {LFS_MKTAG(LFS_TYPE_DELETE, lfs_tag_id(oldtag), 0), NULL}));
         if (err) {
+            // stafeto: the move is on the disk and not finished, and beside
+            // it the ids of the old directory are shifted: whatever failed,
+            // the next mount finishes it
+#ifndef LFS_MOVE_HALF_BREAK
+            lfs->commit_failed = true;
+#endif
             lfs->mlist = prevdir.next;
             return err;
         }
@@ -5127,6 +5190,8 @@ static int lfs_init(lfs_t *lfs, const struct lfs_config *cfg) {
     lfs->gdisk = (lfs_gstate_t){0};
     lfs->gstate = (lfs_gstate_t){0};
     lfs->gdelta = (lfs_gstate_t){0};
+    lfs->programs = 0;
+    lfs->commit_failed = false;
 #ifdef LFS_MIGRATE
     lfs->lfs1 = NULL;
 #endif
@@ -7658,6 +7723,22 @@ lfs_ssize_t lfs_file_tail(lfs_t *lfs, lfs_file_t *file) {
     LFS_TRACE("lfs_file_tail -> %"PRId32, res);
     LFS_UNLOCK(lfs->cfg);
     return res;
+}
+
+int lfs_file_attach(lfs_t *lfs, lfs_file_t *file, const char *path) {
+    int err = LFS_LOCK(lfs->cfg);
+    if (err) {
+        return err;
+    }
+    LFS_TRACE("lfs_file_attach(%p, %p, \"%s\")",
+            (void*)lfs, (void*)file, path);
+    LFS_ASSERT(lfs_mlist_isopen(lfs->mlist, (struct lfs_mlist*)file));
+
+    err = lfs_file_attach_(lfs, file, path);
+
+    LFS_TRACE("lfs_file_attach -> %d", err);
+    LFS_UNLOCK(lfs->cfg);
+    return err;
 }
 
 int lfs_file_flush_step(lfs_t *lfs, lfs_file_t *file, lfs_size_t blocks) {

@@ -12,7 +12,8 @@
 //! console (`log`, which reads the kernel log) goes last, so
 //! that the lines of the stop reach the port. (The `console` flag of a
 //! record gives it the right to print and many records have it.) Each wave
-//! gets a notice and a time (`stop_ns`), and the whole stop gets OVERALL_NS;
+//! gets a notice and a time (`stop_ns`), and the whole stop gets OVERALL_NS
+//! (more while the file service writes out, `Stop::works`);
 //! what has not ended by then is killed, and its device still stops (the
 //! worker's `Kill`).
 
@@ -31,17 +32,23 @@ pub const DEFAULT_STOP_NS: u64 = 500 * MS;
 /// The process service sends SIGTERM to its processes, waits 3 s for their
 /// ends, sends SIGKILL and exits (its stop handler).
 pub const PROCESS_STOP_NS: u64 = 5_000 * MS;
-/// The file service finishes the jobs of its queue (2 s at most), unmounts the volume and exits
-/// (its stop handler).
+/// The file service finishes the jobs of its queue, writes out what programs left in open files, unmounts
+/// the volume and exits (its stop handler). It has this long from its last sign of work (`working`).
 pub const FILES_STOP_NS: u64 = 3_000 * MS;
+/// The file service works on for as long as the disk answers, up to this from the start of the stop: a
+/// large file rewritten near its start has its rest copied before it is whole (stafeto#1685).
+pub const FILES_STOP_MOST_NS: u64 = 90_000 * MS;
 /// A disk service exits; its device stops after that (`Record::quiesce`).
 pub const DISK_STOP_NS: u64 = 1_000 * MS;
 /// The driver of the console takes the kernel log until it is empty and the
 /// port took every byte (its stop handler): at 115 200 baud 3.4 KB leave in
 /// 300 ms, so it gets 2 s, above the 1.5 s its own bound is.
 pub const CONSOLE_STOP_NS: u64 = 2_000 * MS;
-/// The whole stop: past it init kills every record that is left at once.
+/// The whole stop: past it init kills every record that is left at once. A file service that works on
+/// moves the end (`Stop::works`), so that the records after it have this long too.
 pub const OVERALL_NS: u64 = 30_000 * MS;
+/// The whole stop at the very most, however long the file service works.
+pub const OVERALL_MOST_NS: u64 = FILES_STOP_MOST_NS + OVERALL_NS;
 
 /// The name of the file service of the data volume (table/pkg.rs).
 const FILES_SERVICE: &str = "datafs";
@@ -136,19 +143,23 @@ fn tier_of(record: &Record) -> u8 {
 }
 
 /// The deadline of a record that gets the notice at `now`: its time, cut at
-/// the end of the whole stop that began at `began`.
-pub fn deadline(now: u64, began: u64, record: &Record) -> u64 {
-    now.saturating_add(stop_ns(record))
-        .min(began.saturating_add(OVERALL_NS))
+/// the end of the whole stop at `ends` (`Stop::ends`).
+pub fn deadline(now: u64, ends: u64, record: &Record) -> u64 {
+    now.saturating_add(stop_ns(record)).min(ends)
 }
 
-/// Whether the whole stop that began at `began` is over at `now`: init kills
-/// what is left without a notice.
-pub fn overall_over(now: u64, began: u64) -> bool {
-    now >= began.saturating_add(OVERALL_NS)
+/// The new deadline of `record`, which got its notice and sent a HEARTBEAT at `now`: the file service still
+/// writes out, and gets `FILES_STOP_NS` more, up to the most it has. None for every other record, whose
+/// deadline stands whatever it sends.
+pub fn working(now: u64, began: u64, record: &Record) -> Option<u64> {
+    let works = record.name == FILES_SERVICE && !cfg!(feature = "break-stop-no-more-time");
+    works.then(|| {
+        now.saturating_add(FILES_STOP_NS)
+            .min(began.saturating_add(FILES_STOP_MOST_NS))
+    })
 }
 
-/// What init keeps of the stop of the system: what was asked, when it began,
+/// What init keeps of the stop of the system: what was asked, when it began and when it is over,
 /// the records of the wave that stops now, those that got their notice (and
 /// so a deadline of the stop in place of their watchdog's), and the label of
 /// the timer of the whole stop.
@@ -156,6 +167,9 @@ pub fn overall_over(now: u64, began: u64) -> bool {
 pub struct Stop {
     pub kind: u32,
     pub began: u64,
+    /// When the whole stop is over: the time of the timer init arms at the highest level, which kills
+    /// what is left whatever the lower timers do.
+    pub ends: u64,
     pub wave: Mask,
     pub noticed: Mask,
     pub overall_label: u64,
@@ -176,16 +190,23 @@ impl Stop {
         Stop {
             kind,
             began,
+            ends: began.saturating_add(OVERALL_NS),
             wave: 0,
             noticed: 0,
             overall_label,
         }
     }
 
-    /// When the whole stop ends: the time of the timer init arms at the
-    /// highest level, which kills what is left whatever the lower timers do.
-    pub fn overall_at(&self) -> u64 {
-        self.began.saturating_add(OVERALL_NS)
+    /// The file service got time to `at` (`working`): the whole stop ends OVERALL_NS after that. A stop
+    /// with no such sign keeps its end, so a thread of init that hangs holds it for OVERALL_NS alone.
+    pub fn works(&mut self, at: u64) {
+        let most = self.began.saturating_add(OVERALL_MOST_NS);
+        self.ends = self.ends.max(at.saturating_add(OVERALL_NS)).min(most);
+    }
+
+    /// Whether the whole stop is over at `now`: init kills what is left without a notice.
+    pub fn over(&self, now: u64) -> bool {
+        now >= self.ends
     }
 
     /// Whether the timer with `label` is the timer of the whole stop.
@@ -242,7 +263,7 @@ pub const fn connect_allowed(stopping: bool) -> bool {
 /// stop of each device with a confirmation, CONFIRM_NS twice at most for
 /// each of `devices` records, one after the other).
 pub const fn worst_case_ns(devices: u64, confirm_ns: u64) -> u64 {
-    OVERALL_NS + devices * 2 * confirm_ns
+    OVERALL_MOST_NS + devices * 2 * confirm_ns
 }
 
 #[cfg(test)]
@@ -445,18 +466,15 @@ mod tests {
     #[test]
     fn the_whole_stop_has_a_timer_of_its_own_at_its_end() {
         let stop = Stop::new(1, 5_000, 9);
-        assert_eq!(stop.overall_at(), 5_000 + OVERALL_NS);
+        assert_eq!(stop.ends, 5_000 + OVERALL_NS);
         assert!(stop.is_overall(9));
         assert!(!stop.is_overall(8));
         // No label, no timer: a label of 0 is nobody's.
         assert!(!Stop::new(0, 0, 0).is_overall(0));
         // No record deadline goes past it.
         let record = &aws::TABLE[0];
-        assert!(deadline(stop.began, stop.began, record) <= stop.overall_at());
-        assert_eq!(
-            deadline(stop.overall_at() - 1, stop.began, record),
-            stop.overall_at()
-        );
+        assert!(deadline(stop.began, stop.ends, record) <= stop.ends);
+        assert_eq!(deadline(stop.ends - 1, stop.ends, record), stop.ends);
     }
 
     #[test]
@@ -576,24 +594,54 @@ mod tests {
             "every driver of the console gets the same time"
         );
         assert_eq!(OVERALL_NS, 30_000 * MS);
+        assert_eq!(OVERALL_MOST_NS, 120_000 * MS);
+    }
+
+    #[test]
+    fn the_file_service_has_time_for_as_long_as_it_works() {
+        let files = crate::table::pkg::DATAFS_CLOCKED;
+        let began = 7 * MS;
+        assert_eq!(working(began, began, &files), Some(began + FILES_STOP_NS));
+        let late = began + FILES_STOP_MOST_NS - MS;
+        assert_eq!(working(late, began, &files), Some(late + MS));
+        // Each sign of work moves the end of the whole stop, so the disk and the console after the
+        // file service have what they had before. With no sign the end stands.
+        let mut stop = Stop::new(0, began, 9);
+        assert!(!stop.over(began + OVERALL_NS - 1) && stop.over(began + OVERALL_NS));
+        for now in [began, began + 40_000 * MS, late] {
+            let at = working(now, began, &files).unwrap();
+            stop.works(at);
+            assert_eq!(stop.ends, at + OVERALL_NS);
+        }
+        assert_eq!(stop.ends, began + OVERALL_MOST_NS);
+        stop.works(began);
+        assert_eq!(
+            stop.ends,
+            began + OVERALL_MOST_NS,
+            "an end never comes nearer"
+        );
+        for record in aws::TABLE.iter().filter(|r| r.name != FILES_SERVICE) {
+            assert_eq!(working(began, began, record), None, "{}", record.name);
+        }
     }
 
     #[test]
     fn deadlines_are_cut_by_the_whole_stop() {
         let record = &aws::TABLE[0];
         let began = 1_000;
-        assert_eq!(deadline(began, began, record), began + stop_ns(record));
+        let stop = Stop::new(0, began, 9);
+        assert_eq!(deadline(began, stop.ends, record), began + stop_ns(record));
         // A wave that starts late gets what is left of the whole stop.
         let late = began + OVERALL_NS - 10;
-        assert_eq!(deadline(late, began, record), began + OVERALL_NS);
-        assert!(!overall_over(began + OVERALL_NS - 1, began));
-        assert!(overall_over(began + OVERALL_NS, began));
-        assert!(overall_over(u64::MAX, u64::MAX / 2));
+        assert_eq!(deadline(late, stop.ends, record), began + OVERALL_NS);
+        assert!(!stop.over(began + OVERALL_NS - 1));
+        assert!(stop.over(began + OVERALL_NS));
+        assert!(Stop::new(0, u64::MAX / 2, 9).over(u64::MAX));
     }
 
     #[test]
     fn the_worst_case_adds_the_confirmations_of_the_devices_to_the_whole_stop() {
-        assert_eq!(worst_case_ns(0, 2_500 * MS), OVERALL_NS);
-        assert_eq!(worst_case_ns(1, 2_500 * MS), OVERALL_NS + 5_000 * MS);
+        assert_eq!(worst_case_ns(0, 2_500 * MS), OVERALL_MOST_NS);
+        assert_eq!(worst_case_ns(1, 2_500 * MS), OVERALL_MOST_NS + 5_000 * MS);
     }
 }

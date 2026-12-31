@@ -946,7 +946,7 @@ pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 44] = [
+pub(crate) const DATAFS_BREAKS: [HostBreak; 52] = [
     (
         "break-datafs-sync",
         "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
@@ -1058,6 +1058,31 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 44] = [
         "unlink: [\"unlink\"]",
     ),
     (
+        "break-datafs-stop-in-turn",
+        "tests_tail::at_the_stop_one_large_file_is_finished_before_the_next_begins",
+        "no copy ended",
+    ),
+    (
+        "break-datafs-gone-one-open",
+        "tests_tail::the_end_of_a_session_waits_for_the_copy_of_a_file_it_opened_twice",
+        "the end of the session does not wait",
+    ),
+    (
+        "break-datafs-gone-whole",
+        "tests_tail::the_end_of_a_session_waits_for_the_stepped_copy_and_holds_nobody_back",
+        "the end of the session goes first",
+    ),
+    (
+        "break-datafs-orphan-copied",
+        "tests_tail::a_stop_that_runs_out_of_time_keeps_the_synced_file_and_unmounts",
+        "a file with no name was copied",
+    ),
+    (
+        "break-datafs-stop-tails-first",
+        "tests_tail::at_the_stop_a_small_file_is_safe_before_the_tail_of_a_large_one_is_copied",
+        "the small file after",
+    ),
+    (
         "break-datafs-numbered-any",
         "tests_window::open_numbered_and_mkdir_numbered_take_the_number_of_a_lower_file",
         "called `Result::unwrap()` on an `Err` value: Unknown(1208)",
@@ -1090,7 +1115,22 @@ pub(crate) const DATAFS_BREAKS: [HostBreak; 44] = [
     (
         "break-datafs-pred-error",
         "tests_pred::a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk",
-        "mkdir, flush 1: the calls differ",
+        "the map outlives a failed commit",
+    ),
+    (
+        "break-datafs-commit-again",
+        "tests_cut::a_failed_call_of_the_device_in_a_move_leaves_one_name",
+        "Beside, open false",
+    ),
+    (
+        "break-datafs-move-half",
+        "tests_cut::a_failed_call_of_the_device_in_a_move_leaves_one_name",
+        "Last, open false",
+    ),
+    (
+        "break-datafs-mount-once",
+        "tests::volumes::a_disk_that_refuses_the_repair_of_the_mount_is_tried_again",
+        "left: Damaged",
     ),
     (
         "break-datafs-pred-tail",

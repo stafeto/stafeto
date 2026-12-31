@@ -220,6 +220,218 @@ fn a_cut_at_every_sector_of_a_move_of_an_open_file_leaves_the_old_name_or_the_ne
     }
 }
 
+/// Where the names of a move between two directories stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    /// Neighbours on both sides of the entry that goes.
+    Beside,
+    /// The target directory is so full that the new name splits its pair.
+    Split,
+    /// The entry that goes is alone in the last pair of its directory, which goes with it, and every read
+    /// is the device's.
+    Last,
+}
+
+struct Move<'a> {
+    rig: Rig<'a>,
+    h: u32,
+    other: u32,
+    neighbours: Vec<(Vec<u8>, u32)>,
+    /// The name that goes.
+    from: &'static [u8],
+}
+
+fn before_a_move<'a>(state: &'a mut Storage, layout: Layout, open: bool) -> Move<'a> {
+    let mut rig = Rig {
+        server: Server::with_epoch(1),
+        fs: Fs::new(MemDevice::new(SECTORS), state).unwrap(),
+    };
+    rig.fs.format().unwrap();
+    rig.fs.mount().unwrap();
+    server::ensure_orphans(&mut rig.fs).unwrap();
+    for dir in [&b"/d"[..], b"/d/sub"] {
+        rig.fs.mkdir(dir).unwrap();
+    }
+    let mut neighbours = Vec::new();
+    let long = |k: usize| std::format!("/d/t{k:02}{}", "x".repeat(200));
+    let last = layout == Layout::Last;
+    for k in (0..16).filter(|_| last) {
+        let h = rig.put(B, long(k).as_bytes(), b"e");
+        rig.call(B, |w| p::handle_call(p::Method::Close, h, w))
+            .unwrap();
+    }
+    let names = (0..3).map(|k| std::format!("/d/g{k}"));
+    let fillers = (0..if layout == Layout::Split { 14 } else { 1 })
+        .map(|k| std::format!("/d/sub/{k:02}{}", "x".repeat(200)));
+    for (k, name) in names.chain(fillers).enumerate() {
+        let h = rig.put(B, name.as_bytes(), &pattern(100 + k, 3));
+        rig.call(B, |w| p::handle_call(p::Method::Close, h, w))
+            .unwrap();
+        neighbours.push((name.into_bytes(), 100 + k as u32));
+    }
+    let from: &[u8] = if last { b"/d/z" } else { b"/d/f" };
+    let h = rig.put(A, from, &old());
+    let other = rig.put(B, b"/other", b"o");
+    if last {
+        for k in 0..16 {
+            rig.fs.remove(long(k).as_bytes()).unwrap();
+        }
+        rig.fs.set_cache(false);
+    }
+    if !open {
+        rig.call(A, |w| p::handle_call(p::Method::Close, h, w))
+            .unwrap();
+    }
+    rig.fs.device().flush().unwrap();
+    Move {
+        rig,
+        h,
+        other,
+        neighbours,
+        from,
+    }
+}
+
+/// One call of the device fails in the middle of a move between two directories, and the device goes on
+/// after it. The move is made of two commits, and what the disk has of a refused one is known to the next
+/// mount alone: no change is taken before it (or nothing of the move was begun), and the mount finds the
+/// file under one name and every neighbour whole.
+#[test]
+fn a_failed_call_of_the_device_in_a_move_leaves_one_name() {
+    const TO: &[u8] = b"/d/sub/zz";
+    type Fail = fn(&mut MemDevice, Option<u64>);
+    let kinds: [(&str, Fail); 3] = [
+        ("write", MemDevice::fail_write_after),
+        ("flush", MemDevice::fail_flush_after),
+        ("read", MemDevice::fail_read_after),
+    ];
+    for (kind, fail) in kinds {
+        for (layout, open, survive) in [
+            (Layout::Beside, false, Survive::All),
+            (Layout::Beside, true, Survive::None),
+            (Layout::Split, false, Survive::None),
+            (Layout::Split, true, Survive::All),
+            (Layout::Last, false, Survive::All),
+            (Layout::Last, true, Survive::None),
+        ] {
+            let mut stopped = 0;
+            for at in 0..200 {
+                let what = std::format!("{kind} {at}, {layout:?}, open {open}");
+                let mut state = Storage::boxed();
+                let mut m = before_a_move(&mut state, layout, open);
+                let from = m.from;
+                fail(m.rig.fs.device(), Some(at));
+                let moved = m.rig.call(B, |w| p::rename(from, TO, w));
+                fail(m.rig.fs.device(), None);
+                let refused = m.rig.fs.commit_failed();
+                stopped += u32::from(refused);
+                // The volume that goes on shows every neighbour before anything else is changed.
+                for (name, bytes) in m.neighbours.iter().filter(|_| !refused) {
+                    let found = m.rig.fs.stat(name).map(|i| i.size);
+                    assert_eq!(found, Ok(*bytes), "{what}: a neighbour in memory");
+                }
+                let sync = |m: &mut Move<'_>, who, h, bytes: &[u8]| {
+                    m.rig
+                        .call(who, |w| p::write(h, bytes, w))
+                        .and_then(|_| m.rig.call(who, |w| p::handle_call(p::Method::Fsync, h, w)))
+                        .map(drop)
+                };
+                // A commit of another file would take the state of the failed move with it.
+                let other = m.other;
+                assert_eq!(sync(&mut m, B, other, b"more").is_err(), refused, "{what}");
+                assert_eq!(m.rig.fs.mkdir(b"/later").is_err(), refused, "{what}");
+                let mut size = 9000;
+                if open && !refused {
+                    let h = m.h;
+                    if sync(&mut m, A, h, b"tail").is_ok() {
+                        size += 4;
+                    }
+                }
+                let mut device = m.rig.fs.into_device();
+                device.power_cycle(survive);
+                let mut state = Storage::boxed();
+                let mut fs = Fs::new(device, &mut state).unwrap();
+                fs.mount().unwrap();
+                server::recover_orphans(&mut fs).unwrap();
+                fs.mkdir(b"/after").unwrap();
+                let names = [from, TO].map(|n| fs.stat(n).ok().map(|i| i.size));
+                assert!(
+                    names == [Some(size), None] || names == [None, Some(size)],
+                    "{what}: {moved:?}, refused {refused}: {names:?}"
+                );
+                if !refused {
+                    assert_eq!(names[1].is_some(), moved.is_ok(), "{what}");
+                }
+                for (name, bytes) in &m.neighbours {
+                    assert_eq!(
+                        fs.stat(name).map(|i| i.size),
+                        Ok(*bytes),
+                        "{what}: {}",
+                        String::from_utf8_lossy(name)
+                    );
+                }
+            }
+            // Most reads of a move come before its first program, and the move is simply not made.
+            assert!(stopped > 0 || kind == "read", "{kind}, {layout:?}");
+        }
+    }
+}
+
+/// A move into a full directory finds no block for the split: the volume goes on with the old name, whatever
+/// is committed next.
+#[test]
+fn a_move_with_no_room_for_its_split_keeps_the_old_name() {
+    let mut state = Storage::boxed();
+    let mut fs = Fs::new(MemDevice::new(1024), &mut state).unwrap();
+    fs.format().unwrap();
+    fs.mount().unwrap();
+    fs.mkdir(b"/a").unwrap();
+    fs.mkdir(b"/b").unwrap();
+    let put = |fs: &mut Fs<'_, MemDevice>, path: &[u8], bytes: usize| {
+        let f = fs.open(path, crate::fs::Open::WRITE.with(crate::fs::Open::CREATE))?;
+        let wrote = fs.write(f, &pattern(bytes, 1)).and_then(|_| fs.sync(f));
+        let _ = fs.close(f);
+        wrote
+    };
+    put(&mut fs, b"/a/f", 100).unwrap();
+    put(&mut fs, b"/other", 100).unwrap();
+    let mut k = 0;
+    while put(&mut fs, std::format!("/fill{k}").as_bytes(), 8000).is_ok() {
+        k += 1;
+    }
+    let mut names = 0;
+    while put(
+        &mut fs,
+        std::format!("/b/{names:03}{}", "z".repeat(240)).as_bytes(),
+        0,
+    )
+    .is_ok()
+    {
+        names += 1;
+    }
+    assert!((2..500).contains(&names), "{names} names filled the pair");
+    let from = b"/a/f".to_vec();
+    let to = std::format!("/b/new{}", "y".repeat(245)).into_bytes();
+    let why = fs.rename(&from, &to).unwrap_err();
+    assert_eq!(why, Error::NoSpace);
+    assert!(!fs.commit_failed());
+    fs.setattr(b"/other", 9, b"x").unwrap();
+    assert_eq!(
+        (fs.stat(&from).is_ok(), fs.stat(&to).is_ok()),
+        (true, false)
+    );
+    fs.remove(b"/other").unwrap();
+    let mut device = fs.into_device();
+    device.power_cycle(Survive::All);
+    let mut state = Storage::boxed();
+    let mut fs = Fs::new(device, &mut state).unwrap();
+    fs.mount().unwrap();
+    assert_eq!(
+        (fs.stat(&from).is_ok(), fs.stat(&to).is_ok()),
+        (true, false)
+    );
+}
+
 /// The recovery is itself cut at each sector: a marked file whose home is free goes back, an
 /// unmarked one goes, and a second pass after the next start finishes what the first began.
 #[test]

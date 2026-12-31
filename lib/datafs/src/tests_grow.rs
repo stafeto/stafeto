@@ -298,24 +298,285 @@ fn a_stat_of_a_growing_file_answers_its_old_size_at_once() {
     assert_eq!(size(&mut rig, b"/d/f"), 3);
 }
 
-/// An unlink of the growing name and the last close of the file wait for the end of the growth.
+/// The last close of a growing file waits for the end of the growth.
 #[test]
-fn an_unlink_and_the_last_close_of_a_growing_file_wait() {
+fn the_last_close_of_a_growing_file_waits() {
     let mut rig = rig();
     let f = open(&mut rig, OWNER, b"/d/f");
     let mut q = Queue::new();
     q.add(1, OWNER, |w| p::truncate(f, MIB, w));
     assert!(q.run(&mut rig, false).answer.is_none());
-    q.add(2, OTHER, |w| p::path_call(p::Method::Unlink, b"/d/f", w));
-    q.add(3, OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    q.add(2, OWNER, |w| p::handle_call(p::Method::Close, f, w));
     let log = q.drain(&mut rig);
     let at = |id: usize| {
         log.iter()
             .position(|r| r.id == id && r.answer.is_some())
             .unwrap()
     };
-    assert!(at(1) < at(2) && at(1) < at(3), "they ran while it grew");
+    assert!(at(1) < at(2), "it ran while the file grew");
     assert!(log.iter().all(|r| !matches!(r.answer, Some(Err(_)))));
+}
+
+/// The changes of the name of a growing file, with a second file beside it: what each leaves at the
+/// names `/d/f` and `/d/n`, the size of the growing file standing for it (None: no file).
+type Change = (
+    fn(&mut Writer) -> Result<(), Status>,
+    [Option<u64>; 2],
+    [Option<u64>; 2],
+);
+
+const CHANGES: [Change; 4] = [
+    (
+        |w| p::path_call(p::Method::Unlink, b"/d/f", w),
+        [Some(3), None],
+        [None, None],
+    ),
+    (
+        |w| p::rename(b"/d/f", b"/d/n", w),
+        [Some(3), None],
+        [None, Some(3)],
+    ),
+    // Over a file, and over the growing file.
+    (
+        |w| p::rename(b"/d/f", b"/d/n", w),
+        [Some(3), Some(5)],
+        [None, Some(3)],
+    ),
+    (
+        |w| p::rename(b"/d/n", b"/d/f", w),
+        [Some(3), Some(5)],
+        [Some(5), None],
+    ),
+];
+
+/// `/d/f` of 3 bytes grows for the job 1, and `/d/n` has 5 bytes when the change needs it; every write
+/// before the growth is synced.
+fn growing_with(second: bool) -> (Rig, u32, Queue) {
+    let mut rig = rig();
+    let f = open(&mut rig, OWNER, b"/d/f");
+    rig.write(OWNER, f, b"abc").unwrap();
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    if second {
+        let n = open(&mut rig, OTHER, b"/d/n");
+        rig.write(OTHER, n, b"hello").unwrap();
+        rig.ok(OTHER, |w| p::handle_call(p::Method::Fsync, n, w));
+        rig.ok(OTHER, |w| p::handle_call(p::Method::Close, n, w));
+    }
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 4 * MIB, w));
+    for _ in 0..20 {
+        assert!(q.run(&mut rig, false).answer.is_none());
+    }
+    (rig, f, q)
+}
+
+/// An unlink or a rename of a growing file, and a rename over it, run between two steps
+/// (stafeto#1702); the growth goes on to its end on the file wherever its name is, and a later sync
+/// finds the entry.
+#[test]
+fn the_name_of_a_growing_file_changes_between_two_steps() {
+    for (n, (change, before, after)) in CHANGES.into_iter().enumerate() {
+        let (mut rig, f, mut q) = growing_with(before[1].is_some());
+        q.add(2, crate::tests_perm::ROOT, change);
+        let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();
+        let ran = log
+            .iter()
+            .find(|r| r.id == 2)
+            .and_then(|r| r.answer.clone())
+            .unwrap_or_else(|| panic!("change {n} waited for the growth"));
+        ran.unwrap();
+        let sizes = |rig: &mut Rig| {
+            [b"/d/f", b"/d/n"].map(|path| rig.stat(OWNER, path).ok().map(|s| s.size))
+        };
+        assert_eq!(sizes(&mut rig), after, "change {n}: the names");
+        for r in q.drain(&mut rig) {
+            assert!(!matches!(r.answer, Some(Err(_))), "change {n}: the growth");
+        }
+        // The descriptor sees the whole file, and what is written to it is under the new name.
+        rig.ok(OWNER, |w| p::pwrite(f, 4 * MIB, b"end", w));
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+        assert_eq!(
+            rig.call(OWNER, |w| p::pread(f, 8, 4 * MIB - 2, w)).unwrap(),
+            b"\x05\0\0\0\0\0end"
+        );
+        let grown = after.map(|s| s.map(|s| if s == 3 { 4 * MIB + 3 } else { s }));
+        assert_eq!(sizes(&mut rig), grown, "change {n}: after the growth");
+        rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+        assert_eq!(sizes(&mut rig), grown, "change {n}: after the close");
+    }
+}
+
+/// Many names beside the file, so that its entry moves to another pair with the rename and the pairs
+/// split and are written again while the handle has no entry: the growth ends in the file of the name.
+#[test]
+fn a_growing_file_keeps_its_entry_through_splits() {
+    let mut rig = rig();
+    rig.mkdir(crate::tests_perm::ROOT, b"/e", 0o777).unwrap();
+    let f = open(&mut rig, OWNER, b"/d/m");
+    let mut q = Queue::new();
+    q.add(1, OWNER, |w| p::truncate(f, 8 * MIB, w));
+    assert!(q.run(&mut rig, false).answer.is_none());
+    let mut name = b"/d/m".to_vec();
+    for round in 0..40u32 {
+        let dir = if round % 3 == 0 { "/e" } else { "/d" };
+        // Names on both sides of the file's, long enough to fill the pairs.
+        for side in ["a", "z"] {
+            let filler = std::format!("{dir}/{side}{round:03}{}", "x".repeat(180));
+            let h = rig
+                .open(OWNER, filler.as_bytes(), p::WRITE | p::CREATE, 0o644)
+                .unwrap();
+            rig.ok(OWNER, |w| p::handle_call(p::Method::Close, h, w));
+        }
+        let next = std::format!(
+            "{dir}/m{round:03}{}",
+            "y".repeat((round as usize * 37) % 200)
+        );
+        q.add(2, OWNER, |w| p::rename(&name, next.as_bytes(), w));
+        name = next.into_bytes();
+        while q.jobs.iter().any(|j| j.id == 2) {
+            let r = q.run(&mut rig, false);
+            assert!(r.id == 1 || r.answer.unwrap().is_ok(), "round {round}");
+        }
+    }
+    assert!(q.jobs.len() == 1, "the growth ended before the renames");
+    q.drain(&mut rig);
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    assert_eq!(size(&mut rig, &name), 8 * MIB);
+    let Rig { fs, .. } = rig;
+    let mut fs = again(fs.into_device(), Survive::All);
+    let file = fs.open(&name, crate::fs::Open::READ).unwrap();
+    assert_eq!(fs.size(file).unwrap(), 8 * MIB);
+}
+
+/// The volume after a loss of the power.
+fn again(mut device: MemDevice, survive: Survive) -> Fs<'static, MemDevice> {
+    device.power_cycle(survive);
+    let state: &'static mut Storage = Box::leak(Storage::boxed());
+    let mut fs = Fs::new(device, state).unwrap();
+    fs.mount().expect("the volume mounts after the cut");
+    crate::server::recover_orphans(&mut fs).expect("the recovery runs");
+    fs
+}
+
+/// The power goes at each sector of such a change and of the steps after it: the names are those before
+/// it or those after it, and the growing file has its old size under the one it has.
+#[test]
+fn a_cut_in_the_change_of_a_growing_name_leaves_one_name_and_the_old_size() {
+    let run = |change: &Change, cut: Option<u64>, survive: Survive| {
+        let (mut rig, _, mut q) = growing_with(change.1[1].is_some());
+        let before = rig.fs.device().written;
+        rig.fs.device().cut_after(cut);
+        q.add(2, crate::tests_perm::ROOT, change.0);
+        for _ in 0..4 {
+            if !q.jobs.is_empty() {
+                q.run(&mut rig, false);
+            }
+        }
+        let written = rig.fs.device().written - before;
+        let mut fs = again(rig.fs.into_device(), survive);
+        let sizes = [b"/d/f", b"/d/n"].map(|path| fs.stat(path).ok().map(|i| u64::from(i.size)));
+        (sizes, written)
+    };
+    for (n, change) in CHANGES.iter().enumerate() {
+        let (whole, total) = run(change, None, Survive::All);
+        assert_eq!(whole, change.2, "change {n} without a cut");
+        for cut in 0..total {
+            for survive in [
+                Survive::None,
+                Survive::All,
+                Survive::Random(cut * 2 + 1),
+                Survive::Prefix(cut as usize % 5),
+            ] {
+                let (sizes, _) = run(change, Some(cut), survive);
+                assert!(
+                    sizes == change.1 || sizes == change.2,
+                    "change {n}: cut {cut} {survive:?}: {sizes:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The rename over a growing file fails after the file went under the orphans: it comes back to its name,
+/// and the growth ends there.
+#[test]
+fn a_growing_file_comes_back_when_the_rename_over_it_fails() {
+    let (mut rig, f, mut q) = growing_with(true);
+    rig.server.fail_second = true;
+    q.add(2, crate::tests_perm::ROOT, |w| {
+        p::rename(b"/d/n", b"/d/f", w)
+    });
+    let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();
+    assert!(
+        log.iter()
+            .any(|r| r.id == 2 && matches!(r.answer, Some(Err(_))))
+    );
+    rig.server.fail_second = false;
+    assert_eq!((size(&mut rig, b"/d/f"), size(&mut rig, b"/d/n")), (3, 5));
+    for r in q.drain(&mut rig) {
+        assert!(!matches!(r.answer, Some(Err(_))), "the growth");
+    }
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Fsync, f, w));
+    rig.ok(OWNER, |w| p::handle_call(p::Method::Close, f, w));
+    let Rig { fs, .. } = rig;
+    let mut fs = again(fs.into_device(), Survive::All);
+    assert_eq!(u64::from(fs.stat(b"/d/f").unwrap().size), 4 * MIB);
+}
+
+/// The entry of the moved file is not found again: the rename holds, the file is given up, and its
+/// descriptions answer IO. Another file opened meanwhile is not reached through them.
+#[test]
+fn a_growing_file_that_loses_its_entry_answers_io() {
+    let (mut rig, f, mut q) = growing_with(false);
+    rig.server.fail_reopen = true;
+    q.add(2, OWNER, |w| p::rename(b"/d/f", b"/d/n", w));
+    let mut answers = Vec::new();
+    for r in q.drain(&mut rig) {
+        answers.extend(r.answer.map(|a| (r.id, a.map(drop))));
+    }
+    rig.server.fail_reopen = false;
+    answers.sort_by_key(|a| a.0);
+    assert_eq!(
+        answers,
+        [(1, Err(p::code(p::IO))), (2, Ok(()))],
+        "the growth and the rename"
+    );
+    let g = open(&mut rig, OTHER, b"/d/g");
+    rig.write(OTHER, g, b"whole").unwrap();
+    assert_eq!(
+        rig.call(OWNER, |w| p::pwrite(f, 0, b"x", w)).unwrap_err(),
+        p::code(p::IO)
+    );
+    assert_eq!(size(&mut rig, b"/d/n"), 3);
+    assert_eq!(
+        rig.call(OTHER, |w| p::pread(g, 8, 0, w)).unwrap(),
+        b"\x05\0\0\0whole"
+    );
+}
+
+/// The layer service opens a growing file with truncation for a program, on the one thread that asks for
+/// every program: the answer comes at once and says to ask again, and no walk is owed for it.
+#[test]
+fn an_open_with_truncation_for_a_program_is_told_to_come_again() {
+    let (mut rig, _, mut q) = growing_with(false);
+    let flags = p::WRITE | p::TRUNCATE | p::FOR_PROGRAM;
+    q.add(2, crate::tests_perm::ROOT, |w| {
+        p::open(b"/d/f", flags, 0, w)
+    });
+    let log: Vec<Ran> = (0..3).map(|_| q.run(&mut rig, false)).collect();
+    let answer = log
+        .iter()
+        .find(|r| r.id == 2)
+        .and_then(|r| r.answer.clone());
+    assert_eq!(answer, Some(Err(p::code(p::WALKING))));
+    assert!(!rig.server.walk_pending(&rig.fs), "a walk is owed");
+    q.drain(&mut rig);
+    q.add(3, crate::tests_perm::ROOT, |w| {
+        p::open(b"/d/f", flags, 0, w)
+    });
+    assert!(q.run(&mut rig, false).answer.unwrap().is_ok());
+    assert_eq!(size(&mut rig, b"/d/f"), 0);
 }
 
 /// Walks beside the changes in the middle of a growth, one of them after a change of the mode: the

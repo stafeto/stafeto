@@ -706,3 +706,228 @@ fn an_unlink_and_a_rename_of_an_open_file_wait_for_the_stepped_copy() {
         assert!(log[at].reads < 80, "{name}: {} reads", log[at].reads);
     }
 }
+
+/// At the stop of the system a file of 1 MiB rewritten at its start and a small file are not synced yet. The small
+/// one is whole on the medium before the copy of the large one begins, whether a queued job closes them or the
+/// stop does (stafeto#1685).
+#[test]
+fn at_the_stop_a_small_file_is_safe_before_the_tail_of_a_large_one_is_copied() {
+    for queued in [true, false] {
+        let mut rig = big();
+        let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+        let hg = make(&mut rig, OWNER, b"/d/g", b"old");
+        rig.ok(OWNER, |w| p::pwrite(hf, 0, b"Q", w));
+        rig.ok(OWNER, |w| p::pwrite(hg, 0, b"new", w));
+        let reads = rig.fs.device().reads;
+        if queued {
+            let requests = [
+                req(|w| p::handle_call(p::Method::Fsync, hf, w)),
+                req(|w| p::handle_call(p::Method::Fsync, hg, w)),
+            ];
+            let jobs: Vec<Candidate<'_>> = requests
+                .iter()
+                .enumerate()
+                .map(|(id, request)| Candidate {
+                    id,
+                    ticket: id as u64 + 1,
+                    owner: OWNER,
+                    queued_at: 0,
+                    request,
+                })
+                .collect();
+            let first = rig.server.stop_pick(&mut rig.fs, &jobs, || true).run;
+            let cost = rig.fs.device().reads - reads;
+            assert!(
+                first == Some(1) && cost < 40,
+                "the small file after the large one: {first:?}, {cost} reads"
+            );
+            // With no time left the copy does not go on, and with time it ends and frees its job.
+            let left = &jobs[..1];
+            assert_eq!(rig.server.stop_pick(&mut rig.fs, left, || false).run, None);
+            assert_eq!(
+                rig.server.stop_pick(&mut rig.fs, left, || true).run,
+                Some(0)
+            );
+            assert!(!rig.server.tail_running());
+        } else {
+            // The power goes 200 sectors into the stop: the copy of the large file takes 2,048.
+            rig.fs.device().cut_after(Some(200));
+            rig.server.close_all(&mut rig.fs, || true);
+            let mut device = rig.fs.into_device();
+            assert!(device.is_dead(), "the stop wrote less than 200 sectors");
+            device.power_cycle(Survive::All);
+            let mut state = Storage::boxed();
+            let mut fs = Fs::new(device, &mut state).unwrap();
+            fs.mount().unwrap();
+            let mut read = |path: &[u8]| {
+                let f = fs.open(path, crate::fs::Open::READ).unwrap();
+                let mut out = [0u8; 3];
+                fs.read(f, &mut out).unwrap();
+                fs.close(f).unwrap();
+                out
+            };
+            let (small, large) = (read(b"/d/g"), read(b"/d/f"));
+            assert!(
+                small == *b"new" && large[0] != b'Q',
+                "the small file after the large one: {small:?}"
+            );
+        }
+    }
+}
+
+/// A program ends with a file of 1 MiB rewritten and not synced. The write of another program runs between the
+/// steps of the copy, the end of the session waits for the last of them, and the rewrite is kept.
+#[test]
+fn the_end_of_a_session_waits_for_the_stepped_copy_and_holds_nobody_back() {
+    let mut rig = big();
+    let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+    let hg = make(&mut rig, OTHER, b"/d/g", b"old");
+    rig.ok(OWNER, |w| p::pwrite(hf, 0, b"Q", w));
+    let write = req(|w| p::pwrite(hg, 0, b"new", w));
+    let gone = Candidate {
+        id: 0,
+        ticket: 1,
+        owner: OWNER,
+        queued_at: 0,
+        request: crate::server::GONE_REQUEST,
+    };
+    let other = Candidate {
+        id: 1,
+        ticket: 2,
+        owner: OTHER,
+        queued_at: 0,
+        request: &write,
+    };
+    rig.server.tails_start(&mut rig.fs, &[gone, other]);
+    let first = rig.server.pick(&[gone, other]).run;
+    assert_eq!(first, Some(1), "the end of the session goes first");
+    let mut steps = 0;
+    while rig.server.pick(&[gone]).run.is_none() {
+        assert!(rig.server.tail_step(&mut rig.fs));
+        steps += 1;
+    }
+    assert!(steps > 5, "{steps} steps");
+    let reads = rig.fs.device().reads;
+    rig.server.gone(&mut rig.fs, OWNER);
+    let cost = rig.fs.device().reads - reads;
+    assert!(cost < 80, "the end of the session read {cost} blocks");
+    let h = rig.open(OTHER, b"/d/f", p::READ, 0).unwrap();
+    assert_eq!(
+        rig.call(OTHER, |w| p::pread(h, 1, 0, w)).unwrap()[4..],
+        *b"Q"
+    );
+}
+
+/// The same for a program that opened the file twice: both descriptions end with it, so the copy is made in steps.
+/// While another program holds the file open as well, the end of the session closes nothing and waits for nothing.
+#[test]
+fn the_end_of_a_session_waits_for_the_copy_of_a_file_it_opened_twice() {
+    let mut rig = big();
+    let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+    rig.open(OWNER, b"/d/f", p::READ | p::WRITE, 0).unwrap();
+    rig.ok(OWNER, |w| p::pwrite(hf, 0, b"Q", w));
+    let gone = Candidate {
+        id: 0,
+        ticket: 1,
+        owner: OWNER,
+        queued_at: 0,
+        request: crate::server::GONE_REQUEST,
+    };
+    let shared = rig.open(OTHER, b"/d/f", p::READ, 0).unwrap();
+    rig.server.tails_start(&mut rig.fs, &[gone]);
+    assert_eq!(
+        rig.server.pick(&[gone]).run,
+        Some(0),
+        "another program holds it"
+    );
+    rig.ok(OTHER, |w| p::handle_call(p::Method::Close, shared, w));
+    rig.server.tails_start(&mut rig.fs, &[gone]);
+    assert!(
+        rig.server.pick(&[gone]).run.is_none(),
+        "the end of the session does not wait"
+    );
+    while rig.server.pick(&[gone]).run.is_none() {
+        assert!(rig.server.tail_step(&mut rig.fs));
+    }
+    let reads = rig.fs.device().reads;
+    rig.server.gone(&mut rig.fs, OWNER);
+    let cost = rig.fs.device().reads - reads;
+    assert!(cost < 80, "the end of the session read {cost} blocks");
+}
+
+/// When the time of the stop is out the large file keeps what was synced, the small one is new, and the volume is
+/// unmounted. A file with no name left is not copied.
+#[test]
+fn a_stop_that_runs_out_of_time_keeps_the_synced_file_and_unmounts() {
+    let mut rig = big();
+    let hf = make(&mut rig, OWNER, b"/d/f", &pattern(0, MIB));
+    let hg = make(&mut rig, OWNER, b"/d/g", b"old");
+    let ho = make(&mut rig, OWNER, b"/d/o", &pattern(1, MIB));
+    for h in [hf, hg, ho] {
+        rig.ok(OWNER, |w| p::pwrite(h, 0, b"new", w));
+    }
+    rig.ok(OWNER, |w| p::path_call(p::Method::Unlink, b"/d/o", w));
+    rig.ok(OWNER, |w| p::pwrite(ho, 0, b"NEW", w));
+    let asked = core::cell::Cell::new(0);
+    let written = rig.fs.device().written;
+    let failed = rig.server.close_all(&mut rig.fs, || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 3
+    });
+    let written = rig.fs.device().written - written;
+    assert_eq!(failed, 1, "the large file is told of");
+    assert!(
+        written < 1_000,
+        "{written} sectors: a file with no name was copied"
+    );
+    rig.fs.unmount().unwrap();
+    rig.fs.mount().unwrap();
+    let mut read = |path: &[u8]| {
+        let f = rig.fs.open(path, crate::fs::Open::READ).unwrap();
+        let mut out = [0u8; 3];
+        rig.fs.read(f, &mut out).unwrap();
+        rig.fs.close(f).unwrap();
+        out
+    };
+    assert_eq!(read(b"/d/g"), *b"new");
+    assert_eq!(read(b"/d/f")[..], pattern(0, MIB)[..3]);
+}
+
+/// Two large files wait at the stop, and the time is enough for one: that one is whole. The jobs of ended programs
+/// and the files the stop closes keep the same rule.
+#[test]
+fn at_the_stop_one_large_file_is_finished_before_the_next_begins() {
+    let mut rig = big();
+    let ha = make(&mut rig, OWNER, b"/d/a", &pattern(0, MIB));
+    let hb = make(&mut rig, OTHER, b"/d/b", &pattern(0, MIB));
+    rig.ok(OWNER, |w| p::pwrite(ha, 0, b"Q", w));
+    rig.ok(OTHER, |w| p::pwrite(hb, 0, b"Q", w));
+    let gone = |id: usize, owner: u64| Candidate {
+        id,
+        ticket: id as u64 + 1,
+        owner,
+        queued_at: 0,
+        request: crate::server::GONE_REQUEST,
+    };
+    let jobs = [gone(0, OWNER), gone(1, OTHER)];
+    let asked = core::cell::Cell::new(0);
+    let more = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 24
+    };
+    // 1 MiB is 16 steps: 24 are enough for one file.
+    let run = rig.server.stop_pick(&mut rig.fs, &jobs, more).run;
+    assert!(run.is_some(), "no copy ended: {} steps", asked.get());
+    let owner = jobs[run.unwrap()].owner;
+    rig.server.gone(&mut rig.fs, owner);
+    assert_eq!(rig.server.close_all(&mut rig.fs, more), 1);
+    let mut whole = 0;
+    for path in [&b"/d/a"[..], b"/d/b"] {
+        let f = rig.fs.open(path, crate::fs::Open::READ).unwrap();
+        let mut out = [0u8; 1];
+        rig.fs.read(f, &mut out).unwrap();
+        rig.fs.close(f).unwrap();
+        whole += usize::from(out == *b"Q");
+    }
+    assert_eq!(whole, 1);
+}
