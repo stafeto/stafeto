@@ -353,10 +353,11 @@ const PAIR_VECTOR: u16 = 1;
 /// The mode (`CQ_CAPS_1`) and the vector a queue of completions is asked for with. The receiving
 /// queue interrupts on the pair's vector. The completions of sending are taken in the switch's
 /// own step, so their queue polls, unless the device refused it so (`again`). `msi`: the owner
-/// has a message for the pair's vector.
+/// has a message for the pair's vector. With `again` and no message both queues are asked for
+/// with interrupts all the same: MSI-X stays off and the owner polls them.
 fn cq_mode(rx: bool, again: bool, msi: bool) -> (u8, u32) {
     // `break-cq-interrupt-first`: interrupts for the queue of sending at once.
-    if msi && (rx || again || cfg!(feature = "break-cq-interrupt-first")) {
+    if again || msi && (rx || cfg!(feature = "break-cq-interrupt-first")) {
         (adm::CQ_INTERRUPT_MODE, u32::from(PAIR_VECTOR))
     } else {
         (0, 0)
@@ -1624,16 +1625,24 @@ impl<P: Platform> Ena<P> {
         };
         // A c6gn refuses the queue of completions of sending in polling mode (status 6) and
         // takes it with interrupts on the pair's vector. A refused command makes nothing, so
-        // the same queue with the same memory is asked for once more.
+        // the same queue with the same memory is asked for once more. An owner with no message
+        // for the vector asks in the same way and polls.
+        let msi = self.p.msi(PAIR_VECTOR).is_some();
         if at == 0
             && matches!(status, adm::UNKNOWN_ERROR | adm::ILLEGAL_PARAMETER)
             && !self.tx_cq_again
-            && self.p.msi(PAIR_VECTOR).is_some()
+            && (msi || !cfg!(feature = "break-cq-fallback-needs-vector"))
             && !cfg!(feature = "break-cq-no-fallback")
         {
-            self.p.log(format_args!(
-                "ena: the tx completion queue was refused in polling mode (status {status}): asking for it with interrupts on vector {PAIR_VECTOR}"
-            ));
+            if msi {
+                self.p.log(format_args!(
+                    "ena: the tx completion queue was refused in polling mode (status {status}): asking for it with interrupts on vector {PAIR_VECTOR}"
+                ));
+            } else {
+                self.p.log(format_args!(
+                    "ena: the tx completion queue was refused in polling mode (status {status}): asking for it with interrupts, MSI-X off, the queues are polled"
+                ));
+            }
             self.tx_cq_again = true;
             return Event::Progress;
         }
@@ -1649,8 +1658,15 @@ impl<P: Platform> Ena<P> {
                 "tx submission",
                 "rx submission",
             ][at];
-            self.p
-                .log(format_args!("ena: the {queue} queue was refused"));
+            // A completion queue asked for with interrupts by an owner with no vector.
+            if at < 2 && self.tx_cq_again && !msi && !cfg!(feature = "break-cq-refusal-unsaid") {
+                self.p.log(format_args!(
+                    "ena: the {queue} queue was refused with interrupts too (status {status}) and there is no MSI-X vector: no network"
+                ));
+            } else {
+                self.p
+                    .log(format_args!("ena: the {queue} queue was refused"));
+            }
             return self.recover(Failure::Admin { opcode, status }, now);
         }
         match command.pending {

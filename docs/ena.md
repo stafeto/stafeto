@@ -203,6 +203,8 @@ The size of BAR 0 depends on the instance type. init gives the network service a
 
 A c6gn.xlarge refuses the send completion queue in polling mode (status 6), and after such a refusal the driver asks for that queue with interrupts on vector 1, the vector of the receive queue, and says so in one line.
 
+With no vector for the pair (below) the driver asks the same way after such a refusal: both completion queues with the interrupt mode and vector 1, MSI-X left off, and the pair runs on polling, every 500 us. A device that refuses that too is named in one line (`... refused with interrupts too (status N) and there is no MSI-X vector: no network`). This path of a c6gn without vectors has been tested on the host model only: whether the device takes such a queue with MSI-X off is unknown.
+
 The MSI-X capability of the function names the BAR and the offset of the table and of the pending bit array. Where BAR 0, mapped whole, holds them, the service uses that window. Elsewhere init reads the capability and gives a device window over the whole pages of the table (`msix`) and, when they are other pages, of the array (`msixpba`), both in the start data. init gives no window where the BIR names no memory BAR of a page or more, where a range ends past its BAR, or where the BAR is the one of the write-combined window. When the table is out of reach, or a vector has no binding, the service says so in one line at its start (`... polling`) and runs the pair on polling, every 500 us. Other instance types are untested.
 
 ## The syntax of /etc/netd.conf

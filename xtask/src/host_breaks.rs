@@ -68,7 +68,7 @@ pub(crate) const INPUT_FOCUS_BREAKS: [(&str, &str, &str, &str); 8] = [
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 73] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 75] = [
     (
         "pci",
         "break-measure-console",
@@ -122,6 +122,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 73] = [
         "break-cq-interrupt-first",
         "tests::data::a_device_that_takes_the_polling_queue_is_asked_once_for_each",
         "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-cq-fallback-needs-vector",
+        "tests::data::a_device_without_vectors_is_asked_for_interrupts_and_polls",
+        "the pair did not come up",
+    ),
+    (
+        "ena",
+        "break-cq-refusal-unsaid",
+        "tests::data::a_device_without_vectors_that_refuses_both_modes_says_why",
+        "no line with the reason",
     ),
     (
         "init",
