@@ -13,13 +13,22 @@ files (the disks of EC2) down to their members, and searches the bytes for:
   with its links resolved, all read at run time;
 - the shapes of such paths on a build machine of another person: a home under
   /Users or /home (the homes of stafeto's own users are /home/root and
-  /home/user), the temporary folders of macOS, and the cargo registry.
+  /home/user), the cargo and rustup folders of /root, the temporary folders of
+  macOS, and the cargo registry.
+
+Each is searched in the bytes as ASCII and as UTF-16 (the strings of the EFI
+loader). A path of this machine ends at `/` or at a byte no path holds; one of
+a single part, such as /root, begins after such a byte too, so that
+`lib/rootfs.rs` passes.
 
 The source archives (`*-gpl-sources.tar.xz`, `*-src.tar.xz`) hold what others
 wrote: their files are searched for the paths of this machine alone, and the
 archives inside them (the sources as their authors released them, our tree and
 relibc at their commits) by the names of their members alone. The owner and
 group of every member of an archive may not be the user of this machine.
+
+A plain `/home/<name>/` of another person passes: the examples and tests that
+upstream programs ship hold such paths.
 
 It reads the bytes as they are: a path inside a compressed section of a file of
 another format is not found."""
@@ -42,6 +51,7 @@ SHAPES = (
     rb"/Users/[A-Za-z0-9._-]+/",
     rb"/home/(?!root/|user/)[A-Za-z0-9._-]+/(?:\.cargo|\.rustup|work|actions-runner)/",
     rb"/home/runner/",
+    rb"/root/\.(?:cargo|rustup)/",
     rb"/(?:private/)?var/folders/[A-Za-z0-9._+-]+/",
     rb"/private/tmp/",
     rb"/\.cargo/registry/src/",
@@ -66,13 +76,40 @@ def needles() -> list[bytes]:
     return sorted(out)
 
 
+# A byte of a name in a path, and printable UTF-16 text from a `/` on.
+NAME = re.compile(rb"[A-Za-z0-9._-]")
+WIDE = re.compile(rb"/\x00(?:[\x20-\x7e]\x00){3,}")
+
+
+def whole(data: bytes, at: int, needle: bytes) -> bool:
+    """Whether `needle` at `at` is a path of its own or the start of a longer one."""
+    end = at + len(needle)
+    if NAME.match(data, end):
+        return False
+    return needle.count(b"/") > 1 or at == 0 or not NAME.match(data, at - 1)
+
+
 def scan(data: bytes, known: list[bytes], shapes: tuple = SHAPES) -> list[bytes]:
-    """The paths of a build machine in `data`, one for each place."""
+    """The paths of a build machine in `data`, in ASCII and in UTF-16."""
+    runs = []
+    for match in WIDE.finditer(data):
+        start = match.start()
+        # The character before, for the edge of a name.
+        if start >= 2 and data[start - 1] == 0 and 0x20 <= data[start - 2] <= 0x7e:
+            start -= 2
+        runs.append(data[start:match.end()][::2])
+    wide = b"\0".join(runs)
+    return places_in(data, known, shapes) + places_in(wide, known, shapes)
+
+
+def places_in(data: bytes, known: list[bytes], shapes: tuple) -> list[bytes]:
+    """The paths of a build machine in the bytes `data`, one for each place."""
     places: dict[int, int] = {}
     for needle in known:
         at = data.find(needle)
         while at >= 0:
-            places[at] = max(places.get(at, 0), at + len(needle))
+            if whole(data, at, needle):
+                places[at] = max(places.get(at, 0), at + len(needle))
             at = data.find(needle, at + 1)
     for shape in shapes:
         for match in re.finditer(shape, data):
