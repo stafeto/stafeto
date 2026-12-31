@@ -15349,9 +15349,11 @@ fn window_and_top(run: &mut qemu::Run) -> Result<(), String> {
     // state comes from the main thread (process service, ThreadState). A
     // loop of awk that runs all the time is R, a sleeping `sleep` is S, each
     // read from the status of the process while it lives.
+    // awk may read before the shell blocks in its wait for it (R on a busy host), so it reads
+    // again for up to 5 s until the state is S.
     dialog_command(
         run,
-        "awk '$1==\"State:\" {print $2, $3}' /proc/$$/status",
+        "awk -v f=/proc/$$/status 'BEGIN { for (i = 0; i < 50; i++) { while ((getline line < f) > 0) { split(line, w); if (w[1] == \"State:\") state = w[2] \" \" w[3] } close(f); if (state == \"S (sleeping)\") break; system(\"sleep 0.1\") } print state }'",
         &["S (sleeping)"],
     )?;
     dialog_command(
