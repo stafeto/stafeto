@@ -1332,6 +1332,38 @@ pub const SERVICE_BUDGET_TABLE: &[Record] = &[
     },
 ];
 
+/// The probe of the time budgets of the process, clock and entropy services (tests/service-budget,
+/// xtask service-budget, under -icount on one CPU): the services as the shell image has them,
+/// with their budgets, what they need to start, and the probe, whose clients stand at 20.
+pub const SERVICE_BUDGET_CORE_TABLE: &[Record] = &[
+    RAM_FIFO_CLOCKED,
+    POSIX_ABI_TABLE[1],
+    POSIX_ABI_TABLE[2],
+    PIPE,
+    super::entropy::RNG,
+    super::entropy::ENTROPY,
+    Record {
+        // The name of the probe of the other image: init gives it the copies of the budgets.
+        name: "ramfs-probe",
+        program: "service-budget",
+        priority: 40,
+        ceiling: 40,
+        quota: 256 * PAGE,
+        handle_limit: 128,
+        connects: &["posix", "clock", "entropy"],
+        // A record with budgets gets its budget data from init, the copies of the services'
+        // budgets among them; the probe binds none.
+        budgets: &[Budget {
+            name: "idle",
+            cpu: 0,
+            c_ns: 50_000,
+            t_ns: SERVICE_PERIOD_NS,
+            low: 1,
+        }],
+        ..TABLE[1]
+    },
+];
+
 /// The probe of getentropy and getrandom (tests/posix-random, step 5e'):
 /// the RAM files, the process and clock services, the pipe service, the
 /// entropy device's driver and the entropy service; the probe starts its

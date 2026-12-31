@@ -409,6 +409,35 @@ const fn service_budget_unbound(at: usize) -> [ImageProgram; 6] {
     };
     programs
 }
+/// The probe of the budgets of the process, clock and entropy services (service_budget.rs).
+const SERVICE_BUDGET_CORE_PROGRAMS: [ImageProgram; 8] = [
+    (
+        "init",
+        "init",
+        INIT_STACK_SIZE,
+        &["table-service-budget-core"],
+    ),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+    ("service-budget", "service-budget", SVC_STACK_SIZE, &[]),
+];
+/// The same with all three binding no budget (`service-budget breaks`).
+const SERVICE_BUDGET_CORE_UNBOUND: [ImageProgram; 8] = {
+    let mut programs = SERVICE_BUDGET_CORE_PROGRAMS;
+    programs[2].3 = &["break-budget-unbound"];
+    programs[3].3 = &["break-budget-unbound"];
+    programs[6].3 = &["break-budget-unbound"];
+    programs
+};
 const SERVICE_BUDGET_RAMFS_UNBOUND: [ImageProgram; 6] = service_budget_unbound(1);
 /// The image with init's replies to HEARTBEATs slowed (`service-budget breaks`).
 const SERVICE_BUDGET_BEAT_SPIN: [ImageProgram; 6] = {

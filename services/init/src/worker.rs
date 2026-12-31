@@ -1485,7 +1485,10 @@ fn budgets(
                 budget
             }
         };
-        #[cfg(feature = "table-service-budget")]
+        #[cfg(any(
+            feature = "table-service-budget",
+            feature = "table-service-budget-core"
+        ))]
         observed::keep(record.name, index, &budget);
         // The checks of the table keep the names apart from the others of the
         // start data, and START_DATA_MAX keeps all of them within the giver's.
@@ -1494,7 +1497,10 @@ fn budgets(
             .give(b.name, budget.erase())
             .map_err(|_| Error::InvalidArgs)?;
     }
-    #[cfg(feature = "table-service-budget")]
+    #[cfg(any(
+        feature = "table-service-budget",
+        feature = "table-service-budget-core"
+    ))]
     observed::give(record.name, giver);
     Ok(())
 }
@@ -1514,16 +1520,26 @@ pub fn posix_budgets(
 /// reads the ticks each service's `serve` budget has charged (`BudgetInfo::ran`), so init gives
 /// it a copy of each, with no right but TRANSFER (enough for `object_info`), under the names
 /// `ran-ramfs`, `ran-pipe` and `ran-tty`, and the same for the counting budget of the console
-/// driver's stub, `ran-uart`. It gets init's own process as well, with TRANSFER alone, under the
+/// driver's stub, `ran-uart`. The image of the process, clock and entropy services
+/// (`table-service-budget-core`) gives `ran-posix`, `ran-clock` and `ran-entropy`. It gets init's own process as well, with TRANSFER alone, under the
 /// name `ran-init`: the probe reads the time init's threads ran (PROCESS_TIME, which needs no
 /// right). The services start before the probe, in the order of the table.
-#[cfg(feature = "table-service-budget")]
+#[cfg(any(
+    feature = "table-service-budget",
+    feature = "table-service-budget-core"
+))]
 mod observed {
     use super::{AtomicU64, Budget, Giver, Handle, OWN, Ordering, Process, Rights, sys, view};
 
-    const SERVICES: [&str; 4] = ["ramfs", "pipe", "tty", "uart"];
-    const NAMES: [&str; 4] = ["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"];
+    #[cfg(feature = "table-service-budget")]
+    const SERVICES: &[&str] = &["ramfs", "pipe", "tty", "uart"];
+    #[cfg(feature = "table-service-budget")]
+    const NAMES: &[&str] = &["ran-ramfs", "ran-pipe", "ran-tty", "ran-uart"];
     const PROBE: &str = "ramfs-probe";
+    #[cfg(feature = "table-service-budget-core")]
+    const SERVICES: &[&str] = &["posix", "clock", "entropy"];
+    #[cfg(feature = "table-service-budget-core")]
+    const NAMES: &[&str] = &["ran-posix", "ran-clock", "ran-entropy"];
     static KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
     /// Keeps a copy of the first budget of the service `record`, as the instance gets it.

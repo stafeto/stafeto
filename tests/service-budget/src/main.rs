@@ -151,6 +151,9 @@ fn ask(which: u64, session: &Handle<Channel>, depth: usize) -> bool {
             }
             result.is_ok()
         }
+        4 => sys::send(session, &proto_process::Method::Query.header().bytes()).is_ok(),
+        5 => sys::send(session, &proto_clock::Method::Get.header().bytes()).is_ok(),
+        6 => sys::send(session, &proto_entropy::Method::FillCancel.header().bytes()).is_ok(),
         1 => sys::send(session, &Header::new(0x7ff0, proto_pipe::VERSION).bytes()).is_ok(),
         2 => sys::send(session, &Header::new(0x7ff0, proto_tty::VERSION).bytes()).is_ok(),
         _ => sys::send(session, b"ask").is_ok(),
@@ -652,6 +655,76 @@ fn phase(
     }
 }
 
+/// The services of the image of the budgets of the process, clock and entropy services
+/// (init's `table-service-budget-core`), with the row of `lib/levels` of each.
+const CORE: [(&str, levels::Row); 3] = [
+    ("posix", levels::POSIX),
+    ("clock", levels::CLOCK),
+    ("entropy", levels::ENTROPY),
+];
+/// The clients that ask one of these services without a pause.
+const CORE_CLIENTS: usize = 8;
+
+/// The phase of the service `at` of CORE: the clients at 20 on the service's CPU ask it for
+/// PHASE_MS with a request it answers or refuses at once, and the line gives the time its
+/// `serve` budget charged over the phase beside `ceil(P / T) * C` and one overrun, with a floor
+/// of one C.
+fn core_phase(
+    process: &Handle<Process>,
+    parent: &Handle<Channel>,
+    at: usize,
+    posix: &Option<Handle<Channel>>,
+    budget: &Option<Handle<rt::handle::Budget>>,
+    wait: &Handle<Channel>,
+    timer: &Handle<Timer>,
+) {
+    let (name, row) = CORE[at];
+    let (c_us, t_us) = (row.budget().c_ns / 1000, row.budget().t_ns / 1000);
+    // The probe is a POSIX record, so its session with the process service is in its start data
+    // and its clients share it; the others connect.
+    let connected: [Option<Handle<Channel>>; CORE_CLIENTS] = core::array::from_fn(|_| match name {
+        "posix" => None,
+        _ => rt::service::connect(parent, name).ok(),
+    });
+    let sessions: [Option<u64>; CORE_CLIENTS] = core::array::from_fn(|i| match name {
+        "posix" => posix.as_ref().map(|s| s.raw().0),
+        _ => connected[i].as_ref().map(|s| s.raw().0),
+    });
+    if sessions.iter().any(Option::is_none) {
+        println!("svcbudget2 {name} FAILED no session");
+        return;
+    }
+    WHICH.store(4 + at as u64, Relaxed);
+    for (slot, session) in GREEDY_SESSIONS.iter().zip(&sessions) {
+        slot.store(session.unwrap_or(0), Relaxed);
+    }
+    reset();
+    VICTIM_DONE.store(true, Relaxed);
+    CLIENTS.store(CORE_CLIENTS, Relaxed);
+    let clients = spawn_greedies(process, 0);
+    let Some(ran_before) = ran_of(budget) else {
+        println!("svcbudget2 {name} FAILED no ran-{name}");
+        return;
+    };
+    let began = time::now();
+    start_all(&clients);
+    sleep_until(wait, timer, now_ns() + PHASE_MS * MS);
+    STOP.store(true, Relaxed);
+    wait_ended(wait, timer, CORE_CLIENTS as u64);
+    let (Some(ran_after), ended) = (ran_of(budget), time::now()) else {
+        println!("svcbudget2 {name} FAILED no ran-{name}");
+        return;
+    };
+    let phase_us = time::ticks_to_ns(ended - began) / 1000;
+    println!(
+        "svcbudget2 {name} ran_us={} ran_bound_us={} ran_floor_us={c_us} phase_us={phase_us} requests={} failed={}",
+        time::ticks_to_ns(ran_after.saturating_sub(ran_before)) / 1000,
+        phase_us.div_ceil(t_us) * c_us + OVERRUN_US,
+        GREEDY_N.load(Relaxed),
+        GREEDY_FAILED.load(Relaxed),
+    );
+}
+
 fn main(_: u64) -> u64 {
     let Ok(start) = rt::startup() else {
         return 1;
@@ -663,6 +736,26 @@ fn main(_: u64) -> u64 {
     println!("svcbudget START hz={}", time::frequency());
     let ping_wait = sys::channel_create_wait(40).expect("channel");
     let ping_timer = sys::timer_create(&ping_wait, 40).expect("timer");
+    let core =
+        ["ran-posix", "ran-clock", "ran-entropy"].map(|name| rt::budget::take(&mut start, name));
+    if core.iter().any(Option::is_some) {
+        // The services work unbudgeted until they bind the budget of their loop.
+        sleep_until(&ping_wait, &ping_timer, now_ns() + 300 * MS);
+        let posix = start.take::<Channel>("posix").ok();
+        for (at, budget) in core.iter().enumerate() {
+            core_phase(
+                &start.process,
+                &start.parent,
+                at,
+                &posix,
+                budget,
+                &ping_wait,
+                &ping_timer,
+            );
+        }
+        println!("svcbudget DONE");
+        return 0;
+    }
     // The services register before they finish their start (the tables of the RAM service, the
     // process service they wait for), and work unbudgeted until they bind the budget of their
     // loop: a request answered is a service in its loop, under its budget. The probe waits for
