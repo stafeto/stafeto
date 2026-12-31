@@ -462,6 +462,12 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
 }
 
 /// The gate: every step of the service of every kind is at most 0.9 B judged, and none over B.
+///
+/// The step of the queued order (kind 65) starts one order at the most. The run measures it with a
+/// FREEZE at the head of the queue (8,823 ticks on 31 December 2026). A start of a ROLLBACK or a
+/// REMOVE that succeeds was measured in the direct request kinds only, where REMOVE, the dearest,
+/// stood about 1,900 ticks above FREEZE (#857), so kind 65 is expected near 11,000 ticks at the
+/// most for them.
 pub fn gate(lines: &[String]) -> Result<Vec<(usize, u64, u64)>, String> {
     let rows = crate::step_line::longest(lines, STEP_TAG);
     if rows.is_empty() {

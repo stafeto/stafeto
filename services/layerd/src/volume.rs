@@ -205,8 +205,8 @@ pub fn raw_entry(batch: &[u8], at: usize) -> Option<(u64, u32, &[u8], usize)> {
 }
 
 /// What the lower set says of a name: the kind of `NodeInfo` (1 directory, 2 file, 5 symbolic
-/// link, others for the rest), the mode, the owner, the number and the times (nanoseconds, in the
-/// words of `proto_data::TimeSpec`, which a copy gives its copy).
+/// link, others for the rest), the mode, the owner, the number, the size in bytes and the times
+/// (nanoseconds, in the words of `proto_data::TimeSpec`, which a copy gives its copy).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LowerStat {
     pub kind: u32,
@@ -214,6 +214,7 @@ pub struct LowerStat {
     pub uid: u32,
     pub gid: u32,
     pub ino: u64,
+    pub size: u64,
     pub atime: i64,
     pub mtime: i64,
 }

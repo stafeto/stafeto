@@ -3345,6 +3345,33 @@ static int the_stack_is_the_same_after_a_restart(void) {
     return 0;
 }
 
+/* The third boot: the service checks its two sealed layers at the first quiet moment, and a FREEZE
+ * meets that check (`probe-slow-check` holds its first job at the hasher). The host looks for the
+ * line of the check that gave way to the seal, and for the seal of the layer 02 ahead of the check
+ * of the layer 00. */
+static int a_freeze_beside_the_check_of_the_service_is_answered(void) {
+    nanosleep(&(struct timespec){5, 0}, NULL);
+    LP_CHECK(run_helper("freeze", "third", "reply") == 0);
+    return 0;
+}
+
+/* One session takes no result of two freezes: it gets no third key, and another session does. */
+static int a_session_that_takes_no_result_holds_two_and_another_is_served(void) {
+    LP_CHECK(run_helper("hoard", NULL, NULL) == 0);
+    return 0;
+}
+
+static int sealfirst_first(void) {
+    run_check("a freeze beside the check of the service is answered", a_freeze_beside_the_check_of_the_service_is_answered);
+    run_check("a session that takes no result holds two and another is served", a_session_that_takes_no_result_holds_two_and_another_is_served);
+    if (failures != 0) {
+        printf("layer-posix: %d checks failed\n", failures);
+        return 20;
+    }
+    printf("layer-posix: seal first checks passed\n");
+    return 0;
+}
+
 static int freezereread_first(void) {
     run_check("the stack of layers is the same after a restart", the_stack_is_the_same_after_a_restart);
     if (failures != 0) {
@@ -5186,6 +5213,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "copyreread") == 0) return copyreread_first();
     if (argc > 1 && strcmp(argv[1], "freeze") == 0) return freeze_first();
     if (argc > 1 && strcmp(argv[1], "freezereread") == 0) return freezereread_first();
+    if (argc > 1 && strcmp(argv[1], "sealfirst") == 0) return sealfirst_first();
     if (argc > 1 && strcmp(argv[1], "rollback") == 0) return rollback_first();
     if (argc > 1 && strcmp(argv[1], "rollbackreread") == 0) return rollbackreread_first();
     if (argc > 1 && strcmp(argv[1], "copyrace") == 0) return race_first();

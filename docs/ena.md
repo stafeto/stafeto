@@ -69,8 +69,14 @@ device is up and that no reset is pending.
 A starved thread. A check is skipped while the last reclaim took all it may (16 completions a
 step), because more completions may be waiting in the queue. When the time since the previous
 step is longer than the timeout (and than 200 ms), the table is stamped again and that step
-checks nothing. The Linux driver asks for twice the timeout there and resets for suspected poll
-starvation (reason 15); stamping again is the simpler sound choice here.
+checks nothing. It is stamped again only after a completion was reaped since the last such
+stamp (or for a fresh pair), and a gap that found no older frame leaves the new stamp for a
+later one. A later gap with no completion in between runs the check, so a thread that is
+starved over and over still finds a queue with no completions at all. A queue that loses many
+frames while a trickle of completions arrives between the gaps is stamped again after each
+completion and may stay hidden. The Linux driver asks for
+twice the timeout there and resets for suspected poll starvation (reason 15); stamping again
+is the simpler sound choice here.
 
 A stuck queue with little traffic. The threshold may never be passed when few frames go out. A
 reset with the same reason also follows when frames are outstanding, one has been counted
@@ -110,8 +116,9 @@ the table, a clock that steps back, link down). The model (`Scenario::lose_tx_co
 holds the completions of a stuck queue until a reset cures it; the tests of `enawire.rs` check
 that the watchdog notices within the hint plus the cover of the table, that the reset brings the
 frames back, that one late completion asks for nothing, and that a down link and a refused frame
-count nothing. `cargo xtask ena-breaks` includes `break-no-txwd` of `netd`, which switches the
-watchdog off: the same tests must fail with it. `break-epoch-unconfirmed` of `netd` makes the admin
+count nothing; repeated long gaps reset a stuck queue and leave a working one alone. `cargo
+xtask ena-breaks` includes `break-no-txwd` of `netd`, which switches the watchdog off (the same
+tests must fail with it), and `break-txwd-restamp-always`, which stamps again at every gap. `break-epoch-unconfirmed` of `netd` makes the admin
 side take the switch thread for quiet without its confirmation, and
 `a_reset_waits_for_the_step_the_budget_cut` must fail with it.
 
@@ -203,7 +210,9 @@ The size of BAR 0 depends on the instance type. init gives the network service a
 
 A c6gn.xlarge refuses the send completion queue in polling mode (status 6), and after such a refusal the driver asks for that queue with interrupts on vector 1, the vector of the receive queue, and says so in one line.
 
-The MSI-X capability of the function names the BAR and the offset of the table and of the pending bit array. Where BAR 0, mapped whole, holds them, the service uses that window. Elsewhere init reads the capability and gives a device window over the whole pages of the table (`msix`) and, when they are other pages, of the array (`msixpba`), both in the start data. init gives no window where the BIR names no memory BAR of a page or more, where a range ends past its BAR, or where the BAR is the one of the write-combined window. When the table is out of reach, or a vector has no binding, the service says so in one line at its start (`... polling`) and runs the pair on polling, every 500 us. Other instance types are untested.
+With no vector for the pair (below) the driver asks the same way after such a refusal: both completion queues with the interrupt mode and vector 1, MSI-X left off, and the pair runs on polling, every 500 us. A refusal of that is printed for each attempt (`... queue was refused with interrupts (status N), MSI-X off`), and the last attempt adds `ena: the completion queues were refused, MSI-X off: no network`. This path of a c6gn without vectors has been tested on the host model only: whether the device takes such a queue with MSI-X off is unknown.
+
+The MSI-X capability of the function names the BAR and the offset of the table and of the pending bit array. Where BAR 0, mapped whole, holds them, the service uses that window. Elsewhere init reads the capability and gives a device window over the whole pages of the table (`msix`) and, when they are other pages, of the array (`msixpba`), both in the start data. init gives no window where the BIR names no memory BAR of a page or more, where a range ends past its BAR, or where the BAR is the one of the write-combined window. When the table is out of reach, or a vector has no binding, the service says so in one line at its start (`... polling`) and runs the pair on polling, every 500 us. A pair that polls from the start has the Enable bit of MSI-X cleared by the driver, wherever the function has the capability. Other instance types are untested.
 
 ## The syntax of /etc/netd.conf
 

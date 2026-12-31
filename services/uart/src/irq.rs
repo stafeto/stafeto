@@ -18,7 +18,7 @@
 
 use crate::input::Input;
 use crate::output::Output;
-use crate::regs::{CR_ON, ERRORS, INPUT, LCR_H_FEN, LCR_H_WLEN_8, TX};
+use crate::regs::{CR_ON, ERRORS, ICR, IMSC, INPUT, LCR_H_FEN, LCR_H_WLEN_8, TX};
 
 /// The most bytes a pass reads from the receive FIFO.
 pub const RX_PASS: usize = 32;
@@ -26,6 +26,59 @@ pub const RX_PASS: usize = 32;
 pub const TX_PASS: usize = 32;
 /// The gap between transmit portions, in absolute timer nanoseconds.
 pub const TX_GAP_NS: u64 = 1_000_000;
+
+/// The interrupts in a row with no input after which the driver gives up the line of a
+/// polled port. A line that another device holds up would otherwise bring the driver back
+/// without end.
+pub const STRAY_LIMIT: u32 = 64;
+
+/// What an interrupt of a polled port's line tells the driver.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// Nothing to say.
+    Nothing,
+    /// The first interrupt that found input: said once.
+    FirstInput,
+    /// Let the line go and poll alone.
+    GiveUp,
+}
+
+/// What the driver has seen of a polled port's line.
+#[derive(Default)]
+pub struct PortLine {
+    stray: u32,
+    brought_input: bool,
+}
+
+impl PortLine {
+    pub const fn new() -> PortLine {
+        PortLine {
+            stray: 0,
+            brought_input: false,
+        }
+    }
+
+    /// An interrupt came and found input or none, from a port that answers or is dead. A dead
+    /// port gives up at once, a line that brought no input STRAY_LIMIT times in a row too.
+    pub fn interrupt(&mut self, input: bool, dead: bool) -> Seen {
+        if dead {
+            return Seen::GiveUp;
+        }
+        if input {
+            self.stray = 0;
+            if !core::mem::replace(&mut self.brought_input, true) {
+                return Seen::FirstInput;
+            }
+            return Seen::Nothing;
+        }
+        self.stray = self.stray.saturating_add(1);
+        if self.stray >= STRAY_LIMIT {
+            Seen::GiveUp
+        } else {
+            Seen::Nothing
+        }
+    }
+}
 
 /// What the end of a pass writes: ICR first, then IMSC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +224,21 @@ impl Default for Irq {
     }
 }
 
+/// Closes a pass: writes ICR, then IMSC, reads IMSC back, so that the mask is in the device
+/// [G34], and then acknowledges the line through `ack`. A line opened before its mask arrived
+/// brings an interrupt with nothing to do.
+pub fn finish(
+    end: End,
+    mut write: impl FnMut(usize, u32),
+    read: impl FnOnce(usize) -> u32,
+    ack: impl FnOnce(),
+) {
+    write(ICR, end.icr);
+    write(IMSC, end.imsc);
+    read(IMSC);
+    ack();
+}
+
 /// Reads the receive FIFO into `input`: up to `limit` bytes, while
 /// `rx_empty` (FR.RXFE) says bytes wait, each as `dr` reads DR. Gives the
 /// count.
@@ -263,6 +331,26 @@ pub fn transmit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_brings_no_input_is_given_up_after_the_limit() {
+        let mut line = PortLine::new();
+        for _ in 1..STRAY_LIMIT {
+            assert_eq!(line.interrupt(false, false), Seen::Nothing);
+        }
+        assert_eq!(line.interrupt(true, false), Seen::FirstInput);
+        for _ in 1..STRAY_LIMIT {
+            assert_eq!(line.interrupt(false, false), Seen::Nothing);
+        }
+        assert_eq!(line.interrupt(false, false), Seen::GiveUp);
+    }
+
+    #[test]
+    fn the_first_input_of_a_line_is_said_once() {
+        let mut line = PortLine::new();
+        assert_eq!(line.interrupt(true, false), Seen::FirstInput);
+        assert_eq!(line.interrupt(true, false), Seen::Nothing);
+    }
     use crate::regs::{FE, OE, RT, RX};
 
     #[test]
