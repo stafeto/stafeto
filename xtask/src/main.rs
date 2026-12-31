@@ -13409,7 +13409,11 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// (#1815) it is 602, measured with `process-steps 4`: the text of the probe and of the layer.
 /// With the calls on paths that know /proc (#1822, #1823, #1824) it is 606, measured with
 /// `process-steps 4`: the cases of the probe (procs.c) and the layer.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 30;
+/// With the faults of relibc mended (#1166, #409, #816) it is 607, measured with
+/// `process-steps 4`: the text of the static `posix-procs` grows by 1,088 bytes (wait4 with the
+/// times of the child, the search of `execvpe`, the locales by category, the wait for the signal
+/// of a timer) and crosses a page boundary.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 31;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on. The table of the thread timers of relibc (#1667, 128 places)
