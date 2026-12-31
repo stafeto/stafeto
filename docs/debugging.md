@@ -75,9 +75,12 @@
    line. Every other exit code, a fault and a kill of `init` end in
    the panics above, as before.
 
-   An SError or FIQ taken at EL0 stops the machine. The report starts with
-   the line `system error: ESR=0x... FAR=0x...`, so that the syndrome is out
-   before the kernel reads anything of the process. Then comes the line
+   An SError or FIQ taken at EL0 stops the machine. The report begins with
+   the records of the kernel log that nobody showed, after a wait for the port
+   of up to 50 ms. Then comes `system error: EL0 serror, ESR=0x... FAR=0x...
+   (FAR is not valid for an SError)`, or, for a FIQ, which writes no syndrome,
+   `system error: EL0 fiq, no syndrome: ...`. This line is out before the walk
+   of the windows. It is followed by the line
    `device windows mapped in the running process N: M; ...`, where
    N is the number of the process in the order of creation, and up to 16
    lines `window va 0x... pa 0x... len 0x... handle rw` name the windows it had, with the rights of

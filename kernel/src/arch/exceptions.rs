@@ -306,29 +306,46 @@ fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
 /// program did not cause. The report shows that program all the same, with
 /// its number and the device windows it maps (spec 7.9): a write to
 /// Device-nGnRE memory is acknowledged early, and its error may come after
-/// a switch, so the windows are a hint and name no culprit. The syndrome
-/// goes out first: the walk of the windows reads memory that another CPU
-/// may be changing, and a fault inside it still leaves the syndrome on the
-/// port. The machine stops.
+/// a switch, so the windows are a hint and name no culprit. The line of the
+/// syndrome goes out before the walk of the windows, which reads memory that
+/// another CPU may be changing: a fault inside the walk still leaves that
+/// line. `begin_report` comes first, with the records of the log that nobody
+/// showed and a wait for the port of up to 50 ms. The machine stops.
 fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
     crate::panicking::begin_report();
     // SAFETY: the running thread is alive and holds its process.
     let running = unsafe { thread.as_ref() }.process();
     let far = registers::far_el1();
-    system_error_lines(running, syndrome, far, &mut |line| kprintln!("{line}"));
+    system_error_lines(running, index, syndrome, far, &mut |line| {
+        kprintln!("{line}")
+    });
     report_el0(thread, "system error", index, syndrome, far)
 }
 
 /// The lines of the report of an SError that stand before the program's
-/// registers, each to `line`: the syndrome, then the device windows of
-/// `running`.
+/// registers, each to `line`: the vector `index` with what the registers say
+/// of it, then the device windows of `running`. An SError writes ESR_EL1 and
+/// leaves FAR_EL1 UNKNOWN; a FIQ writes neither.
 pub(crate) fn system_error_lines(
     running: NonNull<Process>,
+    index: u64,
     syndrome: u64,
     far: u64,
     line: &mut dyn FnMut(fmt::Arguments<'_>),
 ) {
-    line(format_args!("system error: ESR={syndrome:#x} FAR={far:#x}"));
+    let vector = VECTOR_NAMES[(index & 15) as usize];
+    // The four vectors of each group: sync, irq, fiq, serror.
+    match index & 3 {
+        2 => line(format_args!(
+            "system error: {vector}, no syndrome: ESR_EL1 and FAR_EL1 are of an earlier exception"
+        )),
+        3 => line(format_args!(
+            "system error: {vector}, ESR={syndrome:#x} FAR={far:#x} (FAR is not valid for an SError)"
+        )),
+        _ => line(format_args!(
+            "system error: {vector}, ESR={syndrome:#x} FAR={far:#x}"
+        )),
+    }
     print_windows(running, line);
 }
 

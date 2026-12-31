@@ -1441,11 +1441,12 @@ pu_end:
     svc     #SVC_DONE
 
 // The reader of a lazy page across the mem_unmap of another CPU. x0 the words of the shared
-// page (word 2 says the reader holds the page, word 3 that the unmap ended), x1 the page. It reads the page, which places its frame, and reads it again, so
-// that the TLB of this CPU holds the translation. Then it raises word 2 and spins until word 3:
-// no call and no switch lies between the reads, and the maintenance of mem_unmap alone drops
-// the entry. The read that follows faults; one that succeeds leaves the process alive, at
-// SVC_DONE. A side that waits too long, and a mem_unmap that fails, end the process with a BRK.
+// page (word 2 says the reader holds the page, word 3 that the unmap ended), x1 the page. It
+// reads the page, which places its frame, and reads it again, so that the TLB of this CPU holds
+// the translation. Then it raises word 2 and spins until word 3: no call and no switch lies
+// between the reads, and the maintenance of mem_unmap alone drops the entry. The read that
+// follows faults. One that succeeds reaches SVC_DONE; both threads then end and the process
+// ends as Exited. A side that waits 2 s, and a mem_unmap that fails, end the process with a BRK.
 .global el0_stale_reader
 el0_stale_reader:
     mov     x19, x0
@@ -1458,8 +1459,8 @@ el0_stale_reader:
     stlr    x12, [x22]
     isb
     mrs     x30, cntvct_el0
-    movz    x13, #0x5940
-    movk    x13, #0x773, lsl #16
+    mrs     x13, cntfrq_el0
+    lsl     x13, x13, #1
     add     x30, x30, x13
 1:  ldar    x10, [x23]
     cbnz    x10, 2f
@@ -1483,8 +1484,8 @@ el0_stale_unmapper:
     add     x23, x19, #16
     isb
     mrs     x30, cntvct_el0
-    movz    x13, #0x5940
-    movk    x13, #0x773, lsl #16
+    mrs     x13, cntfrq_el0
+    lsl     x13, x13, #1
     add     x30, x30, x13
 1:  ldar    x10, [x23]
     cbnz    x10, 2f

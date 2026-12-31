@@ -1005,7 +1005,8 @@ pub struct Window {
 
 /// The device windows among the mappings of `process`, which the caller
 /// holds (spec 7.9): the report of an SError names them. Up to
-/// abi::MAX_MAPPINGS entries, each O(1). Takes no lock.
+/// abi::MAX_MAPPINGS entries, each O(1). Takes no lock: while another CPU
+/// changes the table or frees an object of it, an entry may be stale.
 pub fn windows(process: NonNull<Process>) -> impl Iterator<Item = Window> {
     // SAFETY: the caller holds a reference to the process; only the table
     // is read.
