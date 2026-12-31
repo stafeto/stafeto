@@ -844,7 +844,7 @@ impl Disk {
         feature = "probe-cache-crash"
     ))]
     fn mark(&mut self, place: usize, count: u32) {
-        let cell = self.nvme.cell_va(place as u8) as usize;
+        let cell = self.nvme.cell_va(place as u8);
         for sector in 0..count as usize {
             let at = cell + sector * SECTOR;
             // SAFETY: the sector lies in the cell, which holds the `count` sectors just copied.
@@ -898,7 +898,10 @@ impl Disk {
         }
     }
 
-    /// Writes what the cache owes into the queues' object, where init finds it.
+    /// Writes what the cache owes into the queues' object, where init finds it. Out of line: the
+    /// store of `rt::mmio` is hidden from the compiler's workaround of the Cortex-A53 erratum
+    /// 835769, so no multiply of a caller may follow it directly.
+    #[inline(never)]
     fn publish(&self) {
         // SAFETY: the word lies in the object mapped at NVME_AT, in a page the library leaves
         // alone; init reads it once this process is gone.
