@@ -122,6 +122,14 @@ static void probe_crypt(void)
 		"$argon2 with 4 GiB of memory gives EINVAL");
 	check(refused("pw", "$argon2id$v=19$m=64,t=4294967295,p=1$c29tZXNhbHQ$" ARGON2_HASH),
 		"$argon2 with 4294967295 passes gives EINVAL");
+	check(refused("pw", "$argon2id$v=19$m=65536,t=1,p=1$c29tZXNhbHQ$" ARGON2_HASH),
+		"$argon2 with 64 MiB of memory gives EINVAL");
+	/* bcrypt: no code here computes it. */
+	check(refused("pw", "$2a$04$UuTkLRZZ6QofpDOlMz32Mu") &&
+		      refused("pw", "$2b$04$UuTkLRZZ6QofpDOlMz32Mu") &&
+		      refused("pw", "$2x$04$UuTkLRZZ6QofpDOlMz32Mu") &&
+		      refused("pw", "$2y$04$UuTkLRZZ6QofpDOlMz32Mu"),
+		"$2a$, $2b$, $2x$ and $2y$ give EINVAL");
 	/* Within the limits. */
 	check(crypt("pw", "$8$3e8$salt") != NULL, "$8$ with 1000 iterations hashes");
 	check(crypt("pw", "$7$86..../....SodiumChloride") != NULL,

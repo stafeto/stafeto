@@ -144,6 +144,10 @@ static int addresses(void) {
         info.dli_saddr != (void *)so_exported || info.dli_fbase == (void *)getauxval(AT_BASE) ||
         info.dli_fname == NULL || strstr(info.dli_fname, "so-hello") == NULL)
         return 0;
+    /* A function the program does not export is past the end of every
+     * exported symbol: the object, with no symbol. */
+    if (dladdr((void *)addresses, &info) == 0 || info.dli_sname != NULL || info.dli_saddr != NULL)
+        return 0;
     return dladdr(&local, &info) == 0 && dlerror() != NULL;
 }
 

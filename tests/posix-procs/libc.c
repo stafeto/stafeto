@@ -648,6 +648,48 @@ static int lc_wait_usage(void) {
     return 0;
 }
 
+/* Six threads in wait4 for any child: five children end at once, the sixth
+ * runs on. A thread that finds an ended child taken by another waits for the
+ * next one, and each thread gets a child of its own. */
+#define LC_REAPERS 6
+static void *lc_reap_any(void *arg) {
+    struct rusage usage;
+    int status = 0;
+    *(pid_t *)arg = wait4(-1, &status, 0, &usage);
+    return NULL;
+}
+static pid_t lc_sleeper(int ms) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        lc_nap(ms);
+        _exit(0);
+    }
+    return pid;
+}
+static int lc_wait_many_threads(void) {
+    for (int round = 0; round < 5; round++) {
+        pid_t made[LC_REAPERS], got[LC_REAPERS];
+        pthread_t threads[LC_REAPERS];
+        for (int i = 0; i < LC_REAPERS; i++)
+            if ((made[i] = lc_sleeper(i + 1 < LC_REAPERS ? 100 : 600)) < 0) return 1;
+        for (int i = 0; i < LC_REAPERS; i++)
+            if (pthread_create(&threads[i], NULL, lc_reap_any, &got[i])) return 2;
+        for (int i = 0; i < LC_REAPERS; i++) pthread_join(threads[i], NULL);
+        for (int i = 0; i < LC_REAPERS; i++) {
+            int times = 0;
+            for (int k = 0; k < LC_REAPERS; k++) times += got[k] == made[i];
+            if (times != 1) return 3;
+        }
+    }
+    /* A bit waitpid does not know is refused with no wait. */
+    pid_t pid = lc_sleeper(300);
+    struct rusage usage;
+    int status = 0;
+    if (wait4(-1, &status, 0x100, &usage) != -1 || errno != EINVAL) return 4;
+    if (waitpid(pid, &status, WNOHANG) != 0) return 5;
+    return waitpid(pid, &status, 0) == pid ? 0 : 6;
+}
+
 static void lc_child(const char *what, int (*fn)(void)) {
     fflush(stdout);
     pid_t pid = fork();
@@ -685,6 +727,7 @@ static int libc_role(void) {
     lc_child("streams over memory use no descriptor", lc_memory_streams);
     lc_child("execvpe searches the caller's PATH and leaves environ alone", lc_execvpe);
     lc_child("wait3 and wait4 fill the processor times of the child", lc_wait_usage);
+    lc_child("wait4 with a record in several threads loses no wait", lc_wait_many_threads);
     /* The shell the exec cases made is not left for the stages after them. */
     if (access("/tmp/lc-shell-made", F_OK) == 0) {
         unlink("/bin/sh");

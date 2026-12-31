@@ -9537,7 +9537,7 @@ fn relibc_hello_probe() -> Result<(), String> {
     // stand in front of it.
     qemu::expect_line_end(
         &outcome,
-        "end_badly: hello.c:463: Assertion `how == NULL` failed.",
+        "end_badly: hello.c:464: Assertion `how == NULL` failed.",
     )?;
     println!("relibc C-program guest probe passed");
     Ok(())
@@ -15378,6 +15378,8 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
             r#"crypt-probe: a key of 257 to 1024 bytes against *, !, x, an empty field and a borrowed $6$ salt is refused: ok"#,
             r#"crypt-probe: $8$ with 10,000,000 iterations gives EINVAL: ok"#,
             r#"crypt-probe: $argon2 with 4 GiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $argon2 with 64 MiB of memory gives EINVAL: ok"#,
+            r#"crypt-probe: $2a$, $2b$, $2x$ and $2y$ give EINVAL: ok"#,
             r#"crypt-probe: $7$ with the default cost of scrypt hashes or gives ENOMEM: ok"#,
             r#"crypt-probe: $argon2id of a password verifies: ok"#,
             r#"crypt-probe: 0 failures"#,
