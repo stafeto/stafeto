@@ -4,6 +4,7 @@
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
 mod build_paths;
+mod loader_watch;
 mod low_lpi;
 #[macro_use]
 mod out;
