@@ -1310,6 +1310,13 @@ enum Answered {
     Redirect { target: u32, path: Abs },
 }
 
+/// Whether a redirect's path is a node below `/proc`, which a link led to: this layer makes
+/// those nodes (`procfs`), whatever service the redirect names.
+#[cfg(feature = "procfs")]
+fn in_proc(path: &Abs) -> bool {
+    crate::procfs::is_under(path.bytes()) && !cfg!(feature = "break-layer-proc-link")
+}
+
 /// Why an attempt on a path did not end the call. The layer has no heap to box the path in, and the
 /// value lives for one step of a loop.
 #[allow(clippy::large_enum_variant)]
@@ -1473,6 +1480,8 @@ pub fn stat(abs: &Abs, follow: bool) -> Result<proto_fs::NodeInfo, i32> {
                     crate::names::AT_SYMLINK_NOFOLLOW
                 };
                 let info = match target {
+                    #[cfg(feature = "procfs")]
+                    _ if in_proc(&path) => crate::procfs::stat(path.bytes())?,
                     proto_fs::REDIRECT_RAM => {
                         crate::names::fstatat_ram(crate::names::AT_FDCWD, path.bytes(), flags)
                             .map_err(ram)?
@@ -1512,6 +1521,8 @@ pub fn access(abs: &Abs, bits: c_int, effective: bool) -> Result<(), i32> {
                 Ok(())
             }
             Answered::Redirect { target, path } => match target {
+                #[cfg(feature = "procfs")]
+                _ if in_proc(&path) => Ok(crate::procfs::access(path.bytes(), bits, effective)?),
                 proto_fs::REDIRECT_RAM => crate::names::faccessat_ram(
                     crate::names::AT_FDCWD,
                     path.bytes(),
@@ -1548,6 +1559,8 @@ pub fn readlink(abs: &Abs, out: &mut [u8]) -> Result<usize, i32> {
                 Ok(length)
             }
             Answered::Redirect { target, path } => match target {
+                #[cfg(feature = "procfs")]
+                _ if in_proc(&path) => Ok(crate::procfs::readlink(path.bytes())?),
                 proto_fs::REDIRECT_RAM => {
                     crate::names::readlinkat_ram(crate::names::AT_FDCWD, path.bytes(), out)
                         .map_err(ram)
@@ -1578,6 +1591,13 @@ pub fn directory(abs: &Abs, out: &mut [u8; WIDE]) -> Result<usize, i32> {
                 Ok(plain(at, out)?)
             }
             Answered::Redirect { target, path } => match target {
+                #[cfg(feature = "procfs")]
+                _ if in_proc(&path) => {
+                    if crate::procfs::stat(path.bytes())?.kind != 1 {
+                        return Err(ENOTDIR.into());
+                    }
+                    Ok(crate::procfs::realpath(path.bytes(), out)?)
+                }
                 proto_fs::REDIRECT_RAM => {
                     crate::names::directory_path_ram(path.bytes(), out).map_err(ram)
                 }
@@ -1604,6 +1624,8 @@ pub fn realpath(abs: &Abs, out: &mut [u8; WIDE]) -> Result<usize, i32> {
                 Ok(plain(at, out)?)
             }
             Answered::Redirect { target, path } => match target {
+                #[cfg(feature = "procfs")]
+                _ if in_proc(&path) => Ok(crate::procfs::realpath(path.bytes(), out)?),
                 proto_fs::REDIRECT_RAM => {
                     crate::names::realpath_ram(path.bytes(), out).map_err(ram)
                 }
@@ -1650,6 +1672,12 @@ pub fn runnable(abs: &Abs) -> Result<Runnable, i32> {
             n::write_stat(0, a.bytes(), w).map_err(write_failed)
         })? {
             Answered::Done(_) => Ok(Runnable::Layer),
+            // No file of `/proc` is a program.
+            #[cfg(feature = "procfs")]
+            Answered::Redirect { path, .. } if in_proc(&path) => {
+                crate::procfs::stat(path.bytes())?;
+                Err(EACCES.into())
+            }
             Answered::Redirect {
                 target: proto_fs::REDIRECT_RAM,
                 path,
@@ -1918,6 +1946,8 @@ pub fn open(abs: &Abs, flags: c_int, mode: u32, umask: u32) -> Result<c_int, i32
         })? {
             Answered::Done(got) => Ok(Opened::Reply(got, at.clone())),
             Answered::Redirect { target, path } => match target {
+                #[cfg(feature = "procfs")]
+                _ if in_proc(&path) => Ok(Opened::Fd(crate::procfs::open(path.bytes(), flags)?)),
                 proto_fs::REDIRECT_RAM => {
                     let fd =
                         crate::open_image(path.bytes(), flags & !(O_SYNC | O_SEARCH), mode, umask)

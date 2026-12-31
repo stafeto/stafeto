@@ -43,6 +43,7 @@ break-fork-late-ask = ["posix-abi/break-fork-late-ask"]
 break-delivery-send-defers = ["posix-abi/break-delivery-send-defers"]
 break-fork-lock-call = ["posix-abi/break-fork-lock-call"]
 break-proc-cwd = ["posix-abi/break-proc-fchdir", "posix-abi/break-proc-dot-dot"]
+break-proc-names = ["posix-abi/break-proc-access", "posix-abi/break-proc-leaving"]
 # The stage accounts reads a process clock that stands still.
 clock-stands = []
 names-loss = ["stages", "posix-abi/change-probe"]

@@ -16,6 +16,9 @@
 //! `--plan` the disk goes up as one snapshot and is registered under the name
 //! `stafeto-vpn-<session>`. `cargo xtask vpn-writes` is the proof that a boot, a handshake, a
 //! restart of the tunnel service and the stop of the system send no write request to the disk.
+//!
+//! A release stages the same disk beside the disks of the main image ([`stage_release_disk`]) and
+//! `cargo xtask aws release VERSION` registers it as `stafeto-vpn-VERSION` (`aws_release`).
 
 use super::*;
 use crate::{BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, UART_STACK_SIZE, build_boot_image};
@@ -176,6 +179,42 @@ fn registration(s: &Session, snap: &str, name: &str) -> Vec<String> {
     register_args(s, snap, None, name, true)
 }
 
+/// The name of the public image of release `version`.
+pub(super) fn release_name(version: &str) -> String {
+    format!("stafeto-vpn-{version}")
+}
+
+/// The description of the public image of release `version`.
+fn release_description(version: &str) -> String {
+    format!(
+        "stafeto VPN server {version}: WireGuard on arm64, up to 8 devices, no SSH and no shell. Guide: https://github.com/stafeto/stafeto/blob/v{version}/docs/vpn.md"
+    )
+}
+
+/// The call of `ec2 register-image` of the release image: the registration of the image with the
+/// name of the release and its description. The tags of `s` carry the version, which keeps the
+/// image from `clean` and `sweep`.
+pub(super) fn release_registration(s: &Session, snap: &str, version: &str) -> Vec<String> {
+    let mut args = registration(s, snap, &release_name(version));
+    args.extend(["--description".to_owned(), release_description(version)]);
+    args
+}
+
+/// Builds the boot image and the disk of the VPN image at `disk` and runs the checks of the image.
+fn build_checked(disk: &Path) -> Result<(PathBuf, Vec<String>), String> {
+    let boot_image = build_disk("boot-aws-vpn.img", &PROGRAMS, &["vpn-identity"], disk)?;
+    crate::armed::require(disk)?;
+    let files = check_image(&boot_image)?;
+    Ok((boot_image, files))
+}
+
+/// The disk of the VPN image for a release, at `disk` (`aws_release::stage_disks`); the result is
+/// its boot image.
+pub(super) fn stage_release_disk(disk: &Path) -> Result<PathBuf, String> {
+    let (boot_image, _) = build_checked(disk)?;
+    Ok(boot_image)
+}
+
 pub(crate) fn sha256_hex(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -208,9 +247,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     };
     std::fs::create_dir_all(&session.dir).map_err(|e| e.to_string())?;
     let disk = session.dir.join("disk.raw");
-    let boot_image = build_disk("boot-aws-vpn.img", &PROGRAMS, &["vpn-identity"], &disk)?;
-    crate::armed::require(&disk)?;
-    let files = check_image(&boot_image)?;
+    let (boot_image, files) = build_checked(&disk)?;
     let boot_len = std::fs::metadata(&boot_image)
         .map_err(|e| e.to_string())?
         .len();
@@ -316,6 +353,33 @@ mod tests {
         }
         assert!(!line.contains("/dev/sdf"), "{line}");
         assert_eq!(line.matches("DeviceName=").count(), 1, "{line}");
+    }
+
+    #[test]
+    fn the_release_image_has_its_name_its_description_and_the_version_tag() {
+        let s = Session {
+            id: "9999-2".to_owned(),
+            dir: PathBuf::new(),
+            version: Some("0.12.0".to_owned()),
+        };
+        let args = release_registration(&s, "snap-0123456789abcdef1", "0.12.0");
+        let line = args.join(" ");
+        for part in [
+            "--name stafeto-vpn-0.12.0",
+            "--tpm-support v2.0",
+            "--imds-support v2.0",
+            "Key=version,Value=0.12.0",
+            "Key=session,Value=9999-2",
+            "Key=project,Value=stafeto",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+        let at = args.iter().position(|a| a == "--description").unwrap();
+        let text = &args[at + 1];
+        // EC2 takes 255 characters.
+        assert!(text.len() <= 255 && text.is_ascii(), "{text}");
+        assert!(text.contains("blob/v0.12.0/docs/vpn.md"), "{text}");
+        assert!(crate::root().join("docs/vpn.md").is_file());
     }
 
     #[test]

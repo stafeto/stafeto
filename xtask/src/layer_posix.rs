@@ -48,7 +48,7 @@ pub(crate) const DISK_BYTES: u64 = 64 << 20;
 pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
-pub const CHECKS: [&str; 36] = [
+pub const CHECKS: [&str; 37] = [
     "a file of the layer of the user is read",
     "a lower file is read",
     "the room of the root is the data volume's",
@@ -85,10 +85,11 @@ pub const CHECKS: [&str; 36] = [
     "a set-ID program is given the service's session",
     "a set-ID program keeps the genuine session and binds it",
     "the directory of the layers is hidden from programs",
+    "a link into /proc is followed",
 ];
 
 /// The deliberate breaks, the program each is a feature of and the check each one fails.
-pub const BREAKS: [(&str, &str, &str); 7] = [
+pub const BREAKS: [(&str, &str, &str); 8] = [
     (
         "break-layer-route",
         "layer-posix",
@@ -115,6 +116,11 @@ pub const BREAKS: [(&str, &str, &str); 7] = [
         "break-layer-fd-guard",
         "layer-posix",
         "the attributes of descriptions are kept",
+    ),
+    (
+        "break-layer-proc-link",
+        "layer-posix",
+        "a link into /proc is followed",
     ),
     (
         "break-layer-unverified",

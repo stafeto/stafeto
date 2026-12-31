@@ -23,6 +23,9 @@ break-fastmem-step = []
 break-exit-late = []
 # Deliberate break (`cargo xtask budget-breaks`): the service takes no budget from its start data, so its request thread runs unbound.
 break-budget-unbound = []
+# Deliberate break (`cargo xtask posix-procs cwd-break`): a link into /proc is walked in the tree of
+# the service, which has no node of /proc (#1823).
+break-ramfs-proc-link = []
 # Deliberate break (`cargo xtask layer-posix breaks`): a POSIX walk of a layered image that starts at
 # a descriptor expands a link or a `..` that reaches the root itself, and the write guard is off.
 break-layered-guard = []
