@@ -41,9 +41,12 @@ break-ramfs-unmap-level = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): an unspent pass is never given up when its last
 # handle goes, so the description it holds (and the flock on it) stays for good.
 break-ramfs-pass-leak = []
-# Deliberate break (`cargo xtask posix-procs places-break` and the host tests of the crate): a clone
-# takes any free place of the table of sessions, so one tree of processes can fill it.
+# Deliberate break (`cargo xtask posix-procs places-break` and the host tests of the crate): every
+# user takes any free place of the table of sessions, so one user can fill it.
 break-ramfs-places-share = []
+# Deliberate break (`cargo xtask posix-procs places-bind-break` and the host tests of the crate): a
+# session the loader binds with no live clone behind it takes a place without the check.
+break-ramfs-places-bind = []
 # Deliberate break (`cargo xtask ramfs-room break`): the pages that wait for reclamation do not
 # wake the service and its maintenance does not take them, so they come back only to a write that
 # finds too little room.

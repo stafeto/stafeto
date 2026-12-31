@@ -10,19 +10,16 @@ use proto_fs::{IMAGE_SESSION, OWN};
 pub const COUNT: usize = 320;
 /// The bits of a session label that name its slot (labels of `issue`).
 pub const SLOT_BITS: u32 = 9;
-/// The places one tree of processes holds at most: the sessions of its chains of clones and the
-/// images of its programs (#718). The most honest work measured in one tree is 256 (`cargo xtask
-/// process-steps`, 248 children alive); the other figures are 40 (`posix-procs`), 17
-/// (`posix-files`) and 13 (a shell's dialog, BusyBox's tests). The process service has 256
-/// records.
-pub const TREE_MOST: usize = 272;
-/// The places the clones of ordinary clients leave free, for the sessions init gives out, the
-/// loader's (a set-ID start holds a handful at once) and the superuser's own client of init. One
-/// tree at its share leaves the other trees `COUNT - 1 - RESERVE - TREE_MOST` = 15.
+/// The places the sessions and images of one user other than 0 take at most, by the real
+/// user ID that the process service vouched for (#718).
+pub const USER_MOST: usize = 192;
+/// The places the users other than 0 leave free: user 0, init's sessions and the loader's
+/// preparations take them.
 pub const RESERVE: usize = 32;
-const _: () = assert!(TREE_MOST + RESERVE < COUNT - 1);
-/// The tree of the sessions that came from no session of a client: they share one bound.
-const ORPHANS: u64 = u64::MAX;
+const _: () = assert!(USER_MOST + RESERVE < COUNT - 1);
+/// The user of a place whose identity no one has vouched for yet. Such places share one
+/// bound, as one user's do.
+pub const NO_USER: u32 = u32::MAX;
 const NONE: u16 = u16::MAX;
 pub struct Places {
     labels: [Cell<u64>; COUNT],
@@ -31,10 +28,8 @@ pub struct Places {
     /// have a departure of its session and one of its birth at once, and the place
     /// goes back to the free list only after the last of them.
     holds: [Cell<u8>; COUNT],
-    /// The label at the root of the chain of clones of each place.
-    trees: [Cell<u64>; COUNT],
-    /// The process of each place whose session or image the loader bound, zero for the others.
-    pids: [Cell<u32>; COUNT],
+    /// The user each place counts for.
+    users: [Cell<u32>; COUNT],
     head: Cell<u16>,
     used: Cell<u16>,
 }
@@ -50,8 +45,7 @@ impl Places {
             labels: [const { Cell::new(0) }; COUNT],
             next,
             holds: [const { Cell::new(0) }; COUNT],
-            trees: [const { Cell::new(0) }; COUNT],
-            pids: [const { Cell::new(0) }; COUNT],
+            users: [const { Cell::new(NO_USER) }; COUNT],
             head: Cell::new(1),
             used: Cell::new(0),
         }
@@ -64,8 +58,7 @@ impl Places {
         self.head.set(self.next[slot as usize].get());
         let label = label(slot);
         self.labels[slot as usize].set(label);
-        self.trees[slot as usize].set(if label & OWN == 0 { label } else { ORPHANS });
-        self.pids[slot as usize].set(0);
+        self.users[slot as usize].set(NO_USER);
         self.used.set(self.used.get() + 1);
         Some(label)
     }
@@ -83,73 +76,50 @@ impl Places {
             None
         }
     }
-    /// The root of the chain of clones `label` belongs to: a session init gave out is the
-    /// root of its own.
-    pub fn tree_of(&self, label: u64) -> u64 {
-        if label & OWN == 0 {
-            return label;
-        }
-        self.find(label)
-            .map_or(ORPHANS, |slot| self.trees[slot].get())
-    }
-    /// The places the tree `tree` holds. The walk reads each place once.
-    pub fn held_by(&self, tree: u64) -> usize {
+    /// The places that count for `user`. The walk reads each place once.
+    pub fn held_by(&self, user: u32) -> usize {
         self.labels
             .iter()
-            .zip(&self.trees)
-            .filter(|(label, root)| label.get() != 0 && root.get() == tree)
+            .zip(&self.users)
+            .filter(|(label, of)| label.get() != 0 && of.get() == user)
             .count()
     }
-    /// Whether the session `label` may have a clone more. `trusted` is a session init gave
-    /// out that acts for the superuser: it takes any free place. Another one stops at the
-    /// share of its tree and leaves the reserve.
-    pub fn room_for_clone(&self, label: u64, trusted: bool) -> bool {
-        // One place of the table is never given.
-        let free = COUNT - 1 - self.used();
-        // Deliberate break: every client takes any free place.
-        if trusted || cfg!(feature = "break-ramfs-places-share") {
+    /// The places free: one place of the table is never given.
+    fn free(&self) -> usize {
+        COUNT - 1 - self.used()
+    }
+    /// Whether `user` may take one of `free` places.
+    fn share(&self, user: u32, free: usize) -> bool {
+        // Deliberate break: every user takes any free place.
+        if user == 0 || cfg!(feature = "break-ramfs-places-share") {
             return free != 0;
         }
-        free > RESERVE && self.held_by(self.tree_of(label)) < TREE_MOST
+        free > RESERVE && self.held_by(user) < USER_MOST
     }
-    /// A place for the clone of the session `from`, in its tree.
-    pub fn issue_clone(&self, generation: u64, from: u64) -> Option<u64> {
-        let tree = self.tree_of(from);
-        let label = self.issue(generation)?;
-        self.trees[(label & 511) as usize].set(tree);
-        Some(label)
+    /// Whether one place more may be issued for `user`.
+    pub fn room_for(&self, user: u32) -> bool {
+        self.share(user, self.free())
     }
-    /// The loader bound the session `label` for the process `pid` with the channel of the
-    /// session `from` in its hand: the session joins the tree of `from`, and so do the
-    /// images of the process.
-    pub fn join(&self, label: u64, from: u64, pid: u32) {
-        let Some(slot) = self.find(label) else {
-            return;
-        };
-        let tree = self.tree_of(from);
-        self.trees[slot].set(tree);
-        self.pids[slot].set(pid);
-        for i in 0..COUNT {
-            let image = self.labels[i].get();
-            if image & (OWN | IMAGE_SESSION) == OWN | IMAGE_SESSION && self.pids[i].get() == pid {
-                self.trees[i].set(tree);
-            }
+    /// The place `label` holds counts for `user` from now on.
+    pub fn charge(&self, label: u64, user: u32) {
+        if let Some(slot) = self.find(label) {
+            self.users[slot].set(user);
         }
     }
-    /// The image `label` of the process `pid` counts in the tree of the process's session.
-    pub fn image_of(&self, label: u64, pid: u32) {
+    /// The loader's new session `label`, whose user is known after its place was issued,
+    /// passes the check of `room_for`: false when `user` has no room for it.
+    pub fn admit(&self, label: u64, user: u32) -> bool {
         let Some(slot) = self.find(label) else {
-            return;
+            return false;
         };
-        let tree = (0..COUNT)
-            .find(|&i| {
-                self.labels[i].get() != 0
-                    && self.pids[i].get() == pid
-                    && self.trees[i].get() != ORPHANS
-            })
-            .map_or(ORPHANS, |i| self.trees[i].get());
-        self.trees[slot].set(tree);
-        self.pids[slot].set(pid);
+        self.users[slot].set(NO_USER);
+        // Deliberate break: the loader's bind takes a place without the check.
+        let admitted =
+            cfg!(feature = "break-ramfs-places-bind") || self.share(user, self.free() + 1);
+        if admitted {
+            self.users[slot].set(user);
+        }
+        admitted
     }
     /// Inspect a previously observed issued label after its Place was retired.
     #[cfg(feature = "lifetime-probe")]
@@ -335,73 +305,56 @@ mod tests {
         assert!(places.place(new_image) < COUNT);
         assert_eq!(places.issue_image(1 << 53), None);
     }
-    const ROOT: u64 = 17;
 
-    /// Makes clones in a chain from `from` while the table has room: the labels made.
-    fn chain(places: &Places, from: u64, generation: &mut u64) -> Vec<u64> {
+    /// Issues places for `user` while the table has room: the labels made.
+    fn fill(places: &Places, user: u32, generation: &mut u64) -> Vec<u64> {
         let mut made = Vec::new();
-        let mut last = from;
-        while places.room_for_clone(last, false) {
+        while places.room_for(user) {
             *generation += 1;
-            last = places.issue_clone(*generation, last).unwrap();
-            made.push(last);
+            let label = places.issue(*generation).unwrap();
+            places.charge(label, user);
+            made.push(label);
         }
         made
     }
 
     #[test]
-    fn a_chain_of_clones_stops_at_the_share_of_its_tree_and_leaves_the_others_room() {
+    fn a_user_stops_at_its_share_and_leaves_the_others_room() {
         let places = Places::new();
         let mut generation = 0;
-        places.place(ROOT);
-        let made = chain(&places, ROOT, &mut generation);
-        // The root's own session is one of the tree's places.
-        assert_eq!(made.len(), TREE_MOST - 1);
-        assert_eq!(places.held_by(ROOT), TREE_MOST);
-        assert_eq!(places.tree_of(*made.last().unwrap()), ROOT);
-        // A clone of any link of the chain is refused, another tree's is not.
-        assert!(!places.room_for_clone(made[0], false));
-        let other = places.place(18);
-        assert!(other < COUNT && places.room_for_clone(18, false));
-        // The superuser's client of init still gets one.
-        assert!(places.room_for_clone(ROOT, true));
+        assert_eq!(fill(&places, 1000, &mut generation).len(), USER_MOST);
+        assert!(!places.room_for(1000));
+        assert!(places.room_for(1001));
+        assert!(places.room_for(0));
     }
 
     #[test]
-    fn ordinary_clones_leave_the_reserve_to_init_and_the_loader() {
+    fn users_other_than_0_leave_the_reserve_to_user_0() {
         let places = Places::new();
         let mut generation = 0;
-        for root in [ROOT, 18] {
-            places.place(root);
-            chain(&places, root, &mut generation);
+        for user in [1000, 1001] {
+            fill(&places, user, &mut generation);
         }
         assert_eq!(places.used(), COUNT - 1 - RESERVE);
-        for label in [ROOT, 18, 19] {
-            assert!(!places.room_for_clone(label, false));
+        for user in [1000, 1001, 1002, NO_USER] {
+            assert!(!places.room_for(user));
         }
-        // A session init gives out, the loader's sessions and images, and the clones of the
-        // superuser's client of init take what is left.
-        assert!(places.place(19) < COUNT);
-        assert!(places.issue(1_000).is_some());
-        assert!(places.issue_image(1_001).is_some());
-        let mut taken = 3;
-        while places.room_for_clone(ROOT, true) {
-            generation += 1;
-            places.issue_clone(generation, ROOT).unwrap();
-            taken += 1;
-        }
-        assert_eq!(taken, RESERVE);
-        assert_eq!(places.used(), COUNT - 1);
+        assert_eq!(fill(&places, 0, &mut generation).len(), RESERVE);
         assert_eq!(places.issue(2_000), None);
     }
 
     #[test]
-    fn places_of_a_tree_come_back_as_its_sessions_end() {
+    fn user_0_takes_any_free_place() {
         let places = Places::new();
         let mut generation = 0;
-        places.place(ROOT);
-        let made = chain(&places, ROOT, &mut generation);
-        // A holder that ends or is killed closes its sessions in any order.
+        assert_eq!(fill(&places, 0, &mut generation).len(), COUNT - 1);
+    }
+
+    #[test]
+    fn the_places_of_a_user_come_back_as_its_sessions_end() {
+        let places = Places::new();
+        let mut generation = 0;
+        let made = fill(&places, 1000, &mut generation);
         for &label in made.iter().step_by(2) {
             places.release(label);
         }
@@ -410,43 +363,56 @@ mod tests {
             places.release(label);
             places.finish(label);
         }
-        assert_eq!(places.used(), 1);
-        assert_eq!(chain(&places, ROOT, &mut generation).len(), made.len());
+        assert_eq!(places.used(), 0);
+        assert_eq!(fill(&places, 1000, &mut generation).len(), made.len());
     }
 
     #[test]
-    fn a_session_the_loader_binds_joins_the_tree_of_the_one_it_was_given() {
+    fn a_session_the_loader_binds_passes_the_check_of_a_new_place() {
         let places = Places::new();
-        places.place(ROOT);
-        let birth = places.issue_clone(1, ROOT).unwrap();
-        // The loader's session for the process 7 and the image of its program.
-        let image = places.issue_image(2).unwrap();
-        places.image_of(image, 7);
-        assert_eq!(places.held_by(ROOT), 2);
-        let bound = places.issue(3).unwrap();
-        places.join(bound, birth, 7);
-        assert_eq!(places.tree_of(bound), ROOT);
-        assert_eq!(places.tree_of(image), ROOT, "the image follows its process");
-        // An image opened after the session counts at once.
-        let later = places.issue_image(4).unwrap();
-        places.image_of(later, 7);
-        assert_eq!(places.held_by(ROOT), 5);
-        places.release(birth);
-        // A clone of the bound session is of the same tree.
-        let child = places.issue_clone(5, bound).unwrap();
-        assert_eq!(places.tree_of(child), ROOT);
+        let mut generation = 0;
+        fill(&places, 1000, &mut generation);
+        let bound = places.issue(1_000).unwrap();
+        assert_eq!(places.held_by(NO_USER), 1);
+        assert!(!places.admit(bound, 1000));
+        assert_eq!(places.held_by(1000), USER_MOST);
+        assert!(places.admit(bound, 1001));
+        assert_eq!(places.held_by(1001), 1);
+        assert!(places.admit(bound, 0));
+        assert!(!places.admit(bound + (1 << SLOT_BITS), 1001));
     }
 
     #[test]
-    fn sessions_given_no_session_of_a_client_share_one_tree() {
+    fn a_bound_session_takes_the_last_place_above_the_reserve_and_no_further() {
         let places = Places::new();
-        let mut generation = 100;
-        let lone = places.issue(1).unwrap();
-        places.join(lone, places.issue(2).unwrap(), 7);
-        let other = places.issue(3).unwrap();
-        places.join(other, places.issue(4).unwrap(), 8);
-        assert_eq!(places.tree_of(lone), places.tree_of(other));
-        chain(&places, lone, &mut generation);
-        assert!(!places.room_for_clone(other, false));
+        let mut generation = 0;
+        fill(&places, 1000, &mut generation);
+        let room = COUNT - 1 - RESERVE - places.used();
+        for _ in 0..room - 1 {
+            generation += 1;
+            let label = places.issue(generation).unwrap();
+            places.charge(label, 1001);
+        }
+        let last = places.issue(2_000).unwrap();
+        assert!(places.admit(last, 1002));
+        let over = places.issue(2_001).unwrap();
+        assert!(!places.admit(over, 1002));
+        assert!(places.admit(over, 0));
+    }
+
+    #[test]
+    fn a_change_of_user_moves_the_places_and_a_new_label_has_no_user() {
+        let places = Places::new();
+        let label = places.issue(1).unwrap();
+        places.charge(label, 0);
+        places.charge(label, 1000);
+        assert_eq!(places.held_by(1000), 1);
+        places.release(label);
+        let next = places.issue(2).unwrap();
+        assert_eq!(next & 511, label & 511);
+        assert_eq!(places.held_by(1000), 0);
+        assert_eq!(places.held_by(NO_USER), 1);
+        places.charge(label, 1000);
+        assert_eq!(places.held_by(1000), 0);
     }
 }

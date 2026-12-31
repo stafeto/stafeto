@@ -1147,11 +1147,18 @@ const POSIX_CWD_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "procfs", "break-proc-cwd"];
     programs
 };
-/// `posix-procs places-break`: a RAM file service whose clones take any free place of its table
+/// `posix-procs places-break`: a RAM file service whose users take any free place of its table
 /// of sessions.
 const POSIX_PLACES_BREAK_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[1].3 = &["break-ramfs-places-share"];
+    programs
+};
+/// `posix-procs places-bind-break`: a RAM file service that takes a place for a session the
+/// loader binds with no clone behind it, whatever its user holds.
+const POSIX_PLACES_BIND_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[1].3 = &["break-ramfs-places-bind"];
     programs
 };
 /// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
@@ -3941,9 +3948,12 @@ commands:
                            section, under a fork
   posix-procs cwd-break    the probe on a layer that takes no directory of /proc for
                            fchdir and no .. out of one (must be caught)
-  posix-procs places-break  the probe on a RAM file service with no bound for a tree and
+  posix-procs places-break  the probe on a RAM file service with no share for a user and
                            no reserve: the chain of one user takes the whole table and
-                           the starts beside it fail (must be caught)
+                           the superuser's set-ID start beside it fails (must be caught)
+  posix-procs places-bind-break  the probe on a RAM file service that takes a session the
+                           loader binds with no clone behind it unchecked: the starts of
+                           one user fill the table (must be caught)
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4893,6 +4903,9 @@ fn main() {
                 }
                 if args[1..] == ["places-break"] {
                     return posix_procs_places_break(machine);
+                }
+                if args[1..] == ["places-bind-break"] {
+                    return posix_procs_places_bind_break(machine);
                 }
                 if args[1..] == ["clock-break"] {
                     return posix_procs_clock_break(machine);
@@ -11475,7 +11488,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
         _ => Err(
-            "usage: posix-procs [--repeat N | cwd-break | kept-break | places-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
+            "usage: posix-procs [--repeat N | cwd-break | kept-break | places-break | places-bind-break | clock-break | fork-stop-break | deferred-stop-break | fork-lock-break]"
                 .into(),
         ),
     }
@@ -11507,35 +11520,60 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
 }
 
 /// `cargo xtask posix-procs places-break`: with `break-ramfs-places-share` the chain of clones of
-/// one user passes the share of its tree, and the start by the superuser beside it fails (#718).
+/// one user passes its share, and the superuser's set-ID start beside it fails (#718).
 fn posix_procs_places_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_places_caught(
+        machine,
+        &POSIX_PLACES_BREAK_PROGRAMS,
+        "boot-posix-procs-places.img",
+        "posix-procs: the chain of user 1000 stops below its share gave 0 ",
+    )?;
+    println!("posix-procs places-break: break-ramfs-places-share is caught");
+    Ok(())
+}
+
+/// `cargo xtask posix-procs places-bind-break`: with `break-ramfs-places-bind` the starts with a
+/// forged Files channel pass the share of their user, and the superuser's set-ID start fails
+/// (#718).
+fn posix_procs_places_bind_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_places_caught(
+        machine,
+        &POSIX_PLACES_BIND_BREAK_PROGRAMS,
+        "boot-posix-procs-places-bind.img",
+        "posix-procs: the forged starts of user 1000 end at its share gave 0 ",
+    )?;
+    println!("posix-procs places-bind-break: break-ramfs-places-bind is caught");
+    Ok(())
+}
+
+/// Boots the probe with `programs` and waits for the line of the failed check `check`, then for
+/// the line of the superuser's set-ID start that failed.
+fn posix_procs_places_caught(
+    machine: &qemu::Machine,
+    programs: &'static [ImageProgram],
+    name: &'static str,
+    check: &str,
+) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = probe_kernel(&POSIX_PLACES_BREAK_PROGRAMS)?;
-    let image = build_boot_image(
-        "boot-posix-procs-places.img",
-        &POSIX_PLACES_BREAK_PROGRAMS,
-        BOOT_PROFILE,
-    )?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
-    let failed = [
-        "posix-procs: the chain of user 1000 stops below the table of places gave 0 ",
-        "posix-procs: a start by the superuser beside the chain gave 11 ",
-    ]
-    .into_iter()
-    .try_for_each(|start| {
-        run.expect_line(
-            "the check of the places beside the chain to fail",
-            |line| line.starts_with(start),
-            PROCS_TIMEOUT,
-        )
-        .map(|_| ())
-    });
+    let failed = [check, "posix-procs: a set-ID start beside the holder gave "]
+        .into_iter()
+        .try_for_each(|start| {
+            run.expect_line(
+                "the check of the places beside the holder to fail",
+                |line| line.starts_with(start),
+                PROCS_TIMEOUT,
+            )
+            .map(|_| ())
+        });
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
-    failed.map(|_| println!("posix-procs places-break: break-ramfs-places-share is caught"))
+    failed
 }
 
 /// `cargo xtask posix-procs cwd-break`: the probe's checks of the current directory below /proc
@@ -11951,7 +11989,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
     for marker in [
         // The pipe service (5e) registered with init.
         "pipe: ready",
-        "posix-procs: places: starts beside a full chain ok",
+        "posix-procs: places: starts beside a full share ok",
         "posix-procs: a child inherits the mask and SIG_IGN",
         "posix-procs: a thread took SIGUSR1 after main left",
         "posix-procs: the last thread ran atexit",
@@ -16602,6 +16640,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("posix-procs places-break", || {
             posix_procs_places_break(&qemu::VIRT)
+        }),
+        job("posix-procs places-bind-break", || {
+            posix_procs_places_bind_break(&qemu::VIRT)
         }),
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
@@ -22313,6 +22354,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "ramfs/break-ramfs-reclaim-wake",
     "ramfs/break-ramfs-capacity-signal",
     "ramfs/break-ramfs-places-share",
+    "ramfs/break-ramfs-places-bind",
     "ramfs/break-fastmem-step",
     "pipe/break-eventfd-no-sequence",
     "pipe/break-pipe-page-unchecked",

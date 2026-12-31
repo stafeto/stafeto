@@ -2701,9 +2701,13 @@ fn commit(
         Ok((files.raw(), uart.map(Handle::raw)))
     })?;
     let (kept, count) = shadow.shared();
-    let files =
-        rt::fs::Files::clone_exact_all_on(&Handle::<Channel>::borrowed(files), &kept[..count])
-            .map_err(clone_errno)?;
+    let files = match crate::loader_probe::forged_files() {
+        Some(forged) => forged,
+        None => {
+            rt::fs::Files::clone_exact_all_on(&Handle::<Channel>::borrowed(files), &kept[..count])
+                .map_err(clone_errno)?
+        }
+    };
     let uart = match uart {
         Some(u) => Some(
             rt::service::clone_session(

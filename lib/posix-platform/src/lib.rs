@@ -2275,6 +2275,11 @@ pub extern "C" fn stafeto_probe_places_fill() -> c_int {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_places_drop(count: c_int) -> c_int {
+    posix_abi::loader_probe::places_drop(count)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_loader_listen() -> u32 {
     posix_abi::loader_probe::listen()
 }

@@ -207,11 +207,11 @@ mod tests {
             "### In the services",
             &[
                 (
-                    "Places of the table of sessions of the RAM file service one tree of processes holds, its sessions and the images of its programs together",
-                    source_const("services/ramfs/src/places.rs", "TREE_MOST"),
+                    "Places of the table of sessions of the RAM file service one user other than 0 holds, by its real user ID, the sessions and the images of its programs together",
+                    source_const("services/ramfs/src/places.rs", "USER_MOST"),
                 ),
                 (
-                    "Places of that table the clones of ordinary clients leave free",
+                    "Places of that table that users other than 0 leave free for user 0",
                     source_const("services/ramfs/src/places.rs", "RESERVE"),
                 ),
                 (

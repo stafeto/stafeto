@@ -1536,9 +1536,8 @@ impl Fs {
             self.places.release(label);
             return Err(code);
         }
-        if let Some(who) = fds.binding.snapshot_ref() {
-            self.places.image_of(label, who.pid);
-        }
+        // The image counts for the identity that waits for it.
+        self.places.charge(label, user_of(&fds.binding));
         let identity = child.authority_index;
         self.occupied.set(SESSIONS + Self::birth_index(label));
         self.births[Self::birth_index(label)] = Some((label, child));
@@ -2491,7 +2490,7 @@ impl Fs {
     /// BAD_FD for a number of none, LIMIT_REACHED with BIRTHS clones that
     /// sent nothing yet. The reply after the status is the birth word that
     /// CLONE_MORE names the clone by, with the session as the handle.
-    fn clone_session(&mut self, fds: &Fds, r: &mut Request<'_>) -> Answer {
+    fn clone_session(&mut self, fds: &mut Fds, r: &mut Request<'_>) -> Answer {
         let mut body = r.body();
         let mut list = [0u32; ramfs::CLONE_PORTION];
         let Ok(count) = ramfs::clone_count(&mut body, r.handles.len()) else {
@@ -2504,13 +2503,23 @@ impl Fs {
         if body.finish().is_err() {
             return Answer::Status(Status::BadSize);
         }
-        // Init's own client that acts for the superuser takes the places kept free.
-        let trusted = r.label() & proto_fs::OWN == 0
-            && fds
-                .binding
-                .snapshot_ref()
-                .is_none_or(|who| who.credentials.euid == 0);
-        if self.clones.room(r.label()).is_err() || !self.places.room_for_clone(r.label(), trusted) {
+        // The clone counts for its creator's user as the process service says it now: a
+        // process that changed its IDs since the last answer asks again first.
+        if fds
+            .binding
+            .snapshot_ref()
+            .is_some_and(|who| generation(who.index as usize) != who.generation)
+            && let Err(code) = self.authenticate(fds, r.label())
+        {
+            return status(code);
+        }
+        let user =
+            if matches!(fds.binding, Binding::Unbound) && proto_fs::is_boot_profile(r.label()) {
+                0
+            } else {
+                user_of(&fds.binding)
+            };
+        if self.clones.room(r.label()).is_err() || !self.places.room_for(user) {
             return Answer::Status(Status::Kernel(rt::abi::Error::LimitReached));
         }
         let mut child = Fds::default();
@@ -2520,10 +2529,11 @@ impl Fs {
         if matches!(fds.binding, Binding::Boot) {
             child.binding = Binding::Boot;
         }
-        let Some(label) = self.places.issue_clone(self.given, r.label()) else {
+        let Some(label) = self.places.issue(self.given) else {
             self.ram.release(&mut child);
             return status(proto_fs::TOO_MANY_OPEN_FILES);
         };
+        self.places.charge(label, user);
         if self.taken_birth(label) {
             self.ram.release(&mut child);
             return status(proto_fs::TOO_MANY_OPEN_FILES);
@@ -3296,7 +3306,7 @@ impl Service<0> for Fs {
         }
         let mut body = r.body();
         match Method::from_number(r.method()) {
-            Some(Method::Clone | Method::CloneExact) => self.clone_session(&s.data, r),
+            Some(Method::Clone | Method::CloneExact) => self.clone_session(&mut s.data, r),
             Some(Method::CloneMore) => self.clone_more(&s.data, r),
             Some(
                 Method::OpenExec
@@ -3847,6 +3857,17 @@ impl Service<0> for Fs {
             )
             | None => Answer::Status(Status::UnknownMethod),
         }
+    }
+}
+
+/// The user a session's places count for: the real user ID of its vouched identity, so that
+/// a program that runs under another effective one is charged to its caller.
+fn user_of(binding: &Binding) -> u32 {
+    match binding {
+        Binding::Boot => 0,
+        _ => binding
+            .snapshot_ref()
+            .map_or(ramfs::places::NO_USER, |who| who.credentials.uid),
     }
 }
 
@@ -5383,6 +5404,7 @@ impl Fs {
             return match binding.original.retained_refresh(&retained) {
                 Ok(refreshed) => {
                     fds.binding = refreshed;
+                    self.places.charge(label, user_of(&fds.binding));
                     self.ram.complete_binding(fds, 0);
                     0
                 }
@@ -5422,6 +5444,7 @@ impl Fs {
                 Ok(refreshed) => fds.binding = refreshed,
                 Err(_) => return self.reject_binding(fds),
             }
+            self.places.charge(label, user_of(&fds.binding));
             self.ram.complete_binding(fds, 0);
             return 0;
         }
@@ -5438,11 +5461,13 @@ impl Fs {
                     .as_ref()
                     .and_then(|offered| sys::copy_label(&self.channel, offered).ok());
                 let original = offered_label.and_then(|label| self.birth_slot(label));
-                if let Some(from) = offered_label {
-                    self.places.join(label, from, who.pid);
-                }
                 if binding.require && original.is_none() {
                     return self.reject_binding(fds);
+                }
+                // With no live birth behind it, the session is one place more for its user,
+                // which passes the check of a clone.
+                if original.is_none() && !self.places.admit(label, who.credentials.uid) {
+                    return self.fail_binding(fds, proto_fs::TOO_MANY_OPEN_FILES);
                 }
                 if let Some(slot) = original {
                     let source = &self.births[slot].as_ref().unwrap().1;
@@ -5546,6 +5571,7 @@ impl Fs {
         binding.admission = Admission::Unvouched;
         binding.offered = None;
         binding.previous = None;
+        self.places.charge(label, user_of(&fds.binding));
         fds.binding_outcome = Some(0);
         0
     }
