@@ -48,8 +48,15 @@ break-record-moved = []
 # `break-no-reserve`: no place of the tables of sessions and clones is kept for the root, so that
 # a client that fills the table stops the verification of a set-ID start (xtask pkg-slot breaks).
 break-no-reserve = []
+# `probe-disk-crash`: the service crashes its disk service (proto_blk CRASH, in a disk service built
+# with `crash`) before and after requests of its own (`cargo xtask store-probe reconnect`).
+# `probe-other-disk` remembers another superblock than the disk has, so the new instance is refused.
+probe-disk-crash = []
+probe-other-disk = []
+break-follow-none = ["blk-follow/break-follow-none"]
 
 [dependencies]
+blk-follow = { path = "../../lib/blk-follow" }
 levels = { path = "../../lib/levels" }
 bootimg = { path = "../../lib/bootimg" }
 pkgfmt = { path = "../../lib/pkgfmt" }

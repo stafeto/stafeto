@@ -1094,8 +1094,8 @@ fn verify_session(
         .map_err(code)?;
         let session =
             rt::fs::Files::bind_pending_on(&own.files, require_fds, Some(offered), identity)
-                .map_err(|_| pl::IO)?;
-        rt::fs::Files::finish_on(&session).map_err(|_| pl::IO)?;
+                .map_err(bind_status)?;
+        rt::fs::Files::finish_on(&session).map_err(bind_status)?;
         return Ok(session);
     }
     if slot != Slot::Clock {
@@ -2233,6 +2233,14 @@ fn exec_status(s: Status) -> u32 {
         Status::Unknown(proto_fs::NOT_DIRECTORY) => pl::NOT_DIRECTORY,
         Status::Unknown(proto_fs::PERMISSION) => pl::PERMISSION,
         Status::Unknown(proto_fs::NAME_TOO_LONG) => pl::NAME_TOO_LONG,
+        other => bind_status(other),
+    }
+}
+
+/// A refusal of the binding of a session: the service has no place for it, or the start fails.
+fn bind_status(s: Status) -> u32 {
+    match s {
+        Status::Unknown(proto_fs::TOO_MANY_OPEN_FILES) => pl::AGAIN,
         _ => pl::IO,
     }
 }

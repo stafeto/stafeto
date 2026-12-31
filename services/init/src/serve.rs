@@ -54,6 +54,7 @@ use init::feed;
 use init::labels::Labels;
 use init::overrun::{Overruns, Rule, SPELL_WINDOWS, What};
 use init::quota::{self, Start};
+use init::resolve;
 use init::restart::{BREAK_AFTER, Failures, Verdict, WINDOW_NS};
 use init::shutdown::{self, Decision, Expiry, Mask, Stop};
 use init::silent::{
@@ -327,6 +328,13 @@ struct Entry {
     passed: bool,
     /// The running instance of a service said READY.
     ready: bool,
+    /// The instance ended because its controller has another name: the record takes its next
+    /// function once the device is stopped.
+    move_on: bool,
+    /// The time of the first such end, for the line that says what the moves took.
+    first_miss: u64,
+    /// The first start of a record that looks for its function (`resolve::SEARCH_NS`).
+    search_since: Option<resolve::SearchStart>,
     /// Some instance of the service said READY (kept when it ends, for a record that comes to
     /// its gate later and need not say the service ended before READY).
     was_ready: bool,
@@ -355,6 +363,9 @@ impl Entry {
         passed: false,
         ready: false,
         was_ready: false,
+        move_on: false,
+        first_miss: 0,
+        search_since: None,
     };
 }
 
@@ -974,6 +985,9 @@ impl Init {
             return;
         }
         self.entries[place].state = State::Loading;
+        if resolve::looking(place) && self.entries[place].search_since.is_none() {
+            self.entries[place].search_since = Some(resolve::SearchStart::at(time::now()));
+        }
         if !table::table()[place].waits.is_empty() && !self.entries[place].passed {
             self.stamp(Stamp::Held, place, time::now());
             self.hold(place);
@@ -1052,6 +1066,35 @@ impl Init {
         }
     }
 
+    /// Gives each client that waits for the service at `place` its session.
+    fn answer_waiting(&mut self, place: usize) {
+        let Init {
+            entries, labels, ..
+        } = self;
+        let entry = &mut entries[place];
+        let Some(channel) = entry.held.running().and_then(|i| i.channel.as_ref()) else {
+            return;
+        };
+        let mut clients = [None; WAITING_MAX];
+        for (n, (p, priority, grant, client, epoch)) in entry
+            .waiting
+            .iter_mut()
+            .filter_map(Option::take)
+            .enumerate()
+        {
+            let _ = match session(labels, channel, priority, grant) {
+                Ok(copy) => p.answer(&proto_wire::reply(Status::Ok), [copy.erase()]),
+                Err(e) => p.answer(&proto_wire::reply(Status::Kernel(e)), Outgoing::new()),
+            };
+            clients[n] = Some((client, epoch));
+        }
+        // The answers above end the wait of the services that asked: their watchdogs start
+        // over from now.
+        for (client, epoch) in clients.into_iter().flatten() {
+            self.resumed(client, epoch);
+        }
+    }
+
     /// READY from the service at `place`: its instance finished its start
     /// (proto_init `Ready`). BAD_SIZE for bytes after the header, BAD_STATE
     /// for a record that is no service or has not registered; a second READY
@@ -1068,6 +1111,21 @@ impl Init {
             self.stamp(Stamp::Ready, place, time::now());
             self.entries[place].ready = true;
             self.entries[place].was_ready = true;
+            // Its controller answered to the name, or no function is left: it stays there.
+            if resolve::looking(place) {
+                resolve::settle();
+                let entry = &self.entries[place];
+                if entry.first_miss != 0 {
+                    println!(
+                        "init: {} stays at function #{}, {} ms after the first other name, {} restarts counted",
+                        record.name,
+                        resolve::current_index(),
+                        now().saturating_sub(entry.first_miss) / MS,
+                        entry.restarts
+                    );
+                }
+                self.answer_waiting(place);
+            }
             self.gates(place, true);
         }
         Answer::Status(Status::Ok)
@@ -2531,6 +2589,42 @@ impl Init {
     ) {
         let name = table::table()[place].name;
         let now = now();
+        // A search past its bound ends: the record is broken, the clients it kept waiting are
+        // refused and go on without it, and the teardown stops the controller.
+        if self.stopping.is_none()
+            && resolve::looking(place)
+            && resolve::search_ends(
+                self.entries[place].search_since,
+                code,
+                resolve::has_next(place),
+                time::now(),
+                time::ticks_to_ns,
+            )
+            && !cfg!(feature = "break-search-unbounded")
+        {
+            println!(
+                "init: {name} {what}; broken: not found within {} s, its clients go on without it",
+                resolve::SEARCH_NS / S
+            );
+            resolve::settle();
+            self.settle(place, gone, Some(Verdict::Broken), work);
+            return;
+        }
+        // A controller with another name is no failure: no pause, and no count towards broken.
+        if code == Some(resolve::NOT_THIS_VOLUME)
+            && self.stopping.is_none()
+            && resolve::has_next(place)
+        {
+            println!("init: {name} {what}; not the data volume, the next function");
+            let entry = &mut self.entries[place];
+            entry.move_on = true;
+            if entry.first_miss == 0 {
+                entry.first_miss = now;
+            }
+            let at_once = Verdict::Restart { pause_ns: 0 };
+            self.settle(place, gone, Some(at_once), work);
+            return;
+        }
         // While the system stops no record restarts.
         let verdict = if self.stopping.is_some() {
             None
@@ -2627,7 +2721,10 @@ impl Init {
                 None
             }
             Some(Verdict::Restart { pause_ns }) => {
-                entry.restarts = entry.restarts.saturating_add(1);
+                // A move to the next function is no restart of the service.
+                if !entry.move_on {
+                    entry.restarts = entry.restarts.saturating_add(1);
+                }
                 if let Some(page) = self.status
                     && !cfg!(feature = "break-restart-silent")
                 {
@@ -2699,6 +2796,18 @@ impl Init {
         if entry.state != State::Stopping {
             return;
         }
+        // The device of the function before is stopped and confirmed here (a stuck one left the
+        // record broken above): only now does the record name the next.
+        if mem::take(&mut entry.move_on) {
+            resolve::advance();
+            let record = &table::table()[place];
+            println!(
+                "init: {} takes function #{}",
+                record.name,
+                resolve::current_index()
+            );
+        }
+        let entry = &mut self.entries[place];
         if entry.deadline.is_some_and(|at| !time::reached(at)) {
             entry.state = State::Paused;
         } else {
@@ -3100,23 +3209,7 @@ impl Init {
         if let Err(status) = reply.write(r.reply()) {
             return Answer::Status(status);
         }
-        let Init {
-            entries, labels, ..
-        } = self;
-        let entry = &mut entries[place];
-        let mut clients = [None; WAITING_MAX];
-        for (n, (p, priority, grant, client, epoch)) in entry
-            .waiting
-            .iter_mut()
-            .filter_map(Option::take)
-            .enumerate()
-        {
-            let _ = match session(labels, &channel, priority, grant) {
-                Ok(copy) => p.answer(&proto_wire::reply(Status::Ok), [copy.erase()]),
-                Err(e) => p.answer(&proto_wire::reply(Status::Kernel(e)), Outgoing::new()),
-            };
-            clients[n] = Some((client, epoch));
-        }
+        let entry = &mut self.entries[place];
         if let Some(instance) = entry.held.running_mut() {
             instance.channel = Some(channel);
         }
@@ -3134,10 +3227,9 @@ impl Init {
             entry.watch = Some(armed);
             deadline
         });
-        // The answers above end the wait of the services that asked: their watchdogs start
-        // over from now.
-        for (client, epoch) in clients.into_iter().flatten() {
-            self.resumed(client, epoch);
+        // The clients of a record that still looks for its function wait for its READY.
+        if !resolve::looking(place) {
+            self.answer_waiting(place);
         }
         if let Some(at) = deadline {
             self.set_deadline(place, at);
@@ -3397,7 +3489,7 @@ impl Init {
         if matches!(service.state, State::Broken | State::Ended) {
             return refuse(Error::PeerClosed);
         }
-        if let Some(channel) = open(service) {
+        if let Some(channel) = open(service).filter(|_| !resolve::looking(to)) {
             return match session(labels, channel, client.priority, grant) {
                 Ok(copy) => {
                     let _ = r.reply().bytes(&proto_wire::reply(Status::Ok));
