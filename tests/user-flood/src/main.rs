@@ -177,6 +177,17 @@ const fn phase(name: &'static str, kind: Kind, each: usize) -> Phase {
     }
 }
 
+/// The phases of a boot with a deliberate break (`cargo xtask user-flood breaks`): those the
+/// breaks are judged by.
+const SHORT: [&str; 6] = [
+    "quiet",
+    "posix-4",
+    "clock-4",
+    "entropy-4",
+    "close-ramfs-4",
+    "notify-4",
+];
+
 const PHASES: [Phase; 25] = [
     phase("quiet", Kind::Spin, 0),
     phase("spin-1", Kind::Spin, 1),
@@ -467,6 +478,9 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char, _: *const *const c_c
     let start = if fails { FAIL_AT_NS } else { OTHERS_AT_NS };
     for (i, p) in PHASES.iter().enumerate() {
         if matches!(p.kind, Kind::LoadFail) != fails {
+            continue;
+        }
+        if cfg!(feature = "short") && !SHORT.contains(&p.name) {
             continue;
         }
         let from = (now_ns() + LEAD_NS).max(start);

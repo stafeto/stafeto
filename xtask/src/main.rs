@@ -2940,6 +2940,10 @@ enum Variant {
     /// numbers of `service-budget breaks` are printed for information.
     LiftAgainNotice,
     LiftAgainReply,
+    /// The kernel whose cleanup caused by a thread with a budget keeps that thread's level
+    /// (`break-cleanup-budget-level`): the phase `close-ramfs-4` of `user-flood breaks` must
+    /// fail.
+    CleanupBudgetLevel,
     LogSeenBreak,
     /// The irq_ack of the log's binding that does not look at the rings
     /// (`break-log-wake`): the kernel test of the arming must catch it
@@ -3033,7 +3037,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 260] = [
+    const ALL: [Variant; 261] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -3261,6 +3265,7 @@ impl Variant {
         Variant::LiftAgainNoticeTest,
         Variant::LiftAgainNotice,
         Variant::LiftAgainReply,
+        Variant::CleanupBudgetLevel,
         Variant::LogSeenBreak,
         Variant::LogWakeBreakTest,
         Variant::LogPostInCallBreakTest,
@@ -3504,6 +3509,7 @@ impl Variant {
             Variant::LiftAgainReplyTest => Some("ktest,break-relift-reply"),
             Variant::LiftAgainNotice => Some("break-relift-notice"),
             Variant::LiftAgainReply => Some("break-relift-reply"),
+            Variant::CleanupBudgetLevel => Some("break-cleanup-budget-level"),
             Variant::LogSeenBreak => Some("break-log-seen"),
             Variant::LogWakeBreakTest => Some("ktest,break-log-wake"),
             Variant::LogPostInCallBreakTest => Some("ktest,break-log-post-in-call"),
@@ -3760,6 +3766,7 @@ impl Variant {
             Variant::LiftAgainReplyTest => "stafeto-ktest-relift-reply",
             Variant::LiftAgainNotice => "stafeto-relift-notice",
             Variant::LiftAgainReply => "stafeto-relift-reply",
+            Variant::CleanupBudgetLevel => "stafeto-cleanup-budget-level",
             Variant::LogSeenBreak => "stafeto-log-seen-break",
             Variant::LogWakeBreakTest => "stafeto-ktest-log-wake-break",
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
@@ -4499,7 +4506,7 @@ commands:
             notification's goes with the budget)
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
-  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; prints the share a thread at 40 keeps and the feeds of the power service
+  user-flood    what an ordinary user's threads on other CPUs take from CPU 0 when they send requests to posix, clock and entropy without a pause; in every phase a thread at 40 keeps half of CPU 0 and the power service feeds every 500 ms at most; `user-flood breaks` requires a phase to fail under each deliberate break
   ping-flood    threads of one program on other CPUs send requests to init without a pause, on four CPUs: init answers no more than its allowance of them, every thread ends, and on HVF a thread on CPU 0 keeps its share; then the breaks of the allowance
   watch-slow [breaks]  init on a very slow machine: no healthy service is found silent, a spinning one is
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
@@ -4754,7 +4761,11 @@ fn main() {
             Some(other) => Err(format!("never-policy: unknown argument {other:?}")),
         },
         Some("ping-flood") => ping_flood::run(&args[1..]),
-        Some("user-flood") => user_flood::run(&args[1..]),
+        Some("user-flood") => match args.get(1).map(String::as_str) {
+            None => user_flood::run(&args[1..]),
+            Some("breaks") => user_flood::breaks(),
+            Some(other) => Err(format!("user-flood: unknown argument {other:?}")),
+        },
         Some("watch-slow") => match args.get(1).map(String::as_str) {
             Some("breaks") => watch_slow::breaks(),
             _ => watch_slow::run(&args[1..]),
@@ -17118,6 +17129,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ping-flood", || ping_flood::run(&[])),
         // What an ordinary user's requests to posix, clock and entropy take from CPU 0.
         job("user-flood", || user_flood::run(&[])),
+        // Each budget of the three services unbound, the cleanup at the budgeted level and init
+        // that passes no `free`: a phase of the flood must fail its bound under each.
+        job("user-flood breaks", user_flood::breaks),
         // The policy for a silent service that is never restarted, on the image kind of AWS.
         job("never-policy", || never_policy::run(&[])),
         job("never-policy breaks", never_policy::breaks),
@@ -22064,6 +22078,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-low-beat",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/break-budget-unbound",
     "posix-clock-service/publish-delay",
     "posix-clock-service/break-publish-late",
     "gem/break-no-clean",
@@ -22120,6 +22135,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-adopt-no-retry",
+    "posix-process-service/break-budget-unbound",
     "posix-process-service/break-child-kept",
     "posix-process-service/break-fsize-finite",
     "posix-process-service/debug",
@@ -22134,7 +22150,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/profile",
     "virtio-rng/crash",
     "virtio-rng/steps",
+    "entropy/break-budget-unbound",
     "entropy/steps",
+    "test-svc/short-victim",
     "entropy/report",
     "virtio-gpu/crash",
     "virtio-gpu/steps",
@@ -22736,6 +22754,19 @@ fn ci_lints() -> Result<(), String> {
         "posix-shared-probe",
         "--features",
         "interrupt-probe",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The short run of `user-flood breaks`.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "user-flood",
+        "--features",
+        "user-flood/short",
         "--target",
         PROGRAM_TARGET,
         "--",

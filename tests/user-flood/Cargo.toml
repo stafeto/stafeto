@@ -20,3 +20,7 @@ proto-clock = { path = "../../proto/clock" }
 proto-entropy = { path = "../../proto/entropy" }
 proto-process = { path = "../../proto/process" }
 rt = { path = "../../lib/rt" }
+
+[features]
+# The phases the deliberate breaks are judged by, and no other (xtask user-flood breaks).
+short = []

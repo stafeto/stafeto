@@ -15,7 +15,11 @@ const SPIN_NS: u64 = 70 * MS;
 /// A gap between two looks at the counter longer than this is time it did not run.
 const GAP_NS: u64 = 20_000;
 /// The slots of the run: longer than the flood of the probe.
-const SLOTS: usize = 1500;
+const SLOTS: usize = if cfg!(feature = "short-victim") {
+    400
+} else {
+    1500
+};
 const PER_LINE: usize = 10;
 
 fn now_ns() -> u64 {
